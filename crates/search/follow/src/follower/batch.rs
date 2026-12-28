@@ -253,3 +253,29 @@ impl Batch {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Batch, FULL, Fate};
+
+    #[test]
+    fn a_batch_is_full_of_documents_or_of_bytes() {
+        let mut batch = Batch::new();
+        for id in 1..FULL.0 {
+            let _none = batch.fates.insert(id.to_string(), Fate::Gone);
+        }
+        batch.bytes = FULL.1 - 1;
+        assert!(!batch.is_full());
+        batch.bytes = FULL.1;
+        assert!(batch.is_full());
+        batch.bytes = 0;
+        let _none = batch.fates.insert("last".to_owned(), Fate::Gone);
+        assert!(batch.is_full());
+        batch.bytes = FULL.1;
+        batch.count();
+        batch.count();
+        assert_eq!(batch.empty().changes(), 2);
+        assert!(!batch.is_full());
+        assert_eq!(batch.empty().changes(), 0);
+    }
+}

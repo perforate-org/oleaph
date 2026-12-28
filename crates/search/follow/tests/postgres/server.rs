@@ -212,7 +212,7 @@ impl Server {
     pub(crate) fn until(&self, condition: &str) {
         self.tell(&format!(
             "DO $$ BEGIN
-                 FOR i IN 1..600 LOOP
+                 FOR i IN 1..200 LOOP
                      EXIT WHEN {condition};
                      PERFORM pg_sleep(0.1);
                  END LOOP;

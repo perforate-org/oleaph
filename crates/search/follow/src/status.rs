@@ -1,6 +1,7 @@
 //! How far a table is followed.
 
 use serde::Serialize;
+use tokio::sync::watch;
 
 /// How far a table is followed, as JSON shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -29,6 +30,16 @@ impl Status {
     }
 }
 
+/// Has `status` change as `change` does, and who watches it know if that is a
+/// change.
+pub(crate) fn tell(status: &watch::Sender<Status>, change: impl FnOnce(&mut Status)) {
+    let _changed = status.send_if_modified(|status| {
+        let before = status.clone();
+        change(status);
+        *status != before
+    });
+}
+
 /// What is done with a table now.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
@@ -50,7 +61,9 @@ pub enum State {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, Status};
+    use tokio::sync::watch;
+
+    use super::{State, Status, tell};
 
     #[test]
     fn a_status_is_flat_json() {
@@ -64,6 +77,15 @@ mod tests {
             serde_json::to_string(&failing).unwrap(),
             r#"{"state":"failing","error":"gone","copied":0,"changes":0,"skipped":0,"behind":0}"#
         );
+    }
+
+    #[test]
+    fn who_watches_knows_of_changes_alone() {
+        let (status, watching) = watch::channel(Status::default());
+        tell(&status, |status| status.behind = 0);
+        assert!(!watching.has_changed().unwrap());
+        tell(&status, |status| status.behind = 1);
+        assert!(watching.has_changed().unwrap());
     }
 
     #[test]
