@@ -231,12 +231,21 @@ mod tests {
         assert!(back.place(from(1)).is_none(), "by any door");
         assert!(front.place(from(2)).is_some(), "but others may");
         drop(crowd.pop());
-        assert!(back.place(from(1)).is_some(), "once one left");
+        let next = back.place(from(1));
+        assert!(next.is_some(), "once one left");
+        assert!(back.place(from(1)).is_none(), "the others are still there");
+        drop(next);
         drop(crowd);
         assert!(room.0.lock().networks.is_empty(), "all are forgotten");
 
         room.allow_each(NonZeroUsize::new(3).unwrap());
         assert_eq!(places(&front, from(1), 1000).len(), 3, "as is said");
+    }
+
+    #[test]
+    fn how_many_one_network_may_take_of_this_process_can_be_said() {
+        crate::allow_each(NonZeroUsize::new(3).unwrap());
+        assert_eq!(places(&crate::HERE.ward(), from(1), 1000).len(), 3);
     }
 
     #[test]
