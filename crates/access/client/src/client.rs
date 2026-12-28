@@ -1561,13 +1561,18 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
     ) -> Option<Reply> {
         if matches!(call, Call::Propose(_) | Call::Grounded(..)) {
-            // A write waits as long as its ingress may still apply.
-            let reply = if let Some(signer) = self.signs.to(self.beside, &committee) {
+            let limit = whole(&call);
+            let reply = if let Some(signer) = self.signs.all() {
+                // It waits as long as its ingress may still apply.
                 self.write((signer, &committee), shard, call).await
+            } else if let Some(signer) = self.signs.to(self.beside, &committee) {
+                // Somebody waits at the node's door, and hears that what
+                // became of the write is not known sooner than that.
+                let written = self.write((signer, &committee), shard, call);
+                self.time.within(limit, written).await.flatten()
             } else {
                 let turn = self.turns.fetch_add(1, Ordering::Relaxed);
                 let keepers = Keepers::new(shard, &committee, self.beside, turn);
-                let limit = whole(&call);
                 let handed = hand_on((self, &self.time), keepers, call);
                 self.time.within(limit, handed).await.flatten()
             };
