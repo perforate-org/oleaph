@@ -384,6 +384,12 @@ ael.Component("outside") {
     statement = "Go program that runs a few real nodes, crash or Byzantine fault tolerant, breaks them, has one lie, and has judges by other authors check what clients saw against the README. It knows no crate."
 }
 
+ael.Component("promises") {
+    parent = ref.component("checks")
+    title = "What the docs promise"
+    statement = "Holds each promise listed from `docs/` against the proof, model or test that quotes it, with Duvet: fails when either says something else than when they were last read side by side, and lists for readers what every promise rests on. It judges no promise itself."
+}
+
 # AEL resolves imports inside one crate only: an import of another workspace
 # crate counts as external. To state a boundary between crates, the crate is
 # named again as an external package.
@@ -420,6 +426,7 @@ impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
 impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
 impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
+impl.Bind(ref.component("promises")) { owns = [impl.glob(".duvet/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
 impl.Bind(ref.component("jobs")) { owns = [impl.glob("crates/crypto/jobs/**")] }
 impl.Bind(ref.component("crypto")) {

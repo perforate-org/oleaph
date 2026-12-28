@@ -19,6 +19,8 @@ namespace Dag
 variable {K : Committee} {B : Type} [DecidableEq B] {C : Content K B}
 variable {faulty : Fin K.n → Bool} {S T : State K B}
 
+--= docs/bft.md#byzantine-fault-tolerant-spaces
+--# With `3f + 1` members, the data stays correct
 /-- Two members never decide the slots differently: of what one decided at one
 time and another at that time or later, one list begins with the other.
 (`agreement` in `dag.qnt`.) -/
@@ -126,6 +128,8 @@ the checks that nodes made there lapsed.
 namespace Shard
 variable {Node : Type} [DecidableEq Node] {H : Shard Node B} {S T : Course Node B}
 
+--= docs/bft.md#byzantine-fault-tolerant-spaces
+--# With `3f + 1` members, the data stays correct
 /-- What two nodes say was committed since the shard's start never differs: of
 what one committed by one time and another by that time or later, one list
 begins with the other, whatever epochs they are in. -/
