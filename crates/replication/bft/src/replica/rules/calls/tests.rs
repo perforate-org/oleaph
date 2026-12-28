@@ -85,14 +85,11 @@ fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
     assert_eq!(ledger.kv().version(), version, "nothing ran");
 }
 
-//= docs/apps.md#limits
-//# A `bft` shard burns at most 1 billion a height on calls that may write; the
-//# rest wait for the next height.
 #[test]
 fn a_height_runs_calls_until_they_burned_its_fuel() {
     let mut ledger = installed();
     let calls = vec![
-        Command::Call(burning(999_999_999)),
+        Command::Call(burning(HEIGHT_FUEL - 1)),
         Command::Call(burning(1)),
         Command::Call(burning(0)),
         Command::Tick,
@@ -102,7 +99,7 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
     let ticked = Settled::Applied(Applied::Data(Outcome::Committed(Version::new(4))));
     let anyone = Caller::Anonymous;
     assert_eq!(ended, [told(anyone, 2), told(anyone, 3), crowded, ticked]);
-    assert_eq!(ledger.burned(), 1_000_000_000);
+    assert_eq!(ledger.burned(), HEIGHT_FUEL);
     let next = settled(&mut ledger, 9, vec![Command::Call(burning(0))]);
     assert_eq!(ledger.burned(), 0);
     assert_eq!(next, [told(anyone, 5)], "the next height has its own");
@@ -181,6 +178,9 @@ fn a_signed_request_is_taken_once_across_shards_too() {
     );
 }
 
+//= docs/apps.md#limits
+//# A `bft` shard burns at most 1 billion a height on calls that may write; the
+//# rest wait for the next height.
 #[test]
 fn a_call_across_shards_burns_its_height_s_fuel() {
     let mut ledger = installed();
@@ -194,6 +194,9 @@ fn a_call_across_shards_burns_its_height_s_fuel() {
     assert_eq!(ended.get(1..), Some([crowded.clone(), crowded].as_slice()));
 }
 
+//= docs/apps.md#limits
+//# A `bft` shard burns at most 1 billion a height on calls that may write; the
+//# rest wait for the next height.
 //= docs/apps.md#limits
 //# There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB.
 #[test]
