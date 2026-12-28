@@ -17,8 +17,8 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader};
 
 use super::Request;
-use super::caller::DaemonName;
 use crate::across::Deadline;
+use crate::command::install::DaemonName;
 use crate::error::Result;
 use crate::version::Version;
 

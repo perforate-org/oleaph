@@ -7,8 +7,11 @@ use std::str::FromStr;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
 
-use crate::command::outcall::caller::DaemonName;
 use crate::error::{Error, Result};
+
+mod name;
+
+pub use self::name::{BadDaemonName, DaemonName};
 
 /// The daemons that may call a space's apps, each by its name and the
 /// principal it signs as: none until a controller names some.
