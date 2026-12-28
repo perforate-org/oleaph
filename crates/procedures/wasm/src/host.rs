@@ -5,6 +5,7 @@ mod edit;
 mod engine;
 mod graph;
 mod objects;
+mod packed;
 pub(crate) mod printed;
 mod reach;
 mod serve;
@@ -23,11 +24,20 @@ use serve::{Naming, Within};
 wasmtime::component::bindgen!({
     path: "wit",
     world: "procedures",
-    imports: { default: async },
+    imports: {
+        "oleaph:db/keys.entries-packed": async | trappable,
+        "oleaph:db/keys.get-packed": async | trappable,
+        "oleaph:db/keys.put-packed": async | trappable,
+        "oleaph:db/shared.entries-packed": async | trappable,
+        "oleaph:db/shared.get-packed": async | trappable,
+        "oleaph:db/shared.put-packed": async | trappable,
+        default: async,
+    },
     exports: { default: async },
 });
 
 pub(crate) use oleaph::db::channels::{Message as Said, Refusal as Unpublished};
+use oleaph::db::keys::Order as Sorted;
 pub(crate) use oleaph::db::keys::Refusal;
 use oleaph::db::objects::{Fault, Object, Upload, Voucher, When};
 pub(crate) use oleaph::db::outcalls::{
@@ -137,6 +147,12 @@ impl Host {
             .await
     }
 
+    async fn remove_entries_as(&self, naming: Naming, within: Within) -> Result<u32, Refusal> {
+        self.mailbox
+            .ask(move |session, call| serve::remove_entries(session, call, naming, &within))
+            .await
+    }
+
     async fn entries_as(
         &self,
         naming: Naming,
@@ -146,6 +162,63 @@ impl Host {
         self.mailbox
             .ask(move |session, call| serve::entries(session, call, naming, (order, &within)))
             .await
+    }
+
+    async fn entries_packed_as(
+        &self,
+        naming: Naming,
+        order: Sorted,
+        within: Within,
+    ) -> wasmtime::Result<Result<Vec<u8>, Refusal>> {
+        let entries = self.entries_as(naming, order.into(), within).await;
+        match entries {
+            Ok(entries) => Ok(Ok(packed::entries(&entries)?)),
+            Err(refusal) => Ok(Err(refusal)),
+        }
+    }
+
+    async fn get_packed_as(
+        &self,
+        naming: Naming,
+        keys: Vec<u8>,
+    ) -> wasmtime::Result<Result<Vec<u8>, Refusal>> {
+        let keys = packed::read_keys(&keys)?;
+        let values = self
+            .mailbox
+            .ask(move |session, call| serve::get_many(session, call, naming, &keys))
+            .await;
+        match values {
+            Ok(values) => Ok(Ok(packed::values(&values)?)),
+            Err(refusal) => Ok(Err(refusal)),
+        }
+    }
+
+    async fn put_packed_as(
+        &self,
+        naming: Naming,
+        entries: Vec<u8>,
+        expires_in: Option<u64>,
+    ) -> wasmtime::Result<Result<(), Refusal>> {
+        let entries = packed::read_entries(&entries)?;
+        let ends = expires_in.map_or(Ends::Never, lent);
+        Ok(self
+            .mailbox
+            .ask(move |session, call| serve::put_many(session, call, naming, (entries, ends)))
+            .await)
+    }
+}
+
+/// The end of what lives `millis` milliseconds from the call's moment on.
+const fn lent(millis: u64) -> Ends {
+    Ends::After(Duration::from_millis(millis))
+}
+
+impl From<Sorted> for Order {
+    fn from(order: Sorted) -> Self {
+        match order {
+            Sorted::Ascending => Self::Ascending,
+            Sorted::Descending => Self::Descending,
+        }
     }
 }
 
@@ -167,7 +240,7 @@ impl oleaph::db::keys::Host for Host {
         value: Vec<u8>,
         expires_in: u64,
     ) -> Result<Option<Vec<u8>>, Refusal> {
-        let ends = Ends::After(Duration::from_millis(expires_in));
+        let ends = lent(expires_in);
         self.put_as(Naming::Own, key, (value, ends)).await
     }
 
@@ -199,6 +272,39 @@ impl oleaph::db::keys::Host for Host {
         self.entries_as(Naming::Own, Order::Descending, within)
             .await
     }
+
+    async fn remove_entries(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<u32, Refusal> {
+        let within = Within::new(start, end, limit);
+        self.remove_entries_as(Naming::Own, within).await
+    }
+
+    async fn entries_packed(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+        order: Sorted,
+    ) -> wasmtime::Result<Result<Vec<u8>, Refusal>> {
+        let within = Within::new(start, end, limit);
+        self.entries_packed_as(Naming::Own, order, within).await
+    }
+
+    async fn get_packed(&mut self, keys: Vec<u8>) -> wasmtime::Result<Result<Vec<u8>, Refusal>> {
+        self.get_packed_as(Naming::Own, keys).await
+    }
+
+    async fn put_packed(
+        &mut self,
+        entries: Vec<u8>,
+        expires_in: Option<u64>,
+    ) -> wasmtime::Result<Result<(), Refusal>> {
+        self.put_packed_as(Naming::Own, entries, expires_in).await
+    }
 }
 
 impl oleaph::db::shared::Host for Host {
@@ -216,7 +322,7 @@ impl oleaph::db::shared::Host for Host {
         value: Vec<u8>,
         expires_in: u64,
     ) -> Result<Option<Vec<u8>>, Refusal> {
-        let ends = Ends::After(Duration::from_millis(expires_in));
+        let ends = lent(expires_in);
         self.put_as(Naming::Shared, key, (value, ends)).await
     }
 
@@ -247,6 +353,40 @@ impl oleaph::db::shared::Host for Host {
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
         let within = Within::new(start, end, limit);
         self.entries_as(Naming::Shared, Order::Descending, within)
+            .await
+    }
+
+    async fn remove_entries(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<u32, Refusal> {
+        let within = Within::new(start, end, limit);
+        self.remove_entries_as(Naming::Shared, within).await
+    }
+
+    async fn entries_packed(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+        order: Sorted,
+    ) -> wasmtime::Result<Result<Vec<u8>, Refusal>> {
+        let within = Within::new(start, end, limit);
+        self.entries_packed_as(Naming::Shared, order, within).await
+    }
+
+    async fn get_packed(&mut self, keys: Vec<u8>) -> wasmtime::Result<Result<Vec<u8>, Refusal>> {
+        self.get_packed_as(Naming::Shared, keys).await
+    }
+
+    async fn put_packed(
+        &mut self,
+        entries: Vec<u8>,
+        expires_in: Option<u64>,
+    ) -> wasmtime::Result<Result<(), Refusal>> {
+        self.put_packed_as(Naming::Shared, entries, expires_in)
             .await
     }
 }

@@ -33,6 +33,12 @@ export const text: DataType<string> = { key: keys.text, value: values.text };
 /** Bytes. */
 export const bytes: DataType<Uint8Array> = { key: keys.bytes, value: values.bytes };
 
+/**
+ * Nothing: the value of a map whose keys are all it says. It takes no room,
+ * and reads as `true` where the key is there.
+ */
+export const empty: DataType<true> = { key: keys.empty, value: values.empty };
+
 /** `true` or `false`: as keys, `false` comes first. */
 export const bool: DataType<boolean> = { key: keys.bool, value: values.bool };
 

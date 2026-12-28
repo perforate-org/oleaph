@@ -9,7 +9,8 @@
     ".": "./src/index.ts",
     "./cache": "./src/cache.ts",
     "./hono": "./src/hono.ts",
-    "./node": "./src/node.ts"
+    "./node": "./src/node.ts",
+    "./testing": "./src/testing.ts"
   },
   "bin": {
     "oleaph-js": "./bin/oleaph-js.js"
@@ -23,7 +24,7 @@
   ],
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --import ./src/testing.ts --test test/*.test.ts"
   },
   "peerDependencies": {
     "hono": "^5"

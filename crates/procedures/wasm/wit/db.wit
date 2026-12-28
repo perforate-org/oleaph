@@ -21,6 +21,14 @@ interface keys {
     overflow,
   }
 
+  /// The order entries come in, by key.
+  enum order {
+    /// The first key first.
+    ascending,
+    /// The last key first.
+    descending,
+  }
+
   /// The value `key` holds, if it lives.
   get: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
   /// Sets `key` to `value`, which lasts: the value it held before.
@@ -44,6 +52,20 @@ interface keys {
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
   /// The last `limit` keys of those `entries` lists, the last one first.
   entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+  /// Removes the entries that `entries` lists: how many there were.
+  remove-entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<u32, refusal>;
+  /// What `entries` and `entries-back` list, packed: the key and the value of
+  /// each, one after another, each after its length as a little-endian `u32`.
+  /// Handing one list over takes a JS app a fraction of the time that a list
+  /// of lists does.
+  entries-packed: func(start: list<u8>, end: option<list<u8>>, limit: u32, order: order) -> result<list<u8>, refusal>;
+  /// What `get` answers for each of `keys`, packed as those are: a one and
+  /// the value, or a zero. A list packed otherwise traps.
+  get-packed: func(keys: list<u8>) -> result<list<u8>, refusal>;
+  /// Does what `put` does, or `put-expiring`, for each of `entries`, in order
+  /// and packed as `entries-packed` packs them. A list packed otherwise
+  /// traps.
+  put-packed: func(entries: list<u8>, expires-in: option<u64>) -> result<_, refusal>;
 }
 
 /// The keys outside an app's area a call of it declares, named as they
@@ -55,7 +77,7 @@ interface keys {
 /// it, or it writes nothing. A call by digest has no area, and reaches
 /// nothing here.
 interface shared {
-  use keys.{refusal};
+  use keys.{refusal, order};
 
   /// The value `key` holds, if it lives.
   get: func(key: list<u8>) -> result<option<list<u8>>, refusal>;
@@ -79,6 +101,20 @@ interface shared {
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
   /// The last `limit` keys of those `entries` lists, the last one first.
   entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+  /// Removes the entries that `entries` lists: how many there were.
+  remove-entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<u32, refusal>;
+  /// What `entries` and `entries-back` list, packed: the key and the value of
+  /// each, one after another, each after its length as a little-endian `u32`.
+  /// Handing one list over takes a JS app a fraction of the time that a list
+  /// of lists does.
+  entries-packed: func(start: list<u8>, end: option<list<u8>>, limit: u32, order: order) -> result<list<u8>, refusal>;
+  /// What `get` answers for each of `keys`, packed as those are: a one and
+  /// the value, or a zero. A list packed otherwise traps.
+  get-packed: func(keys: list<u8>) -> result<list<u8>, refusal>;
+  /// Does what `put` does, or `put-expiring`, for each of `entries`, in order
+  /// and packed as `entries-packed` packs them. A list packed otherwise
+  /// traps.
+  put-packed: func(entries: list<u8>, expires-in: option<u64>) -> result<_, refusal>;
 }
 
 /// The space's graph: nodes, and labeled edges between them, under the
