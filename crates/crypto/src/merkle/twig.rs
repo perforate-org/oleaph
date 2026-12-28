@@ -264,7 +264,7 @@ mod tests {
 
     use super::{Path, Twig};
     use crate::merkle::bits::Side;
-    use crate::merkle::{Digest, Tree};
+    use crate::merkle::{Digest, Tree, cut};
 
     type Leaf = (Vec<u8>, Vec<u8>);
 
@@ -387,6 +387,18 @@ mod tests {
             for key in near.chain([Vec::new(), vec![9]]) {
                 let next = leaves.iter().map(|(next, _)| next.as_slice()).find(|next| key[..] < **next);
                 prop_assert_eq!(tree.after(&key), next, "after {:?}", key);
+            }
+            // Small subtrees, that all of the keys are in, and those inside
+            // of a range alone.
+            let small = cut(&leaves, |(key, _)| key, |run| run.len() <= 8);
+            let small: Vec<Twig> = small.into_iter().filter_map(grown).collect();
+            for (at, from) in small.iter().enumerate() {
+                for to in &small[at..] {
+                    let within = small.iter().filter(|twig| from.first <= twig.first && twig.last <= to.last);
+                    let within: Vec<Digest> = within.map(Twig::hash).collect();
+                    prop_assert_eq!(tree.tips(&from.first, &to.last), within);
+                }
+                prop_assert!(!tree.tips(&[from.first(), &[0]].concat(), whole.last()).contains(&from.hash()));
             }
             for prefix in [&[][..], &[0], &[1], &[2], &[1, 0], &[2, 2], &[9]] {
                 let under = leaves.iter().map(|(key, _)| key.as_slice());

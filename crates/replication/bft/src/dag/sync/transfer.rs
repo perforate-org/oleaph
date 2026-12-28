@@ -22,15 +22,13 @@ use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::merkle::Twig;
 
 use self::catchup::{Catchup, Spare};
 use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
 use crate::committee::Vouchers;
 use crate::dag::{Certificate, Weight};
-use crate::replica::{Haul, Spool};
-use crate::replica::{Outline, Summary};
+use crate::replica::{Haul, Outline, Owns, Spool, Summary};
 use crate::view::Epoch;
 
 mod catchup;
@@ -363,10 +361,7 @@ impl Transfer {
         &mut self,
         heard: Message,
         (own, namers): (Height, &[Namer]),
-        (held, own_keys): (
-            impl Fn(&ChunkHash) -> Option<Vec<u8>>,
-            impl Fn(&Twig) -> bool,
-        ),
+        (held, own_keys): (impl Fn(&ChunkHash) -> Option<Vec<u8>>, &impl Owns),
     ) -> Vec<(NodeId, Message)> {
         match heard {
             Message::State(stated) => {
@@ -376,14 +371,9 @@ impl Transfer {
             }
             Message::Manifest(height, manifest) => self.manifest(height, manifest, held),
             Message::Chunk(height, index, bytes) => self.chunk(height, index, bytes),
-            Message::Twigs(height, way, twigs) => {
+            Message::Portions(height, way, portions) => {
                 if let Some(taking) = self.taking.as_mut() {
-                    let _named = taking.twigs((height, way), twigs, own_keys);
-                }
-            }
-            Message::Leaves(height, way, leaves) => {
-                if let Some(taking) = self.taking.as_mut() {
-                    let _named = taking.leaves((height, way), leaves);
+                    let _named = taking.portions((height, way), portions, own_keys);
                 }
             }
             Message::Blocks(_)
@@ -420,7 +410,7 @@ impl Transfer {
     /// The state it took, once it has every part. The keys it was to take
     /// from its own ledger that ledger still holds, as `own_keys` says, or
     /// it lacks them.
-    pub(in crate::dag) fn taken(&mut self, own_keys: impl Fn(&Twig) -> bool) -> Option<Taken> {
+    pub(in crate::dag) fn taken(&mut self, own_keys: &impl Owns) -> Option<Taken> {
         let taking = self.taking.take()?;
         let state = taking.state();
         match taking.finish(own_keys) {
@@ -549,8 +539,8 @@ mod tests {
                 let held = held.iter().find(|bytes| ChunkHash::of(bytes) == *hash);
                 held.cloned()
             };
-            let asks = transfer.hear(heard, (Height::ZERO, &[]), (chunk, |_: &Twig| false));
-            (asks.len(), transfer.taken(|_| false).is_some())
+            let asks = transfer.hear(heard, (Height::ZERO, &[]), (chunk, &|_: &Twig| false));
+            (asks.len(), transfer.taken(&|_: &Twig| false).is_some())
         };
         assert_eq!(take(&[]), (5, false), "it asks for each");
         assert_eq!(take(&chunks[1..]), (1, false), "for the one it lacks");

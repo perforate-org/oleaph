@@ -55,15 +55,14 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::merkle::{Digest, Path, Twig};
-use oleaph_storage::StateLeaves;
+use oleaph_crypto::merkle::{Digest, Path};
 
 use super::core::{Core, Step};
 use super::{Block, Carried, Lean, Parcel, Section, Vertex};
 use super::{BlockId, Cited, Nonce, Round, Stay};
 use crate::Time;
-use crate::checkpoint::{Height, Manifest, Part, Succession};
-use crate::replica::FAN;
+use crate::checkpoint::{Height, Manifest, Part, Succession, Tips};
+use crate::replica::Portion;
 use crate::vertex::BlockHeader;
 use crate::view::Epoch;
 use crate::wire::{put_count, put_node, read_count, read_node};
@@ -85,13 +84,12 @@ const CHUNK_TAG: u8 = 10;
 const SITS_TAG: u8 = 11;
 const SUCCEEDED_TAG: u8 = 12;
 const AWAITS_TAG: u8 = 13;
-const TWIGS_TAG: u8 = 14;
-const LEAVES_TAG: u8 = 15;
-const MORE_TAG: u8 = 16;
-const SECTION_TAG: u8 = 17;
-const LEAN_TAG: u8 = 18;
-const ASKS_TAG: u8 = 19;
-const STAYS_TAG: u8 = 20;
+const PORTIONS_TAG: u8 = 14;
+const MORE_TAG: u8 = 15;
+const SECTION_TAG: u8 = 16;
+const LEAN_TAG: u8 = 17;
+const ASKS_TAG: u8 = 18;
+const STAYS_TAG: u8 = 19;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, for a chunk, and for some of the keys.
@@ -141,12 +139,9 @@ pub enum Message {
     Manifest(Height, Manifest),
     /// The chunk of this index of the state kept at this height.
     Chunk(Height, u32, Vec<u8>),
-    /// What the subtree this leads to is made of, in the tree over the
-    /// keys of the state kept at this height: subtrees side by side.
-    Twigs(Height, Path, Vec<Twig>),
-    /// The leaves of the subtree this leads to, in the tree over the keys
-    /// of the state kept at this height: each a label with its content.
-    Leaves(Height, Path, StateLeaves),
+    /// What makes the subtree this leads to, in the tree over the keys of
+    /// the state kept at this height: subtrees side by side, or itself.
+    Portions(Height, Path, Vec<Portion>),
     /// The epoch the sender sits in. A receiver in a later one shows it
     /// how its epoch ended ([`Message::Succeeded`]).
     Sits(Epoch),
@@ -197,8 +192,7 @@ impl Message {
             | Self::Part(..)
             | Self::Manifest(..)
             | Self::Chunk(..)
-            | Self::Twigs(..)
-            | Self::Leaves(..)
+            | Self::Portions(..)
             | Self::Sits(_)
             | Self::Asks(..)
             | Self::Stays(_)
@@ -280,9 +274,10 @@ impl Message {
                         out.write_all(&index.to_le_bytes())
                     }
                     Part::Manifest => out.write_all(&[OF_MANIFEST]),
-                    Part::Keys(way) => {
+                    Part::Keys(way, tips) => {
                         out.write_all(&[OF_KEYS])?;
-                        way.encode(out)
+                        way.encode(out)?;
+                        tips.encode(out)
                     }
                 }
             }
@@ -295,20 +290,11 @@ impl Message {
                 out.write_all(&index.to_le_bytes())?;
                 put_bytes(out, bytes)
             }
-            Self::Twigs(height, way, twigs) => {
+            Self::Portions(height, way, portions) => {
                 out.write_all(&height.get().to_le_bytes())?;
                 way.encode(out)?;
-                put_count(out, twigs.len())?;
-                twigs.iter().try_for_each(|twig| twig.encode(out))
-            }
-            Self::Leaves(height, way, leaves) => {
-                out.write_all(&height.get().to_le_bytes())?;
-                way.encode(out)?;
-                put_count(out, leaves.len())?;
-                leaves.iter().try_for_each(|(label, content)| {
-                    put_bytes(out, label)?;
-                    put_bytes(out, content)
-                })
+                put_count(out, portions.len())?;
+                portions.iter().try_for_each(|portion| portion.encode(out))
             }
             Self::Sits(epoch) => out.write_all(&epoch.get().to_le_bytes()),
             Self::Asks(epoch, nonce) => {
@@ -340,8 +326,7 @@ impl Message {
             Self::Stays(_) => STAYS_TAG,
             Self::Succeeded(_) => SUCCEEDED_TAG,
             Self::Awaits => AWAITS_TAG,
-            Self::Twigs(..) => TWIGS_TAG,
-            Self::Leaves(..) => LEAVES_TAG,
+            Self::Portions(..) => PORTIONS_TAG,
             Self::More(..) => MORE_TAG,
             Self::Section(_) => SECTION_TAG,
             Self::Lean(_) => LEAN_TAG,
@@ -354,8 +339,7 @@ impl Message {
     ///
     /// When the bytes end early or go on, a part is none, it carries or
     /// asks for more than [`BURST`], it names more than [`AUTHORS`] or
-    /// not each once, in order, its bytes are no parcel or section, or it
-    /// names more subtrees than one that keeps the state puts in a message.
+    /// not each once, in order, or its bytes are no parcel or section.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let tag: u8 = reader.read()?;
@@ -394,7 +378,7 @@ impl Message {
                 let part = match reader.read::<u8>()? {
                     OF_MANIFEST => Part::Manifest,
                     OF_CHUNK => Part::Chunk(reader.read()?),
-                    OF_KEYS => Part::Keys(Path::decode(&mut reader)?),
+                    OF_KEYS => Part::Keys(Path::decode(&mut reader)?, Tips::decode(&mut reader)?),
                     _ => return Err(DecodeError::Invalid),
                 };
                 Self::Part(height, part)
@@ -407,20 +391,12 @@ impl Message {
                 let height = Height::new(reader.read()?);
                 Self::Chunk(height, reader.read()?, reader.bytes()?.to_vec())
             }
-            TWIGS_TAG => {
-                let height = Height::new(reader.read()?);
-                let way = Path::decode(&mut reader)?;
-                let count = counted(&mut reader, FAN)?;
-                let twigs = (0..count).map(|_| Twig::decode(&mut reader));
-                Self::Twigs(height, way, twigs.collect::<Result<_, _>>()?)
-            }
-            LEAVES_TAG => {
+            PORTIONS_TAG => {
                 let height = Height::new(reader.read()?);
                 let way = Path::decode(&mut reader)?;
                 let count = read_count(&mut reader)?;
-                let leaves =
-                    (0..count).map(|_| Ok((reader.bytes()?.to_vec(), reader.bytes()?.to_vec())));
-                Self::Leaves(height, way, leaves.collect::<Result<_, DecodeError>>()?)
+                let portions = (0..count).map(|_| Portion::decode(&mut reader));
+                Self::Portions(height, way, portions.collect::<Result<_, _>>()?)
             }
             SITS_TAG => Self::Sits(Epoch::new(reader.read()?)),
             ASKS_TAG => Self::Asks(Epoch::new(reader.read()?), Nonce::new(reader.read()?)),
@@ -590,8 +566,7 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
         | Message::Part(..)
         | Message::Manifest(..)
         | Message::Chunk(..)
-        | Message::Twigs(..)
-        | Message::Leaves(..)
+        | Message::Portions(..)
         | Message::Sits(_)
         | Message::Asks(..)
         | Message::Stays(_)

@@ -372,6 +372,13 @@ impl Tree {
             .twigs((first, last), cut)
     }
 
+    /// The hashes of the smallest subtrees it keeps apart, its bunches and
+    /// plots, whose keys all lie from `first` to `last`, in their order.
+    #[must_use]
+    pub fn tips(&self, first: &[u8], last: &[u8]) -> Vec<Digest> {
+        Reading::new((&self.beds, &self.forks), self.now(), |_: &Plot| None).tips(first, last)
+    }
+
     /// The tree cut down to what shows every key it holds in `range` and
     /// that it holds no other there: the keys in it, the nearest key on
     /// either side, and the hashes of everything else.

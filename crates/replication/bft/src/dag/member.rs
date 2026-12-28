@@ -38,7 +38,6 @@ use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Trust;
-use oleaph_crypto::merkle::Twig;
 use oleaph_shard::Shard;
 use oleaph_storage::Deadline;
 use oleaph_wal::Options;
@@ -57,9 +56,7 @@ use crate::committee::{Change, Domain, Tenure, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Addressee, Order};
 use crate::rejection::Rejection;
-use crate::replica::{
-    Course as Checkpoints, Depot, Helping, Ledger, Posted, Settled, moment, start,
-};
+use crate::replica::{Course as Checkpoints, Depot, Ledger, Posted, Settled, moment, start};
 use crate::vertex::Section;
 use crate::view::{Epoch, Time};
 
@@ -788,8 +785,7 @@ impl Member {
                 Message::State(_)
                     | Message::Manifest(..)
                     | Message::Chunk(..)
-                    | Message::Twigs(..)
-                    | Message::Leaves(..)
+                    | Message::Portions(..)
                     | Message::Succeeded(_)
                     | Message::Asks(..)
                     | Message::Stays(_)
@@ -853,8 +849,7 @@ impl Member {
                 heard @ (Message::State(_)
                 | Message::Manifest(..)
                 | Message::Chunk(..)
-                | Message::Twigs(..)
-                | Message::Leaves(..)),
+                | Message::Portions(..)),
             ) => {
                 self.hand_over(heard, now, &mut done)?;
             }
@@ -888,10 +883,7 @@ impl Member {
         let transfer = &mut self.transfer;
         let asks = self.holding.look(|runner| {
             let ledger = runner.ledger();
-            let own = (
-                |hash: &ChunkHash| runner.archive().held(hash),
-                |twig: &Twig| ledger.holds(twig),
-            );
+            let own = (|hash: &ChunkHash| runner.archive().held(hash), ledger);
             // Once its epoch ended, the committee of the next names
             // the state to take, and holds it.
             transfer.hear(heard, (ledger.height(), &*naming), own)
@@ -935,12 +927,9 @@ impl Member {
                 let manifest = whole.manifest(height);
                 manifest.map(|manifest| Message::Manifest(height, manifest))
             }
-            Part::Keys(way) => {
-                let helping = whole.help(height, &way);
-                helping.map(|helping| match helping {
-                    Helping::Twigs(twigs) => Message::Twigs(height, way, twigs),
-                    Helping::Leaves(leaves) => Message::Leaves(height, way, leaves),
-                })
+            Part::Keys(way, tips) => {
+                let portions = whole.help(height, &way, &tips);
+                portions.map(|portions| Message::Portions(height, way, portions))
             }
         }
     }
@@ -1217,7 +1206,7 @@ impl Member {
     /// When the state or the journal cannot be written.
     fn take(&mut self, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
         let ledger = self.holding.ledger();
-        let taken = self.transfer.taken(|twig| ledger.holds(twig));
+        let taken = self.transfer.taken(&*ledger);
         drop(ledger);
         let Some(taken) = taken else {
             return Ok(());

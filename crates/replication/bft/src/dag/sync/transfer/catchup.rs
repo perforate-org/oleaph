@@ -11,27 +11,35 @@
 //! The keys it takes from the root of the tree over them down. The one
 //! asked for a subtree names those it is made of, or gives its leaves if
 //! they are few; either makes the hash that names the subtree, or is not
-//! it. A subtree that its own tree holds just so it does not ask for. This
+//! it. A subtree that its own tree holds just so it does not ask for, and
+//! of one that it asks for it tells which small ones it has within: the
+//! leaves of those are not sent. So it takes about what changed, however
+//! the changes lie. This
 //! is how Merkle trees are reconciled since Demers et al. (PODC 1987), and
 //! how Ethereum's nodes heal their state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use oleaph_consensus::NodeId;
-use oleaph_crypto::merkle::{Digest, Path, Twig};
+use oleaph_crypto::merkle::{Digest, Path, Twig, cut};
 use oleaph_storage::{Fielded, StateLeaves};
 
-use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part};
-use crate::replica::{Haul, Load, Spool, Spooled};
+use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part, Tips};
+use crate::replica::{Haul, Load, Owns, Portion, Spool, Spooled};
 
 /// How many parts it asks for at once.
 const WINDOW: usize = 8;
 
-/// Leaves of trees that it took, by the hashes of the trees, and where more
-/// are to wait.
+/// How many leaves it takes, checks and finds again together at most: few, so
+/// that it need not ask for much that it has when a state changed a little.
+const RUN: usize = 16;
+
+/// Small subtrees that it took, by their first keys, and where more are to
+/// wait.
 #[derive(Debug, Default)]
 pub(crate) struct Spare {
-    held: BTreeMap<Digest, Spooled>,
+    held: BTreeMap<Vec<u8>, (Twig, Spooled)>,
     spool: Spool,
 }
 
@@ -43,6 +51,20 @@ impl Spare {
             spool,
         }
     }
+
+    /// Hands over the leaves of the subtree `twig`, if it has just those.
+    fn take(&mut self, twig: &Twig) -> Option<Spooled> {
+        let is_it = self.held.get(twig.first())?.0 == *twig;
+        let taken = is_it.then(|| self.held.remove(twig.first()));
+        taken.flatten().map(|(_, leaves)| leaves)
+    }
+
+    /// The hashes of what it has where `twig` lies.
+    fn tips(&self, twig: &Twig) -> impl Iterator<Item = Digest> + '_ {
+        let ends = (Bound::Included(twig.first()), Bound::Included(twig.last()));
+        let within = self.held.range::<[u8], _>(ends);
+        within.map(|(_, (held, _))| held.hash())
+    }
 }
 
 /// A subtree of the tree over the keys, found.
@@ -51,79 +73,97 @@ enum Found {
     /// The replica's own tree has it.
     Own(Twig),
     /// It took it.
-    Taken(Digest, Spooled),
+    Taken(Twig, Spooled),
+}
+
+/// A subtree to ask for.
+#[derive(Debug)]
+struct Wanted {
+    hash: Digest,
+    /// What it has where that lies.
+    tips: Tips,
 }
 
 /// The keys of the state, as far as the replica took them in.
 #[derive(Debug, Default)]
 struct Keys {
-    /// The subtrees to ask for, by the way to each, with their hashes.
-    wanted: BTreeMap<Path, Digest>,
+    /// The subtrees to ask for, by the way to each.
+    wanted: BTreeMap<Path, Wanted>,
     /// Those it has, likewise: in the order of their keys.
     found: BTreeMap<Path, Found>,
-    /// Leaves it took for a state it gave up for this one.
+    /// What it took for a state it gave up for this one.
     spare: Spare,
 }
 
 impl Keys {
-    /// Has the subtree of hash `hash` at `way` as what it took before, or
-    /// wants it.
-    fn want(&mut self, way: Path, hash: Digest) {
-        match self.spare.held.remove(&hash) {
-            Some(leaves) => drop(self.found.insert(way, Found::Taken(hash, leaves))),
-            None => drop(self.wanted.insert(way, hash)),
-        }
+    /// Wants all of the tree of hash `hash`.
+    fn start(&mut self, hash: Digest) {
+        let tips = Tips::default();
+        let _new = self.wanted.insert(Path::TOP, Wanted { hash, tips });
     }
 
-    /// The ways to the subtrees to ask for.
-    fn lacking(&self) -> impl Iterator<Item = Path> + '_ {
-        self.wanted.keys().cloned()
+    /// Has the subtree `twig` at `way` as `own` does, or as what it took
+    /// before, or else wants it.
+    fn want(&mut self, way: Path, twig: Twig, own: &impl Owns) {
+        let found = if own.holds(&twig) {
+            Found::Own(twig)
+        } else if let Some(leaves) = self.spare.take(&twig) {
+            Found::Taken(twig, leaves)
+        } else {
+            let tips = own.tips(&twig).into_iter().chain(self.spare.tips(&twig));
+            let tips = Tips::of(tips);
+            let hash = twig.hash();
+            let _new = self.wanted.insert(way, Wanted { hash, tips });
+            return;
+        };
+        let _new = self.found.insert(way, found);
     }
 
-    /// Takes in `twigs`, if they make the one wanted at `way`, of which
-    /// `own` says which the replica's own tree has. Says whether they do.
-    fn twigs(&mut self, way: &Path, twigs: Vec<Twig>, own: impl Fn(&Twig) -> bool) -> bool {
-        let wanted = self.wanted.get(way).copied();
-        let made = Twig::unfold(&twigs).filter(|(hash, _)| wanted == Some(*hash));
-        let Some((_, ways)) = made else {
+    /// The ways to the subtrees to ask for, and what it has of each.
+    fn lacking(&self) -> impl Iterator<Item = (Path, Tips)> + '_ {
+        let wanted = self.wanted.iter();
+        wanted.map(|(way, wanted)| (way.clone(), wanted.tips.clone()))
+    }
+
+    /// Takes in `portions`, if they make the one wanted at `way`, of which
+    /// `own` has some. Says whether they do.
+    fn portions(&mut self, way: &Path, portions: Vec<Portion>, own: &impl Owns) -> bool {
+        let Some(pieces) = pieces(portions) else {
             return false;
         };
+        // The one it asked for by its hash alone tells it nothing.
+        if matches!(pieces[..], [(_, None)]) {
+            return false;
+        }
+        let twigs: Vec<Twig> = pieces.iter().map(|(twig, _)| twig.clone()).collect();
+        let hash = Twig::root(&twigs);
+        if hash.is_none() || self.wanted.get(way).map(|wanted| wanted.hash) != hash {
+            return false;
+        }
         let _found = self.wanted.remove(way);
-        for (twig, below) in twigs.into_iter().zip(&ways) {
+        let ways = Twig::unfold(&twigs).map_or_else(|| vec![Path::TOP], |(_, ways)| ways);
+        for ((twig, leaves), below) in pieces.into_iter().zip(&ways) {
             let way = way.then(below);
-            if own(&twig) {
-                let _new = self.found.insert(way, Found::Own(twig));
+            if let Some(leaves) = leaves {
+                let taken = Found::Taken(twig, self.spare.spool.keep(leaves));
+                let _new = self.found.insert(way, taken);
             } else {
-                self.want(way, twig.hash());
+                self.want(way, twig, own);
             }
         }
         true
     }
 
-    /// Takes in `leaves`, if they are those of the subtree wanted at
-    /// `way`. Says whether they are.
-    fn leaves(&mut self, way: &Path, leaves: StateLeaves) -> bool {
-        let wanted = self.wanted.get(way).copied();
-        let made = Twig::over(&leaves, Fielded::named).filter(|twig| wanted == Some(twig.hash()));
-        let Some(twig) = made else {
-            return false;
-        };
-        let _found = self.wanted.remove(way);
-        let taken = Found::Taken(twig.hash(), self.spare.spool.keep(leaves));
-        let _new = self.found.insert(way.clone(), taken);
-        true
-    }
-
     /// Wants each that its own tree had and, as `own` says, has no more:
     /// it went on meanwhile.
-    fn check(&mut self, own: impl Fn(&Twig) -> bool) {
+    fn check(&mut self, own: &impl Owns) {
         let gone = self.found.iter().filter_map(|(way, found)| match found {
-            Found::Own(twig) if !own(twig) => Some((way.clone(), twig.hash())),
+            Found::Own(twig) if !own.holds(twig) => Some((way.clone(), twig.clone())),
             Found::Own(_) | Found::Taken(..) => None,
         });
-        for (way, hash) in gone.collect::<Vec<_>>() {
+        for (way, twig) in gone.collect::<Vec<_>>() {
             let _stale = self.found.remove(&way);
-            self.want(way, hash);
+            self.want(way, twig, own);
         }
     }
 
@@ -139,12 +179,30 @@ impl Keys {
     /// What it took.
     fn into_spare(mut self) -> Spare {
         let taken = self.found.into_values().filter_map(|found| match found {
-            Found::Taken(hash, leaves) => Some((hash, leaves)),
+            Found::Taken(twig, leaves) => Some((twig.first().to_vec(), (twig, leaves))),
             Found::Own(_) => None,
         });
         self.spare.held.extend(taken);
         self.spare
     }
+}
+
+/// `portions` as small subtrees, side by side, each with its leaves if they
+/// came: `None` when some are no leaves.
+fn pieces(portions: Vec<Portion>) -> Option<Vec<(Twig, Option<StateLeaves>)>> {
+    let mut pieces = Vec::new();
+    for portion in portions {
+        match portion {
+            Portion::Twig(twig) => pieces.push((twig, None)),
+            Portion::Leaves(leaves) => {
+                for run in cut(&leaves, |(label, _)| label, |run| run.len() <= RUN) {
+                    let twig = Twig::over(run, Fielded::named)?;
+                    pieces.push((twig, Some(run.to_vec())));
+                }
+            }
+        }
+    }
+    Some(pieces)
 }
 
 /// The state at a certified checkpoint, as far as the replica took it
@@ -211,7 +269,7 @@ impl<C> Catchup<C> {
     fn parts(&self) -> impl Iterator<Item = Part> + '_ {
         let first = self.manifest.is_none().then_some(Part::Manifest);
         let chunks = self.lacking().map(|(index, _)| Part::Chunk(index));
-        let keys = self.keys.lacking().map(Part::Keys);
+        let keys = self.keys.lacking().map(|(way, tips)| Part::Keys(way, tips));
         first.into_iter().chain(chunks).chain(keys)
     }
 
@@ -244,7 +302,7 @@ impl<C> Catchup<C> {
             let _asked = self.asked.remove(&Part::Manifest);
             // A tree of no keys has no subtree to ask for.
             if Twig::root(&[]) != Some(manifest.keys()) {
-                self.keys.want(Path::TOP, manifest.keys());
+                self.keys.start(manifest.keys());
             }
             self.manifest = Some(manifest);
         }
@@ -275,35 +333,26 @@ impl<C> Catchup<C> {
         named
     }
 
-    /// Takes in `twigs`, if they make the subtree `way` leads to over the
-    /// keys of the state at `height`, and says whether they did. Those its
-    /// own tree has, `own` says.
-    pub(crate) fn twigs(
+    /// Takes in `portions`, if they make the subtree `way` leads to over the
+    /// keys of the state at `height`, and says whether they did. `own` has
+    /// what its own tree does.
+    pub(crate) fn portions(
         &mut self,
         (height, way): (Height, Path),
-        twigs: Vec<Twig>,
-        own: impl Fn(&Twig) -> bool,
+        portions: Vec<Portion>,
+        own: &impl Owns,
     ) -> bool {
-        let named = height == self.height() && self.keys.twigs(&way, twigs, own);
+        let named = height == self.height() && self.keys.portions(&way, portions, own);
         if named {
-            let _asked = self.asked.remove(&Part::Keys(way));
-        }
-        named
-    }
-
-    /// Takes in `leaves`, if they are those of the subtree `way` leads to
-    /// over the keys of the state at `height`, and says whether they were.
-    pub(crate) fn leaves(&mut self, (height, way): (Height, Path), leaves: StateLeaves) -> bool {
-        let named = height == self.height() && self.keys.leaves(&way, leaves);
-        if named {
-            let _asked = self.asked.remove(&Part::Keys(way));
+            let is_it = |part: &Part| matches!(part, Part::Keys(at, _) if *at == way);
+            self.asked.retain(|part| !is_it(part));
         }
         named
     }
 
     /// The certificate and the state it certifies, once every part is in,
     /// and its own tree has what it had, as `own` says; or else itself.
-    pub(crate) fn finish(mut self, own: impl Fn(&Twig) -> bool) -> Result<(C, Haul), Box<Self>> {
+    pub(crate) fn finish(mut self, own: &impl Owns) -> Result<(C, Haul), Box<Self>> {
         if self.parts().next().is_some() {
             return Err(Box::new(self));
         }
@@ -329,12 +378,15 @@ impl<C> Catchup<C> {
 #[cfg(test)]
 mod tests {
     use oleaph_consensus::NodeId;
-    use oleaph_crypto::merkle::{Path, Twig};
-    use oleaph_storage::{Fielded, Mend, StateLeaves};
+    use oleaph_crypto::merkle::{Digest, Path, Tree, Twig};
+    use oleaph_storage::{
+        Command, Fielded, FieldedState, Housing as _, Mend, Retention, StateLeaves, Stock, Version,
+        WriteBatch,
+    };
 
-    use super::{Catchup, Spare, WINDOW};
+    use super::{Catchup, RUN, Spare, WINDOW};
     use crate::checkpoint::{Framed, Height, Manifest, Milestone, Part};
-    use crate::replica::Haul;
+    use crate::replica::{Haul, Larder, Owns, Portion};
 
     /// The manifest of `chunks`.
     fn manifest(chunks: &[Vec<u8>]) -> Manifest {
@@ -412,7 +464,7 @@ mod tests {
                 "only missing ones"
             );
         }
-        let (certified, haul) = catchup.finish(|_| false).unwrap();
+        let (certified, haul) = catchup.finish(&none).unwrap();
         assert_eq!(certified, "certified", "the certificate");
         assert_eq!(haul.framed(), Framed::frame(&chunks).unwrap(), "the state");
         assert_eq!(haul.parts().count(), 0, "no keys");
@@ -422,17 +474,32 @@ mod tests {
     fn it_finishes_only_with_every_chunk() {
         let (chunks, (certificate, named)) = state();
         let catchup = Catchup::new(certificate, named, Spare::default());
-        let Err(mut catchup) = catchup.finish(|_| false) else {
+        let Err(mut catchup) = catchup.finish(&none) else {
             panic!("no manifest yet");
         };
         assert!(catchup.manifest(Height::new(9), manifest(&chunks)), "taken");
         assert!(catchup.chunk(Height::new(9), 0, chunks[0].clone()), "one");
-        assert!(catchup.finish(|_| false).is_err(), "one chunk is not all");
+        assert!(catchup.finish(&none).is_err(), "one chunk is not all");
     }
 
     /// The parts of `haul`, all of which can be read.
     fn parts(haul: &Haul) -> Vec<Mend> {
         haul.parts().map(Result::unwrap).collect()
+    }
+
+    /// It has nothing.
+    fn none(_: &Twig) -> bool {
+        false
+    }
+
+    /// Each by its hash.
+    fn by_hash(twigs: &[Twig]) -> Vec<Portion> {
+        twigs.iter().cloned().map(Portion::Twig).collect()
+    }
+
+    /// The leaves, all in one.
+    fn whole_of(leaves: StateLeaves) -> Vec<Portion> {
+        vec![Portion::Leaves(leaves)]
     }
 
     const HEIGHT: Height = Height::new(9);
@@ -474,7 +541,7 @@ mod tests {
     fn ways<C>(catchup: &mut Catchup<C>) -> Vec<Path> {
         let asks = catchup.asks(&[NodeId::new(1)]);
         let ways = asks.into_iter().map(|(_, part)| match part {
-            Part::Keys(way) => way,
+            Part::Keys(way, _) => way,
             Part::Manifest | Part::Chunk(_) => panic!("it has the rest"),
         });
         ways.collect()
@@ -488,39 +555,42 @@ mod tests {
         let (twigs, below) = cut(&whole, 4);
         let (others, _) = cut(&leaves(16, 2), 4);
         let top = || (HEIGHT, Path::TOP);
-        assert!(!catchup.twigs(top(), others, |_| false), "others");
-        assert!(!catchup.twigs(top(), Vec::new(), |_| false), "none");
+        assert!(!catchup.portions(top(), by_hash(&others), &none), "others");
+        assert!(!catchup.portions(top(), Vec::new(), &none), "none");
         let elsewhere = (Height::new(8), Path::TOP);
         assert!(
-            !catchup.twigs(elsewhere, twigs.clone(), |_| false),
+            !catchup.portions(elsewhere, by_hash(&twigs), &none),
             "height"
         );
         assert!(ways(&mut catchup).is_empty(), "still asked for");
         // The second its own tree has.
         let own = |twig: &Twig| *twig == twigs[1];
-        assert!(catchup.twigs(top(), twigs.clone(), own));
-        assert!(!catchup.twigs(top(), twigs.clone(), own), "once");
+        assert!(catchup.portions(top(), by_hash(&twigs), &own));
+        assert!(!catchup.portions(top(), by_hash(&twigs), &own), "once");
         let rest = [0, 2, 3].map(|at| below[at].clone());
         assert_eq!(ways(&mut catchup), rest, "those it lacks");
         let run = |at: usize| whole[at * 4..][..4].to_vec();
-        assert!(!catchup.leaves((HEIGHT, rest[0].clone()), run(2)), "others");
         assert!(
-            !catchup.leaves((HEIGHT, rest[0].clone()), Vec::new()),
+            !catchup.portions((HEIGHT, rest[0].clone()), whole_of(run(2)), &none),
+            "others"
+        );
+        assert!(
+            !catchup.portions((HEIGHT, rest[0].clone()), whole_of(Vec::new()), &none),
             "none"
         );
         let before = (Height::new(8), rest[0].clone());
-        assert!(!catchup.leaves(before, run(0)), "height");
+        assert!(!catchup.portions(before, whole_of(run(0)), &none), "height");
         // In any order.
         for at in [3, 0] {
-            assert!(catchup.leaves((HEIGHT, below[at].clone()), run(at)));
+            assert!(catchup.portions((HEIGHT, below[at].clone()), whole_of(run(at)), &none));
         }
-        let mut catchup = *catchup.finish(own).unwrap_err();
-        assert!(catchup.leaves((HEIGHT, below[2].clone()), run(2)));
+        let mut catchup = *catchup.finish(&own).unwrap_err();
+        assert!(catchup.portions((HEIGHT, below[2].clone()), whole_of(run(2)), &none));
         // Its own tree went on meanwhile.
-        let mut catchup = *catchup.finish(|_| false).unwrap_err();
+        let mut catchup = *catchup.finish(&none).unwrap_err();
         assert_eq!(ways(&mut catchup), [below[1].clone()], "it lacks it now");
-        assert!(catchup.leaves((HEIGHT, below[1].clone()), run(1)));
-        let ((), haul) = catchup.finish(|_| false).unwrap();
+        assert!(catchup.portions((HEIGHT, below[1].clone()), whole_of(run(1)), &none));
+        let ((), haul) = catchup.finish(&none).unwrap();
         let all: Vec<_> = (0..4).map(|at| Mend::Are(run(at))).collect();
         assert_eq!(parts(&haul), all, "in the order of the keys");
         assert_eq!(
@@ -535,10 +605,10 @@ mod tests {
         let (twigs, below) = cut(&whole, 8);
         let own = |twig: &Twig| *twig == twigs[0];
         let mut catchup = taking(&whole, Spare::default());
-        assert!(catchup.twigs((HEIGHT, Path::TOP), twigs.clone(), own));
+        assert!(catchup.portions((HEIGHT, Path::TOP), by_hash(&twigs), &own));
         let rest = whole[8..].to_vec();
-        assert!(catchup.leaves((HEIGHT, below[1].clone()), rest.clone()));
-        let ((), haul) = catchup.finish(own).unwrap();
+        assert!(catchup.portions((HEIGHT, below[1].clone()), whole_of(rest.clone()), &none));
+        let ((), haul) = catchup.finish(&own).unwrap();
         assert_eq!(
             parts(&haul),
             [Mend::Stay(vec![0], vec![7]), Mend::Are(rest)]
@@ -550,17 +620,126 @@ mod tests {
         let mut before = leaves(16, 1);
         let (twigs, below) = cut(&before, 8);
         let mut catchup = taking(&before, Spare::default());
-        assert!(catchup.twigs((HEIGHT, Path::TOP), twigs, |_| false));
+        assert!(catchup.portions((HEIGHT, Path::TOP), by_hash(&twigs), &none));
         for (way, run) in below.iter().zip(before.chunks(8)) {
-            assert!(catchup.leaves((HEIGHT, way.clone()), run.to_vec()));
+            assert!(catchup.portions((HEIGHT, way.clone()), whole_of(run.to_vec()), &none));
         }
         let spare = catchup.into_spare();
         assert_eq!(spare.held.len(), 2);
         before[15].1 = wrote(2);
         let (now, there) = cut(&before, 8);
         let mut again = taking(&before, spare);
-        assert!(again.twigs((HEIGHT, Path::TOP), now, |_| false));
+        assert!(again.portions((HEIGHT, Path::TOP), by_hash(&now), &none));
         assert_eq!(ways(&mut again), [there[1].clone()], "what changed");
         assert_eq!(again.into_spare().held.len(), 2, "still at hand");
+    }
+
+    /// A replica's own keys.
+    struct Own(Tree);
+
+    impl Own {
+        fn of(leaves: &StateLeaves) -> Self {
+            let mut tree = Tree::new();
+            for (label, content) in leaves {
+                let _new = tree.insert(label, Fielded::named(content).unwrap());
+            }
+            Self(tree)
+        }
+    }
+
+    impl Owns for Own {
+        fn holds(&self, twig: &Twig) -> bool {
+            let held = self.0.twigs((twig.first(), twig.last()), |_, _| false);
+            held.is_some_and(|held| held == [twig.clone()])
+        }
+
+        fn tips(&self, twig: &Twig) -> Vec<Digest> {
+            self.0.tips(twig.first(), twig.last())
+        }
+    }
+
+    /// The state with these keys, as one hands it out.
+    fn larder(dir: &std::path::Path, keys: &[(u32, u8)]) -> (Larder, StateLeaves) {
+        let mut state = FieldedState::on(Fielded::new(dir).unwrap(), Retention::default());
+        let batch = keys.iter().fold(WriteBatch::new(), |batch, (key, value)| {
+            batch.put(key.to_be_bytes(), vec![*value; 100])
+        });
+        let _applied = state.apply(Version::new(1), Command::Kv(batch)).unwrap();
+        let stock = Stock::of(&state.shelving().unwrap().write().unwrap());
+        let all = stock.leaves(b"k", b"l").unwrap();
+        let each: Vec<Twig> = all
+            .chunks(1)
+            .map(|leaf| Twig::over(leaf, Fielded::named).unwrap())
+            .collect();
+        (Larder::new(Twig::bundle(&each, 8), stock), all)
+    }
+
+    /// Takes all the keys that `from` has, and says how many leaves came.
+    fn take(catchup: &mut Catchup<()>, from: &Larder, own: &impl Owns) -> usize {
+        let mut came = Vec::new();
+        while let Some((_, part)) = catchup.asks(&[NodeId::new(1)]).pop() {
+            let Part::Keys(way, tips) = part else {
+                panic!("it has the rest");
+            };
+            let portions = from.help(&way, &tips).unwrap().unwrap();
+            came.extend(portions.iter().map(|portion| match portion {
+                Portion::Twig(_) => 0,
+                Portion::Leaves(leaves) => leaves.len(),
+            }));
+            assert!(catchup.portions((HEIGHT, way), portions, own));
+            catchup.again();
+        }
+        came.into_iter().sum()
+    }
+
+    #[test]
+    fn it_takes_only_what_is_near_a_key_that_changed() {
+        let [one, two, three] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let mut keys: Vec<(u32, u8)> = (0..2000).map(|key| (key * 7, 1)).collect();
+        let (_, before) = larder(one.path(), &keys);
+        // One in each part of the state, and one more.
+        for at in (0..2000).step_by(100) {
+            keys[at].1 = 2;
+        }
+        keys.push((20_000, 2));
+        let (next, leaves) = larder(two.path(), &keys);
+        let own = Own::of(&before);
+        let mut catchup = taking(&leaves, Spare::default());
+        let came = take(&mut catchup, &next, &own);
+        assert!((21..=21 * RUN).contains(&came), "{came}");
+        // It gives that up for a later one, and keeps what it took.
+        keys[1050].1 = 3;
+        let (later, last) = larder(three.path(), &keys);
+        let mut again = taking(&last, catchup.into_spare());
+        let more = take(&mut again, &later, &own);
+        assert!((1..=RUN).contains(&more), "{more}");
+        let ((), haul) = again.finish(&own).unwrap();
+        assert_eq!(haul.keys(), Own::of(&last).0.root());
+        let taken: usize = parts(&haul)
+            .iter()
+            .filter_map(|part| {
+                if let Mend::Are(some) = part {
+                    Some(some.len())
+                } else {
+                    None
+                }
+            })
+            .sum();
+        assert!((22..=22 * RUN).contains(&taken), "{taken}");
+        // One without any keys takes them all.
+        let mut fresh = taking(&last, Spare::default());
+        assert_eq!(take(&mut fresh, &later, &none), last.len());
+        assert_eq!(fresh.finish(&none).unwrap().1.keys(), haul.keys());
+    }
+
+    #[test]
+    fn what_it_asked_for_by_its_hash_alone_it_does_not_take() {
+        let whole = leaves(16, 1);
+        let mut catchup = taking(&whole, Spare::default());
+        assert_eq!(ways(&mut catchup), [Path::TOP]);
+        let root = Twig::over(&whole, Fielded::named).unwrap();
+        assert!(!catchup.portions((HEIGHT, Path::TOP), by_hash(&[root]), &none));
+        assert!(catchup.portions((HEIGHT, Path::TOP), whole_of(whole), &none));
+        assert!(ways(&mut catchup).is_empty(), "all of it");
     }
 }

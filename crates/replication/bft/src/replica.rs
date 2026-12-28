@@ -18,10 +18,10 @@ pub(crate) use self::ledger::Course;
 pub use self::ledger::{
     Allowance, KeysIn, Ledger, Parted, Settled, Share, Slack, Unwhole, reunite,
 };
-pub(crate) use self::ledger::{Haul, Load, Spool, Spooled, read_leaves, write_leaves};
+pub(crate) use self::ledger::{Haul, Load, Owns, Spool, Spooled};
 pub(crate) use self::ledger::{Rehearsed, Rehearsing};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
-pub(crate) use self::pieces::{FAN, Helping, Larder};
+pub(crate) use self::pieces::{Larder, Portion, read_leaves, write_leaves};
 pub(crate) use self::rules::apps::{Carried, Unbrought};
 pub use self::rules::apps::{Due, Handler, Letter, Posted, Turn};
 pub(crate) use self::rules::apps::{Sitting, given, statement};
