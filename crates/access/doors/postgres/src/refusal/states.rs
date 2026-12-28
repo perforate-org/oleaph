@@ -111,6 +111,7 @@ impl From<&SqlError> for State {
             SqlError::MissingEndpoint(_) => Self::NullValue,
             SqlError::UndirectedEdgeTable(_)
             | SqlError::NotLabel(_)
+            | SqlError::IntoQuery(_)
             | SqlError::Window {
                 why: Miswindow::NoFunction(_),
                 ..
@@ -122,7 +123,8 @@ impl From<&SqlError> for State {
             SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
                 Self::BadPosition
             }
-            SqlError::Type { .. } | SqlError::NoWindow(_) => Self::NoSetting,
+            SqlError::Type { .. } | SqlError::NoType(_) | SqlError::NoWindow(_) => Self::NoSetting,
+            SqlError::LabelTwice(_) => Self::Unique,
             SqlError::Copy(_) | SqlError::Sequence(_) => Self::BadSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
@@ -137,22 +139,34 @@ impl From<&SqlError> for State {
 impl From<&Undeclared> for State {
     fn from(why: &Undeclared) -> Self {
         match why {
-            Undeclared::Exists(_) | Undeclared::SequenceExists(_) => Self::DuplicateTable,
-            Undeclared::Missing(_) | Undeclared::NoSequence(_) | Undeclared::Unnumbered => {
-                Self::UndefinedTable
+            Undeclared::Exists(_) | Undeclared::SequenceExists(_) | Undeclared::ViewExists(_) => {
+                Self::DuplicateTable
             }
+            Undeclared::Missing(_)
+            | Undeclared::NoSequence(_)
+            | Undeclared::NoIndex(_)
+            | Undeclared::NoView(_)
+            | Undeclared::Unnumbered => Self::UndefinedTable,
             Undeclared::ColumnExists(_) => Self::DuplicateColumn,
             Undeclared::NoColumn(_) => Self::UndefinedColumn,
             Undeclared::Kept(_)
             | Undeclared::Needed(_)
             | Undeclared::Occupied(_)
             | Undeclared::Referred(..)
-            | Undeclared::Numbering(_) => Self::Depended,
+            | Undeclared::Numbering(_)
+            | Undeclared::Typed(..)
+            | Undeclared::Viewed(_) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
-            Undeclared::KeyExists(_) => Self::DuplicateObject,
-            Undeclared::NoKey(_) => Self::NoSetting,
-            Undeclared::Keyed(_) | Undeclared::Nullable(_) => Self::InvalidTable,
+            Undeclared::KeyExists(_) | Undeclared::TypeExists(_) | Undeclared::LabelExists(_) => {
+                Self::DuplicateObject
+            }
+            Undeclared::NoLabel(_) => Self::BadSetting,
+            Undeclared::NoType(_) | Undeclared::NoKey(_) => Self::NoSetting,
+            Undeclared::Keyed(_) | Undeclared::Nullable(_) | Undeclared::Reshaped(_) => {
+                Self::InvalidTable
+            }
+            Undeclared::Endless(_) => Self::Recursion,
             Undeclared::Laid(_) => Self::Unsupported,
             _ => Self::WrongObject,
         }
@@ -250,6 +264,7 @@ impl From<Why> for State {
             Why::Fixed(_) => Self::Generated,
             Why::Ends | Why::Leaving | Why::Unmatched(_) | Why::Named(_) => Self::ForeignKey,
             Why::Unmet(_) => Self::Check,
+            Why::Unlabelled(_) => Self::Unreadable,
             _ => Self::Internal,
         }
     }
@@ -397,6 +412,8 @@ mod tests {
             (SqlError::UngroupedColumn(some()), State::Ungrouped),
             (SqlError::Grouping, State::Ungrouped),
             (SqlError::NoWindow(some()), State::NoSetting),
+            (SqlError::NoType(some()), State::NoSetting),
+            (SqlError::LabelTwice(some()), State::Unique),
             (SqlError::Position(some()), State::BadPosition),
             (SqlError::Plan(planned()), State::Unsupported),
             (SqlError::SchemaStatement, State::Syntax),
@@ -417,11 +434,20 @@ mod tests {
             (Undeclared::Occupied(name()), State::Depended),
             (Undeclared::Busy(name()), State::Busy),
             (Undeclared::KeyExists(name()), State::DuplicateObject),
+            (Undeclared::TypeExists(name()), State::DuplicateObject),
+            (Undeclared::LabelExists("a".into()), State::DuplicateObject),
+            (Undeclared::NoType(name()), State::NoSetting),
+            (Undeclared::NoLabel("a".into()), State::BadSetting),
             (Undeclared::NoKey(name()), State::NoSetting),
             (Undeclared::Keyed(name()), State::InvalidTable),
             (Undeclared::Nullable(name()), State::InvalidTable),
             (Undeclared::Laid(name()), State::Unsupported),
             (Undeclared::Foreign(1), State::WrongObject),
+            (Undeclared::ViewExists(name()), State::DuplicateTable),
+            (Undeclared::NoView(name()), State::UndefinedTable),
+            (Undeclared::Viewed(name()), State::Depended),
+            (Undeclared::Reshaped(name()), State::InvalidTable),
+            (Undeclared::Endless(name()), State::Recursion),
         ]);
         let missing = Uncataloged::Undeclared(Undeclared::Missing(name()));
         all([(Unanswered::Catalog(missing), State::UndefinedTable)]);
@@ -498,6 +524,7 @@ mod tests {
             (Why::Ends, State::ForeignKey),
             (Why::Leaving, State::ForeignKey),
             (Why::Unmet(0), State::Check),
+            (Why::Unlabelled(property), State::Unreadable),
             (Why::Value(property, NotStored::Null), State::NullValue),
             (
                 Why::Value(property, NotStored::OutOfRange),
