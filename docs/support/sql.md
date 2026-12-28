@@ -209,14 +209,14 @@ unknown one is refused with `0A000`.
 | `USING btree` and `USING hash`, which make the same index | yes | `CREATE INDEX ON person USING btree (age)` `CREATE INDEX ON person USING hash (age)` |
 | `USING gin`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING brin (age)` |
 | `CREATE SEQUENCE`, `nextval`, `setval` | yes | `CREATE SEQUENCE nr; SELECT nextval('nr'), setval('nr', 10)` |
-| `CREATE VIEW` | no | `CREATE VIEW old AS SELECT * FROM person` |
+| `CREATE VIEW` | yes | `CREATE VIEW old AS SELECT * FROM person WHERE age > 30; SELECT name FROM old` `CREATE OR REPLACE VIEW old AS SELECT name FROM person; DROP VIEW old` |
 | `CREATE MATERIALIZED VIEW` | no | `CREATE MATERIALIZED VIEW old AS SELECT * FROM person` |
-| `CREATE TYPE … AS ENUM` | no | `CREATE TYPE mood AS ENUM ('ok', 'bad')` |
+| `CREATE TYPE … AS ENUM` | yes | `CREATE TYPE mood AS ENUM ('ok', 'bad'); CREATE TABLE day (at DATE PRIMARY KEY, how mood)` `CREATE TYPE mood AS ENUM ('ok'); ALTER TYPE mood ADD VALUE 'bad'` |
 | `CREATE DOMAIN` | no | `CREATE DOMAIN age AS INT CHECK (VALUE > 0)` |
 | `CREATE SCHEMA` | no | `CREATE SCHEMA shop` |
 | `CREATE TRIGGER` | no | `CREATE TRIGGER t BEFORE INSERT ON person EXECUTE FUNCTION f()` |
 | `CREATE EXTENSION` | no | `CREATE EXTENSION pgcrypto` |
-| `COMMENT ON` | no | `COMMENT ON TABLE person IS 'people'` |
+| `COMMENT ON` | yes | `COMMENT ON TABLE person IS 'people'` `COMMENT ON COLUMN person.age IS 'in years'` |
 | Partitions | no | `CREATE TABLE m (id INT, at DATE) PARTITION BY RANGE (at)` |
 | Row security | no | `ALTER TABLE person ENABLE ROW LEVEL SECURITY` |
 | `GRANT` and `REVOKE` | yes | `GRANT SELECT ON person TO PUBLIC` `GRANT INSERT, UPDATE (age), DELETE ON person TO PUBLIC` `REVOKE SELECT ON person FROM PUBLIC` |
