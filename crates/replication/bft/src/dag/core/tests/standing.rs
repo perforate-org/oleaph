@@ -5,7 +5,9 @@ use super::*;
 #[test]
 fn a_member_sent_blocks_of_rounds_far_past_its_dag_is_behind_until_it_takes_them_in() {
     let mut network = Network::new(Weather { seed: 5, lost: 0 }, &[4]);
-    network.run(40);
+    // It leads the last round: they have waited for it in vain, and so
+    // does it, once it holds all of theirs.
+    network.run(46);
     let mut blocks: Vec<Block> = network
         .seats
         .iter()
@@ -111,8 +113,8 @@ fn a_member_that_comes_back_under_load_leaves_the_others_writing_and_none_laden(
     network.honest += 1;
     heights(&mut network, 11..=16);
     for seat in &network.seats {
-        let last = seat.committed.iter().filter_map(Subdag::height).max();
-        assert_eq!(last, Some(Height::new(16)), "member {}", seat.core.node());
+        let last = seat.ran.last().map(|run| run[0]);
+        assert_eq!(last, Some(16), "member {}", seat.core.node());
     }
     // With nothing more to commit, no block it holds or let go keeps a
     // member from resting.

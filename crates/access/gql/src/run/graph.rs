@@ -175,6 +175,11 @@ pub enum Distance {
     Far,
 }
 
+/// How many `vertices` there are.
+pub(crate) fn counted(vertices: &[GlobalVertexId]) -> u64 {
+    u64::try_from(vertices.len()).unwrap_or(u64::MAX)
+}
+
 /// A graph as of one moment, and the keys beside it, however they are
 /// read.
 ///
@@ -210,6 +215,21 @@ pub trait Graph: Sync {
         &self,
         label: Option<NodeLabel>,
     ) -> impl Future<Output = Result<Vec<GlobalVertexId>, Self::Error>> + Send;
+
+    /// How many vertices there are: those that carry `label`, or all of them
+    /// without one.
+    fn count(
+        &self,
+        label: Option<NodeLabel>,
+    ) -> impl Future<Output = Result<u64, Self::Error>> + Send {
+        async move { Ok(counted(&self.vertices(label).await?)) }
+    }
+
+    /// Whether whoever reads an edge here is told of it wherever its other end
+    /// lies: then no vertex there has yet to be looked at for that.
+    fn sees_every_end(&self) -> bool {
+        true
+    }
 
     /// What it has of its indexes in each of `stretches`, in their order.
     fn listing(

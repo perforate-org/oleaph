@@ -33,6 +33,7 @@ pub mod founding;
 pub mod lineage;
 pub mod proposal;
 pub mod registration;
+pub(crate) mod registries;
 pub mod restore;
 pub mod rewind;
 pub mod votes;

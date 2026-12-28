@@ -32,6 +32,7 @@ In a command, `…` stands for the options that you already start the node with.
 | Page | About |
 | --- | --- |
 | [HTTPS](https.md) | taking browsers with or without a proxy in front |
+| [Protection](protection.md) | what a node lets a crowd or an attacker take of it |
 | [The console in a browser](browser.md) | seeing nodes, shards and committees, and who may |
 | [Backup and restore](backup.md) | going back to any moment of the last days |
 | [Copies outside the cluster](copies.md) | long-term copies on S3, Filecoin or a disk |
@@ -45,5 +46,6 @@ In a command, `…` stands for the options that you already start the node with.
 | [Architecture](architecture.md) | consensus, transactions, guarantees, checks, and where the code is |
 | [Specifications](../specs/README.md) | models of the protocols, in Quint |
 | [Proofs](../verus/README.md) | what Verus proves |
+| [What backs the promises](promises.md) | which of these pages' promises are proved, checked or tested |
 | [Proof of the consensus](../lean/README.md) | what Lean proves of the `bft` consensus |
 | [Breaking real nodes](../outside/README.md) | tests from outside |

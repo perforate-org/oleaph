@@ -476,6 +476,8 @@ fn a_script_answers_in_its_receipt() {
     );
 }
 
+//= docs/bft.md#other-lines
+//# Once there is such a line, only the principals these lines name may write.
 #[test]
 fn only_a_writer_writes_and_a_forgery_leaves_no_trace() {
     let command = Command::Kv(WriteBatch::new().put("a", "1")).encode();
