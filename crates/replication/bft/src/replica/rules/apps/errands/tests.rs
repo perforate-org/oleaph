@@ -1,8 +1,8 @@
 use oleaph_data::{Format, unmarked};
-use oleaph_shard::Applied;
+use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{Abort, Call, Command, Deadline, Digest, Install, Outcome, WriteBatch};
 
-use super::super::super::fixture::{ANEW, called, installed, shop};
+use super::super::super::fixture::{ANEW, called, controlled, install, installed, shop};
 use crate::fixture::{Tick, committee, tick, vouchers};
 use crate::replica::ledger::{Ledger, Settled};
 use crate::view::Time;
@@ -101,11 +101,13 @@ fn told(ledger: &mut Ledger, nonce: u8, install: Install) -> Outcome {
 
 #[test]
 fn the_members_rewrite_what_an_app_keeps_while_there_is_some() {
-    let mut ledger = installed();
+    let mut ledger = controlled(Ledger::new(ShardState::default()));
+    // Before the app is there, which alone writes there from then on.
     let entries = (0..40).fold(WriteBatch::new(), |batch, number| {
         batch.put(format!("app/shop/m{number:02}"), b"a".to_vec())
     });
-    let _put = ledger.apply(&tick(1, vec![Command::Kv(entries)]), &vouchers());
+    let _put = ledger.apply(&tick(0, vec![Command::Kv(entries)]), &vouchers());
+    let _installed = ledger.apply(&tick(1, vec![install()]), &vouchers());
     let anew = Install::App {
         app: shop(),
         body: ANEW.to_vec(),

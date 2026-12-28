@@ -3,7 +3,7 @@
 use oleaph_data::{Format, Map};
 use oleaph_storage::{
     AppName, Command, Digest, Editions, Install, KvState, Outcome, Snag, Sure as _, Version,
-    WriteBatch, Writing,
+    WriteBatch, Writing, keep_module,
 };
 
 use super::{GUEST, interpreting};
@@ -35,23 +35,25 @@ fn apply(state: &mut KvState, version: u64, command: Command) {
 /// that of the change 4 now.
 fn switched(entries: &[(Vec<u8>, &[u8])]) -> KvState {
     let mut state = KvState::default();
-    let install = Install::App {
-        app: shop(),
-        body: GUEST.to_vec(),
-    };
-    apply(&mut state, 1, Command::Install(install));
+    // Before the app is there, which alone writes there from then on.
     let batch = entries
         .iter()
         .fold(WriteBatch::new(), |batch, (key, value)| {
             batch.put(of_shop(key), value.to_vec())
         });
-    apply(&mut state, 2, Command::Kv(batch));
-    let install = Install::Versions {
-        app: shop(),
-        editions: Editions::new(Digest::component(GUEST))
-            .writes(Writing::begun(Format::new(4), 1).switched(Format::new(4))),
+    apply(&mut state, 1, Command::Kv(batch));
+    keep_module(Digest::component(GUEST), GUEST.to_vec().into());
+    let runs = |writing| {
+        let editions = Editions::new(Digest::component(GUEST)).writes(writing);
+        let app = shop();
+        Command::Install(Install::Versions { app, editions })
     };
-    apply(&mut state, 3, Command::Install(install));
+    apply(&mut state, 2, runs(Writing::FIRST));
+    apply(
+        &mut state,
+        3,
+        runs(Writing::FIRST.stamped().switched(Format::new(4))),
+    );
     state
 }
 
