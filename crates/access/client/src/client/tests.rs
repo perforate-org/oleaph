@@ -905,6 +905,23 @@ fn a_call_no_leader_answers_gives_up() {
 }
 
 #[test]
+fn nodes_that_do_not_answer_are_not_waited_for_each_round() {
+    let nodes = Nodes::new(
+        &[
+            (1, Node::Down),
+            (2, Node::Loses),
+            (3, Node::Follows(None)),
+            (4, Node::Follows(None)),
+        ],
+        registry(&[Shard::first()]),
+    );
+    let client = client(nodes, &[1, 2, 3, 4]);
+    assert_eq!(begin(&client, ShardId::FIRST), None, "nobody leads");
+    let calls = client.reach.calls();
+    assert!(calls.starts_with(&[1, 2, 3, 4, 3, 4, 1]), "{calls:?}");
+}
+
+#[test]
 fn a_leader_named_that_the_client_cannot_reach_is_skipped() {
     let nodes = Nodes::new(
         &[(1, Node::Follows(Some(node(8)))), (2, Node::Leads)],
