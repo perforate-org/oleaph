@@ -53,7 +53,7 @@ const MOST_STEPS: usize = 256;
 
 /// Where a space that shares a shard is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Home {
+pub struct Home {
     tenant: Tenant,
     /// The shard that holds it, with others.
     shard: ShardId,
@@ -481,7 +481,7 @@ pub(super) type At = (BTreeSet<NodeId>, Version);
 
 /// What finding, opening, moving and erasing spaces that share shards asks of
 /// the client.
-pub(super) trait Lodges: Shards {
+pub trait Lodges: Shards {
     /// The directory it was given, if any.
     fn directory(&self) -> Option<ShardId>;
 
@@ -545,7 +545,8 @@ pub(super) trait Lodges: Shards {
 
 /// A client that finds, opens and erases spaces that share shards, in the
 /// directory it was given.
-pub(super) struct Lodging<'client, C> {
+#[derive(Debug)]
+pub struct Lodging<'client, C> {
     client: &'client C,
 }
 
@@ -684,21 +685,30 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         }
     }
 
-    /// Opens the space named `name`, as the client's own `open` tells.
-    pub(super) async fn open(&self, name: &SpaceName) -> Result<SpaceId, Unopened> {
+    /// Opens a space named `name` that shares a shard with others, as
+    /// this client's signer's, and has its shard hold it: its id here, which
+    /// may be read and written at once. One this signer opened before under
+    /// the name is told as if it were new.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; after [`Unopened::Pending`] or [`Unopened::Unanswered`]
+    /// it may be open still, and asking again tells.
+    pub async fn open(&self, name: &SpaceName) -> Result<SpaceId, Unopened> {
         let (directory, owner) = self.owned()?;
         let ask = Ask::Open(name.clone());
         let home = self.opened(directory, (name, owner), &ask).await?;
         Ok(self.client.house(name, home)?)
     }
 
-    /// Opens the space named `name` for `owner`, as the client's own
-    /// `open_for` tells.
-    pub(super) async fn open_for(
-        &self,
-        name: &SpaceName,
-        owner: Principal,
-    ) -> Result<(), Unopened> {
+    /// Opens a space named `name` that shares a shard with others for
+    /// `owner`, whose it then is, and has its shard hold it. One that `owner`
+    /// has under the name is told as if it were new.
+    ///
+    /// # Errors
+    ///
+    /// As [`open`](Self::open).
+    pub async fn open_for(&self, name: &SpaceName, owner: Principal) -> Result<(), Unopened> {
         let (directory, _) = self.owned()?;
         let ask = Ask::OpenFor(name.clone(), owner);
         let _home = self.opened(directory, (name, owner), &ask).await?;
@@ -725,9 +735,14 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         Ok(Home::new(tenant, listed.shard()))
     }
 
-    /// Moves the space named `name` to the shard `to`, as the client's
-    /// own `rehouse` tells.
-    pub(super) async fn rehouse(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
+    /// Moves the space named `name` to the shard `to`, which others
+    /// share, as this client's signer, a steward of the directory. It holds
+    /// the space there once this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    pub async fn rehouse(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
         let (directory, _) = self.owned()?;
         let listed = self.looked_up(name, None).await?;
         let (tenant, listed) = listed.ok_or(Unopened::Unnamed)?;
@@ -742,28 +757,41 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 Some(asked.ok_or(Unopened::Refused)?)
             }
         };
-        self.convey(directory, tenant, at).await
+        self.convey_at(directory, tenant, at).await
     }
 
-    /// Has the shard `to` hold the space named `name` alone, as the
-    /// client's own `reserve` tells.
-    pub(super) async fn reserve(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
+    /// Has the shard `to` hold the space named `name` alone from now on,
+    /// as this client's signer, a steward of the directory: a shard that
+    /// holds no other. It holds the space, with all it held elsewhere,
+    /// once this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    pub async fn reserve(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
         let (directory, _) = self.owned()?;
         let listed = self.looked_up(name, None).await?;
         let (tenant, listed) = listed.ok_or(Unopened::Unnamed)?;
         if listed.on_its_way().is_some() {
             // The directory asks nothing more of one that is on its way.
-            self.convey(directory, tenant, None).await?;
+            self.convey_at(directory, tenant, None).await?;
         }
         let asked = Ask::Reserve(tenant, to);
         let at = self.ask_directory(directory, &asked).await?;
         let at = at.ok_or(Unopened::Refused)?;
-        self.convey(directory, tenant, Some(at)).await
+        self.convey_at(directory, tenant, Some(at)).await
     }
 
-    /// Has a shard founded for the space named `name`, as the client's own
-    /// `found_for` tells.
-    pub(super) async fn found_for(
+    /// Has the directory ask the committee of the shard `beside` to found the
+    /// shard `new` on its nodes, for the space named `name` alone, as this
+    /// client's signer, a steward of the directory. The space moves there
+    /// once the nodes, whose operators have to let them, founded it, which this
+    /// does not wait for.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    pub async fn found_for(
         &self,
         name: &SpaceName,
         (new, beside): (ShardId, ShardId),
@@ -776,10 +804,21 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         at.map(drop).ok_or(Unopened::Refused)
     }
 
-    /// Brings `tenant` to where `directory` moves it, at version `at` or now,
-    /// as the client's own `convey` tells. One whose shard was gone may have come
-    /// there before: that shard says so first.
-    pub(super) async fn convey(
+    /// Brings `tenant`, which `directory` is moving, to where it goes, with
+    /// all it holds, whoever asked for the move. The shard there holds it once
+    /// this returns; one that moves nowhere stays.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    pub async fn convey(&self, directory: ShardId, tenant: Tenant) -> Result<(), Unopened> {
+        self.convey_at(directory, tenant, None).await
+    }
+
+    /// As [`convey`](Self::convey), of a move that `directory` tells of at version
+    /// `at` or now. One whose shard was gone may have come there before: that
+    /// shard says so first.
+    async fn convey_at(
         &self,
         directory: ShardId,
         tenant: Tenant,
@@ -815,9 +854,14 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         listed.ok_or(Unopened::Unanswered)
     }
 
-    /// Has `directory` lead `tenant` on to `heir`, as the client's own
-    /// `lead_on` tells.
-    pub(super) async fn lead_on(
+    /// Has `directory` lead `tenant` on to the shard `heir`, which goes on in
+    /// place of one it was on, was going to or left a copy on, by what
+    /// `heir` proves to have of it.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    pub async fn lead_on(
         &self,
         directory: ShardId,
         (tenant, heir): (Tenant, ShardId),
@@ -834,9 +878,14 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         led.map(drop).ok_or(Unopened::Refused)
     }
 
-    /// Has `heir` erase what it has of `strays`, as the client's own `clear`
-    /// tells.
-    pub(super) async fn clear(
+    /// Has `heir`, which goes on in place of another, erase what it has of
+    /// `strays`, one after another: spaces that `directory` knows to have nothing
+    /// there.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    pub async fn clear(
         &self,
         directory: ShardId,
         (heir, strays): (ShardId, &[Tenant]),
@@ -875,8 +924,14 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         self.errands(directory, (heir, place)).await
     }
 
-    /// Erases the space named `name`, as the client's own `erase` tells.
-    pub(super) async fn erase(&self, name: &SpaceName) -> Result<(), Unopened> {
+    /// Erases the space named `name`, which this client's signer opened,
+    /// and all it holds, for good. Its shard does so a little later, and the
+    /// name is free again after.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    pub async fn erase(&self, name: &SpaceName) -> Result<(), Unopened> {
         let (directory, owner) = self.owned()?;
         let listed = self.looked_up(name, None).await?;
         let (tenant, listed) = listed.ok_or(Unopened::Unnamed)?;
@@ -890,9 +945,14 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         Ok(())
     }
 
-    /// Tells the shard of the space named `name` that `paid` was paid for
-    /// it in all, as the client's own `pay` tells.
-    pub(super) async fn pay(&self, name: &SpaceName, paid: Credits) -> Result<(), Unopened> {
+    /// Tells the shard of the space named `name`, whose spaces pay
+    /// this client's signer, that `paid` was paid for it in all since it was
+    /// opened. Telling it the same again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    pub async fn pay(&self, name: &SpaceName, paid: Credits) -> Result<(), Unopened> {
         let _signs = self.client.writer().ok_or(Unopened::Unsigned)?;
         for pause in pauses() {
             let (tenant, listed) = self.placed(name).await?;
@@ -916,9 +976,14 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         Err(Unopened::Pending)
     }
 
-    /// The shard of the space named `name`, and what that keeps of it, as
-    /// the client's own `tenancy` tells.
-    pub(super) async fn tenancy(&self, name: &SpaceName) -> Result<(ShardId, Tenancy), Unopened> {
+    /// What the shard of the space named `name`, which others share,
+    /// keeps of it: what it used, what it holds and what was paid for it. And
+    /// which shard that is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    pub async fn tenancy(&self, name: &SpaceName) -> Result<(ShardId, Tenancy), Unopened> {
         for pause in pauses() {
             let (tenant, listed) = self.placed(name).await?;
             let shard = listed.shard();

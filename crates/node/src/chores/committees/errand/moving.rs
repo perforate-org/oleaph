@@ -4,14 +4,16 @@
 //! until the shard it goes to holds it, so that is not to wait for the
 //! [rounds](super::carry) of the committees. The member of the directory whose
 //! turn it is, which looks [often](EVERY), brings one it finds all the way, as
-//! a client that moves one does ([`Client::convey`]), beside the node's other
+//! a client that moves one does
+//! ([`Lodging::convey`](oleaph_client::Lodging::convey)), beside the node's other
 //! chores. One that did not get there it brings on when it looks next.
 //!
 //! Nor can the owner of a space whose shard is gone, until the directory leads
 //! the space on to the shard that goes on in place of that. So the same member has
-//! it do so first ([`Client::lead_on`]). Once it led all of them, it has the new shard
-//! erase what the archive held of those that had left or were erased since
-//! ([`Client::clear`]).
+//! it do so first ([`Lodging::lead_on`](oleaph_client::Lodging::lead_on)). Once it
+//! led all of them, it has the new shard erase what the archive held of those that
+//! had left or were erased since
+//! ([`Lodging::clear`](oleaph_client::Lodging::clear)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -144,7 +146,7 @@ async fn lead(client: &Client<Near, Wall>, replica: &BftReplica) {
         }
         let led = stream::iter(next).for_each_concurrent(AT_ONCE, |led| async move {
             // One that was not led on is tried when this node looks next.
-            let _led = client.lead_on(directory, led).await;
+            let _led = client.lodging().lead_on(directory, led).await;
         });
         led.await;
     }
@@ -163,7 +165,11 @@ async fn sweep(client: &Client<Near, Wall>, replica: &BftReplica, heir: ShardId)
             return Some(());
         };
         last = *end;
-        client.clear(directory, (heir, &absent)).await.ok()?;
+        client
+            .lodging()
+            .clear(directory, (heir, &absent))
+            .await
+            .ok()?;
     }
 }
 
@@ -174,7 +180,7 @@ async fn bring(client: &Client<Near, Wall>, replica: &BftReplica) {
     let mut tried = BTreeSet::new();
     while let Some(tenant) = next(replica, &mut tried).await {
         // One that did not get there goes on when this node looks next.
-        let _brought = client.convey(directory, tenant).await;
+        let _brought = client.lodging().convey(directory, tenant).await;
     }
 }
 
