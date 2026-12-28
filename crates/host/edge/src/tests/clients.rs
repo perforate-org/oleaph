@@ -27,7 +27,7 @@ const LONG: Duration = Duration::from_secs(10);
 struct Edge {
     addr: std::net::SocketAddr,
     certificate: CertifiedKey<KeyPair>,
-    serving: tokio::task::JoinHandle<()>,
+    serving: tokio::task::JoinHandle<std::convert::Infallible>,
 }
 
 impl Drop for Edge {
@@ -158,6 +158,18 @@ async fn a_client_that_begins_the_handshake_alone_is_let_go() {
     assert!(begun.read_u8().await.is_ok());
     assert!(!is_closed(&mut begun, Duration::from_secs(9)).await);
     assert!(is_closed(&mut begun, Duration::from_secs(9)).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_without_tls_that_never_ends_what_it_asks_is_let_go() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _serving = tokio::spawn(Entrance::plain(listener).each(told));
+    let mut slow = TcpStream::connect(addr).await.unwrap();
+    slow.write_all(b"GET / HTTP/1.1\r\nhost: a").await.unwrap();
+    // A proxy may keep a connection it does not use for two minutes.
+    assert!(!is_closed(&mut slow, Duration::from_secs(150)).await);
+    assert!(is_closed(&mut slow, Duration::from_secs(60)).await);
 }
 
 #[tokio::test(start_paused = true)]

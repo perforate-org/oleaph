@@ -32,6 +32,16 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Here, and not told each build, so that they share what they compile.
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  # Not optimized across crates: macOS on x64 takes most of the time
+  # there is without.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  # The oldest macOS there is for arm64.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+  # What aws-lc is assembled from on Windows, without its assembler.
+  AWS_LC_SYS_PREBUILT_NASM: "1"
 
 defaults:
   run:
@@ -56,35 +66,20 @@ jobs:
           - target: linux-x64-musl
             runner: ubuntu-24.04
             musl: x86_64-unknown-linux-musl
-            nodeless: true
           - target: linux-arm64-musl
             runner: ubuntu-24.04-arm
             musl: aarch64-unknown-linux-musl
-            nodeless: true
           - target: darwin-arm64
             runner: macos-15
           - target: darwin-x64
             runner: macos-15-intel
           - target: windows-x64
             runner: windows-2025
-          # Runs the node built for x64, as Windows does on arm64.
           - target: windows-arm64
             runner: windows-11-arm
-            nodeless: true
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     timeout-minutes: 90
-    env:
-      # Here, and not told each build, so that they share what they compile.
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-      # Not optimized across crates: macOS on x64 takes most of the time
-      # there is without.
-      CARGO_PROFILE_RELEASE_LTO: "false"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-      # The oldest macOS there is for arm64.
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-      # What aws-lc is assembled from on Windows, without its assembler.
-      AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
       # The sources as they are, also where they go into a package.
       - name: Check out as on every system
@@ -134,15 +129,12 @@ jobs:
         working-directory: crates/access/python
         run: |
           read -ra more <<< "$CROSS"
+          # Cargo shares nothing with a build that names its target, as that
+          # for Node does, unless this one names it too.
+          if [ -z "$CROSS" ]; then more=(--target "$(rustc --print host-tuple)"); fi
           pipx run --spec maturin==1.17.0 maturin build --release --locked --compatibility pypi --out wheels "${more[@]}"
         env:
           CROSS: ${{ matrix.musl && format('--target {0} --zig', matrix.musl) }}
-      # What the packages are tried against.
-      - name: Build the node
-        if: '!matrix.nodeless'
-        run: |
-          cargo build --release --locked -p oleaph-node
-          tar cf oleaph.tar -C target/release oleaph${{ runner.os == 'Windows' && '.exe' || '' }}
       # The other jobs test on Linux: this is where files differ most.
       - name: The disk crates' tests on Windows
         if: runner.os == 'Windows'
@@ -157,8 +149,44 @@ jobs:
           name: wheel-${{ matrix.target }}
           path: crates/access/python/wheels
           if-no-files-found: error
+
+  # What the packages are tried against. Beside them, as macOS on x64 takes
+  # too long for one after the other.
+  node:
+    name: build the node (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+            container: quay.io/pypa/manylinux_2_28_x86_64
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
+          - target: darwin-arm64
+            runner: macos-15
+          - target: darwin-x64
+            runner: macos-15-intel
+          - target: windows-x64
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install rustup
+        if: matrix.container
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: rustup toolchain install
+      - run: |
+          cargo build --release --locked -p oleaph-node
+          tar cf oleaph.tar -C target/release oleaph${{ runner.os == 'Windows' && '.exe' || '' }}
       - uses: actions/upload-artifact@v4
-        if: '!matrix.nodeless'
         with:
           name: node-${{ matrix.target }}
           path: oleaph.tar
@@ -200,7 +228,7 @@ jobs:
 
   try:
     name: try (${{ matrix.target }})
-    needs: pack
+    needs: [pack, node]
     strategy:
       fail-fast: false
       matrix:
@@ -217,6 +245,7 @@ jobs:
             runner: windows-2025
           - target: windows-arm64
             runner: windows-11-arm
+            # Windows runs what is built for x64 on arm64 too.
             node: windows-x64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
