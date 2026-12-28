@@ -208,6 +208,31 @@ impl Server {
         command
     }
 
+    /// A program that reads the log of `slot`, whose publication has its name.
+    pub(crate) fn reading(&self, slot: &str) -> Command {
+        let published = format!("publication_names={slot}");
+        let address = self.address("owner");
+        let mut command = self.command(
+            "pg_recvlogical",
+            [
+                "--start",
+                "--no-loop",
+                "-d",
+                &address,
+                "-S",
+                slot,
+                "-o",
+                "proto_version=1",
+                "-o",
+                &published,
+                "-f",
+                "/dev/null",
+            ],
+        );
+        let _same = command.stderr(Stdio::null());
+        command
+    }
+
     /// Waits until `condition` holds.
     pub(crate) fn until(&self, condition: &str) {
         self.tell(&format!(

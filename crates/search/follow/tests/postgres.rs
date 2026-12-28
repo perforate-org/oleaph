@@ -299,6 +299,44 @@ async fn a_table_that_is_altered_is_copied_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_slot_that_another_still_has_is_waited_for() {
+    let Some(server) = Server::start("") else {
+        return;
+    };
+    server.tell("CREATE TABLE t (id int PRIMARY KEY, name text);; INSERT INTO t VALUES (1, 'a')");
+    let shelf = Shelf::default();
+    let ours = source(&server, "");
+    let mut follower = Follower::new(&ours, &shelf);
+    let _following = follower
+        .until(|status| status.state == State::Following)
+        .await;
+    drop(follower);
+    let held = "(SELECT bool_or(active) FROM pg_replication_slots)";
+    server.until(&format!("NOT {held}"));
+    // Another reads the log, and does not leave yet.
+    let slot = server.ask("SELECT slot_name FROM pg_replication_slots");
+    let mut other = server.reading(&slot).spawn().unwrap();
+    server.until(held);
+    let mut next = Follower::new(&ours, &shelf);
+    server.tell("INSERT INTO t VALUES (2, 'b');; SELECT pg_sleep(1)");
+    assert_eq!(next.status.borrow().state, State::Starting);
+    other.kill().unwrap();
+    assert!(!other.wait().unwrap().success());
+    next.fill(&shelf, || rows(&server, NAMED)).await;
+    let _again = next.until(|status| status.state == State::Following).await;
+    drop(next);
+    server.until(&format!("NOT {held}"));
+    // One who stays is told of.
+    let mut staying = server.reading(&slot).spawn().unwrap();
+    server.until(held);
+    let error = Follower::new(&ours, &shelf).error().await;
+    assert!(error.contains(&slot), "{error}");
+    assert!(error.contains("55006"), "{error}");
+    staying.kill().unwrap();
+    assert!(!staying.wait().unwrap().success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn another_database_is_copied_and_the_one_before_is_told_of() {
     let Some(server) = Server::start("max_slot_wal_keep_size = 1GB") else {
         return;
