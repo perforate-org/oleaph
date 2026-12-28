@@ -62,9 +62,13 @@ fn a_node_tells_how_its_archiving_goes() {
         console.rounds_until("archive", |_| archive.exists() && sample(sent) > 0),
         "a round sends"
     );
-    // A file where the archive's folder was: nothing can be written.
-    std::fs::rename(&archive, archives.path().join("aside")).unwrap();
-    std::fs::write(&archive, "").unwrap();
+    // A file where the archive's folder was: nothing can be written. A round
+    // that goes on meanwhile may make the folder anew.
+    let is_file = (0..100).any(|nth| {
+        std::fs::rename(&archive, archives.path().join(format!("aside{nth}"))).unwrap();
+        std::fs::write(&archive, "").is_ok()
+    });
+    assert!(is_file, "the folder comes back each time");
     // It says what failed, a line each, before the round that was waited for.
     let mut round = || {
         let mut told = vec![console.ask("after archive", 1)];
