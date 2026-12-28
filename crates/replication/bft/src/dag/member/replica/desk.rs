@@ -15,15 +15,13 @@
 use std::collections::VecDeque;
 use std::mem::take;
 
-use futures_channel::oneshot;
 use oleaph_crypto::SigningKey;
 use parking_lot::Mutex;
 
 use super::foresight::Foresight;
-use super::intake::{Charge, Handed, Waiter};
+use super::intake::{Charge, Handed, Listener, Waiter};
 use crate::dag::{Given, Lane, Laned};
 use crate::order::{Addressee, Asked, Gist, Ingress, Order, SignedBatch, SignedIngress};
-use crate::replica::Settled;
 
 /// An ingress to sign, with whoever waits for it to run.
 #[derive(Debug)]
@@ -31,7 +29,7 @@ struct Draft {
     ingress: Ingress,
     /// What it asks, read as it came, before the member is held.
     asked: Asked,
-    sender: oneshot::Sender<Settled>,
+    listener: Listener,
 }
 
 /// The ingresses that wait to be signed.
@@ -41,18 +39,14 @@ pub(super) struct Desk {
 }
 
 impl Desk {
-    /// Puts `ingress`, which asks `asked`, after the others, for `sender` to
+    /// Puts `ingress`, which asks `asked`, after the others, for `listener` to
     /// hear what became of it. The first has to see that they are
     /// [signed](Self::sign).
-    pub(super) fn put(
-        &self,
-        (ingress, asked): (Ingress, Asked),
-        sender: oneshot::Sender<Settled>,
-    ) -> Charge {
+    pub(super) fn put(&self, (ingress, asked): (Ingress, Asked), listener: Listener) -> Charge {
         let draft = Draft {
             ingress,
             asked,
-            sender,
+            listener,
         };
         let mut drafts = self.drafts.lock();
         drafts.push_back(draft);
@@ -92,23 +86,23 @@ fn signed(
     if others.len() == 0 {
         let order = Order::Command(SignedIngress::sign(key, whom, first.ingress));
         let gist = Gist::known(order, vec![first.asked]);
-        return Some((gist, Waiter::One(first.sender)));
+        return Some((gist, Waiter::One(first.listener)));
     }
     let drafts = std::iter::once(first).chain(others);
-    let (ingresses, (asked, senders)): (_, (_, Vec<_>)) = drafts
-        .map(|draft| (draft.ingress, (draft.asked, draft.sender)))
+    let (ingresses, (asked, listeners)): (_, (_, Vec<_>)) = drafts
+        .map(|draft| (draft.ingress, (draft.asked, draft.listener)))
         .unzip();
     let batch = SignedBatch::sign(key, whom, ingresses)?;
     let gist = Gist::known(Order::Batch(batch), asked);
-    Some((gist, Waiter::Each(senders)))
+    Some((gist, Waiter::Each(listeners)))
 }
 
 /// The order of `gist`, for the member that `foresight` is of, with whoever
 /// waits for it. None the desk signs is too long to travel: `None` were one
 /// so.
 fn hand(gist: Gist, waiter: Waiter, foresight: &Foresight) -> Option<Handed> {
-    let bytes = gist.encode();
+    let (bytes, until) = (gist.encode(), gist.expiry());
     let docket = foresight.abridge(gist, bytes);
-    let given = Laned::new(Lane::Node, Given::of(docket.clone()).ok()?);
+    let given = Laned::new(Lane::Node, Given::of(docket.clone()).ok()?).until(until);
     Some(Handed::new(docket.as_bytes().to_vec(), given, waiter))
 }

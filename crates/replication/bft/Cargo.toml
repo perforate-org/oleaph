@@ -24,6 +24,7 @@ oleaph-field.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-shard.workspace = true
+oleaph-shares.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true
 oleaph-web.workspace = true

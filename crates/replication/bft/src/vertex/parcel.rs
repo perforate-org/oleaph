@@ -56,6 +56,15 @@ impl Given {
         let short = Command::of(docket).map_err(|_long| NoParcel(len))?;
         Ok(Self::Short(short))
     }
+
+    /// Its bytes.
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Short(command) => command.as_bytes().to_vec(),
+            Self::Long(parcel) => parcel.bytes(),
+        }
+    }
 }
 
 impl From<Command> for Given {

@@ -1,6 +1,5 @@
-//! Where clients come from, and what those from one place took together.
+//! Where clients come from.
 
-use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr};
 
 /// Where a client comes from, as far as its address tells: an address of the
@@ -21,40 +20,6 @@ impl Network {
             IpAddr::V4(address) => Some(Self(address.to_ipv6_mapped())),
             IpAddr::V6(address) => Some(Self((address.to_bits() & NAMING).into())),
         }
-    }
-}
-
-/// How much those from each network took of something, those from this
-/// machine together.
-#[derive(Debug, Default)]
-pub(crate) struct Taken(BTreeMap<Option<Network>, usize>);
-
-impl Taken {
-    /// How much those from `network` took.
-    pub(crate) fn by(&self, network: Option<Network>) -> usize {
-        self.0.get(&network).copied().unwrap_or(0)
-    }
-
-    /// Those from `network` take `more`.
-    pub(crate) fn add(&mut self, network: Option<Network>, more: usize) {
-        let taken = self.0.entry(network).or_default();
-        *taken = taken.saturating_add(more);
-    }
-
-    /// Those from `network` give `less` back.
-    pub(crate) fn remove(&mut self, network: Option<Network>, less: usize) {
-        let left = self
-            .0
-            .remove(&network)
-            .and_then(|all| all.checked_sub(less));
-        if let Some(left) = left.filter(|left| *left > 0) {
-            let _none = self.0.insert(network, left);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 }
 

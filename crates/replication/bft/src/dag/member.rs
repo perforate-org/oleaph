@@ -213,6 +213,7 @@ impl Settling {
 #[derive(Debug, Default)]
 pub struct Done {
     sends: Vec<(NodeId, Message)>,
+    late: Vec<Given>,
     settled: Vec<Settling>,
     timer: Option<Wait>,
     certified: Words,
@@ -226,6 +227,13 @@ impl Done {
     #[must_use]
     pub fn sends(&self) -> &[(NodeId, Message)] {
         &self.sends
+    }
+
+    /// The commands the member was given that no block of its carries, as
+    /// they waited for too long.
+    #[must_use]
+    pub fn late(&self) -> &[Given] {
+        &self.late
     }
 
     /// The heights the ledger went on to, in order.
@@ -1430,6 +1438,7 @@ impl Member {
         for block in step.made() {
             self.show(block, done)?;
         }
+        done.late.extend_from_slice(step.late());
         done.timer = step.timer().or(done.timer);
         done.certified.learn(step.certified());
         let settled = step.certified().of(Weight::Quorum);

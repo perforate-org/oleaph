@@ -186,22 +186,24 @@ impl Foresight {
     }
 
     /// The order of `bytes` as a block is to carry it, its signature
-    /// checked as of `time`, and the lane it waits in, which `lane` tells.
+    /// checked as of `time`, the lane it waits in, which `lane` tells, and
+    /// until when it may apply, if not for ever.
     /// Bytes that are no order wait with those of anyone.
     pub(super) fn abridged(
         &self,
         bytes: Vec<u8>,
         time: Time,
         lane: impl FnOnce(&Gist) -> Lane,
-    ) -> (Docket, Lane) {
+    ) -> (Docket, Lane, Option<Time>) {
         let Ok(order) = Order::decode(&bytes) else {
-            return (Docket::new(bytes), Lane::Strangers);
+            return (Docket::new(bytes), Lane::Strangers, None);
         };
+        let until = order.expiry();
         let docket = self.abridge(Gist::of(order), bytes);
         let gist = docket.read(&self.callers);
         let lane = gist.map_or(Lane::Strangers, |gist| lane(&gist));
         let _good = self.check(self.carried(&docket, time));
-        (docket, lane)
+        (docket, lane, until)
     }
 
     /// Whether the signature of the ingress or ingresses that the order of
@@ -265,6 +267,7 @@ mod tests {
     use oleaph_wal::Options;
 
     use super::super::desk::Desk;
+    use super::super::intake::Listener;
     use super::{Foresight, SHARE, threads};
     use crate::dag::{Config, Member, Voter};
     use crate::fixture::{caller, ingress, key, keyring, shard, vouchers, whom};
@@ -379,7 +382,7 @@ mod tests {
             for _ in 0..count {
                 let ingress = asking(&key(1), 100);
                 let wants = Asked::of(&ingress);
-                let _charge = desk.put((ingress, wants), oneshot::channel().0);
+                let _charge = desk.put((ingress, wants), Listener::alone(oneshot::channel().0));
             }
             desk.sign(&caller(), seen).len()
         };
