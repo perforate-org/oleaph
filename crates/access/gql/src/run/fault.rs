@@ -7,6 +7,7 @@ use leaph_gql_eval::sort_order::Incomparable;
 use leaph_gql_eval::window::WindowError;
 
 use crate::catalog::index::entry::Unordered;
+use crate::catalog::permit::writable::Act;
 use crate::catalog::system::Untold;
 use crate::catalog::table::rules::Breach;
 use crate::catalog::table::sequence::Sequence;
@@ -110,6 +111,17 @@ pub enum Fault {
     /// A label or a property by a number that is to have a name first.
     #[error("no name goes by the number of a label or a property")]
     Unnamed,
+    /// Something that whoever asks for it has no permit to do.
+    #[error("no permit to {0} this")]
+    Forbidden(Act),
+    /// Something that would tell whoever asks for it of what they do not see:
+    /// whether it can be done depends on that.
+    #[error("whether this can be done depends on what you have no permit to see")]
+    Unwitting,
+    /// Something that does not go with the rest of the graph, where whoever
+    /// asked for it does not see enough of that to be told why.
+    #[error("this does not go with something that you have no permit to see")]
+    Unfitting,
 }
 
 /// The number that `sequence` ends at.
