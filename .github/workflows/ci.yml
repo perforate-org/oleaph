@@ -62,6 +62,10 @@ jobs:
 
   # Every test but the doctests, built once for the jobs below, which run a
   # part of them each: building them takes about as long as running them all.
+  # In the merge queue this job runs them itself. That takes no longer than its
+  # slowest job, and each job that waits for another waits for a runner anew:
+  # when they are scarce, half an hour each time, of the hour or so that the
+  # queue gives a group.
   test-build:
     name: build the tests
     runs-on: ubuntu-latest
@@ -80,8 +84,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests.tar.zst"
-      - uses: actions/upload-artifact@v4
+      - name: Run them, in the merge queue
+        if: github.event_name == 'merge_group'
+        run: cargo nextest run --workspace --locked --no-fail-fast
+      - if: github.event_name != 'merge_group'
+        run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests.tar.zst"
+      - if: github.event_name != 'merge_group'
+        uses: actions/upload-artifact@v4
         with:
           name: tests
           path: ${{ runner.temp }}/tests.tar.zst
@@ -94,6 +103,7 @@ jobs:
   test:
     name: tests (${{ matrix.part }}/4)
     needs: test-build
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
