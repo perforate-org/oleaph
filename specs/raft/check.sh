@@ -85,7 +85,11 @@ if runs mutants; then
     "a waiting follower ignores the replica handed the lead|s/ or m\.handed,/,/"
     "a replica that dropped its log votes as if it never had one|s/    covers\(endTerm, endIndex, s\.ended\.term, s\.ended\.index\),\n//"
     "a replica that dropped its log stands on less|s/and \{\n    regained\(s\),/and {/"
-    "a replica drops its log and forgets where it ended|s/ended: if \(regained\(s\)\) last else s\.ended/ended: s.ended/"
+    "a replica drops its log and forgets where it ended|s/ended: if \(regained\(s\)\) \{ term: lastTerm\(s\.log\), index: s\.log\.length\(\) \} else s\.ended/ended: s.ended/"
+    "a replica that comes back goes on with its old log|s/if \(back > s\.left\)/if (false)/"
+    "a replica that comes back forgets what for|s/    left: left,/    left: s.left,/"
+    "a snapshot in place of the change that left it out|s/      absences\(r, s\.log\.slice\(0, n\), s\.base\)\.gone == 0,\n//"
+    "a dismissal that names no change|s/drops\(s, m\.incarnation, m\.left\)/drops(s, m.incarnation, s.left)/"
     "dismisses before the change commits|s/      settled\(s\),\n      m\.from != r,/      m.from != r,/"
     "dismisses a member|s/      not\(followed\(membersOf\(s\.log\)\)\.contains\(m\.from\)\),\n      replicas'/      replicas'/"
     "counts what a dismissed replica told before|s/\{ \.\.\.s, incarnations: s\.incarnations\.set\(m\.from, named\) \}/s/"
@@ -114,12 +118,9 @@ if runs simulate; then
   # twice the steps.
   n3long=(--main n3 --max-steps "$((steps * 2))")
   # One simulation, "safety INSTANCE" for `safety` in a share of the
-  # runs, or "witness NAME INSTANCE SEED" for a witness, which a
-  # simulation that never breaks it never reached the states it names.
-  # A witness first runs from SEED, a run known to reach its states, so
-  # that it takes seconds: at random, one took longer than CI waits. Only
-  # if that run no longer reaches them, after a change to the model, does
-  # it look at random; the seed it prints then is the one to put here.
+  # runs, or "witness NAME INSTANCE SEED" for a witness (see `reaches`),
+  # which a simulation that never breaks it never reached the states it
+  # names.
   # (Plain arrays and `case`: macOS's bash 3.2 has no name references.)
   simulation() {
     local kind name instance seed
@@ -137,21 +138,9 @@ if runs simulate; then
         --max-samples "$share" "$spec"
     else
       step "simulation reaches the states $name rules out"
-      if ! quint run "${backend[@]}" "${options[@]}" --step progress --invariant "$name" \
-        --seed "$seed" --max-samples 1 "$spec" > /dev/null 2>&1; then
-        echo "the run from seed $seed reaches them"
-        return 0
-      fi
-      echo "the run from seed $seed no longer reaches them: looking at random"
       # A witness stops at the first run that reaches them, so three times
       # the runs cost nothing when it is reached early.
-      local found
-      if found="$(quint run "${backend[@]}" "${options[@]}" --step progress \
-        --invariant "$name" --max-samples "$((samples * 3))" "$spec" 2>&1)"; then
-        echo "no run broke $name"
-        return 1
-      fi
-      grep -- --seed <<< "$found"
+      reaches "$name" "$seed" "$((samples * 3))" "${options[@]}" --step progress "$spec"
     fi
   }
   # Each instance's runs for `safety` in a share per core, side by side
@@ -173,7 +162,8 @@ if runs simulate; then
     "witness changedVoters m4 0x1ea4b" \
     "witness ledByHandover m4 0x399c" \
     "witness tookBackAVoter m4 0x372eea" \
-    "witness droppedAndCameBack left 0xc946d912f4702"
+    "witness droppedAndCameBack left 0xc946d912f4702" \
+    "witness cameBackUntold left 0xbaff375e4f08d"
 fi
 
 if runs replay; then
@@ -188,8 +178,9 @@ if runs replay; then
   # lead to a voter, which the others elect, in m4-took-back.itf.json
   # (`tookBackAVoter`) a leader takes back a voter it left out, in
   # m4-dropped.itf.json (`droppedAndCameBack`) a replica left out drops
-  # its log and takes part again. A change to the model that they no longer
-  # follow needs new ones, made the same way: `quint run --mbt --out-itf`
+  # its log and takes part again, in m4-untold.itf.json (`cameBackUntold`)
+  # one does so that nobody told it was left out. A change to the model
+  # that they no longer follow needs new ones, made the same way: `quint run --mbt --out-itf`
   # with the witness as the invariant, and the options above.
   record_step=progress record_traces "$spec" n3
   record_step=progress record_init=ledInit record_traces "$spec" m4

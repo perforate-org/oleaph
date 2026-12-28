@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::task::JoinSet;
 
-use super::fare::{Fare, Witness, now};
+use crate::chores::balance::fare::{Fare, Witness, now};
 
 /// How often the others are asked.
 const EVERY: Duration = Duration::from_secs(10);
@@ -173,7 +173,7 @@ mod tests {
             json!({ "id": "2", "addr": addr, "standing": "unasked", "last": null, "fare": null })
         );
         let fare = json!({
-            "version": "0.0.1", "started": 7, "room": { "free": 1, "total": 2 }, "shards": [],
+            "version": "0.0.1", "started": 7, "room": { "free": 1, "total": 2 }, "reserve": 20, "shards": [],
         });
         let seen = Steered::Seen(fare.to_string().into_bytes());
         let answering = unasked.after(Some(seen), AT);

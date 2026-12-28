@@ -417,6 +417,20 @@ fn a_backup_holds_the_graph_of_a_shard() {
             backed.is_some_and(|state| *state.graph() == held),
             "the graph as the replica held it"
         );
+
+        let copy = Backup::copy(&first).unwrap();
+        let mut added = Backup::default();
+        added.add(&copy).unwrap();
+        assert!(
+            added.shards().eq(read
+                .shards()
+                .filter(|state| state.shard().id() == ShardId::FIRST)),
+            "a node that holds none of it adds a copy"
+        );
+        added.add(&copy).unwrap();
+        assert_eq!(added.shards().count(), 1, "in the place of the last");
+        let short = copy.split_last().unwrap().1;
+        assert!(added.add(short).is_err(), "a damaged copy");
         drop(first);
         for store in stores {
             store.shutdown().unwrap();

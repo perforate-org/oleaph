@@ -7,6 +7,7 @@
 )]
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use oleaph_raft::NodeId;
 use oleaph_raft::rt::AsyncRuntime as _;
@@ -110,7 +111,20 @@ fn a_replica_moves_and_the_registry_follows() {
         assert_eq!(recorded(&cluster, first).await, ids(2..=4), "moved");
         assert_eq!(recorded(&cluster, right).await, ids(1..=3), "untouched");
 
-        // Back onto the node that still has the replica it left behind.
+        for _ in 0..100 {
+            if cluster.keepers_of(first) == ids(2..=4) {
+                break;
+            }
+            cluster.inquire();
+            SimRuntime::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            cluster.keepers_of(first),
+            ids(2..=4),
+            "it left nothing behind"
+        );
+
+        // Back onto the node that dropped its replica.
         let back = cluster
             .move_replica(first, NodeId::new(2), NodeId::new(1))
             .await;
