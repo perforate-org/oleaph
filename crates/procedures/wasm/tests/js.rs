@@ -296,6 +296,8 @@ fn a_page_says_which_tags_it_is_kept_by_and_what_they_hold() {
     assert_eq!(says(&mut state, 7, "?swr=30"), [None, None]);
 }
 
+//= docs/daemons.md#calling-an-app
+//# The app sees which daemon called
 #[test]
 fn a_hono_app_reads_who_called_and_the_calls_moment() {
     let mut state = installed();

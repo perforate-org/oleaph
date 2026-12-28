@@ -66,6 +66,10 @@ target = "docs/apps.md#see-who-published-what"
 quote = "The last 100 are kept, until the app is uninstalled."
 
 [[spec]]
+target = "docs/apps.md#see-who-published-what"
+quote = "it is its principal in place of the service, and what it says of the repository, the branch and the commit"
+
+[[spec]]
 target = "docs/apps.md#show-a-pull-request"
 quote = "The app is removed 14 days after its last version if no job closes it."
 
@@ -204,3 +208,15 @@ quote = "Only the status, the body and `content-type` are compared"
 [[spec]]
 target = "docs/apps.md#link-a-repository"
 quote = "No file is written over, and a publisher that is there already is not added again."
+
+[[spec]]
+target = "docs/apps.md#publish-from-a-machine-of-your-own"
+quote = "The right is `pr`, `candidate` or `live`, as for a job but with no source"
+
+[[spec]]
+target = "docs/apps.md#publish-from-a-machine-of-your-own"
+quote = "it signs a token for one version and its files, good for 10 minutes."
+
+[[spec]]
+target = "docs/apps.md#publish-from-a-machine-of-your-own"
+quote = "It reads them from the checkout that it runs in, or takes them from `--repository <name>` and `--branch <name>`."

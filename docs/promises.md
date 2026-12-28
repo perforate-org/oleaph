@@ -47,6 +47,10 @@ below are covered so far.
 | show the version of a pull request, on data of its own | Test: [`a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it`](../crates/host/publish/src/tests.rs) |
 | put a version next to the live one, for a controller to make live | Model: [`approved`](../specs/publish/publish.qnt) |
 | Uninstalling an app removes its publishers. | Test: [`an_app_that_is_uninstalled_loses_its_publishers`](../crates/meta/src/apps/publishers/tests.rs) |
+| The right is `pr`, `candidate` or `live`, as for a job but with no source | Test: [`a_machine_is_a_line`](../crates/crypto/jobs/src/publisher/text.rs); Test: [`a_machine_has_the_rights_it_was_given`](../crates/crypto/jobs/tests/machines.rs) |
+| it signs a token for one version and its files, good for 10 minutes. | Test: [`a_machine_says_what_it_built_and_what_for`](../crates/crypto/jobs/tests/machines.rs) |
+| It reads them from the checkout that it runs in, or takes them from `--repository <name>` and `--branch <name>`. | Test: [`a_machine_says_what_it_built_or_the_checkout_does`](../crates/node/src/args/project/keyed.rs) |
+| it is its principal in place of the service, and what it says of the repository, the branch and the commit | Test: [`a_machine_puts_an_app_with_a_key_of_its_own`](../crates/node/tests/console/deploying.rs) |
 | The last 100 are kept, until the app is uninstalled. | Test: [`the_newest_changes_of_an_app_stay`](../crates/meta/src/apps/history/tests.rs) |
 | No file is written over, and a publisher that is there already is not added again. | Test: [`what_a_project_has_is_not_written_over`](../crates/node/src/client/installing/linking.rs); Test: [`a_linked_repository_deploys_with_no_more_said`](../crates/node/tests/console/doors/jobs.rs) |
 | The app is removed 14 days after its last version if no job closes it. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |
@@ -78,8 +82,8 @@ below are covered so far.
 | it is answered once `f + 1` members give the same answer at the same version | Test: [`a_committee_s_read_holds_once_f_plus_one_agree`](../crates/access/client/src/client/tests.rs); Test: [`a_committee_that_does_not_agree_is_not_believed`](../crates/access/client/src/client/tests.rs); Test: [`an_app_s_call_that_only_reads_is_answered_at_an_agreed_version`](../crates/access/client/src/direct/tests/queries.rs) |
 | Each committee checks the values that are its own and runs the call again, so no node in between is trusted. | Model: [`genuine`](../specs/ahead/ahead.qnt); Test: [`a_shard_refuses_a_claim_its_keys_do_not_bear_out`](../crates/storage/src/command/call/tests/ahead.rs) |
 | A message to an app on another shard carries a proof that the sending committee sent it, and the receiving shard runs it once. | Model: [`atMostOnce`](../specs/letters/letters.qnt); Model: [`ranWasSent`](../specs/letters/letters.qnt); Test: [`a_message_runs_once_on_the_shard_of_its_keys_and_its_reply_is_handed_on`](../crates/replication/bft/src/replica/rules/apps/letters/tests.rs) |
-| A name that resolves to a private address is refused; to call one, list the address itself. | Test: [`only_places_named_are_called_and_a_name_may_not_lead_inside`](../crates/access/http/src/outcall/tests.rs) |
-| Each request carries an `Idempotency-Key`. | Test: [`an_outcall_brings_back_the_answer_and_names_itself`](../crates/access/http/src/outcall/tests.rs) |
+| A name that resolves to a private address is refused; to call one, list the address itself. | Test: [`only_places_named_are_called_and_a_name_may_not_lead_inside`](../crates/access/http/src/calls/outcall/tests.rs) |
+| Each request carries an `Idempotency-Key`. | Test: [`an_outcall_brings_back_the_answer_and_names_itself`](../crates/access/http/src/calls/outcall/tests.rs) |
 | the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | or `Disagreed` after 30 seconds | Test: [`an_app_waits_for_the_silent_only_so_long`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | Only the status, the body and `content-type` are compared | Test: [`a_plain_response_keeps_the_kind_of_its_body_and_no_other_header`](../crates/node/src/chores/outcall/shared.rs) |
@@ -255,6 +259,11 @@ below are covered so far.
 | When that machine dies, another continues from the same point within seconds. | **Nothing yet.** A trial that is run by hand measures how long it takes (crates/access/lenticel/trials/discord), and no test does. |
 | another continues from the same point | Test: [`only_the_holder_of_the_lease_claims`](../crates/access/lenticel/tests/plot/main.rs) |
 | What it writes while it handles one message is stored once, when it is done, so a counter does not count twice after a crash. | Test: [`a_turn_reaches_the_shard_as_it_ends`](../crates/access/lenticel/tests/plot/redis.rs); Test: [`a_turn_that_runs_again_gets_the_same_replies`](../crates/access/lenticel/tests/plot/redis.rs) |
+| The address is `http://`, the app's name, then `.oleaph.internal`. | Test: [`an_app_is_at_a_host_of_its_own`](../crates/node/src/client/daemon/resident.rs) |
+| The app sees which daemon called | Test: [`a_request_reaches_an_app_as_over_http`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_hono_app_reads_who_called_and_the_calls_moment`](../crates/procedures/wasm/tests/js.rs) |
+| The app does not run it a second time: the program gets the first reply. | Test: [`a_call_whose_reply_the_runner_took_with_it_runs_once`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_daemon_s_call_runs_once_until_its_next_turn`](../crates/storage/src/command/call/tests/apps.rs) |
+| A call that only reads is not kept, and reads again. | Test: [`a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number`](../crates/storage/src/command/call/tests/apps.rs) |
+| The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/kept/heard.rs) |
 
 ## [HTTPS](https.md)
 

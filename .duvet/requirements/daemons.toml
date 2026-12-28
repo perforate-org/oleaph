@@ -23,3 +23,23 @@ quote = "When that machine dies, another continues from the same point within se
 target = "docs/daemons.md#oleaph-daemons"
 quote = "When that machine dies, another continues from the same point within seconds."
 reason = "A trial that is run by hand measures how long it takes (crates/access/lenticel/trials/discord), and no test does."
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "The address is `http://`, the app's name, then `.oleaph.internal`."
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "The app sees which daemon called"
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "The app does not run it a second time: the program gets the first reply."
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "A call that only reads is not kept, and reads again."
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "The replies of the calls that write may take 16 MiB for one message."
