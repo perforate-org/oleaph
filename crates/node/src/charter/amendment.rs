@@ -11,6 +11,7 @@
 //!   | feed <operator> <space id> <start>..[<end>]
 //!   | unfeed <operator> <space id>
 //!   | control <principal> | relinquish <principal>
+//!   | replace <shard id> <shard id> <domain>
 //! voter <id> <vote key>
 //! endorsement <id> <signature>
 //! ```
@@ -44,6 +45,12 @@
 //!   change what is installed, and who may write besides them.
 //! - `relinquish <principal>`: take that control away. Without a
 //!   controller, what is installed stays as it is.
+//! - `replace <shard id> <shard id> <domain>`: of a directory. The first shard is
+//!   gone for good, and the second, which was started from an archive of it
+//!   and signs in that domain, goes on in place of it: the directory leads the
+//!   spaces that were there on to that. Who consents to this checks first that
+//!   the charter of the second starts it from what an archive held: the line
+//!   `restored` that `oleaph rewind` prints.
 //!
 //! Each member of the committee of today checks the amendment and
 //! consents to it with `consent <file>`, which prints an `endorsement`
@@ -53,7 +60,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Committee, Domain, Epoch, Feed, Setting, Unfit, Vouchers,
+    Amendment, AmendmentCertificate, Committee, Domain, Epoch, Feed, Heir, Setting, Unfit, Vouchers,
 };
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
 use oleaph_net::BftReplica;
@@ -91,7 +98,9 @@ pub enum AmendmentError {
     #[error("no `serial <n>` line")]
     NoSerial,
     /// No line makes a setting.
-    #[error("no `prove`, `mix`, `peer`, `follow`, `feed`, `control` or `relinquish` line")]
+    #[error(
+        "no `prove`, `mix`, `peer`, `follow`, `feed`, `control`, `relinquish` or `replace` line"
+    )]
     NoSetting,
     /// `voter` lines without the `peer` line they belong to.
     #[error("`voter` lines name a peer's committee, with a `peer` line")]
@@ -111,6 +120,7 @@ enum Named {
     Feed(Feed),
     Control(Principal),
     Relinquish(Principal),
+    Replace(ShardId, Heir),
 }
 
 /// The lines of an amendment read so far.
@@ -178,6 +188,13 @@ impl Draft {
                 let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
                 self.set(Named::Relinquish(principal))
             }
+            ["replace", id, heir, domain] => {
+                let id = id.parse().map_err(|_| Problem::Unreadable)?;
+                let heir = heir.parse().map_err(|_| Problem::Unreadable)?;
+                let domain = Domain::parse(domain).map_err(|_| Problem::Unreadable)?;
+                let heir = Heir::new(ShardId::new(heir), domain);
+                self.set(Named::Replace(ShardId::new(id), heir))
+            }
             ["voter", id, public] => {
                 let (Some(node), Some(public)) = (id.parse().ok(), key(public)) else {
                     return Err(Problem::Unreadable);
@@ -218,6 +235,7 @@ impl Draft {
             | Named::Feed(_)
             | Named::Control(_)
             | Named::Relinquish(_)
+            | Named::Replace(..)
                 if !self.voters.is_empty() =>
             {
                 return Err(AmendmentError::Voters);
@@ -228,6 +246,7 @@ impl Draft {
             Named::Feed(feed) => Setting::Feed(feed),
             Named::Control(principal) => Setting::Control(principal),
             Named::Relinquish(principal) => Setting::Relinquish(principal),
+            Named::Replace(gone, heir) => Setting::Replace(gone, heir),
         };
         Ok(AmendmentFile {
             shard,
@@ -302,7 +321,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use oleaph_bft::{
-        Amendment, AmendmentCertificate, Committee, Domain, Epoch, Feed, Setting, Unfit, Vouchers,
+        Amendment, AmendmentCertificate, Committee, Domain, Epoch, Feed, Heir, Setting, Unfit,
+        Vouchers,
     };
     use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
     use oleaph_raft::NodeId;
@@ -376,6 +396,15 @@ mod tests {
             unfeed.unwrap().certificate(),
             AmendmentCertificate::new(Amendment::new(4, Setting::Feed(withdrawn)), []),
             "unfeed"
+        );
+        let domain = "09".repeat(32);
+        let replace = AmendmentFile::parse(&format!("shard 90\nserial 6\nreplace 91 93 {domain}"));
+        let heir = Heir::new(ShardId::new(93), Domain::new([9; 32]));
+        let replaced = Setting::Replace(ShardId::new(91), heir);
+        assert_eq!(
+            replace.unwrap().certificate(),
+            AmendmentCertificate::new(Amendment::new(6, replaced), []),
+            "replace"
         );
         let controls = [
             ("control", Setting::Control(operator)),
@@ -464,6 +493,19 @@ mod tests {
             ("feed x 5 a..m".to_owned(), line(1, Problem::Unreadable)),
             ("control x".to_owned(), line(1, Problem::Unreadable)),
             ("relinquish x".to_owned(), line(1, Problem::Unreadable)),
+            (
+                format!("replace x 93 {domain}"),
+                line(1, Problem::Unreadable),
+            ),
+            (
+                format!("replace 91 x {domain}"),
+                line(1, Problem::Unreadable),
+            ),
+            ("replace 91 93 ab".to_owned(), line(1, Problem::Unreadable)),
+            (
+                format!("shard 90\nserial 1\nreplace 91 93 {domain}\n{voter}"),
+                Err(AmendmentError::Voters),
+            ),
             (
                 format!("shard 40\nserial 1\ncontrol {operator}\n{voter}"),
                 Err(AmendmentError::Voters),
