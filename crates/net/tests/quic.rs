@@ -27,8 +27,8 @@ use oleaph_net::{
     Unsearched, Wall,
 };
 use oleaph_raft::{
-    Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
-    Request, Response, Role, Settings, Transport as _,
+    Backup, Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress,
+    Refusal, Request, Response, Role, Settings, Transport as _,
 };
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Command, Outcome, Version, WriteBatch};
@@ -855,6 +855,11 @@ async fn a_client_makes_no_call_of_a_node(client: &Quic, nodes: &BTreeMap<u64, N
         "a node's call: {barred:?}"
     );
 
+    for (id, node) in nodes {
+        let copy = client.copy(NodeId::new(*id), &node.peer, ShardId::FIRST);
+        assert_eq!(copy.await.unwrap(), None, "a copy of a shard");
+    }
+
     // A client may not take part in replication.
     let mut link = client.connect(first, peer);
     let refused = link
@@ -865,6 +870,51 @@ async fn a_client_makes_no_call_of_a_node(client: &Quic, nodes: &BTreeMap<u64, N
         matches!(refused, Response::Refused(Refusal::Forged)),
         "a client's vote: {refused:?}"
     );
+}
+
+/// The copy of `shard` that node `to` of `nodes` hands to node `from`.
+async fn copied(
+    nodes: &BTreeMap<u64, Node>,
+    (from, to): (u64, u64),
+    shard: ShardId,
+) -> Option<Vec<u8>> {
+    let quic = &nodes[&from].quic;
+    let copied = quic.copy(NodeId::new(to), &nodes[&to].peer, shard);
+    copied.await.unwrap()
+}
+
+/// The copy of the first shard that one of `nodes` alone hands out.
+async fn only_copy(nodes: &BTreeMap<u64, Node>) -> Vec<u8> {
+    // The lead may move while the nodes are asked.
+    for _ in 0..ATTEMPTS {
+        let _leader = elected(nodes).await;
+        let answers = tokio::join!(
+            copied(nodes, (2, 1), ShardId::FIRST),
+            copied(nodes, (3, 2), ShardId::FIRST),
+            copied(nodes, (1, 3), ShardId::FIRST),
+        );
+        let handed = <[_; 3]>::from(answers).into_iter().flatten();
+        if let Ok([copy]) = <[Vec<u8>; 1]>::try_from(handed.collect::<Vec<_>>()) {
+            return copy;
+        }
+    }
+    panic!("one node alone copies the shard");
+}
+
+/// Only the leader of a shard copies it, and only for a node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_copies_its_shard_for_another_node() {
+    within(async {
+        let nodes = three_nodes().await;
+        write(&nodes, "k").await;
+        let unheld = copied(&nodes, (2, 1), ShardId::new(99)).await;
+        assert_eq!(unheld, None, "a shard nobody holds");
+        let mut backup = Backup::default();
+        backup.add(&only_copy(&nodes).await).unwrap();
+        let state = backup.shards().next().unwrap();
+        assert_eq!(state.kv().get(b"k").unwrap().as_deref(), Some(&b"v"[..]));
+    })
+    .await;
 }
 
 /// A client hands a chunk to the replicas of the shard that holds a key,

@@ -1,6 +1,7 @@
 mod edits;
 mod engine;
 mod graph;
+mod packed;
 
 use std::borrow::Cow;
 use std::num::NonZeroU32;
@@ -138,6 +139,71 @@ fn a_value_put_to_expire_lives_until_then() {
     assert_eq!(reply((4, 1_050), lend("8")), b"0", "what it held");
     assert_eq!(reply((5, 1_060), call("set-get", &["n"], &["9"])), b"9");
     assert_eq!(reply((6, 9_000), held()), b"9", "a later put has it last");
+}
+
+/// The reply of `call`, as text.
+fn told(state: &mut KvState, at: (u64, u64), call: Call) -> String {
+    String::from_utf8(replied(state, at, call)).unwrap()
+}
+
+#[test]
+fn a_set_holds_each_thing_once_and_apart_for_each_key() {
+    let mut state = KvState::default();
+    let mut version = 0;
+    let mut likes = |post, does, who| {
+        version += 1;
+        told(
+            &mut state,
+            (version, 0),
+            call("likes", &[""], &[post, does, who]),
+        )
+    };
+    assert_eq!(likes("p1", "insert", "bob"), "true bob bob");
+    assert_eq!(likes("p1", "insert", "ann"), "true ann,bob bob,ann");
+    assert_eq!(likes("p1", "insert", "bob"), "false ann,bob bob,ann");
+    assert_eq!(likes("p1", "insert", "cat"), "true ann,bob cat,bob");
+    assert_eq!(likes("p2", "contains", "bob"), "false  ", "another post's");
+    assert_eq!(likes("p1", "contains", "bob"), "true ann,bob cat,bob");
+    assert_eq!(likes("p1", "remove", "bob"), "true ann,cat cat,ann");
+    assert_eq!(likes("p1", "remove", "bob"), "false ann,cat cat,ann");
+}
+
+#[test]
+fn a_cell_holds_one_value_for_each_key() {
+    let mut state = KvState::default();
+    let mut version = 0;
+    let mut views = |moment, page, args: [&str; 2]| {
+        version += 1;
+        let [to, lent] = args;
+        told(
+            &mut state,
+            (version, moment),
+            call("views", &[""], &[page, to, lent]),
+        )
+    };
+    assert_eq!(views(0, "a", ["-1", ""]), "None");
+    assert_eq!(views(0, "a", ["2", "0"]), "Some(2)", "added to nothing");
+    assert_eq!(views(0, "a", ["3", "0"]), "Some(5)", "added");
+    assert_eq!(views(0, "b", ["-1", ""]), "None", "another page's");
+    assert_eq!(views(0, "a", ["9", "-1"]), "Some(5)", "what it held");
+    assert_eq!(views(0, "a", ["7", "50"]), "Some(9)", "lent");
+    assert_eq!(views(49, "a", ["-1", ""]), "Some(7)");
+    assert_eq!(views(50, "a", ["-1", ""]), "None", "gone");
+    assert_eq!(views(50, "a", ["4", "-1"]), "None");
+    assert_eq!(views(50, "a", ["0", ""]), "Some(4)", "taken");
+    assert_eq!(views(50, "a", ["-1", ""]), "None");
+}
+
+#[test]
+fn a_map_gives_its_ends_and_removes_a_range() {
+    let ends = |args: &[&str]| told(&mut KvState::default(), (1, 0), call("ends", &[""], args));
+    assert_eq!(ends(&["c", "a", "e", "b", "d"]), "a e true 2 1");
+    assert_eq!(ends(&["a", "b", "c"]), "a c true 1 0");
+    assert_eq!(ends(&["a"]), "a none false 0 0", "one is both");
+    assert_eq!(ends(&[]), "none none true 0 0");
+    let mut state = KvState::default();
+    let elsewhere = call("ends", &["elsewhere"], &[]);
+    assert_eq!(told(&mut state, (1, 0), elsewhere), "refused: undeclared");
 }
 
 #[test]
@@ -295,6 +361,25 @@ fn an_app_reaches_keys_outside_its_area_as_its_space_grants() {
     };
     assert_eq!(held(&state, 1_049).as_deref(), Some(&b"eve"[..]), "lent");
     assert_eq!(held(&state, 1_050), None, "gone once its time is over");
+    let clear = |access| {
+        Call::app(
+            "shop".parse().unwrap(),
+            b"clear-users".to_vec(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .with_shared(vec![b"users/".to_vec()])
+        .with_access(access)
+    };
+    let mut told = |at, access| told(&mut state, at, clear(access));
+    assert_eq!(told((9, 2_000), Access::Read), "refused: read-only");
+    assert_eq!(told((10, 2_000), Access::Write), "2", "and none that ended");
+    assert_eq!(told((11, 2_000), Access::Write), "0");
+    assert_eq!(
+        told((12, 2_000), Access::Read),
+        "refused: read-only",
+        "though there is nothing to remove"
+    );
 }
 
 //= docs/storage.md#oleaph-storage

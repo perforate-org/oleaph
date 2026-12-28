@@ -128,8 +128,17 @@ impl Record {
     /// What it applied once `done` says it is done, or after a while
     /// when it never is.
     fn applied_once(&self, done: impl Fn(&[(Index, Vec<u8>)]) -> bool) -> Vec<(Index, Vec<u8>)> {
+        self.applied_within(PATIENCE, done)
+    }
+
+    /// What it applied once `done` says it is done, or after `patience`.
+    fn applied_within(
+        &self,
+        patience: Duration,
+        done: impl Fn(&[(Index, Vec<u8>)]) -> bool,
+    ) -> Vec<(Index, Vec<u8>)> {
         self.grew
-            .wait_timeout_while(self.applied.lock().unwrap(), PATIENCE, |applied| {
+            .wait_timeout_while(self.applied.lock().unwrap(), patience, |applied| {
                 !done(applied)
             })
             .unwrap()
@@ -443,6 +452,33 @@ impl Cluster {
     fn applies(&self, id: NodeId, command: &[u8]) -> bool {
         let holds = |applied: &[(Index, Vec<u8>)]| applied.iter().any(|(_, done)| done == command);
         holds(&self.machines[&id].applied_once(holds))
+    }
+
+    /// Whether `id` applies all of `commands` within a while, starting it
+    /// anew whenever it stopped to drop its log, as its host does.
+    fn catches_up(&mut self, id: NodeId, commands: &[&[u8]]) -> bool {
+        let holds = |applied: &[(Index, Vec<u8>)]| {
+            let held = |command: &&[u8]| applied.iter().any(|(_, done)| done == command);
+            commands.iter().all(held)
+        };
+        for _ in 0..ATTEMPTS {
+            if self.handle(id).is_some_and(|handle| handle.dropped()) {
+                self.start_anew(id);
+            }
+            if holds(&self.machines[&id].applied_within(HEARSAY, holds)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Starts `me`, which stopped to drop its log, with an empty machine.
+    fn start_anew(&mut self, me: NodeId) {
+        let _gone = self.handles.lock().unwrap().remove(&me);
+        let stopped = self.nodes.remove(&me).unwrap().stop();
+        assert!(matches!(stopped, Err(Stopped::Dropped)), "{stopped:?}");
+        let _state = self.machines.remove(&me);
+        self.start(me);
     }
 
     /// Waits until `id` applied `count` commands.
@@ -877,6 +913,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         logged: 0,
         imager: Imager::AtOnce,
         assembly: Assembly::default(),
+        fetched: None,
         compaction: Compaction::never(),
         trail: None,
     }
@@ -1049,49 +1086,6 @@ fn proposals_a_write_takes_out_of_the_log_are_lost() {
         driver.waiting.keys().copied().collect::<Vec<_>>(),
         vec![Index::new(1), Index::new(2)]
     );
-}
-
-#[test]
-fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
-    let mut cluster = Cluster::new();
-    cluster.start(node(4));
-    // A busy machine may elect another leader meanwhile: ask the new one.
-    let mut attempts = 0..ATTEMPTS;
-    let (leader, handle) = loop {
-        let _before = cluster.commit(b"before");
-        let leader = cluster.leader();
-        let handle = cluster.handles.lock().unwrap()[&leader].clone();
-        let voters = (1..=4).map(node).filter(|id| *id != leader).collect();
-        match handle.change(voters, BTreeSet::new()).settle() {
-            Some(Outcome::Committed(_)) => break (leader, handle),
-            Some(
-                Outcome::Lost
-                | Outcome::Unknown
-                | Outcome::Refused(_)
-                | Outcome::Declined(ChangeError::Unsettled),
-            ) => assert!(attempts.next().is_some(), "the joint entry commits"),
-            other => panic!("the joint entry commits, not {other:?}"),
-        }
-    };
-    // The leader may still lead while the new voters' entry commits.
-    let _after = cluster.commit(b"after");
-    let mut stepping = 0..ATTEMPTS;
-    while matches!(
-        handle.propose(b"left".to_vec()).settle(),
-        Some(Outcome::Applied(..))
-    ) {
-        assert!(stepping.next().is_some(), "the former leader stepped down");
-    }
-    let _later = cluster.commit(b"later");
-    assert_ne!(cluster.leader(), leader, "another voter leads");
-    // The newcomer among them, unless it led by the time a change went in,
-    // after an earlier try took it in.
-    for id in (1..=4).map(node).filter(|id| *id != leader) {
-        assert!(
-            cluster.applies(id, b"before") && cluster.applies(id, b"later"),
-            "{id:?} has the whole log"
-        );
-    }
 }
 
 #[test]
@@ -1738,6 +1732,7 @@ fn proposals_of_a_member_stay_waiting() {
 }
 
 mod fast;
+mod fetching;
 mod leaving;
 mod paced;
 

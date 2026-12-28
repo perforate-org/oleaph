@@ -18,6 +18,8 @@ gql = [
     "dep:oleaph-gql",
     "dep:oleaph-graph",
 ]
+# A database in memory, for the tests of an app: never in the app itself.
+testing = []
 
 [dependencies]
 futures-util = { workspace = true, optional = true }
@@ -28,6 +30,9 @@ oleaph-gql = { workspace = true, optional = true }
 oleaph-graph = { workspace = true, optional = true }
 thiserror.workspace = true
 wit-bindgen.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

@@ -23,7 +23,7 @@ use crate::outcome::{Abort, Outcome, Stale};
 use crate::outcome::{Answer, Failure};
 use crate::span::SpaceId;
 use crate::version::{Retention, Unreadable, Version};
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Order, Reader};
 
 #[test]
 fn a_script_reads_a_view_as_the_keys_of_its_version() {
@@ -57,7 +57,22 @@ fn a_script_reads_a_view_as_the_keys_of_its_version() {
             let expected: Vec<_> = keys.iter().skip(skip).take(2).cloned().collect();
             assert_eq!(some, expected, "at {at}, after {skip}");
         }
+        for take in 0..=4_usize {
+            let asked = u64::try_from(take).unwrap();
+            let mut first = |order| view.first_between(order, all, asked).sure();
+            let expected: Vec<_> = keys.iter().take(take).cloned().collect();
+            assert_eq!(first(Order::Ascending), expected, "at {at}, {take}");
+            let expected: Vec<_> = keys.iter().rev().take(take).cloned().collect();
+            assert_eq!(first(Order::Descending), expected, "at {at}, {take}");
+        }
     }
+    let mut newest = &state;
+    assert_eq!(
+        newest.first_between(Order::Descending, all, 1).sure(),
+        [b"c"]
+    );
+    let two = newest.first_between(Order::Ascending, all, 9).sure();
+    assert_eq!(two, [b"a", b"c"], "without the one removed");
 }
 
 fn state() -> KvState {
@@ -1694,6 +1709,7 @@ mod expiry;
 mod fielded;
 mod handover;
 mod lanes;
+mod leading;
 mod usage;
 
 #[test]
