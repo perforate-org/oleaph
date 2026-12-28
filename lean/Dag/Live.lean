@@ -114,6 +114,11 @@ round is. -/
 def Honest3 (K : Committee) (faulty : Fin K.n → Bool) : Prop :=
   ∀ r, ∃ q, r ≤ q ∧ ∀ i, i < 3 → faulty (K.leader (1 + (q + i)) 0) = false
 
+/-- The leaders of `Rota`: `seats` take turns, each the first of the leaders for
+three rounds on end, with the next behind it where a round has more. -/
+def InTurn (K : Committee) (seats : List (Fin K.n)) : Prop :=
+  ∀ r k, 1 ≤ r → seats[((r - 1) / 3 + k) % seats.length]? = some (K.leader r k)
+
 /-- All of it. -/
 structure Lively (faulty : Fin K.n → Bool) (S : Nat → State K B) (clock : Nat → Nat) (T : Bounds) :
     Prop where

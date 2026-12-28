@@ -621,14 +621,13 @@ theorem absurd' : False := by
   have H := G.held v
   have got := List.getElem?_eq_getElem (show q * K.ranks < ((S j).members v).decided.length by omega)
   obtain ⟨nu, D, k, V, e⟩ := H.backed _ _ got
+  have last : ((S j).members v).last = l := P.stays j (by omega) v hv
+  have open' := P.open'
   have shown : Shown C (S j).made ⟨1 + q, 0⟩ (.commit t) := by
     obtain ⟨x, hx, _, cx⟩ := quorum_honest U.few T.claimed
     exact H.claims x hx _ _ (by
-      have := P.stays j (by omega) v hv
-      have := K.depth_pos
       simp only [keeps, decide_eq_true_eq]
-      show _ < 1 + q + 2 * K.depth
-      omega) K.ranks_pos cx
+      exact Nat.lt_of_lt_of_le (by omega : _ < 1 + q) (Nat.le_add_right _ _)) K.ranks_pos cx
   have firm : Firm C (S j).made (slotAt K (q * K.ranks)) (.commit t) := by
     rw [slotAt_first]
     exact .slow t _ H.known shown T.claimed
@@ -636,7 +635,6 @@ theorem absurd' : False := by
   rw [e] at this
   rw [this] at got
   have := H.commit_le got
-  have := P.stays j (by omega) v hv
   have at' : C.round t = 1 + q := (inSlot_iff.mp T.slot).1
   omega
 
