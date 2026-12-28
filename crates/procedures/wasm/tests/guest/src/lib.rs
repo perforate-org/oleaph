@@ -265,6 +265,27 @@ impl Procedures for Guest {
                     Ok(format!("{} {} {same} {removed} {left}", name(first), name(last)).into_bytes())
                 })())
             }
+            // Puts what the second argument packs, for as long as the third
+            // says, and gets what the fourth does: in the app's area, or
+            // outside it as the first says. Then lists the keys back.
+            "packed" => {
+                use oleaph_procedure::__bindings::oleaph::db::{keys, shared};
+                let lent = call.value::<u64>(2).ok();
+                let (put, get) = (call.arg(1)?, call.arg(3)?);
+                let answered = if call.arg(0)? == b"shared" {
+                    shared::put_packed(put, lent).and_then(|()| {
+                        let order = keys::Order::Ascending;
+                        let listed = shared::entries_packed(b"users/", Some(b"users0"), 8, order)?;
+                        Ok([shared::get_packed(get)?, listed].concat())
+                    })
+                } else {
+                    keys::put_packed(put, lent).and_then(|()| {
+                        let order = keys::Order::Descending;
+                        Ok([keys::get_packed(get)?, keys::entries_packed(b"", None, 2, order)?].concat())
+                    })
+                };
+                Ok(answered.unwrap_or_else(|refusal| refusal.name().into()))
+            }
             // Removes what users/ holds outside the app's area.
             "clear-users" => {
                 let mut update = call.update();

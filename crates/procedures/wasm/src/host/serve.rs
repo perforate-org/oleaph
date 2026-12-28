@@ -16,6 +16,7 @@ use oleaph_storage::{
     Op, Order, Outcall, Published, Recipient, Seek, Span, Unread, When,
 };
 
+use crate::host::packed::Entry;
 use crate::host::{
     Asked, Found, Message, Refusal, Request, Said, Timer, Unfound, Unpublished, Unsent, Untold,
 };
@@ -58,6 +59,48 @@ pub(crate) fn put(
         lives: Lives::Ending(ends),
     };
     run(session, call, &op).map(|ran| ran.map(held))
+}
+
+/// The value each of `keys` holds.
+pub(crate) fn get_many(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    naming: Naming,
+    keys: &[Vec<u8>],
+) -> Served<Vec<Option<Vec<u8>>>> {
+    let mut values = Vec::with_capacity(keys.len());
+    for key in keys {
+        match get(session, call, naming, key)? {
+            Ok(value) => values.push(value),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+    }
+    Ok(Ok(values))
+}
+
+/// Sets the key of each of `entries` to its value, which lives until it
+/// `ends`: all of them, or none where one is refused.
+pub(crate) fn put_many(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    naming: Naming,
+    (entries, ends): (Vec<Entry>, Ends),
+) -> Served<()> {
+    let Some(area) = Area::of(call, naming) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
+    let refused = entries
+        .iter()
+        .find_map(|(key, _)| reaches(call, &area.rooted(key), Reach::Write).err());
+    if let Some(refusal) = refused {
+        return Ok(Err(refusal));
+    }
+    for (key, value) in entries {
+        if let Err(refusal) = put(session, call, naming, &key, (value, ends))? {
+            return Ok(Err(refusal));
+        }
+    }
+    Ok(Ok(()))
 }
 
 /// Removes `key`: the value it held.

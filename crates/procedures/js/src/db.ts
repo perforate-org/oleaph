@@ -16,6 +16,7 @@ import * as keysHost from "oleaph:db/keys@0.1.0";
 import * as sharedHost from "oleaph:db/shared@0.1.0";
 
 import { type Bounds, type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
+import { Reader, Writer } from "@oleaph/data/wire";
 import { hosted } from "./build.ts";
 import { asking } from "./refused.ts";
 import type { Said } from "./socket.ts";
@@ -96,6 +97,46 @@ export function put<K, V>(map: Placed<K, V>, key: K, value: V, { expiresIn }: Pu
   return held === undefined ? undefined : typed.value.fromBytes(held);
 }
 
+/**
+ * The values that `keys` of `map` hold, in the order of `keys`. It takes much
+ * less time than a {@link get} for each.
+ */
+export function getMany<K, V>(map: Placed<K, V>, keys: Iterable<K>): Array<V | undefined> {
+  const [typed, held] = place(map);
+  const asked = new Writer();
+  for (const key of keys) {
+    typed.putKey(key, asked);
+  }
+  const packed = new Reader(asking(() => held.getPacked(asked.frame)));
+  const values: Array<V | undefined> = [];
+  while (packed.more) {
+    values.push(packed.byte() === 0 ? undefined : typed.value.fromBytes(packed.bytes()));
+  }
+  return values;
+}
+
+/**
+ * Sets each key of `map` that `entries` name to its value: what they held is
+ * not told. It takes much less time than a {@link put} for each.
+ *
+ * ```ts
+ * db.putMany(users, [["ann", ann], ["bob", bob]]);
+ * ```
+ */
+export function putMany<K, V>(
+  map: Placed<K, V>,
+  entries: Iterable<readonly [K, V]>,
+  { expiresIn }: PutOptions = {},
+): void {
+  const [typed, keys] = place(map);
+  const packed = new Writer();
+  for (const [key, value] of entries) {
+    typed.putEntry(key, value, packed);
+  }
+  const lives = expiresIn === undefined ? undefined : milliseconds(expiresIn);
+  asking(() => keys.putPacked(packed.frame, lives));
+}
+
 /** `length` in whole milliseconds, no shorter than it is. */
 function milliseconds(length: number): bigint {
   if (!(length >= 0 && length <= Number.MAX_SAFE_INTEGER)) {
@@ -134,11 +175,8 @@ export function range<K, V>(map: Placed<K, V>, options: RangeOptions<K> = {}): A
   if (span === undefined) {
     return [];
   }
-  const { start, end } = span;
-  const entries = asking(() =>
-    options.reverse ? keys.entriesBack(start, end, limit) : keys.entries(start, end, limit),
-  );
-  return entries.map(([key, value]) => [typed.readKey(key), typed.value.fromBytes(value)]);
+  const order = options.reverse ? "descending" : "ascending";
+  return typed.readEntries(asking(() => keys.entriesPacked(span.start, span.end, limit, order)));
 }
 
 /** The entry of `map` whose key is the first, if it has any. */

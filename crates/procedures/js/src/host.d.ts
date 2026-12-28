@@ -3,6 +3,7 @@
 // `option` is a value or `undefined`, and a `result`'s error is thrown.
 
 declare module "oleaph:db/keys@0.1.0" {
+  export type Order = "ascending" | "descending";
   export function get(key: Uint8Array): Uint8Array | undefined;
   export function put(key: Uint8Array, value: Uint8Array): Uint8Array | undefined;
   export function putExpiring(key: Uint8Array, value: Uint8Array, expiresIn: bigint): Uint8Array | undefined;
@@ -19,9 +20,18 @@ declare module "oleaph:db/keys@0.1.0" {
     limit: number,
   ): Array<[Uint8Array, Uint8Array]>;
   export function removeEntries(start: Uint8Array, end: Uint8Array | undefined, limit: number): number;
+  export function entriesPacked(
+    start: Uint8Array,
+    end: Uint8Array | undefined,
+    limit: number,
+    order: Order,
+  ): Uint8Array;
+  export function getPacked(keys: Uint8Array): Uint8Array;
+  export function putPacked(entries: Uint8Array, expiresIn: bigint | undefined): void;
 }
 
 declare module "oleaph:db/shared@0.1.0" {
+  import type { Order } from "oleaph:db/keys@0.1.0";
   export function get(key: Uint8Array): Uint8Array | undefined;
   export function put(key: Uint8Array, value: Uint8Array): Uint8Array | undefined;
   export function putExpiring(key: Uint8Array, value: Uint8Array, expiresIn: bigint): Uint8Array | undefined;
@@ -38,6 +48,14 @@ declare module "oleaph:db/shared@0.1.0" {
     limit: number,
   ): Array<[Uint8Array, Uint8Array]>;
   export function removeEntries(start: Uint8Array, end: Uint8Array | undefined, limit: number): number;
+  export function entriesPacked(
+    start: Uint8Array,
+    end: Uint8Array | undefined,
+    limit: number,
+    order: Order,
+  ): Uint8Array;
+  export function getPacked(keys: Uint8Array): Uint8Array;
+  export function putPacked(entries: Uint8Array, expiresIn: bigint | undefined): void;
 }
 
 declare module "oleaph:db/search@0.1.0" {

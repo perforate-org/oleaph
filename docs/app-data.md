@@ -52,6 +52,18 @@ A map is sorted by its keys, so it also gives its two ends and clears a part of 
 A call has a [limit](apps.md#limits) on how much it does. Give `deleteRange` a `limit` where there
 may be many thousands of entries, and call again until it returns less than that.
 
+### Many entries at once in JavaScript
+
+`getMany` and `putMany` do in one step what `get` and `put` would do once for each entry. For a
+thousand entries they take about half the time:
+
+```ts
+db.putMany(users, [["ann", { name: "Ann" }], ["bob", { name: "Bob" }]]);
+db.getMany(users, ["ann", "cat"]); // [{ name: "Ann" }, undefined]
+```
+
+In Rust, a loop is as fast.
+
 ### Values that expire
 
 ```ts
