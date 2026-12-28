@@ -20,10 +20,11 @@ use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
 use super::Unresolved;
-use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, RUN_TIMEOUT, Time, once, whole};
+use super::{Client, ROUTE_TRIES, Time};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, Query, Reply, Request};
+use crate::shards::limits::{ASK_TIMEOUT, CALL_TIMEOUT, RUN_TIMEOUT, once, whole};
 use crate::shards::reach::{Mismatch, Reach, Unheard};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
