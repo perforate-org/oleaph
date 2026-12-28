@@ -18,10 +18,10 @@ use oleaph_consensus::Transaction;
 use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_jobs::{Origin, PublisherId};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Edition};
+use oleaph_storage::{AppName, Edition, KvStateOn, Medium};
 
 use super::controllers::Installer;
-use crate::Result;
+use crate::{Result, Unread};
 
 /// What the key of an entry begins with.
 const HISTORY: &[u8] = b"history/";
@@ -222,6 +222,28 @@ impl FromStr for Entry {
 pub struct History(Vec<Entry>);
 
 impl History {
+    /// That of `app` of `space`, as the meta shard's replica whose keys are
+    /// `kv` applied it: there may be newer entries.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or a record in it does not decode.
+    pub fn read<M: Medium>(
+        kv: &KvStateOn<M>,
+        space: SpaceId,
+        app: &AppName,
+    ) -> std::result::Result<Self, Unread<M::Error>> {
+        let (start, end) = keys(space, app);
+        let held = kv.range(Bound::Included(&start), Bound::Excluded(&end));
+        let entries = held.map(|entry| {
+            let (_, value) = entry.map_err(Unread::Medium)?;
+            Ok(super::spelled(&value)?)
+        });
+        let mut entries = entries.collect::<std::result::Result<Vec<Entry>, Unread<M::Error>>>()?;
+        entries.reverse();
+        Ok(Self(entries))
+    }
+
     /// Each, the newest first.
     pub fn iter(&self) -> impl Iterator<Item = &Entry> {
         self.0.iter()
@@ -272,12 +294,9 @@ pub(super) fn note(
 /// The history that `txn` reads of `app` of `space`.
 pub(crate) fn read(txn: &mut impl Transaction, space: SpaceId, app: &AppName) -> Result<History> {
     let entries = held(txn, space, app)?;
-    let entries = entries.iter().rev().map(|(_, entry)| {
-        let entry = std::str::from_utf8(entry).ok()?;
-        entry.parse().ok()
-    });
-    let entries: Option<_> = entries.collect();
-    Ok(entries.map(History).ok_or(DecodeError::Invalid)?)
+    let entries = entries.iter().rev().map(|(_, entry)| super::spelled(entry));
+    let entries: std::result::Result<_, _> = entries.collect();
+    Ok(History(entries?))
 }
 
 /// Takes the history of `app` off the records of `space`.
@@ -294,9 +313,15 @@ fn held(
     space: SpaceId,
     app: &AppName,
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    let (start, end) = keys(space, app);
+    Ok(txn.range(Bound::Included(&start), Bound::Excluded(&end))?)
+}
+
+/// The keys that those of the entries of `app` in `space` are between.
+fn keys(space: SpaceId, app: &AppName) -> (Vec<u8>, Vec<u8>) {
     let start = prefix(space, app);
     let end = [start.as_slice(), &[u8::MAX; 9]].concat();
-    Ok(txn.range(Bound::Included(&start), Bound::Excluded(&end))?)
+    (start, end)
 }
 
 /// The number of the entry whose key is `key`.
