@@ -30,7 +30,7 @@ const WHOLE: u32 = 64;
 
 /// How what a version wrote is kept, as it is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tag {
+pub(super) enum Tag {
     Removed,
     Whole,
     Patched,
@@ -45,13 +45,23 @@ impl Tag {
         }
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(super) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             0 => Ok(Self::Removed),
             1 => Ok(Self::Whole),
             2 => Ok(Self::Patched),
             other => Err(DecodeError::Tag(other)),
         }
+    }
+
+    /// Writes it, and `bytes` after it.
+    pub(super) fn encode(
+        self,
+        bytes: Option<&[u8]>,
+        out: &mut (impl Write + ?Sized),
+    ) -> io::Result<()> {
+        out.write_all(&[self.byte()])?;
+        bytes.map_or(Ok(()), |bytes| put_bytes(out, bytes))
     }
 }
 
@@ -87,8 +97,7 @@ impl Kept {
 
     fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let (tag, bytes) = self.parts();
-        out.write_all(&[tag.byte()])?;
-        bytes.map_or(Ok(()), |bytes| put_bytes(out, bytes))
+        tag.encode(bytes, out)
     }
 
     fn of(tag: Tag, bytes: &[u8]) -> Self {
@@ -117,9 +126,7 @@ impl Kept {
         let Self::Whole(value) = self else {
             return self;
         };
-        let next = next.filter(|_| !stays_whole(version));
-        let patch = next.and_then(|next| between(next, &value));
-        patch.map_or(Self::Whole(value), Self::Patched)
+        patched(version, &value, next).map_or(Self::Whole(value), Self::Patched)
     }
 
     /// The same as the last row's, where the one after it wrote `next`.
@@ -131,6 +138,13 @@ impl Kept {
             Self::Removed | Self::Whole(_) => self,
         }
     }
+}
+
+/// The patch that `value`, which `version` wrote, is kept as once `next` is
+/// written over it: `None` when it stays whole.
+pub(super) fn patched(version: Version, value: &[u8], next: Option<&[u8]>) -> Option<Box<[u8]>> {
+    let next = next.filter(|_| !stays_whole(version));
+    next.and_then(|next| between(next, value))
 }
 
 /// Whether the value `version` wrote is kept whole. The multiplier is 2^64

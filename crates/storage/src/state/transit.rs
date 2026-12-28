@@ -17,7 +17,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader};
 
 use super::locks::{Locks, withdrawal};
-use super::{Cut, Footprint, Keys};
+use super::{Cut, Depth, Footprint, Keys};
 use crate::across::{Deadline, TxnId};
 use crate::command::hand::{Hand, Passage, Piece};
 use crate::command::kept::Procedures;
@@ -287,7 +287,11 @@ impl<'a, M: Keys> Kept<'a, M> {
     ) -> impl Iterator<Item = Result<(Vec<u8>, Vec<u8>), M::Error>> + use<'a, M> {
         let newest = self.newest;
         self.keys
-            .range(Bound::Included(span.start()), span.end().bound(), newest)
+            .range(
+                Bound::Included(span.start()),
+                span.end().bound(),
+                Depth::last(newest),
+            )
             .filter_map(move |record| match record {
                 Ok((key, history)) => {
                     let stored = history.at(newest)?.to_vec();
@@ -301,7 +305,7 @@ impl<'a, M: Keys> Kept<'a, M> {
     /// of one until its versions are dropped.
     fn is_clear(&self, span: &Span) -> Result<bool, M::Error> {
         let (start, end) = (Bound::Included(span.start()), span.end().bound());
-        let mut histories = self.keys.range(start, end, self.newest);
+        let mut histories = self.keys.range(start, end, Depth::last(self.newest));
         Ok(histories.next().transpose()?.is_none())
     }
 
