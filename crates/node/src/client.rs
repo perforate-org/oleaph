@@ -117,12 +117,12 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
     let (lodging, name) = (client.lodging(), joining.space());
     match lodger.lodges() {
         Lodges::Open => {
-            let _id: SpaceId = lodging.open(name).await?;
-            Ok(format!("ok: {name} is open"))
+            let (_id, given) = lodging.open(name).await?;
+            Ok(format!("ok: {given} is open"))
         }
         Lodges::OpenFor(owner) => {
-            lodging.open_for(name, owner).await?;
-            Ok(format!("ok: {name} is open for {owner}"))
+            let given = lodging.open_for(name, owner).await?;
+            Ok(format!("ok: {given} is open for {owner}"))
         }
         Lodges::Move(to) => {
             lodging.rehouse(name, to).await?;

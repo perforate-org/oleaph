@@ -13,7 +13,7 @@ use oleaph_bft::{
 };
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{Listings, Standing};
-use oleaph_meta::tenants::{Ask, Listed, Phase, Taking, Tenants, standings};
+use oleaph_meta::tenants::{Ask, Listed, Naming, Phase, Taking, Tenants, standings};
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
     Command, Deadline, End, KvState, Lifetime, Outcome, Span, Window, WriteBatch,
@@ -178,8 +178,13 @@ fn sharing(here: ShardId, other: ShardId) -> Side {
 
 /// The directory, which places spaces on `EAST` alone, and `EAST`.
 fn sides() -> (Side, Side) {
+    calling(Naming::AsAsked)
+}
+
+/// The same, of a directory that calls the spaces by `naming`.
+fn calling(naming: Naming) -> (Side, Side) {
     let steward = steward();
-    let rules = Tenants::new([Principal::of(&steward.verifying_key())]);
+    let rules = Tenants::new([Principal::of(&steward.verifying_key())]).called(naming);
     let mut directory = Side::new(DIRECTORY, &[EAST, WEST], Arc::new(rules));
     done(&share(&mut directory, EAST));
     (directory, sharing(EAST, WEST))
@@ -237,10 +242,29 @@ fn a_name_is_free_again_once_its_shard_is_proved_to_have_erased_it() {
     done(&share(&mut directory, WEST));
     done(&ask(&mut directory, &open, None));
     let reopened = directory.ledger.kv();
-    let again = Tenants::named(reopened, &"shop".parse().unwrap()).unwrap();
-    assert_eq!(again, Some(Tenant::new(2)), "a number of its own");
+    let again = Tenants::listed(reopened, Tenant::new(2)).unwrap().unwrap();
+    assert_eq!(again.name().as_str(), "shop", "of a number of its own");
     let errand = Tenants::errand(reopened, EAST, 2).unwrap();
     assert!(matches!(errand, Some(Errand::Open(..))), "{errand:?}");
+}
+
+#[test]
+fn a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does() {
+    let (mut directory, mut east) = calling(Naming::Tagged);
+    let open = Ask::Open("shop".parse().unwrap());
+    let mut names = Vec::new();
+    for (number, place) in [(1, 0), (2, 2)] {
+        let tenant = Tenant::new(number);
+        done(&ask(&mut directory, &open, None));
+        run(&directory, &mut east, place);
+        let listed = Tenants::listed(directory.ledger.kv(), tenant).unwrap();
+        names.push(listed.unwrap().name().to_string());
+        done(&ask(&mut directory, &Ask::Erase(tenant), None));
+        run(&directory, &mut east, place + 1);
+        let erased = east.proof(Errand::COUNT);
+        done(&ask(&mut directory, &Ask::Learn(tenant), Some(erased)));
+    }
+    assert_eq!(names, ["shop-r6f6zyk", "shop-gbtczx4"]);
 }
 
 #[test]
