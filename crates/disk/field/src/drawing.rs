@@ -155,22 +155,19 @@ impl<'n, W: Iterator<Item = Change<'n>>> Drawing<'n, W> {
     }
 
     /// Draws `part`, the leaf of `key`, next, and says its place: none when
-    /// `key` is written, and that drawn instead.
+    /// `key` is written, and that to be drawn instead, before what comes next.
     fn leaf(&mut self, (key, part): (&[u8], Drawn<'n>)) -> Option<usize> {
         self.write(|written| written < key);
         let is_same = |written: &Change<'_>| written.0 == key;
-        if self.written.peek().is_some_and(is_same) {
-            self.write(|written| written == key);
-            return None;
-        }
-        Some(self.push(part))
+        let is_written = self.written.peek().is_some_and(is_same);
+        (!is_written).then(|| self.push(part))
     }
 
     /// Draws a subtree next, and says at which place its leaves start: none
     /// when a key written belongs in it, and it is still to be drawn.
     fn whole(&mut self, stand: Stand<'n>) -> Option<usize> {
         let (reach, first, last) = (stand.reach(), stand.first(), stand.last());
-        self.write(|key| key < first && !reach.takes(key));
+        self.write(|key| key.cmp(first).is_lt() && !reach.takes(key));
         let is_in = |(key, _): &Change<'_>| *key <= last || reach.takes(key);
         if self.written.peek().is_some_and(is_in) {
             return None;
@@ -310,6 +307,15 @@ mod tests {
         let first = singles(8).chain(groups(1));
         let wanted = first.chain(singles(9)).chain(groups(4)).chain(singles(7));
         assert_eq!(sizes, wanted.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_key_between_two_groups_leaves_both_whole() {
+        let page = page();
+        let mut drawing = Drawing::new([new(&[0]), new(&[15])].into_iter());
+        drawing.leaves(&Kept::new(&page, 0..64, &[])).unwrap();
+        let sizes = sizes(&drawing.finish());
+        assert_eq!(sizes, [vec![1; 9], vec![8; 7]].concat());
     }
 
     #[test]
