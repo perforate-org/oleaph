@@ -603,6 +603,23 @@ impl Chronicle {
         })
     }
 
+    /// Removes all of it: the states and the heights first, without which the
+    /// rest gives nothing back.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read or changed. Some is gone then.
+    pub fn erase(&self) -> Result<(), Broken> {
+        let vault = self.archive.vault();
+        for kind in ["state", "page", "part", "epoch", "first"] {
+            let folder = self.folder(kind);
+            for name in vault.names(&folder)? {
+                vault.remove(&folder, &name)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Removes what no moment from `before` on needs, at `now`: the states
     /// before the last one that is not after `before`, the heights up to
     /// that one, then what the shard started from and the parts no state left

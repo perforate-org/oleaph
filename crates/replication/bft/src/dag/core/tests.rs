@@ -16,7 +16,7 @@ use crate::dag::{
     Parcel, Payload, Quota, Round, Scores, Slot, Subdag, Weight,
 };
 use crate::fixture::{DOMAIN, committee, key, vouchers};
-use crate::view::{Epoch, Time};
+use crate::view::{Epoch, Rank, Time};
 use oleaph_codec::Reader;
 
 /// A member that makes every block it may.
@@ -1973,3 +1973,4 @@ mod pace;
 mod parcels;
 mod resting;
 mod standing;
+mod stolen;

@@ -87,6 +87,8 @@ impl Foresight {
             | Message::Twigs(..)
             | Message::Leaves(..)
             | Message::Sits(_)
+            | Message::Asks(..)
+            | Message::Stays(_)
             | Message::Succeeded(_)
             | Message::Awaits => Vec::new(),
         });
