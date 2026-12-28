@@ -406,19 +406,19 @@ impl StateTree {
     }
 
     /// Names the files `gathered` in place of the keys they took, once they
-    /// are installed in `keys`, whose tree it is: it holds the same.
+    /// are installed: `now` is what the keys whose tree it is say
+    /// [since](Fielded::since). It holds the same.
     ///
     /// # Errors
     ///
-    /// When a key cannot be read, or they do not hold what `keys` did.
+    /// When a key cannot be read, or they do not hold what the keys did.
     pub(crate) fn replant(
         &mut self,
         gathered: &Gathered,
-        keys: &Fielded,
+        now: Option<(&Fields, Vec<Written>)>,
     ) -> Result<(), PagedError> {
         let merged = gathered.merged();
-        let fields = keys.fields().ok_or(FieldError::Stale)?;
-        let since = keys.written(merged.bounds());
+        let (fields, since) = now.ok_or(FieldError::Stale)?;
         Ok(replant(
             &mut self.tree,
             merged,
@@ -803,17 +803,21 @@ impl StateTree {
         let pages = pages.into_iter();
         written.extend(pages.map(|page| (page_label(page), receipts.digest(page))));
         written.sort_unstable();
-        self.write(&written, kv.medium())
+        self.write(&written, kv.fields())
     }
 
-    /// Brings the leaves `written` names, in order, up to date: `keys` are
-    /// those it is the tree of.
+    /// Brings the leaves `written` names, in order, up to date: `fields` are
+    /// those of the keys it is the tree of.
     ///
     /// # Errors
     ///
     /// When a key cannot be read.
-    pub(crate) fn write(&mut self, written: &[Written], keys: &Fielded) -> Result<(), PagedError> {
-        match keys.fields() {
+    pub(crate) fn write(
+        &mut self,
+        written: &[Written],
+        fields: Option<&Fields>,
+    ) -> Result<(), PagedError> {
+        match fields {
             Some(fields) => tend(&mut self.tree, written, fields, oleaph_hands::most())?,
             None => write(&mut self.tree, written, oleaph_hands::most()),
         }

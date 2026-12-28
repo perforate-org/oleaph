@@ -8,6 +8,7 @@ use std::ops::{Bound, RangeInclusive};
 use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, Fields};
 use oleaph_graph::{Change, EdgeIntents};
 use oleaph_tree::TreeError;
@@ -217,11 +218,27 @@ impl<M: Gathers> Gathers for KvStateOn<M> {
 }
 
 impl KvStateOn<Fielded> {
+    /// The leaves of its keys, as [`Fielded::digests`] gives them.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub fn digests(&self, first: &[u8], last: &[u8]) -> Result<Vec<(Vec<u8>, Digest)>, PagedError> {
+        self.keys.digests(first, last)
+    }
+
     /// The [fields](Fielded::fields) that hold what its keys did but for
     /// those that changed since: `None` while every key is in memory.
     #[must_use]
     pub fn fields(&self) -> Option<&Fields> {
         self.keys.fields()
+    }
+
+    /// What a tree over its keys goes by to name the files `gathered`: see
+    /// [`Fielded::since`].
+    #[must_use]
+    pub fn since(&self, gathered: &Gathered) -> Option<(&Fields, Vec<oleaph_field::Written>)> {
+        self.keys.since(gathered)
     }
 
     /// The keys that changed since they were gathered, as

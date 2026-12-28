@@ -42,14 +42,15 @@ impl Ceiling {
         None => Self(NonZeroU64::MIN),
     };
 
-    /// 128 MiB, for a BFT shard: every member, not one leader, cuts and
-    /// hashes at each checkpoint the chunks its blocks wrote, holding the
-    /// state in memory. Writes spread over all of a shard this size make
-    /// every chunk new: measured on four cores, the checkpoint then stops
-    /// a member for about 190 ms, as long as a whole 64 MiB state did
-    /// before checkpoints kept the chunks no block wrote. A member that
-    /// takes the state, or restarts, rebuilds its tree in about 4 s.
-    pub const BFT: Self = match NonZeroU64::new(128 << 20) {
+    /// 1 GiB, for a BFT shard. A checkpoint of it names the files its keys
+    /// are in, and it splits by naming them on both sides, so what stops a
+    /// member then grows little with it; a member that was away takes only the
+    /// keys that differ. Measured on four cores, with 1000-byte values: a
+    /// checkpoint stops a member of a shard of 1.3 GB for about 40 ms. Of four
+    /// members that share those cores, one that held nothing had all of a shard
+    /// of 2 GB after 80 s under a light load, and after 133 s while 64 clients
+    /// wrote all over it.
+    pub const BFT: Self = match NonZeroU64::new(1 << 30) {
         Some(bytes) => Self(bytes),
         None => Self(NonZeroU64::MIN),
     };
@@ -187,7 +188,7 @@ mod tests {
         ] {
             assert_eq!(word.parse(), Ok(ceiling(bytes)), "{word}");
         }
-        assert_eq!("128MiB".parse(), Ok(Ceiling::BFT), "the BFT default");
+        assert_eq!("1GiB".parse(), Ok(Ceiling::BFT), "the BFT default");
         for (word, error) in [
             ("0MiB", BadCeiling::Count),
             ("MiB", BadCeiling::Count),

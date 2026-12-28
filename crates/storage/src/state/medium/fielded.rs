@@ -198,6 +198,16 @@ impl Fielded {
         self.kept.as_ref().filter(|kept| !kept.fields.is_empty())
     }
 
+    /// What a tree over the keys goes by to
+    /// [name](oleaph_field::replant) the files `gathered`, which are
+    /// installed: the fields there are now, and the keys that changed since
+    /// they were gathered. `None` when there are none.
+    #[must_use]
+    pub fn since(&self, gathered: &Gathered) -> Option<(&Fields, Vec<Written>)> {
+        let written = self.written(gathered.merged().bounds());
+        Some((self.fields()?, written))
+    }
+
     /// The keys within `within`, bounds of labels, that changed since they
     /// were gathered, by their labels: what [`oleaph_field::tend`] takes.
     #[must_use]

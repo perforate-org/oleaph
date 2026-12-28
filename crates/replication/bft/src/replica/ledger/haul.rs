@@ -13,13 +13,9 @@ use parking_lot::Mutex;
 
 use crate::checkpoint::{Framed, Manifest};
 use crate::rejection::Fault;
-use crate::replica::certified::{StateTree, Touched};
+use crate::replica::certified::{Between, Near, StateTree, Touched};
 use crate::replica::pieces::{read_leaves, write_leaves};
 use crate::view::Height;
-
-mod near;
-
-pub(crate) use self::near::{Between, Near};
 
 /// The keys that a member which takes a state has already.
 pub(crate) trait Owns {
@@ -78,8 +74,7 @@ impl Owns for super::Ledger {
         if self.tips(twig).len() > FEW {
             return None;
         }
-        let keys = self.state.kv().medium();
-        let leaves = keys.digests(twig.first(), twig.last());
+        let leaves = self.state.kv().digests(twig.first(), twig.last());
         // One that cannot be read it does not have.
         leaves.ok().map(Near::of)
     }
@@ -287,12 +282,12 @@ impl Haul {
     #[cfg(test)]
     pub(crate) fn all(&self) -> Fielded {
         let own = super::Ledger::new(oleaph_shard::ShardState::default());
-        let given = self.given(Fielded::default(), &own, |_| false);
+        let given = self.given(Fielded::default(), (&own.tree, &own), |_| false);
         given.unwrap().0
     }
 
     /// `keys`, those of `own`, which takes it, made its own, and the tree over
-    /// them: that of `own` is up to date.
+    /// them: `before` is that over what `own` has.
     ///
     /// They are written into files on the way, some at a time, whenever
     /// `is_due` says so: all of them may be more than its memory.
@@ -304,31 +299,29 @@ impl Haul {
     pub(crate) fn given(
         &self,
         keys: Fielded,
-        own: &super::Ledger,
+        (before, own): (&StateTree, &impl Owns),
         is_due: impl Fn(&Mending) -> bool,
     ) -> io::Result<(Fielded, StateTree)> {
         let mut mending = Mending::new(keys, Version::new(u64::MAX));
-        let mut tree = own.tree.clone();
+        let mut tree = before.clone();
         // What it says that `own` has is so, or to be looked at again.
-        let is_so = self.by == Some(own.height());
+        let is_so = self.by.is_some() && self.by == own.at();
         let mut twigs: Vec<Twig> = Vec::with_capacity(self.loads.len());
         // What it took goes together: each time, the keys that are between
         // are looked for.
         let (mut taken, mut bytes) = (StateLeaves::new(), 0_usize);
         let mut together = Between::Nothing;
         for (between, load) in &self.loads {
-            let is_clear = is_so && *between == Between::Nothing;
+            let between = if is_so { *between } else { Between::Unsought };
             let (twig, part) = load.part(|twig| is_so || own.holds(twig))?;
             let other = if let Mend::Are(leaves) = part {
                 bytes = bytes.saturating_add(weigh(&leaves));
                 taken.extend(leaves);
-                if !is_clear {
-                    together = Between::Unsought;
-                }
+                together = together.max(between);
                 None
             } else {
-                let adjoins = |before: &Twig| own.tree.adjoins(before.last(), twig.first());
-                let further = is_clear || twigs.last().is_some_and(adjoins);
+                let adjoins = |prior: &Twig| before.adjoins(prior.last(), twig.first());
+                let further = between == Between::Nothing || twigs.last().is_some_and(adjoins);
                 // To look for keys between them would read a page or two.
                 let further = further.then(|| Mend::Further(twig.last().to_vec()));
                 Some(further.unwrap_or(part))
@@ -349,7 +342,7 @@ impl Haul {
         }
         mending.take(together.mend(taken)).map_err(Fault::from)?;
         mending.end().map_err(Fault::from)?;
-        tree.write(&mending.written(), mending.keys())
+        tree.write(&mending.written(), mending.fields())
             .map_err(Fault::from)?;
         let whole = [Twig::root(&twigs), tree.whole()];
         if whole != [Some(self.keys); 2] {
@@ -382,10 +375,10 @@ impl Haul {
 /// When a file cannot be read or written: both are then of no use.
 fn relieve(mending: &mut Mending, tree: &mut StateTree) -> Result<(), PagedError> {
     while let Some(gathering) = mending.gathering() {
-        tree.write(&mending.written(), mending.keys())?;
+        tree.write(&mending.written(), mending.fields())?;
         let gathered = gathering.write()?;
         mending.install(&gathered)?;
-        tree.replant(&gathered, mending.keys())?;
+        tree.replant(&gathered, mending.since(&gathered))?;
     }
     Ok(())
 }

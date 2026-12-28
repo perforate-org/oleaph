@@ -62,8 +62,8 @@ use crate::view::{Epoch, Time};
 
 pub use self::apart::Applying;
 use self::apart::{Applier, Audience, Nobody, Until};
-use self::archive::{Archive, Lending, Offered, Word};
-pub use self::attesting::Attesting;
+pub use self::archive::Attesting;
+use self::archive::{Archive, Lending, Word};
 pub use self::consents::Consent;
 use self::consents::Consents;
 use self::eras::{Ahead, Eras, Tracks};
@@ -78,7 +78,6 @@ use self::staying::Staying;
 
 mod apart;
 mod archive;
-mod attesting;
 mod consents;
 mod eras;
 mod holding;
@@ -531,7 +530,7 @@ impl Member {
     /// The state the member settled on last: when the shard kept it, and what
     /// it is made of, if it holds a trail that goes on from there.
     pub(super) fn picture(&self) -> Option<Picture> {
-        let whole = self.lending.offered()?.whole();
+        let whole = self.lending.whole()?;
         let time = self.trail.as_ref()?.kept(whole.height())?;
         Some(Picture::new((whole.height(), time), whole.clone().parts()?))
     }
@@ -942,9 +941,7 @@ impl Member {
 
     /// What shows the state the member settled on, if it did.
     fn shown(&self) -> Option<Message> {
-        self.lending
-            .offered()
-            .map(|offered| offered.shown().clone())
+        self.lending.shown_after(None)
     }
 
     /// Asks the others of its committee whether they went on, and answers
@@ -1078,8 +1075,9 @@ impl Member {
                 let next = Namer::after(succession, next, self.core.node());
                 let ledger = self.holding.ledger();
                 let own = (self.handed.0, &*ledger);
-                done.sends
-                    .extend(self.transfer.follow(next, succession, own));
+                let sends = self.transfer.follow(next, succession, own);
+                drop(ledger);
+                done.sends.extend(sends);
             }
             return Ok(());
         };
@@ -1177,11 +1175,7 @@ impl Member {
         let since = self.eras.since(epoch, ERAS_AT_ONCE)?;
         let began = self.handover.as_ref().filter(|_| !since.is_empty());
         let began = began.map(|began| began.succession().state());
-        let later = |offered: &&Offered| {
-            began.is_some_and(|began| began.height() < offered.whole().height())
-        };
-        let state = self.lending.offered().into_iter().filter(later);
-        let state = state.map(|offered| offered.shown().clone());
+        let state = began.and_then(|began| self.lending.shown_after(Some(began.height())));
         let eras = since.into_iter();
         let eras = eras.map(|era| Message::Succeeded(Box::new(era)));
         Ok(eras.chain(state).collect())

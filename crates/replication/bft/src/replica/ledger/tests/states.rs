@@ -179,7 +179,7 @@ mod taken {
             let (haul, _) = differing(&whole, &behind);
             let state = Milestone::new(whole.height(), haul.manifest().unwrap().root());
             let before = (behind.attested(), behind.state().kv().clone());
-            let mut loads = haul.loads().to_vec();
+            let mut loads = haul.loads();
             let _last = loads.pop();
             let lacking = Haul::new(haul.framed().to_vec(), haul.keys(), loads);
             assert!(behind.leap(state, &lacking).is_err(), "without a key");

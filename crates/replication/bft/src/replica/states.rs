@@ -869,8 +869,8 @@ fn parse(name: &str, suffix: &str) -> Option<Height> {
 ///
 /// A state is written behind, while the member goes on. Two are kept
 /// (`specs/settle/settle.qnt`): the newest, and the one the member settled
-/// on. That is the last it has something for that shows it to whoever lags,
-/// and it hands out no other.
+/// on. That is the last it has something for that shows it to whoever lags. It
+/// hands out that one, and one before it for as long as someone takes that.
 #[derive(Debug)]
 pub(crate) struct Depot {
     states: States,
