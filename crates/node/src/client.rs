@@ -133,6 +133,12 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
             client.reserve(name, to).await?;
             Ok(format!("ok: {name} has {to} to itself"))
         }
+        Lodges::Found(new, beside) => {
+            client.found_for(name, (new, beside)).await?;
+            Ok(format!(
+                "ok: {name} moves to {new} once the committee of {beside} founded it"
+            ))
+        }
         Lodges::Pay(paid) => {
             client.pay(name, paid).await?;
             Ok(format!("ok: {paid} credits were paid for {name} in all"))

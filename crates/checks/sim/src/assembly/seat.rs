@@ -372,7 +372,7 @@ impl Seat {
     /// block reaches.
     pub(super) fn heard(&mut self, from: NodeId, block: &Block, due: u64) {
         self.reach.heard(&self.core, from, block.vertex());
-        self.waits.heard(block.header().round(), Time::new(due));
+        self.waits.heard(from, block.header(), Time::new(due));
     }
 
     /// Tells the member of `event` at `now`, keeps what it makes with all
@@ -442,7 +442,7 @@ impl Seat {
             let lacked: Vec<BlockId> = step
                 .wanted()
                 .iter()
-                .copied()
+                .map(|cited| cited.id())
                 .filter(|id| !self.seen.contains(id))
                 .filter(|id| self.wanted.insert(*id))
                 .collect();
