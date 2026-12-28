@@ -1,0 +1,70 @@
+name: node
+
+# The node as it is downloaded, for every platform it runs on. By hand it
+# builds and tries the archives. A tag `node-v<version>` puts them into a draft
+# of a release as well, which nobody else sees until a maintainer publishes it:
+# crates/node/RELEASING.md says how.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["node-v*"]
+  pull_request:
+    paths:
+      - .github/workflows/node.yml
+      - .github/workflows/node-build.yml
+      - about.hbs
+      - crates/node/*.sh
+      - crates/node/about.toml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: node
+    uses: ./.github/workflows/node-build.yml
+    with:
+      quick: ${{ github.event_name == 'pull_request' }}
+
+  draft:
+    name: draft a release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: node
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      # To sign what says that this workflow built the archives.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          path: archives
+          merge-multiple: true
+      - name: The tag names the version that is packed
+        working-directory: archives
+        run: |
+          version=${GITHUB_REF_NAME#node-v}
+          for archive in *; do
+            case "$archive" in "oleaph-$version-"*) ;; *) echo "$archive is not of $version" >&2; exit 1 ;; esac
+          done
+          sha256sum -- * > SHA256SUMS
+      - uses: actions/attest@v4
+        with:
+          subject-path: archives/*.tar.gz
+      - name: Draft it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=${GITHUB_REF_NAME#node-v}
+          kind=()
+          case "$version" in *-*) kind=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${kind[@]}" \
+            --title "Oleaph DB $version" --notes "" archives/*

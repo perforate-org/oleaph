@@ -5,7 +5,45 @@ Rust client the `oleaph` commands use, so a read takes one round trip to the
 leader that holds the key, and what a Byzantine fault tolerant shard answers
 is checked against its committee before it is handed over.
 
-Programs to run and change are in [`examples`](https://github.com/perforate-org/oleaph/tree/main/examples).
+**Warning:** this is an alpha of a database in early development. The API changes
+between versions, the database's file formats change without a migration, and
+nobody outside the project has audited it. Do not keep data in it that you cannot
+lose.
+
+## Start
+
+You need Node 22.18 or later, and a node of Oleaph DB of the same version as
+this package: [Getting a node](https://github.com/perforate-org/oleaph/blob/main/docs/install.md)
+says where from. With `oleaph` on your `PATH`, give the node a key, and your program another:
+
+```sh
+npm install @oleaph/client
+NODE=$(oleaph key data/node)
+CLIENT=$(oleaph key data/client)
+echo "1=127.0.0.1:7001,$NODE" > data/peer  # what to connect to
+oleaph run --id 1 --dir data/node --listen 127.0.0.1:7001 --client "$CLIENT" --found
+```
+
+Once it says `ready`, run this in the same directory, as `hello.mjs`:
+
+```js
+import { readFileSync } from "node:fs";
+
+import { connect, defineMap, t } from "@oleaph/client";
+
+const greetings = defineMap("greetings", t.text, t.text);
+
+const peer = readFileSync("data/peer", "utf8").trim();
+const cluster = await connect({ keyDir: "data/client", peers: [peer] });
+const db = await cluster.space("default");
+await db.put(greetings, "en", "Hello");
+console.log(await db.get(greetings, "en")); // Hello
+cluster.close();
+```
+
+Larger programs are in [`examples`](https://github.com/perforate-org/oleaph/tree/main/examples).
+
+## Keys and values
 
 ```ts
 import { Batch, connect, defineMap, t } from "@oleaph/client";
@@ -41,6 +79,8 @@ await db.write(new Batch().delete(scores, ["alice", 1]).put(scores, ["alice", 2]
 cluster.close();
 ```
 
+## Graph
+
 A space has a graph as well: nodes with labels and properties, and edges
 between them, each with a label and properties of its own.
 
@@ -65,6 +105,8 @@ await Promise.all([now.getNode(alice), now.degree(alice)]);
 
 A node's id is a plain number, so a `Set` of nodes works, and `t.nodeId` makes
 it the key of a map: what a program keeps about its nodes.
+
+## Queries
 
 Queries in GQL ask the same graph, by the same names:
 
@@ -127,6 +169,8 @@ The same graph answers SQL, in which each label is a table. The parameters are
 await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", ["Dan", 41]);
 const older = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
 ```
+
+## Good to know
 
 - `keyDir` keeps the client's secret key, made when there is none.
   `clientKey(keyDir)` is the public key a node lets it in by

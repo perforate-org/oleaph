@@ -153,45 +153,10 @@ jobs:
   # What the packages are tried against. Beside them, as macOS on x64 takes
   # too long for one after the other.
   node:
-    name: build the node (${{ matrix.target }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-            container: quay.io/pypa/manylinux_2_28_x86_64
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-            container: quay.io/pypa/manylinux_2_28_aarch64
-          - target: darwin-arm64
-            runner: macos-15
-          - target: darwin-x64
-            runner: macos-15-intel
-          - target: windows-x64
-            runner: windows-2025
-    runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install rustup
-        if: matrix.container
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - run: rustup toolchain install
-      - run: |
-          cargo build --release --locked -p oleaph-node
-          tar cf oleaph.tar -C target/release oleaph${{ runner.os == 'Windows' && '.exe' || '' }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: node-${{ matrix.target }}
-          path: oleaph.tar
-          if-no-files-found: error
-          retention-days: 1
+    name: node
+    uses: ./.github/workflows/node-build.yml
+    with:
+      quick: true
 
   pack:
     name: pack for npm
@@ -270,8 +235,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: node-${{ matrix.node || matrix.target }}
-      - run: tar xf oleaph.tar
-      - run: OLEAPH_BIN="$PWD/oleaph${{ runner.os == 'Windows' && '.exe' || '' }}" crates/access/try-packages.sh packages
+      - run: mkdir node && tar xzf oleaph-*.tar.gz -C node --strip-components=1
+      - run: OLEAPH_BIN="$PWD/node/oleaph${{ runner.os == 'Windows' && '.exe' || '' }}" crates/access/try-packages.sh packages
       - uses: actions/download-artifact@v4
         if: runner.os == 'Linux'
         with:
@@ -280,7 +245,7 @@ jobs:
       - name: Try them on Alpine
         if: runner.os == 'Linux'
         run: |
-          crates/access/foreign-node.sh oleaph foreign
+          crates/access/foreign-node.sh node/oleaph foreign
           docker run --rm -v "$PWD:/oleaph:ro" -w /oleaph -e OLEAPH_BIN=/oleaph/foreign/oleaph node:22-alpine \
             sh -c 'apk add --no-cache bash python3 && crates/access/try-packages.sh packages'
 

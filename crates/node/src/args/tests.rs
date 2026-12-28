@@ -1247,6 +1247,7 @@ fn bad_lines_say_what_is_wrong() {
     for (line, error) in [
         ("", UsageError::Command),
         ("serve", UsageError::Command),
+        ("--version 1", UsageError::Option("1".to_owned())),
         ("key", UsageError::Missing("key")),
         ("key a b", UsageError::Option("b".to_owned())),
         (
@@ -1309,6 +1310,12 @@ fn bad_lines_say_what_is_wrong() {
     ] {
         assert_eq!(parse(args(line)), Err(error), "{line:?}");
     }
+}
+
+#[test]
+fn a_line_asks_for_the_version() {
+    assert_eq!(parse(args("--version")), Ok(Invocation::Version));
+    assert_eq!(parse(args("-V")), Ok(Invocation::Version));
 }
 
 #[test]
