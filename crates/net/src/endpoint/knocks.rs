@@ -134,7 +134,7 @@ mod tests {
 
     /// A node that takes connections, and what a client connects to it with.
     struct Node {
-        node: quinn::Endpoint,
+        door: quinn::Endpoint,
         trusting: quinn::ClientConfig,
         _bound: Endpoint,
         _store: Store,
@@ -158,7 +158,7 @@ mod tests {
             let trusting = identity.client(&identity.key().unwrap()).unwrap();
             let trusting = QuicClientConfig::try_from(trusting).unwrap();
             Self {
-                node: quinn::Endpoint::server(serves, here()).unwrap(),
+                door: quinn::Endpoint::server(serves, here()).unwrap(),
                 trusting: quinn::ClientConfig::new(Arc::new(trusting)),
                 _bound: bound,
                 _store: store,
@@ -167,12 +167,12 @@ mod tests {
         }
 
         fn addr(&self) -> SocketAddr {
-            self.node.local_addr().unwrap()
+            self.door.local_addr().unwrap()
         }
 
         /// The next who comes.
         async fn incoming(&self) -> quinn::Incoming {
-            let incoming = timeout(Duration::from_secs(5), self.node.accept()).await;
+            let incoming = timeout(Duration::from_secs(5), self.door.accept()).await;
             incoming.expect("it comes").unwrap()
         }
     }
@@ -232,9 +232,9 @@ mod tests {
         let mut knocked = None;
         while knocked.is_none() {
             let (length, _client) = silent.recv_from(&mut said).await.unwrap();
-            let first = said.get(..length).unwrap();
+            let first = &said[..length];
             let _sent = silent.send_to(first, node.addr()).await.unwrap();
-            let coming = timeout(Duration::from_millis(50), node.node.accept()).await;
+            let coming = timeout(Duration::from_millis(50), node.door.accept()).await;
             knocked = coming.ok().map(|incoming| knocks.knock(incoming.unwrap()));
         }
         let (incoming, knock) = knocked.flatten().expect("few do");
