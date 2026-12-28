@@ -761,7 +761,7 @@ fn a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty() {
     assert_eq!(console.ask("tenant 90 shards", 2), shards);
 
     let mut shown = String::new();
-    let have_left = console.rounds_within("errand", 2 * SLOW_ROUNDS, |asked| {
+    let have_left = console.rounds_until("endorse follow errand", |asked| {
         shown = asked.ask("tenants 90", names.len());
         shown.matches(" s92 open ").count() == names.len()
     });
@@ -869,7 +869,7 @@ fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
     let early = shard_past(&mut console, &[archive], ("s91", ""));
     let found = console.ask("tenant 90 reserve 2 93 like 91", 1);
     assert_eq!(found, "ok", "asked");
-    let is_there = console.rounds_within("errand", FOUNDS, |console| {
+    let is_there = console.rounds_until("endorse follow errand", |console| {
         console.ask("tenants 90", 2).contains("game s93 open")
     });
     assert!(is_there, "{}", console.ask("tenants 90", 2));
