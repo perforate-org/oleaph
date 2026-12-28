@@ -163,3 +163,13 @@ fn slack(named: &platform::Slack) -> std::io::Result<Slack> {
         None => app,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::host;
+
+    #[test]
+    fn an_app_is_at_a_host_of_its_own() {
+        assert_eq!(host(&"shop".parse().unwrap()), "shop.oleaph.internal");
+    }
+}
