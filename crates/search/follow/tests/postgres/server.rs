@@ -141,7 +141,8 @@ impl Server {
         }
     }
 
-    fn command<A: AsRef<OsStr>>(
+    /// The program `program` of the server, with `args`, as who runs the server.
+    pub(crate) fn command<A: AsRef<OsStr>>(
         &self,
         program: &str,
         args: impl IntoIterator<Item = A>,
@@ -205,31 +206,6 @@ impl Server {
         let mut command = self.command("psql", args);
         let statements = statements.split(";;");
         let _same = command.args(statements.flat_map(|statement| ["-c", statement]));
-        command
-    }
-
-    /// A program that reads the log of `slot`, whose publication has its name.
-    pub(crate) fn reading(&self, slot: &str) -> Command {
-        let published = format!("publication_names={slot}");
-        let address = self.address("owner");
-        let mut command = self.command(
-            "pg_recvlogical",
-            [
-                "--start",
-                "--no-loop",
-                "-d",
-                &address,
-                "-S",
-                slot,
-                "-o",
-                "proto_version=1",
-                "-o",
-                &published,
-                "-f",
-                "/dev/null",
-            ],
-        );
-        let _same = command.stderr(Stdio::null());
         command
     }
 

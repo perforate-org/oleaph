@@ -11,7 +11,7 @@ mod server;
 mod shelf;
 
 use std::collections::BTreeMap;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use oleaph_follow::{Source, State, Status, follow, removal};
@@ -116,6 +116,31 @@ fn rows(server: &Server, query: &str) -> BTreeMap<String, String> {
     let rows = answer.lines().map(|line| line.split_once('|').unwrap());
     rows.map(|(id, json)| (id.to_owned(), json.to_owned()))
         .collect()
+}
+
+/// A program that reads the log of `slot`, whose publication has its name.
+fn reading(server: &Server, slot: &str) -> Command {
+    let published = format!("publication_names={slot}");
+    let address = server.address("owner");
+    let mut command = server.command(
+        "pg_recvlogical",
+        [
+            "--start",
+            "--no-loop",
+            "-d",
+            &address,
+            "-S",
+            slot,
+            "-o",
+            "proto_version=1",
+            "-o",
+            &published,
+            "-f",
+            "/dev/null",
+        ],
+    );
+    let _same = command.stderr(Stdio::null());
+    command
 }
 
 /// Rows of `(id int, name text)` as documents.
@@ -315,7 +340,7 @@ async fn a_slot_that_another_still_has_is_waited_for() {
     server.until(&format!("NOT {held}"));
     // Another reads the log, and does not leave yet.
     let slot = server.ask("SELECT slot_name FROM pg_replication_slots");
-    let mut other = server.reading(&slot).spawn().unwrap();
+    let mut other = reading(&server, &slot).spawn().unwrap();
     server.until(held);
     let mut next = Follower::new(&ours, &shelf);
     server.tell("INSERT INTO t VALUES (2, 'b');; SELECT pg_sleep(1)");
@@ -327,7 +352,7 @@ async fn a_slot_that_another_still_has_is_waited_for() {
     drop(next);
     server.until(&format!("NOT {held}"));
     // One who stays is told of.
-    let mut staying = server.reading(&slot).spawn().unwrap();
+    let mut staying = reading(&server, &slot).spawn().unwrap();
     server.until(held);
     let error = Follower::new(&ours, &shelf).error().await;
     assert!(error.contains(&slot), "{error}");
