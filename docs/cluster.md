@@ -27,8 +27,8 @@ To start a node again, run the same command without `--found`.
 
 ## The console
 
-A running node reads commands from its standard input. These are the ones to start with; an unknown
-command lists them all, and [`console.rs`](../crates/node/src/console.rs) explains each.
+A running node reads commands from its standard input. These are the ones to start with.
+[Commands and options](commands.md#the-console) lists them all.
 
 ```text
 put <key> <value> | del <key> | get <key> | split <key>    (each may end with: in <space>)
