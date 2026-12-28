@@ -10,13 +10,13 @@ use oleaph_storage::{
     Version,
 };
 
-use super::super::fixture::{called, installed, shop};
+use super::super::fixture::{TOLD, called, installed, shop};
 use super::{Burned, HEIGHT_FUEL, REPLY_FUEL};
 use crate::fixture::{caller, client, tick, vouchers};
 use crate::order::Asked;
 use crate::replica::ledger::{Ledger, Settled};
 
-/// A call of the app that burns `fuel`.
+/// A call of the app that burns `fuel`, and [`TOLD`].
 fn burning(fuel: u64) -> Call {
     Call::app(
         shop(),
@@ -89,7 +89,7 @@ fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
 fn a_height_runs_calls_until_they_burned_its_fuel() {
     let mut ledger = installed();
     let calls = vec![
-        Command::Call(burning(HEIGHT_FUEL - 1)),
+        Command::Call(burning(HEIGHT_FUEL - 1 - 2 * TOLD)),
         Command::Call(burning(1)),
         Command::Call(burning(0)),
         Command::Tick,
@@ -101,7 +101,7 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
     assert_eq!(ended, [told(anyone, 2), told(anyone, 3), crowded, ticked]);
     assert_eq!(ledger.burned(), HEIGHT_FUEL);
     let next = settled(&mut ledger, 9, vec![Command::Call(burning(0))]);
-    assert_eq!(ledger.burned(), 0);
+    assert_eq!(ledger.burned(), TOLD);
     assert_eq!(next, [told(anyone, 5)], "the next height has its own");
 }
 
