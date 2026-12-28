@@ -230,7 +230,7 @@ async fn a_client_that_sends_too_much_unanswered_is_refused() {
     let (databases, server) = (Databases::new(Memory::default()), Server::default());
     let store = Store::of(2000);
     let answering = answer((guest, Load::within(&store, None)), &databases, &server, 1);
-    let sent = async {
+    let sent = async move {
         let mut heard = String::new();
         client
             .write_all(b"SET k v\r\n*2\r\n$3\r\nGET\r\n$1500\r\n")
