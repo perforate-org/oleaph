@@ -107,6 +107,8 @@ const BARRED: u8 = 35;
 const UNHEARD: u8 = 36;
 /// The tag of [`Abort::Overcalled`].
 const OVERCALLED: u8 = 37;
+/// The tag of [`Abort::Overposted`].
+const OVERPOSTED: u8 = 38;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -538,6 +540,11 @@ pub enum Abort {
     /// starts anew.
     #[error("the calls of this turn of the daemon were replied too much")]
     Overcalled,
+    /// The shard keeps as much that its apps ask of daemons as it may, and
+    /// the call asked for more: it wrote nothing. Making it again once
+    /// daemons did some of that may succeed.
+    #[error("the shard keeps as much that its apps ask of daemons as it may")]
+    Overposted,
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
     /// ([`GraphRefusal::Absent`]). Running it again fails the same way
@@ -639,6 +646,7 @@ impl Abort {
             Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
             Self::Overcalled => out.push(OVERCALLED),
+            Self::Overposted => out.push(OVERPOSTED),
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
                 why.encode(out);
@@ -727,6 +735,7 @@ impl Abort {
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             CROWDED => Self::Crowded,
             OVERCALLED => Self::Overcalled,
+            OVERPOSTED => Self::Overposted,
             UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
@@ -1131,6 +1140,7 @@ mod tests {
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
             Just(Abort::Overcalled),
+            Just(Abort::Overposted),
             Just(Abort::Unrecalled),
             Just(Abort::Delivered),
             Just(Abort::Barred(Barred::Unallowed)),

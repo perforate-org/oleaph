@@ -144,6 +144,7 @@ impl Prefix {
             | Abort::Skewed(_)
             | Abort::Crowded
             | Abort::Overcalled
+            | Abort::Overposted
             | Abort::Graph(_)
             | Abort::Unhanded(_)
             | Abort::Barred(_) => return Some(abort),

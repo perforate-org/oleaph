@@ -1,0 +1,225 @@
+//! What an app asks of a daemon of its space: an HTTP request to the
+//! daemon's program, whose answer comes back once.
+//!
+//! A mail waits in its shard's outbox as an outcall does, until the app was
+//! told what came of it. The shard numbers its mails to each daemon as the
+//! calls that send them apply. The shard's leader brings a mail to the
+//! daemon's mailbox, maybe more than once, and the mailbox tells by the
+//! number whether it had it before. No clock is involved in that, so a mail
+//! may wait for as long as the daemon is away; the mailbox gives up one that
+//! nobody took on within [`LIFE`].
+//!
+//! `specs/mailbox` models this.
+
+use std::fmt;
+use std::time::Duration;
+
+use oleaph_codec::{DecodeError, Reader};
+
+use super::Request;
+use super::caller::DaemonName;
+use crate::across::Deadline;
+use crate::error::Result;
+use crate::version::Version;
+
+/// How long a mail may wait for the daemon's program.
+pub const LIFE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
+
+/// How many bytes a mail's request may hold.
+pub const LARGEST: usize = 128 << 10;
+
+/// Which mails are numbered together: those that one shard sent one daemon
+/// since the shard last split off another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Line([u8; 16]);
+
+impl Line {
+    /// The line whose first mail is the `index`th outcall of the call whose
+    /// first key is `home`, applied at `at` on the shard's clock `now`: no
+    /// other call has the same.
+    pub(crate) fn from(home: &[u8], (at, index): (Version, u32), now: Deadline) -> Self {
+        let mut named = at.get().to_le_bytes().to_vec();
+        named.extend_from_slice(&index.to_le_bytes());
+        named.extend_from_slice(&now.nanos().to_le_bytes());
+        named.extend_from_slice(home);
+        let hash = blake3::derive_key(LINE, &named);
+        let half = hash.first_chunk().copied();
+        Self(half.unwrap_or_default())
+    }
+
+    /// The line of these bytes.
+    #[must_use]
+    pub const fn new(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub const fn bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+/// Which mail to a daemon: no other has the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MailId {
+    line: Line,
+    number: u64,
+}
+
+impl MailId {
+    /// The mail that has `number` in `line`, whose first has 1.
+    #[must_use]
+    pub const fn new(line: Line, number: u64) -> Self {
+        Self { line, number }
+    }
+
+    /// The line it is numbered in.
+    #[must_use]
+    pub const fn line(self) -> Line {
+        self.line
+    }
+
+    /// Its number there.
+    #[must_use]
+    pub const fn number(self) -> u64 {
+        self.number
+    }
+
+    /// The mail after it in its line.
+    pub(crate) const fn next(self) -> Self {
+        Self::new(self.line, self.number.saturating_add(1))
+    }
+
+    /// Appends `line [16] | number u64`.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.line.0);
+        out.extend_from_slice(&self.number.to_le_bytes());
+    }
+
+    /// Reads what [`MailId::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self::new(Line(reader.read()?), reader.read()?))
+    }
+}
+
+/// `<line>.<number>`, the line in hexadecimal.
+impl fmt::Display for MailId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.line.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        write!(f, ".{}", self.number)
+    }
+}
+
+/// How a shard keeps a mail: which it is, and until when it waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Posted {
+    id: MailId,
+    until: Deadline,
+}
+
+impl Posted {
+    /// The mail `id`, sent `now`.
+    pub(crate) fn new(id: MailId, now: Deadline) -> Self {
+        let until = now.after(LIFE);
+        Self { id, until }
+    }
+
+    /// Which mail it is.
+    #[must_use]
+    pub const fn id(self) -> MailId {
+        self.id
+    }
+
+    /// Until when it waits for the daemon's program.
+    #[must_use]
+    pub const fn until(self) -> Deadline {
+        self.until
+    }
+}
+
+/// A request to the program of a daemon of the same space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mail {
+    daemon: DaemonName,
+    request: Request,
+    posted: Option<Posted>,
+}
+
+impl Mail {
+    /// `request`, whose URL is a path, to the program of `daemon`.
+    #[must_use]
+    pub const fn new(daemon: DaemonName, request: Request) -> Self {
+        Self {
+            daemon,
+            request,
+            posted: None,
+        }
+    }
+
+    /// The daemon whose program answers it.
+    #[must_use]
+    pub const fn daemon(&self) -> &DaemonName {
+        &self.daemon
+    }
+
+    /// The request.
+    #[must_use]
+    pub const fn request(&self) -> &Request {
+        &self.request
+    }
+
+    /// How its shard keeps it, if one does.
+    #[must_use]
+    pub const fn posted(&self) -> Option<Posted> {
+        self.posted
+    }
+
+    /// It kept as `posted` says.
+    pub(crate) fn with(self, posted: Posted) -> Self {
+        Self {
+            posted: Some(posted),
+            ..self
+        }
+    }
+
+    /// Appends `daemon | request`, then `0`, or `1 | line [16] | number u64
+    /// | until u64` once a shard keeps it.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.daemon.encode(out)?;
+        self.request.encode(out)?;
+        match self.posted {
+            None => out.push(UNPOSTED),
+            Some(posted) => {
+                out.push(POSTED);
+                posted.id.encode(out);
+                posted.until.encode(out);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Mail::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mail = Self::new(DaemonName::decode(reader)?, Request::decode(reader)?);
+        let posted = match reader.read::<u8>()? {
+            UNPOSTED => None,
+            POSTED => Some(Posted {
+                id: MailId::decode(reader)?,
+                until: Deadline::decode(reader)?,
+            }),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self { posted, ..mail })
+    }
+}
+
+/// The context that a line's name is derived in.
+const LINE: &str = "oleaph 2026-12 mails to a daemon";
+
+/// The tag of a mail no shard keeps yet.
+const UNPOSTED: u8 = 0;
+/// The tag of one that a shard keeps.
+const POSTED: u8 = 1;

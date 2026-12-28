@@ -33,6 +33,14 @@
 //! and those that do not own the Plot leave what it misses on the
 //! [`OleaphBoard`], where the owner finds it.
 //!
+//! # The mailbox
+//!
+//! Apps of the space ask something of the program with mails, which the
+//! leaders of their shards bring to the [`OleaphMailbox`]. To the runner they
+//! are jobs, which it hands to the program one per turn. The write that ends
+//! the turn takes the job away and keeps how it ended, for the leader to tell
+//! the app.
+//!
 //! # The keys
 //!
 //! All keys of a daemon named `w` lie in one slot, which no shard splits, so
@@ -54,6 +62,11 @@
 //! | `{w}:__lenticel:fx` | hash of the request | a request of the open turn |
 //! | `{w}:__board:offer` | digest of its name | an event that the Plot may not have |
 //! | `{w}:__board:notice` | `s` | what the runners listen to |
+//! | `{w}:__mail:last` | `s` | the last place given to a job, in decimal |
+//! | `{w}:__mail:wait` | place, 8 bytes | a job that waits |
+//! | `{w}:__mail:at` | name of the job | its place while it waits, in decimal |
+//! | `{w}:__mail:over` | name of the job | how it ended, until its app was told |
+//! | `{w}:__mail:line` | line, 16 bytes | which mails of the line arrived |
 //! | `{w}:kv:<key>` | as for any Redis key | what the program stored under `key` |
 //! | `{w}:kv<n>:<key>` | the same | the same in database `n` of its Redis server |
 //!
@@ -67,10 +80,12 @@
 
 mod app;
 mod area;
+mod arrived;
 mod birth;
 mod board;
 mod guard;
 mod lease;
+mod mailbox;
 mod names;
 mod owned;
 mod plot;
@@ -80,5 +95,6 @@ mod redis;
 pub use app::OleaphApp;
 pub use board::OleaphBoard;
 pub use lease::OleaphLease;
+pub use mailbox::{Letter, OleaphMailbox};
 pub use oleaph_storage::{BadDaemonName, DaemonName};
 pub use plot::OleaphPlot;

@@ -21,6 +21,7 @@ use crate::command::install::{Curb, Destinations, Editions, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
+use crate::command::outcall::caller::DaemonName;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
 use crate::command::outcall::message::Delivery;
@@ -592,6 +593,12 @@ impl<M: Medium> KvStateOn<M> {
     /// asked for.
     pub fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
         self.procedures.outbox()
+    }
+
+    /// The daemons whose mailboxes may hold something that the shard's apps
+    /// asked, or what came of it.
+    pub fn asked_daemons(&self) -> impl Iterator<Item = &DaemonName> {
+        self.procedures.daemons()
     }
 
     /// The outcall `id`, if the shard awaits an answer to it.

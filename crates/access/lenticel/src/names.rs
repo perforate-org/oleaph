@@ -68,6 +68,27 @@ pub(crate) enum Part {
     Known([u8; 32]),
 }
 
+const LAST: &str = "last";
+const WAITING: &str = "wait";
+const PLACE: &str = "at";
+const ENDED: &str = "over";
+const LINE: &str = "line";
+
+/// A part of a mailbox that one key holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slip<'id> {
+    /// The last place that was given to a job, in decimal.
+    Last,
+    /// The job at this place.
+    Waiting(u64),
+    /// The place of the job of this name, while it waits.
+    Place(&'id [u8]),
+    /// How the job of this name ended.
+    Ended(&'id [u8]),
+    /// The numbers that arrived of this line of mails.
+    Line(&'id [u8]),
+}
+
 /// Names the keys of one daemon.
 #[derive(Debug, Clone)]
 pub(crate) struct Names {
@@ -76,6 +97,8 @@ pub(crate) struct Names {
     plot: String,
     /// What the names of the keys next to the Plot start with.
     board: String,
+    /// What the names of the mailbox's keys start with.
+    mail: String,
     /// What the names of the program's keys start with.
     data: Vec<u8>,
 }
@@ -86,6 +109,7 @@ impl Names {
             daemon: daemon.clone(),
             plot: format!("{{{daemon}}}:__lenticel:"),
             board: format!("{{{daemon}}}:__board:"),
+            mail: format!("{{{daemon}}}:__mail:"),
             data: format!("{{{daemon}}}:kv:").into_bytes(),
         }
     }
@@ -133,6 +157,58 @@ impl Names {
     /// What the runners listen to.
     pub(crate) fn notice(&self) -> Vec<u8> {
         group::key(format!("{}notice", self.board).as_bytes(), VALUE)
+    }
+
+    /// The key of a part of the mailbox.
+    pub(crate) fn mailbox(&self, slot: Slip<'_>) -> Vec<u8> {
+        let place;
+        let (label, rest) = match slot {
+            Slip::Last => (LAST, VALUE),
+            Slip::Waiting(at) => {
+                place = at.to_be_bytes();
+                (WAITING, place.as_slice())
+            }
+            Slip::Place(job) => (PLACE, job),
+            Slip::Ended(job) => (ENDED, job),
+            Slip::Line(line) => (LINE, line),
+        };
+        group::key(format!("{}{label}", self.mail).as_bytes(), rest)
+    }
+
+    /// Every job that waits, oldest first.
+    pub(crate) fn waiting(&self) -> Option<Span> {
+        self.shelf(WAITING)
+    }
+
+    /// The place of the job that `key` holds, which waits.
+    pub(crate) fn place(&self, key: &[u8]) -> Option<u64> {
+        let place = self.slip(key, WAITING)?;
+        Some(u64::from_be_bytes(place.try_into().ok()?))
+    }
+
+    /// How every job ended that did.
+    pub(crate) fn ended(&self) -> Option<Span> {
+        self.shelf(ENDED)
+    }
+
+    /// The name of the job that ended, which `key` tells how.
+    pub(crate) fn ended_job<'key>(&self, key: &'key [u8]) -> Option<&'key [u8]> {
+        self.slip(key, ENDED)
+    }
+
+    /// What follows the name in `key`, if that is of the mailbox with this
+    /// label.
+    fn slip<'key>(&self, key: &'key [u8], label: &str) -> Option<&'key [u8]> {
+        let (name, rest) = group::split(key)?;
+        let of = name.strip_prefix(self.mail.as_bytes())?;
+        (of == label.as_bytes()).then_some(rest)
+    }
+
+    /// The keys of the mailbox with this label.
+    fn shelf(&self, label: &str) -> Option<Span> {
+        let start = group::key(format!("{}{label}", self.mail).as_bytes(), b"");
+        let end = End::past_prefix(&start);
+        Span::new(start, end)
     }
 
     fn offered(&self) -> String {

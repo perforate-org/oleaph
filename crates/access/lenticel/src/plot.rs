@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use lenticel_core::{
     Arrival, CursorAdvance, EffectRecord, EffectSlot, FencedCommand, FencedReply, Generation,
-    InputPos, IntentOutcome, KeyExpiry, OpenedTurn, PlotError, PlotSnapshot, PlotStore, Reception,
-    RecordedOutcome, SessionBootstrap, TurnCommit, TurnId, TurnOrigin, TurnTrigger, UpstreamCursor,
-    WriteOp, WriteOpRef,
+    InputPos, IntentOutcome, Job, JobError, JobId, JobState, Jobs, KeyExpiry, OpenedTurn,
+    PlotError, PlotSnapshot, PlotStore, Reception, RecordedOutcome, SessionBootstrap, TurnCommit,
+    TurnId, TurnOrigin, TurnTrigger, UpstreamCursor, WriteOp, WriteOpRef,
 };
 use oleaph_client::{Error, Shards};
 use oleaph_shard::SpaceId;
@@ -20,10 +20,11 @@ use tokio::runtime::Handle;
 use crate::app::OleaphApp;
 use crate::area::Area;
 use crate::birth::Birth;
-use crate::guard::{Fence, failed, unexpected};
+use crate::guard::{Fence, Stand, failed, unexpected};
 use crate::lease::{OleaphLease, Tenant};
-use crate::names::{Names, Single};
-use crate::owned::Owned;
+use crate::mailbox::{OleaphMailbox, Waiting};
+use crate::names::{Names, Single, Slip};
+use crate::owned::{Owned, decoded, number};
 use crate::reached::Reached;
 use crate::redis::Redis;
 
@@ -33,6 +34,9 @@ const FORMAT: &[u8] = b"1";
 /// How often a claim is sent before it fails: enough for a shard whose leader
 /// died to elect another.
 const CLAIMS: usize = 5;
+
+/// A job that waits, where it does, and the key whose shard is told of its end.
+type Offered = (Job, (Stand, Vec<u8>));
 
 /// Plot of one daemon in a space.
 ///
@@ -117,6 +121,20 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         OleaphApp::new(self.reached.clone(), app, (daemon, self.birth.clone()))
     }
 
+    /// Does `what` with the mailbox.
+    fn mailbox<T: Send + 'static, F>(
+        &self,
+        what: impl FnOnce(OleaphMailbox<S>) -> F,
+    ) -> Result<T, JobError>
+    where
+        F: Future<Output = Result<T, Error>> + Send + 'static,
+    {
+        let (shards, space, _) = self.reached.clone().into_parts();
+        let mailbox = OleaphMailbox::of(shards, space, self.names.clone());
+        let done = self.reached.wait(what(mailbox));
+        done.map_err(|error| JobError::new(error.to_string()))
+    }
+
     /// Raises the generation, and checks that this version can read the Plot.
     /// The first claim of all notes when it is.
     fn raise(&self) -> Result<Generation, PlotError> {
@@ -191,21 +209,89 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         generation: Generation,
         decide: impl FnOnce(&mut Owned) -> Result<(T, Vec<Op>), PlotError>,
     ) -> Result<T, PlotError> {
+        self.change_for(generation, None, decide)
+    }
+
+    /// As [`Self::change`], and only while the job waits, if one is given.
+    fn change_for<T>(
+        &mut self,
+        generation: Generation,
+        job: Option<&JobId>,
+        decide: impl FnOnce(&mut Owned) -> Result<(T, Vec<Op>), PlotError>,
+    ) -> Result<T, PlotError> {
         let mut owned = self.owned.take().ok_or_else(not_owned)?;
-        let (answer, ops) = match decide(&mut owned) {
-            Ok((answer, ops)) => (Ok(answer), ops),
-            Err(refusal) => (Err(refusal), Vec::new()),
+        let stand = match job {
+            Some(id) => owned.stand(id, || self.waiting_job(id))?,
+            None => None,
+        };
+        // A job that is gone leaves the state as it was.
+        let before = job.map(|id| (id, owned.clone()));
+        let (answer, ops) = match (decide(&mut owned), &before) {
+            (Ok(_), Some((id, before))) if stand.is_none() => {
+                owned = before.clone();
+                let id = (*id).clone();
+                (Err(PlotError::JobGone { id }), Vec::new())
+            }
+            (Ok((answer, ops)), _) => (Ok(answer), ops),
+            (Err(refusal), _) => (Err(refusal), Vec::new()),
         };
         let done = if ops.is_empty() {
             self.fence.verify(generation)
         } else {
-            self.fence.run(generation, ops).map(drop)
+            let ran = self.fence.run_for(generation, stand.as_ref(), ops);
+            ran.map(drop)
         };
         // After a failure the state and the shard may differ.
         if !matches!(done, Err(PlotError::Backend(_))) {
-            self.owned = Some(owned);
+            let gone = matches!(done, Err(PlotError::JobGone { .. }));
+            let before = before.filter(|_before| gone).map(|(_, before)| before);
+            self.owned = Some(before.unwrap_or(owned));
         }
         done.and(answer)
+    }
+
+    /// Where the job `id` waits, if it does, and the key whose shard is told
+    /// of its end.
+    fn waiting_job(&self, id: &JobId) -> Result<Option<(Stand, Vec<u8>)>, PlotError> {
+        Ok(self.waiting(id)?.map(|(_, offered)| offered))
+    }
+
+    /// The job that waits at `place`, as `held` says.
+    fn offered(&self, place: u64, held: &[u8]) -> Result<Offered, PlotError> {
+        let (job, home) = decoded::<Waiting>(held)?.into_parts();
+        let key = self.names.mailbox(Slip::Place(job.id().as_bytes()));
+        let stand = Stand::new(job.id().clone(), key, place);
+        Ok((job, (stand, home)))
+    }
+
+    /// The job `id`, if it waits.
+    fn waiting(&self, id: &JobId) -> Result<Option<Offered>, PlotError> {
+        let place = self.names.mailbox(Slip::Place(id.as_bytes()));
+        let Some(place) = self.held(place)? else {
+            return Ok(None);
+        };
+        let place = number(&place)?;
+        let held = self.held(self.names.mailbox(Slip::Waiting(place)))?;
+        held.map(|held| self.offered(place, &held)).transpose()
+    }
+
+    /// The job that waits longest, if any waits.
+    fn oldest_job(&self) -> Result<Option<Offered>, PlotError> {
+        let waiting = self.names.waiting();
+        let waiting = waiting.ok_or_else(|| unexpected(&self.names))?;
+        let first = self
+            .reached
+            .first(waiting)
+            .map_err(|error| failed(&error))?;
+        let Some((key, held)) = first else {
+            return Ok(None);
+        };
+        let place = self.names.place(&key).ok_or_else(|| unexpected(&key))?;
+        self.offered(place, &held).map(Some)
+    }
+
+    fn held(&self, key: Vec<u8>) -> Result<Option<Vec<u8>>, PlotError> {
+        self.reached.get(key).map_err(|error| failed(&error))
     }
 
     /// The data the program reaches as a Redis client, if it does.
@@ -261,6 +347,20 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         self.fence.verify(generation)
     }
 
+    fn next_job(&mut self, generation: Generation) -> Result<Option<Job>, PlotError> {
+        let mine = self.owned.as_mut().ok_or_else(not_owned)?;
+        let unfinished = mine.state().unfinished_job().cloned();
+        let found = match unfinished {
+            Some(id) => self.waiting(&id)?,
+            None => None,
+        };
+        let found = found.map_or_else(|| self.oldest_job(), |found| Ok(Some(found)))?;
+        let (job, offered) = found.unzip();
+        self.change(generation, |owned| {
+            Ok((job, owned.offer(generation, offered)?))
+        })
+    }
+
     fn open_turn(
         &mut self,
         generation: Generation,
@@ -269,7 +369,11 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
     ) -> Result<OpenedTurn, PlotError> {
         let area = self.area();
         let now = self.reached.now();
-        let (opened, first) = self.change(generation, |owned| {
+        let job = match &trigger {
+            TurnTrigger::Job(id) => Some(id.clone()),
+            TurnTrigger::Upstream(_) | TurnTrigger::Internal(_) | _ => None,
+        };
+        let (opened, first) = self.change_for(generation, job.as_ref(), |owned| {
             let opened = owned.state().open_turn(generation, expected_pos, trigger)?;
             let mut ops = match opened.abandoned() {
                 Some(_) => owned.ended()?,
@@ -389,9 +493,11 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         let stored = stored.collect::<Result<Vec<_>, _>>()?;
         let area = self.area();
         let end = |drafted: Vec<Op>| {
-            self.change(commit.generation(), |owned| {
+            let origin = commit.origin();
+            self.change_for(commit.generation(), origin.job(), |owned| {
                 owned.state().commit_turn(commit)?;
                 let mut ops = owned.ended()?;
+                ops.extend(owned.done(origin)?);
                 ops.extend(stored);
                 ops.extend(drafted);
                 Ok(((), ops))
@@ -410,11 +516,13 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         advance: CursorAdvance,
         origin: TurnOrigin<'_>,
     ) -> Result<(), PlotError> {
-        self.change(generation, |owned| {
+        self.change_for(generation, origin.job(), |owned| {
             owned
                 .state()
                 .skip_poison_turn(generation, turn, advance, origin)?;
-            Ok(((), owned.ended()?))
+            let mut ops = owned.ended()?;
+            ops.extend(owned.done(origin)?);
+            Ok(((), ops))
         })?;
         if let Some(area) = self.area() {
             area.forget();
@@ -459,6 +567,25 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
             (FencedCommand::Write(_), [Answer::Value(_)]) => Ok(FencedReply::Applied),
             _ => Err(unexpected(&answers)),
         }
+    }
+}
+
+/// Whoever leaves a job here needs no runner, and leaves it as
+/// [`OleaphMailbox`] would, but by any name.
+impl<S: Shards + Send + Sync + 'static> Jobs for OleaphPlot<S> {
+    fn leave_job(&mut self, job: &Job) -> Result<JobState, JobError> {
+        let job = job.clone();
+        self.mailbox(|mailbox| async move { mailbox.leave(&job).await })
+    }
+
+    fn job(&mut self, id: &JobId) -> Result<Option<JobState>, JobError> {
+        let id = id.clone();
+        self.mailbox(|mailbox| async move { mailbox.find(&id).await })
+    }
+
+    fn forget_job(&mut self, id: &JobId) -> Result<Option<JobState>, JobError> {
+        let id = id.clone();
+        self.mailbox(|mailbox| async move { mailbox.remove(&id).await })
     }
 }
 

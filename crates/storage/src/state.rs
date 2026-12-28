@@ -748,6 +748,10 @@ impl<M: Keys> KvStateOn<M> {
         {
             return Ok(Err(abort));
         }
+        let left = prepare.part().leaves();
+        if let Err(abort) = left.map_or(Ok(()), |left| self.procedures.holds(left)) {
+            return Ok(Err(abort));
+        }
         // An edge is missing, or a read another, only once no part on its
         // way is of it.
         let taken = self.locks.holds_edges(drawn).map_or(Ok(()), Err);
