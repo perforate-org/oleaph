@@ -15,6 +15,7 @@ requires-python = ">=3.12"
 # Never published yet: PyPI refuses what is private.
 classifiers = [
     "Private :: Do Not Upload",
+    "Development Status :: 3 - Alpha",
     "Framework :: AsyncIO",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",

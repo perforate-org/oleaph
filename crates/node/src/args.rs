@@ -1,6 +1,7 @@
 //! The command line.
 //!
 //! ```text
+//! oleaph --version
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
@@ -425,6 +426,8 @@ pub enum Invocation {
     /// Print the public key the node of a directory votes with in a seat
     /// it is to take, drawn if there is none yet.
     Vote(PathBuf, Seating),
+    /// Print the version, which nodes and clients share to talk.
+    Version,
     /// Create the node secret in a directory, if there is none, and print
     /// the principal the node signs BFT ingress as.
     Caller(PathBuf),
@@ -1153,7 +1156,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `--version`, `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1210,6 +1213,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             args.next()
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
+        Some("--version" | "-V") => args.next().map_or(Ok(Invocation::Version), |extra| {
+            Err(UsageError::Option(extra))
+        }),
         Some("pass") => Passing::parse(args).map(Invocation::Pass),
         Some("operator") => {
             let invocation = match (args.next().as_deref(), args.next(), args.next()) {
