@@ -1,134 +1,235 @@
 //! What changed in a plot since its page was written.
 //!
 //! ```text
-//! note:  how many groups of the page have a change, then for each:
-//!          its place among them | how many leaves it has since, one at
-//!            least | the hash of those [32]
-//!        for each key that changed, in order:
-//!          key len | key | 1, the digest of what it holds [32], or 0: it is gone
+//! note:  how many keys of the page are gone, then for each:
+//!          key len | key
+//!        a sketch of the plot, as Sketch::put writes it: it shows the
+//!          leaves that changed
 //! ```
 //!
-//! A length, a place and a count are as [`put_len`] writes them. With the
-//! hashes, only the groups that change again are hashed again.
+//! A length and a count are as [`put_len`] writes them. The sketch has the
+//! hashes beside the paths to the leaves it shows. So a write to one of
+//! those, as to a key written often, takes no page; any other write takes
+//! the page, and hashes only what is close to it.
 
-use std::borrow::Cow;
+use std::ops::Range;
 
+use oleaph_codec::len::{put_len, read_len};
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::merkle::{Digest, Leaves, Plot, Reach, Written};
+use oleaph_crypto::merkle::{Digest, Leaves, Plot, Reach, Sketch, Stand, Written};
 
 use crate::FieldError;
-use crate::len::{put_len, read_len};
+use crate::drawing::{Drawing, Kept};
 use crate::over::over;
-use crate::page::{Change, Held, Known, Page, When};
+use crate::page::Page;
+
+/// A key, with the digest of what it holds, or none for one that holds
+/// nothing.
+pub(crate) type Change<'k> = (&'k [u8], Option<Digest>);
+
+/// Where the digest of a leaf's content is.
+#[derive(Debug, Clone, Copy)]
+enum Named {
+    /// The leaf is that of the page at this place.
+    Page(usize),
+    /// It changed since.
+    Since(Digest),
+}
 
 /// What changed in a plot since its page was written.
+#[derive(Debug, Default)]
 pub(crate) struct Since<'n> {
-    /// What the groups of the page with a change became.
-    known: Vec<Known>,
-    /// The keys that changed, in order, each with what it holds now.
-    keys: Vec<Change<'n>>,
+    /// The plot with the leaves that changed shown, unless nothing did.
+    sketch: Option<Sketch<'n>>,
+    /// The keys of the page that are gone, in order.
+    gone: Vec<&'n [u8]>,
 }
 
 impl<'n> Since<'n> {
     /// What `plot` noted.
     pub(crate) fn of(plot: &'n Plot) -> Result<Self, FieldError> {
-        let note = plot.note();
         let read = |mut reader: Reader<'n>| {
-            let mut known = Vec::new();
-            let groups = match note {
-                [] => 0,
-                _ => read_len(&mut reader)?,
-            };
-            for _ in 0..groups {
-                known.push(Known::read(&mut reader)?);
-            }
-            let mut keys = Vec::new();
-            while reader.remaining() > 0 {
+            let mut gone = Vec::new();
+            for _ in 0..read_len(&mut reader)? {
                 let len = read_len(&mut reader)?;
-                let key = reader.take(len)?;
-                let digest = match reader.read::<u8>()? {
-                    0 => None,
-                    1 => Some(Digest::new(reader.read()?)),
-                    other => return Err(DecodeError::Tag(other)),
-                };
-                keys.push((key, (digest, When::Before)));
+                gone.push(reader.take(len)?);
             }
-            Ok(Self { known, keys })
+            let sketch = Some(Sketch::read(&mut reader)?);
+            reader.finish()?;
+            Ok(Self { sketch, gone })
         };
-        read(Reader::new(note)).map_err(|_: DecodeError| FieldError::Note)
-    }
-
-    /// The same, with `written`, keys in order, after it.
-    pub(crate) fn with(self, written: impl IntoIterator<Item = &'n Written>) -> Self {
-        let written = written.into_iter();
-        let now = written.map(|(key, digest)| (key.as_slice(), (*digest, When::Now)));
-        Self {
-            keys: over(self.keys, now).collect(),
-            ..self
+        match plot.note() {
+            [] => Ok(Self::default()),
+            note => read(Reader::new(note)).map_err(|_: DecodeError| FieldError::Note),
         }
     }
 
-    /// The keys that changed, in order, with the leaves of `page` that no
-    /// longer belong in `plot` as gone.
-    ///
-    /// Keys that went may have left the plot smaller than the page, and
-    /// others written where they were since are leaves of their own.
-    fn own<'p>(&'p self, plot: &Plot, page: &'p Page) -> Cow<'p, [Change<'p>]> {
-        let reach = plot.stand().reach();
-        let is_out = |(key, _): &(&[u8], Held<'_>)| !reach.takes(key);
-        // What takes the first and the last takes all.
-        let mut ends = page.leaves();
-        let ends = [ends.next(), ends.next_back()];
-        if !ends.iter().flatten().any(is_out) {
-            return Cow::Borrowed(&self.keys);
-        }
-        let out = page.leaves().filter(is_out);
-        let out = out.map(|(key, _)| (key, (None, When::Before)));
-        let mut own: Vec<Change<'p>> = self.keys.iter().copied().chain(out).collect();
-        own.sort_unstable_by_key(|(key, _)| *key);
-        Cow::Owned(own)
+    /// The keys that changed, in order.
+    fn changes(&self) -> impl Iterator<Item = Change<'n>> {
+        let shown = self.sketch.iter().flat_map(Sketch::leaves);
+        let gone = self.gone.iter().map(|key| (*key, None));
+        over(shown.map(|(key, digest)| (key, Some(digest))), gone)
     }
 
     /// The leaves of `plot`, whose page is `page`.
     pub(crate) fn leaves(&self, plot: &Plot, page: &Page) -> Leaves {
-        let own = self.own(plot, page);
-        let own = own.iter().map(|(key, (digest, _))| (*key, *digest));
-        page.digests(&own.collect::<Vec<_>>())
+        leaves(page, own(page, &plot.stand().reach()), self.changes())
     }
 
-    /// What `plot`, whose page is `page`, becomes: none when no leaf is
-    /// left. It notes all this.
-    pub(crate) fn plot(&self, plot: &Plot, page: &Page) -> Result<Option<Plot>, FieldError> {
-        let own = self.own(plot, page);
-        let Some((stand, known)) = page.goes_on(&own, &self.known) else {
+    /// What `plot` becomes when `written`, keys in order, are written to
+    /// it: none when that takes its page.
+    pub(crate) fn turned(
+        &self,
+        plot: &Plot,
+        written: &[Written],
+    ) -> Result<Option<Plot>, FieldError> {
+        let sketch = self.sketch.as_ref();
+        let Some((sketch, hash)) = sketch.and_then(|sketch| sketch.update(written)) else {
             return Ok(None);
         };
-        let note = self.note(&stand.reach(), &known)?;
-        Ok(Some(Plot::new(&stand, plot.place()).noted(note)))
+        let was = plot.stand();
+        let stand = Stand::known((was.first(), was.last()), was.leaves(), hash);
+        noted(&stand, plot.place(), (&self.gone, &sketch)).map(Some)
     }
 
-    /// The keys that `reach` takes, for the plot to note, with what the
-    /// groups became, `known`.
-    fn note(&self, reach: &Reach<'_>, known: &[Known]) -> Result<Box<[u8]>, FieldError> {
-        let mut note = Vec::new();
-        put_len(&mut note, known.len())?;
-        for of in known {
-            of.put(&mut note)?;
-        }
-        // Those it takes lie side by side.
-        let is_out = |(key, _): &&Change<'_>| !reach.takes(key);
-        let before = self.keys.iter().take_while(is_out).count();
-        let from = self.keys.get(before..).unwrap_or_default();
-        let after = from.iter().rev().take_while(is_out).count();
-        let within = from.len().saturating_sub(after);
-        for (key, (digest, _)) in from.iter().take(within) {
-            put_len(&mut note, key.len())?;
-            note.extend_from_slice(key);
-            note.push(u8::from(digest.is_some()));
-            if let Some(digest) = digest {
-                note.extend_from_slice(digest.as_bytes());
-            }
-        }
-        Ok(note.into())
+    /// What `plot`, whose page is `page`, becomes when `written`, keys in
+    /// order, are written to it: none when no leaf is left.
+    pub(crate) fn redrawn(
+        &self,
+        plot: &Plot,
+        page: &Page,
+        written: &[Written],
+    ) -> Result<Option<Plot>, FieldError> {
+        let own = own(page, &plot.stand().reach());
+        let written = written
+            .iter()
+            .map(|(key, digest)| (key.as_slice(), *digest));
+        let Some(redrawn) = self.redraw(page, own, written)? else {
+            return Ok(None);
+        };
+        let noted = noted(
+            &redrawn.stand,
+            plot.place(),
+            (&redrawn.gone, &redrawn.sketch),
+        );
+        noted.map(Some)
     }
+
+    /// Draws anew the plot whose leaves are those of `page` at `own` and
+    /// what changed since, with `written` over them: none when no leaf is
+    /// left.
+    pub(crate) fn redraw(
+        &self,
+        page: &'n Page,
+        own: Range<usize>,
+        written: impl Iterator<Item = Change<'n>> + Clone,
+    ) -> Result<Option<Redrawn<'n>>, FieldError> {
+        let gone = self.gone.iter().map(|key| (*key, None));
+        let gone = over(gone, written.clone()).filter(|(_, held)| held.is_none());
+        let absent = self.gone.iter().filter_map(|key| page.place(key));
+        let absent: Vec<usize> = absent.collect();
+        let mut kept = Kept::new(page, own, &absent);
+        let mut drawing = Drawing::new(written);
+        let known = if let Some(sketch) = &self.sketch {
+            drawing.sketch(sketch, &mut kept)?
+        } else {
+            drawing.leaves(&kept)?;
+            Vec::new()
+        };
+        let parts = drawing.finish();
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let (sketch, stand) = Sketch::draw(&parts, known).ok_or(FieldError::Order)?;
+        // Those that no longer belong in the plot are not its to note.
+        let reach = stand.reach();
+        let is_its = |key: &&[u8]| reach.takes(key) && page.place(key).is_some();
+        Ok(Some(Redrawn {
+            gone: gone.map(|(key, _)| key).filter(is_its).collect(),
+            stand,
+            sketch,
+        }))
+    }
+}
+
+/// A plot drawn anew.
+#[derive(Debug)]
+pub(crate) struct Redrawn<'a> {
+    stand: Stand<'a>,
+    sketch: Sketch<'a>,
+    /// The keys of its page that are gone, in order.
+    gone: Vec<&'a [u8]>,
+}
+
+impl<'a> Redrawn<'a> {
+    /// The subtree.
+    pub(crate) const fn stand(&self) -> Stand<'a> {
+        self.stand
+    }
+}
+
+/// The leaves of `page` that belong in a plot of `reach`, by their places:
+/// keys that went may have left it smaller than the page, and others written
+/// where they were since are leaves of their own.
+fn own(page: &Page, reach: &Reach<'_>) -> Range<usize> {
+    let is_in = |at: &usize| page.leaf(*at).is_some_and(|(key, _)| reach.takes(key));
+    let mut places = page.places().filter(is_in);
+    // They lie side by side.
+    places.next().map_or(0..0, |first| {
+        let last = places.next_back().unwrap_or(first);
+        first..last.saturating_add(1)
+    })
+}
+
+/// The keys of `all` that hold something.
+fn held<'a, T>(
+    all: impl Iterator<Item = (&'a [u8], Option<T>)>,
+) -> impl Iterator<Item = (&'a [u8], T)> {
+    all.filter_map(|(key, held)| Some((key, held?)))
+}
+
+/// The leaves of `page` at `own` with `changes`.
+fn named<'a>(
+    page: &'a Page,
+    own: Range<usize>,
+    changes: impl Iterator<Item = Change<'a>>,
+) -> impl Iterator<Item = (&'a [u8], Named)> {
+    let under = own.filter_map(|at| Some((page.leaf(at)?.0, Some(Named::Page(at)))));
+    held(over(
+        under,
+        changes.map(|(key, digest)| (key, digest.map(Named::Since))),
+    ))
+}
+
+/// The leaves of `page` at `own` with `changes`, each with the digest of
+/// its content.
+pub(crate) fn leaves<'a>(
+    page: &'a Page,
+    own: Range<usize>,
+    changes: impl Iterator<Item = Change<'a>>,
+) -> Leaves {
+    let digest = |named| match named {
+        Named::Page(at) => page.digest(at),
+        Named::Since(digest) => Some(digest),
+    };
+    named(page, own, changes)
+        .filter_map(|(key, named)| Some((key.to_vec(), digest(named)?)))
+        .collect()
+}
+
+/// The plot `stand`, whose page is at `place`, with a note of the keys of
+/// its page that are gone and a sketch of it.
+fn noted(
+    stand: &Stand<'_>,
+    place: u64,
+    (gone, sketch): (&[&[u8]], &Sketch<'_>),
+) -> Result<Plot, FieldError> {
+    let mut note = Vec::new();
+    put_len(&mut note, gone.len())?;
+    for key in gone {
+        put_len(&mut note, key.len())?;
+        note.extend_from_slice(key);
+    }
+    sketch.put(&mut note)?;
+    Ok(Plot::new(stand, place).noted(note.into()))
 }

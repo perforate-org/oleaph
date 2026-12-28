@@ -40,6 +40,7 @@ mod hash;
 #[cfg(verus_keep_ghost)]
 mod model;
 mod plot;
+mod sketch;
 mod stand;
 mod tree;
 mod twig;
@@ -50,6 +51,7 @@ use hash::{empty, fork, leaf};
 pub use dense::{Branches, Dense};
 pub use hash::{Content, Digest};
 pub use plot::Plot;
+pub use sketch::{Drawn, Known, Part, Sketch};
 pub use stand::{Reach, Stand, between, parting};
 pub use tree::{Batch, Sealed, Tree, Written, tend, write};
 pub use twig::{Path, Twig};

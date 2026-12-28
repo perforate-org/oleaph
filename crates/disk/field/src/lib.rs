@@ -57,11 +57,11 @@
 //! [`Plot`]: oleaph_crypto::merkle::Plot
 
 mod bounds;
+mod drawing;
 mod error;
 mod field;
 mod fields;
 mod leaves;
-mod len;
 mod merge;
 mod naming;
 mod nursery;
