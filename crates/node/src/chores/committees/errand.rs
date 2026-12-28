@@ -23,7 +23,7 @@
 
 mod moving;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -35,7 +35,9 @@ use oleaph_charter::Keeps;
 use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
 use oleaph_meta::tenants::founding::{self, Stage, Wanted};
-use oleaph_meta::tenants::{Ask, Phase, Tenants, Unlistable, removing, standings};
+use oleaph_meta::tenants::{
+    Ask, Phase, Taking, Tenants, Unlistable, emptying, removing, standings,
+};
 use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Window};
@@ -172,17 +174,21 @@ fn alone(key: &[u8], shard: ShardId) -> Result<Window, Unbrought> {
 /// What a shard of a directory says of the spaces it holds.
 struct Seen {
     shard: ShardId,
-    /// What it carries, as of late, unless it is reserved for one space:
-    /// then others neither open there nor are moved for it.
+    /// Whose spaces it takes. Those of one that does not take any are not moved to
+    /// relieve it.
+    taking: Taking,
+    /// What it carries, as of late.
     burden: Option<Burden>,
     /// Those that ended there.
     ended: BTreeSet<Tenant>,
 }
 
-/// What each of the shards of `seen` carries, of those that say so.
-fn burdens(seen: &[Seen]) -> Vec<(ShardId, Burden)> {
+/// What each of the shards of `seen` carries that takes `taking`, of those that
+/// say so.
+fn burdens(seen: &[Seen], taking: Taking) -> Vec<(ShardId, Burden)> {
     let burdens = seen
         .iter()
+        .filter(|seen| seen.taking == taking)
         .filter_map(|seen| Some((seen.shard, seen.burden?)));
     burdens.collect()
 }
@@ -205,9 +211,10 @@ impl Bringing<'_> {
         let weighed = self.weighed(&seen).await?;
         let relieved = self.relief(&seen).await?;
         let unloaded = self.unloading(&seen, now).await?;
+        let emptied = self.emptied(&seen, now).await?;
         let removed = self.removed().await?;
         let brought = [
-            succeeded, founded, learnt, lapsed, weighed, relieved, unloaded, removed,
+            succeeded, founded, learnt, lapsed, weighed, relieved, unloaded, emptied, removed,
         ];
         Ok(brought.into_iter().fold(0, usize::saturating_add))
     }
@@ -353,7 +360,7 @@ impl Bringing<'_> {
         let now = Time::of(SystemTime::now());
         let read = self.replica.read(|state| Tenants::sharers(state.kv()));
         let mut seen = Vec::new();
-        for (shard, only) in read.await??.into_iter().take(MOST) {
+        for (shard, taking) in read.await??.into_iter().take(MOST) {
             let windows = [alone(Burden::KEY, shard)?, alone(Roll::ENDED.key(), shard)?];
             let Ok((_, held)) = self.proven(shard, &windows, Deadline::ZERO).await else {
                 continue;
@@ -364,7 +371,8 @@ impl Bringing<'_> {
             };
             seen.push(Seen {
                 shard,
-                burden: Burden::read(value(Burden::KEY), now).filter(|_| only.is_none()),
+                taking,
+                burden: Burden::read(value(Burden::KEY), now),
                 ended: Roll::read(value(Roll::ENDED.key())).unwrap_or_default(),
             });
         }
@@ -406,7 +414,7 @@ impl Bringing<'_> {
     async fn weighed(&self, seen: &[Seen]) -> Result<usize, Unbrought> {
         let now = Time::of(SystemTime::now());
         let mut brought: usize = 0;
-        for (shard, burden) in burdens(seen) {
+        for (shard, burden) in burdens(seen, Taking::Any) {
             let read = self
                 .replica
                 .read(move |state| Tenants::is_news(state.kv(), shard, burden));
@@ -439,7 +447,7 @@ impl Bringing<'_> {
     /// is about say anew.
     async fn relief(&self, seen: &[Seen]) -> Result<usize, Unbrought> {
         let now = Time::of(SystemTime::now());
-        let Some((from, to)) = Tenants::relief(&burdens(seen)) else {
+        let Some((from, to)) = Tenants::relief(&burdens(seen, Taking::Any)) else {
             return Ok(0);
         };
         let said = |shard| self.said(shard, now);
@@ -457,34 +465,85 @@ impl Bringing<'_> {
     ///
     /// As [`Bringing::relief`], this goes by what was `seen` first.
     async fn unloading(&self, seen: &[Seen], now: Deadline) -> Result<usize, Unbrought> {
-        let Some(((from, laden), (to, roomy))) = Tenants::unloading(&burdens(seen)) else {
+        let Some(((from, laden), (to, roomy))) = Tenants::unloading(&burdens(seen, Taking::Any))
+        else {
             return Ok(0);
         };
         let slice = (turn(now).unwrap_or(0), MOST);
         let read = self
             .replica
             .read(move |state| Tenants::staying(state.kv(), from, slice));
-        let staying = read.await??;
-        let records = staying.iter().map(|tenant| alone(&tenant.record(), from));
-        let records: Vec<_> = records.collect::<Result<_, _>>()?;
-        let (_, entries) = self.proven(from, &records, Deadline::ZERO).await?;
-        let holding = |tenant: &Tenant| {
-            let key = tenant.record();
-            let (_, record) = entries.iter().find(|(held, _)| *held == key)?;
-            Some((*tenant, Residence::holding(record)?.bytes()))
-        };
-        let held: Vec<_> = staying.iter().filter_map(holding).collect();
+        let held = self.holding(from, read.await??).await?;
         let Some(tenant) = Tenants::lightest((laden, roomy), &held) else {
             return Ok(0);
         };
-        let time = Time::of(SystemTime::now());
-        let windows = [alone(Burden::KEY, from)?, alone(&tenant.record(), from)?];
-        let (own, _) = self.proven(from, &windows, Burden::since(time)).await?;
-        let Some(grounds) = own.and(self.said(to, time).await?) else {
-            return Ok(0);
-        };
+        let left = self.unload(from, (tenant, to)).await;
+        Ok(usize::from(left.is_ok()))
+    }
+
+    /// Has the directory move spaces from the shards that are to be empty to
+    /// those with ample room, on proofs as [`Bringing::unloading`]: how many it
+    /// moves. It looks at some of them each turn.
+    async fn emptied(&self, seen: &[Seen], now: Deadline) -> Result<usize, Unbrought> {
+        let roomy = burdens(seen, Taking::Any);
+        let mut brought: usize = 0;
+        for (from, giver) in burdens(seen, Taking::Nothing) {
+            let slice = (turn(now).unwrap_or(0), MOST);
+            let read = self
+                .replica
+                .read(move |state| Tenants::staying(state.kv(), from, slice));
+            let held = self.holding(from, read.await??).await?;
+            for (tenant, to) in emptying::spread(&held, giver, &roomy) {
+                // It may be on its way there already.
+                let left = self.unload(from, (tenant, to)).await;
+                brought = brought.saturating_add(usize::from(left.is_ok()));
+            }
+        }
+        Ok(brought)
+    }
+
+    /// Has the directory move `tenant` from `from` to `to`, on what both prove
+    /// to carry now.
+    async fn unload(
+        &self,
+        from: ShardId,
+        (tenant, to): (Tenant, ShardId),
+    ) -> Result<(), Unbrought> {
+        let now = Time::of(SystemTime::now());
+        let own = self.holds((from, tenant), now).await?;
+        let room = self.said(to, now).await?;
+        let grounds = own.and(room).ok_or(Unbrought::Unproved(to))?;
         let ask = Ask::Unload(tenant, to).to_bytes()?;
-        Ok(usize::from(self.bring(ask, &grounds).await.is_ok()))
+        self.bring(ask, &grounds).await
+    }
+
+    /// Those of `staying` that `shard` proves to hold, with the bytes each does.
+    async fn holding(
+        &self,
+        shard: ShardId,
+        staying: Vec<Tenant>,
+    ) -> Result<Vec<(Tenant, u64)>, Unbrought> {
+        let records = staying.iter().map(|tenant| alone(&tenant.record(), shard));
+        let records: Vec<_> = records.collect::<Result<_, _>>()?;
+        let (_, entries) = self.proven(shard, &records, Deadline::ZERO).await?;
+        let held: BTreeMap<_, _> = entries.into_iter().collect();
+        let holding = |tenant: Tenant| {
+            let record = held.get(&tenant.record())?;
+            Some((tenant, Residence::holding(record)?.bytes()))
+        };
+        Ok(staying.into_iter().filter_map(holding).collect())
+    }
+
+    /// What proves what `tenant` holds on `shard`, and what that carries in the
+    /// minute of `now`.
+    async fn holds(
+        &self,
+        (shard, tenant): (ShardId, Tenant),
+        now: Time,
+    ) -> Result<Grounds, Unbrought> {
+        let windows = [alone(Burden::KEY, shard)?, alone(&tenant.record(), shard)?];
+        let holds = self.proven(shard, &windows, Burden::since(now)).await;
+        holds.map(|(grounds, _)| grounds)
     }
 
     /// What proves the value `shard` holds under `key`; `None` when it is
