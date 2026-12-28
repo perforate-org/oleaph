@@ -83,6 +83,17 @@ pub trait Shards: Sync {
     /// Every shard of every space, learned afresh.
     fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send;
 
+    /// The shards of `space`, learned afresh, by whatever tells of them: by
+    /// default what [`Shards::refresh`] asks.
+    fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Vec<Shard>> + Send {
+        let all = self.refresh();
+        async move {
+            let mut shards = all.await;
+            shards.retain(|shard| shard.space() == space);
+            shards
+        }
+    }
+
     /// Makes `call` on the leader of `shard`, following the leaders that
     /// replicas name: the leader's reply, or `None` when no leader
     /// answered in time.
@@ -204,6 +215,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send {
         S::refresh(self)
+    }
+
+    fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Vec<Shard>> + Send {
+        S::refresh_of(self, space)
     }
 
     fn call(&self, shard: ShardId, call: Call) -> impl Future<Output = Option<Reply>> + Send {
@@ -570,6 +585,13 @@ mod tests {
             vec![Shard::whole(SpaceId::DEFAULT, ShardId::FIRST)]
         }
 
+        async fn refresh_of(&self, space: SpaceId) -> Vec<Shard> {
+            self.note("refresh_of");
+            [1, 2]
+                .map(|id| Shard::whole(space, ShardId::new(id)))
+                .into()
+        }
+
         async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
             self.note("call");
             Some(Reply::NoReplica)
@@ -635,6 +657,8 @@ mod tests {
         assert_eq!(located, Some(ShardId::new(3)));
         assert_eq!(noted.assurance(space), Some(Assurance::Cft));
         assert_eq!(noted.refresh().now_or_never().map(|all| all.len()), Some(1));
+        let of = noted.refresh_of(space).now_or_never();
+        assert_eq!(of.map(|all| all.len()), Some(2));
         assert_eq!(
             noted.call(shard, call()).now_or_never(),
             Some(Some(Reply::NoReplica))
@@ -664,6 +688,7 @@ mod tests {
                 "located",
                 "assurance",
                 "refresh",
+                "refresh_of",
                 "call",
                 "now",
                 "pause",
