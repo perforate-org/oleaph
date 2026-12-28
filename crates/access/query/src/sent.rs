@@ -2,9 +2,10 @@
 //! them.
 //!
 //! ```text
-//! sent   = errand asker count u32 (text count u32 (bytes(name) bytes(value))*)*
+//! sent   = errand asker part count u32 (text count u32 (bytes(name) bytes(value))*)*
 //! asker  = 0 trusted | 1 nobody who signed | 2 bytes(principal)
 //!        | 3 bytes(principal) delivery [28]
+//! part   = 0 all of the graph | 1 sub graph
 //! report = 1 count u32 answer* | 2 outrun | 3 declined | 4 unknown
 //!        | 5 alike
 //! ```
@@ -15,10 +16,10 @@ use std::io;
 use oleaph_client::Errand;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
-use oleaph_gql::{Answer, Parsed, Text, Value};
+use oleaph_gql::{Answer, Parsed, SubGraph, Text, Value};
 use oleaph_storage::Delivery;
 
-use crate::asker::Asker;
+use crate::asker::{Asker, Asking};
 
 /// A query and its parameters.
 pub(crate) type Asked<'a> = (Parsed, &'a BTreeMap<String, Value>);
@@ -37,12 +38,12 @@ const DECLINED: u8 = 3;
 const UNKNOWN: u8 = 4;
 const ALIKE: u8 = 5;
 
-/// `errand` and the queries `asked` by `asker` that it runs, one after
-/// another.
-pub(crate) fn encode(errand: &Errand, who: &Asker, asked: &[Asked<'_>]) -> io::Result<Vec<u8>> {
+/// `errand` and the queries that it runs, one after another, for whoever is
+/// `asking`.
+pub(crate) fn encode(errand: &Errand, asking: &Asking, asked: &[Asked<'_>]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     errand.encode(&mut out);
-    match who {
+    match asking.asker() {
         Asker::Trusted => out.push(TRUSTED),
         Asker::Caller(None) => out.push(NOBODY),
         Asker::Caller(Some(principal)) => {
@@ -55,6 +56,11 @@ pub(crate) fn encode(errand: &Errand, who: &Asker, asked: &[Asked<'_>]) -> io::R
             out.extend_from_slice(&<[u8; Delivery::LEN]>::from(*delivery));
         }
     }
+    out.push(u8::from(asking.part().is_some()));
+    asking
+        .part()
+        .into_iter()
+        .try_for_each(|part| part.encode(&mut out))?;
     put_count(&mut out, asked.len())?;
     for (parsed, parameters) in asked {
         parsed.text().encode(&mut out)?;
@@ -69,7 +75,7 @@ pub(crate) fn encode(errand: &Errand, who: &Asker, asked: &[Asked<'_>]) -> io::R
 }
 
 /// Reads what [`encode`] wrote, all of `bytes`.
-pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Asker, Vec<Written>), DecodeError> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Asking, Vec<Written>), DecodeError> {
     let mut reader = Reader::new(bytes);
     let errand = Errand::decode(&mut reader)?;
     let who = match reader.read::<u8>()? {
@@ -80,6 +86,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Asker, Vec<Written>), Deco
             let principal = read_principal(&mut reader)?;
             Asker::Signed(principal, reader.read::<[u8; Delivery::LEN]>()?.into())
         }
+        tag => return Err(DecodeError::Tag(tag)),
+    };
+    let within = match reader.read::<u8>()? {
+        0 => None,
+        1 => Some(SubGraph::decode(&mut reader)?),
         tag => return Err(DecodeError::Tag(tag)),
     };
     let texts = (0..reader.read::<u32>()?).map(|_| {
@@ -93,7 +104,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Asker, Vec<Written>), Deco
     });
     let texts = texts.collect::<Result<_, _>>()?;
     reader.finish()?;
-    Ok((errand, who, texts))
+    let asking = Asking::new(who).within(within.as_ref());
+    Ok((errand, asking, texts))
 }
 
 /// What a node says of the queries it was sent.

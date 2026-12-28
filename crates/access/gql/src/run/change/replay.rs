@@ -58,13 +58,18 @@ pub(crate) async fn replay<G: Graph>(
                 edge,
                 record,
                 presets,
+                value,
             } => {
                 let said =
                     |property| record.get(property).is_some() && !presets.contains(&property);
                 let tables = std::iter::once(Rows::Edges(edge.label()));
                 let record = with(record, stock.fill(tables, said)?)?;
-                if known.facts_mut().add_edge(edge.ends(), record) != *edge {
+                let facts = known.facts_mut();
+                if facts.add_edge(edge.ends(), record) != *edge {
                     return Err(Broken::Lost);
+                }
+                if let Some(value) = value {
+                    facts.value(*edge, *value);
                 }
             }
             Deed::Rewrite(all) => rewrite(known, all, &mut stock).await?,

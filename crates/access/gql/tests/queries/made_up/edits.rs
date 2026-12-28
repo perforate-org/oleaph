@@ -72,6 +72,7 @@ pub(super) fn edits() -> impl Strategy<Value = Edit> {
         1 => (at(), worth()).prop_map(|(at, x)| Clause::Whole(at, x)),
         1 => (at(), label()).prop_map(|(at, label)| Clause::Label(at, label)),
         1 => (at(), label()).prop_map(|(at, label)| Clause::Unlabel(at, label)),
+        2 => (at(), at()).prop_map(|(keep, other)| Clause::Join(keep, other)),
         1 => at().prop_map(Clause::Detach),
         1 => at().prop_map(Clause::Delete),
         1 => Just(Clause::Unlink),
