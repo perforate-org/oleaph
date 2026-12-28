@@ -1,12 +1,16 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::EdgeLabel;
 use leaph_gql::Value;
-use oleaph_codec::Reader;
+use leaph_gql::ast::ValueType;
+use oleaph_codec::{Reader, put_bytes, put_count};
 
 use leaph_sql::schema::Steps;
 
+use super::enumeration::Enumerations;
+use super::kind::Kind;
 use super::sequence::{Sequence, Sequences};
+use super::view::{Instead, Virtual, Virtuals};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
 use crate::catalog::Catalog;
 use crate::catalog::by::By;
@@ -55,6 +59,12 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Own(..)
         | TableChange::Restart(..)
         | TableChange::Uncount(..)
+        | TableChange::Remark(..)
+        | TableChange::Show(..)
+        | TableChange::Unshow(..)
+        | TableChange::Enumerate(..)
+        | TableChange::Relabel(..)
+        | TableChange::Unenumerate(..)
         | TableChange::Astray(..) => panic!("{sql} is of no table"),
     }
 }
@@ -89,20 +99,32 @@ fn what_is_begun_of_a_column_is_kept() {
 }
 
 #[test]
-fn a_column_gets_another_type_at_one_moment() {
+fn what_is_of_one_thing_alone_is_done_in_steps() {
     let (people, _) = done(&Catalog::default(), PERSON);
-    for (change, pace) in [
-        ("DROP COLUMN age", Pace::Staged),
-        ("ALTER COLUMN age SET NOT NULL", Pace::Staged),
-        ("ALTER COLUMN age TYPE INTEGER", Pace::AtOnce),
-        ("DROP COLUMN age, DROP COLUMN name", Pace::AtOnce),
+    for (sql, pace) in [
+        ("ALTER TABLE person DROP COLUMN age", Pace::Staged),
+        (
+            "ALTER TABLE person ALTER COLUMN age SET NOT NULL",
+            Pace::Staged,
+        ),
+        (
+            "ALTER TABLE person ALTER COLUMN age TYPE INTEGER",
+            Pace::AtOnce,
+        ),
+        (
+            "ALTER TABLE person DROP COLUMN age, DROP COLUMN name",
+            Pace::AtOnce,
+        ),
+        ("DROP TABLE person", Pace::Staged),
+        ("DROP TABLE person, pet", Pace::AtOnce),
+        ("DROP INDEX one", Pace::Staged),
+        ("DROP INDEX one, two", Pace::AtOnce),
     ] {
-        let sql = format!("ALTER TABLE person {change}");
-        let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(&sql)) else {
+        let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(sql)) else {
             panic!("{sql} declares nothing");
         };
         let definition = Definition::of(&defining, &people).unwrap();
-        assert_eq!(definition.pace(), pace, "{change}");
+        assert_eq!(definition.pace(), pace, "{sql}");
     }
 }
 
@@ -176,7 +198,7 @@ fn a_column_that_numbers_rows_has_numbers_of_its_own() {
         let sequence = column.sequence(rows).unwrap();
         assert_eq!(sequence.ahead(), ahead, "{kind}");
         let of = (rows, column.property());
-        let own = Sequence::new(of, Steps::of(&column.kind), since(&catalog, rows));
+        let own = Sequence::new(of, Steps::of(column.kind()), since(&catalog, rows));
         assert_eq!(sequence, own, "it begins with its table");
         assert!(
             catalog.sequence_told(&sequence.name()) == Some(sequence),
@@ -549,7 +571,7 @@ fn a_query_is_told_the_tables_that_it_is_of() {
     let (person, nodes) = done(&Catalog::default(), PERSON);
     let (both, edges) = done(&person, KNOWS);
     let (all, city) = done(&both, "CREATE TABLE city (id INTEGER PRIMARY KEY)");
-    let told = all.only_tables(&[name("knows")].into());
+    let told = all.only_tables(&[name("knows")].into(), [const { BTreeSet::new() }; 2]);
     let is_there = |rows| told.table(rows).is_some();
     // `src` and `dst` read the keys of what the edges go between.
     assert_eq!([nodes, edges, city].map(is_there), [true, true, false]);
@@ -610,6 +632,83 @@ fn sequences_are_kept_in_the_order_of_their_names() {
         let read = Sequences::decode(&mut Reader::new(&bytes));
         assert_eq!(read.ok().map(|all| all.iter().count()), count);
     }
+}
+
+/// Types called as `names` are, each with the labels `lo` and `hi`, and each of
+/// the version that comes with it.
+fn labelled(names: &[(&str, u64)]) -> Enumerations {
+    let none = Enumerations::default();
+    names.iter().fold(none, |types, &(each, version)| {
+        let labels = ["lo", "hi"].map(str::to_owned).to_vec();
+        types.with(&name(each), labels, version).unwrap()
+    })
+}
+
+/// How the type called `named` with `labels` is kept.
+fn kept(named: &str, labels: &[&str]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    name(named).encode(&mut bytes).unwrap();
+    bytes.extend(7_u64.to_le_bytes());
+    put_count(&mut bytes, labels.len()).unwrap();
+    for label in labels {
+        put_bytes(&mut bytes, label.as_bytes()).unwrap();
+    }
+    bytes
+}
+
+#[test]
+fn types_are_kept_with_what_they_came_with() {
+    let types = labelled(&[("mood", 7), ("size", 8)]);
+    let since: Vec<_> = types.iter().map(|(_, of)| of.since()).collect();
+    assert_eq!(since, [7, 8]);
+    let mut bytes = Vec::new();
+    types.encode(&mut bytes).unwrap();
+    assert_eq!(Enumerations::decode(&mut Reader::new(&bytes)), Ok(types));
+}
+
+#[test]
+fn no_type_or_label_is_read_twice() {
+    for (entries, count) in [
+        (vec![kept("a", &["x", "y"]), kept("b", &["x"])], Some(2)),
+        (vec![kept("a", &["x"]), kept("A", &["x"])], None),
+        (vec![kept("a", &["x", "x"])], None),
+    ] {
+        let mut bytes = Vec::new();
+        put_count(&mut bytes, entries.len()).unwrap();
+        bytes.extend(entries.concat());
+        let read = Enumerations::decode(&mut Reader::new(&bytes));
+        assert_eq!(read.ok().map(|all| all.iter().count()), count);
+    }
+}
+
+#[test]
+fn a_column_is_kept_with_the_label_that_is_to_go() {
+    let types = labelled(&[("mood", 7)]);
+    let (_, mood) = types.get(&name("mood")).unwrap();
+    let says = ValueType::Enumerated(Box::new(mood.says().clone()));
+    let plain = Kind::new(&says).unwrap();
+    let rewording = plain.clone().reworded(["lo", "low"].map(str::to_owned));
+    assert_ne!(plain, rewording);
+    for kind in [plain, rewording] {
+        let mut bytes = Vec::new();
+        kind.encode(&mut bytes).unwrap();
+        assert_eq!(Kind::decode(&mut Reader::new(&bytes), &types), Ok(kind));
+    }
+}
+
+#[test]
+fn a_view_keeps_the_version_that_its_name_came_with() {
+    let view = |query: &str| Virtual::new(query, vec![name("one")], BTreeMap::new());
+    let first = Virtuals::default();
+    let shown = |views: &Virtuals, called: &str, version| {
+        let one = view("SELECT 1 AS one");
+        let views = views.with((&name(called), &one), Instead::Goes, version);
+        views.unwrap()
+    };
+    let views = shown(&shown(&first, "a", 7), "b", 8);
+    let again = shown(&views, "A", 9);
+    let since = |all: &Virtuals| -> Vec<_> { all.iter().map(|(_, v)| v.since()).collect() };
+    assert_eq!([since(&views), since(&again)], [[7, 8], [7, 8]]);
 }
 
 #[test]
