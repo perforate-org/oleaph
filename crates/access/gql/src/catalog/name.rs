@@ -3,6 +3,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
 /// The most bytes a name takes.
 const LONGEST: usize = 255;
 
@@ -45,6 +47,17 @@ impl Name {
     /// that SQL, where a name's case does not count, cannot tell from it.
     pub(super) fn folded(&self) -> Self {
         Self(self.0.to_ascii_lowercase().into())
+    }
+
+    /// Appends its text.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        put_bytes(out, self.0.as_bytes())
+    }
+
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let text = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
+        Self::new(text).map_err(|_| DecodeError::Invalid)
     }
 }
 

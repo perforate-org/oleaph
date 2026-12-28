@@ -235,7 +235,7 @@ fn a_space_on_its_way_elsewhere_goes_to_its_shard_once_it_arrived() {
     run(&directory, &mut east, 1);
     let mut west = sharing(WEST, EAST);
     run(&directory, &mut west, 0);
-    done(&land(&east, &mut west));
+    bring(&mut east, &mut west);
     done(&learn(&mut directory, &west));
     // Its old shard has yet to erase it.
     let still = start(&mut directory, &north, &heirs);

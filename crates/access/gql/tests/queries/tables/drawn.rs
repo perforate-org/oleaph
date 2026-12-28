@@ -1,7 +1,10 @@
 //! What `PostgreSQL` answers about values that nobody can tell before: how many of them there are,
 //! and where the same one is read again.
 
+use oleaph_gql::Broken;
+
 use super::people;
+use crate::graph::Failed;
 use crate::graph::asked::listed;
 
 /// Queries, and what `PostgreSQL` 16 answers to each.
@@ -233,10 +236,70 @@ fn a_procedure_is_known_by_its_name_and_what_it_yields() {
                  RETURN a < 1, value IS NULL";
     assert_eq!(listed(&asked.gql(drawn)), ["t | f"]);
     asked.gql_fails("CALL random() YIELD other RETURN other", "other");
-    for text in [
-        "CALL anything() YIELD value RETURN value",
-        "CALL random(1) YIELD value RETURN value",
+    let unknown = "CALL anything() YIELD value RETURN value";
+    asked.gql_fails(unknown, "a call of a procedure");
+    let unasked = "CALL random(1) YIELD value RETURN value";
+    asked.gql_fails(unasked, "a call with these arguments");
+}
+
+#[test]
+fn a_sequence_is_named_the_same_for_all_rows_and_by_whoever_may_write() {
+    let mut asked = people();
+    asked.does("CREATE SEQUENCE s MAXVALUE 3");
+    asked.does("CREATE TABLE t (id SERIAL, name TEXT)");
+    asked.changes("INSERT INTO t (id) VALUES (41), (42)");
+    let set = "SELECT setval(pg_get_serial_sequence('t', 'id'), max(id), true) FROM t";
+    assert_eq!(listed(&asked.returned(set)), ["42"]);
+    let next = "SELECT id, nextval('S'::regclass) FROM t ORDER BY id";
+    assert_eq!(listed(&asked.returned(next)), ["41 | 1", "42 | 2"]);
+    let none = "SELECT nextval(NULL), nextval(pg_get_serial_sequence('t'::text, NULL::text)), \
+                nextval(pg_get_serial_sequence('t', 'name'))";
+    assert_eq!(listed(&asked.returned(none)), ["NULL | NULL | NULL"]);
+    let named = "SELECT nextval(pg_get_serial_sequence('t'::text, 'id'::text))";
+    assert_eq!(listed(&asked.returned(named)), ["1"]);
+    let numbered =
+        "SELECT setval(pg_get_serial_sequence('t', 'id'), 5, false), setval('t_id_seq', 6)";
+    assert_eq!(listed(&asked.returned(numbered)), ["5 | 6"]);
+    for (text, why) in [
+        ("SELECT nextval('x')", "the sequence x does not exist"),
+        (
+            "SELECT nextval('other.s')",
+            "the sequence other.s does not exist",
+        ),
+        (
+            "SELECT nextval(pg_get_serial_sequence('t', 'x'))",
+            "the sequence t.x does not exist",
+        ),
+        (
+            "SELECT nextval(name) FROM t",
+            "a sequence that each row names",
+        ),
+        (
+            "SELECT setval('s', 4)",
+            "out of bounds for the sequence (1..3)",
+        ),
+        (
+            "SELECT nextval('s') FROM (VALUES (1), (2), (3), (4)) AS v (a)",
+            "reached the last number of the sequence, 3",
+        ),
     ] {
-        asked.gql_fails(text, "a call of a procedure");
+        asked.change_fails(text, why);
     }
+}
+
+#[test]
+fn a_query_may_make_ids_of_either_kind() {
+    let mut asked = people();
+    let made = asked.returned("SELECT uuidv4() = uuidv7(), pg_typeof(uuidv7())");
+    assert_eq!(listed(&made), ["f | uuid"]);
+}
+
+#[test]
+fn a_graph_that_gives_too_few_numbers_is_found_out() {
+    let mut asked = people();
+    asked.does("CREATE SEQUENCE s");
+    let mut idle = asked.held().clone().idle();
+    let error = idle.sql_edit("SELECT nextval('s')").err();
+    let lost = matches!(error, Some(Failed::Broken(Broken::Lost)));
+    assert!(lost, "{error:?}");
 }

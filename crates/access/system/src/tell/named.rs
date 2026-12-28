@@ -1,5 +1,6 @@
 //! Objects that a text names, and the names that they have.
 
+use leaph_sql::catalog::name_parts;
 use oleaph_gql::Missed;
 
 use crate::kind::Kind;
@@ -16,44 +17,6 @@ pub(super) enum Asked {
     Type,
     Schema,
     Function,
-}
-
-/// The parts of a name with dots between, each as it is in a catalog: in lower
-/// case unless it is quoted. `None` when it is no name.
-fn parts(text: &str) -> Option<Vec<String>> {
-    let mut parts = Vec::new();
-    let mut rest = text.trim();
-    loop {
-        let (part, after) = part(rest)?;
-        parts.push(part);
-        match after.strip_prefix('.') {
-            Some(next) => rest = next,
-            None if after.is_empty() => return Some(parts),
-            None => return None,
-        }
-    }
-}
-
-/// The first part of `text`, and what comes after it.
-fn part(text: &str) -> Option<(String, &str)> {
-    let Some(mut rest) = text.strip_prefix('"') else {
-        let (part, _) = text.split_once('.').unwrap_or((text, ""));
-        let after = text.strip_prefix(part)?;
-        let is_one = !part.is_empty() && !part.contains(char::is_whitespace);
-        return is_one.then(|| (part.to_lowercase(), after));
-    };
-    let mut part = String::new();
-    loop {
-        let (before, after) = rest.split_once('"')?;
-        part.push_str(before);
-        match after.strip_prefix('"') {
-            Some(more) => {
-                part.push('"');
-                rest = more;
-            }
-            None => return Some((part, after)),
-        }
-    }
 }
 
 /// The schema called `name`.
@@ -92,7 +55,7 @@ impl Asked {
         if let Ok(number) = text.trim().parse() {
             return Some(Oid::new(number));
         }
-        let parts = parts(text);
+        let parts = name_parts(text);
         let (place, name) = match parts.as_deref() {
             Some([name]) => (None, name.as_str()),
             Some([place, name]) => (Some(home(place)?), name.as_str()),
@@ -153,25 +116,4 @@ pub(super) fn typed(id: Oid, modifier: Option<i32>, schema: &Schema) -> Option<S
                 Shape::Table(..) | Shape::View | Shape::Index(_) | Shape::Sequence(_) => None,
             })
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parts;
-
-    #[test]
-    fn a_name_has_parts() {
-        for (text, wanted) in [
-            ("person", vec!["person"]),
-            ("Person", vec!["person"]),
-            ("public.person", vec!["public", "person"]),
-            ("\"Per.son\"", vec!["Per.son"]),
-            ("public.\"a\"\"b\"", vec!["public", "a\"b"]),
-        ] {
-            assert_eq!(parts(text).unwrap(), wanted, "{text}");
-        }
-        for text in ["", "a.", ".a", "\"a", "\"a\"b"] {
-            assert_eq!(parts(text), None, "{text}");
-        }
-    }
 }

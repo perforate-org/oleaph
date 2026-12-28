@@ -1,15 +1,17 @@
 //! Statements that a connection keeps, and what they take and give.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{Session, Set, SetTo, Verb};
+use leaph_sql::{CopyStatement, Lock, Recall, Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Shape, Unfit};
 use oleaph_query::{Text, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
 use super::block::Client;
+use super::copying::Copying;
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, precision};
 use crate::refusal::{Refusal, State};
@@ -41,6 +43,8 @@ enum Statement {
     Session(Session),
     /// It asks for data, changes data or declares it.
     Data(Data),
+    /// It sends rows, or has the client send them.
+    Copy(Arc<Copying>),
 }
 
 /// A statement about data.
@@ -49,6 +53,8 @@ pub(super) struct Data {
     verb: Verb,
     text: Text,
     sets: Vec<Set>,
+    locks: Vec<Lock>,
+    recalls: Vec<Recall>,
 }
 
 /// What a statement asks for, with the values of its parameters by their
@@ -77,6 +83,16 @@ impl Data {
     /// It, as it is written.
     pub(super) const fn text(&self) -> &Text {
         &self.text
+    }
+
+    /// What it does with locks before it is asked.
+    pub(super) fn locks(&self) -> &[Lock] {
+        &self.locks
+    }
+
+    /// What it asks of the numbers that sequences gave to the connection.
+    pub(super) fn recalls(&self) -> &[Recall] {
+        &self.recalls
     }
 
     /// The settings that it changes once it is done, with their new values,
@@ -110,9 +126,9 @@ pub(super) enum Tables<'b, 'a, S> {
 
 impl<S: Shards> Tables<'_, '_, S> {
     /// What `parsed` takes and gives over them.
-    async fn shape(self, parsed: &Parsed) -> Result<Shape, Unanswered> {
+    async fn shape(&self, parsed: &Parsed) -> Result<Shape, Unanswered> {
         match self {
-            Self::Of(client, space) => client.shape(space, parsed).await,
+            Self::Of(client, space) => client.shape(*space, parsed).await,
             Self::Within(transaction) => transaction.shape(parsed).await,
         }
     }
@@ -153,13 +169,54 @@ impl Prepared {
                 ..Self::bare(Statement::Session(session))
             });
         }
-        let text = Text::counted(text);
+        if let Some(copy) = CopyStatement::of(&text)? {
+            return Self::copy(&tables, copy).await;
+        }
+        Self::data(&tables, Text::counted(text), told).await
+    }
+
+    /// The `COPY` that `copy` is, over `tables`.
+    async fn copy<S: Shards>(
+        tables: &Tables<'_, '_, S>,
+        copy: CopyStatement,
+    ) -> Result<Self, Refusal> {
+        let query = Self::data(tables, Text::counted(copy.query()), &[]).await?;
+        let Statement::Data(data) = query.statement else {
+            return Ok(query);
+        };
+        if !query.parameters.is_empty() {
+            let said = "COPY takes no parameters";
+            return Err(Refusal::new(State::Syntax, said));
+        }
+        let columns = query.columns.into_iter();
+        let mut columns: Vec<_> = columns.map(|known| (known.name, known.kind)).collect();
+        let names: Vec<_> = columns.iter().map(|(name, _)| name.clone()).collect();
+        if let Some(added) = copy.insert_one(&names) {
+            // An end of an edge is given by its key, and read as an id.
+            let added = Self::data(tables, Text::counted(added), &[]).await?;
+            let each = added.parameters.iter().map(|one| one.wanted);
+            for ((_, kind), wanted) in columns.iter_mut().zip(each) {
+                *kind = wanted;
+            }
+        }
+        let copying = Copying::new((copy, data), columns.into_iter())?;
+        Ok(Self::bare(Statement::Copy(Arc::new(copying))))
+    }
+
+    /// The statement about data that `text` is, as [`of`](Self::of).
+    async fn data<S: Shards>(
+        tables: &Tables<'_, '_, S>,
+        text: Text,
+        told: &[u32],
+    ) -> Result<Self, Refusal> {
         let parsed = match Parsed::of(text.clone()) {
             Err(Unfit::Defining(defining)) => {
                 return Ok(Self::bare(Statement::Data(Data {
                     verb: defining.verb(),
                     text,
                     sets: Vec::new(),
+                    locks: Vec::new(),
+                    recalls: Vec::new(),
                 })));
             }
             parsed => parsed?,
@@ -198,6 +255,8 @@ impl Prepared {
                 verb: parsed.verb().unwrap_or(Verb::Select),
                 text,
                 sets: parsed.sets().to_vec(),
+                locks: parsed.locks().to_vec(),
+                recalls: parsed.recalls().to_vec(),
             }),
             parameters: parameters.collect(),
             columns: columns.collect(),
@@ -219,9 +278,18 @@ impl Prepared {
         parameters: &'a BTreeMap<String, Value>,
     ) -> Option<Asked<'a>> {
         match &self.statement {
-            Statement::Nothing => None,
+            // Its rows go another way.
+            Statement::Nothing | Statement::Copy(_) => None,
             Statement::Session(session) => Some(Asked::Session(session)),
             Statement::Data(data) => Some(Asked::Data(data, parameters)),
+        }
+    }
+
+    /// The `COPY` that it is, if it is one.
+    pub(super) const fn copying(&self) -> Option<&Arc<Copying>> {
+        match &self.statement {
+            Statement::Copy(copying) => Some(copying),
+            Statement::Nothing | Statement::Session(_) | Statement::Data(_) => None,
         }
     }
 

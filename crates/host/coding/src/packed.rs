@@ -91,6 +91,29 @@ impl Packed {
     }
 }
 
+/// Whether `coded` is `whole` in Brotli. It reads no more of `coded` than
+/// makes that, whatever else it would make.
+#[must_use]
+pub fn is_packed(coded: &[u8], whole: &[u8]) -> bool {
+    let mut left = Left(whole);
+    brotli::BrotliDecompress(&mut &*coded, &mut left).is_ok() && left.0.is_empty()
+}
+
+/// What is still to be written of a body: it takes nothing else.
+struct Left<'body>(&'body [u8]);
+
+impl io::Write for Left<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let left = self.0.strip_prefix(buf);
+        self.0 = left.ok_or(io::ErrorKind::InvalidData)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl fmt::Debug for Packed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Packed")
@@ -104,7 +127,7 @@ impl fmt::Debug for Packed {
 mod tests {
     use proptest::prelude::*;
 
-    use super::Packed;
+    use super::{Packed, is_packed};
 
     #[test]
     fn what_does_not_shrink_is_left() {
@@ -168,6 +191,19 @@ mod tests {
         let mut other = packed;
         other.whole = 1;
         assert!(other.whole().is_err());
+    }
+
+    #[test]
+    fn it_is_told_whether_one_is_the_other() {
+        let page = "<li>lamp</li>".repeat(9000);
+        let coded = Packed::of(page.as_bytes()).unwrap().coded();
+        assert!(is_packed(&coded, page.as_bytes()));
+        assert!(!is_packed(&coded, page.replacen('l', "L", 1).as_bytes()));
+        assert!(!is_packed(&coded, &page.as_bytes()[1..]));
+        assert!(!is_packed(&coded, &page.as_bytes()[..page.len() - 1]));
+        assert!(!is_packed(&coded, (page.clone() + "<").as_bytes()));
+        assert!(!is_packed(&coded[..coded.len() - 1], page.as_bytes()));
+        assert!(!is_packed(b"no Brotli", b"no Brotli"));
     }
 
     proptest! {

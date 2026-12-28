@@ -1730,3 +1730,29 @@ fn a_call_that_only_reads_is_waited_for_until_it_may_have_burned_its_fuel() {
     assert_eq!(limits(Call::Begin), (CALL_TIMEOUT, ASK_TIMEOUT));
     assert_eq!(once(&Request::Map), ASK_TIMEOUT);
 }
+
+/// A transaction of many writes takes seconds to apply, wherever it commits.
+#[test]
+fn a_transaction_of_many_writes_is_waited_for_longer_than_a_small_one() {
+    use oleaph_storage::{Draft, Prepare, Primary, Whole};
+    let limits = |writes: u32| {
+        let mut draft = Draft::new(Version::ZERO);
+        for write in 0..writes {
+            draft.put(write.to_le_bytes(), "");
+        }
+        let part = draft.into_part(SpaceId::DEFAULT);
+        let (id, deadline) = (TxnId::new(1), Deadline::from_millis(9));
+        let primary = || Primary::new(SpaceId::DEFAULT, "a");
+        let prepare = Prepare::alone(id, primary(), deadline, part.clone()).unwrap();
+        let alone = Whole::new(id, primary(), deadline, part);
+        let alone = alone.unwrap().unwrap();
+        [Command::Prepare(prepare), Command::Whole(alone)].map(|command| {
+            let asked = Call::Propose(command);
+            let whole = whole(&asked);
+            (whole, once(&Request::Shard(ShardId::FIRST, asked)))
+        })
+    };
+    let (moments, long) = ((CALL_TIMEOUT, ASK_TIMEOUT), (RUN_TIMEOUT, RUN_TIMEOUT));
+    assert_eq!(limits((1 << 16) - 1), [moments, moments]);
+    assert_eq!(limits(1 << 16), [long, long]);
+}

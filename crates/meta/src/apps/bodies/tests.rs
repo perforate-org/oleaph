@@ -239,7 +239,7 @@ fn sending(body: &[u8], answers: Vec<Installing>) -> (Result<Installing>, Vec<us
         went.lock().push(sent.parts.len());
         std::future::ready(Ok(answers.lock().next().unwrap()))
     };
-    let ended = Consignment::send((&app, body, Debut::Live), send, |_| {
+    let ended = Consignment::deliver((&app, body, Debut::Live), send, |_| {
         std::future::ready(Ok(None))
     });
     let ended = ended.now_or_never().unwrap();

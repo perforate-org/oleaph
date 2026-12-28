@@ -21,24 +21,28 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_jobs::{Publisher, PublisherId};
 use oleaph_shard::SpaceId;
-use oleaph_storage::AppName;
+use oleaph_storage::{AppName, BucketName};
 
 use crate::{Result, Space, SpaceName};
 
 /// The prefix of every publisher's key.
 const PUBLISHERS: &[u8] = b"publishers/";
+/// What the name of a bucket comes after.
+const BUCKET: &str = "bucket:";
 const LIST: &str = "list";
 const ADD: &str = "add";
 const REMOVE: &str = "remove";
 
 /// A publisher, and the app whose versions it puts in place.
 ///
-/// Its text form is the app and the publisher, such as `shop github
+/// Its text form is the app, the bucket that the app's files go to, if it has
+/// any, and the publisher, such as `shop bucket:site github
 /// https://token.actions.githubusercontent.com 123 45
 /// .github/workflows/deploy.yml live branch:main`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Enrolment {
     app: AppName,
+    bucket: Option<BucketName>,
     publisher: Publisher,
 }
 
@@ -46,13 +50,32 @@ impl Enrolment {
     /// `publisher`, for versions of `app`.
     #[must_use]
     pub const fn new(app: AppName, publisher: Publisher) -> Self {
-        Self { app, publisher }
+        Self {
+            app,
+            bucket: None,
+            publisher,
+        }
+    }
+
+    /// The same, whose versions may have files, which go to `bucket`.
+    #[must_use]
+    pub fn with_files(self, bucket: BucketName) -> Self {
+        Self {
+            bucket: Some(bucket),
+            ..self
+        }
     }
 
     /// The app.
     #[must_use]
     pub const fn app(&self) -> &AppName {
         &self.app
+    }
+
+    /// The bucket that its files go to, if its versions may have any.
+    #[must_use]
+    pub const fn bucket(&self) -> Option<&BucketName> {
+        self.bucket.as_ref()
     }
 
     /// Who puts versions of it in place.
@@ -98,7 +121,11 @@ pub struct BadEnrolment;
 
 impl fmt::Display for Enrolment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.app, self.publisher)
+        write!(f, "{} ", self.app)?;
+        if let Some(bucket) = &self.bucket {
+            write!(f, "{BUCKET}{bucket} ")?;
+        }
+        write!(f, "{}", self.publisher)
     }
 }
 
@@ -106,9 +133,18 @@ impl FromStr for Enrolment {
     type Err = BadEnrolment;
 
     fn from_str(text: &str) -> std::result::Result<Self, BadEnrolment> {
-        let (app, publisher) = text.split_once(' ').ok_or(BadEnrolment)?;
+        let (app, rest) = text.split_once(' ').ok_or(BadEnrolment)?;
+        let (bucket, publisher) = match rest.strip_prefix(BUCKET) {
+            Some(rest) => {
+                let (bucket, publisher) = rest.split_once(' ').ok_or(BadEnrolment)?;
+                let bucket = bucket.parse().map_err(|_| BadEnrolment)?;
+                (Some(bucket), publisher)
+            }
+            None => (None, rest),
+        };
         Ok(Self {
             app: app.parse().map_err(|_| BadEnrolment)?,
+            bucket,
             publisher: publisher.parse().map_err(|_| BadEnrolment)?,
         })
     }

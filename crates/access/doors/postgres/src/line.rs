@@ -134,7 +134,7 @@ impl Line {
                 }
             };
             room = left.checked_sub(length.max(LEAST_ROOM));
-            let is_waiting = message.is_end() || message == Message::Flush;
+            let is_waiting = message.is_waiting();
             messages.push(message);
             if is_waiting {
                 break;

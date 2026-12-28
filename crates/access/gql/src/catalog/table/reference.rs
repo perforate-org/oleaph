@@ -1,7 +1,7 @@
 //! The columns by which the rows of a table name rows of a table.
 
 use lara_graph::NodeLabel;
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 
 use super::choice;
 use crate::catalog::by::By;
@@ -117,7 +117,7 @@ impl Reference {
     /// Appends `name | by | to u16 | key | on_delete u8 | on_update u8 |
     /// checked u8`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        put_bytes(out, self.name.as_str().as_bytes())?;
+        self.name.encode(out)?;
         self.by.encode(out);
         out.extend_from_slice(&self.to.id().to_le_bytes());
         self.key.encode(out);
@@ -132,9 +132,8 @@ impl Reference {
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
         Ok(Self {
-            name: Name::new(name).map_err(|_| DecodeError::Invalid)?,
+            name: Name::decode(reader)?,
             by: By::decode(reader)?,
             to: NodeLabel::new(reader.read()?),
             key: By::decode(reader)?,

@@ -120,6 +120,7 @@ impl Tally {
             | Reply::Applied(_)
             | Reply::Misrouted(_)
             | Reply::Refused(_)
+            | Reply::TooLarge
             | Reply::Failed(_)
             | Reply::Status(_)
             | Reply::Face(..)

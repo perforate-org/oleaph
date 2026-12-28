@@ -5,17 +5,16 @@
 //! which the shard runs on a proof that the directory asks it, and the
 //! directory frees the name of an erased one on a proof that the shard
 //! erased it. It moves one by an errand to each of two shards: the one that
-//! is to hold it takes what the other gave on proofs too, a chunk at a time.
+//! is to hold it takes what the other holds on proofs too, a chunk at a time,
+//! which a member of the directory brings all the way ([`Movers`]).
 //! It has one erased, too, on a proof that its shard was not paid for it for
 //! too long, which the shard finds when it is told to look ([`Overdue`]).
 //! It tells whoever asks where each shard stands, which the successions of the
 //! shard's committees carry on. It has the committee of a shard found another
 //! ([`found`](super::found)), and tells of that on their consent, and places
-//! spaces there on a proof that it runs. Anyone may bring any of these: a client that opens a space does
-//! not wait for this. The members of each committee bring what no one did,
-//! from the other's proofs ([`carry`]). A space that moves, which nobody
-//! writes to meanwhile, a member of the directory brings all the way
-//! ([`Movers`]).
+//! spaces there on a proof that it runs. Anyone may bring any of these: a
+//! client that opens a space does not wait for this. The members of each
+//! committee bring what no one did, from the other's proofs ([`carry`]).
 //!
 //! One member brings them at a time, each in its turn by the clock, since
 //! what a second one brings only costs the shard a refusal. A member that
@@ -28,8 +27,8 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use oleaph_bft::{
-    Awaited, Burden, Consented, Entries, Errand, Grounds, Overdue, Reshaping, Residence, Roll,
-    Shared, Tenant, Time,
+    Burden, Consented, Entries, Errand, Grounds, Overdue, Reshaping, Residence, Roll, Shared,
+    Tenant, Time,
 };
 use oleaph_charter::Keeps;
 use oleaph_client::Client;
@@ -100,12 +99,11 @@ pub enum Unbrought {
 /// bring the shard what others prove for it, if it is this member's turn:
 /// how many it brought.
 ///
-/// The next errands of a shard many spaces share, from their directory,
-/// what is on its way there, from the shards that gave it, and that some there
-/// are not paid for; to a directory, what it waits for of its spaces, from
+/// The next errands of a shard many spaces share, from their directory, and
+/// that some there are not paid for; to a directory, what it waits for of its spaces, from
 /// their shards, that some ended there, that one of those became busy or full,
 /// and that one is busy, or about to be full, and another is not. What the
-/// directory moves then, [`Movers`] bring there. To any other shard, nothing.
+/// directory moves, [`Movers`] bring there. To any other shard, nothing.
 /// It reaches the others through `net`.
 ///
 /// # Errors
@@ -130,9 +128,8 @@ pub async fn carry(
     match keeps {
         Keeps::Shared(rules) => {
             let ran = bringing.errands(rules.directory()).await?;
-            let landed = bringing.landings().await?;
             let owe = bringing.overdue(*rules, now).await?;
-            Ok(ran.saturating_add(landed).saturating_add(owe))
+            Ok(ran.saturating_add(owe))
         }
         Keeps::Directory(_) => bringing.placing(now).await,
         Keeps::Data | Keeps::Registry | _ => Ok(0),
@@ -289,42 +286,6 @@ impl Bringing<'_> {
             self.bring(Vec::new(), &grounds).await?;
         }
         Ok(MOST)
-    }
-
-    /// Brings the shard the spaces on their way to it, as far as the
-    /// shards that gave them prove what they held. One that is not given yet
-    /// is left for later.
-    async fn landings(&self) -> Result<usize, Unbrought> {
-        let read = self.replica.read(|state| Awaited::all(state.kv())).await?;
-        let mut waiting = read.map_err(unread)?.into_iter();
-        let mut next = waiting.next();
-        let mut brought: usize = 0;
-        for _ in 0..MOST {
-            let Some(tenant) = next else {
-                break;
-            };
-            match self.land(tenant).await? {
-                Some(()) => brought = brought.saturating_add(1),
-                None => next = waiting.next(),
-            }
-        }
-        Ok(brought)
-    }
-
-    /// Brings the shard the next chunk of `tenant`, if it takes one.
-    async fn land(&self, tenant: Tenant) -> Result<Option<()>, Unbrought> {
-        let read = self
-            .replica
-            .read(move |state| Residence::of(state.kv(), tenant));
-        let Some(Residence::Awaited(awaited)) = read.await?.map_err(unread)? else {
-            return Ok(None);
-        };
-        let giver = awaited.by().other();
-        let Some(window) = awaited.chunk(tenant) else {
-            return Ok(None);
-        };
-        let (grounds, _entries) = self.proven(giver, &[window], Deadline::ZERO).await?;
-        Ok(self.bring(tenant.landing(), &grounds).await.ok())
     }
 
     /// Brings the directory the proofs of what it waits for of its

@@ -406,6 +406,10 @@ pub enum Error {
     /// again as they commit it.
     #[error("the query reads more than a change may depend on")]
     Overread,
+    /// The command, or the part of the transaction on one shard, is longer
+    /// than one entry of the shard's log may be: 64 MiB. It wrote nothing.
+    #[error("the transaction is too large")]
+    TooLarge,
     /// The shard failed, or answered what the call does not expect.
     #[error("failed: {0}")]
     Failed(String),
@@ -441,6 +445,7 @@ impl Error {
             Reply::Misrouted(shard) => Self::Misrouted(Box::new(shard)),
             Reply::Refused(abort) | Reply::Applied(Outcome::Aborted(abort)) => Self::Refused(abort),
             Reply::Unsettled(unsettled) => Self::Unsettled(unsettled),
+            Reply::TooLarge => Self::TooLarge,
             Reply::Failed(failed) => Self::Failed(failed),
             other @ (Reply::Map { .. }
             | Reply::Begun { .. }

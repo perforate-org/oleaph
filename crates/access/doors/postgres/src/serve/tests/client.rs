@@ -4,17 +4,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_client::Direct;
 use oleaph_query::{Known, Queries};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults};
+use oleaph_storage::{Span, WriteBatch};
 use openraft_rt_sim::SimRuntime;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::ServerName;
 
-use super::super::{Databases, Meets, answer};
+use super::super::{Databases, Meets, serve_one};
 use crate::cancel::Running;
 use crate::guard::Guard;
 use crate::guests::Guests;
@@ -35,6 +37,18 @@ impl Server {
         let none = BTreeMap::new();
         let done = queries.gql(SpaceId::DEFAULT, text, &none);
         let _none = Box::pin(done).await.unwrap();
+    }
+
+    /// Has the space forget the keys with `part` in them.
+    pub(super) async fn forget(&self, part: &str) {
+        let direct = Direct::new(&self.cluster);
+        let kept = direct.range(SpaceId::DEFAULT, &Span::FULL).await;
+        let keys = kept.unwrap().into_iter().map(|(key, _)| key);
+        let part = part.as_bytes();
+        for key in keys.filter(|key| key.windows(part.len()).any(|here| here == part)) {
+            let gone = WriteBatch::new().delete(key);
+            let _at = direct.write(SpaceId::DEFAULT, gone).await.unwrap();
+        }
     }
 }
 
@@ -132,6 +146,26 @@ impl Asks {
         self.told(b'S', &[])
     }
 
+    /// A part of the rows of a `COPY`.
+    pub(super) fn copied(self, rows: impl AsRef<[u8]>) -> Self {
+        self.told(b'd', rows.as_ref())
+    }
+
+    /// Those were all.
+    pub(super) fn copied_all(self) -> Self {
+        self.told(b'c', &[])
+    }
+
+    /// They are not to be added, for the reason `why`.
+    pub(super) fn copied_none(self, why: &str) -> Self {
+        self.told(b'f', &texts(&[why]))
+    }
+
+    /// Runs `sql`, a `COPY`, with `rows` in one piece.
+    pub(super) fn copy(self, sql: &str, rows: impl AsRef<[u8]>) -> Self {
+        self.query(sql).copied(rows).copied_all()
+    }
+
     /// A message that is none.
     pub(super) fn garbage(self) -> Self {
         self.told(b'E', &[])
@@ -171,7 +205,7 @@ impl Client {
             };
             // What goes wrong here ends the connection, as the client sees.
             if let Ok(Some((line, connection))) = Box::pin(meets.begin(far, privacy)).await {
-                Box::pin(answer(line, connection)).await.unwrap();
+                Box::pin(serve_one(line, connection)).await.unwrap();
             }
         }));
         Self {
@@ -264,16 +298,36 @@ impl Client {
         soon(self.heard(tag)).await
     }
 
+    /// The rows that `sql`, a `COPY`, sends.
+    pub(super) async fn rows(&mut self, sql: &str) -> Vec<u8> {
+        self.send(Asks::default().query(sql)).await;
+        let mut rows = Vec::new();
+        loop {
+            let (tag, body) = soon(self.message()).await.unwrap();
+            match tag {
+                b'd' => rows.extend(body),
+                b'Z' => return rows,
+                _ => {}
+            }
+        }
+    }
+
+    /// The next message, if the server is there still.
+    async fn message(&mut self) -> std::io::Result<(u8, Vec<u8>)> {
+        let tag = self.stream.read_u8().await?;
+        let length = usize::try_from(self.stream.read_u32().await?).unwrap();
+        let mut body = vec![0; length.saturating_sub(4)];
+        let _length = self.stream.read_exact(&mut body).await?;
+        Ok((tag, body))
+    }
+
     async fn heard(&mut self, tag: u8) -> String {
         let mut told = Vec::new();
         loop {
-            let Ok(next) = self.stream.read_u8().await else {
+            let Ok((next, body)) = self.message().await else {
                 told.push("left".to_owned());
                 break;
             };
-            let length = usize::try_from(self.stream.read_u32().await.unwrap()).unwrap();
-            let mut body = vec![0; length.saturating_sub(4)];
-            let _length = self.stream.read_exact(&mut body).await.unwrap();
             if next == b'K' {
                 self.key.clone_from(&body);
             } else {
@@ -327,13 +381,29 @@ fn said(tag: u8, body: &[u8]) -> String {
             format!("({})", values.join(" "))
         }
         b'C' => body.text(),
+        b'G' | b'H' => {
+            let way = if tag == b'G' { "in" } else { "out" };
+            let format = body.byte();
+            let formats: Vec<_> = (0..body.short()).map(|_| body.short()).collect();
+            format!("{way} {format} {formats:?}")
+        }
+        b'd' => format!("{:?}", String::from_utf8_lossy(body.0)),
+        b'c' => "all".to_owned(),
         b'I' => "empty".to_owned(),
         b's' => "more".to_owned(),
         b'E' | b'N' => {
             let mut fields = std::iter::from_fn(|| Some((body.byte(), body.text())));
             let (_, code) = fields.find(|(field, _)| *field == b'C').unwrap();
-            let is_error = tag == b'E';
-            format!("{} {code}", if is_error { "error" } else { "note" })
+            let (_, said) = fields.next().unwrap();
+            let kind = if tag == b'E' { "error" } else { "note" };
+            // Where it was, if it says so.
+            match body.0 {
+                [] | [0] => format!("{kind} {code}"),
+                _ => format!(
+                    "{kind} {code} \"{said}\" at {}",
+                    (body.byte(), body.text()).1
+                ),
+            }
         }
         b'Z' => match body.byte() {
             b'I' => "idle".to_owned(),

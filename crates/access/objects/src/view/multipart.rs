@@ -11,12 +11,13 @@
 //! object's would be. A completed object's entry names its parts, which
 //! stay where they are.
 
+use oleaph_storage::BucketName;
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
 use crate::catalog::{Catalog, Filling, Refused, keys_of, part_key, upload_key};
 use crate::entry::{Body, ETag, Entry, Moment, Upload};
-use crate::name::{BucketName, ObjectKey};
+use crate::name::ObjectKey;
 use crate::store::{PAGE, Put, Store, When};
 use crate::upload::{LEAST_PART, MOST_PARTS, Parts, UploadId};
 

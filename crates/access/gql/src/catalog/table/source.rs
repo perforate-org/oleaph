@@ -74,12 +74,6 @@ impl Source<ValueType> {
     pub(super) fn fixed(&self) -> Option<Fixed> {
         Fixed::of(&self.says)
     }
-
-    /// Whether this is a type of numbers of which there are too few to leave
-    /// some out.
-    pub(super) const fn has_few(&self) -> bool {
-        matches!(self.says, ValueType::Int16 { .. })
-    }
 }
 
 impl<T> Deref for Source<T> {

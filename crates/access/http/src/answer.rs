@@ -451,6 +451,7 @@ const fn status(error: &Error) -> StatusCode {
         Error::Unmapped(_) => StatusCode::NOT_FOUND,
         Error::Scattered => StatusCode::BAD_REQUEST,
         Error::Contended => StatusCode::CONFLICT,
+        Error::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         Error::Unanswered => StatusCode::SERVICE_UNAVAILABLE,
         Error::Uncertain => StatusCode::GATEWAY_TIMEOUT,
         Error::Unmixed(_) | Error::Misrouted(_) | Error::Failed(_) | _ => {
@@ -602,6 +603,7 @@ mod tests {
             (Error::Unmapped(SpaceId::new(3)), StatusCode::NOT_FOUND),
             (Error::Scattered, StatusCode::BAD_REQUEST),
             (Error::Contended, StatusCode::CONFLICT),
+            (Error::TooLarge, StatusCode::PAYLOAD_TOO_LARGE),
             (Error::Unanswered, StatusCode::SERVICE_UNAVAILABLE),
             (Error::Uncertain, StatusCode::GATEWAY_TIMEOUT),
             (
