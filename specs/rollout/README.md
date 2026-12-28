@@ -48,9 +48,37 @@ is [`rollout.qnt`](rollout.qnt).
 - Data. Stopping a candidate does not undo what it wrote.
 - A person whose calls reach two shards. Until both have the same records, one may run the
   candidate and the other not.
-- `bft` spaces, where the ledger takes the place of the meta shard's leader.
+- `bft` spaces, where each shard decides for itself: [below](#in-a-bft-space).
 - When the body of a version may be deleted: [`disuse`](../disuse/README.md). Who may start a
   candidate: [`publish`](../publish/README.md).
 
 Instance `two` has two shards and four people. One of them gets the candidate at the first
 stage, and two at the second.
+
+## In a `bft` space
+
+A shard of a `bft` space takes no word of a meta shard. A controller signs the plan once and tells
+each shard, and from then on each shard's ledger decides for itself when the next step comes and
+whether to stop. [`ledgers.qnt`](ledgers.qnt) asks whether the shards still all come to the same,
+though some members lie. In the code, the ledger's part is
+[`rollouts.rs`](../../crates/replication/bft/src/replica/rules/apps/rollouts.rs).
+
+| Invariant | Meaning |
+| --- | --- |
+| `over` | a rollout that a shard stopped does not come back there |
+| `grounded` | the liars alone stop none: an honest member saw it fail, or a controller ended it |
+| `careful` | a shard takes no step by itself before every other shard had the last one, before its time is over, or while a controller holds it |
+| `settled` | once every shard gave the version to everybody, none stops it |
+| `told` | a shard that gave it to everybody, while another stopped it, has members who can tell it so |
+
+- **A ledger acts on what one more member than may lie says**, so an honest one is among them.
+- **A member checks the other shards itself**, by what their committees certified. So a shard needs
+  no proof from another one, only its own members' word.
+- **A certificate may be old.** That another shard had a step, or stopped the rollout, stays true.
+- **A stop wins over the end.** One shard may give the version to everybody just as another stops
+  it. The first then goes back, unless a controller chose another version since.
+- **That it fails counts only until everybody has it.** Otherwise a shard could stop it after the
+  members of the others looked for the last time.
+- **A shard that no controller reached holds the others** at their step.
+
+Instance `four` has two shards, whose committees have four members. One of each lies.
