@@ -48,6 +48,7 @@ use crate::connection::{Quic, QuicLink};
 use crate::roster::Members;
 use crate::wall::Wall;
 
+mod backlog;
 pub(crate) mod guests;
 mod inlet;
 mod share;
