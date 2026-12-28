@@ -5,6 +5,9 @@ use oleaph_data::Format;
 
 use crate::command::body::Digest;
 
+/// How many stamps each install of an app has to itself: more than it uses.
+const CHANGES: u64 = 1 << 32;
+
 /// The format that every version of an app writes the app's data in, whatever
 /// newer ones it knows, so that those which run beside it can read it.
 ///
@@ -26,6 +29,19 @@ impl Writing {
         changed: 0,
         stamp: 0,
     };
+
+    /// That of an app as the space's install of the number `install` puts it
+    /// there, whose data, if it has any, is all in `format`. Its stamps come
+    /// after those of every app that was installed there before, so that a shard
+    /// which has yet to hear that one of the same name went takes them.
+    #[must_use]
+    pub const fn begun(format: Format, install: u64) -> Self {
+        Self {
+            format,
+            changed: 0,
+            stamp: install.saturating_mul(CHANGES),
+        }
+    }
 
     /// The format.
     #[must_use]
@@ -119,13 +135,17 @@ impl Release {
     }
 
     /// Appends `digest | format u32`.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+    pub fn encode(self, out: &mut Vec<u8>) {
         self.digest.encode(out);
         out.extend_from_slice(&self.writing.get().to_le_bytes());
     }
 
     /// Reads what [`Release::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             digest: Digest::decode(reader)?,
             writing: Format::new(reader.read()?),
@@ -157,6 +177,16 @@ mod tests {
         let switched = ran.switched(Format::new(3));
         assert_eq!(of(switched), (3, 2, 2));
         assert_eq!(of(switched.stamped()), (3, 2, 3));
+    }
+
+    #[test]
+    fn an_install_comes_after_all_that_the_one_before_changed() {
+        let before = Writing::begun(Format::new(3), 1);
+        assert_eq!((before.format().get(), before.changed()), (3, 0));
+        let changed = before.stamped().switched(Format::new(4));
+        let next = Writing::begun(Format::FIRST, 2);
+        assert!(next.stamp() > changed.stamp());
+        assert!(before.stamp() > Writing::FIRST.stamp());
     }
 
     #[test]

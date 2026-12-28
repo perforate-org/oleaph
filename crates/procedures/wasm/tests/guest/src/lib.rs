@@ -4,7 +4,7 @@
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Setup, Shared, Timer, Upload, Voucher, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, Migrations, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Setup, Shared, Timer, Upload, Voucher, When};
 
 struct Guest;
 
@@ -35,6 +35,17 @@ fn stamina() -> Map<String, i64> {
 /// How long each player waits, once in seconds and now in milliseconds.
 fn waits() -> Map<String, u64> {
     Map::<String, u32>::named("waits").change(2, |seconds| u64::from(seconds) * 1000, |ms| (ms / 1000) as u32)
+}
+
+/// What each order is of, which `ordered` has the other way round since the
+/// change 3.
+fn orders() -> Map<u64, String> {
+    Map::named("orders").revisit(3)
+}
+
+/// The orders, by what they are of.
+fn ordered() -> Map<(String, u64), u8> {
+    Map::named("ordered")
 }
 
 /// Where the keys under `prefix` end: just before the least key past
@@ -122,6 +133,24 @@ impl Procedures for Guest {
             }
             Ok(())
         }))
+    }
+
+    fn migrations() -> Migrations {
+        Migrations::new()
+            .of(&waits())
+            .each(3, &orders(), |update, order| {
+                if order.value().is_empty() {
+                    return Err(Failed::with("an order of nothing"));
+                }
+                update.put(&ordered(), &(order.value().clone(), *order.key()), &1)?;
+                Ok(())
+            })
+            // How many players wait, once for the space.
+            .once(4, |update| {
+                let some = update.range(&waits(), &.., 10)?.len();
+                update.put(&raw(), &Raw::new("waited"), &some.to_string().into_bytes())?;
+                Ok(())
+            })
     }
 
     fn call(mut call: Call) -> Result<Vec<u8>, Failed> {

@@ -116,8 +116,27 @@ impl Formats {
     }
 
     fn lies_from(&self, format: Format, first: impl Fn(&Steps) -> Format) -> bool {
-        let first = self.maps.values().map(first).fold(self.settled, Ord::max);
-        (first..=self.newest()).contains(&format)
+        (self.first(first)..=self.newest()).contains(&format)
+    }
+
+    fn first(&self, first: impl Fn(&Steps) -> Format) -> Format {
+        let firsts = self.maps.values().map(first);
+        firsts.fold(self.settled, Ord::max)
+    }
+
+    /// Whether it reads each format that `other` does.
+    #[must_use]
+    pub fn reads_all_of(&self, other: &Self) -> bool {
+        self.first(Steps::oldest) <= other.first(Steps::oldest) && self.newest() >= other.newest()
+    }
+
+    /// The newest format that both it and `other` can write, if there is one:
+    /// where one goes over to the other, its data is in that.
+    #[must_use]
+    pub fn shared_with(&self, other: &Self) -> Option<Format> {
+        // Each writes every format from its first on up to its newest.
+        let format = self.newest().min(other.newest());
+        (self.writes(format) && other.writes(format)).then_some(format)
     }
 
     /// The format that the value of `key` of the app's area is in once the app

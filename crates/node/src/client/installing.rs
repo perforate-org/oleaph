@@ -24,6 +24,7 @@ use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::{Inquiry, Untold, listed};
 use crate::args::{Installing, Joining};
 use crate::chores::install::asked::publishers;
+use crate::chores::install::rewriting::rewritten;
 use crate::chores::install::{Unrecorded, enlisted, naming, recounted, told};
 use crate::space::KEPT_EVERY;
 
@@ -125,6 +126,18 @@ impl<'a> Joined<'a> {
         Ok(recounted(&app, &history))
     }
 
+    /// Tells how far `app` is with the data it keeps.
+    async fn migrations(&self, app: AppName) -> Result<String, NodeError> {
+        if self.client.assurance(self.id) != Some(Assurance::Cft) {
+            return Err(Unrecorded::Untold(self.name.clone()).into());
+        }
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let found = Outside::new(&nodes, &ask)
+            .migration(self.name.clone(), app.clone())
+            .await?;
+        Ok(rewritten(&found.ok_or(Untold::Uninstalled(app))?))
+    }
+
     /// Its buckets, which whoever joined writes as any key.
     const fn catalog(&self) -> Catalog<Keys<'_, Client<Quic, Wall>>> {
         // What a bucket lacks is sent: it has to tell of all it has now.
@@ -176,6 +189,7 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
             return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
         }
         Inquiry::History(app) => return joined.history(app).await,
+        Inquiry::Migrations(app) => return joined.migrations(app).await,
         Inquiry::Publishers(publishing) => {
             return publishers(&joined, joined.name, publishing).await;
         }

@@ -664,7 +664,7 @@ mod tests {
         let mut read = Scout::default();
         read.read(COUNT.to_vec(), count.map(Into::into));
         let release = Digest::component(b"asks").into();
-    let ran = (release, Deadline::from_millis(1));
+        let ran = (release, Deadline::from_millis(1));
         let spans = [1, 2].map(|each| (shard(each).keys().clone(), Version::new(1)));
         let made = (SpaceId::DEFAULT, call);
         let claim = Claim::new(made, ran, read, spans.to_vec()).unwrap();

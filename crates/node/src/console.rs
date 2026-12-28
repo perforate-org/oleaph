@@ -47,6 +47,8 @@
 //!                          URL, the repository's number and name, the branch, tag or pull request, the commit, and
 //!                          the numbers of the run and of the account that started it. The newest 100 are kept, until
 //!                          the app is uninstalled
+//! migrations <name> <app>  how far a cft space's app is with a change of the format of its data: the one it `writes`,
+//!                          those its data may still be in, what comes `next`, and a line for each shard
 //! controllers <name> [<key>…|none]
 //!                          let the clients of these keys, and no others, install a cft space's apps from afar with
 //!                          `oleaph apps`, remove them, and say their grants and who writes the space; `none` for no one
@@ -291,6 +293,7 @@ pub enum Command {
     Controllers(SpaceName),
     /// Shows which versions an app of a space was given, when, and by whom.
     History(SpaceName, AppName),
+    Migrations(SpaceName, AppName),
     /// Asks or changes who may put versions of a space's apps from a CI
     /// service.
     Publishers(SpaceName, Publishing),
@@ -403,7 +406,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | history <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | history <name> <app> | migrations <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -498,6 +501,7 @@ impl Command {
             ["controllers", name, keys @ ..] => {
                 Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
             }
+            ["migrations", name, app] => Self::Migrations(name.parse().ok()?, app.parse().ok()?),
             ["history", name, app] => Self::History(name.parse().ok()?, app.parse().ok()?),
             ["publishers", name, words @ ..] => {
                 Self::Publishers(name.parse().ok()?, Publishing::parse(words)?)
@@ -559,6 +563,9 @@ pub async fn execute(
         Command::Install(name, installation) => install(store, ask, name, installation).await,
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
+        Command::Migrations(name, app) => {
+            operate(store, ask, name, async |apps| apps.migrations(app).await).await
+        }
         Command::History(name, app) => history(store, ask, name, app).await,
         Command::Publishers(name, publishing) => publishers(store, ask, name, publishing).await,
         Command::Apps => apps(store, ask).await,

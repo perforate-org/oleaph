@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::FutureExt as _;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
+use oleaph_data::Format;
 use oleaph_shard::ShardId;
 use proptest::prelude::*;
 
@@ -68,8 +69,8 @@ fn registry(
     // No spaces, mixes, durabilities, signers, apps, guarded
     // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
     // spaces, grants
-    // spending, stand-ins, configs, or setups that failed.
-    out.extend_from_slice(&[0; 72]);
+    // spending, stand-ins, configs, setups that failed, or changes of data.
+    out.extend_from_slice(&[0; 76]);
     out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
     for gateway in by_node.values() {
         gateway.encode(&mut out);
@@ -190,6 +191,8 @@ fn calls() -> impl Strategy<Value = Call> {
         announcements().prop_map(Call::Announce),
         spendings().prop_map(Call::Spend),
         starts().prop_map(Call::Started),
+        crate::apps::data::tests::reports().prop_map(Call::Looked),
+        (names(), "[a-z]{1,8}").prop_map(|(name, app)| Call::Migration(name, app.parse().unwrap())),
         (names(), "[a-z]{1,8}").prop_map(|(name, app)| Call::Progress(name, app.parse().unwrap())),
         (any::<u64>(), stages())
             .prop_map(|(serial, stage)| Call::Advance(Advance::new(serial, stage))),
@@ -273,6 +276,12 @@ fn answers() -> impl Strategy<Value = Answer> {
             ".{0,8}".prop_map(Progress::Failed),
         ]
         .prop_map(Answer::Progress),
+        proptest::option::of(crate::apps::data::tests::migrations()).prop_map(Answer::Migration),
+        (spaces(), any::<u32>()).prop_map(|(space, format)| {
+            Answer::Installing(Installing::Returning(space, Format::new(format)))
+        }),
+        (spaces(), crate::apps::data::tests::unreadable())
+            .prop_map(|(space, why)| Answer::Installing(Installing::Unreadable(space, why))),
         (crate::apps::publishers::tests::enrolments(), any::<u64>())
             .prop_map(|(of, turn)| Answer::Standing(Some(Standing::new(of, turn)))),
         spaces().prop_map(|space| Answer::Enrolled(Enrolled::Uncontrolled(space))),
@@ -413,16 +422,16 @@ fn a_part_is_there_or_not() {
 
 #[test]
 fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-    assert_eq!(Call::decode(&[27]), Err(DecodeError::Tag(27)), "call");
+    assert_eq!(Call::decode(&[29]), Err(DecodeError::Tag(29)), "call");
     assert_eq!(
         Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
         Err(DecodeError::Tag(4)),
         "durability"
     );
-    assert_eq!(Answer::decode(&[23]), Err(DecodeError::Tag(23)), "answer");
+    assert_eq!(Answer::decode(&[24]), Err(DecodeError::Tag(24)), "answer");
     assert_eq!(
-        Answer::decode(&[15, 10]),
-        Err(DecodeError::Tag(10)),
+        Answer::decode(&[15, 12]),
+        Err(DecodeError::Tag(12)),
         "installing"
     );
     assert_eq!(

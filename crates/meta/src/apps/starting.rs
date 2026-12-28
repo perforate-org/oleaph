@@ -20,6 +20,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Config, Digest, Editions, Start};
 
+use super::data::{self, Unreadable};
 use super::{app_key, editions, named_key, spelled, versions};
 use crate::Result;
 
@@ -110,6 +111,14 @@ impl Progress {
     }
 }
 
+/// As much of `reason` as is kept.
+pub(super) fn beginning(mut reason: String) -> String {
+    let ends = |at: &usize| reason.is_char_boundary(*at);
+    let end = (0..=MOST_TOLD).rev().find(ends);
+    reason.truncate(end.unwrap_or(0));
+    reason
+}
+
 impl Started {
     /// That `came` of the install `number` of `app` in `space`: of a reason,
     /// its beginning.
@@ -117,12 +126,7 @@ impl Started {
     pub fn new((space, app): (SpaceId, AppName), number: u64, came: Came) -> Self {
         let came = match came {
             Came::Up => Came::Up,
-            Came::Failed(mut reason) => {
-                let ends = |at: &usize| reason.is_char_boundary(*at);
-                let end = (0..=MOST_TOLD).rev().find(ends);
-                reason.truncate(end.unwrap_or(0));
-                Came::Failed(reason)
-            }
+            Came::Failed(reason) => Came::Failed(beginning(reason)),
         };
         Self {
             space,
@@ -167,21 +171,26 @@ impl Started {
 }
 
 /// The versions of `app`, which `space` does not run yet, at its first install
-/// of `live`, in place of one that is not set up if there is any.
+/// of `live`, in place of `kept`, which is not set up, if there is any.
 pub(super) fn begin(
     txn: &mut impl Transaction,
     (space, app): (SpaceId, &AppName),
-    live: Digest,
-) -> Result<Editions> {
+    (kept, live): (Option<&Editions>, Digest),
+) -> Result<std::result::Result<Editions, Unreadable>> {
     let key = [STARTS, &space.get().to_be_bytes()].concat();
     let count = match txn.get(&key)? {
         None => 0,
         Some(count) => u64::from_le_bytes(count.try_into().map_err(|_| DecodeError::Invalid)?),
     };
     let number = count.saturating_add(1);
+    let writing = match data::begin(txn, (space, app), (kept, live), number)? {
+        Ok(writing) => writing,
+        Err(unreadable) => return Ok(Err(unreadable)),
+    };
     txn.put(key, number.to_le_bytes());
     txn.delete(failed_key(space, app));
-    Ok(Editions::new(live).at(Start::Starting(number)))
+    let begun = Editions::new(live).at(Start::Starting(number));
+    Ok(Ok(begun.writes(writing)))
 }
 
 /// Records in `txn` what `started` says: whether that is news.
@@ -198,7 +207,10 @@ pub(crate) fn settle(txn: &mut impl Transaction, started: &Started) -> Result<bo
         return Ok(false);
     }
     match &started.came {
-        Came::Up => txn.put(app_key(space, app), versions(&kept.at(Start::Running))),
+        Came::Up => {
+            data::began(txn, (space, app), &kept)?;
+            txn.put(app_key(space, app), versions(&kept.at(Start::Running)));
+        }
         Came::Failed(reason) => {
             txn.delete(app_key(space, app));
             txn.put(failed_key(space, app), reason.as_bytes());

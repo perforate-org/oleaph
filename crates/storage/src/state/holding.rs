@@ -2,6 +2,7 @@
 //! scripts apply: those of operations, and those of another language, on
 //! one shard or across several.
 
+mod reading;
 mod rewriting;
 mod setup;
 mod trial;
@@ -441,6 +442,33 @@ impl<M: Medium> KvStateOn<M> {
         if let Install::Rewriting(app) = &install {
             return Rewriter::new(self, app, version).step(graph, noted);
         }
+        if let Install::Format { app, with } = &install {
+            let format = match self.format_with(app, *with) {
+                Ok(format) => format,
+                Err(abort) => return Ok(Outcome::Aborted(abort)),
+            };
+            self.procedures.write_in(app, format);
+            return self.write(version, WriteBatch::new(), noted);
+        }
+        let turning = match self.turning(&install) {
+            Ok(turning) => turning,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
+        let ended = self.change_version(version, install, graph, noted)?;
+        if let (Some((app, format)), Outcome::Committed(_)) = (turning, &ended) {
+            self.procedures.write_in(&app, format);
+        }
+        Ok(ended)
+    }
+
+    /// Makes the change `install` says, as [`Self::change_apps`] does.
+    fn change_version(
+        &mut self,
+        version: Version,
+        install: Install,
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
         let Some(app) = setup::begun_by(&install, graph.keys()).cloned() else {
             self.procedures.install(install);
             return self.write(version, WriteBatch::new(), noted);

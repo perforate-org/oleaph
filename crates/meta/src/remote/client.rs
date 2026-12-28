@@ -12,6 +12,8 @@ use oleaph_wal::Protection;
 use crate::apps::Spending;
 use crate::apps::bodies::{self, Consignment, Weighed};
 use crate::apps::controllers::{self, Controllers, Controlling, Installer, Leave};
+use crate::apps::data::looked::Looked;
+use crate::apps::data::{self, Migration};
 use crate::apps::history::{Act, Author, History};
 use crate::apps::publications::{self, Due, Publication, Published, Standing, seconds};
 use crate::apps::publishers::{self, Enrolled, Enrolling, Entry};
@@ -320,12 +322,14 @@ async fn try_install(
     }
     if let Install::Switch { app, digest } = install {
         let act = Act::new(Author::of(installer), seconds(SystemTime::now()));
-        if !apps::switch_version(&mut txn, (space.id(), app), *digest, &act)? {
-            return Ok(Installing::Unkept(space));
+        let turned = apps::switch_version(&mut txn, (space.id(), app), *digest, &act)?;
+        let came = turned.of(space);
+        if came.is_recorded() {
+            let _version = txn.commit().await?;
         }
-    } else {
-        apps::record(&mut txn, space.id(), install)?;
+        return Ok(came);
     }
+    apps::record(&mut txn, space.id(), install)?;
     let _version = txn.commit().await?;
     Ok(Installing::Installed(space))
 }
@@ -358,8 +362,8 @@ async fn try_deliver(
         return Ok(Installing::Uncontrolled(space));
     }
     let sizes = apps::sizes(&mut txn, space.id())?;
-    let fresh = match consignment.weigh(&mut txn, space.id(), &sizes)? {
-        Weighed::Fit(fresh) => fresh,
+    let (fresh, formats) = match consignment.weigh(&mut txn, space.id(), &sizes)? {
+        Weighed::Fit(fresh, formats) => (fresh, formats),
         Weighed::Lacking(parts) => return Ok(Installing::Lacking(parts)),
         Weighed::Unadmitted(unadmitted) => {
             return Ok(Installing::Unadmitted(space, unadmitted));
@@ -369,8 +373,8 @@ async fn try_deliver(
         retried(|| keep_part(meta, *digest, part)).await?;
     }
     let act = Act::new(Author::of(installer), now);
-    let came = consignment.record(&mut txn, space, Tenure::Own, &act)?;
-    if matches!(came, Installing::Installed(_)) {
+    let came = consignment.record(&mut txn, space, (Tenure::Own, &formats), &act)?;
+    if came.is_recorded() {
         let _version = txn.commit().await?;
     }
     Ok(came)
@@ -416,8 +420,8 @@ async fn try_publish(
         Due::Placing(consignment, tenure) => (consignment, tenure),
     };
     let sizes = apps::sizes(&mut txn, id)?;
-    let fresh = match consignment.weigh(&mut txn, id, &sizes)? {
-        Weighed::Fit(fresh) => fresh,
+    let (fresh, formats) = match consignment.weigh(&mut txn, id, &sizes)? {
+        Weighed::Fit(fresh, formats) => (fresh, formats),
         Weighed::Lacking(parts) => {
             // Its pass is to last while they are sent.
             let _version = txn.commit().await?;
@@ -431,8 +435,8 @@ async fn try_publish(
     for (digest, part) in &fresh {
         retried(|| keep_part(meta, *digest, part)).await?;
     }
-    let came = consignment.record(&mut txn, space, tenure, &publication.act(now))?;
-    if matches!(came, Installing::Installed(_)) {
+    let came = consignment.record(&mut txn, space, (tenure, &formats), &publication.act(now))?;
+    if came.is_recorded() {
         publications::spend(&mut txn, id, publication)?;
         let _version = txn.commit().await?;
     }
@@ -496,6 +500,26 @@ pub(crate) async fn progress(
         starting::progress(&mut txn, (space.id(), app))
     } else {
         Ok(Progress::Absent)
+    }
+}
+
+/// How far `app` in the space called `name` is with the data it keeps, as
+/// `meta`, the meta shard's leader, records it: for `installer`, if it says
+/// which apps the space runs.
+pub(crate) async fn migration(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    app: &AppName,
+    installer: Installer<'_>,
+) -> Result<Option<Migration>> {
+    let mut txn = meta.begin().await?;
+    let Ok(space) = installable(&mut txn, name)? else {
+        return Ok(None);
+    };
+    if installer.controls(&mut txn, space.id())? {
+        data::migration(&mut txn, (space.id(), app))
+    } else {
+        Ok(None)
     }
 }
 
@@ -750,6 +774,26 @@ pub async fn started(meta: &impl Replicated, started: &Started) -> Result<Report
 async fn try_started(meta: &impl Replicated, started: &Started) -> Result<Reported> {
     let mut txn = meta.begin().await?;
     if !settle(&mut txn, started)? {
+        return Ok(Reported::Stale);
+    }
+    let _version = txn.commit().await?;
+    Ok(Reported::Recorded)
+}
+
+/// Records through `meta`, the meta shard's leader, how far `looked` says a
+/// shard is with the data of an app: [`Reported::Stale`] when it says nothing
+/// new.
+///
+/// # Errors
+///
+/// As [`report`].
+pub async fn looked(meta: &impl Replicated, looked: &Looked) -> Result<Reported> {
+    retried(|| try_looked(meta, looked)).await
+}
+
+async fn try_looked(meta: &impl Replicated, looked: &Looked) -> Result<Reported> {
+    let mut txn = meta.begin().await?;
+    if !data::hear(&mut txn, looked)? {
         return Ok(Reported::Stale);
     }
     let _version = txn.commit().await?;

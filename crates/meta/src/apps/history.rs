@@ -85,6 +85,23 @@ impl Act {
     }
 }
 
+/// Its text form is when, in seconds since 1970, and the [`Author`]'s.
+impl fmt::Display for Act {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.at, self.by)
+    }
+}
+
+impl FromStr for Act {
+    type Err = BadEntry;
+
+    fn from_str(text: &str) -> std::result::Result<Self, BadEntry> {
+        let (at, by) = text.split_once(' ').ok_or(BadEntry)?;
+        let at = at.parse().map_err(|_| BadEntry)?;
+        Ok(Self::new(by.parse()?, at))
+    }
+}
+
 /// One change of an app's versions.
 ///
 /// Its text form is a line: when, in seconds since 1970, `live`, `tried` or

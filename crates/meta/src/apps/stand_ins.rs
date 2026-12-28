@@ -163,6 +163,7 @@ pub(super) fn leaving(until: u64, now: u64) -> Option<Leaving> {
 /// Uninstalls `name` from `space`, and has it stand in for none.
 fn forget(txn: &mut impl Transaction, space: SpaceId, name: &AppName) -> Result<()> {
     super::record(txn, space, &Install::Removal(name.clone()))?;
+    super::data::forget(txn, (space, name))?;
     txn.delete(key(space, name));
     Ok(())
 }

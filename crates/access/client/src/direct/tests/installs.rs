@@ -465,7 +465,10 @@ fn a_controller_learns_which_versions_of_an_app_are_kept() {
         kept
     };
     let editions = Editions::new(Digest::component(b"shop 1"));
-    assert_eq!(kept(Reply::Editions(editions.clone())), Ok(editions));
+    assert_eq!(
+        kept(Reply::Editions(editions.clone(), Left::Nothing)),
+        Ok(editions)
+    );
     assert_eq!(
         kept(Reply::Refused(Abort::Uninstalled)),
         Err(Error::Refused(Abort::Uninstalled))

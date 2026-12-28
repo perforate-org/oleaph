@@ -189,7 +189,7 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
             } else {
                 oleaph_storage::Interpreted::Replied(told)
             };
-            Rehearsed::Ran(Rehearsal::new(digest, reply, read, written))
+            Rehearsed::Ran(Rehearsal::new(digest.into(), reply, read, written))
         });
     prop_oneof![
         ran,
@@ -506,7 +506,10 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Reshaped),
-        any::<[u8; 20]>().prop_map(|digest| Reply::Editions(Editions::new(Digest::new(digest)))),
+        (any::<[u8; 20]>(), any::<Option<String>>()).prop_map(|(digest, stopped)| {
+            let left = stopped.map_or(Left::Some, Left::Stopped);
+            Reply::Editions(Editions::new(Digest::new(digest)), left)
+        }),
         (any::<[u8; 20]>(), faced())
             .prop_map(|(digest, faced)| Reply::Face(Digest::new(digest), faced)),
         proptest::option::of(prop_oneof![

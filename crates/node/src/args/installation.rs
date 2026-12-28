@@ -199,6 +199,8 @@ pub enum Inquiry {
     Versions(AppName),
     /// Which versions an app was given, when, and by whom.
     History(AppName),
+    /// How far an app is with the data it keeps.
+    Migrations(AppName),
     /// Who may put versions of its apps from a CI service, or a change to
     /// that.
     Publishers(Publishing),
@@ -206,12 +208,13 @@ pub enum Inquiry {
 
 impl Inquiry {
     /// The inquiry `verb` makes of `words`: `versions`, `history`,
-    /// `publishers`, or a change that [`Installation::parse`] names.
+    /// `migrations`, `publishers`, or a change that [`Installation::parse`] names.
     #[must_use]
     pub fn parse(verb: &str, words: &[&str]) -> Option<Self> {
         match (verb, words) {
             ("versions", [app]) => app.parse().ok().map(Self::Versions),
             ("history", [app]) => app.parse().ok().map(Self::History),
+            ("migrations", [app]) => app.parse().ok().map(Self::Migrations),
             ("publishers", words) => Publishing::parse(words).map(Self::Publishers),
             _ => Installation::parse(verb, words).map(Self::Change),
         }
@@ -314,6 +317,8 @@ mod tests {
         assert_eq!(asked("versions shop"), Some(Inquiry::Versions(shop())));
         assert_eq!(asked("history shop"), Some(Inquiry::History(shop())));
         assert_eq!(asked("history"), None, "of no app");
+        assert_eq!(asked("migrations shop"), Some(Inquiry::Migrations(shop())));
+        assert_eq!(asked("migrations"), None, "of no app");
         assert_eq!(
             asked("publishers"),
             Some(Inquiry::Publishers(Publishing::List))

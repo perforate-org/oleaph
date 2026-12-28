@@ -49,7 +49,9 @@
 //! `uninstall <app>` or `writers apps`; `versions <app>` changes nothing, and
 //! tells which versions of an app the space keeps, a line each: `live`,
 //! `before` or `tried`, and the 12 digits that `switch` takes, and `history <app>`
-//! which versions a CFT space's app was given, when, and by whom. `publishers`
+//! which versions a CFT space's app was given, when, and by whom.
+//! `migrations <app>` tells how far the shards are with a change of the format of
+//! the app's data. `publishers`
 //! tells which jobs of CI services may put versions of a CFT space's apps,
 //! `publishers add` and `publishers remove` change that. A BFT
 //! space's controllers are those its [charter](oleaph_charter) names:

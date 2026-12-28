@@ -8,6 +8,7 @@ use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent, Start};
 
+use super::rewriting::rewritten;
 use super::{Unrecorded, enlisted, naming, publishers_told, recounted, told};
 use crate::NodeError;
 use crate::args::installation::Installation;
@@ -48,6 +49,13 @@ impl<'node> Operated<'node> {
         let history = self.meta.history(self.space.clone(), app.clone()).await?;
         let history = history.ok_or(Unrecorded::Untold(self.space))?;
         Ok(recounted(&app, &history))
+    }
+
+    /// Tells how far `app` is with the data it keeps.
+    pub(crate) async fn migrations(self, app: AppName) -> Result<String, NodeError> {
+        let found = self.meta.migration(self.space.clone(), app).await?;
+        let found = found.ok_or(Unrecorded::Unkept(self.space))?;
+        Ok(rewritten(&found))
     }
 }
 

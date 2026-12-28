@@ -482,7 +482,7 @@ impl Error {
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Face(..)
-            | Reply::Editions(_)
+            | Reply::Editions(..)
             | Reply::Readiness(_)
             | Reply::Parted(_)
             | Reply::Ran(_)
