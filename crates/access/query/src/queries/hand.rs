@@ -6,7 +6,7 @@ use oleaph_client::Error;
 use oleaph_gql::{Allowed, Broken, Catalog, Draft, Graph, Mark, Named, Recalled, Unplaced, Writer};
 use oleaph_grants::Grants;
 
-use crate::asker::Asker;
+use crate::asker::{Asker, Asking};
 use crate::unanswered::Unanswered;
 
 /// Who changes the graph of a space, and by what names.
@@ -14,14 +14,16 @@ use crate::unanswered::Unanswered;
 pub(crate) struct Hand {
     /// All of the names.
     catalog: Arc<Catalog>,
-    /// `None` for one whom the space is open to.
+    /// `None` for one whom all of the space is open to.
     caller: Option<Caller>,
 }
 
-/// One who does what they were granted to.
+/// One who does what they were granted to, or keeps to a part of the graph.
 #[derive(Debug, Clone)]
 struct Caller {
-    grants: Arc<Grants>,
+    /// Who may do what, by which they were let; `None` for one whom the space
+    /// is open to, who keeps to a part of it.
+    grants: Option<Arc<Grants>>,
     allowed: Arc<Allowed>,
     /// The names that they wrote by and may, but that they do not see.
     heard: Vec<Named>,
@@ -30,12 +32,16 @@ struct Caller {
 
 impl Caller {
     fn new(
-        (grants, allowed): (Arc<Grants>, Arc<Allowed>),
+        (grants, allowed): (Option<Arc<Grants>>, Arc<Allowed>),
         heard: Vec<Named>,
         catalog: &Catalog,
     ) -> Self {
+        let mut writer = Writer::new(&allowed, catalog, &heard);
+        if grants.is_none() {
+            writer = writer.openly();
+        }
         Self {
-            writer: Arc::new(Writer::new(&allowed, catalog, &heard)),
+            writer: Arc::new(writer),
             grants,
             allowed,
             heard,
@@ -44,12 +50,13 @@ impl Caller {
 }
 
 impl Hand {
-    /// That of `asker`, who may do what `grants` say, in a graph whose names are
-    /// those in `catalog`.
-    pub(super) fn new(asker: &Asker, grants: &Arc<Grants>, catalog: Arc<Catalog>) -> Self {
-        let caller = asker.may(grants).map(|allowed| {
+    /// That of whoever is `asking`, who may do what `grants` say, in a graph
+    /// whose names are those in `catalog`.
+    pub(super) fn new(asking: &Asking, grants: &Arc<Grants>, catalog: Arc<Catalog>) -> Self {
+        let by = (*asking.asker() != Asker::Trusted).then(|| Arc::clone(grants));
+        let caller = asking.may(grants).map(|allowed| {
             let allowed = Arc::new(allowed);
-            Caller::new((Arc::clone(grants), allowed), Vec::new(), &catalog)
+            Caller::new((by, allowed), Vec::new(), &catalog)
         });
         Self { catalog, caller }
     }
@@ -90,7 +97,7 @@ impl Hand {
     pub(super) fn hearing(&self, names: &[Named], newer: Arc<Catalog>) -> Self {
         let caller = self.caller.as_ref().map(|caller| {
             let heard = [&caller.heard, names].concat();
-            let may = (Arc::clone(&caller.grants), Arc::clone(&caller.allowed));
+            let may = (caller.grants.clone(), Arc::clone(&caller.allowed));
             Caller::new(may, heard, &newer)
         });
         Self {
@@ -105,6 +112,12 @@ impl Hand {
         caller.is_none_or(|caller| names.iter().all(|name| caller.allowed.names(name)))
     }
 
+    /// Whether something goes by each name that says what they may.
+    pub(super) fn is_known(&self) -> bool {
+        let caller = self.caller.as_ref();
+        caller.is_none_or(|caller| self.catalog.knows(&caller.allowed))
+    }
+
     /// Whether they may change anything at all.
     pub(super) fn may_write(&self) -> bool {
         let caller = self.caller.as_ref();
@@ -113,11 +126,11 @@ impl Hand {
 
     /// Who may do what, as far as it is they who do that.
     pub(super) fn grants(&self) -> Option<&Arc<Grants>> {
-        self.caller.as_ref().map(|caller| &caller.grants)
+        self.caller.as_ref()?.grants.as_ref()
     }
 
-    /// Whoever does no more than they were granted to; `None` for one whom the
-    /// space is open to.
+    /// Whoever does no more than they were granted to, or keeps to a part of the
+    /// graph; `None` for one whom all of the space is open to.
     pub(super) fn writer(&self) -> Option<&Writer> {
         self.caller.as_ref().map(|caller| &*caller.writer)
     }

@@ -189,6 +189,9 @@ app.get("/following/:name", (c) => {
   db.graph.shortestPath(me, market)?.nodes.length; // 2
   db.graph.mergeNodes(market, sameMarket); // one of the two, with the edges of both
   db.graph.addEdge(hall, market, "CONTAINS", {}, { acyclic: true }); // no market contains itself
+
+  const open = db.graph.subGraph({ nodes: { Person: {}, Market: { open: true } } });
+  open.neighbors(me, { label: "FOLLOWS" }); // the markets that are open
   ```
 
 - Dates, times and durations are JavaScript's own `Temporal`, as

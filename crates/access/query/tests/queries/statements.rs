@@ -350,8 +350,7 @@ fn edges_that_are_to_close_no_cycle_close_none() {
         let added = async |from: usize, to: usize| {
             let ends = [nodes[from], nodes[to]];
             let statement = Statement::add_edge_acyclic(ends, &has, &none);
-            let ask = async |text, parameters| queries.ask(HERE, text, parameters).await;
-            statement.answered(ask).await.map(|_added| ())
+            queries.answer(HERE, &statement).await.map(|_added| ())
         };
         added(0, 1).await.unwrap();
         for [from, to] in [[1, 0], [2, 2]] {

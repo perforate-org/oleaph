@@ -23,6 +23,8 @@ pub(super) type Labels = BTreeMap<GlobalVertexId, Vec<NodeLabel>>;
 enum Part {
     /// All of it.
     Whole,
+    /// All of it, for any of its labels.
+    Vertex,
     /// A label that it is to have from now on, with whatever else it has.
     Label(NodeLabel),
     /// What it has under a property.
@@ -51,6 +53,7 @@ impl Want {
     fn is_permitted(&self, writable: &Writable, held: &BTreeSet<RuleId>) -> bool {
         match self.part {
             Part::Whole => writable.permits(self.act, self.carried(), held),
+            Part::Vertex => writable.permits_any(self.act, &self.labels, held),
             Part::Label(label) => writable.permits_giving(label, held),
             Part::Property(property) => {
                 writable.permits_for(self.act, (self.carried(), property), held)
@@ -84,6 +87,18 @@ impl Wants {
             after.come(owner, touched, &touched.labels(had));
         }
         [before, after]
+    }
+
+    /// What is to be permitted as well, once all is done, for no vertex to be
+    /// out of sight that they `wrote` and did not delete: each may be changed
+    /// further.
+    pub(super) fn keep(&mut self, wrote: &Wrote, labels: &Labels) {
+        for (owner, touched) in wrote.iter() {
+            let had = owner.vertex().and_then(|vertex| labels.get(&vertex));
+            if let Some(had) = had.filter(|_| touched.fate == Fate::Stays) {
+                self.add((Act::Update, owner), &touched.labels(had), Part::Vertex);
+            }
+        }
     }
 
     fn add(&mut self, (act, owner): (Act, Owner), labels: &[NodeLabel], part: Part) {

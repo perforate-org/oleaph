@@ -4,7 +4,7 @@
 //! ```sh
 //! cargo bench -p oleaph-query --bench gql -- <client dir> <id>=<addr>,<key> \
 //!     [nodes=20000] [degree=10] [seconds=3] [only=Id,TwoHops] [load=1] [text=<GQL>] \
-//!     [grant='MATCH ON GRAPH CURRENT_GRAPH NODES *;...']
+//!     [grant='MATCH ON GRAPH CURRENT_GRAPH NODES *;...'] [part=all|<age>]
 //! ```
 //!
 //! A cluster splits a shard that is busy or large on its own, which changes
@@ -15,11 +15,14 @@
 //! at first; `load=0` asks the one that an earlier run added. Everyone
 //! follows `degree` others by edges without properties, and knows as many by
 //! edges with one. One client then asks one query after another, each of
-//! another person. `Set`, `Link` and `Make` change the graph, and are asked where
-//! `only` names them. `text` is one more query to ask, of `$a` and `$name`.
+//! another person. `Set`, `Link`, `Make`, `Tie`, `Acyclic` and `Merge` change the
+//! graph, and are asked where `only` names them. `Acyclic` adds an edge as `Tie`
+//! does, unless it closes a cycle; `Merge` makes one of two people, of whom it
+//! soon runs out. `text` is one more query to ask, of `$a` and `$name`.
 //! `grant` has the client ask as anyone may, who sees what was granted to
 //! everyone: nothing more when it is empty, and what it says, one permit after
-//! another, otherwise.
+//! another, otherwise. `part` has it ask in a part of the graph: the people, or
+//! those of an age or more, and the edges between them.
 //!
 //! Beside how long the client waits for its answer, it tells of each query:
 //!
@@ -49,7 +52,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use oleaph_client::{Call, Client, Reply, Shards};
-use oleaph_gql::{Parsed, Query, Text};
+use oleaph_gql::{Comparison, Parsed, Query, Statement, SubGraph, Test, Text};
 use oleaph_join::{Entry, peer};
 use oleaph_meta::Assurance;
 use oleaph_net::{Quic, Wall};
@@ -70,13 +73,29 @@ const HERE: SpaceId = SpaceId::DEFAULT;
 const AT_ONCE: usize = 500;
 
 /// The queries that change the graph, which are only asked by name.
-const EDITS: [(&str, &str); 3] = [
+const EDITS: [(&str, &str); 6] = [
     ("Set", "MATCH (a) WHERE ELEMENT_ID(a) = $a SET a.seen = 1"),
     (
         "Link",
         "MATCH (a) WHERE ELEMENT_ID(a) = $a INSERT (a)-[:LIKES]->(a)",
     ),
     ("Make", "INSERT (:Note {of: $name})"),
+    (
+        "Tie",
+        "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+         INSERT (a)-[:TIED]->(b)",
+    ),
+    (
+        "Acyclic",
+        "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+         OPTIONAL MATCH back = ANY SHORTEST (b)-[:HOLDS]->*(a) FILTER back IS NULL \
+         INSERT (a)-[:HOLDS]->(b)",
+    ),
+    (
+        "Merge",
+        "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+         CALL merge_nodes(a, b)",
+    ),
 ];
 
 /// How often a query is parsed and planned to tell how long that takes.
@@ -373,6 +392,19 @@ fn is_wanted(name: &str) -> bool {
     set("only").is_none_or(|only| only.split(',').any(|one| one == name))
 }
 
+/// The part of the graph that the command line has queries ask in, if any.
+fn part() -> Option<SubGraph> {
+    let least = set("part")?;
+    let name = |name| Name::new(name).expect("a name");
+    let least = (least != "all").then(|| {
+        let age = Value::Int64(least.parse().expect("an age"));
+        Test::new(name("age"), Comparison::AtLeast, &age).expect("a test")
+    });
+    let edges = ["FOLLOWS", "KNOWS"].map(|label| (name(label), Vec::new()));
+    let people = [(name("Person"), least.into_iter().collect())];
+    Some(SubGraph::default().of_nodes(people).of_edges(edges))
+}
+
 /// Asks the queries, and prints what was seen of each.
 async fn ask_queries(
     queries: &Queries<'_, Noted>,
@@ -399,13 +431,17 @@ async fn ask_queries(
         let granted = queries.gql(HERE, &grant, &BTreeMap::new()).await;
         let _nothing = granted.expect("a grant");
     }
+    let part = part();
     let only = set("only").unwrap_or_default();
     let edits = EDITS.into_iter();
     let edits = edits.filter(|(name, _)| only.split(',').any(|one| one == *name));
     for (name, text) in wanted.chain(edits).chain(more) {
         let ask = async |person: &(u64, Value)| {
             let given = given(person);
-            let answer = if grants.is_some() {
+            let answer = if let Some(part) = &part {
+                let statement = Statement::new(Text::gql(text), given);
+                queries.answer(HERE, &statement.within(part.clone())).await
+            } else if grants.is_some() {
                 queries.by(None).ask(HERE, Text::gql(text), &given).await
             } else {
                 queries.gql(HERE, text, &given).await

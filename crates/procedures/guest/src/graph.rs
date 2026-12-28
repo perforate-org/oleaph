@@ -1,11 +1,20 @@
 //! The space's graph, as a procedure reads and changes it.
 
+#[cfg(feature = "gql")]
+pub mod gql;
+mod sub_graph;
+mod told;
+
 use std::marker::PhantomData;
 use std::ops::Deref;
 
-use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value, ValueKind};
+use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value};
 use oleaph_data::NodeId;
 use oleaph_paths::Route;
+
+pub use self::sub_graph::SubGraph;
+use self::sub_graph::{After, Within};
+use self::told::{bits, edge_value, kind, node, property_value, typed, width};
 
 use crate::__bindings::oleaph::db::graph as host;
 use crate::error::{Error, Refusal};
@@ -20,9 +29,10 @@ use crate::error::{Error, Refusal};
 ///
 /// Every method is refused, with [`Refusal::Missing`], a node that is not
 /// there.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Graph<'call> {
     _call: PhantomData<&'call ()>,
+    within: Within,
 }
 
 /// The graph of the app's space, to read and to change: its changes
@@ -38,7 +48,23 @@ pub struct GraphMut<'call> {
 
 impl Graph<'_> {
     pub(crate) const fn __new() -> Self {
-        Self { _call: PhantomData }
+        Self {
+            _call: PhantomData,
+            within: Within::all(),
+        }
+    }
+
+    /// The part of the graph that `chosen` says, which is a graph like any: the
+    /// rest is not there. A part of a part has what is in both.
+    ///
+    /// It copies nothing. It looks at each node that an edge leads to, so
+    /// reading it takes longer than reading all of the graph.
+    #[must_use]
+    pub fn sub_graph(&self, chosen: SubGraph) -> Self {
+        Self {
+            _call: PhantomData,
+            within: self.within.and(chosen),
+        }
     }
 
     /// The nodes `a`'s edges of `label` lead to:
@@ -64,12 +90,14 @@ impl Graph<'_> {
         label: EdgeLabel<V>,
         direction: Direction,
     ) -> Result<Vec<NodeId>, Error> {
+        self.within.hold(&[a])?;
+        if !self.within.has_edges(label) {
+            return Ok(Vec::new());
+        }
         let found = host::neighbors_directed(bits(a), label.id(), directed(direction));
-        Ok(found
-            .map_err(Refusal::from)?
-            .into_iter()
-            .map(node)
-            .collect())
+        let mut found = [found.map_err(Refusal::from)?];
+        self.within.retain(&mut found, |b| *b)?;
+        Ok(found.into_iter().flatten().map(node).collect())
     }
 
     /// What [`Graph::neighbors_directed`] finds of each of `nodes`, in their
@@ -87,14 +115,26 @@ impl Graph<'_> {
         label: EdgeLabel<V>,
         direction: Direction,
     ) -> Result<Vec<Vec<NodeId>>, Error> {
+        self.within.hold(nodes)?;
+        self.beside(nodes, label, direction)
+    }
+
+    /// The same of `nodes` that are in it.
+    fn beside<V>(
+        &self,
+        nodes: &[NodeId],
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Result<Vec<Vec<NodeId>>, Error> {
+        if !self.within.has_edges(label) {
+            return Ok(vec![Vec::new(); nodes.len()]);
+        }
         let nodes: Vec<u64> = nodes.iter().copied().map(bits).collect();
         let found = host::neighbors_each(&nodes, label.id(), directed(direction));
+        let mut found = found.map_err(Refusal::from)?;
+        self.within.retain(&mut found, |b| *b)?;
         let each = |bits: Vec<u64>| bits.into_iter().map(node).collect();
-        Ok(found
-            .map_err(Refusal::from)?
-            .into_iter()
-            .map(each)
-            .collect())
+        Ok(found.into_iter().map(each).collect())
     }
 
     /// One of the shortest ways from `a` to `b` by edges of `label` in
@@ -114,9 +154,10 @@ impl Graph<'_> {
         label: EdgeLabel<V>,
         direction: Direction,
     ) -> Result<Option<Vec<NodeId>>, Error> {
+        self.within.hold(&[a, b])?;
         let mut route = Route::between(a, b, direction);
         while let Some((taken, nodes)) = route.wanted() {
-            route.found(self.neighbors_each(&nodes, label, taken)?);
+            route.found(self.beside(&nodes, label, taken)?);
         }
         Ok(route.vertices())
     }
@@ -134,10 +175,16 @@ impl Graph<'_> {
         label: EdgeLabel<V>,
         direction: Direction,
     ) -> Result<Vec<(NodeId, V)>, Error> {
+        self.within.hold(&[a])?;
+        if !self.within.has_edges(label) {
+            return Ok(Vec::new());
+        }
         let found = host::edges_directed(bits(a), label.id(), directed(direction));
+        let mut found = [found.map_err(Refusal::from)?];
+        self.within.retain(&mut found, |(b, _)| *b)?;
         found
-            .map_err(Refusal::from)?
             .into_iter()
+            .flatten()
             .map(|(b, value)| Ok((node(b), edge_value(value.as_ref())?)))
             .collect()
     }
@@ -154,7 +201,7 @@ impl Graph<'_> {
         b: NodeId,
         label: EdgeLabel<V>,
     ) -> Result<Option<V>, Error> {
-        let found = host::edges_between(bits(a), bits(b), label.id()).map_err(Refusal::from)?;
+        let found = self.between([a, b], label)?;
         let least = found.first();
         least.map(|value| edge_value(value.as_ref())).transpose()
     }
@@ -170,8 +217,21 @@ impl Graph<'_> {
         b: NodeId,
         label: EdgeLabel<V>,
     ) -> Result<bool, Error> {
-        let found = host::edges_between(bits(a), bits(b), label.id()).map_err(Refusal::from)?;
-        Ok(!found.is_empty())
+        Ok(!self.between([a, b], label)?.is_empty())
+    }
+
+    /// What each edge from the one to the other carries.
+    fn between<V>(
+        &self,
+        ends: [NodeId; 2],
+        label: EdgeLabel<V>,
+    ) -> Result<Vec<Option<host::Value>>, Error> {
+        self.within.hold(&ends)?;
+        if !self.within.has_edges(label) {
+            return Ok(Vec::new());
+        }
+        let [a, b] = ends.map(bits);
+        Ok(host::edges_between(a, b, label.id()).map_err(Refusal::from)?)
     }
 
     /// How many edges of `label` `a` has in `direction`.
@@ -185,6 +245,10 @@ impl Graph<'_> {
         label: EdgeLabel<V>,
         direction: Direction,
     ) -> Result<u32, Error> {
+        if !(self.within.has_all_nodes() && self.within.has_edges(label)) {
+            let found = self.neighbors_directed(a, label, direction)?;
+            return Ok(u32::try_from(found.len()).unwrap_or(u32::MAX));
+        }
         let found = host::degree(bits(a), label.id(), directed(direction));
         Ok(found.map_err(Refusal::from)?)
     }
@@ -200,18 +264,18 @@ impl Graph<'_> {
         node: NodeId,
         property: Property<V>,
     ) -> Result<Option<V>, Error> {
+        self.within.hold(&[node])?;
         let found = host::property(bits(node), property.id()).map_err(Refusal::from)?;
         property_value(found.as_ref())
     }
 
-    /// `node`'s labels, ascending.
+    /// `node`'s labels, ascending: those that a part of the graph has it for.
     ///
     /// # Errors
     ///
     /// When the database refuses it.
     pub fn node_labels(&self, node: NodeId) -> Result<Vec<NodeLabel>, Error> {
-        let found = host::node_labels(bits(node)).map_err(Refusal::from)?;
-        Ok(found.into_iter().map(NodeLabel::new).collect())
+        self.within.labels(node)
     }
 
     /// Whether `node` has `label`.
@@ -236,6 +300,19 @@ impl GraphMut<'_> {
     pub(crate) const fn __new() -> Self {
         Self {
             graph: Graph::__new(),
+        }
+    }
+
+    /// As [`Graph::sub_graph`], to change as well. What would leave a node or
+    /// an edge outside of the part is an [`Error::Outside`], and is not done. A
+    /// node that goes takes all of its edges with it.
+    ///
+    /// A new node has no properties yet. So where the part has nodes only for
+    /// what is under a property, add them to all of the graph.
+    #[must_use]
+    pub fn sub_graph(&mut self, chosen: SubGraph) -> Self {
+        Self {
+            graph: self.graph.sub_graph(chosen),
         }
     }
 
@@ -275,6 +352,8 @@ impl GraphMut<'_> {
         labels: &[NodeLabel],
     ) -> Result<NodeId, Error> {
         let labels: Vec<_> = labels.iter().map(|label| label.id()).collect();
+        self.within.hold(neighbors)?;
+        self.within.takes(&labels)?;
         let neighbors: Vec<_> = neighbors.iter().copied().map(bits).collect();
         let added = host::add_node(&labels, &neighbors).map_err(Refusal::from)?;
         Ok(node(added))
@@ -290,6 +369,7 @@ impl GraphMut<'_> {
     /// When the database refuses it: notably [`Refusal::Crowded`] when it
     /// has more than 16,384 edges.
     pub fn remove_node(&mut self, node: NodeId) -> Result<(), Error> {
+        self.within.hold(&[node])?;
         Ok(host::remove_node(bits(node)).map_err(Refusal::from)?)
     }
 
@@ -304,6 +384,7 @@ impl GraphMut<'_> {
     /// them is not there, and [`Refusal::Crowded`] when `other` has more than
     /// 16,384 edges.
     pub fn merge_nodes(&mut self, keep: NodeId, other: NodeId) -> Result<(), Error> {
+        self.within.hold(&[keep, other])?;
         Ok(host::merge_nodes(bits(keep), bits(other)).map_err(Refusal::from)?)
     }
 
@@ -313,7 +394,21 @@ impl GraphMut<'_> {
     ///
     /// When the database refuses it.
     pub fn add_edge(&mut self, a: NodeId, b: NodeId, label: EdgeLabel) -> Result<(), Error> {
-        Ok(host::add_edge(bits(a), bits(b), label.id(), None).map_err(Refusal::from)?)
+        self.join([a, b], label, None)
+    }
+
+    fn join<V>(
+        &self,
+        ends: [NodeId; 2],
+        label: EdgeLabel<V>,
+        value: Option<&host::Value>,
+    ) -> Result<(), Error> {
+        self.within.hold(&ends)?;
+        if !self.within.has_edges(label) {
+            return Err(Error::Outside);
+        }
+        let [a, b] = ends.map(bits);
+        Ok(host::add_edge(a, b, label.id(), value).map_err(Refusal::from)?)
     }
 
     /// Adds an edge from `a` to `b` as [`GraphMut::add_edge`] does, unless
@@ -364,8 +459,7 @@ impl GraphMut<'_> {
         value: V,
     ) -> Result<(), Error> {
         let carried = typed::<V>(&value.to_bytes());
-        let added = host::add_edge(bits(a), bits(b), label.id(), Some(&carried));
-        Ok(added.map_err(Refusal::from)?)
+        self.join([a, b], label, Some(&carried))
     }
 
     /// Removes one edge from `a` to `b`, returning whether there was one. Of
@@ -380,6 +474,10 @@ impl GraphMut<'_> {
         b: NodeId,
         label: EdgeLabel<V>,
     ) -> Result<bool, Error> {
+        self.within.hold(&[a, b])?;
+        if !self.within.has_edges(label) {
+            return Ok(false);
+        }
         Ok(host::remove_edge(bits(a), bits(b), label.id()).map_err(Refusal::from)?)
     }
 
@@ -402,6 +500,8 @@ impl GraphMut<'_> {
         value: V,
     ) -> Result<(), Error> {
         let kept = typed::<V>(&value.to_sortable_bytes());
+        let after = After::Property(property.id(), Some(&kept));
+        self.within.keeps(node, &after)?;
         Ok(host::set_property(bits(node), property.id(), &kept).map_err(Refusal::from)?)
     }
 
@@ -416,6 +516,8 @@ impl GraphMut<'_> {
         property: Property<V>,
     ) -> Result<Option<V>, Error> {
         let width = u8::try_from(width::<V>()).map_err(|_wide| Refusal::Unkept)?;
+        let after = After::Property(property.id(), None);
+        self.within.keeps(node, &after)?;
         let was = host::remove_property(bits(node), property.id(), kind::<V>(), width);
         property_value(was.map_err(Refusal::from)?.as_ref())
     }
@@ -426,6 +528,7 @@ impl GraphMut<'_> {
     ///
     /// When the database refuses it: notably [`Refusal::Reserved`].
     pub fn add_node_label(&mut self, node: NodeId, label: NodeLabel) -> Result<bool, Error> {
+        self.within.keeps(node, &After::Labeled(label.id()))?;
         Ok(host::add_node_label(bits(node), label.id()).map_err(Refusal::from)?)
     }
 
@@ -435,24 +538,12 @@ impl GraphMut<'_> {
     ///
     /// As [`GraphMut::add_node_label`].
     pub fn remove_node_label(&mut self, node: NodeId, label: NodeLabel) -> Result<bool, Error> {
+        if !self.within.labels(node)?.contains(&label) {
+            return Ok(false);
+        }
+        self.within.keeps(node, &After::Unlabeled(label.id()))?;
         Ok(host::remove_node_label(bits(node), label.id()).map_err(Refusal::from)?)
     }
-}
-
-/// The integer the host knows `node` as: its key's bytes, from the highest.
-const fn bits(node: NodeId) -> u64 {
-    let [high, low] = node.partition().to_be_bytes();
-    let [a, b, c, d] = node.index().to_be_bytes();
-    u64::from_be_bytes([0, 0, high, low, a, b, c, d])
-}
-
-/// The node the host knows as `bits`.
-const fn node(bits: u64) -> NodeId {
-    let [_, _, high, low, a, b, c, d] = bits.to_be_bytes();
-    NodeId::new(
-        u16::from_be_bytes([high, low]),
-        u32::from_be_bytes([a, b, c, d]),
-    )
 }
 
 const fn directed(direction: Direction) -> host::Direction {
@@ -460,109 +551,5 @@ const fn directed(direction: Direction) -> host::Direction {
         Direction::Outgoing => host::Direction::Outgoing,
         Direction::Incoming => host::Direction::Incoming,
         Direction::Undirected => host::Direction::Undirected,
-    }
-}
-
-/// How many bytes a `V` is kept in.
-fn width<V: Value>() -> usize {
-    V::Bytes::default().as_ref().len()
-}
-
-/// What a `V` is.
-const fn kind<V: Value>() -> host::Kind {
-    match V::KIND {
-        ValueKind::RawBytes => host::Kind::RawBytes,
-        ValueKind::Bool => host::Kind::Bool,
-        ValueKind::Unsigned => host::Kind::Unsigned,
-        ValueKind::Signed => host::Kind::Signed,
-        ValueKind::Float => host::Kind::Float,
-        ValueKind::Custom | _ => host::Kind::Custom,
-    }
-}
-
-/// The `V` kept as `bytes`, as the host takes it.
-fn typed<V: Value>(bytes: &V::Bytes) -> host::Value {
-    host::Value {
-        kind: kind::<V>(),
-        bytes: bytes.as_ref().to_vec(),
-    }
-}
-
-/// The bytes that keep a `V`, when `value` is one: of its width and kind,
-/// or `V` is raw bytes of its width.
-fn bytes<V: Value>(value: &host::Value) -> Result<V::Bytes, Error> {
-    let mut bytes = V::Bytes::default();
-    let into = bytes.as_mut();
-    let of = kind::<V>();
-    if into.len() != value.bytes.len() || of != host::Kind::RawBytes && of != value.kind {
-        return Err(Refusal::Mistyped.into());
-    }
-    into.copy_from_slice(&value.bytes);
-    Ok(bytes)
-}
-
-/// What an edge carries, as a `V`.
-fn edge_value<V: Value>(value: Option<&host::Value>) -> Result<V, Error> {
-    let value = value.ok_or(Refusal::Mistyped)?;
-    Ok(V::from_bytes(&bytes::<V>(value)?))
-}
-
-/// What a node has under a property, as a `V`.
-fn property_value<V: Value>(value: Option<&host::Value>) -> Result<Option<V>, Error> {
-    let read = |kept| Ok(V::from_sortable_bytes(&bytes::<V>(kept)?));
-    value.map(read).transpose()
-}
-
-#[cfg(test)]
-mod tests {
-    use lara_graph::Value as _;
-    use oleaph_data::{KeyPart as _, NodeId};
-
-    use super::{bits, edge_value, host, node, property_value, typed, width};
-    use crate::error::{Error, Refusal};
-
-    #[test]
-    fn a_node_is_its_keys_integer() {
-        let a = NodeId::new(0x0102, 0x0304_0506);
-        assert_eq!(bits(a), 0x0000_0102_0304_0506);
-        assert_eq!(node(bits(a)), a);
-        let mut key = Vec::new();
-        a.put(&mut key);
-        assert_eq!(key, bits(a).to_be_bytes());
-    }
-
-    #[test]
-    fn a_value_reads_back_as_its_type_only() {
-        let edge = typed::<i32>(&(-5_i32).to_bytes());
-        assert_eq!(edge.bytes, (-5_i32).to_le_bytes());
-        assert_eq!(width::<i32>(), edge.bytes.len());
-        assert_eq!(edge_value(Some(&edge)), Ok(-5_i32));
-        assert_eq!(edge_value(Some(&edge)), Ok((-5_i32).to_le_bytes()), "raw");
-        let mistyped = Error::from(Refusal::Mistyped);
-        assert_eq!(edge_value::<u32>(Some(&edge)), Err(mistyped), "its kind");
-        assert_eq!(edge_value::<i64>(Some(&edge)), Err(mistyped), "its width");
-        assert_eq!(edge_value::<i32>(None), Err(mistyped), "it carries none");
-
-        let property = typed::<i32>(&(-5_i32).to_sortable_bytes());
-        assert_eq!(property_value(Some(&property)), Ok(Some(-5_i32)));
-        assert_eq!(property_value::<i32>(None), Ok(None));
-        assert_eq!(property_value::<f32>(Some(&property)), Err(mistyped));
-    }
-
-    #[test]
-    fn each_refusal_of_the_host_is_its_own() {
-        let pairs = [
-            (host::Refusal::ReadOnly, Refusal::ReadOnly),
-            (host::Refusal::Missing, Refusal::Missing),
-            (host::Refusal::Full, Refusal::Full),
-            (host::Refusal::Mistyped, Refusal::Mistyped),
-            (host::Refusal::Unkept, Refusal::Unkept),
-            (host::Refusal::Reserved, Refusal::Reserved),
-            (host::Refusal::Crowded, Refusal::Crowded),
-            (host::Refusal::Declined, Refusal::Declined),
-        ];
-        for (host, own) in pairs {
-            assert_eq!(Refusal::from(host), own);
-        }
     }
 }

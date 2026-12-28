@@ -128,7 +128,7 @@ impl<E> Broken<E> {
             Self::Graph(refusal) => refusal.into(),
             Self::Fault(Fault::Taken) => Cause::Taken,
             Self::Fault(Fault::Breach(breach)) => Cause::from(&breach.why()),
-            Self::Fault(Fault::Cycle) => Cause::Undeclared,
+            Self::Fault(Fault::Cycle | Fault::Outside(_)) => Cause::Undeclared,
             Self::Fault(_) | Self::TooMany | Self::Certain => Cause::Failed,
             Self::Unnumbered | Self::Record(_) | Self::Lost => Cause::Damaged,
         }

@@ -168,6 +168,43 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.deepEqual((await here().gql(left)).rows, [{ likes: 0n }]);
   });
 
+  test(`${kind}: the rest of a graph is not in a part of it`, async () => {
+    const { graph } = here();
+    const named = (name: string, open: boolean) =>
+      graph.addNode({ labels: ["Member"], properties: { name, open, age: name.length } });
+    const [ann, bob, carol] = await Promise.all([
+      named("Ann", true),
+      named("Bobby", false),
+      named("Carol", true),
+    ]);
+    for (const [from, to] of [[ann, bob], [bob, carol], [ann, carol]] as const) {
+      await graph.addEdge(from, to, "FOLLOWS", { since: 2020 });
+    }
+    await graph.addEdge(ann, carol, "BLOCKS");
+
+    const open = graph.subGraph({ nodes: { Member: { open: true } }, edges: ["FOLLOWS"] });
+    assert.deepEqual(await open.neighbors(ann), [carol]);
+    assert.equal(await open.getNode(bob), undefined);
+    assert.equal(await open.hasEdge(ann, carol, "BLOCKS"), false);
+    assert.equal(await open.snapshot().degree(carol, { direction: "in" }), 1);
+    const count = "MATCH (m:Member) RETURN COUNT(*) AS members";
+    assert.deepEqual((await open.gql(count)).rows, [{ members: 2n }]);
+    const long = open.subGraph({ nodes: { Member: { age: { gt: 3, lte: 5 }, name: { ne: "Eve" } } } });
+    assert.deepEqual((await long.gql(count)).rows, [{ members: 1n }]);
+    assert.equal(await graph.subGraph({ nodes: [] }).getNode(ann), undefined);
+
+    await open.setProperties(ann, { name: "Anne" });
+    const outside = failing("constraint-violation");
+    await assert.rejects(open.setProperties(ann, { open: false }), outside);
+    await assert.rejects(open.addNode({ labels: ["Member"] }), outside);
+    await assert.rejects(open.addEdge(ann, carol, "BLOCKS"), outside);
+    await assert.rejects(open.addEdge(ann, bob, "FOLLOWS"), failing("node-not-found"));
+    assert.equal(await open.removeNode(bob), false);
+
+    const wrong = { Member: { age: { above: 3 } } } as unknown as { Member: { age: number } };
+    assert.throws(() => graph.subGraph({ nodes: wrong }), /above is no comparison/);
+  });
+
   test(`${kind}: a snapshot sees one moment`, async () => {
     const graph = here().graph;
     const [a, b, c, d] = (await people(graph, 4)) as [NodeId, NodeId, NodeId, NodeId];

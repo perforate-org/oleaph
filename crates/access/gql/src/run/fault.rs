@@ -126,6 +126,10 @@ pub enum Fault {
     /// Something that whoever asks for it has no permit to do.
     #[error("no permit to {0} this")]
     Forbidden(Act),
+    /// Something that whoever asks for it has left out of the graph, or would
+    /// leave there.
+    #[error("cannot {0} this: it is, or would be, outside of the part of the graph")]
+    Outside(Act),
     /// Something that would tell whoever asks for it of what they do not see:
     /// whether it can be done depends on that.
     #[error("whether this can be done depends on what you have no permit to see")]

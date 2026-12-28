@@ -67,6 +67,10 @@ await graph.mergeNodes(alice, aliceAgain);
 // It fails if Bob, or someone whom Bob mentors, mentors Alice already.
 await graph.addEdge(alice, bob, "MENTORS", {}, { acyclic: true });
 
+// A part of the graph, with the same methods: those who are public, and whom they follow.
+const open = graph.subGraph({ nodes: { Person: { public: true } }, edges: ["FOLLOWS"] });
+await open.neighbors(alice);
+
 // Reads that agree with each other.
 const now = graph.snapshot();
 await Promise.all([now.getNode(alice), now.degree(alice)]);

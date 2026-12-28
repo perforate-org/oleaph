@@ -236,6 +236,11 @@ interface graph {
   property: func(node: node, property: u16) -> result<option<value>, refusal>;
   /// `node`'s labels, ascending.
   node-labels: func(node: node) -> result<list<u16>, refusal>;
+  /// What `property` finds of each of `nodes`, in their order. What lies on
+  /// other shards is read at once, and not node by node.
+  properties-each: func(nodes: list<node>, property: u16) -> result<list<option<value>>, refusal>;
+  /// What `node-labels` finds of each of `nodes`, likewise.
+  node-labels-each: func(nodes: list<node>) -> result<list<list<u16>>, refusal>;
 }
 
 /// The same graph as an engine of a query language reads it: the names the

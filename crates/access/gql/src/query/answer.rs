@@ -75,6 +75,12 @@ impl Answer {
         &self.rows
     }
 
+    /// Whether all it says is that something is none.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        matches!(self.rows(), [row] if *row == [Value::Int64(0)])
+    }
+
     /// The numbers that sequences came to by it, the last of them last.
     #[must_use]
     pub fn recalled(&self) -> &[Recalled] {

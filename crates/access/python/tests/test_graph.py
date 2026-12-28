@@ -144,6 +144,50 @@ async def test_a_node_with_too_many_edges_to_go_at_once_goes_too(
 
 
 @both
+async def test_the_rest_of_a_graph_is_not_in_a_part_of_it(
+    node: Node, name: str
+) -> None:
+    async with opened(node, name) as db:
+        graph = db.graph
+
+        async def named(name: str, *, public: bool) -> NodeId:
+            about = {"name": name, "open": public, "age": len(name)}
+            return await graph.add_node(["Member"], about)
+
+        ann = await named("Ann", public=True)
+        bob = await named("Bobby", public=False)
+        carol = await named("Carol", public=True)
+        for from_, to in ((ann, bob), (bob, carol), (ann, carol)):
+            await graph.add_edge(from_, to, "FOLLOWS", {"since": 2020})
+        await graph.add_edge(ann, carol, "BLOCKS")
+
+        public = graph.sub_graph(nodes={"Member": {"open": True}}, edges=["FOLLOWS"])
+        assert await public.neighbors(ann) == [carol]
+        assert await public.get_node(bob) is None
+        assert not await public.has_edge(ann, carol, "BLOCKS")
+        assert await public.snapshot().degree(carol, direction="in") == 1
+        count = "MATCH (m:Member) RETURN COUNT(*) AS members"
+        assert (await public.gql(count)).rows == [{"members": 2}]
+        long = public.sub_graph(
+            nodes={"Member": {"age": {"gt": 3, "le": 5}, "name": {"ne": "Eve"}}}
+        )
+        assert (await long.gql(count)).rows == [{"members": 1}]
+        assert await graph.sub_graph(nodes=[]).get_node(ann) is None
+
+        await public.set_properties(ann, {"name": "Anne"})
+        with pytest.raises(errors.ConstraintViolationError):
+            await public.set_properties(ann, {"open": False})
+        with pytest.raises(errors.ConstraintViolationError):
+            await public.add_node(["Member"])
+        with pytest.raises(errors.NodeNotFoundError):
+            await public.add_edge(ann, bob, "FOLLOWS")
+        assert not await public.remove_node(bob)
+
+        with pytest.raises(ValueError, match="'above' is no comparison"):
+            graph.sub_graph(nodes={"Member": {"age": {"above": 3}}})
+
+
+@both
 async def test_a_snapshot_sees_one_moment(node: Node, name: str) -> None:
     async with opened(node, name) as db:
         graph = db.graph

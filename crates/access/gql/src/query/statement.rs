@@ -14,6 +14,7 @@ use oleaph_graph::GlobalVertexId;
 
 pub use self::frame::Misread;
 use crate::catalog::name::Name;
+use crate::catalog::permit::sub_graph::SubGraph;
 use crate::parsed::text::Text;
 use crate::query::answer::Answer;
 
@@ -29,6 +30,8 @@ pub struct Statement {
     none: Nothing,
     /// The node that goes, which may have too many edges for that at once.
     goes: Option<Going>,
+    /// The part of the graph that is all there is for it.
+    within: Option<SubGraph>,
 }
 
 /// A node to change is not there, so nothing was changed.
@@ -196,10 +199,26 @@ impl Statement {
             parameters,
             none: Nothing::Told,
             goes: None,
+            within: None,
         }
     }
 
-    /// What `ask` answers to its text and its parameters.
+    /// The same, asked of the part of the graph that is in `sub_graph`, and
+    /// in whichever this was asked of before.
+    #[must_use]
+    pub fn within(self, sub_graph: SubGraph) -> Self {
+        let both = match &self.within {
+            None => sub_graph,
+            Some(within) => within.among(&sub_graph),
+        };
+        Self {
+            within: Some(both),
+            ..self
+        }
+    }
+
+    /// What `ask` answers to its text and its parameters, in the part of the
+    /// graph that it is asked of; `None` for all of it.
     ///
     /// # Errors
     ///
@@ -207,15 +226,15 @@ impl Statement {
     /// not there: the one to change, or either end of the edge to add.
     pub async fn answered<'s, F, E>(
         &'s self,
-        ask: impl FnOnce(Text, &'s BTreeMap<String, Value>) -> F + Send,
+        ask: impl FnOnce(Option<&'s SubGraph>, Text, &'s BTreeMap<String, Value>) -> F + Send,
     ) -> Result<Answer, E>
     where
         F: Future<Output = Result<Answer, E>> + Send,
         E: From<Missing>,
     {
-        let answer = ask(self.text.clone(), &self.parameters).await?;
-        let is_none = matches!(answer.rows(), [row] if *row == [Value::Int64(0)]);
-        if self.none == Nothing::Gone && is_none {
+        let answer = ask(self.within.as_ref(), self.text.clone(), &self.parameters);
+        let answer = answer.await?;
+        if self.none == Nothing::Gone && answer.is_none() {
             Err(Missing.into())
         } else {
             Ok(answer)
@@ -231,7 +250,8 @@ impl Statement {
         frame::decode(frame)
     }
 
-    /// Its text and its parameters, as one query of a transaction of several.
+    /// Its text and its parameters, as one query of a transaction of several,
+    /// which is asked of all of the graph.
     #[must_use]
     pub fn query(&self) -> (Text, &BTreeMap<String, Value>) {
         (self.text.clone(), &self.parameters)
@@ -277,6 +297,9 @@ impl Statement {
     /// transaction, or all that there are: `removed`, how many that was.
     /// `None` for a statement that does neither, or is a query of the
     /// program's own, whose changes are made all at once or not at all.
+    ///
+    /// It is asked of all of the graph: a node that goes takes along edges that
+    /// are not in the part that this is asked of.
     #[must_use]
     pub fn thinning(&self) -> Option<Self> {
         self.goes.map(|going| match going {
@@ -522,7 +545,7 @@ mod tests {
             ),
         ] {
             let answered = |given: Answer| {
-                let answered = statement.answered(async |_, _| Ok::<_, Missing>(given));
+                let answered = statement.answered(async |_, _, _| Ok::<_, Missing>(given));
                 answered.now_or_never().unwrap()
             };
             let missed = if misses { Err(Missing) } else { Ok(answer(0)) };
