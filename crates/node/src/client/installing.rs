@@ -1,15 +1,18 @@
 //! Changing what a space installs, as one of its controllers or as a CI job.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use oleaph_client::{Client, Controller, Shards as _};
+use oleaph_crypto::KeyPurpose;
 use oleaph_deploy::{
     Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
 };
-use oleaph_jobs::Right;
+use oleaph_jobs::{Machine, Right};
 use oleaph_join::resolve;
+use oleaph_join::secret::SecretFile;
 use oleaph_link::Roll;
 use oleaph_meta::{Assurance, Enrolling, Outside, Progress, Publishers, SpaceName, stand_in};
 use oleaph_net::{Quic, Wall};
@@ -19,14 +22,16 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, AppName, Config, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
-use crate::args::installation::deploying::{Deploying, Deployment, Way};
-use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::{Inquiry, Untold};
+use crate::args::project::deploying::{Deploying, Deployment, Way};
+use crate::args::project::job::{Doing, Job};
+use crate::args::project::keyed::Keyed;
 use crate::args::{Installing, Joining};
 use crate::chores::KEPT_EVERY;
 use crate::chores::install::asked::publishers;
 use crate::chores::install::{Unrecorded, enlisted, listed, naming, recounted, told};
 
+pub mod checkout;
 pub mod linking;
 
 /// The settings of a project, in the folder that a command is run in.
@@ -230,7 +235,9 @@ pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
 async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
     let (courier, space) = job.courier()?;
     let (app, right) = (deployment.app(), job.right());
-    let pass = || Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless);
+    let given = || Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless);
+    let machine = deployment.machine();
+    let pass = || machine.map_or_else(given, |machine| signing(machine, right));
     if let Right::Closing(number) = right {
         if job.doing() == Doing::Telling {
             return Ok(courier.ask_to_close(number).audience());
@@ -252,6 +259,16 @@ async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
     };
     let app = app.as_ref().unwrap_or_else(|| deployment.app());
     Ok(said(&deployed, (app, debut), space))
+}
+
+/// How `machine` comes by the tokens that it brings to ask for `right`: it signs
+/// them itself.
+fn signing(machine: &Keyed, right: Right) -> Result<Pass, NodeError> {
+    let work = machine.work(right, &checkout::Here)?;
+    let secret = SecretFile::of_node(machine.dir()).load()?;
+    let key = secret.signing_key(KeyPurpose::Publishing);
+    let signs = Machine::new(key, work).map_err(io::Error::other)?;
+    Ok(Pass::Machine(Box::new(signs)))
 }
 
 /// What `deployed` did, for whoever asked for it.
