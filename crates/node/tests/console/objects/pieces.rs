@@ -5,7 +5,7 @@ use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 
 use super::{SECRET, answering, keeping, s3, seated};
-use crate::{Console, SLOW_ROUNDS, ask_for, http_get, key_of, member_line, metrics_at};
+use crate::{Console, ask_for, http_get, key_of, member_line, metrics_at};
 
 /// The files under `dir`.
 fn files(dir: &Path) -> Vec<PathBuf> {
@@ -68,7 +68,7 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
         let add = format!("add {id} {at} {}", key_of(&node(id)));
         let _added = ask_for(&mut first, &add, 1, "ok");
     }
-    let is_seated = first.rounds_within("beat", 200, |first| {
+    let is_seated = first.rounds_until("beat check", |first| {
         let coding = first.ask("rooms", 1);
         // Another answer says where the list of the keepers ends.
         let mut next = first.ask("dismiss 9", 1);
@@ -86,7 +86,7 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
         .chain((2..=6).map(node))
         .collect();
     let mut kept = None;
-    let is_spread = first.rounds_within("follow", SLOW_ROUNDS, |_| {
+    let is_spread = first.rounds_until("follow", |_| {
         kept = spread(&dirs);
         kept.is_some()
     });
@@ -106,13 +106,13 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
             }
         }
     }
-    let is_alone = first.rounds_within("follow", SLOW_ROUNDS * 2, |_| {
+    let is_alone = first.rounds_until("follow", |_| {
         spread(&dirs).is_some_and(|counts| counts.iter().all(|count| *count == 1))
     });
     assert!(is_alone, "and no more: {:?}", spread(&dirs));
 
     // Whichever of them the archive has it from makes it whole.
-    let is_archived = first.rounds_within("archive", SLOW_ROUNDS, |_| {
+    let is_archived = first.rounds_until("archive", |_| {
         let is_it = |file: &PathBuf| std::fs::read(file).is_ok_and(|read| read == long.as_bytes());
         files(&archive).iter().any(is_it)
     });
@@ -204,7 +204,7 @@ fn the_members_of_a_committee_keep_a_piece_each_of_a_large_object() {
     let mut found = Vec::new();
     // One that looked before the last of them had its piece looks again 10,
     // 30 and then 70 seconds after its start.
-    let is_cut = again.rounds_within("follow", SLOW_ROUNDS * 2, |_| {
+    let is_cut = again.rounds_until("follow", |_| {
         found = (1..=4).map(|id| parts(&node(id))).collect();
         (0..)
             .zip(&found)
@@ -213,7 +213,7 @@ fn the_members_of_a_committee_keep_a_piece_each_of_a_large_object() {
     assert!(is_cut, "a piece each, and no more: {found:?}");
     // It had the others show theirs, whether they had them by then or not.
     let mut page = String::new();
-    let are_audited = again.rounds_within("follow", SLOW_ROUNDS, |_| {
+    let are_audited = again.rounds_until("follow", |_| {
         page = http_get(&metrics, "/metrics");
         (2..=4).all(|id| page.contains(&format!("oleaph_audits_total{{node=\"{id}\"")))
     });

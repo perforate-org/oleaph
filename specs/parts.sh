@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The parts of the specs' checks that ci.yml runs on every change, as a
+# The parts of the specs' checks that quint-specs.yml runs on every change, as a
 # JSON array of {"name": ..., "replay": ..., "checks": [{"spec": ...,
 # "part": ..., "shard": "I/N"}, ...]}: one CI job each, which runs its checks
 # one after the other. The parts are `mutants`, `simulate` and `replay` (see
