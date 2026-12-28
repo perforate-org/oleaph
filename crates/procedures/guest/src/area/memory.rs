@@ -1,5 +1,5 @@
 //! The database in memory that takes the host's place in tests: what the
-//! interfaces `keys`, `shared` and `clock` answer.
+//! interfaces `keys`, `shared`, `formats` and `clock` answer.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -8,7 +8,6 @@ use std::time::Duration;
 use oleaph_data::Value as _;
 
 use crate::__bindings::oleaph::db::keys::Refusal;
-use crate::area::pages;
 
 thread_local! {
     /// The database that the call this thread runs reaches.
@@ -37,9 +36,7 @@ impl Held {
     /// that then holds.
     pub(crate) fn run<T>(self, run: impl FnOnce() -> T) -> (T, Self) {
         let before = OPEN.replace(Some(self));
-        pages::forget();
         let ran = run();
-        pages::forget();
         (ran, OPEN.replace(before).unwrap_or_default())
     }
 
@@ -283,5 +280,13 @@ pub(crate) mod clock {
 
     pub(crate) fn now() -> u64 {
         OPEN.with_borrow(|open| open.as_ref().map_or(0, |held| held.now))
+    }
+}
+
+/// The formats of the app's data: no other version of it runs, so it writes
+/// the newest.
+pub(crate) mod formats {
+    pub(crate) const fn writing() -> Option<u32> {
+        None
     }
 }

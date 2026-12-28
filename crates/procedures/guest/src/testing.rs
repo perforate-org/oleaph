@@ -25,6 +25,7 @@
 use std::time::Duration;
 
 use crate::area::memory::Held;
+use crate::area::pages;
 use crate::call::{Query, Update, handling};
 
 /// The database of a test, with a clock that stands until
@@ -51,7 +52,7 @@ impl TestDb {
         &mut self,
         run: impl FnOnce(&mut Update<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let (ran, held) = self.held.clone().run(|| run(&mut handling()));
+        let (ran, held) = instance(self.held.clone(), || run(&mut handling()));
         if ran.is_ok() {
             self.held = held;
         }
@@ -62,13 +63,23 @@ impl TestDb {
     /// nevertheless, through [`handling`], is refused.
     pub fn query<T>(&self, run: impl FnOnce(&Query<'_>) -> T) -> T {
         let held = self.held.clone().read_only();
-        held.run(|| run(&handling())).0
+        instance(held, || run(&handling())).0
     }
 
     /// Has `length` pass: [`Query::now`] says so, and values expire.
     pub fn advance(&mut self, length: Duration) {
         self.held.advance(length);
     }
+}
+
+/// What `run` answers as the one call of an instance of a component over
+/// `held`, and what that then holds: an instance knows no page at first, and
+/// what it knows ends with it.
+fn instance<T>(held: Held, run: impl FnOnce() -> T) -> (T, Held) {
+    pages::forget();
+    let ran = held.run(run);
+    pages::forget();
+    ran
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 //! A call that walks a tree reads the same few pages again and again. Each
 //! time but the first it finds them here, and asks the database for none. An
 //! instance of a component serves one call, so what it remembers ends with
-//! that; a test's database forgets it itself.
+//! that; `testing` forgets it itself.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

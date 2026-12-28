@@ -3,7 +3,7 @@
  * says how they are kept.
  */
 
-import { t, type TypedMap } from "@oleaph/data";
+import { type KeyType, t, TypedMap } from "@oleaph/data";
 import * as db from "./db.ts";
 import { forget, known, remember, trimmed } from "./pages.ts";
 import type { Scope, Standard } from "./scope.ts";
@@ -23,8 +23,11 @@ export class Pages {
   readonly #name: string;
 
   constructor(scope: Scope, standard: (typeof Standard)[keyof typeof Standard]) {
-    this.#pages = scope.holding(standard, t.u32, t.bytes);
-    this.#extent = scope.holding(standard, t.empty, t.bytes);
+    const { prefix } = scope.holding(standard, t.empty, t.empty);
+    // Without a name, so that a page is its bytes: no change is made of them.
+    const under = <K>(key: KeyType<K>) => new TypedMap(prefix, key.key, t.bytes.value, NOTHING);
+    this.#pages = under(t.u32);
+    this.#extent = under(t.empty);
     this.#name = String.fromCharCode(...this.#pages.prefix);
   }
 
