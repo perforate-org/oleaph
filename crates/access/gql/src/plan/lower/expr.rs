@@ -100,6 +100,11 @@ impl<'q> Terms<'q> {
         }
     }
 
+    /// The catalog that names are read in.
+    pub(super) const fn catalog(&self) -> &'q Catalog {
+        self.catalog
+    }
+
     /// The names that the catalog has a number for, and those that it has
     /// none for.
     pub(super) fn into_names(self) -> (BTreeSet<Name>, Vec<String>) {
@@ -613,6 +618,13 @@ pub(super) enum Filler {
     Value(Expr),
     /// What is made for the row, whether or not it may say another.
     Mint(Mint, Giving),
+}
+
+impl Filler {
+    /// Whether it is the number of a column that is an identity, as SQL has it.
+    pub(super) const fn is_identity(&self) -> bool {
+        matches!(self, Self::Mint(_, Giving::Identity | Giving::Refused))
+    }
 }
 
 /// What `preset`, the default of a column, is for any row, by the names in

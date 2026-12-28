@@ -171,7 +171,7 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
                     direction: Direction::Ascending,
                     nulls: Nulls::Last,
                 }],
-                sharing: sharing(kind),
+                sharing: sharing(kind)?,
                 otherwise: if if_not_exists {
                     Otherwise::Holds
                 } else {
@@ -186,7 +186,7 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
             ..
         }) => Ok(IndexChange::Drop {
             name: named(&name)?,
-            sharing: Some(sharing(kind)),
+            sharing: Some(sharing(kind)?),
             otherwise: if if_exists {
                 Otherwise::Holds
             } else {
@@ -201,10 +201,14 @@ pub(super) fn named(name: &str) -> Result<Name, Refused> {
     Name::new(name).map_err(|error: BadName| Refused::Unsupported(error.to_string()))
 }
 
-const fn sharing(kind: IndexKind) -> Sharing {
+fn sharing(kind: IndexKind) -> Result<Sharing, Refused> {
     match kind {
-        IndexKind::Index => Sharing::Many,
-        IndexKind::Unique => Sharing::One,
+        IndexKind::Index => Ok(Sharing::Many),
+        IndexKind::Unique => Ok(Sharing::One),
+        IndexKind::Text => {
+            let said = "an index of the words of a text is not supported yet";
+            Err(Refused::Unsupported(said.to_owned()))
+        }
     }
 }
 

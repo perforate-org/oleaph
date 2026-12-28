@@ -21,10 +21,11 @@ use crate::catalog::name::Name;
 use crate::catalog::numbers::Form;
 use crate::catalog::permit::condition::{Comparison, Heading, Leg, Proviso, Test, Trail};
 use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
-use crate::catalog::table::preset::{Sequence, Uuids};
+use crate::catalog::table::preset::Uuids;
+use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::tests::done;
 use crate::catalog::{Catalog, Named};
-use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
+use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::apart::Apart;
 
 #[test]
@@ -229,8 +230,8 @@ impl Graph for Ring {
         Ok(pages.iter().map(page).collect())
     }
 
-    async fn numbers(&self, _: Sequence, count: usize) -> Result<Vec<i64>, Infallible> {
-        Ok((40..).take(count).collect())
+    async fn numbers(&self, _: Sequence, count: usize) -> Result<Counted<Vec<i64>>, Infallible> {
+        Ok(Counted::Done((40..).take(count).collect()))
     }
 
     fn uuids(&self, _: Uuids, count: usize) -> Result<Vec<Uuid>, Infallible> {
@@ -371,7 +372,7 @@ fn what_nobody_else_has_is_of_the_graph() {
     };
     let viewed = Viewed::new(&view, &ring);
     let numbers = viewed.numbers(sequence, 2).now_or_never().unwrap();
-    assert_eq!(numbers, Ok(vec![40, 41]));
+    assert_eq!(numbers, Ok(Counted::Done(vec![40, 41])));
     let uuid = Uuid::from_bytes([7; 16]);
     assert_eq!(viewed.uuids(Uuids::Random, 1), Ok(vec![uuid]));
 }

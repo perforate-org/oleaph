@@ -8,6 +8,7 @@ use leaph_sql::Verb;
 use oleaph_gql::{Answer, ResultColumn, numbered};
 use oleaph_query::Value;
 
+use super::copying::Copying;
 use super::prepared::{Asked, Prepared};
 use crate::frame::Formats;
 use crate::kind::Kind;
@@ -90,6 +91,11 @@ impl Portal {
             columns: None,
             outcome: None,
         }
+    }
+
+    /// The `COPY` that it is, if it is one.
+    pub(super) fn copying(&self) -> Option<Arc<Copying>> {
+        self.prepared.copying().map(Arc::clone)
     }
 
     /// Whether it has to run before the types of its columns can be told.

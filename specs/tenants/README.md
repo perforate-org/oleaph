@@ -39,7 +39,8 @@ and `Tenants` in `crates/meta`. The model is [`tenants.qnt`](tenants.qnt).
 
 ## What it leaves out
 
-- Copying the contents piece by piece. In the model they move in one step.
+- Copying the contents piece by piece while the owner writes. In the model they move in one step,
+  and [`leaving`](../leaving/README.md) checks the rest.
 - Who gets the common reserve first. A lying member can also delay somebody's writes.
 - That a proof about one space shows nothing of its neighbours. The tests of the state tree
   check that.

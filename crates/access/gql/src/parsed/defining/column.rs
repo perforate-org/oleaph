@@ -7,24 +7,29 @@ use leaph_gql::ast::{Expr, ExprKind, ValueType};
 use leaph_gql::value::uuid::Uuid;
 use leaph_gql_eval::store::{is_storable, store};
 use leaph_sql::schema::{
-    Column as Written, ColumnChange, ColumnDefault, Generated, Nullability, Storage as Kept,
+    Column as Written, ColumnChange, ColumnDefault, Generated, Giving as Given, Nullability,
+    OnMissing, Storage as Kept,
 };
 
-use super::{name, refused};
+use super::{Unmade, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::table::preset::{Filling, Giving, Preset, Uuids};
 use crate::catalog::table::source::Source;
-use crate::catalog::table::{Column, Need, Storage};
+use crate::catalog::table::{Column, Need, Rows, Storage, Undeclared};
 use crate::plan::given::NOW;
 use crate::plan::lower::{self, Refused};
 use crate::run::eval::constant;
+
+/// What a column is told that is to be changed as one that numbers rows, and is
+/// none.
+pub(super) const NO_IDENTITY: &str = "this change of a column that is no identity";
 
 /// The column that `written` declares.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "leaph may come to say more than this knows"
 )]
-pub(super) fn declared(written: &Written, catalog: &Catalog) -> Result<Column, Refused> {
+pub(super) fn declared(written: &Written, catalog: &Catalog) -> Result<Column, Unmade> {
     let property = catalog.property(&name(written.name())?);
     let kind = stored(written.value_type())?;
     let preset = written.default();
@@ -49,59 +54,122 @@ pub(super) fn declared(written: &Written, catalog: &Catalog) -> Result<Column, R
     clippy::wildcard_enum_match_arm,
     reason = "leaph may come to say more than this knows"
 )]
-fn default(value: &ColumnDefault, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Refused> {
+fn default(value: &ColumnDefault, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Unmade> {
+    let number = |giving, steps: &_| Ok(Preset::number(giving, *steps));
     match value {
-        ColumnDefault::Value(value) => preset(value, kind, catalog),
-        ColumnDefault::Generated(Generated::Serial) => Ok(Preset::number(Giving::Free)),
-        ColumnDefault::Generated(Generated::Identity) => Ok(Preset::number(Giving::Identity)),
-        ColumnDefault::Generated(Generated::Always) => Ok(Preset::number(Giving::Refused)),
-        ColumnDefault::Generated(Generated::RandomUuid) => uuids(Uuids::Random, kind),
-        ColumnDefault::Generated(Generated::TimelyUuid) => uuids(Uuids::Timely, kind),
-        _ => Err(refused("a default that is made for each row")),
+        ColumnDefault::Value(value) => Ok(preset(value, kind, catalog)?),
+        ColumnDefault::Next(name) => next(name, kind, catalog),
+        ColumnDefault::Generated(Generated::Serial(steps)) => number(Giving::Free, steps),
+        ColumnDefault::Generated(Generated::Identity(steps)) => number(Giving::Identity, steps),
+        ColumnDefault::Generated(Generated::Always(steps)) => number(Giving::Refused, steps),
+        ColumnDefault::Generated(Generated::RandomUuid) => Ok(uuids(Uuids::Random, kind)?),
+        ColumnDefault::Generated(Generated::TimelyUuid) => Ok(uuids(Uuids::Timely, kind)?),
+        _ => Err(refused("a default that is made for each row").into()),
     }
 }
 
-/// `column` once what `change` says is declared of it.
+/// The next number of the sequence called `text` as the default of a column
+/// that keeps values of `kind`.
+fn next(text: &str, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Unmade> {
+    let sequence = catalog.sequence(text);
+    let sequence = sequence.ok_or(Undeclared::NoSequence(name(text)?))?;
+    if !sequence.is_kept() {
+        return Err(refused("a default by the sequence that another column has").into());
+    }
+    is_numbered(kind)?;
+    Ok(Preset::Next(sequence))
+}
+
+/// Nothing, if a column that keeps values of `kind` can have numbers.
+fn is_numbered(kind: &ValueType) -> Result<(), Refused> {
+    let kept = store(Value::Int64(1), kind);
+    kept.map(|_| ())
+        .map_err(|error| refused(&format!("a default that is {error}")))
+}
+
+/// Whether rows have a number in `column` that it is an identity by.
+pub(super) fn is_identity(column: &Column) -> bool {
+    matches!(
+        column.filling(),
+        Some(Filling::Number(Giving::Identity | Giving::Refused))
+    )
+}
+
+/// `column` of the table of `rows` once what `change` says is declared of it.
 pub(super) fn altered(
-    column: &Column,
+    (rows, column): (Rows, &Column),
     change: &ColumnChange,
     catalog: &Catalog,
-) -> Result<Column, Refused> {
+) -> Result<Column, Unmade> {
     let same = column.clone();
     match change {
-        ColumnChange::Type(kind) => {
-            let retyped = same.of_kind(stored(kind)?);
-            match column.filling() {
-                None => Ok(retyped),
-                Some(Filling::Written(value)) => {
-                    let as_it_is = preset(value, kind, catalog);
-                    let preset = as_it_is.or_else(|_| preset(&cast(value, kind), kind, catalog));
-                    Ok(retyped.preset_to(Some(preset?)))
-                }
-                Some(Filling::Uuid(made)) => Ok(retyped.preset_to(Some(uuids(made, kind)?))),
-                Some(Filling::Number(_)) if is_whole(kind) => Ok(retyped),
-                Some(Filling::Number(_)) => Err(refused("numbers of rows that are of this type")),
-            }
-        }
+        ColumnChange::Type(kind) => Ok(retyped(column, kind, catalog)?),
         ColumnChange::Nullability(Nullability::NotNull) => Ok(same.needed(Need::Required)),
         ColumnChange::Nullability(_) => Ok(same.needed(Need::Optional)),
-        ColumnChange::Default(_)
-            if matches!(
-                column.filling(),
-                Some(Filling::Number(Giving::Identity | Giving::Refused))
-            ) =>
-        {
-            Err(refused("another default of a column that numbers the rows"))
+        ColumnChange::Default(_) if is_identity(column) => {
+            Err(refused("another default of a column that numbers the rows").into())
         }
         ColumnChange::Default(Some(ColumnDefault::Generated(
-            Generated::Serial | Generated::Identity | Generated::Always,
-        ))) => Err(refused("to number the rows of a table that is there")),
+            Generated::Serial(_) | Generated::Identity(_) | Generated::Always(_),
+        ))) => Err(refused("to number the rows of a table that is there").into()),
+        ColumnChange::Default(Some(ColumnDefault::Next(name)))
+            if catalog.sequence(name) == column.sequence(rows)
+                && column.sequence(rows).is_some() =>
+        {
+            Ok(same)
+        }
         ColumnChange::Default(preset) => {
             let preset = preset.as_ref();
             let preset = preset.map(|value| default(value, column.kind(), catalog));
             Ok(same.preset_to(preset.transpose()?))
         }
-        _ => Err(refused("this change of a column")),
+        ColumnChange::Identity(given, steps) => {
+            if column.filling().is_some() {
+                return Err(refused("an identity that has a default already").into());
+            }
+            if column.need() == Need::Optional {
+                return Err(refused("an identity that is not NOT NULL").into());
+            }
+            if !is_whole(column.kind()) {
+                return Err(refused("numbers of rows that are of this type").into());
+            }
+            Ok(same.preset_to(Some(Preset::number(giving(*given), *steps))))
+        }
+        ColumnChange::NoIdentity(_) if is_identity(column) => Ok(same.preset_to(None)),
+        ColumnChange::NoIdentity(OnMissing::Ignore) => Ok(same),
+        ColumnChange::Giving(given) if is_identity(column) => {
+            Ok(same.represet(|preset| Ok::<_, Unmade>(preset.giving(giving(*given))))?)
+        }
+        ColumnChange::NoIdentity(_) | ColumnChange::Giving(_) => Err(refused(NO_IDENTITY).into()),
+        ColumnChange::Restart(_) | _ => Err(refused("this change of a column").into()),
+    }
+}
+
+/// `column`, whose values are to be of `kind`.
+fn retyped(column: &Column, kind: &ValueType, catalog: &Catalog) -> Result<Column, Refused> {
+    let retyped = column.clone().of_kind(stored(kind)?);
+    match column.filling() {
+        None => Ok(retyped),
+        Some(Filling::Written(value)) => {
+            let as_it_is = preset(value, kind, catalog);
+            let preset = as_it_is.or_else(|_| preset(&cast(value, kind), kind, catalog));
+            Ok(retyped.preset_to(Some(preset?)))
+        }
+        Some(Filling::Uuid(made)) => Ok(retyped.preset_to(Some(uuids(made, kind)?))),
+        Some(Filling::Next(_)) => is_numbered(kind).map(|()| retyped),
+        Some(Filling::Number(_)) if is_whole(kind) => {
+            let fitting = retyped.represet(|preset| preset.retyped([column.kind(), kind]));
+            fitting.map_err(|why| refused(&why.to_string()))
+        }
+        Some(Filling::Number(_)) => Err(refused("numbers of rows that are of this type")),
+    }
+}
+
+/// Whether a row may say another number than the one it is `given`.
+const fn giving(given: Given) -> Giving {
+    match given {
+        Given::ByDefault => Giving::Identity,
+        Given::Always => Giving::Refused,
     }
 }
 
@@ -122,7 +190,7 @@ fn cast(value: &Expr, kind: &ValueType) -> Expr {
 }
 
 /// `kind` as the type of a column.
-fn stored(kind: &ValueType) -> Result<Source<ValueType>, Refused> {
+pub(super) fn stored(kind: &ValueType) -> Result<Source<ValueType>, Refused> {
     let source = is_storable(kind).then(|| Source::new(kind)).flatten();
     source.ok_or_else(|| refused("a column of this type"))
 }
@@ -164,7 +232,7 @@ fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, R
 
 #[cfg(test)]
 mod tests {
-    use leaph_sql::schema::{ColumnChange, ColumnDefault, Generated};
+    use leaph_sql::schema::{ColumnChange, ColumnDefault, Generated, Steps};
 
     use super::altered;
     use crate::catalog::Catalog;
@@ -176,9 +244,14 @@ mod tests {
         let [id, ..] = catalog.table(rows).unwrap().columns() else {
             panic!("it has columns");
         };
-        for made in [Generated::Serial, Generated::Identity, Generated::Always] {
+        let steps = Steps::of(id.kind());
+        for made in [
+            Generated::Serial(steps),
+            Generated::Identity(steps),
+            Generated::Always(steps),
+        ] {
             let change = ColumnChange::Default(Some(ColumnDefault::Generated(made)));
-            assert!(altered(id, &change, &catalog).is_err(), "{made:?}");
+            assert!(altered((rows, id), &change, &catalog).is_err(), "{made:?}");
         }
     }
 }

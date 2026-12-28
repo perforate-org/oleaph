@@ -429,6 +429,7 @@ impl Committee {
             | Reply::Applied(_)
             | Reply::Misrouted(_)
             | Reply::Refused(_)
+            | Reply::TooLarge
             | Reply::Failed(_)
             | Reply::Status(_)
             | Reply::NotLeader(_)
@@ -466,6 +467,7 @@ impl Committee {
             | Reply::Begun { .. }
             | Reply::Misrouted(_)
             | Reply::Refused(_)
+            | Reply::TooLarge
             | Reply::Failed(_)
             | Reply::NotLeader(_)
             | Reply::Discarded(_)

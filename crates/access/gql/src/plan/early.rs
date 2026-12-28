@@ -86,7 +86,8 @@ impl Lifted {
                 let there = began.iter().copied().chain(filled).collect();
                 self.lift_later(&mut ahead, &there);
                 out.push(self.project(&mut step, &mut ahead, columns));
-            } else if let Step::Draw(..) = &step {
+            } else if let Step::Draw(_, drawing) = &mut step {
+                self.lift_all(drawing.exprs());
                 let filled = out.iter().flat_map(Step::places);
                 let there = began.iter().copied().chain(filled).collect();
                 self.lift_later(&mut ahead, &there);
@@ -443,11 +444,14 @@ pub(super) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
 mod tests {
     use std::collections::BTreeSet;
 
-    use leaph_gql::ast::{AggregateFunc, WindowFrame, WindowFunction};
-    use leaph_gql::postgres::Drawn;
+    use leaph_gql::ast::{AggregateFunc, Keyword, ValueType, WindowFrame, WindowFunction};
+    use leaph_sql::schema::Steps;
     use oleaph_data::PropertyId;
 
     use super::{early, mentions};
+    use crate::catalog::table::sequence::Separate;
+    use crate::catalog::table::source::Source;
+    use crate::plan::change::Drawing;
     use crate::plan::expr::{Expr, Fold, Order, Property};
     use crate::plan::window::{Made, Window};
     use crate::plan::{Around, Beside, Listed, Repeats, Slot, Step, Unmatched};
@@ -602,7 +606,7 @@ mod tests {
     #[test]
     fn what_is_read_past_a_draw_is_worked_out_before_it() {
         let [a, b, c] = slots();
-        let draw = Step::Draw(c.next(), Drawn::Random);
+        let draw = Step::Draw(c.next(), Drawing::Fraction);
         let both = Step::Project(vec![(a, all(&[b, c]))], Repeats::Kept);
         assert_eq!(
             after_scans([draw.clone(), both.clone()]),
@@ -614,6 +618,15 @@ mod tests {
             after_scans([numbered(c.next().next()), draw, sorted, both]),
             "Let Let Let Project Window Draw Sort Project"
         );
+        // So is what a sequence is set to.
+        let kind = ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        };
+        let kept = Source::new(&kind).unwrap();
+        let sequence = Separate::new(kept, Steps::of(&kind), None).sequence();
+        let to = Box::new([all(&[a, b]), read(c)]);
+        let set = Step::Draw(c.next(), Drawing::Set(sequence, to));
+        assert_eq!(after_scans([set]), "Let Let Let Project Draw");
     }
 
     #[test]

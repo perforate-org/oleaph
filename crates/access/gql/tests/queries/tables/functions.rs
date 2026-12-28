@@ -300,7 +300,7 @@ fn a_function_is_refused_what_it_has_no_answer_to() {
         "split_part('a', ',', 0)",
         "substring('a', 1, -1)",
         "to_date('2026-13-01', 'YYYY-MM-DD')",
-        "to_char(1, 'RN')",
+        "to_char(1, 'RN9')",
         "make_date(2026, 2, 30)",
         "format('%s')",
     ] {

@@ -13,7 +13,7 @@ use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::mark::Mark;
 use crate::catalog::table::Rows;
-use crate::catalog::table::preset::Sequence;
+use crate::catalog::table::sequence::Sequence;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
