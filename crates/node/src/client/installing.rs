@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use oleaph_client::{Client, Controller, Shards as _};
 use oleaph_deploy::{
@@ -94,22 +94,27 @@ impl<'a> Joined<'a> {
     /// Waits until `app`, which a CFT space was just told to install, is set
     /// up, if it is there for the first time.
     async fn begun(&self, app: &AppName) -> Result<(), NodeError> {
-        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
-        let meta = Outside::new(&nodes, &ask);
-        let since = Instant::now();
-        let mut progress = meta.progress(self.name.clone(), app.clone()).await?;
-        while progress == Progress::Starting {
-            if since.elapsed() > BEGINS_WITHIN {
-                return Err(Untold::Unbegun(app.clone()).into());
-            }
-            tokio::time::sleep(ASKED_EVERY).await;
-            progress = meta.progress(self.name.clone(), app.clone()).await?;
-        }
+        let progress = tokio::time::timeout(BEGINS_WITHIN, self.settled(app))
+            .await
+            .map_err(|_late| Untold::Unbegun(app.clone()))??;
         // Another controller may have removed it since: that is no failure.
         if let Progress::Failed(reason) = progress {
             return Err(Untold::Unstarted(app.clone(), reason).into());
         }
         Ok(())
+    }
+
+    /// How far `app` of a CFT space came once it is no longer being set up.
+    async fn settled(&self, app: &AppName) -> Result<Progress, NodeError> {
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let meta = Outside::new(&nodes, &ask);
+        loop {
+            let progress = meta.progress(self.name.clone(), app.clone()).await?;
+            if progress != Progress::Starting {
+                return Ok(progress);
+            }
+            tokio::time::sleep(ASKED_EVERY).await;
+        }
     }
 
     /// Tells which versions `app` was given, when, and by whom.

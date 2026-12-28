@@ -49,6 +49,11 @@ impl Name {
         Self(self.0.to_ascii_lowercase().into())
     }
 
+    /// Whether SQL cannot tell it from `other`.
+    pub(crate) const fn is_same(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+
     /// Appends its text.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_bytes(out, self.0.as_bytes())
