@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use oleaph_gql::Memory;
-use oleaph_query::{Queries, Reads, Text, Value};
+use oleaph_query::{Queries, Text, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 
@@ -281,7 +281,7 @@ fn numbers_are_not_for_whoever_only_reads() {
         let asked = Asked(cluster);
         asked.does("CREATE SEQUENCE s").await;
         let queries = Queries::new(cluster);
-        let reads = Reads::new(queries, None);
+        let reads = queries.by(None);
         let none = BTreeMap::new();
         for text in ["SELECT nextval('s')", "SELECT setval('s', 7)"] {
             let read = reads.read(HERE, Text::sql(text), &none).await;

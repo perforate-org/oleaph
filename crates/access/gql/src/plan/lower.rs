@@ -28,7 +28,7 @@ use leaph_gql_planner::plan::{
 
 use self::drawing::Draws;
 use self::expr::Terms;
-pub(crate) use self::expr::{clause, preset};
+pub(crate) use self::expr::{Filler, clause, preset, unseen_presets};
 use self::names::Scope;
 use crate::catalog::layout::Layouts;
 use crate::catalog::name::Name;

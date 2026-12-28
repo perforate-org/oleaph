@@ -151,8 +151,8 @@ fn laid_with(
     out.extend_from_slice(&0_u32.to_le_bytes());
     // No space but the default has apps or lets a call use other than
     // the default, and none lets only apps write, lets an app call out, is indexed for
-    // search, grants an app keys outside its area, or records what an
-    // app spent.
+    // search, grants an app keys outside its area, records what an app spent,
+    // or shows a pull request.
     if let Some((app, digest, allowance)) = installed {
         let default = SpaceId::DEFAULT.get().to_le_bytes();
         out.extend_from_slice(&1_u32.to_le_bytes());
@@ -173,9 +173,9 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
-        out.extend_from_slice(&[0; 20]);
+        out.extend_from_slice(&[0; 24]);
     } else {
-        out.extend_from_slice(&[0; 44]);
+        out.extend_from_slice(&[0; 48]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
@@ -412,10 +412,17 @@ pub(super) struct Stopped {
     moved: Mutex<u64>,
     /// Waits longer than this last for good, if a test says so.
     longest: Mutex<Option<Duration>>,
+    /// How many waits ended in vain.
+    vain: Mutex<u32>,
 }
 
 #[cfg(feature = "bft")]
 impl Stopped {
+    /// How many times someone paused.
+    pub(super) fn paused(&self) -> u32 {
+        *self.pauses.lock()
+    }
+
     /// Moves the clock on by `length`.
     fn move_on(&self, length: Duration) {
         let mut moved = self.moved.lock();
@@ -424,6 +431,9 @@ impl Stopped {
             .unwrap();
     }
 }
+
+/// More waits than any test here makes in vain.
+const MOST_VAIN: u32 = 10_000;
 
 impl Time for Stopped {
     fn now(&self) -> Deadline {
@@ -447,6 +457,17 @@ impl Time for Stopped {
         let lasts = self.longest.lock().is_some_and(|longest| limit > longest);
         if done.is_none() && lasts {
             return Some(future.await);
+        }
+        if done.is_none() {
+            let vain = {
+                let mut vain = self.vain.lock();
+                *vain = vain.checked_add(1).unwrap();
+                *vain
+            };
+            // One who waits over and over fails its test instead of hanging it.
+            if vain > MOST_VAIN {
+                std::future::pending::<()>().await;
+            }
         }
         done
     }
