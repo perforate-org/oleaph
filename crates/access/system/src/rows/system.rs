@@ -6,18 +6,21 @@ use crate::cell::Cell as _;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::roles::{OWNER, Roles};
+use crate::schema::comment::{Comment, Shelf};
 use crate::schema::constraint::Constraint;
+use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::{Company, Relation, Shape};
+use crate::schema::view::View;
 use crate::schema::{Home, Schema};
 
 /// What reads an array.
 pub(super) const ARRAY_INPUT: (&str, Oid) = ("array_in", Oid::new(750));
 
+/// What reads a label.
+pub(super) const LABEL_INPUT: (&str, Oid) = ("enum_in", Oid::new(3504));
+
 /// What reads a row of a table.
 pub(super) const ROW_INPUT: (&str, Oid) = ("record_in", Oid::new(2290));
-
-/// What `pg_class` is known by: it has all that is a relation.
-const CLASSES: Oid = Oid::new(1259);
 
 /// The rows of `table`, if it is of what is declared.
 pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet> {
@@ -57,13 +60,25 @@ pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet>
         "pg_index" => relations
             .filter_map(|relation| match relation.shape() {
                 Shape::Index(index) => Some(index.row(relation.id())),
-                Shape::Table(..) | Shape::View | Shape::Sequence(_) => None,
+                Shape::Table(..) | Shape::View(_) | Shape::Sequence(_) => None,
             })
             .collect(),
         "pg_sequence" => sequences(schema, |id, sequence| Some(sequence.row(id))),
-        "pg_depend" => sequences(schema, |id, sequence| sequence.dependency(id, CLASSES)),
+        "pg_depend" => depend(schema),
+        "pg_rewrite" => {
+            let shown = views(relations);
+            shown
+                .map(|(relation, view)| view.rule(relation.id()))
+                .collect()
+        }
         "pg_constraint" => schema.constraints().iter().map(Constraint::row).collect(),
+        "pg_description" => schema.comments().iter().map(Comment::row).collect(),
         "pg_type" => types(schema),
+        "pg_enum" => {
+            let mut ids = Oid::labels();
+            let types = schema.enumerated().iter();
+            types.flat_map(|one| one.rows(&mut ids)).collect()
+        }
         "pg_policy" => {
             let policies = privileges.policies().enumerate();
             let rows = policies.map(|(nth, (of, policy))| policy.row((nth, of), roles));
@@ -89,6 +104,31 @@ pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, (Compan
     (Company::of(indexes), (Company::of(ties), checks))
 }
 
+/// The views among `relations`.
+pub(super) fn views<'s>(
+    relations: impl Iterator<Item = &'s Relation>,
+) -> impl Iterator<Item = (&'s Relation, &'s View)> {
+    relations.filter_map(|relation| match relation.shape() {
+        Shape::View(view) => Some((relation, view)),
+        Shape::Table(..) | Shape::Index(_) | Shape::Sequence(_) => None,
+    })
+}
+
+/// The rows of `pg_depend`.
+fn depend(schema: &Schema) -> Sheet {
+    let classes = Shelf::Relations.oid();
+    let relations = schema.declared().iter();
+    let rows = relations.flat_map(|relation| match relation.shape() {
+        Shape::Sequence(sequence) => {
+            let row = sequence.dependency(relation.id(), classes);
+            row.into_iter().collect()
+        }
+        Shape::View(view) => view.needs(relation.id()),
+        Shape::Table(..) | Shape::Index(_) => Vec::new(),
+    });
+    rows.collect()
+}
+
 /// What `row` makes of each sequence, by what it is known by.
 fn sequences<const COLUMNS: usize>(
     schema: &Schema,
@@ -97,7 +137,7 @@ fn sequences<const COLUMNS: usize>(
     let relations = schema.declared().iter();
     let rows = relations.filter_map(|relation| match relation.shape() {
         Shape::Sequence(sequence) => row(relation.id(), sequence),
-        Shape::Table(..) | Shape::View | Shape::Index(_) => None,
+        Shape::Table(..) | Shape::View(_) | Shape::Index(_) => None,
     });
     rows.collect()
 }
@@ -116,7 +156,7 @@ struct Told {
     id: Oid,
     name: String,
     home: Home,
-    /// How it is made: `b` of itself, `c` of columns.
+    /// How it is made: `b` of itself, `c` of columns, `e` of labels.
     made: char,
     size: i16,
     letters: [char; 3],
@@ -190,6 +230,29 @@ impl Told {
         Some([one, many])
     }
 
+    /// `declared`, and the type of arrays of it.
+    fn of_labels(declared: &Enumerated) -> [Self; 2] {
+        let (id, arrays) = declared.ids();
+        let [one, many] = declared.each();
+        let told = |of: &Labels, made, others, input| Self {
+            id: of.oid(),
+            name: of.name().to_owned(),
+            home: Labels::home(),
+            made,
+            size: of.size(),
+            letters: of.letters(),
+            rank: Rank::Other,
+            relation: Oid::NONE,
+            others,
+            input,
+            collation: Oid::NONE,
+        };
+        [
+            told(&one, 'e', (Oid::NONE, arrays), LABEL_INPUT.1),
+            told(&many, 'b', (id, Oid::NONE), ARRAY_INPUT.1),
+        ]
+    }
+
     /// The row of `pg_type`.
     fn row(self) -> [(&'static str, Value); 22] {
         let [align, storage, category] = self.letters;
@@ -224,6 +287,7 @@ impl Told {
 fn types(schema: &Schema) -> Sheet {
     let declared = schema.declared().iter();
     let declared = declared.filter_map(Told::of_rows).flatten();
+    let labelled = schema.enumerated().iter().flat_map(Told::of_labels);
     let own = Kind::all().map(Told::own);
-    own.chain(declared).map(Told::row).collect()
+    own.chain(labelled).chain(declared).map(Told::row).collect()
 }

@@ -209,8 +209,8 @@ impl<'a> Before<'a> {
         let last = self.count.checked_sub(1)?;
         let (version, _) = self.rows.get(last)?;
         let rest = Self {
+            rows: self.rows,
             count: last,
-            ..self
         };
         Some(((*version, value(self.rows, last)), rest))
     }
@@ -224,8 +224,8 @@ impl<'a> Before<'a> {
         let last = self.count.checked_sub(1)?;
         let (version, kept) = self.rows.get(last)?;
         let rest = Self {
+            rows: self.rows,
             count: last,
-            ..self
         };
         Some(((*version, kept.value(next.as_deref())), rest))
     }
