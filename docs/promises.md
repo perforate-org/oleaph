@@ -18,11 +18,13 @@ below are covered so far.
 
 | Promise | Backed by |
 | --- | --- |
-| With `3f + 1` members, the data stays correct | Proof: [`agreement`](../lean/Dag/Theorems.lean) |
+| With `3f + 1` members, the data stays correct | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |
 | available even if up to `f` of them stop, lie or sign two different things | **Nothing yet.** Whether a shard always goes on deciding while a member lies is being studied. |
 | The last word of a `member` line is the operator, who can have only one seat. | Model: [`chained`](../specs/registry/registry.qnt); Test: [`a_committee_seats_recorded_nodes_of_operators_apart`](../crates/meta/tests/global.rs) |
 | The ids of the shard and of the space must be new to the meta shard | Test: [`a_chartered_space_takes_only_ids_never_handed_out`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | A node makes a new vote key for each epoch of each shard and deletes the last one, so that whoever breaks into it later cannot sign a false history in the name of an earlier committee. | Model: [`lasting`](../specs/tenure/tenure.qnt); Model: [`oneLine`](../specs/tenure/tenure.qnt); Test: [`a_key_is_gone_once_its_epoch_is`](../crates/replication/bft/src/dag/member/keyring.rs) |
+| A member that was away takes part again once a quorum of its committee has confirmed that it still decides. | Test: [`a_member_takes_the_blocks_it_was_sent_once_its_committee_says_it_stayed`](../crates/replication/bft/src/dag/member/tests/settle.rs) |
+| If the committee changed meanwhile, the member follows it to the new one first. | Test: [`a_member_that_lags_takes_no_block_once_its_committee_went_on`](../crates/replication/bft/src/dag/member/tests/settle.rs) |
 | A node that would keep its [archive](backup.md) longer than this does not start. | Test: [`a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it`](../crates/node/tests/console/archive.rs) |
 | Once there is such a line, only the principals these lines name may write. | Test: [`only_a_writer_writes_and_a_forgery_leaves_no_trace`](../crates/replication/bft/src/replica/ledger/tests.rs) |
 | It starts from the first committee in the charter, and follows the changes that each committee signed over to the next. | Model: [`oneLine`](../specs/tenure/tenure.qnt); Test: [`a_client_given_a_charter_follows_the_committee_on_when_it_no_longer_answers`](../crates/access/client/src/client/anchor.rs) |
