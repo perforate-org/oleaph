@@ -7,10 +7,11 @@ use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_cow::{CowMap, Mark, Weight};
-use oleaph_field::{FieldError, FieldId, Fields, Naming};
+use oleaph_cow::{CowMap, Mark};
+use oleaph_field::{FieldError, FieldId, Fields, Naming, StripName};
 
 use super::label::{key_of, label};
+use super::tallies::Tallies;
 use crate::state::medium::PagedError;
 use crate::state::medium::paged::{decode, encode};
 use crate::state::{Version, Versions};
@@ -137,10 +138,10 @@ impl Layers {
     }
 
     /// The next layer to write over the others, of keys that `fields` hold,
-    /// which weigh `weight` in all, or `changed`.
+    /// or `changed`: `tallies` are those of all.
     pub(super) fn next(
         &mut self,
-        (fields, weight): (&Fields, Weight),
+        (fields, tallies): (&Fields, &Tallies),
         changed: &CowMap<Versions>,
     ) -> Shelving {
         let fresh = std::mem::take(&mut self.fresh);
@@ -162,7 +163,7 @@ impl Layers {
         Shelving {
             turn: self.turn,
             fields: fields.clone(),
-            weight,
+            tallies: tallies.clone(),
             changed: changed.clone(),
             under,
             over,
@@ -212,7 +213,7 @@ impl Layers {
         let mut layers = Vec::with_capacity(shelf.layers.len());
         let mut changed = CowMap::default();
         for (ids, keys) in &shelf.layers {
-            let layer = fields.beside(ids, Naming::WHOLE)?;
+            let layer = fields.beside(&whole(ids), Naming::WHOLE)?;
             put(&mut changed, &layer, newest)?;
             layers.push(Layer {
                 fields: layer,
@@ -229,6 +230,11 @@ impl Layers {
         };
         Ok((opened, changed))
     }
+}
+
+/// The names of the fields `ids`, all of each.
+fn whole(ids: &[FieldId]) -> Vec<StripName> {
+    ids.iter().copied().map(StripName::from).collect()
 }
 
 /// The fields each of `layers` is made of.
@@ -272,7 +278,7 @@ enum Taken {
 pub struct Shelving {
     turn: u64,
     fields: Fields,
-    weight: Weight,
+    tallies: Tallies,
     changed: CowMap<Versions>,
     /// The layers it goes over, and those it takes the place of.
     under: Vec<Layer>,
@@ -325,8 +331,8 @@ impl Shelving {
         let tier = self.tier;
         layers.push(Layer { fields, keys, tier });
         let named = Shelf {
-            fields: self.fields.ids().collect(),
-            weight: self.weight,
+            fields: self.fields.names().collect(),
+            tallies: self.tallies,
             layers: ids(&layers)
                 .into_iter()
                 .zip(layers.iter().map(|layer| layer.keys))
@@ -389,26 +395,26 @@ impl Shelved {
 /// [`Fielded::open`](super::Fielded::open).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Shelf {
-    fields: Vec<FieldId>,
-    weight: Weight,
+    fields: Vec<StripName>,
+    tallies: Tallies,
     /// The fields of each layer, oldest first, with how many keys it holds.
     layers: Vec<(Vec<FieldId>, u64)>,
 }
 
 impl Shelf {
     /// The fields the keys were gathered in, in the order of their keys.
-    pub(super) fn fields(&self) -> &[FieldId] {
+    pub(super) fn fields(&self) -> &[StripName] {
         &self.fields
     }
 
-    /// What all the keys weighed together, if some were gathered.
-    pub(super) const fn weight(&self) -> Weight {
-        self.weight
+    /// What all the keys weighed.
+    pub(super) const fn tallies(&self) -> &Tallies {
+        &self.tallies
     }
 
     /// The fields of each of its layers, oldest first.
-    pub(super) fn made_of(&self) -> impl Iterator<Item = &[FieldId]> {
-        self.layers.iter().map(|(ids, _)| ids.as_slice())
+    pub(super) fn made_of(&self) -> impl Iterator<Item = Vec<StripName>> {
+        self.layers.iter().map(|(ids, _)| whole(ids))
     }
 
     /// How many keys each of its layers holds, oldest first.
@@ -418,7 +424,10 @@ impl Shelf {
 
     /// Every field it names.
     pub(super) fn ids(&self) -> impl Iterator<Item = FieldId> {
-        self.fields.iter().copied().chain(self.layered())
+        self.fields
+            .iter()
+            .map(StripName::field)
+            .chain(self.layered())
     }
 
     /// Every field its layers are made of.
@@ -426,17 +435,20 @@ impl Shelf {
         self.layers.iter().flat_map(|(ids, _)| ids).copied()
     }
 
-    /// Writes it: `fields | weight [u64; 3] | layers u32 | (fields | keys
-    /// u64)*`, each of `fields` a count, `u32`, and their numbers, `u32`.
+    /// Writes it: `fields u32 | strip* | tallies | layers u32 | (fields u32 |
+    /// number u32* | keys u64)*`.
     ///
     /// # Errors
     ///
     /// When `out` fails, or there are more than fit the counts.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        put_ids(out, &self.fields)?;
-        for part in self.weight.parts() {
-            out.write_all(&part.to_le_bytes())?;
-        }
+        let fields = u32::try_from(self.fields.len()).map_err(io::Error::other)?;
+        out.write_all(&fields.to_le_bytes())?;
+        let mut names = Vec::new();
+        let mut each = self.fields.iter();
+        each.try_for_each(|strip| strip.encode(&mut names))?;
+        out.write_all(&names)?;
+        self.tallies.encode(out)?;
         let layers = u32::try_from(self.layers.len()).map_err(io::Error::other)?;
         out.write_all(&layers.to_le_bytes())?;
         self.layers.iter().try_for_each(|(ids, keys)| {
@@ -451,15 +463,18 @@ impl Shelf {
     ///
     /// When the bytes end early.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let fields = read_ids(reader)?;
-        let weight = Weight::from([reader.read()?, reader.read()?, reader.read()?]);
+        let fields = reader.read::<u32>()?;
+        let fields = (0..fields)
+            .map(|_| StripName::decode(reader))
+            .collect::<Result<_, DecodeError>>()?;
+        let tallies = Tallies::decode(reader)?;
         let layers = reader.read::<u32>()?;
         let layers = (0..layers)
             .map(|_| Ok((read_ids(reader)?, reader.read()?)))
             .collect::<Result<_, DecodeError>>()?;
         Ok(Self {
             fields,
-            weight,
+            tallies,
             layers,
         })
     }

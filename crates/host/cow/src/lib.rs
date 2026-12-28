@@ -49,7 +49,8 @@ const _: () = assert!(
 /// each branch keeps the sum of what its keys weigh, so the weight of the
 /// keys before any key is summed down one path.
 pub trait Weigh {
-    /// Its weight under `key`.
+    /// Its weight under `key`: one key, or as many as it stands for, and
+    /// then [`CowMap::len`] is only right until the map is split.
     fn weight(&self, key: &[u8]) -> Weight;
 }
 

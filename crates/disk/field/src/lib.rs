@@ -71,6 +71,7 @@ mod nursery;
 mod over;
 mod page;
 mod since;
+mod strip;
 mod tending;
 
 pub use bounds::Bounds;
@@ -82,4 +83,5 @@ pub use merge::{Merged, Merging};
 pub use naming::Naming;
 pub use oleaph_crypto::merkle::Written;
 pub use page::{Held, Long, Page};
-pub use tending::{leaves, plant, replant, tend};
+pub use strip::StripName;
+pub use tending::{cut, leaves, plant, replant, tend};

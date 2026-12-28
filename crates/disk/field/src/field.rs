@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Write as _};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
@@ -185,7 +186,6 @@ pub struct Field {
     file: File,
     path: PathBuf,
     id: FieldId,
-    bounds: Bounds,
     index: Index,
     naming: Naming,
 }
@@ -253,17 +253,22 @@ impl Field {
             }
             out.flush()
         })?;
-        Self::with(file, (path, id), &index, naming)
+        let (field, _, named) = Self::with(file, (path, id), &index, naming)?;
+        Ok((field, named))
     }
 
     /// Opens the file at `path`, field `id`, whose contents `naming` names as
-    /// when it was written, and gives it with its plots,
-    /// in the order of their keys.
+    /// when it was written, and gives it with the bounds it was written for and
+    /// its plots, in the order of their keys.
     ///
     /// # Errors
     ///
     /// When the file cannot be read or is not a field.
-    pub fn open(path: &Path, id: FieldId, naming: Naming) -> Result<(Self, Vec<Plot>), FieldError> {
+    pub fn open(
+        path: &Path,
+        id: FieldId,
+        naming: Naming,
+    ) -> Result<(Self, Bounds, Vec<Plot>), FieldError> {
         let file = File::open(path)?;
         let index = framed(&file, path)?;
         Self::with(file, (path, id), &index, naming)
@@ -283,13 +288,28 @@ impl Field {
         Ok(plots)
     }
 
+    /// Has the same file at `path`, under its number: linked from `from`, or
+    /// copied if its name there is gone.
+    pub(crate) fn link(&self, from: &Path, path: &Path) -> Result<Self, FieldError> {
+        match disk::link(from, path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let len = usize::try_from(self.file.metadata()?.len());
+                let mut whole = vec![0; len.map_err(io::Error::other)?];
+                self.file.read_exact_at(&mut whole, 0)?;
+                let _copy = disk::create(path, |copy| copy.write_all(&whole))?;
+            }
+            linked => linked?,
+        }
+        Ok(Self::open(path, self.id, self.naming)?.0)
+    }
+
     /// The field in `file`, whose index is `framed`.
     fn with(
         file: File,
         (path, id): (&Path, FieldId),
         framed: &[u8],
         naming: Naming,
-    ) -> Result<(Self, Vec<Plot>), FieldError> {
+    ) -> Result<(Self, Bounds, Vec<Plot>), FieldError> {
         let path = path.to_path_buf();
         match Index::read(framed, id) {
             Ok((index, bounds, plots)) => Ok((
@@ -297,20 +317,14 @@ impl Field {
                     file,
                     path,
                     id,
-                    bounds,
                     index,
                     naming,
                 },
+                bounds,
                 plots,
             )),
             Err(error) => Err(FieldError::Damaged { path, error }),
         }
-    }
-
-    /// The keys it is of: those it holds and every other within them.
-    #[must_use]
-    pub const fn bounds(&self) -> &Bounds {
-        &self.bounds
     }
 
     /// How many plots it has.
@@ -328,16 +342,22 @@ impl Field {
             .collect()
     }
 
-    /// About how many bytes its plots from that of `first` to that of
-    /// `last` take in the file, what long contents of the last take aside.
-    pub(crate) fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
-        let spot = |plot| self.index.spot(plot);
-        let from = spot(self.plot(first).unwrap_or_default());
-        let to = self.plot(last).and_then(spot);
-        from.zip(to).map_or(0, |(from, to)| {
+    /// About how many bytes its plots `plots` take in the file, what long
+    /// contents of the last take aside.
+    pub(crate) fn extent(&self, plots: RangeInclusive<usize>) -> u64 {
+        let ends = self
+            .index
+            .spot(*plots.start())
+            .zip(self.index.spot(*plots.end()));
+        ends.map_or(0, |(from, to)| {
             let end = to.at.saturating_add(u64::from(to.len));
             end.saturating_sub(from.at)
         })
+    }
+
+    /// The first key of its plot `plot`, counted from 0.
+    pub(crate) fn first(&self, plot: usize) -> Option<&[u8]> {
+        self.index.first(plot)
     }
 
     /// Which plot holds `key`, if any does, counted from 0: the last that
@@ -352,10 +372,13 @@ impl Field {
     ///
     /// When the file cannot be read or is damaged there.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, FieldError> {
-        let plot = self.plot(key).and_then(|plot| u32::try_from(plot).ok());
-        let Some(plot) = plot else {
-            return Ok(None);
-        };
+        self.plot(key)
+            .map_or(Ok(None), |plot| self.within(plot, key))
+    }
+
+    /// What its plot `plot`, counted from 0, holds under `key`.
+    pub(crate) fn within(&self, plot: usize, key: &[u8]) -> Result<Option<Vec<u8>>, FieldError> {
+        let plot = u32::try_from(plot).map_err(io::Error::other)?;
         let (page, after) = self.page(self.id.place(plot))?;
         let held = find(&page, after, key).map_err(|error| self.damaged(error))?;
         held.map(|held| Ok(self.content(held)?.into_owned()))

@@ -9,9 +9,9 @@ use oleaph_storage::{
 use super::{Due, Handler, Handlers};
 use crate::fixture::{Tick, caller, committee, ingress, kept, vouchers};
 use crate::order::{Order, SignedIngress};
+use crate::replica::Parted;
 use crate::replica::certified::{Certified, Claim as Shown};
 use crate::replica::ledger::{Ledger, Settled};
-use crate::replica::listing::Parted;
 use crate::replica::rules::apps::{Carried, Turn};
 use crate::replica::rules::fixture::{
     apply, controlling, proving, seated, shop, side, sided, signed_for, vouched,

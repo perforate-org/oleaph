@@ -5,11 +5,10 @@ use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 
-use super::super::holding::areas_held;
 use super::{KvState, Sure as _, roundtrip};
 use crate::command::Command;
 use crate::command::txn::WriteBatch;
-use crate::state::medium::Memory;
+use crate::state::medium::{Keys as _, Memory};
 use crate::version::Version;
 
 /// The bytes each app's area holds, as the shard counts them.
@@ -22,10 +21,10 @@ fn stored(state: &KvState) -> BTreeMap<String, u64> {
 
 /// The same, counted afresh from every key.
 fn recounted(state: &KvState) -> BTreeMap<String, u64> {
-    areas_held(&state.keys, state.version())
-        .sure()
-        .iter()
-        .map(|(app, spent)| (app.as_str().to_owned(), spent.stored()))
+    let areas = state.keys.areas(state.version()).sure();
+    areas
+        .into_iter()
+        .map(|(app, stored)| (app.as_str().to_owned(), stored))
         .collect()
 }
 

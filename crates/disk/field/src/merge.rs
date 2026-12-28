@@ -9,9 +9,13 @@ use oleaph_crypto::merkle::{Plot, between};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
-use crate::field::{Field, FieldId, Leaf};
+use crate::field::Leaf;
 use crate::leaves::Leaves;
 use crate::nursery::Nursery;
+use crate::strip::{Strip, StripName};
+
+/// Fields side by side, in the order of their keys.
+type Strips = Arc<[Arc<Strip>]>;
 
 /// How many bytes of keys and contents a field holds at least, unless a
 /// merge writes fewer in all; it holds about twice as many at most. Fields
@@ -27,13 +31,15 @@ pub struct Merging {
     nursery: Nursery,
     bounds: Bounds,
     /// The fields it takes the place of, side by side.
-    old: Arc<[Arc<Field>]>,
+    old: Arc<[Arc<Strip>]>,
+    /// The first key it leaves to the last of those, if it leaves any.
+    until: Option<Vec<u8>>,
 }
 
 impl Merging {
     /// Those to take the place of `old`, which lie side by side: or of
     /// all the keys within `whole`, for none.
-    pub(crate) fn new(nursery: Nursery, old: Arc<[Arc<Field>]>, whole: &Bounds) -> Self {
+    pub(crate) fn new(nursery: Nursery, old: Arc<[Arc<Strip>]>, whole: &Bounds) -> Self {
         let bounds = match (old.first(), old.last()) {
             (Some(first), Some(last)) => Bounds::new(
                 first.bounds().start().to_vec(),
@@ -45,13 +51,61 @@ impl Merging {
             nursery,
             bounds,
             old,
+            until: None,
+        }
+    }
+
+    /// The same of the keys before `at` alone: the last of the fields it was
+    /// of keeps those from there on. That is for one with more changes than
+    /// are to be taken at once.
+    ///
+    /// `at` is to be a key that the last of them is of, after its first. It
+    /// changes nothing otherwise.
+    #[must_use]
+    pub fn until(self, at: Vec<u8>) -> Self {
+        let last = self.old.last();
+        let start = last.map_or_else(|| self.bounds.start(), |last| last.bounds().start());
+        let is_within = start < at.as_slice() && self.bounds.end().is_none_or(|end| *at < *end);
+        if is_within {
+            Self {
+                until: Some(at),
+                ..self
+            }
+        } else {
+            self
         }
     }
 
     /// The keys whose changes it takes.
     #[must_use]
-    pub const fn bounds(&self) -> &Bounds {
-        &self.bounds
+    pub fn bounds(&self) -> Bounds {
+        self.until.as_ref().map_or_else(
+            || self.bounds.clone(),
+            |until| Bounds::new(self.bounds.start().to_vec(), Some(until.clone())),
+        )
+    }
+
+    /// The fields whose keys it writes anew, and what is left of the last.
+    fn cut(&self) -> Result<(Strips, Option<Rest>), FieldError> {
+        let Some(until) = &self.until else {
+            return Ok((Arc::clone(&self.old), None));
+        };
+        let Some((last, before)) = self.old.split_last() else {
+            let end = self.bounds.end().map(<[u8]>::to_vec);
+            let bounds = Bounds::new(until.clone(), end);
+            let (none, _) = self.nursery.write(&bounds, &[])?;
+            let rest = Rest {
+                strip: Arc::new(none),
+                across: Vec::new(),
+            };
+            return Ok((Arc::default(), Some(rest)));
+        };
+        let ([anew, after], across) = last.cut(until)?;
+        let rest = Rest {
+            strip: Arc::new(after),
+            across,
+        };
+        Ok(([before, &[Arc::new(anew)]].concat().into(), Some(rest)))
     }
 
     /// Writes the fields with `changes`: every key within the bounds that
@@ -65,16 +119,23 @@ impl Merging {
         self,
         changes: impl IntoIterator<Item = (Vec<u8>, Option<Vec<u8>>)>,
     ) -> Result<Merged, FieldError> {
+        let bounds = self.bounds();
+        let (anew, rest) = self.cut()?;
+        let (rest, mut across) =
+            rest.map_or_else(Default::default, |rest| (Some(rest.strip), rest.across));
+        let until = self.until.unwrap_or_default();
+        let freed = across.split_off(across.partition_point(|(key, _)| *key < until));
         let mut writing = Writing {
             nursery: &self.nursery,
-            start: self.bounds.start().to_vec(),
+            start: bounds.start().to_vec(),
             leaves: Vec::new(),
             size: 0,
             fields: Vec::new(),
             plots: Vec::new(),
         };
         let mut changes = changes.into_iter().peekable();
-        for leaf in Leaves::new(Arc::clone(&self.old), Order::Ascending, Bound::Unbounded) {
+        let kept = Leaves::new(anew, Order::Ascending, Bound::Unbounded);
+        for leaf in kept.chain(across.into_iter().map(Ok)) {
             let (key, content) = leaf?;
             while let Some((new, held)) = changes.next_if(|(changed, _)| *changed < key) {
                 writing.put(new, held)?;
@@ -87,16 +148,25 @@ impl Merging {
         for (new, held) in changes {
             writing.put(new, held)?;
         }
-        writing.cut(self.bounds.end().map(<[u8]>::to_vec))?;
+        writing.cut(bounds.end().map(<[u8]>::to_vec))?;
         self.nursery.sync()?;
         let Writing { fields, plots, .. } = writing;
         Ok(Merged {
-            old: self.old.iter().map(|field| field.id()).collect(),
-            bounds: self.bounds,
+            old: self.old.iter().map(|strip| strip.name()).collect(),
+            bounds,
             fields,
+            rest,
+            freed,
             plots,
         })
     }
+}
+
+/// What is left of a field that keeps some of its keys.
+struct Rest {
+    strip: Arc<Strip>,
+    /// The leaves of the plot across the cut.
+    across: Vec<Leaf>,
 }
 
 /// Fields as they are written, one after another.
@@ -108,7 +178,7 @@ struct Writing<'m> {
     leaves: Vec<Leaf>,
     /// How many bytes `leaves` take.
     size: usize,
-    fields: Vec<Arc<Field>>,
+    fields: Vec<Arc<Strip>>,
     plots: Vec<Plot>,
 }
 
@@ -168,8 +238,11 @@ const fn size((key, content): &Leaf) -> usize {
 pub struct Merged {
     bounds: Bounds,
     /// The fields they take the place of.
-    old: Vec<FieldId>,
-    fields: Vec<Arc<Field>>,
+    old: Vec<StripName>,
+    fields: Vec<Arc<Strip>>,
+    /// What is left of the last of those, for the keys after them.
+    rest: Option<Arc<Strip>>,
+    freed: Vec<Leaf>,
     plots: Vec<Plot>,
 }
 
@@ -187,18 +260,27 @@ impl Merged {
         &self.plots
     }
 
+    /// Leaves after their bounds that are in no field any more once they are
+    /// installed: those of a plot that keys on both sides belong in, as the
+    /// merge read them.
+    #[must_use]
+    pub fn freed(&self) -> &[Leaf] {
+        &self.freed
+    }
+
     /// `held`, all the fields of a state, with them in place of those they
     /// were merged from: unless those are no longer all there.
-    pub(crate) fn in_place(&self, held: &[Arc<Field>]) -> Option<Arc<[Arc<Field>]>> {
-        let is_old = |field: &&Arc<Field>| self.old.contains(&field.id());
+    pub(crate) fn in_place(&self, held: &[Arc<Strip>]) -> Option<Arc<[Arc<Strip>]>> {
+        let is_old = |strip: &&Arc<Strip>| self.old.contains(&strip.name());
         let start = held.iter().take_while(|field| !is_old(field)).count();
         let (before, from) = held.split_at_checked(start)?;
         let (old, after) = from.split_at_checked(self.old.len())?;
         let same = old
             .iter()
-            .map(|field| field.id())
-            .eq(self.old.iter().copied());
+            .map(|strip| strip.name())
+            .eq(self.old.iter().cloned());
         let whole = !self.old.is_empty() || held.is_empty();
-        (same && whole).then(|| [before, &self.fields, after].concat().into())
+        let rest = self.rest.as_slice();
+        (same && whole).then(|| [before, &self.fields, rest, after].concat().into())
     }
 }

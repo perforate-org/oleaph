@@ -27,6 +27,7 @@ use oleaph_storage::{
 pub use self::allowance::{Allowance, Share};
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
+pub use self::parted::Parted;
 use self::parting::part;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
@@ -37,7 +38,7 @@ use self::tries::Tries;
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
-use super::listing::{self, Directing, Directory, Issue, Listed, Parted, Unlisted};
+use super::listing::{self, Directing, Directory, Issue, Listed, Unlisted};
 use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
@@ -62,6 +63,7 @@ use crate::view::Time;
 mod allowance;
 mod course;
 mod group;
+mod parted;
 mod parting;
 mod rehearsal;
 mod reunion;
@@ -221,7 +223,7 @@ impl Ledger {
     pub fn born(parted: Parted) -> Result<Self, Fault> {
         let (state, apps, terms) = parted.into_parts();
         let nothing = (&Receipts::new(), &Imports::default());
-        let tree = StateTree::of(&state, nothing, apps.all_came_to())?;
+        let tree = StateTree::planted(&state, nothing, apps.all_came_to())?;
         Ok(Self {
             course: Course::PARTED,
             apps,

@@ -7,13 +7,14 @@ use std::vec;
 use oleaph_codec::{Cursor, Order};
 
 use crate::FieldError;
-use crate::field::{Field, Leaf};
+use crate::field::Leaf;
+use crate::strip::Strip;
 
 /// The leaves of some fields that lie side by side, in the order of their
 /// keys or back, each a key with what it holds: it reads one plot at a time.
 #[derive(Debug)]
 pub struct Leaves {
-    fields: Arc<[Arc<Field>]>,
+    fields: Arc<[Arc<Strip>]>,
     order: Order,
     /// The walk's place among the fields.
     place: Cursor,
@@ -27,7 +28,7 @@ pub struct Leaves {
 
 impl Leaves {
     /// Those of `fields` from `first` on, in `order`.
-    pub(crate) fn new(fields: Arc<[Arc<Field>]>, order: Order, first: Bound<&[u8]>) -> Self {
+    pub(crate) fn new(fields: Arc<[Arc<Strip>]>, order: Order, first: Bound<&[u8]>) -> Self {
         let from = match first {
             Bound::Unbounded => None,
             Bound::Included(from) | Bound::Excluded(from) => Some(from),
@@ -59,7 +60,7 @@ impl Leaves {
     }
 
     /// The next plot to read, and the field it is of.
-    fn plot(&mut self) -> Option<(&Field, usize)> {
+    fn plot(&mut self) -> Option<(&Strip, usize)> {
         loop {
             if let Some((at, plots)) = &mut self.within
                 && let Some(plot) = plots.next(self.fields.get(*at)?.count())
@@ -75,7 +76,7 @@ impl Leaves {
 
 /// Which of `fields`, side by side, is of `key`: the last that does not
 /// start after it.
-pub(crate) fn which(fields: &[Arc<Field>], key: &[u8]) -> Option<usize> {
+pub(crate) fn which(fields: &[Arc<Strip>], key: &[u8]) -> Option<usize> {
     fields
         .partition_point(|field| field.bounds().start() <= key)
         .checked_sub(1)

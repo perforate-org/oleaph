@@ -28,6 +28,11 @@ impl Olders {
         let _gone = self.0.remove(key);
     }
 
+    /// Lets go of those of the keys from `at` on.
+    pub(super) fn part(&mut self, at: &[u8]) {
+        let _gone = self.0.split_off(at);
+    }
+
     /// Lets go of all.
     pub(super) fn clear(&mut self) {
         self.0.clear();
@@ -75,6 +80,9 @@ mod tests {
         assert_eq!(held(&olders), [true, true]);
         olders.drop(b"a");
         assert_eq!(held(&olders), [false, true]);
+        let _leaf = olders.follow(b"a", &kv.versions(b"a").unwrap().unwrap());
+        olders.part(b"b");
+        assert_eq!(held(&olders), [true, false]);
         olders.clear();
         assert_eq!(held(&olders), [false, false]);
     }

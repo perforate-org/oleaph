@@ -13,6 +13,7 @@ use crate::FieldError;
 use crate::bounds::Bounds;
 use crate::field::{Field, FieldId, Leaf};
 use crate::naming::Naming;
+use crate::strip::{Strip, StripName};
 
 /// What the name of a field's file ends with.
 const SUFFIX: &str = ".field";
@@ -59,6 +60,11 @@ impl Nursery {
         }
     }
 
+    /// How contents are named.
+    pub(crate) const fn naming(&self) -> Naming {
+        self.naming
+    }
+
     /// The file of field `id`.
     pub(crate) fn path(&self, id: FieldId) -> PathBuf {
         self.dir.join(format!("{:08x}{SUFFIX}", id.get()))
@@ -69,23 +75,28 @@ impl Nursery {
         &self,
         bounds: &Bounds,
         leaves: &[Leaf],
-    ) -> Result<(Field, Vec<Plot>), FieldError> {
+    ) -> Result<(Strip, Vec<Plot>), FieldError> {
         let id = FieldId::new(self.next.fetch_add(1, Ordering::Relaxed));
-        Field::write(&self.path(id), id, bounds, leaves, self.naming)
+        let (field, plots) = Field::write(&self.path(id), id, bounds, leaves, self.naming)?;
+        Ok((Strip::new(field, bounds.clone()), plots))
     }
 
-    /// Links the file of field `id` of `from` here, under its number.
-    pub(crate) fn adopt(&self, from: &Self, id: FieldId) -> Result<Field, FieldError> {
-        let path = self.path(id);
-        disk::link(&from.path(id), &path)?;
+    /// Links the file of `strip`, of the directory `from`, here under its
+    /// number.
+    pub(crate) fn adopt(&self, from: &Self, strip: &Strip) -> Result<Strip, FieldError> {
+        let id = strip.id();
+        let linked = strip.link(&from.path(id), &self.path(id))?;
         let next = id.get().saturating_add(1);
         let _before = self.next.fetch_max(next, Ordering::Relaxed);
-        self.opened(id)
+        Ok(linked)
     }
 
-    /// The field `id`, whose file is here.
-    pub(crate) fn opened(&self, id: FieldId) -> Result<Field, FieldError> {
-        Ok(Field::open(&self.path(id), id, self.naming)?.0)
+    /// The strip `name`, whose file is here.
+    pub(crate) fn opened(&self, name: &StripName) -> Result<Strip, FieldError> {
+        let id = name.field();
+        let (field, whole, _) = Field::open(&self.path(id), id, self.naming)?;
+        let strip = Strip::new(field, whole).named(name);
+        strip.ok_or(FieldError::Order)
     }
 
     /// Has the names of the files on the disk.
