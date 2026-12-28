@@ -369,6 +369,17 @@ impl StateTree {
         self.tree.twigs((first, last), |_, _| false)?.pop()
     }
 
+    /// Whether the subtree `twig` is one of its own.
+    pub(crate) fn holds(&self, twig: &Twig) -> bool {
+        self.twig(twig.first(), twig.last()).as_ref() == Some(twig)
+    }
+
+    /// Whether it is sure to have no label after `before` and before `first`,
+    /// which it has.
+    pub(crate) fn adjoins(&self, before: &[u8], first: &[u8]) -> bool {
+        self.tree.after(before) == Some(first)
+    }
+
     /// Makes it the tree of `state`, `receipts` and `imports`, which another
     /// replica reached: `touched` names every leaf that may differ. It
     /// proves nothing of the heights before.

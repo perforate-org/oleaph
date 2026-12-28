@@ -70,6 +70,16 @@ proptest! {
             let held = field.get(key).unwrap();
             prop_assert_eq!(held.as_ref(), model.get(key));
         }
+        // The tree tells what is next where that is not within a plot.
+        let mut first = None;
+        for plot in plots.iter().rev() {
+            let page = field.read(plot.place()).unwrap();
+            let keys: Vec<Vec<u8>> = page.leaves().map(|(key, _)| key.to_vec()).collect();
+            let (last, others) = keys.split_last().unwrap();
+            prop_assert_eq!(tree.after(last), first.as_deref());
+            prop_assert!(others.iter().all(|key| tree.after(key).is_none()));
+            first = keys.first().cloned();
+        }
         for plot in &plots {
             let page = field.read(plot.place()).unwrap();
             for (key, held) in page.leaves() {

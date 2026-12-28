@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 
 use crate::checkpoint::{Framed, Manifest};
 use crate::rejection::Fault;
+use crate::replica::certified::StateTree;
 use crate::wire::{put_count, read_count};
 
 /// `leaves` as a part of a state holds them: each its label, then its
@@ -212,8 +213,16 @@ impl Haul {
         parts.map(|part| Ok(part?.1))
     }
 
+    /// The keys, as one without any takes them.
+    #[cfg(test)]
+    pub(crate) fn all(&self) -> Fielded {
+        let own = super::Ledger::new(oleaph_shard::ShardState::default());
+        let given = self.given(Fielded::default(), &own.tree, |_| false);
+        given.unwrap().0
+    }
+
     /// `keys`, those of the one that takes it, made its own, and which of them
-    /// changed: `holds` says whether it has just the keys of a subtree.
+    /// changed: `own` is the tree over them, as they are.
     ///
     /// They are written into files on the way, some at a time, whenever
     /// `is_due` says so: all of them may be more than its memory.
@@ -225,13 +234,20 @@ impl Haul {
     pub(crate) fn given(
         &self,
         keys: Fielded,
-        holds: impl Fn(&Twig) -> bool,
+        own: &StateTree,
         is_due: impl Fn(&Mending) -> bool,
     ) -> io::Result<(Fielded, Altered)> {
         let mut mending = Mending::new(keys, Version::new(u64::MAX));
-        let mut twigs = Vec::with_capacity(self.loads.len());
+        let mut twigs: Vec<Twig> = Vec::with_capacity(self.loads.len());
         for load in &self.loads {
-            let (twig, part) = load.part(&holds)?;
+            let (twig, part) = load.part(|twig| own.holds(twig))?;
+            let adjoins = |before: &Twig| own.adjoins(before.last(), twig.first());
+            let part = if matches!(load, Load::Own(_)) && twigs.last().is_some_and(adjoins) {
+                // To look for keys between them would read a page or two.
+                Mend::Further(twig.last().to_vec())
+            } else {
+                part
+            };
             twigs.push(twig);
             mending.take(part).map_err(Fault::from)?;
             if is_due(&mending) {

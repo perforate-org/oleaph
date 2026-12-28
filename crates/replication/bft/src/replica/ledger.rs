@@ -851,8 +851,7 @@ impl Ledger {
     /// Whether it held just the keys of the subtree `twig` where that lies
     /// when it last named its state: they need not be taken from the others.
     pub(crate) fn holds(&self, twig: &Twig) -> bool {
-        let own = self.tree.twig(twig.first(), twig.last());
-        own.is_some_and(|own| own == *twig)
+        self.tree.holds(twig)
     }
 
     /// Moves on to `haul`, the state the shard kept at `state`, as
@@ -883,7 +882,7 @@ impl Ledger {
             let bytes = in_memory(mending.changed(), mending.waiting());
             self.keeping_in != KeysIn::Memory || self.share.owes(bytes)
         };
-        let (keys, altered) = haul.given(keys, |twig| self.holds(twig), is_due)?;
+        let (keys, altered) = haul.given(keys, &self.tree, is_due)?;
         let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
             decode(haul.framed(), keys).map_err(undecodable)?;
         let held = (&receipts, &imports);

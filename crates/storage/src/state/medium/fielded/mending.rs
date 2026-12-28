@@ -1,6 +1,7 @@
 //! Making the keys of a state another's, of which only what differs is at
 //! hand.
 
+use std::collections::BTreeSet;
 use std::ops::Bound;
 
 use oleaph_field::FieldError;
@@ -18,6 +19,9 @@ pub enum Mend {
     /// The keys whose [labels](super::Fielded::label) are from the first to the
     /// last stay as they are.
     Stay(Vec<u8>, Vec<u8>),
+    /// The keys after those before it stay as they are, up to the one whose
+    /// label this is.
+    Further(Vec<u8>),
     /// These take the place of any there.
     Are(StateLeaves),
 }
@@ -100,7 +104,12 @@ impl Mending {
                 if last < first {
                     return Err(FieldError::Order.into());
                 }
-                self.clear(Bound::Excluded(first), &[])?;
+                let _none = self.clear(Bound::Excluded(first), &[])?;
+                self.after = Some(last.to_vec());
+            }
+            Mend::Further(last) => {
+                let last = key(&last)?;
+                self.follows(last)?;
                 self.after = Some(last.to_vec());
             }
             Mend::Are(leaves) => {
@@ -117,9 +126,10 @@ impl Mending {
                 if !set.is_sorted_by(|(one, _), (next, _)| one < next) {
                     return Err(FieldError::Order.into());
                 }
-                self.clear(Bound::Included(last), &set)?;
-                self.after = Some(last.clone());
-                for (key, versions) in set {
+                let last = last.clone();
+                let same = self.clear(Bound::Included(&last), &set)?;
+                self.after = Some(last);
+                for (_, (key, versions)) in (0..).zip(set).filter(|(at, _)| !same.contains(at)) {
                     self.keys.set(&key, newest, Some(versions))?;
                     self.note(key);
                 }
@@ -135,16 +145,23 @@ impl Mending {
     }
 
     /// Takes the keys out after those so far, up to `end`, but for those that
-    /// `set` has.
-    fn clear(&mut self, end: Bound<&[u8]>, set: &[(Vec<u8>, Versions)]) -> Result<(), PagedError> {
+    /// `set` has, and returns which of `set` they have just as it does.
+    fn clear(
+        &mut self,
+        end: Bound<&[u8]>,
+        set: &[(Vec<u8>, Versions)],
+    ) -> Result<BTreeSet<usize>, PagedError> {
         let start = self.after.as_deref();
         let start = start.map_or(Bound::Unbounded, Bound::Excluded);
-        let stays = |key: &[u8]| set.binary_search_by(|(one, _)| one.as_slice().cmp(key));
+        let mut same = BTreeSet::new();
         let mut gone = Vec::new();
         for record in self.keys.range(start, end, self.newest) {
-            let (key, _) = record?;
-            if stays(&key).is_err() {
-                gone.push(key.into_owned());
+            let (key, held) = record?;
+            let at = set.binary_search_by(|(one, _)| one.as_slice().cmp(&key));
+            match at.ok().and_then(|at| set.get(at)) {
+                None => gone.push(key.into_owned()),
+                Some((_, versions)) if *held.into_versions() == *versions => same.extend(at),
+                Some(_) => {}
             }
         }
         for key in gone {
@@ -153,7 +170,7 @@ impl Mending {
                     .sweep_key(&key, self.newest, |_| true, |_, _| (Swept::Gone, ()))?;
             self.note(key);
         }
-        Ok(())
+        Ok(same)
     }
 
     /// Notes that `key` changed.
@@ -185,7 +202,7 @@ impl Mending {
     ///
     /// When a key cannot be read.
     pub fn finish(mut self) -> Result<(Fielded, Altered), PagedError> {
-        self.clear(Bound::Unbounded, &[])?;
+        let _none = self.clear(Bound::Unbounded, &[])?;
         Ok((self.keys, self.altered))
     }
 }

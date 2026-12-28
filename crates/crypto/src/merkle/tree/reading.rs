@@ -122,6 +122,36 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
         }
     }
 
+    /// The first key after `key`, unless that lies in a plot.
+    pub(super) fn after(&self, key: &[u8]) -> Option<&'tree [u8]> {
+        let mut place = self.sealed.root?;
+        let mut next = None;
+        loop {
+            let (first, last) = self.ends(place)?;
+            if key < first {
+                return Some(first);
+            }
+            if last <= key {
+                return next;
+            }
+            let fork = match place {
+                Place::Fork(at) => self.fork(at)?,
+                Place::Bed(at) => {
+                    let mut names = self.beds.get(at)?.bunch()?.names();
+                    return names.find(|name| key < *name);
+                }
+            };
+            let right = fork.child(Side::Right).node.place();
+            let start = self.edge(right, Side::Left)?;
+            place = if key < start {
+                next = Some(start);
+                fork.child(Side::Left).node.place()
+            } else {
+                right
+            };
+        }
+    }
+
     /// The subtree from the key `first` to `last`, cut as [`Tree::twigs`]
     /// says.
     ///
