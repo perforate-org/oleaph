@@ -468,6 +468,8 @@ module ledgers {
     here.last == stop.id implies here.phase == Stopped
   })
 
+  //= docs/apps.md#in-a-bft-space
+  //# A shard takes a step, or goes back, once `f + 1` of its members say so.
   /// The liars alone stop none: a member saw it fail people somewhere, or a
   /// controller ended it somewhere.
   val grounded: bool = stops.forall(stop => or {
@@ -475,6 +477,8 @@ module ledgers {
     saw.exists(sight => sight.id == stop.id and not(Liars.contains(sight.member))),
   })
 
+  //= docs/apps.md#in-a-bft-space
+  //# No shard is more than one step ahead of another.
   /// No ledger takes a step by itself before each other shard had this one,
   /// before its time is over, or while a controller holds it.
   val careful: bool = alone.forall(a => a.tried and a.ripe and not(a.held))
@@ -485,6 +489,8 @@ module ledgers {
     Shards.exists(s => not(certified.get(s).exists(l =>
       l.last == stop.id and l.phase == Through))))
 
+  //= docs/apps.md#in-a-bft-space
+  //# also those that gave the version to everybody already
   /// Whoever gave it to everybody and has it still, while another stopped it,
   /// has members who can say so.
   val told: bool = Shards.forall(s => {

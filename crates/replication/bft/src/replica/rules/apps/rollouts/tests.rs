@@ -159,6 +159,8 @@ fn signed(member: u64, signer: u64, report: &[u8]) -> Vec<u8> {
     Order::Report(report.to_vec(), by).encode()
 }
 
+//= docs/apps.md#in-a-bft-space
+//# A shard takes a step, or goes back, once `f + 1` of its members say so.
 #[test]
 fn a_version_goes_on_once_its_time_is_over_and_enough_members_say_so() {
     let mut space = Space::new();
@@ -197,6 +199,8 @@ fn a_version_goes_on_once_its_time_is_over_and_enough_members_say_so() {
     assert_eq!(space.editions().before(), [digest(LIVE)]);
 }
 
+//= docs/apps.md#in-a-bft-space
+//# A shard takes a step, or goes back, once `f + 1` of its members say so.
 #[test]
 fn a_version_that_enough_members_say_fails_goes_to_nobody() {
     let mut space = Space::new();
@@ -220,6 +224,8 @@ fn a_version_that_enough_members_say_fails_goes_to_nobody() {
     assert_eq!(space.step(), Some(0), "a later turn is another");
 }
 
+//= docs/apps.md#in-a-bft-space
+//# also those that gave the version to everybody already
 #[test]
 fn one_that_everybody_has_goes_back_only_for_what_another_shard_did() {
     let through = || {

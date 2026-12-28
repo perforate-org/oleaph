@@ -108,6 +108,9 @@ async fn a_request_says_whom_it_is_of() {
     assert!(given(&greeted).is_some(), "no name is none");
 }
 
+//= docs/apps.md#who-gets-it
+//# In a `bft` space it goes by what the signature covers: the header, which
+//# `@oleaph/signer` sets from the page's cookie, or else who signed it.
 #[tokio::test]
 async fn where_only_the_caller_is_believed_a_signature_says_whom_a_call_is_of() {
     let apps = Arc::new(Echo::default());

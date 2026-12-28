@@ -10,7 +10,7 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Edition, Steer as Told};
 
 use crate::NodeError;
-use crate::args::project::steering::Steer;
+use crate::args::installation::Steer;
 use crate::chores::install::Unrecorded;
 use crate::chores::install::versions::{now, on_its_way, settled};
 
@@ -131,6 +131,8 @@ mod tests {
         rollout
     }
 
+    //= docs/apps.md#in-a-bft-space
+    //# `rollout` tells how far the hindmost shard is.
     #[test]
     fn a_version_is_as_far_as_the_shard_that_is_behind() {
         let of = |rollouts: &[Option<Rollout>]| {
