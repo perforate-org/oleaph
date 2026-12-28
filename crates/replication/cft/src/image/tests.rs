@@ -6,6 +6,8 @@ use super::{ASK_AGAIN, Assembled, Assembly, Held, Image, Manifest, Stage, Transf
 use crate::log::Base;
 use crate::position::{Index, Position, Term, Time};
 
+const NOW: Time = Time::from_millis(1000);
+
 fn base(index: u64) -> Base {
     Base::new(Position::new(Index::new(index), Term::new(1)), None)
 }
@@ -56,7 +58,7 @@ fn send(
     index: u32,
 ) -> Assembled<Vec<Vec<u8>>> {
     let (at, index, bytes) = chunk(held, index);
-    assembly.chunk(at, index, bytes).unwrap()
+    assembly.chunk(at, index, bytes, NOW).unwrap()
 }
 
 fn whole(assembled: Assembled<Vec<Vec<u8>>>) -> Vec<Vec<u8>> {
@@ -168,7 +170,9 @@ fn a_damaged_chunk_drops_the_image_and_the_next_offer_starts_it_again() {
         .offered(offer(&leader), none, || Ok(Vec::new()), now)
         .unwrap();
     let (at, index, _) = chunk(&leader, 0);
-    assert!(nothing(&assembly.chunk(at, index, b"x".to_vec()).unwrap()));
+    assert!(nothing(
+        &assembly.chunk(at, index, b"x".to_vec(), NOW).unwrap()
+    ));
     assert!(
         nothing(&send(&mut assembly, &leader, 1)),
         "nothing is being assembled any more"
@@ -187,7 +191,7 @@ fn stray_and_repeated_chunks_do_nothing() {
     let mut assembly = Assembly::default();
     let (at, index, bytes) = chunk(&leader, 0);
     assert!(
-        nothing(&assembly.chunk(at, index, bytes.clone()).unwrap()),
+        nothing(&assembly.chunk(at, index, bytes.clone(), NOW).unwrap()),
         "no image is being assembled"
     );
     let _asked = assembly
@@ -200,16 +204,18 @@ fn stray_and_repeated_chunks_do_nothing() {
         .unwrap();
     let (other_at, _, _) = chunk(&other, 0);
     assert!(
-        nothing(&assembly.chunk(other_at, index, bytes.clone()).unwrap()),
+        nothing(&assembly.chunk(other_at, index, bytes.clone(), NOW).unwrap()),
         "another image's"
     );
     assert!(
-        nothing(&assembly.chunk(at, 7, bytes.clone()).unwrap()),
+        nothing(&assembly.chunk(at, 7, bytes.clone(), NOW).unwrap()),
         "past the last"
     );
-    assert!(nothing(&assembly.chunk(at, index, bytes.clone()).unwrap()));
+    assert!(nothing(
+        &assembly.chunk(at, index, bytes.clone(), NOW).unwrap()
+    ));
     assert!(
-        nothing(&assembly.chunk(at, index, bytes).unwrap()),
+        nothing(&assembly.chunk(at, index, bytes, NOW).unwrap()),
         "one that is in already"
     );
     assert_eq!(whole(send(&mut assembly, &leader, 1)), chunks(&["a", "b"]));
@@ -234,9 +240,12 @@ fn a_stage_that_fails_drops_the_image() {
         .offered(offer(&leader), none, || Ok(Failing), now)
         .unwrap();
     let (at, index, bytes) = chunk(&leader, 0);
-    assert!(assembly.chunk(at, index, bytes.clone()).is_err());
+    assert!(assembly.chunk(at, index, bytes.clone(), NOW).is_err());
     assert!(
-        matches!(assembly.chunk(at, index, bytes), Ok(Assembled::Nothing)),
+        matches!(
+            assembly.chunk(at, index, bytes, NOW),
+            Ok(Assembled::Nothing)
+        ),
         "nothing is being assembled any more"
     );
 }
@@ -303,4 +312,42 @@ fn transfers_go_over_the_wire_and_back() {
     }
     assert!(!Transfer::tags(0), "a core's message");
     assert!(Transfer::decode(&[0; 9]).is_err(), "not a transfer");
+}
+
+#[test]
+fn a_replica_asks_for_a_few_chunks_at_a_time() {
+    let names: Vec<String> = (0..20).map(|index| format!("c{index}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let leader = held(9, &names);
+    let none = None::<&Held<Vec<Vec<u8>>>>;
+    let mut assembly = Assembly::default();
+    let mut asked = lacks(
+        &assembly
+            .offered(offer(&leader), none, || Ok(Vec::new()), NOW)
+            .unwrap(),
+    );
+    assert_eq!(asked, (0..8).collect::<Vec<u32>>());
+    // The second does not come: the others do, each bringing the next.
+    for index in [0, 2, 3, 4, 5, 6, 7] {
+        asked.extend(lacks(&send(&mut assembly, &leader, index)));
+    }
+    assert_eq!(asked, (0..15).collect::<Vec<u32>>());
+    // A chunk that came puts off asking again.
+    let (at, eighth, bytes) = chunk(&leader, 8);
+    let came = NOW.after(ASK_AGAIN);
+    let next = assembly.chunk(at, eighth, bytes, came).unwrap();
+    assert_eq!(lacks(&next), vec![15]);
+    let offered = |to: &mut Assembly<Vec<Vec<u8>>>, now| {
+        to.offered(offer(&leader), none, || panic!("no new stage"), now)
+            .unwrap()
+    };
+    assert!(nothing(&offered(&mut assembly, came.after(1))));
+    let again = offered(&mut assembly, came.after(ASK_AGAIN));
+    assert_eq!(lacks(&again), vec![1, 9, 10, 11, 12, 13, 14, 15]);
+    let mut last = send(&mut assembly, &leader, 1);
+    for index in 9..20 {
+        assert!(!matches!(last, Assembled::Whole { .. }), "{index} lacks");
+        last = send(&mut assembly, &leader, index);
+    }
+    assert_eq!(whole(last), chunks(&names));
 }
