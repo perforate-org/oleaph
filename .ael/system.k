@@ -325,7 +325,7 @@ ael.Component("objects") {
 
 ael.Component("publish") {
     title = "Publishing from CI"
-    statement = "Takes versions of apps from CI jobs over HTTPS: a node checks the token of a job, by the keys that its service lists, before it reads what the job sends, and the meta shard's leader puts the version in place."
+    statement = "Takes versions of apps from CI jobs over HTTPS: a node checks the token of a job, by the keys that its service lists, before it reads what the job sends, and the meta shard's leader puts the version in place. Its files go to the one bucket that the publisher was given, and only if each is what its name says. It is the job's side too, which `oleaph deploy` runs."
 }
 
 ael.Component("fetch") {

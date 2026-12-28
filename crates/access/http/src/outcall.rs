@@ -54,7 +54,7 @@ impl Sender {
     ///
     /// When TLS refuses the configuration.
     pub fn new(patience: Duration) -> Result<Self, Unmade> {
-        let config = oleaph_fetch::tls().map_err(Unmade)?;
+        let config = oleaph_fetch::Authorities::default().tls().map_err(Unmade)?;
         Ok(Self {
             tls: TlsConnector::from(Arc::new(config)),
             patience,

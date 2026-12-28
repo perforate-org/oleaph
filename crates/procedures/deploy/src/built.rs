@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use oleaph_objects::{BucketName, Catalog, Store};
-use oleaph_storage::{AppName, Edition};
+use oleaph_storage::{AppName, Digest, Edition};
 use serde::Deserialize;
 
 use crate::Destination;
@@ -33,6 +33,11 @@ impl Unbuilt {
         }
     }
 }
+
+/// The files of a build are for another bucket than the one they may go to.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the build's files are for the bucket {0}")]
+pub struct Misplaced(BucketName);
 
 /// What `app.json` says.
 #[derive(Debug, Deserialize)]
@@ -85,7 +90,7 @@ impl Built {
         let bucket = bucket
             .map(|name| name.parse())
             .transpose()
-            .map_err(|error: oleaph_objects::Misnamed| Unbuilt::new(&at, error))?;
+            .map_err(|error: oleaph_objects::BadBucketName| Unbuilt::new(&at, error))?;
         let names = named(&folder.join("files"))?;
         if bucket.is_none() && !names.is_empty() {
             return Err(Unbuilt::new(&at, "it names no bucket for the files"));
@@ -116,6 +121,39 @@ impl Built {
             Some(name) => Ok(Some(Bucket::open(catalog, name.clone()).await?)),
             None => Ok(None),
         }
+    }
+
+    /// That its files may go to the bucket `given`, if there is one: without
+    /// files it needs none.
+    ///
+    /// # Errors
+    ///
+    /// When the app answers from another.
+    pub fn suits(&self, given: Option<&BucketName>) -> Result<(), Misplaced> {
+        match &self.bucket {
+            Some(own) if !self.contents.names().is_empty() && given != Some(own) => {
+                Err(Misplaced(own.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The list of its files as JSON, which reads as [`Contents`].
+    ///
+    /// # Errors
+    ///
+    /// None that is known: it is of names alone.
+    pub fn list(&self) -> Result<Vec<u8>, Unbuilt> {
+        serde_json::to_vec(&self.contents).map_err(|error| Unbuilt::new(&self.folder, error))
+    }
+
+    /// What names the app's body.
+    ///
+    /// # Errors
+    ///
+    /// When it is not there any more.
+    pub fn digest(&self) -> Result<Digest, Unbuilt> {
+        Ok(Digest::component(&self.body()?))
     }
 
     /// The app's body.

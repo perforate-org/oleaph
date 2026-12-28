@@ -339,7 +339,7 @@ impl Web {
     /// When a door has no address, or its certificate is of no use.
     pub fn start(
         doors: Doors,
-        client: Client<Near, Wall>,
+        client: Arc<Client<Near, Wall>>,
         (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
@@ -468,24 +468,25 @@ impl Serving {
     /// own origins under `hosting` if given, and at the domains that the name
     /// server at `domains` says are theirs, if given, and lets anyone read the
     /// spaces `open` as it says. The publishers of `records` put versions of
-    /// apps. How it answers the requests for the apps' pages it counts in
+    /// apps, by the keys that `services` fetches. How it answers the requests for the apps' pages it counts in
     /// `views`.
     ///
     /// # Errors
     ///
-    /// When what asks the name server, or the CI services, cannot be made.
+    /// When what asks the name server cannot be made.
     pub fn new(
         trust: oleaph_crypto::Trust,
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, SpaceName)>,
-        (records, views): (Records, Arc<Views>),
+        (records, services): (Records, oleaph_publish::Web),
+        views: Arc<Views>,
     ) -> std::io::Result<Self> {
         Ok(Self {
             trust,
             hosting,
             names: domains.map(Names::told_by).transpose()?,
             open,
-            intake: Intake::new(records, oleaph_publish::Web::new()?),
+            intake: Intake::new(records, services),
             views,
         })
     }
@@ -535,9 +536,9 @@ impl Running for Runs {
 
 impl Apps {
     /// The apps `client` reaches, served as `serving` says.
-    fn new(client: Client<Near, Wall>, serving: Serving) -> Self {
+    fn new(client: Arc<Client<Near, Wall>>, serving: Serving) -> Self {
         Self {
-            client: Arc::new(client),
+            client,
             serving,
             known: Arc::new(Known::nothing()),
             faces: Mutex::new(BTreeMap::new()),
