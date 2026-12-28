@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # The checks of publish.qnt, the versions of an app that a CI service's jobs
-# put. Run through specs/check.sh, which runs every spec's checks.
+# put, and of stand_ins.qnt, what the apps for pull requests leave behind. Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
 . ../common.sh
 spec=publish.qnt
+stand_ins=stand_ins.qnt
+# To a stand-in's end, past it, and to a node that believes in it still.
+stand_ins_depth=9
 # The scenarios name each step and leave nothing to chance: each run of one
 # is the same.
 scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
@@ -41,16 +44,37 @@ if runs mutants; then
     "as many candidates as come|s/\(if \(others.length\(\) == MostCandidates\) others.tail\(\) else others\)/others/"
   )
   check_mutants "$spec" n4live n4candidate
+
+  step "typecheck of $stand_ins"
+  quint typecheck "$stand_ins"
+
+  step "scenarios of $stand_ins"
+  quint test "${backend[@]}" --max-samples "$scenario_samples" --main behind "$stand_ins"
+
+  mutants=(
+    "a name free at once|s/record.until == -1 or record.until \\+ Taken <= now,\n//"
+    "a name free as soon as nothing is erased|s/record.until \\+ Taken <= now/record.until + Erasing <= now/g"
+    "erased however late|s/clock - r.until < Erasing,\n//"
+    "erased while it lasts|s/r.until <= clock or r.holder == Nothing,\n//"
+    "any app that is gone erased|s/r.until != -1,\n    r.until <= clock/r.until <= clock/"
+    "a stand-in over an app in its own right|s/record.holder != Own,\n//"
+    "a job that closes any app|s/record.holder == Lent,\n//"
+    "a record dropped too early|s/record.until != -1,\n    record.until \\+ Taken <= now,\n//"
+    "none that lasts longer for another version|s/until: now \\+ Lasts/until: if (record.until == -1) now + Lasts else record.until/"
+  )
+  check_mutants "$stand_ins" behind
 fi
 
 if runs simulate; then
   simulate "$spec" n4live n4candidate
+  simulate "$stand_ins" behind
   # The runs above say little unless they reach these.
-  for reached in n4live:nonePushed n4candidate:noneApproved n4live:noneForged; do
-    main="${reached%%:*}" witness="${reached#*:}"
+  for reached in "$spec":n4live:nonePushed "$spec":n4candidate:noneApproved \
+    "$spec":n4live:noneForged "$stand_ins":behind:noneFollowed; do
+    IFS=: read -r in main witness <<< "$reached"
     step "simulation of $main reaches: not $witness"
     if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
-      --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+      --max-samples "$samples" --max-steps "$steps" "$in" > /dev/null 2>&1; then
       echo "no run reaches it"
       exit 1
     fi
@@ -63,4 +87,7 @@ if runs verify; then
     step "model checking of $main: safety in every run of $depth steps"
     quint verify --main "$main" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
   done
+  step "model checking of behind: safety in every run of $stand_ins_depth steps"
+  quint verify --main behind --invariant safety --max-steps "$stand_ins_depth" --verbosity 1 \
+    "$stand_ins"
 fi
