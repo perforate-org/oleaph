@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use oleaph_client::{Client, Controller, Shards as _};
 use oleaph_deploy::{
@@ -96,15 +96,17 @@ impl<'a> Joined<'a> {
     async fn begun(&self, app: &AppName) -> Result<(), NodeError> {
         let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
         let meta = Outside::new(&nodes, &ask);
-        let since = Instant::now();
-        let mut progress = meta.progress(self.name.clone(), app.clone()).await?;
-        while progress == Progress::Starting {
-            if since.elapsed() > BEGINS_WITHIN {
-                return Err(Untold::Unbegun(app.clone()).into());
+        let settles = async {
+            loop {
+                match meta.progress(self.name.clone(), app.clone()).await? {
+                    Progress::Starting => tokio::time::sleep(ASKED_EVERY).await,
+                    settled => return Ok::<_, NodeError>(settled),
+                }
             }
-            tokio::time::sleep(ASKED_EVERY).await;
-            progress = meta.progress(self.name.clone(), app.clone()).await?;
-        }
+        };
+        let progress = tokio::time::timeout(BEGINS_WITHIN, settles)
+            .await
+            .map_err(|_late| Untold::Unbegun(app.clone()))??;
         // Another controller may have removed it since: that is no failure.
         if let Progress::Failed(reason) = progress {
             return Err(Untold::Unstarted(app.clone(), reason).into());
