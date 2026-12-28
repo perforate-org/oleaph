@@ -181,9 +181,9 @@ fn laid_with(
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());
     put_addr(&mut out, REDIS.into());
-    // No node runs a judge, none keeps pieces of chunks, and there was
-    // never a layout of any.
-    out.extend_from_slice(&[0; 18]);
+    // No node runs a judge, none keeps pieces of chunks, there was
+    // never a layout of any, and no node is away.
+    out.extend_from_slice(&[0; 22]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -1654,14 +1654,14 @@ fn transaction_ids_carry_the_origin() {
 fn judging(registry: &Registry, judges: &[u8]) -> Registry {
     let mut out = Vec::new();
     registry.encode(&mut out).unwrap();
-    let at = out.len().saturating_sub(18);
+    let at = out.len().saturating_sub(22);
     out.truncate(at);
     out.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
     for judge in judges {
         out.extend_from_slice(&u64::from(*judge).to_le_bytes());
         out.extend_from_slice(&[*judge; 32]);
     }
-    out.extend_from_slice(&[0; 14]);
+    out.extend_from_slice(&[0; 18]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
