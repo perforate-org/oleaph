@@ -1690,7 +1690,7 @@ fn a_client_finds_a_bft_space_by_name_in_the_registry() {
             "{told}"
         );
     }
-    hand_ledger_over(&mut console, file);
+    hand_ledger_over(&mut console);
     for (key, value) in [("a", "found"), ("z", "too")] {
         let (held, told) = in_ledger(&["get", key]);
         assert!(held, "reads {key} once handed over: {told}");

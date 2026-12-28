@@ -8,7 +8,7 @@ use super::{Console, amend, awaited, conveying};
 /// Has s40, which the node `console` runs alone with its files in `dir`,
 /// follow the registry s90, whose committee sets a ceiling of one byte
 /// through the registration `file`, so that s40 splits: at `half`, the
-/// later of its two keys.
+/// key that halves it, and no further.
 pub(super) fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&str, &str)) {
     assert_eq!(
         console.ask("divide 40", 1),
@@ -49,6 +49,8 @@ pub(super) fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&st
         "none to split",
         "endorsed already"
     );
+    // So that neither half splits again.
+    require_of_shards(console, file, (2, "64MiB"));
     // The node, a member of the registry's committee, records the split
     // on its own, and starts the new shard's replica once s40 follows.
     let born = awaited(console, "follow", ("divide 91", 1), |shown| {
@@ -86,9 +88,7 @@ fn require_of_shards(console: &mut Console, file: &str, (serial, words): (u64, &
 
 /// Has s40 hand its keys from `a` to `m` over to s91, both of which the
 /// node `console` runs alone, and then a handover back pass uncarried.
-pub(super) fn hand_ledger_over(console: &mut Console, file: &str) {
-    // So that s91 does not split what it takes.
-    require_of_shards(console, file, (2, "64MiB"));
+pub(super) fn hand_ledger_over(console: &mut Console) {
     assert_eq!(
         console.ask("carry ledger 40", 1),
         "error: s40 is to hand over nothing",

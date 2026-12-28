@@ -52,7 +52,7 @@ pub enum Unsettled {
 /// What the file says.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Settings {
+pub(crate) struct Settings {
     /// By the name of the app.
     #[serde(default)]
     deploy: BTreeMap<String, Place>,
@@ -61,7 +61,7 @@ pub(super) struct Settings {
 /// How an app is deployed.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Written")]
-pub(super) struct Place {
+pub(crate) struct Place {
     /// Where its jobs put it, if any do.
     jobs: Option<Jobs>,
     from: Option<PathBuf>,
@@ -203,6 +203,29 @@ impl Settings {
         })
     }
 
+    /// Whether `file` says something of `app`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`read`](Self::read).
+    pub(crate) fn tell_of(file: &Path, app: &AppName) -> Result<bool, Unsettled> {
+        Ok(Self::read(file)?.take(app).is_some())
+    }
+
+    /// What a file says for them to have the publishers `publisher` and
+    /// `pulls` of `space`, those of its versions and of its pull requests, put
+    /// `app` in place at the node `to`.
+    pub(crate) fn section(
+        app: &AppName,
+        (to, space): (&Origin, &SpaceName),
+        [publisher, pulls]: [PublisherId; 2],
+    ) -> String {
+        format!(
+            "[deploy.{app}]\nto = \"{to}\"\nspace = \"{space}\"\npublisher = \"{publisher}\"\n\
+             pr-publisher = \"{pulls}\"\n"
+        )
+    }
+
     /// What they say of `app`.
     pub(super) fn take(&mut self, app: &AppName) -> Option<Place> {
         self.deploy.remove(app.as_str())
@@ -327,6 +350,25 @@ mod tests {
         ] {
             let why = refused(&format!("[deploy.shop.setup]\n{setup}"));
             assert!(why.contains(tells), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_section_says_where_an_app_goes() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("oleaph.toml");
+        let shop = "shop".parse().unwrap();
+        let (to, space) = (
+            "https://db.example".parse().unwrap(),
+            "games".parse().unwrap(),
+        );
+        let ids = [ID, PULLS].map(|id| id.parse().unwrap());
+        std::fs::write(&file, Settings::section(&shop, (&to, &space), ids)).unwrap();
+        let place = Settings::read(&file).unwrap().take(&shop).unwrap();
+        for (right, id) in [(Right::Live, ids[0]), (Right::PullRequest(1), ids[1])] {
+            let asked = (Doing::Putting, right);
+            let told = Job::new(to.clone(), (space.clone(), id), asked);
+            assert_eq!(place.clone().job(&shop, asked).unwrap(), told, "{right}");
         }
     }
 

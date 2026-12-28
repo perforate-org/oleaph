@@ -1052,22 +1052,18 @@ mod tests {
         let split_client = split_since();
         let (shard, right) = (SPLIT, RIGHT);
         let ledger = SpaceId::new(5);
-        let held = Shard::whole(ledger, shard);
         assert_eq!(split_client.locate(ledger, b"z"), Some(shard), "before");
-        assert_eq!(
-            split_client.found_again(&held).now_or_never(),
-            Some(true),
-            "found again"
-        );
+        let told = split_client.refresh_of(ledger).now_or_never().unwrap();
+        let told: Vec<_> = told.iter().map(Shard::id).collect();
+        assert_eq!(told, [shard, right], "found again");
         assert_eq!(split_client.locate(ledger, b"z"), Some(right), "after");
         assert_eq!(split_client.locate(ledger, b"a"), Some(shard), "the left");
         assert!(
             split_client.committee(right).is_some(),
             "the new shard's committee"
         );
-        let other = Shard::whole(SpaceId::new(6), shard);
         assert_eq!(
-            split_client.found_again(&other).now_or_never(),
+            split_client.found_again(SpaceId::new(6)).now_or_never(),
             Some(false),
             "not found by name"
         );
