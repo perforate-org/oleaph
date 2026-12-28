@@ -4,23 +4,39 @@
 //! handler as over HTTP, with the same requests, and is answered alike.
 
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use http_body_util::BodyExt as _;
 use hyper::body::Bytes;
-use hyper::header::HeaderMap;
+use hyper::header::{HOST, HeaderMap};
+use hyper::http::request::Parts;
 use hyper::{Method, Request, Response};
 use oleaph_client::{Direct, Error, Faced, Shards};
 use oleaph_edge::target_of;
 use oleaph_objects::Keys;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Call, Digest, Face, Interpreted, Shown};
-use oleaph_web::{Mounted, asked};
+use oleaph_storage::{Access, AppName, Call, Digest, Face, Interpreted, RequestHead, Shown};
+use oleaph_web::{Mounted, Unasked, asked, proven};
 use parking_lot::Mutex;
 
 use crate::answer::Answer;
 use crate::fetched::sent;
+use crate::signed::{Signer, valued};
 use crate::socket;
+
+/// How long a member takes a request that reads, once it is signed.
+const LASTS: Duration = Duration::from_secs(60);
+
+/// The host at which a program finds `app` of the space called `space`, or of
+/// its own space when it names none.
+///
+/// No name server knows one that ends so: requests to it never leave the
+/// machine.
+#[must_use]
+pub fn inside_host(app: &AppName, space: Option<&str>) -> String {
+    let place = space.map_or_else(|| app.to_string(), |space| format!("{app}.{space}"));
+    format!("{place}.oleaph.internal")
+}
 
 /// An app of a space, as a client asks it.
 ///
@@ -32,8 +48,16 @@ pub struct Inside<S> {
     shards: Arc<S>,
     space: SpaceId,
     app: AppName,
+    signs: Option<Signs>,
     /// How the version last asked meets the web, by the digest of its body.
     faces: Mutex<Option<(Digest, Face)>>,
+}
+
+/// Who signs what is asked of a space called so.
+#[derive(Debug)]
+struct Signs {
+    space: Box<str>,
+    signer: Signer,
 }
 
 impl<S: Shards + Send + Sync + 'static> Inside<S> {
@@ -44,13 +68,30 @@ impl<S: Shards + Send + Sync + 'static> Inside<S> {
             shards,
             space,
             app,
+            signs: None,
             faces: Mutex::new(None),
         }
     }
 
+    /// The same of a Byzantine fault tolerant space, which is called `space`:
+    /// each call that only reads carries a request that `signer` signed, as
+    /// its members believe no one else about who asks.
+    ///
+    /// A call that may write carries none. The client signs what it hands
+    /// the members.
+    #[must_use]
+    pub fn signing(mut self, space: &str, signer: Signer) -> Self {
+        self.signs = Some(Signs {
+            space: space.into(),
+            signer,
+        });
+        self
+    }
+
     /// The response to `request`, once `run` ran the call that it asks for.
     ///
-    /// The call is of nobody, unless `run` says who makes it.
+    /// The call is of nobody, unless [`Inside::signing`] says who signs it or
+    /// `run` who makes it.
     pub async fn ask<Ran>(
         &self,
         request: Request<Bytes>,
@@ -86,15 +127,19 @@ impl<S: Shards + Send + Sync + 'static> Inside<S> {
         if faced.face() != Face::Handler {
             // Whatever the space is called: this one is asked.
             let target = format!("/-/{}{target}", self.app);
-            return match asked(parts.method.as_str(), &target, body.into()) {
-                Ok((_, call)) => Answer::of(run(call).await),
+            let asked = asked(parts.method.as_str(), &target, body.clone().into());
+            let call = asked.and_then(|(_, call)| self.signed(call, (&parts, &body), faced.face()));
+            return match call {
+                Ok(call) => Answer::of(run(call).await),
                 Err(unasked) => Answer::unasked(unasked),
             };
         }
         if socket::claims_events(&parts.headers) {
             return Answer::claimed_events();
         }
-        let call = visit(&self.app, target, (&parts.method, &parts.headers), body);
+        let head = (&parts.method, &parts.headers);
+        let call = visit(&self.app, target, head, body.clone());
+        let call = call.and_then(|call| self.signed(call, (&parts, &body), Face::Handler));
         let answer = match call {
             Ok(call) => Answer::visited(run(call).await),
             Err(unasked) => return Answer::unasked(unasked),
@@ -102,6 +147,44 @@ impl<S: Shards + Send + Sync + 'static> Inside<S> {
         let objects = Keys::of(&*self.shards, self.space);
         let whose = (objects, &self.app, SystemTime::now());
         sent(whose, (&parts.method, &parts.headers), answer).await
+    }
+
+    /// `call`, which the request of `parts` with `body` asks for of the app,
+    /// which meets the web as `face`: with the request signed, if someone
+    /// signs what it asks and it only reads.
+    fn signed(
+        &self,
+        call: Call,
+        (parts, body): (&Parts, &Bytes),
+        face: Face,
+    ) -> Result<Call, Unasked> {
+        let Some(signs) = &self.signs else {
+            return Ok(call);
+        };
+        if call.access() != Access::Read {
+            return Ok(call);
+        }
+        let target = target_of(&parts.uri);
+        let target = if face == Face::Handler {
+            target.to_owned()
+        } else {
+            format!("/{}/{}{target}", signs.space, self.app)
+        };
+        let host = inside_host(&self.app, Some(&signs.space));
+        let covered = parts.headers.keys().filter(|name| **name != HOST);
+        let head = RequestHead::new(
+            (parts.method.as_str(), &host, &target),
+            valued(&parts.headers, covered),
+            self.shards.now().after(LASTS),
+        );
+        let request = signs.signer.sign(head, body);
+        let request = request.map_err(|_| Unasked::Malformed)?;
+        proven(
+            request,
+            body,
+            (&signs.space, &self.app.clone().into()),
+            face,
+        )
     }
 
     /// How the app meets the web. The body of a digest never changes, so its
@@ -128,7 +211,7 @@ fn visit(
     target: &str,
     (method, headers): (&Method, &HeaderMap),
     body: Bytes,
-) -> Result<Call, oleaph_web::Unasked> {
+) -> Result<Call, Unasked> {
     let headers = headers
         .iter()
         .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()));

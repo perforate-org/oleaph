@@ -72,6 +72,12 @@ pub enum Unrecorded {
     /// controllers alone.
     #[error("{0} is kept by a committee, and has no publishers")]
     Unpublished(SpaceName),
+    /// The replicas of the space's shards believe whoever joined the cluster
+    /// about who calls, so it has no use for a list.
+    #[error(
+        "{0} is a crash fault tolerant space: only a byzantine fault tolerant one lets daemons in by their principals"
+    )]
+    Unguarded(SpaceName),
     /// The meta shard keeps no history of the space's apps.
     #[error("no history is kept of {0}'s apps: a committee keeps it, or there is no such space")]
     Untold(SpaceName),
@@ -81,6 +87,18 @@ pub enum Unrecorded {
     /// Something else came of it.
     #[error("unexpected {0}")]
     Unexpected(String),
+}
+
+/// `install`, if the meta shard records such a thing of the space `name`.
+///
+/// # Errors
+///
+/// When it is one for the committee of a space alone.
+pub fn recordable(name: &SpaceName, install: Install) -> Result<Install, Unrecorded> {
+    if matches!(install, Install::Daemons(_)) {
+        return Err(Unrecorded::Unguarded(name.clone()));
+    }
+    Ok(install)
 }
 
 /// What the meta shard did with what the space `name` was to install,

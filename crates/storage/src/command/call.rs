@@ -372,6 +372,21 @@ impl Call {
         }
     }
 
+    /// The daemon whose program makes it, if it says so all through: one that
+    /// names another in what brought it is of neither.
+    #[must_use]
+    pub fn by_daemon(&self) -> Option<&DaemonName> {
+        let Caller::Daemon(daemon) = &self.beyond.as_ref()?.caller else {
+            return None;
+        };
+        let agrees = match self.cause() {
+            None => true,
+            Some(Cause::Daemon(call)) => call.daemon() == daemon,
+            Some(Cause::Message(_) | Cause::Answer(_)) => false,
+        };
+        agrees.then_some(daemon)
+    }
+
     fn brought(mut self, cause: Cause) -> Self {
         if matches!(self.target, Target::App(_)) {
             self.beyond.get_or_insert_default().cause = Some(cause);

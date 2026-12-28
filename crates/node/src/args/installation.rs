@@ -5,8 +5,8 @@ use std::io;
 use std::path::PathBuf;
 
 use oleaph_storage::{
-    AppName, Bodies, Destinations, Digest, Edition, Editions, Fuel, Grants, Heap, Install, Limits,
-    ReadFuel, Searchable, Sizes, Writers,
+    AppName, Bodies, Daemons, Destinations, Digest, Edition, Editions, Fuel, Grants, Heap, Install,
+    Limits, ReadFuel, Searchable, Sizes, Writers,
 };
 
 use self::publishing::Publishing;
@@ -69,6 +69,8 @@ pub enum Installation {
     Bodies(Bodies),
     /// Where the space's apps may call out to.
     Destinations(Destinations),
+    /// The daemons of other spaces that may call the space's apps.
+    Daemons(Daemons),
     /// Whether the space's replicas index its values for search.
     Searchable(Searchable),
     /// What the app of this name may reach outside its area.
@@ -96,6 +98,7 @@ impl Installation {
             ("memory", [heap]) => Self::Heap(heap.parse().ok()?),
             ("http", bodies) => Self::Bodies(bodies.join(" ").parse().ok()?),
             ("outcalls", places) => Self::Destinations(places.join(" ").parse().ok()?),
+            ("daemons", daemons) => Self::Daemons(daemons.join(" ").parse().ok()?),
             ("grant", [app, grants @ ..]) if !grants.is_empty() => {
                 Self::Grants(app.parse().ok()?, granted(grants)?)
             }
@@ -154,6 +157,7 @@ impl Installation {
             Self::Heap(heap) => Install::Heap(heap),
             Self::Bodies(bodies) => Install::Bodies(bodies),
             Self::Destinations(destinations) => Install::Destinations(destinations),
+            Self::Daemons(daemons) => Install::Daemons(daemons),
             Self::Searchable(searchable) => Install::Searchable(searchable),
             Self::Grants(app, grants) => Install::Grants { app, grants },
             Self::Limits(app, limits) => Install::Limits { app, limits },

@@ -8,7 +8,7 @@ use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent};
 
-use super::{Unrecorded, enlisted, naming, publishers_told, recounted, told};
+use super::{Unrecorded, enlisted, naming, publishers_told, recordable, recounted, told};
 use crate::NodeError;
 use crate::args::installation::Installation;
 use crate::args::installation::publishing::Publishing;
@@ -31,7 +31,7 @@ impl<'node> Operated<'node> {
             Some(app) => kept(&self.meta.registry().await?, &self.space, app),
             None => None,
         };
-        let install = installation.read(kept.as_ref())?;
+        let install = recordable(&self.space, installation.read(kept.as_ref())?)?;
         let named = naming(&install, "");
         let installing = Box::pin(self.meta.install(self.space.clone(), install)).await?;
         let installed = told(&self.space, installing)?;

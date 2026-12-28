@@ -74,7 +74,39 @@ program gets the first reply. The app needs no idempotency key for this.
   answers `507`, and writes nothing.
 - A call waits up to a minute for a shard that has no leader, and then answers as an app does over
   HTTP.
-- WebSockets, apps of other spaces, and apps in a `bft` space cannot be called this way yet.
+- WebSockets cannot be opened this way yet.
+
+### Apps of a `bft` space
+
+A program can also call the apps of a [`bft`](bft.md) space. The daemon itself stays in a `cft`
+space, and the `bft` space has to let it in, since its nodes believe nobody about who calls.
+
+1. Name the app and its space, `--app <app>.<space>`, and give the charter of the space with
+   `--charter`, beside `--peer`. The daemon prints the principal it signs as when it starts. Every
+   machine that runs the daemon signs as the same one:
+
+   ```sh
+   $K daemon support-bot --dir client --peer $P1 --charter market.charter --app shop.market \
+     --discord-token token.txt -- node bot.js
+   # support-bot signs as <principal>
+   ```
+
+2. A controller of the space lets that principal in under the daemon's name:
+
+   ```sh
+   $K apps --dir controller --charter market.charter --space market \
+     daemons support-bot=<principal>
+   ```
+
+3. The program calls `http://shop.market.oleaph.internal/orders`.
+
+Calls run once here too, and the app sees the daemon by its name. Until the daemon is let in, the
+app's space refuses its calls.
+
+- `daemons` replaces the whole list, of 64 at most. `daemons none` empties it.
+- A name is one daemon's. When daemons of two spaces have the same name, give one of them another.
+- Whoever can read the daemon's space can sign as the daemon.
+- Apps of another `cft` space cannot be called yet.
 
 ## Taking requests from apps
 
