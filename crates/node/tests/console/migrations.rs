@@ -25,6 +25,13 @@ fn version(dir: &std::path::Path, name: &str, (from, to): (&str, &str)) -> Strin
     file.to_str().unwrap().to_owned()
 }
 
+/// The guest as it was before its data changed its format, which it does not
+/// say then.
+pub(super) fn unchanged(dir: &std::path::Path) -> String {
+    let without = ("oleaph:migrations", "oleaph:unspecific");
+    version(dir, "old.wasm", without)
+}
+
 /// `key` as a part of a URL.
 fn escaped(key: &[u8]) -> String {
     key.iter().fold(String::new(), |mut escaped, byte| {
@@ -78,11 +85,7 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
         .to_owned();
     let addr = addr.as_str();
     // This one does not say that its data ever changed.
-    let old = version(
-        dir.path(),
-        "old.wasm",
-        ("oleaph:migrations", "oleaph:unspecific"),
-    );
+    let old = unchanged(dir.path());
     let started = "ok: default's shards install it";
     drop(ask_for(
         &mut console,
@@ -121,9 +124,9 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
         1,
         started,
     ));
-    until_told(&mut console, "s0 stopped at the value of `app/shop/orders");
+    until_told(&mut console, "s1 stopped at the value of `app/shop/orders");
     let shown = told(&mut console);
-    assert!(shown.starts_with("writes 4\nholds 1 2 3 4\n"), "{shown}");
+    assert!(shown.starts_with("writes 4\nholds 1 4\n"), "{shown}");
     assert!(shown.ends_with(": an order of nothing"), "{shown}");
     let twice = http(addr, "POST", "/default/shop/wait-twice?arg=ann", "");
     assert!(twice.ends_with("\r\n\r\n3000 6000"), "{twice}");
@@ -139,7 +142,7 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
     let new = version(
         dir.path(),
         "new.wasm",
-        ("an order of nothing", "an order of no-thing"),
+        ("an order of nothing", "an order of no tea."),
     );
     drop(ask_for(
         &mut console,
@@ -186,11 +189,7 @@ fn a_committee_changes_the_data_of_an_app_as_its_controller_says() {
         });
         assert!(came, "{expected}: {last}");
     };
-    let old = version(
-        dir.path(),
-        "old.wasm",
-        ("oleaph:migrations", "oleaph:unspecific"),
-    );
+    let old = unchanged(dir.path());
     installs(&old);
     let ann = escaped(&Map::<String, u64>::named("waits").key(&"ann".to_owned()));
     let order = escaped(&Map::<u64, String>::named("orders").key(&7));
@@ -208,22 +207,24 @@ fn a_committee_changes_the_data_of_an_app_as_its_controller_says() {
     let twice = http(&addr, "POST", "/ledger/shop/wait-twice?arg=ann", "");
     assert!(twice.ends_with("\r\n\r\n3000 6000"), "{twice}");
     let first = edition_of(&old).to_string();
-    let (done, why) = apps(&["switch", "shop", &first]);
-    assert!(!done && why.contains("an order of nothing"), "{why}");
+    // What it stopped at is as the first reads it, and the others go back.
+    let add = format!("/ledger/shop/add?key={ann}&arg=0&arg=");
+    let goes_back = |sum: &str| {
+        let (done, said) = apps(&["switch", "shop", &first]);
+        assert!(done, "{said}");
+        let told = http(&addr, "POST", &add, "");
+        assert!(told.ends_with(sum), "{told}");
+    };
+    goes_back("\r\n\r\n6");
 
     puts(&order, "tea");
     let new = version(
         dir.path(),
         "new.wasm",
-        ("an order of nothing", "an order of no-thing"),
+        ("an order of nothing", "an order of no tea."),
     );
     installs(&new);
     until("s40 done");
-    // It waits until the first reads all there is.
-    let (done, said) = apps(&["switch", "shop", &first]);
-    assert!(done, "{said}");
-    let add = format!("/ledger/shop/add?key={ann}&arg=0&arg=");
-    let sum = http(&addr, "POST", &add, "");
-    assert!(sum.ends_with("\r\n\r\n6"), "{sum}");
+    goes_back("\r\n\r\n6");
     assert!(console.quit().is_empty(), "nothing more");
 }

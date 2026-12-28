@@ -6,6 +6,7 @@ use std::io::{Read as _, Write as _};
 use oleaph_node::chores::outcall::{EVERY, PATIENCE};
 use oleaph_storage::{Digest, Edition};
 
+use super::migrations::unchanged;
 use super::{
     ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
     split_ledger,
@@ -974,7 +975,8 @@ fn a_version_is_tried_beside_the_one_that_runs_then_switched_to_and_back() {
     let dir = tempfile::tempdir().unwrap();
     let (mut console, addr) = at_origins(dir.path());
     let addr = addr.as_str();
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
+    let first = unchanged(dir.path());
+    let (old, new) = (edition_of(&first), edition_of(WEB_GUEST));
     let early = ask_for(
         &mut console,
         &format!("try default site {WEB_GUEST}"),
@@ -984,7 +986,7 @@ fn a_version_is_tried_beside_the_one_that_runs_then_switched_to_and_back() {
     assert!(early.contains("keeps no such"), "no app yet: {early}");
     drop(ask_for(
         &mut console,
-        &format!("install default site {GUEST}"),
+        &format!("install default site {first}"),
         1,
         "ok: default's shards install it",
     ));
@@ -1443,16 +1445,17 @@ fn what_an_app_on_a_bft_space_publishes_reaches_the_websockets_of_every_node() {
 }
 
 /// Tries, switches to and goes back from another version of `shop`, an app
-/// of `ledger` that the node of `console` answers for at `addr`, by what
+/// of `ledger` which runs the version `first` and that the node of `console` answers for at `addr`, by what
 /// `apps` changes.
 ///
 /// The versions meet the web in different ways, which a node asks the shards
 /// of now and then, so it answers as before until it asks again.
 fn turned_on_ledger(
     (console, addr): (&mut Console, &str),
+    first: &str,
     apps: impl Fn(&[&str]) -> (bool, String),
 ) {
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
+    let (old, new) = (edition_of(first), edition_of(WEB_GUEST));
     let of = |version: Edition| {
         let done = format!("ok: ledger's shards installed it: version {version} of shop");
         (true, done)
@@ -1506,7 +1509,8 @@ fn a_controller_installs_on_a_bft_space() {
 
     let installed = (true, "ok: ledger's shards installed it".to_owned());
     let install = |app: &str, file: &str| ledger("apps", ours, &["install", app, file]);
-    assert_eq!(install("shop", GUEST), took("shop", GUEST));
+    let first = unchanged(dir.path());
+    assert_eq!(install("shop", &first), took("shop", &first));
     let refused = |command: &str, joins: &std::path::Path, rest: &[&str], says: &str| {
         let (done, why) = ledger(command, joins, rest);
         assert!(!done && why.contains(says), "{rest:?}: {why}");
@@ -1536,7 +1540,9 @@ fn a_controller_installs_on_a_bft_space() {
     });
     assert!(twice, "a second apart");
     drop(http(&addr, "DELETE", "/ledger/web/every", ""));
-    turned_on_ledger((&mut console, &addr), |rest| ledger("apps", ours, rest));
+    turned_on_ledger((&mut console, &addr), &first, |rest| {
+        ledger("apps", ours, rest)
+    });
     refused("apps", ours, &["install", "shop", charter], "no such app");
     let module = dir.path().join("module.wasm");
     std::fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
