@@ -138,3 +138,42 @@ pub(crate) fn done(reply: &Interpreted) -> Outcome {
 fn failed(reason: &[u8]) -> Outcome {
     Outcome::Failed(String::from_utf8_lossy(reason).into_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_logs::{
+        Entry, Level, Limits, Lines, Logs, Moment, Outcome, Owner, Query, Trigger, Work,
+    };
+
+    use super::{Logged, Scribe as _, SpaceId};
+
+    fn sold() -> Entry {
+        let mut lines = Lines::NONE;
+        lines.push(Level::Info, "sold");
+        let work = Work::new([1; 32], Trigger::Http, "/buy");
+        Entry::new(Moment::from_millis(5), work, Outcome::Answered(200), lines)
+    }
+
+    #[test]
+    fn the_logs_of_a_node_keep_what_an_app_of_a_space_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Logs::open(dir.path(), Limits::default()).unwrap();
+        logs.log(SpaceId::new(2), &"shop".parse().unwrap(), sold());
+        let kept = |space| {
+            let owner = Owner::new(space, "shop").unwrap();
+            let found = logs.find(&owner, &Query::last(9)).unwrap();
+            let texts = found
+                .entries()
+                .iter()
+                .flat_map(|entry| entry.lines().iter().map(|line| line.text().to_owned()));
+            texts.collect::<Vec<_>>()
+        };
+        assert_eq!(kept(2), ["sold"]);
+        assert!(kept(1).is_empty(), "another space");
+    }
+
+    #[test]
+    fn what_a_run_leaves_makes_it_no_other_run() {
+        assert_eq!(Logged(Some(Box::new(sold()))), Logged::default());
+    }
+}
