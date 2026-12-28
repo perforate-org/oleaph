@@ -5,6 +5,8 @@ use std::process::{Command, Output};
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use serde_json::{Value, json};
 
+use super::deploying::built;
+use super::jobs::{GitLab, within};
 use super::postgres::certified;
 use super::{Console, OLEAPH, apps};
 
@@ -268,4 +270,123 @@ fn a_console_tells_the_entry_for_http_that_is_over_tls() {
     let edge = edge.split(',').next().unwrap();
     let doors = &overview(&addr)["node"]["doors"];
     assert_eq!(doors, &json!({ "https": edge }));
+}
+
+/// The apps of the space `default` that the node at `addr` tells the operator
+/// of.
+fn told_apps(addr: &str) -> Value {
+    let (status, told) = signed(addr, OPERATOR, ("GET", "/api/apps/0"), "");
+    assert_eq!(status, "200", "{told}");
+    serde_json::from_str(&told).unwrap()
+}
+
+/// Writes `files`, which linking a repository leaves to commit, into `project`.
+fn commit(project: &std::path::Path, files: &Value) {
+    for file in files.as_array().unwrap() {
+        let said = |name: &str| file[name].as_str().unwrap();
+        let path = project.join(said("path"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, said("text")).unwrap();
+    }
+}
+
+#[test]
+fn an_operator_links_a_repository_and_sees_what_it_deploys() {
+    let (dir, its) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let _trusting = certified(its.path());
+    let gitlab = GitLab::run(its.path());
+    let vouching = its.path().join("cert.pem");
+    let options = ["--http-publish-ca", vouching.to_str().unwrap()];
+    let (mut console, addr, web) = opened(&options, dir.path());
+    super::until_ok(
+        &mut |line, lines| console.ask(line, lines),
+        "put a 1",
+        "it leads",
+    );
+    sign_in(&addr, dir.path());
+    assert_eq!(told_apps(&addr), json!({}));
+    let none = signed(&addr, OPERATOR, ("GET", "/api/apps/9"), "");
+    assert_eq!(none.0, "404", "{none:?}");
+
+    let link = |app: &str, repository: &str| {
+        let asked = json!({
+            "space": "default", "app": app, "node": &web, "bucket": "pages",
+            "repository": format!("{}/{repository}", gitlab.url()), "token": "secret",
+        });
+        let asked = asked.to_string();
+        let (status, told) = signed(&addr, OPERATOR, ("POST", "/api/links"), &asked);
+        let told: Value = serde_json::from_str(&told).unwrap();
+        (status, told)
+    };
+    let (undone, told) = link("site", "my-group/other");
+    assert_eq!(undone, "422");
+    let why = told["error"].as_str().unwrap();
+    assert!(why.contains("no such repository"), "{why}");
+    assert_eq!(told_apps(&addr), json!({}), "nobody was added");
+
+    let (status, linked) = link("site", "my-group/my-project");
+    assert_eq!(status, "200", "{linked}");
+    let files = linked["files"].as_array().unwrap().iter();
+    let places: Vec<_> = files.map(|file| (&file["path"], &file["place"])).collect();
+    let expected = [
+        (json!("oleaph.toml"), json!("added")),
+        (json!(".gitlab/oleaph-site.yml"), json!("new")),
+        (json!(".gitlab-ci.yml"), json!("added")),
+    ];
+    assert_eq!(
+        places,
+        expected.each_ref().map(|(path, place)| (path, place))
+    );
+    assert_eq!(
+        link("site", "my-group/my-project").1,
+        linked,
+        "it is linked already"
+    );
+    assert_eq!(link("hidden", "my-group/hidden").0, "200", "by the token");
+
+    let site = &told_apps(&addr)["site"];
+    assert_eq!(site["live"], Value::Null);
+    let known = json!({
+        "service": "gitlab", "issuer": gitlab.url(), "repository": "20",
+        "workflow": ".gitlab-ci.yml", "bucket": "pages",
+    });
+    let publisher = |id: &str, may: &str, code: Value| {
+        let mut whole = known.clone();
+        whole["id"] = linked["publishers"][id].clone();
+        whole["may"] = json!(may);
+        whole["code"] = code;
+        whole
+    };
+    let branch = publisher("branch", "live", json!({"kind": "branch", "name": "main"}));
+    let pulls = publisher("pulls", "pull", Value::Null);
+    let publishers = site["publishers"].as_array().unwrap();
+    assert_eq!(publishers.len(), 2, "{site}");
+    assert!(publishers.contains(&branch), "{site}");
+    assert!(publishers.contains(&pulls), "{site}");
+
+    let project = tempfile::tempdir().unwrap();
+    commit(project.path(), &linked["files"]);
+    let _script = built(&project.path().join("dist/oleaph"), apps::GUEST, "// one");
+    let deploy = |rest: &[&str], token: &str| {
+        let (done, said) = within(project.path(), &[&["deploy", "site"], rest].concat(), token);
+        assert!(done, "{said}");
+        said
+    };
+    let audience = deploy(&["--audience"], "");
+    let token = gitlab.token(audience.trim(), ("push", "refs/heads/main"));
+    let _said = deploy(&[], &token);
+
+    let after = &told_apps(&addr)["site"];
+    let changed = &after["history"][0];
+    assert!(after["live"].is_string(), "{after}");
+    assert_eq!(changed["version"], after["live"], "{after}");
+    assert_eq!(changed["change"], "live");
+    assert!(changed["at"].as_u64() > Some(1_577_836_800_000), "{after}");
+    let by = json!({
+        "kind": "publisher", "id": linked["publishers"]["branch"],
+        "service": "gitlab", "issuer": gitlab.url(), "repository": "20",
+        "name": "my-group/my-project", "code": {"kind": "branch", "name": "main"},
+        "commit": "714a629c0b401fdce83e847fc9589983fc6f46bc", "run": "574",
+    });
+    assert_eq!(changed["by"], by);
 }

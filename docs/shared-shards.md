@@ -141,8 +141,9 @@ oleaph space --dir steward --charter directory reserve shop 93 like 91
 - A new shard costs the operators of shard 91. So a node agrees only if it was started with
   `--founding <n>`, and to at most `<n>` shards. When enough nodes agree, a quorum, the others hold
   the shard too: with fewer nodes it would survive fewer failures.
-- The new shard has no charter file. Its nodes remember it in their data directories. You cannot yet
-  take it back to an earlier time with `--restore … --at`.
+- The new shard has no charter file. Its nodes remember it in their data directories. To take its state
+  out of an archive, use the charter of the shard it was started `like`, and add `--shard 93`
+  ([Backup](backup.md#restore-a-bft-space)).
 
 A shard that was started with `like` can be removed again. Its nodes then delete its data and its
 keys:

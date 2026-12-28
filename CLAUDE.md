@@ -66,6 +66,10 @@ docs/check.sh                            # what backs the promises of docs/ (doc
 and operate each part is in `docs/`, a page for each task, in plain English.
 A change that users see changes its page in the same pull request.
 
+`docs/support/` lists what works and what does not, each with an example that a test runs, and
+`docs/commands.md` every command and option. When something starts to work, its `no` becomes a `yes`:
+the test fails until it does.
+
 `docs/promises.md` lists what the pages promise, and the proof, model or test
 that backs each promise, for the pages that it lists. `.duvet/requirements/`
 holds the promises in the words of the page, and what backs one quotes it in a

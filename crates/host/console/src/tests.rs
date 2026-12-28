@@ -19,10 +19,11 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::answer::most;
 use super::site::{Coding, File, Site};
 use super::{
-    Console, Folder, Invitation, LASTS, MOST_BODY, Measure, Measures, Unenrolled, Watched, record,
-    serve,
+    Console, Folder, Invitation, LASTS, MOST_BODY, MOST_LINK, Measure, Measures, Unenrolled,
+    Watched, record, serve,
 };
 
 /// The host the tests open the console at.
@@ -63,6 +64,20 @@ impl Watched for Counted {
 
     fn measures(&self) -> Measures {
         Measures::from([(7, Measure::new(3, 2, 1))])
+    }
+
+    type Apps = Vec<&'static str>;
+
+    fn apps(&self, space: u64) -> Option<Self::Apps> {
+        (space == 7).then(|| vec!["shop"])
+    }
+
+    type Link = String;
+    type Linked = String;
+
+    async fn link(&self, link: String) -> Result<String, String> {
+        let refused = link.strip_prefix("no ").map(str::to_owned);
+        refused.map_or_else(|| Ok(format!("{link} is linked")), Err)
     }
 }
 
@@ -272,7 +287,7 @@ async fn a_node_built_without_the_web_app_says_so() {
 async fn a_request_for_what_is_not_there_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let console = console(dir.path());
-    for path in ["/api/", "/api/none", "/none"] {
+    for path in ["/api/", "/api/none", "/api/apps/shop", "/none"] {
         assert_eq!(
             answer(&console, &plain(Method::GET, path), "", NOW).await.0,
             StatusCode::NOT_FOUND,
@@ -283,6 +298,9 @@ async fn a_request_for_what_is_not_there_is_refused() {
         (Method::GET, "/api/operators", "POST"),
         (Method::HEAD, "/api/operators", "POST"),
         (Method::POST, "/api/overview", "GET"),
+        (Method::POST, "/api/history/7", "GET"),
+        (Method::POST, "/api/apps/7", "GET"),
+        (Method::GET, "/api/links", "POST"),
         (Method::POST, "/", "GET"),
     ] {
         let refusal = console.answer(&plain(method, path), b"", NOW);
@@ -400,6 +418,60 @@ async fn a_console_is_served_over_tcp() {
     let long = ask("POST /api/operators HTTP/1.1", &[b'a'; MOST_BODY + 1]).await;
     assert!(long.starts_with("HTTP/1.1 413 "), "{long}");
     serving.abort();
+}
+
+#[test]
+fn only_what_names_a_repository_is_long() {
+    for path in ["/", "/api/operators", "/api/overview", "/api/none"] {
+        assert_eq!(most(path), MOST_BODY, "{path}");
+    }
+    assert_eq!(most("/api/links"), MOST_LINK);
+}
+
+#[tokio::test]
+async fn an_operator_reads_the_apps_of_a_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = console(dir.path());
+    let asked = |browser: &Browser, path| browser.asks(Method::GET, path, "", NOW);
+    let stranger = asked(&Browser::new(2), "/api/apps/7");
+    let refused = answer(&console, &stranger, "", NOW).await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    let browser = operator(&console);
+    let told = answer(&console, &asked(&browser, "/api/apps/7"), "", NOW).await;
+    assert_eq!(told, (StatusCode::OK, r#"["shop"]"#.to_owned()));
+    let none = answer(&console, &asked(&browser, "/api/apps/8"), "", NOW).await;
+    assert_eq!(none.0, StatusCode::NOT_FOUND);
+}
+
+/// What `console` answers when `browser` asks it to link what `body` names.
+async fn links(
+    console: &Arc<Console<Counted>>,
+    browser: &Browser,
+    body: &'static str,
+) -> (StatusCode, String) {
+    let parts = browser.asks(Method::POST, "/api/links", body, NOW);
+    let console = Arc::clone(console);
+    let answered = move || console.answer(&parts, body.as_bytes(), NOW);
+    let response = tokio::task::spawn_blocking(answered).await.unwrap();
+    let status = response.status();
+    let told = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(told.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn an_operator_links_a_repository_and_nobody_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = Arc::new(console(dir.path()));
+    let stranger = links(&console, &Browser::new(2), r#""shop""#).await;
+    assert_eq!(stranger.0, StatusCode::FORBIDDEN);
+    let browser = operator(&console);
+    let linked = links(&console, &browser, r#""shop""#).await;
+    assert_eq!(linked, (StatusCode::OK, r#""shop is linked""#.to_owned()));
+    let refused = links(&console, &browser, r#""no such branch""#).await;
+    let why = r#"{"error":"such branch"}"#.to_owned();
+    assert_eq!(refused, (StatusCode::UNPROCESSABLE_ENTITY, why));
+    let illegible = links(&console, &browser, "shop").await;
+    assert_eq!(illegible.0, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 /// An operator's browser on the console of a node.

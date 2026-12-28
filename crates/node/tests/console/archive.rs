@@ -194,7 +194,11 @@ pub(super) fn past(console: &mut Console, archive: &[&str], moment: &str) -> Str
 }
 
 /// As [`past`] does, of the BFT shard `shard`.
-fn shard_past(console: &mut Console, archive: &[&str], (shard, moment): (&str, &str)) -> String {
+pub(super) fn shard_past(
+    console: &mut Console,
+    archive: &[&str],
+    (shard, moment): (&str, &str),
+) -> String {
     let named = format!("{shard} (bft)");
     for _ in 0..20 {
         let ran = console.ask("after archive", 1);
@@ -226,18 +230,35 @@ pub(super) fn chartered(dir: &Path, path: &Path, lines: &str) -> (String, String
     (listen, path.to_str().unwrap().to_owned())
 }
 
-/// What the shard of the charter at `charter` was at `at`, as `archive` has
-/// it, written to `to`: the lines a new charter starts from it with.
-pub(super) fn rewound(archive: &[&str], charter: &str, at: &str, to: &Path) -> String {
-    let written = Command::new(OLEAPH)
+/// As [`rewound`], with `more` arguments: what it says, and whether it was done.
+pub(super) fn rewind(
+    archive: &[&str],
+    charter: &str,
+    (at, to): (&str, &Path),
+    more: &[&str],
+) -> (bool, String) {
+    let done = Command::new(OLEAPH)
         .arg("rewind")
         .args(archive)
         .args(["--charter", charter, "--at", at])
         .args(["--to", to.to_str().unwrap()])
+        .args(more)
         .output()
         .unwrap();
-    assert!(written.status.success(), "{written:?}");
-    String::from_utf8(written.stdout).unwrap()
+    let said = if done.status.success() {
+        done.stdout
+    } else {
+        done.stderr
+    };
+    (done.status.success(), String::from_utf8(said).unwrap())
+}
+
+/// What the shard of the charter at `charter` was at `at`, as `archive` has
+/// it, written to `to`: the lines a new charter starts from it with.
+pub(super) fn rewound(archive: &[&str], charter: &str, at: &str, to: &Path) -> String {
+    let (done, said) = rewind(archive, charter, (at, to), &[]);
+    assert!(done, "{said}");
+    said
 }
 
 //= docs/backup.md#restore-a-bft-space
@@ -314,6 +335,9 @@ fn a_bft_space_starts_again_as_a_new_one_as_of_a_moment() {
         .unwrap();
     let late = String::from_utf8(late.stderr).unwrap();
     assert!(late.contains("shows nothing past"), "not yet: {late}");
+    let taken = (then.as_str(), states.path());
+    let (done, whole) = rewind(&[archive], &ledger.1, taken, &["--shard", "40"]);
+    assert!(!done && whole.contains("leave out `--shard`"), "{whole}");
     let restored = rewound(&[archive], &ledger.1, &then, states.path());
     let lines = format!("shard 41\nspace 8 again\n{restored}");
     let again = chartered(new.path(), &states.path().join("again"), &lines);
@@ -558,7 +582,7 @@ fn a_bft_space_whose_keys_lie_in_two_shards_starts_again_as_one() {
 }
 
 /// Whether a file under `dir` holds `text`, or has it in its name.
-fn tells(dir: &Path, text: &str) -> bool {
+pub(super) fn tells(dir: &Path, text: &str) -> bool {
     std::fs::read_dir(dir).unwrap().any(|entry| {
         let path = entry.unwrap().path();
         if path.to_str().unwrap().contains(text) {
