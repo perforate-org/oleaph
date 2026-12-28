@@ -28,7 +28,7 @@ impl<'a> Walk<'a> {
             pages,
             place: Place::default(),
         };
-        walk.turn()?;
+        walk.page = walk.turn()?;
         walk.settle()?;
         Ok(walk)
     }
@@ -77,7 +77,7 @@ impl<'a> Walk<'a> {
         let (mut record, next) = page.read(self.place)?;
         self.place = next;
         while !record.is_whole() {
-            self.turn()?;
+            self.page = self.turn()?;
             record.read_on(self.page.as_ref().ok_or(Malformed::Truncated)?);
         }
         self.settle()?;
@@ -89,24 +89,22 @@ impl<'a> Walk<'a> {
         while let Some(page) = &self.page
             && self.place.number() >= page.next()
         {
-            self.turn()?;
+            self.page = self.turn()?;
         }
         Ok(())
     }
 
-    /// Turns to the next page there is.
-    fn turn(&mut self) -> Result<(), Error> {
-        self.page = None;
+    /// The next page there is, whose first record is the next then.
+    fn turn(&mut self) -> Result<Option<Page>, Error> {
         while let Some(at) = self.pages.next() {
-            self.page = self.records.page(at)?;
-            if let Some(page) = &self.page {
+            if let Some(page) = self.records.page(at)? {
                 self.place = page.start();
-                break;
+                return Ok(Some(page));
             }
             // Many may have expired: the database knows the next at once.
             let living = self.records.living(&self.pages)?;
             self.pages.start = living.max(self.pages.start);
         }
-        Ok(())
+        Ok(None)
     }
 }
