@@ -99,7 +99,13 @@ check "formatting" cargo cargo fmt --all --check
 check "design decisions" ael env AEL_NO_DAEMON=1 ael check --yes --strict --base "$base"
 if changes_rust; then
   check "deslop-please" deslop-please deslop-please
+  check "unused dependencies" cargo-machete cargo machete
   check "clippy" cargo cargo clippy --workspace --all-targets --locked -- -D warnings
+  # The workspace's features together hide what only a build with BFT compiles.
+  check "clippy without BFT" cargo \
+    cargo clippy -p oleaph-net --all-targets --locked -- -D warnings
+  check "documentation" cargo env RUSTDOCFLAGS="-D warnings" \
+    cargo doc --workspace --no-deps --locked
   mapfile -t selected < <(packages)
   if [ "${#selected[@]}" -gt 0 ]; then
     check "tests and mutants" cargo-mutants tests_and_mutants
