@@ -20,7 +20,7 @@ use tokio::runtime::Handle;
 use crate::app::{Abroad, OleaphApp};
 use crate::area::{Area, Redis};
 use crate::claim::{Birth, Fence, OleaphLease, Stand, Tenant, failed, unexpected};
-use crate::mail::{OleaphMailbox, Waiting};
+use crate::mail::{Home, OleaphMailbox, Running, Runs, Waiting};
 use crate::names::{Names, Single, Slip};
 use crate::owned::Owned;
 use crate::reached::Reached;
@@ -33,8 +33,8 @@ const FORMAT: &[u8] = b"1";
 /// died to elect another.
 const CLAIMS: usize = 5;
 
-/// A job that waits, where it does, and the key whose shard is told of its end.
-type Offered = (Job, (Stand, Vec<u8>));
+/// A job that waits, where it does, and where its end is told.
+type Offered = (Job, (Stand, Home));
 
 /// Plot of one daemon in a space.
 ///
@@ -54,6 +54,8 @@ pub struct OleaphPlot<S> {
     birth: Birth,
     /// Where the program finds a Redis server, if it is to have one.
     redis: Option<Redis<S>>,
+    /// Told to those who carry its mails.
+    runs: Runs,
 }
 
 impl<S: Shards + Send + 'static> OleaphPlot<S> {
@@ -75,6 +77,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
             tenant: None,
             birth: Birth::default(),
             redis: None,
+            runs: Runs::default(),
         }
     }
 
@@ -134,6 +137,21 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     {
         let daemon = self.names.daemon().clone();
         OleaphApp::abroad(abroad, app, (daemon, self.birth.clone()))
+    }
+
+    /// Tells whether this runner runs the daemon, for a
+    /// [`Fetcher`](crate::Fetcher).
+    #[must_use]
+    pub fn running(&self) -> Running {
+        self.runs.running()
+    }
+
+    /// Tells those who carry the mails that a turn ended that `origin`
+    /// started, if a mail did.
+    fn told_of(&self, origin: TurnOrigin<'_>) {
+        if origin.job().is_some() {
+            self.runs.ended();
+        }
     }
 
     /// Does `what` with the mailbox.
@@ -256,6 +274,9 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
             let ran = self.fence.run_for(generation, stand.as_ref(), ops);
             ran.map(drop)
         };
+        if !matches!(done, Ok(()) | Err(PlotError::JobGone { .. })) {
+            self.runs.stopped();
+        }
         // After a failure the state and the shard may differ.
         if !matches!(done, Err(PlotError::Backend(_))) {
             let gone = matches!(done, Err(PlotError::JobGone { .. }));
@@ -265,9 +286,8 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         done.and(answer)
     }
 
-    /// Where the job `id` waits, if it does, and the key whose shard is told
-    /// of its end.
-    fn waiting_job(&self, id: &JobId) -> Result<Option<(Stand, Vec<u8>)>, PlotError> {
+    /// Where the job `id` waits, if it does, and where its end is told.
+    fn waiting_job(&self, id: &JobId) -> Result<Option<(Stand, Home)>, PlotError> {
         Ok(self.waiting(id)?.map(|(_, offered)| offered))
     }
 
@@ -334,6 +354,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
 impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
     fn claim(&mut self) -> Result<PlotSnapshot, PlotError> {
         self.owned = None;
+        self.runs.stopped();
         if let Some(redis) = &mut self.redis {
             redis.stop();
         }
@@ -351,6 +372,7 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
             ))?;
         }
         self.owned = Some(owned);
+        self.runs.began();
         Ok(snapshot)
     }
 
@@ -521,7 +543,9 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         match area {
             Some(area) => area.end(end),
             None => end(Vec::new()),
-        }
+        }?;
+        self.told_of(commit.origin());
+        Ok(())
     }
 
     fn skip_poison_turn(
@@ -542,6 +566,7 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
         if let Some(area) = self.area() {
             area.forget();
         }
+        self.told_of(origin);
         Ok(())
     }
 

@@ -11,7 +11,7 @@ use oleaph_storage::{Deadline, KeyValue, Op};
 use serde::Serialize;
 
 use crate::claim::Stand;
-use crate::mail::ended;
+use crate::mail::{Home, ended};
 use crate::names::{Names, Part, Single};
 use crate::value::{Damaged, decoded, encoded, number, put};
 
@@ -47,7 +47,7 @@ pub(crate) struct Owned {
     places: VecDeque<u64>,
     /// Where the job of the next turn waits, and the key whose shard is told
     /// of its end.
-    stand: Option<(Stand, Vec<u8>)>,
+    stand: Option<(Stand, Home)>,
 }
 
 impl Owned {
@@ -117,12 +117,12 @@ impl Owned {
         Ok(ops)
     }
 
-    /// Notes the job that is handed out, if any, with the key whose shard is
-    /// told of its end.
+    /// Notes the job that is handed out, if any, with where its end
+    /// is told.
     pub(crate) fn offer(
         &mut self,
         generation: Generation,
-        job: Option<(Stand, Vec<u8>)>,
+        job: Option<(Stand, Home)>,
     ) -> Result<Vec<Op>, PlotError> {
         let id = job.as_ref().map(|(stand, _)| stand.id().clone());
         let discarded = self.state.offer_job(generation, id.as_ref())?;
@@ -134,7 +134,7 @@ impl Owned {
     pub(crate) fn stand(
         &mut self,
         id: &JobId,
-        find: impl FnOnce() -> Result<Option<(Stand, Vec<u8>)>, PlotError>,
+        find: impl FnOnce() -> Result<Option<(Stand, Home)>, PlotError>,
     ) -> Result<Option<Stand>, PlotError> {
         if self
             .stand

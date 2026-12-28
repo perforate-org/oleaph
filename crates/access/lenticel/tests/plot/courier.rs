@@ -15,12 +15,12 @@ use oleaph_storage::{
 };
 
 use super::apps::cluster;
-use super::mailbox::{Runner, path};
+use super::mailbox::{Mailboxes as _, Runner, path};
 use super::{Cluster, OneShard};
 
 /// The outbox of the one shard, as its leader has it.
 #[derive(Debug, Clone)]
-struct Asking {
+pub(super) struct Asking {
     shard: Arc<OneShard>,
     /// How many of the next answers fail to reach their handlers.
     busy: Arc<AtomicU64>,
@@ -57,7 +57,7 @@ impl Outbox for Asking {
 }
 
 /// What the app asks for at `path`.
-fn asked(path: &str) -> JobRequest {
+pub(super) fn asked(path: &str) -> JobRequest {
     let asked = JobRequest::new("POST", path, "text").unwrap();
     asked.with_header("x-by", b"app").unwrap()
 }
@@ -65,13 +65,13 @@ fn asked(path: &str) -> JobRequest {
 type Carrying = Courier<OneShard, Asking>;
 
 /// Apps of the shard, whose mails go to the daemon `bot`.
-struct Office {
+pub(super) struct Office {
     cluster: Cluster,
     asking: Asking,
 }
 
 impl Office {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let cluster = cluster();
         let asking = Asking {
             shard: Arc::clone(&cluster.shard),
@@ -80,9 +80,13 @@ impl Office {
         Self { cluster, asking }
     }
 
+    pub(super) const fn cluster(&self) -> &Cluster {
+        &self.cluster
+    }
+
     /// Has the app ask for `path`, for its handler to keep the answer under
     /// `key`.
-    fn asks(&self, key: &str, path: &str) {
+    pub(super) fn asks(&self, key: &str, path: &str) {
         let args = [b"bot".to_vec(), path.into(), b"text".to_vec()];
         let call = Call::app(
             "shop".parse().unwrap(),
@@ -95,14 +99,14 @@ impl Office {
     }
 
     /// What the app kept under `key`.
-    fn kept(&self, key: &str) -> Option<String> {
+    pub(super) fn kept(&self, key: &str) -> Option<String> {
         let state = &self.cluster.shard.state.lock().0;
         let held = state.get(format!("app/shop/{key}").as_bytes()).unwrap();
         held.map(|held| String::from_utf8(held.into_owned()).unwrap())
     }
 
     /// The carrier of a node that starts to lead the shard.
-    fn courier(&self) -> Carrying {
+    pub(super) fn courier(&self) -> Carrying {
         let mailbox = OleaphMailbox::new(
             Arc::clone(&self.cluster.shard),
             SpaceId::DEFAULT,
@@ -111,7 +115,7 @@ impl Office {
         Courier::new(mailbox, self.asking.clone())
     }
 
-    fn awaited(&self) -> BTreeSet<OutcallId> {
+    pub(super) fn awaited(&self) -> BTreeSet<OutcallId> {
         let state = &self.cluster.shard.state.lock().0;
         state.outbox().map(|(id, _)| id).collect()
     }
@@ -122,12 +126,12 @@ impl Office {
         self.cluster.runtime.block_on(round)
     }
 
-    fn round(&self, courier: &mut Carrying) -> Round {
+    pub(super) fn round(&self, courier: &mut Carrying) -> Round {
         self.tries(courier).unwrap()
     }
 
     /// Has `runner` do the oldest job: what it is asked.
-    fn does(runner: &mut Runner, body: &[u8]) -> JobRequest {
+    pub(super) fn does(runner: &mut Runner, body: &[u8]) -> JobRequest {
         let job = runner.begin();
         let response = RecordedResponse::new(201, Vec::new(), body.to_vec());
         let end = JobEnd::Reply(JobReply::new(response).encode());
@@ -137,15 +141,7 @@ impl Office {
 
     /// Whether the mailbox holds nothing but which mails came.
     fn is_empty(&self) -> bool {
-        let state = &self.cluster.shard.state.lock().0;
-        let latest = state.latest_by(self.cluster.shard.now());
-        let keys = latest.range(std::ops::Bound::Unbounded, std::ops::Bound::Unbounded);
-        let kept = keys.filter(|entry| {
-            let (key, _) = entry.as_ref().unwrap();
-            let has = |name: &[u8]| key.windows(name.len()).any(|part| part == name);
-            has(b"__mail:over") || has(b"__mail:at") || has(b"__mail:wait")
-        });
-        kept.count() == 0
+        self.cluster.is_empty()
     }
 }
 

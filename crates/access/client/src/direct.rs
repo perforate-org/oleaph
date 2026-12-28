@@ -27,8 +27,8 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Shown, Span, Stamp,
-    Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Mailed, Order, Outcome, Parcel, Script, Settling, Shown, Span,
+    Stamp, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -1107,6 +1107,29 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 let edge = change.intent().ok_or(Error::Scattered)?;
                 let made = self.change_edges(space, &edge.into()).await?;
                 return Ok(made.map(|()| edge).into());
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Hands `mailed` to the shard of `space` that awaits it, unless none
+    /// does any more: an app's handler is run on it.
+    ///
+    /// # Errors
+    ///
+    /// When the shard may not have taken it, or cannot now.
+    pub async fn hand_back(self, space: SpaceId, mailed: &Mailed) -> Result<(), Error> {
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(space, mailed.home())?;
+            let command = Command::Mailed(mailed.clone());
+            let error = match self.propose(shard, command, Ok).await {
+                Ok(Ok(_) | Err(Abort::Unawaited)) => return Ok(()),
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(error) => misrouted(error)?,
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);

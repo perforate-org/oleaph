@@ -9,7 +9,8 @@ use lenticel_core::{
     RecordedResponse, TurnCommit, TurnId, TurnOrigin, TurnTrigger,
 };
 use lenticel_http::{JobReply, JobRequest};
-use oleaph_lenticel::{DaemonName, Letter, OleaphMailbox, OleaphPlot};
+use oleaph_client::Shards as _;
+use oleaph_lenticel::{DaemonName, Letter, OleaphMailbox, OleaphPlot, Running};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{MailId, Method, Request, Response, Unanswered};
 use proptest::prelude::*;
@@ -54,7 +55,7 @@ fn letter(id: MailId) -> Letter {
 }
 
 /// What the tests do with the mailboxes of a cluster.
-trait Mailed {
+pub(super) trait Mailboxes {
     fn mailbox(&self, daemon: &str) -> OleaphMailbox<OneShard>;
 
     /// Brings `mails` to the daemon `bot`.
@@ -62,9 +63,12 @@ trait Mailed {
 
     /// What came of the mail `id` to `bot`.
     fn came_of(&self, id: MailId) -> Option<Result<Response, Unanswered>>;
+
+    /// Whether the mailboxes hold nothing but which mails came.
+    fn is_empty(&self) -> bool;
 }
 
-impl Mailed for Cluster {
+impl Mailboxes for Cluster {
     fn mailbox(&self, daemon: &str) -> OleaphMailbox<OneShard> {
         let daemon: DaemonName = daemon.parse().unwrap();
         OleaphMailbox::new(Arc::clone(&self.shard), SpaceId::DEFAULT, &daemon)
@@ -80,6 +84,18 @@ impl Mailed for Cluster {
         let mailbox = self.mailbox("bot");
         let mut came = self.runtime.block_on(mailbox.came_of(&[id])).unwrap();
         came.pop().flatten()
+    }
+
+    fn is_empty(&self) -> bool {
+        let state = &self.shard.state.lock().0;
+        let latest = state.latest_by(self.shard.now());
+        let keys = latest.range(std::ops::Bound::Unbounded, std::ops::Bound::Unbounded);
+        let kept = keys.filter(|entry| {
+            let (key, _) = entry.as_ref().unwrap();
+            let has = |name: &[u8]| key.windows(name.len()).any(|part| part == name);
+            has(b"__mail:over") || has(b"__mail:at") || has(b"__mail:wait")
+        });
+        kept.count() == 0
     }
 }
 
@@ -99,6 +115,10 @@ impl Runner {
             generation: claimed.generation(),
             position: claimed.input_pos(),
         }
+    }
+
+    pub(super) fn running(&self) -> Running {
+        self.plot.running()
     }
 
     pub(super) fn next(&mut self) -> Option<Job> {

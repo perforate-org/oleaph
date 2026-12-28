@@ -41,6 +41,10 @@
 //! the turn takes the job away and keeps how it ended, for the leader to tell
 //! the app.
 //!
+//! Members of a Byzantine fault tolerant space bring none, as each may lie.
+//! There a [`Fetcher`], which runs beside the runner, asks for the mails, takes
+//! those the committee vouches for, and tells it how they ended.
+//!
 //! # The keys
 //!
 //! All keys of a daemon named `w` lie in one slot, which no shard splits, so
@@ -94,7 +98,7 @@ mod value;
 pub use app::{Abroad, OleaphApp};
 pub use board::OleaphBoard;
 pub use claim::OleaphLease;
-pub use mail::{Courier, Letter, OleaphMailbox, Outbox, Round, Told};
+pub use mail::{Courier, Fetcher, Letter, OleaphMailbox, Outbox, Round, Running, Senders, Told};
 pub use oleaph_storage::{BadDaemonName, DaemonName};
 pub use plot::OleaphPlot;
 pub use secret::Secret;

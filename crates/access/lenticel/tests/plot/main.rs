@@ -36,6 +36,7 @@ use tokio::runtime::Runtime;
 
 mod apps;
 mod courier;
+mod fetcher;
 mod mailbox;
 mod redis;
 

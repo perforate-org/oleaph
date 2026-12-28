@@ -30,6 +30,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 lenticel-conformance.workspace = true
+oleaph-codec.workspace = true
 oleaph-lua.workspace = true
 oleaph-meta.workspace = true
 oleaph-wasm.workspace = true

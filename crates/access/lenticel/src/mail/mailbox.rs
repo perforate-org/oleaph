@@ -8,11 +8,12 @@ use lenticel_http::{JobReply, JobRequest};
 use oleaph_client::{Direct, Error, Shards};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Answer, DaemonName, KeyValue, Line, MailId, Op, Request, Response, Script, Unanswered,
+    Answer, DaemonName, KeyValue, Line, MailId, Mailed, Op, Request, Response, Script, Unanswered,
 };
 use serde::{Deserialize, Serialize};
 
 use super::arrived::Arrived;
+use super::home::{Address, Home};
 use crate::names::{Names, Slip};
 use crate::value::{Damaged, decoded, encoded, put};
 
@@ -41,7 +42,7 @@ pub struct OleaphMailbox<S> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Letter {
     id: MailId,
-    home: Vec<u8>,
+    home: Home,
     payload: Vec<u8>,
 }
 
@@ -50,6 +51,16 @@ impl Letter {
     /// shard that holds `home`.
     #[must_use]
     pub fn new(id: MailId, home: Vec<u8>, request: &Request) -> Self {
+        Self::to(id, Home::Here(home), request)
+    }
+
+    /// The mail of an app of another space, which asks `request`, and whose
+    /// answer goes to `address`.
+    pub(super) fn abroad(address: Address, request: &Request) -> Self {
+        Self::to(address.number(), Home::Abroad(address), request)
+    }
+
+    fn to(id: MailId, home: Home, request: &Request) -> Self {
         // The runner answers one with no payload that it cannot be read.
         let payload = asked(request).unwrap_or_default();
         Self { id, home, payload }
@@ -64,7 +75,7 @@ impl Letter {
     /// How many bytes it takes.
     #[must_use]
     pub const fn size(&self) -> usize {
-        self.home.len().saturating_add(self.payload.len())
+        self.home.size().saturating_add(self.payload.len())
     }
 }
 
@@ -81,22 +92,22 @@ fn asked(request: &Request) -> Option<Vec<u8>> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Waiting {
     job: Job,
-    /// The key whose shard is told how it ended.
-    home: Vec<u8>,
+    /// Where it is told how it ended.
+    home: Home,
 }
 
 impl Waiting {
-    /// The job, and the key whose shard is told how it ended.
-    pub(crate) fn into_parts(self) -> (Job, Vec<u8>) {
+    /// The job, and where it is told how it ended.
+    pub(crate) fn into_parts(self) -> (Job, Home) {
         (self.job, self.home)
     }
 }
 
-/// How a job ended, and the key whose shard is told.
+/// How a job ended, and where that is told.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Ended {
     end: End,
-    home: Vec<u8>,
+    home: Home,
 }
 
 /// How a job ended.
@@ -125,13 +136,13 @@ impl End {
     }
 }
 
-/// Ends the job `id` that waits at `place` as `end` says, for the shard of
-/// `home` to be told.
+/// Ends the job `id` that waits at `place` as `end` says, for `home` to be
+/// told.
 pub(crate) fn ended(
     names: &Names,
     (id, place): (&JobId, u64),
     end: &JobEnd,
-    home: Vec<u8>,
+    home: Home,
 ) -> Result<Vec<Op>, Damaged> {
     let end = End::Done(end.clone());
     ends(names, (id.as_bytes(), place), &Ended { end, home })
@@ -300,6 +311,11 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
     /// Without an answer from the shard of the mailbox: it may be given up or
     /// not.
     pub async fn expire(&self, id: MailId, home: &[u8]) -> Result<(), Error> {
+        self.give_up(id, &Home::Here(home.to_vec())).await
+    }
+
+    /// As [`Self::expire`], for `home` to be told.
+    pub(super) async fn give_up(&self, id: MailId, home: &Home) -> Result<(), Error> {
         let id = named(id);
         let keys = vec![self.names.mailbox(Slip::Place(&id))];
         self.change(keys, |held| {
@@ -309,7 +325,7 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
             }
             let ended = Ended {
                 end: End::Expired,
-                home: home.to_vec(),
+                home: home.clone(),
             };
             let ops = ends(&self.names, (&id, place), &ended);
             Ok(((), ops?))
@@ -331,29 +347,47 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
         ran.map(drop)
     }
 
-    /// Every mail that ended and was not forgotten, with the key whose shard
-    /// is to be told.
+    /// Every mail of the space's own apps that ended and was not forgotten,
+    /// with the key whose shard is to be told.
     ///
     /// # Errors
     ///
     /// Without an answer from the shard of the mailbox.
     pub async fn untold(&self) -> Result<Vec<(MailId, Vec<u8>)>, Error> {
+        let ended = self.all_ended().await?.into_iter();
+        let here = ended.filter_map(|(id, ended)| match ended.home {
+            Home::Here(home) => Some((id, home)),
+            Home::Abroad(_) => None,
+        });
+        Ok(here.collect())
+    }
+
+    /// Every mail of the apps of `space` that ended and was not forgotten,
+    /// with what its shard is to be told.
+    pub(super) async fn untold_to(&self, space: &str) -> Result<Vec<(MailId, Mailed)>, Error> {
+        let ended = self.all_ended().await?.into_iter();
+        let there = ended.filter_map(|(id, ended)| match ended.home {
+            Home::Here(_) => None,
+            Home::Abroad(address) => Some((id, address.tells(space, ended.end.told())?)),
+        });
+        Ok(there.collect())
+    }
+
+    /// Every mail that ended and was not forgotten.
+    async fn all_ended(&self) -> Result<Vec<(MailId, Ended)>, Error> {
         let span = self.names.ended().ok_or_else(|| Damaged::new("no span"))?;
         let entries = Direct::new(&*self.shards).range(self.space, &span).await?;
-        let mails = entries.iter().map(|entry| self.untold_mail(entry));
-        Ok(mails
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect())
+        let mails = entries.iter().map(|entry| self.ended_mail(entry));
+        let mails = mails.collect::<Result<Vec<_>, _>>()?;
+        Ok(mails.into_iter().flatten().collect())
     }
 
     /// The mail that `entry` tells the end of: none if it is of another job.
-    fn untold_mail(&self, (key, value): &KeyValue) -> Result<Option<(MailId, Vec<u8>)>, Error> {
+    fn ended_mail(&self, (key, value): &KeyValue) -> Result<Option<(MailId, Ended)>, Error> {
         let Some(id) = self.names.ended_job(key).and_then(mail) else {
             return Ok(None);
         };
-        Ok(Some((id, decoded::<Ended>(value)?.home)))
+        Ok(Some((id, decoded(value)?)))
     }
 
     /// Leaves `job` behind those that wait, unless it is here.
@@ -371,7 +405,7 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
             let mut ops = Vec::new();
             let waiting = Waiting {
                 job: job.clone(),
-                home: Vec::new(),
+                home: Home::Here(Vec::new()),
             };
             let given = self.waits(&mut ops, number(last.as_deref())?, &waiting)?;
             ops.push(self.last(given));
