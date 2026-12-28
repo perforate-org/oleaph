@@ -29,7 +29,7 @@ use crate::command::script::{Holding as _, Lives, Op, Session, When};
 use crate::command::txn::{KeyRange, ReadSet, WriteBatch};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Interpreted, Outcome};
-use crate::span::{End, Span, Spans, Window};
+use crate::span::{End, Limit, Span, Spans, Window};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -640,6 +640,17 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         keys.first_between(Order::Descending, within, 1).unwrap(),
         [group::key(b"a", b"y")]
     );
+    // The session let the call at these, which it does not declare.
+    let z = group::key(b"b", b"z");
+    let beside = keys.beside(&[z.clone(), group::key(b"b", b"none")]).unwrap();
+    let [Some((value, _lasting)), None] = beside.as_slice() else {
+        panic!("{beside:?}")
+    };
+    assert_eq!(value, b"v");
+    let span = Span::new(group::prefix(b"b"), End::Before(group::end(b"b"))).unwrap();
+    let window = Window::new(span, Order::Ascending, Limit::entries(1));
+    let windows = keys.windows(&[window], 1).unwrap();
+    assert_eq!(windows, Some(vec![vec![(z, b"v".to_vec())]]));
     let (ok, strayed, _read) = keys.into_parts();
     assert!(ok.is_none() && strayed.is_none(), "nothing strayed");
 
