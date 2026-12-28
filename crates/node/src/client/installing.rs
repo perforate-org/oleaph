@@ -94,17 +94,7 @@ impl<'a> Joined<'a> {
     /// Waits until `app`, which a CFT space was just told to install, is set
     /// up, if it is there for the first time.
     async fn begun(&self, app: &AppName) -> Result<(), NodeError> {
-        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
-        let meta = Outside::new(&nodes, &ask);
-        let settles = async {
-            loop {
-                match meta.progress(self.name.clone(), app.clone()).await? {
-                    Progress::Starting => tokio::time::sleep(ASKED_EVERY).await,
-                    settled => return Ok::<_, NodeError>(settled),
-                }
-            }
-        };
-        let progress = tokio::time::timeout(BEGINS_WITHIN, settles)
+        let progress = tokio::time::timeout(BEGINS_WITHIN, self.settled(app))
             .await
             .map_err(|_late| Untold::Unbegun(app.clone()))??;
         // Another controller may have removed it since: that is no failure.
@@ -112,6 +102,19 @@ impl<'a> Joined<'a> {
             return Err(Untold::Unstarted(app.clone(), reason).into());
         }
         Ok(())
+    }
+
+    /// How far `app` of a CFT space came once it is no longer being set up.
+    async fn settled(&self, app: &AppName) -> Result<Progress, NodeError> {
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let meta = Outside::new(&nodes, &ask);
+        loop {
+            let progress = meta.progress(self.name.clone(), app.clone()).await?;
+            if progress != Progress::Starting {
+                return Ok(progress);
+            }
+            tokio::time::sleep(ASKED_EVERY).await;
+        }
     }
 
     /// Tells which versions `app` was given, when, and by whom.
