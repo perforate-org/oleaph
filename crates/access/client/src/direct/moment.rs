@@ -49,6 +49,10 @@ impl<S: Shards> Graph for Moment<'_, S> {
         self.0.vertices(label).await
     }
 
+    async fn count(&self, label: Option<NodeLabel>) -> Result<u64, Error> {
+        self.0.count(label).await
+    }
+
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Error> {
         self.0.indexed(stretches).await?.listing()
     }

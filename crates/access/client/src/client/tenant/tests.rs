@@ -20,7 +20,7 @@ use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::founding::{self, Purpose};
-use oleaph_meta::tenants::{Ask, Phase, Tenants};
+use oleaph_meta::tenants::{Ask, Phase, Taking, Tenants};
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
     Abort, Barred, Deadline, End, KvState, Limit, Span, Version, Window, WriteBatch,
@@ -1027,7 +1027,7 @@ fn a_shard_is_reserved_for_a_space_that_is_on_its_way_there() {
     let refused = ready(steward.rehouse(&name("shop"), WEST));
     assert_eq!(refused, Ok(()), "there already");
     let sharers = Tenants::sharers(town.ledgers.lock()[&DIRECTORY].kv()).unwrap();
-    assert_eq!(sharers, [(EAST, None), (WEST, Some(SHOP))]);
+    assert_eq!(sharers, [(EAST, Taking::Any), (WEST, Taking::Only(SHOP))]);
 }
 
 #[test]

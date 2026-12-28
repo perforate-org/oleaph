@@ -22,6 +22,8 @@ mod daemon;
 mod deploying;
 #[path = "console/doors/edge.rs"]
 mod edge;
+#[path = "../../search/follow/tests/postgres/server.rs"]
+mod elsewhere;
 #[path = "console/doors/engine.rs"]
 mod engine;
 #[path = "console/gql.rs"]
@@ -1751,6 +1753,8 @@ fn conveying(console: &mut Console, shards: usize) {
     assert_eq!(count(&shown), shards, "{shown}");
 }
 
+//= docs/bft.md#read-and-write
+//# Without a charter, reads and writes of the space fail.
 #[test]
 fn a_charter_makes_a_bft_space_clients_are_routed_to() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1817,12 +1821,14 @@ fn a_charter_makes_a_bft_space_clients_are_routed_to() {
     // The node records the space in the meta shard once it leads it.
     console.after("record");
     let uncharted = ["--dir", client_dir, "--peer", &peer, "--space", "ledger"];
-    let (believed, why) = client(&[uncharted.as_slice(), &["get", "a"]].concat());
-    assert!(!believed, "on a region meta's word alone: {why}");
-    assert_eq!(
-        why,
-        "oleaph: ledger is a byzantine fault tolerant space: name its charter with --charter"
-    );
+    for asked in [&["get", "a"][..], &["put", "a", "unchartered"]] {
+        let (believed, why) = client(&[uncharted.as_slice(), asked].concat());
+        assert!(!believed, "on a region meta's word alone: {why}");
+        assert_eq!(
+            why,
+            "oleaph: ledger is a byzantine fault tolerant space: name its charter with --charter"
+        );
+    }
     let wrote = ledger(&["put", "a", "chartered"]);
     assert!(wrote.1.starts_with("committed at"), "{wrote:?}");
     let (read, shown) = ledger(&["get", "a"]);

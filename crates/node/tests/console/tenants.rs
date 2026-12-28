@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
+use super::archive::{rewind, shard_past, tells};
 use super::{
     Console, alone, apart, awaited, client, key_of, once, principal_of, redis, renewal, talk,
 };
@@ -744,6 +745,36 @@ fn a_node_moves_a_space_off_a_shard_that_is_about_to_be_full() {
 }
 
 #[test]
+fn a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty() {
+    let node = tempfile::tempdir().unwrap();
+    let (mut console, charters) = landlord(node.path(), &[], None);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let names = ["shop", "game", "blog"];
+    for name in names {
+        assert!(lodge(node.path(), &charters, &["open", name]).0, "{name}");
+        let put = ask(node.path(), &charters, (name, &["put", "a", name])).1;
+        assert!(put.starts_with("committed at"), "{put}");
+    }
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+    assert_eq!(console.ask("tenant 90 empty 91", 1), "ok", "emptied");
+    let shards = "s91 epoch 0 emptying\ns92 epoch 0 shared";
+    assert_eq!(console.ask("tenant 90 shards", 2), shards);
+
+    let mut shown = String::new();
+    let have_left = console.rounds_within("errand", 2 * SLOW_ROUNDS, |asked| {
+        shown = asked.ask("tenants 90", names.len());
+        shown.matches(" s92 open ").count() == names.len()
+    });
+    assert!(have_left, "{shown}");
+    for name in names {
+        let held = ask(node.path(), &charters, (name, &["get", "a"])).1;
+        assert!(held.starts_with(&format!("a = {name}")), "{held}");
+    }
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared again");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_node_with_no_shared_shard_and_no_charter_has_no_errands_nor_records() {
     let dir = tempfile::tempdir().unwrap();
     let args = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
@@ -818,4 +849,57 @@ fn renew(console: &mut Console, dir: &Path, shard: u64) {
     let changed = console.ask(&format!("change {file}"), 1);
     let on = format!("ok: s{shard} goes on in epoch 1");
     assert_eq!(changed, on, "changed");
+}
+
+#[test]
+fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
+    let [node, states] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let rules = ("steward OWN", "100 0");
+    let more = ["--archive", archive, "--founding", "1"];
+    let (mut console, charters, _args) = hosting(node.path(), &[], rules, &more);
+    let directory = &charters[..1];
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    for name in ["shop", "game"] {
+        assert!(lodge(node.path(), directory, &["open", name]).0, "{name}");
+        let put = ask(node.path(), directory, (name, &["put", "a", name])).1;
+        assert!(put.starts_with("committed at"), "{put}");
+    }
+    let early = shard_past(&mut console, &[archive], ("s91", ""));
+    let found = console.ask("tenant 90 reserve 2 93 like 91", 1);
+    assert_eq!(found, "ok", "asked");
+    let is_there = console.rounds_within("errand", FOUNDS, |console| {
+        console.ask("tenants 90", 2).contains("game s93 open")
+    });
+    assert!(is_there, "{}", console.ask("tenants 90", 2));
+    let before = shard_past(&mut console, &[archive], ("s91", ""));
+    let then = shard_past(&mut console, &[archive], ("s91", &before));
+    for name in ["shop", "game"] {
+        drop(ask(node.path(), directory, (name, &["put", "a", "pear"])));
+    }
+    for shard in ["s91", "s93"] {
+        let _until = shard_past(&mut console, &[archive], (shard, &then));
+    }
+    assert!(console.quit().is_empty(), "nothing more");
+    // Each as it was, without the other.
+    for (shard, own, other) in [("91", "shop", "93"), ("93", "game", "91")] {
+        let to = states.path().join(shard);
+        let taken = (then.as_str(), to.as_path());
+        let (done, said) = rewind(&[archive], &charters[1], taken, &["--shard", shard]);
+        assert!(done, "{said}");
+        assert!(said.starts_with(&format!("# s{shard} as it was")), "{said}");
+        assert!(!said.contains(&format!("s{other}")), "{said}");
+        assert!(tells(&to, own), "{shard} holds what it held");
+        assert!(!tells(&to, "pear"), "{shard} holds nothing of later");
+    }
+    let to = states.path().join("none");
+    for (moment, shard, why) in [
+        (&then, "94", "did not know s94 by then"),
+        (&early, "93", "did not know s93 by then"),
+    ] {
+        let taken = (moment.as_str(), to.as_path());
+        let (done, said) = rewind(&[archive], &charters[1], taken, &["--shard", shard]);
+        assert!(!done && said.contains(why), "{said}");
+    }
 }

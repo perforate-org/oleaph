@@ -53,9 +53,8 @@ use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
-use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use oleaph_edge::Entrance;
 use oleaph_storage::Deadline;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -117,17 +116,8 @@ pub async fn serve<W: Watched>(listener: TcpListener, folder: Folder, watched: W
 
 /// Answers each connection to `listener` with `console`.
 async fn accept<W: Watched>(listener: TcpListener, console: Arc<Console<W>>) -> Infallible {
-    loop {
-        let stream = oleaph_doors::next(&listener).await;
-        let console = Arc::clone(&console);
-        let service = service_fn(move |request| respond(Arc::clone(&console), request));
-        drop(tokio::spawn(async move {
-            // A connection that breaks ends; the others go on.
-            let _ended = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
-        }));
-    }
+    let each = move |request| respond(Arc::clone(&console), request);
+    Entrance::plain(listener).each(each).await
 }
 
 /// Measures what `console` watches, `every` so often, and keeps what each

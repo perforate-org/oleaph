@@ -12,15 +12,13 @@ mod faces;
 pub(crate) mod gql;
 pub mod installing;
 pub mod keeping;
-mod names;
 pub mod publishing;
-pub mod standalone;
 pub mod tending;
 pub mod watch;
 
 pub(crate) use self::doors::Scheme;
-use self::doors::Sealed;
-pub use doors::{Doors, Sql};
+use self::doors::{Names, Sealed};
+pub use doors::{Doors, Engine, Indexed, Sql};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -66,7 +64,6 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use self::faces::{Faces, Named};
-use self::names::Names;
 use self::publishing::Records;
 use crate::NodeError;
 use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};

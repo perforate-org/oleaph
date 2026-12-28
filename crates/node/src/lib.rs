@@ -38,7 +38,7 @@ use oleaph_net::{
 };
 
 use crate::client::Publishing;
-use crate::client::standalone::{Engine, Indexed};
+use crate::client::{Engine, Indexed};
 use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
@@ -104,6 +104,12 @@ pub enum NodeError {
     /// The project's settings do not say how to deploy an app.
     #[error(transparent)]
     Unsettled(#[from] args::installation::Unsettled),
+    /// No repository was linked to an app.
+    #[error(transparent)]
+    Unlinked(#[from] client::installing::linking::Unlinked),
+    /// The jobs of a repository cannot be told how to deploy an app.
+    #[error(transparent)]
+    Pipeless(#[from] oleaph_link::Unlinked),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
@@ -477,6 +483,9 @@ async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, 
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
     // A node that serves no clients itself opens many files all the same.
     let _files = oleaph_doors::widen();
+    if let Some(most) = settings.connections_each() {
+        oleaph_doors::allow_each(most);
+    }
     let (secret, _) = secret::load_or_create(settings.dir())?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
@@ -496,7 +505,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut out = tokio::io::stdout();
     let scrapes = shown::metrics::Endpoint::bind(settings.metrics()).await?;
     let engine = match settings.searches() {
-        Some(engine) => Some((TcpListener::bind(engine.listen()).await?, engine.access()?)),
+        Some(engine) => {
+            let listener = TcpListener::bind(engine.listen()).await?;
+            Some((listener, (engine.access()?, engine.sources()?)))
+        }
         None => None,
     };
     let mut commands = match engine {
@@ -558,7 +570,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
     let engine = engine
-        .map(|(listener, access)| {
+        .map(|(listener, serving)| {
             let client = within(&settings, me.clone(), (&store, &server), starts)?;
             let shelf = Indexed::new(
                 client,
@@ -566,7 +578,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 credentials.caller().clone(),
                 indexes.clone(),
             );
-            Ok::<_, NodeError>(Engine::start(listener, shelf, access)?)
+            Ok::<_, NodeError>(Engine::start(listener, shelf, serving)?)
         })
         .transpose()?;
     let turns = Turns::default();

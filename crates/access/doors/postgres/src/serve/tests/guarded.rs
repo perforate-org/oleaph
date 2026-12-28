@@ -331,6 +331,65 @@ fn whoever_may_not_write_everything_holds_no_lock_and_copies_what_they_may() {
 }
 
 #[test]
+fn a_writer_says_who_may_do_what() {
+    over(43, async |server| {
+        let mut writer = let_in(server, 1).await;
+        for (sql, told) in [
+            (
+                "CREATE TABLE note (k INT PRIMARY KEY, owner TEXT)",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "INSERT INTO note VALUES (1, 'you'), (2, 'me')",
+                "INSERT 0 2, idle",
+            ),
+            ("GRANT SELECT ON note TO PUBLIC", "GRANT, idle"),
+            ("REVOKE SELECT ON note FROM PUBLIC", "REVOKE, idle"),
+            ("GRANT SELECT ON never TO PUBLIC", "error 42P01, idle"),
+            ("GRANT SELECT ON note TO someone", "error 42704, idle"),
+            (
+                "GRANT SELECT ON note WHERE owner LIKE 'y%' TO PUBLIC",
+                "error 0A000, idle",
+            ),
+        ] {
+            assert_eq!(writer.sql(sql).await, told, "{sql}");
+        }
+        let mut reader = let_in(server, 2).await;
+        let seen = "SELECT k FROM note";
+        // As where nothing ever had such a label.
+        let none = "gives [k:25], SELECT 0, idle";
+        assert_eq!(reader.sql(seen).await, none);
+        let grant = "GRANT SELECT ON note WHERE owner = 'you' TO PUBLIC";
+        assert_eq!(reader.sql(grant).await, "error 42501, idle");
+        // Nothing is told of its shape as it is prepared.
+        let described = Asks::default().parse("", grant, &[]).describe("S").sync();
+        let shape = writer.told(described).await;
+        assert_eq!(shape, "parsed, takes [], gives nothing, idle");
+
+        assert_eq!(writer.sql("BEGIN").await, "BEGIN, within");
+        assert_eq!(writer.sql(grant).await, "GRANT, within");
+        assert_eq!(reader.sql(seen).await, none);
+        assert_eq!(writer.sql("COMMIT").await, "COMMIT, idle");
+        let one = "gives [k:23], (1), SELECT 1, idle";
+        assert_eq!(reader.sql(seen).await, one);
+        let may = "SELECT has_table_privilege('note', 'SELECT') AS s, \
+                   has_table_privilege('note', 'DELETE') AS d";
+        let rights = reader.sql(may).await;
+        assert_eq!(rights, "gives [s:16 d:16], (t f), SELECT 1, idle");
+        let policies = "SELECT qual FROM pg_policies";
+        let told = writer.sql(policies).await;
+        assert_eq!(
+            told,
+            "gives [qual:25], ((owner = 'you'::text)), SELECT 1, idle"
+        );
+        assert_eq!(
+            reader.sql(policies).await,
+            "gives [qual:25], SELECT 0, idle"
+        );
+    });
+}
+
+#[test]
 fn a_transaction_tells_of_no_time_when_one_saw_something_else() {
     over(36, async |server| {
         let mut writer = let_in(server, 1).await;

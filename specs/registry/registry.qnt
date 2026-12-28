@@ -775,6 +775,8 @@ module registry {
     | Pledge(_) => Set()
   }
 
+  //= docs/bft.md#record-something
+  //# A record with a serial replaces the last one only if its serial is higher.
   /// No word of an operator's, and no set of requirements, is played
   /// again: each has a greater serial than every one of its kind
   /// recorded before it.
@@ -810,6 +812,9 @@ module registry {
     | Pledge(_) => Set()
   }
 
+  //= docs/bft.md#requirements
+  //# A committee that does not meet it is not recorded, except when the same
+  //# members only change their keys.
   /// Every committee seated meets what the registry required when its
   /// members were seated.
   val required: bool = log.keys().forall(i =>
@@ -820,6 +825,11 @@ module registry {
       meets(before.requirements, members),
     }))
 
+  //= docs/bft.md#start-a-committee
+  //# The last word of a `member` line is the operator, who can have only one
+  //# seat.
+  //= docs/bft.md#record-something
+  //# Only recorded nodes can sit on a committee, one for each operator.
   /// Every committee seats one node of each operator, and each shard's
   /// epochs run on one at a time from 0.
   val chained: bool = now.committees.keys().forall(s =>
@@ -845,6 +855,9 @@ module registry {
       | Pledge(_) => Set()
     }
 
+  //= docs/bft.md#replacing-members-automatically
+  //# A member that lost its vote key gets its seat back through the key it
+  //# posted to the registry.
   /// A committee seats a node that was no member, or lost its key, under
   /// one it pledged,
   /// and no two do under the same one.
@@ -854,6 +867,8 @@ module registry {
       log.keys().forall(j => j < i implies not(takenUp(j, n).contains(k))),
     })))
 
+  //= docs/bft.md#replacing-members-automatically
+  //# endorse the change, and carry it out once a quorum agrees
   /// What a record rests on: a committee with no more than `f` faulty
   /// members had a correct member consent; a mix had its space's
   /// operator consent, and a region its operator, unless that operator
