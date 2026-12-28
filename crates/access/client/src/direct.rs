@@ -1474,16 +1474,16 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// What `call`, across shards, replied when it was delivered before, as
-    /// the shard of its first key tells: `None` when it delivers no
-    /// message, or that shard tells of no such reply. And what that shard's
+    /// What `call`, across shards, replied when it was made before, as the
+    /// shard of its first key tells: `None` when it is not one that runs
+    /// once, or that shard tells of no such reply. And what that shard's
     /// clock shows as it tells.
     async fn recall(
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Option<(Interpreted, Deadline)>, Error> {
-        if call.delivery().is_none() {
+        if call.cause().is_none() {
             return Ok(None);
         }
         let shard = self.locate(space, &call.home())?;

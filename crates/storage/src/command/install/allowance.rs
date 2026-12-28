@@ -175,6 +175,13 @@ impl Allowance {
         Self { read_fuel, ..self }
     }
 
+    /// What a call that only reads may use: the same, but with
+    /// [`read_fuel`](Self::read_fuel) to run.
+    #[must_use]
+    pub(crate) const fn of_read(self) -> Self {
+        self.burning(self.read_fuel.fuel())
+    }
+
     /// The same, but for `heap` to hold.
     #[must_use]
     pub const fn holding(self, heap: Heap) -> Self {

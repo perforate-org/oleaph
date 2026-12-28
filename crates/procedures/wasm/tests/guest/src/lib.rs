@@ -585,6 +585,7 @@ impl Procedures for Guest {
                 Caller::Principal(principal) => {
                     [b"principal ".as_slice(), principal.as_bytes()].concat()
                 }
+                Caller::Daemon(name) => [b"daemon ".as_slice(), name.as_bytes()].concat(),
                 Caller::Shard => b"shard".to_vec(),
                 _ => b"other".to_vec(),
             }),

@@ -215,30 +215,21 @@ impl<'a> Before<'a> {
         Some(((*version, value(self.rows, last)), rest))
     }
 
-    /// As [`Before::split_last`], where the row after the last, if it is in
-    /// `later`, is the last of those: what it wrote is at hand.
-    fn split_last_after(self, later: &[Row<'a>]) -> Option<(Row<'a>, Self)> {
-        let Some((_, next)) = later.last() else {
-            return self.split_last();
-        };
-        let last = self.count.checked_sub(1)?;
-        let (version, kept) = self.rows.get(last)?;
-        let rest = Self {
-            rows: self.rows,
-            count: last,
-        };
-        Some(((*version, kept.value(next.as_deref())), rest))
-    }
-
     /// Those later than `known`, or all of them, oldest first.
     pub(in crate::state) fn after(self, known: Option<Version>) -> Vec<Row<'a>> {
-        let mut later = Vec::new();
-        let mut rest = self;
-        while let Some((last, before)) = rest.split_last_after(&later)
-            && Some(last.0) > known
+        let mut later: Vec<Row<'a>> = Vec::new();
+        let own = self.rows.iter().enumerate().take(self.count);
+        for (index, (version, kept)) in own
+            .rev()
+            .take_while(|(_, (version, _))| Some(*version) > known)
         {
-            later.push(last);
-            rest = before;
+            // What a patched row is made out of, the next, is at hand, but for
+            // the last.
+            let wrote = match later.last() {
+                Some((_, next)) => kept.value(next.as_deref()),
+                None => value(self.rows, index),
+            };
+            later.push((*version, wrote));
         }
         later.reverse();
         later
