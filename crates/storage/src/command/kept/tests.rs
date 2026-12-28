@@ -1,14 +1,18 @@
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cohort::{Cohort, Share};
 use oleaph_graph::EdgeIntents;
 use proptest::prelude::*;
 
 use super::Procedures;
 use super::bucket::BucketName;
+use super::shadow::Shadowing;
 use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
+use crate::command::call::Call;
 use crate::command::install::{
-    Allowance, AppName, Bodies, Curb, Editions, Fuel, Heap, Install, ReadFuel, Searchable,
+    Allowance, AppName, Bodies, Candidate, Curb, Editions, Fuel, Heap, Install, ReadFuel,
+    Searchable,
 };
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
@@ -180,7 +184,7 @@ fn a_shard_allows_what_was_installed_last() {
     let mut reader = Reader::new(&out);
     assert_eq!(Procedures::decode(&mut reader), Ok(procedures.clone()));
     assert!(reader.finish().is_ok());
-    let call = crate::command::call::Call::procedure(
+    let call = Call::procedure(
         Digest::component(b"x"),
         b"p".to_vec(),
         Vec::new(),
@@ -204,6 +208,19 @@ fn messages_taken_split_with_the_keys_of_their_calls() {
     let recalled = |half: &Procedures| [1, 2].map(|id| half.received.recall(delivery(id)));
     assert_eq!(recalled(&low), [taken.clone(), None], "below the split");
     assert_eq!(recalled(&high), [None, taken], "from it on");
+}
+
+#[test]
+fn what_is_to_be_tried_stays_where_it_was_answered() {
+    let mut low = Procedures::default();
+    let two = Candidate::new(Digest::component(b"two"), Cohort::new(3, Share::NOBODY));
+    let shop: AppName = "shop".parse().unwrap();
+    let call = Call::app(shop.clone(), Vec::new(), Vec::new(), Vec::new());
+    let asked = Shadowing::new(two, &call, Deadline::from_millis(5_000));
+    low.shadows.offer(&shop, asked);
+    let high = low.split_off(b"m", Usage::EMPTY);
+    assert!(high.shadowing().is_none(), "it has other keys");
+    assert!(low.shadowing().is_some());
 }
 
 #[test]

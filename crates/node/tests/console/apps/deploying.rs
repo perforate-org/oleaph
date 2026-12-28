@@ -184,13 +184,21 @@ fn a_controller_deploys_on_a_bft_space() {
     console.after("record");
     let console = RefCell::new(console);
     let on = |command: &str, rest: &[&str]| on_ledger((command, afar.path(), &charter), rest);
+    let deploy = |rest: &[&str]| {
+        let afar = afar.path().to_str().unwrap();
+        let joins = ["site", "--dir", afar, "--charter", &charter];
+        let named = ["--space", "ledger"];
+        once("deploy", &[joins.as_slice(), &named, rest].concat())
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let _script = built(folder.path(), GUEST, "// one");
+    let (done, why) = deploy(&["--gradual", "--from", folder.path().to_str().unwrap()]);
+    assert!(
+        !done && why.contains("everybody gets a version of its apps at once"),
+        "{why}"
+    );
     deploys(
-        |rest| {
-            let afar = afar.path().to_str().unwrap();
-            let joins = ["site", "--dir", afar, "--charter", &charter];
-            let named = ["--space", "ledger"];
-            once("deploy", &[joins.as_slice(), &named, rest].concat())
-        },
+        deploy,
         |target, answer| {
             let site = (addr.as_str(), "/ledger/site");
             answers(&mut console.borrow_mut(), "send", site, (target, answer));

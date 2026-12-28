@@ -172,6 +172,12 @@ async fn left(
     }
 }
 
+/// The name of [`FILE`], on a page that a node may keep for a minute.
+async fn page() -> impl axum::response::IntoResponse {
+    let keeps = [("cdn-cache-control", "max-age=60")];
+    (keeps, std::hint::black_box(FILE))
+}
+
 #[wstd_axum::http_server]
 fn main() -> Router {
     Router::new()
@@ -270,6 +276,7 @@ fn main() -> Router {
             }),
         )
         .route("/left/{name}", get(left))
+        .route("/page", get(page))
         .route("/full", get(|| async { vec![b'x'; 1 << 20] }))
         .route("/big", get(|| async { vec![b'x'; 2 << 20] }))
         .route(

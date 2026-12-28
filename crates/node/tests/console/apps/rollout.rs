@@ -11,19 +11,25 @@ use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
 /// Those who use the app.
 const PEOPLE: usize = 24;
 
-/// Whether the person `named` gets [`WEB_GUEST`] of the site at `addr`, which
-/// greets them, and not [`GUEST`], which knows no such page.
-fn is_greeted(addr: &str, named: usize) -> bool {
+/// What the site at `addr` answers the person `named` who visits `page`.
+fn visit(addr: &str, page: &str, named: usize) -> String {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     write!(
         stream,
-        "GET /default/site/ HTTP/1.1\r\nhost: oleaph\r\nconnection: close\r\n\
+        "GET /default/site/{page} HTTP/1.1\r\nhost: oleaph\r\nconnection: close\r\n\
          cookie: oleaph-person=p{named}\r\n\r\n"
     )
     .unwrap();
     let mut response = String::new();
     let _read = stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+/// Whether the person `named` gets [`WEB_GUEST`] of the site at `addr`, which
+/// greets them, and not [`GUEST`], which knows no such page.
+fn is_greeted(addr: &str, named: usize) -> bool {
+    let response = visit(addr, "", named);
     response.starts_with("HTTP/1.1 200 ") && response.ends_with("\r\n\r\nhello")
 }
 
@@ -192,6 +198,27 @@ fn some_people_get_a_version_before_everybody_does() {
         "{told:?}"
     );
     assert!(told[0].contains(" rollout "), "nobody did that: {told:?}");
+    site.quits();
+}
+
+#[test]
+fn pages_are_kept_for_whoever_gets_the_version_that_drew_them() {
+    let mut site = Site::new();
+    let _first = site.deploys(WEB_GUEST);
+    let _all = site.greeted(|count| count == PEOPLE);
+    let other = site.afar.dir.path().join("other");
+    patched(b"the-file-of-one", b"the-file-of-two", &other);
+    let _begun = site.deploys(other.to_str().unwrap());
+    site.goes_on();
+    for version in ["the-file-of-one", "the-file-of-two"] {
+        let kept = site.console.rounds_until("keep", |_| {
+            (0..PEOPLE).any(|person| {
+                let page = visit(&site.web, "page", person);
+                page.ends_with(version) && page.contains("cache-status: oleaph; hit\r\n")
+            })
+        });
+        assert!(kept, "{version}");
+    }
     site.quits();
 }
 
