@@ -24,6 +24,8 @@ pub struct Clause {
     written: String,
     /// The columns that it reads, by the names that they are variables by.
     reads: Vec<(Name, PropertyId)>,
+    /// The enumerated types that it names.
+    types: Vec<Name>,
 }
 
 impl Condition {
@@ -70,7 +72,18 @@ impl Clause {
             says,
             written,
             reads,
+            types: Vec::new(),
         }
+    }
+
+    /// It, which names the enumerated types `types`.
+    pub(crate) fn typed(self, types: Vec<Name>) -> Self {
+        Self { types, ..self }
+    }
+
+    /// Whether it names the enumerated type called `name`.
+    pub(super) fn is_typed_by(&self, name: &Name) -> bool {
+        self.types.iter().any(|of| of.is_same(name))
     }
 
     /// It in SQL, as it was declared.
@@ -96,7 +109,8 @@ impl Clause {
         (&self.says, reads.collect())
     }
 
-    /// Appends `says | written | reads u32 (name | property u16)*`.
+    /// Appends `says | written | reads u32 (name | property u16)* | types u32
+    /// name*`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.says.encode(out)?;
         put_bytes(out, self.written.as_bytes())?;
@@ -105,7 +119,8 @@ impl Clause {
             name.encode(out)?;
             out.extend_from_slice(&property.get().to_le_bytes());
         }
-        Ok(())
+        put_count(out, self.types.len())?;
+        self.types.iter().try_for_each(|of| of.encode(out))
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
@@ -114,8 +129,11 @@ impl Clause {
         let written = text(reader)?.to_owned();
         let reads = (0..reader.read::<u32>()?)
             .map(|_| Ok((Name::decode(reader)?, PropertyId::new(reader.read()?))));
+        let reads = reads.collect::<Result<_, DecodeError>>()?;
+        let types = (0..reader.read::<u32>()?).map(|_| Name::decode(reader));
         Ok(Self {
-            reads: reads.collect::<Result<_, DecodeError>>()?,
+            types: types.collect::<Result<_, _>>()?,
+            reads,
             says,
             written,
         })

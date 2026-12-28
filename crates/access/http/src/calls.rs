@@ -1,0 +1,8 @@
+//! Calls that reach no server of this crate: those that an app makes of other
+//! servers, and those that a client at hand makes of an app.
+
+mod inside;
+mod outcall;
+
+pub use self::inside::Inside;
+pub use self::outcall::{Sender, Unmade, is_public};

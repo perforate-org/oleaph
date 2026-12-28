@@ -32,22 +32,23 @@ structure Bounds where
   /-- The wait outlasts what it is for. -/
   long : 2 * delivery + work < wait
 
-/-- What happens from one moment to the next. -/
-inductive Moves (faulty : Fin K.n → Bool) (S : State K B) : State K B → Prop
-  | rest : Moves faulty S S
-  | step {T : State K B} (step : Step C faulty S T) : Moves faulty S T
+/-- What happens from moment `i` to the next. -/
+inductive Moves (faulty : Fin K.n → Bool) (S : Nat → State K B) (i : Nat) : State K B → Prop
+  | rest : Moves faulty S i (S i)
+  | step {T : State K B} (step : Step C faulty (S i) T) : Moves faulty S i T
   /-- Member `v`, too far behind to be sent every block, takes over what `w`
-  decided. The code asks `f + 1` members for it (`specs/dag`, `leap`). -/
-  | over (v w : Fin K.n) (honest : faulty w = false)
-      (behind : (S.members v).decided.length ≤ (S.members w).decided.length) :
-      Moves faulty S (S.set v { S.members v with toLedger := (S.members w).toLedger })
+  had decided by some moment. The code asks `f + 1` members for it
+  (`specs/dag`, `leap`). -/
+  | over (v w : Fin K.n) (honest : faulty w = false) (j : Nat) (past : j ≤ i)
+      (behind : ((S i).members v).decided.length ≤ ((S j).members w).decided.length) :
+      Moves faulty S i ((S i).set v { (S i).members v with toLedger := ((S j).members w).toLedger })
 
 /-- An endless run: the state at each moment, and the clock. At most `f`
 members lie. -/
 structure Unfolds (faulty : Fin K.n → Bool) (S : Nat → State K B) (clock : Nat → Nat) : Prop where
   few : count faulty ≤ K.f
   start : ∃ first, Start C first (S 0)
-  moves : ∀ i, Moves C faulty (S i) (S (i + 1))
+  moves : ∀ i, Moves C faulty S i (S (i + 1))
   /-- Any number of things happen in a tick. -/
   ticks : ∀ i, clock (i + 1) = clock i ∨ clock (i + 1) = clock i + 1
   passes : ∀ t, ∃ i, t ≤ clock i

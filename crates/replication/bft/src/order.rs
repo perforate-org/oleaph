@@ -20,6 +20,7 @@ mod division;
 mod docket;
 mod founding;
 mod reshaping;
+mod word;
 
 pub use addressee::{Addressee, LINGER};
 pub use conveyance::Conveyance;
@@ -29,6 +30,7 @@ pub use docket::Docket;
 pub(crate) use docket::{Asked, Gist, Illegible};
 pub use founding::Founding;
 pub use reshaping::{Consented, Reshaping};
+pub(crate) use word::{Place, Word};
 
 /// What one command of a block asks: a command for the shard, alone or
 /// with the grounds for it, the change of committee that ends the epoch,
@@ -68,13 +70,13 @@ pub enum Order {
     /// and believes the next from then on.
     Succeed(Vec<u8>),
     /// One member's endorsement of a committee change. The core gathers
-    /// the endorsements of the decided blocks, each member's latest, and
-    /// once a quorum endorse one change, offers the change, with their
+    /// the endorsements of the decided blocks, each member's last few, and
+    /// once a quorum endorsed one change, offers the change, with their
     /// signatures, as a [`Order::Change`].
     Endorse(Change, Endorsement),
     /// One member's endorsement of a split of the shard's span, or of a
     /// handover of its keys. The core gathers them as it gathers
-    /// endorsements of a change, each member's latest of either, for
+    /// endorsements of a change, each member's last few of either, for
     /// whoever records it in the registry.
     Reshape(Reshaping, Endorsement),
     /// One step of an import of keys into the shard, as its sender
