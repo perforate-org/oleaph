@@ -558,7 +558,7 @@ fn an_app_reads_the_format_from_before_and_writes_its_newest() {
     let held = state
         .get(&waits.key(&"ann".to_owned()))
         .unwrap_or_else(|never| match never {})
-        .map(std::borrow::Cow::into_owned);
+        .map(Cow::into_owned);
     assert_eq!(held.as_deref(), Some(b"\xC1\x0212000".as_slice()));
 }
 
