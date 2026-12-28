@@ -10,7 +10,8 @@ cd "$(dirname "$0")"
 
 step() { printf '\n### %s\n' "$*"; }
 
-theorems=(Dag.agreement Dag.ordered Dag.votes_bind Dag.stands Dag.Examples.commits)
+theorems=(Dag.agreement Dag.ordered Dag.votes_bind Dag.stands Dag.Examples.commits
+  Dag.Shard.one_ledger Dag.Shard.ledger_stands Dag.Shard.one_end Dag.Examples.goes_on)
 
 step "the proofs"
 lake build --wfail Dag replay
@@ -47,8 +48,17 @@ variants=(
   "Protocol|a sub-DAG takes the blocks under the floor|s{ && above C b x && !done x}{ && !done x}"
   "Protocol|keeps no blocks under what it committed|s{last < r \+ 2 \* K\.depth}{last ≤ r}"
   "Run|an honest member makes two blocks a round|s{C\.round c < C\.round b\) ∧}{C.round c ≤ C.round b) ∧}"
-  "Run|an honest member's block does not come after its last|s{C\.author c = C\.author b → C\.round c ≤ C\.round q\)}{C.author c = C.author b → True)}"
+  "Run|an honest member's block does not come after its last|s{C\.author c = C\.author b → C\.round c ≤ C\.round q\n}{C.author c = C.author b → True\n}"
   "Run|more lie than the committee tolerates|s{count faulty ≤ K\.f}{count faulty ≤ K.f + 1}"
+  "Epochs|takes blocks in without asking whether its committee went on|s{  w\.checked ∧ \(S\.made}{  (S.made}"
+  "Epochs|goes on in an epoch that ended|s{lasts : H\.ended [^\n]*= false}{lasts : True}"
+  "Epochs|goes on to the next epoch from where the last did not end|s{over : H\.ended [^\n]*= true}{over : True}"
+  "Epochs|believes fewer than a quorum about a state|s{(def Vouched.*?)quorum ≤}{\$1f ≤}s"
+  "Epochs|believes fewer than a quorum that nobody went on|s{(def Stays.*?)quorum ≤}{\$1f ≤}s"
+  "Epochs|takes over a state it is past|s{behind : [^\n]*length\)}{behind : True)}"
+  "Epochs|a thief has the keys once f members went on|s{f < count Q}{f ≤ count Q}"
+  "Epochs|a thief has the keys before the checks lapsed|s{→ ¬ \(S\.nodes n\)\.checked}{→ True}"
+  "Epochs|a committee hands over to one with more loose seats than it tolerates|s{\(committee \(e \+\+ \[L\]\)\)\.f}{(committee (e ++ [L])).f + 1}"
 )
 
 scratch="$(mktemp -d)"
@@ -67,7 +77,7 @@ try() {
     echo "variant changes nothing: $what"
     return 1
   fi
-  if ! lake build Dag.Run > log 2>&1; then
+  if ! lake build Dag.Epochs > log 2>&1; then
     cat log
     echo "variant does not read: $what"
     return 1

@@ -222,11 +222,15 @@ impl Cluster {
             .zip(&dirs)
             .map(|(node, dir)| open(dir, node, &net, shape));
         let replicas = replicas.collect();
-        Self {
+        let cluster = Self {
             dirs,
             replicas,
             net,
-        }
+        };
+        // They ask one another whether they went on.
+        cluster.carry();
+        cluster.net.sent.lock().clear();
+        cluster
     }
 
     /// The cluster after every member stopped and started again from
@@ -1186,7 +1190,8 @@ fn a_replica_that_awaits_the_state_of_its_shard_takes_what_the_others_kept() {
     drop(issued);
     let sent = cluster.net.flights.lock().clone();
     let asks = |(from, _, message): &(NodeId, NodeId, Message)| {
-        from.get() == 4 && !matches!(message, Message::Awaits)
+        let checks = matches!(message, Message::Asks(..) | Message::Stays(_));
+        from.get() == 4 && !checks && !matches!(message, Message::Awaits)
     };
     assert!(!sent.iter().any(asks), "it makes no block and names none");
     cluster.replicas[3] = awaiting;
