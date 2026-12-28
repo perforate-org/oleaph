@@ -25,7 +25,7 @@ use crate::args::installation::steering::Steer;
 use crate::args::installation::{Inquiry, Untold};
 use crate::args::{Installing, Joining};
 use crate::chores::install::asked::publishers;
-use crate::chores::install::versions::{listed, naming, rolled};
+use crate::chores::install::versions::{listed, naming, steered};
 use crate::chores::install::{Unrecorded, enlisted, recounted, told};
 use crate::space::KEPT_EVERY;
 
@@ -96,9 +96,11 @@ impl<'a> Joined<'a> {
         self.is_gradual()?;
         let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
         let meta = Outside::new(&nodes, &ask);
-        let send = async |steering| meta.steer(self.name.clone(), app.clone(), steering).await;
-        let rolling = Box::pin(steer.ask(send)).await?;
-        Ok(rolled((self.name, app), rolling)?)
+        let send = async |steering| {
+            let asked = meta.steer(self.name.clone(), app.clone(), steering);
+            asked.await.map_err(NodeError::from)
+        };
+        Box::pin(steered((self.name, app), steer, send)).await
     }
 
     /// That some people can get a version of its apps before everybody does.
