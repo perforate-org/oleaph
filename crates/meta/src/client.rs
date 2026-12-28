@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::time::SystemTime;
 
 use oleaph_consensus::{NodeId, Replicated, Transaction};
 use oleaph_jobs::PublisherId;
@@ -12,8 +13,9 @@ use oleaph_wal::Protection;
 use crate::apps::Spending;
 use crate::apps::bodies::{self, Consignment, Weighed};
 use crate::apps::controllers::{self, Controllers, Installer, Leave};
-use crate::apps::publications::{self, Due, Publication, Published, Standing};
+use crate::apps::publications::{self, Due, Publication, Published, Standing, seconds};
 use crate::apps::publishers::{self, Enrolled, Enrolling, Entry};
+use crate::apps::stand_ins::{self, Tenure};
 use crate::apps::{self, Installing};
 use crate::nodes::announcement::Announcement;
 use crate::nodes::keepers::{LAYOUTS, Layouts};
@@ -308,7 +310,8 @@ pub(crate) async fn install_as(
     installer: Installer<'_>,
 ) -> Result<Installing> {
     if let Some(version) = Consignment::version(install) {
-        let send = |sent| async move { deliver(meta, name, &sent, installer).await };
+        let by = (installer, seconds(SystemTime::now()));
+        let send = |sent| async move { deliver(meta, name, &sent, by).await };
         let fetch = |digest| part(meta, name, digest, installer);
         return Consignment::deliver(version, send, fetch).await;
     }
@@ -339,23 +342,23 @@ async fn try_install(
 }
 
 /// Has the shards of the space called `name` install the version
-/// `consignment` names, for `installer`, through `meta`, the meta shard's
-/// leader: once its parts lie in the records or in the consignment, and
+/// `consignment` names, for `installer` at `now`, through `meta`, the meta
+/// shard's leader: once its parts lie in the records or in the consignment, and
 /// [`Installing::Lacking`] says which do not.
 pub(crate) async fn deliver(
     meta: &impl Replicated,
     name: &SpaceName,
     consignment: &Consignment,
-    installer: Installer<'_>,
+    by: (Installer<'_>, u64),
 ) -> Result<Installing> {
-    retried(|| try_deliver(meta, name, consignment, installer)).await
+    retried(|| try_deliver(meta, name, consignment, by)).await
 }
 
 async fn try_deliver(
     meta: &impl Replicated,
     name: &SpaceName,
     consignment: &Consignment,
-    installer: Installer<'_>,
+    (installer, now): (Installer<'_>, u64),
 ) -> Result<Installing> {
     let mut txn = meta.begin().await?;
     let space = match installable(&mut txn, name)? {
@@ -376,11 +379,11 @@ async fn try_deliver(
     for (digest, part) in &fresh {
         retried(|| keep_part(meta, *digest, part)).await?;
     }
-    if !consignment.record(&mut txn, space.id())? {
-        return Ok(Installing::Unkept(space));
+    let came = consignment.record(&mut txn, space, (Tenure::Own, now))?;
+    if matches!(came, Installing::Installed(_)) {
+        let _version = txn.commit().await?;
     }
-    let _version = txn.commit().await?;
-    Ok(Installing::Installed(space))
+    Ok(came)
 }
 
 /// Puts the version that `publication` brings in place in the space called
@@ -411,11 +414,18 @@ async fn try_publish(
         Err(other) => return Ok(Published::Installing(other)),
     };
     let id = space.id();
-    if let Due::Settled(published) = publications::redeem(&mut txn, space, publication, now)? {
-        return Ok(published);
-    }
+    let placed = Published::Installing(Installing::Installed(space));
+    let (consignment, tenure) = match publications::redeem(&mut txn, space, publication, now)? {
+        Due::Settled(published) => return Ok(published),
+        Due::Closing(app) => {
+            stand_ins::close(&mut txn, id, &app, now)?;
+            publications::spend(&mut txn, id, publication)?;
+            let _version = txn.commit().await?;
+            return Ok(placed);
+        }
+        Due::Placing(consignment, tenure) => (consignment, tenure),
+    };
     let sizes = apps::sizes(&mut txn, id)?;
-    let consignment = publications::version(publication);
     let fresh = match consignment.weigh(&mut txn, id, &sizes)? {
         Weighed::Fit(fresh) => fresh,
         Weighed::Lacking(parts) => {
@@ -431,12 +441,12 @@ async fn try_publish(
     for (digest, part) in &fresh {
         retried(|| keep_part(meta, *digest, part)).await?;
     }
-    if !consignment.record(&mut txn, id)? {
-        return Ok(Published::Installing(Installing::Unkept(space)));
+    let came = consignment.record(&mut txn, space, (tenure, now))?;
+    if matches!(came, Installing::Installed(_)) {
+        publications::spend(&mut txn, id, publication)?;
+        let _version = txn.commit().await?;
     }
-    publications::spend(&mut txn, id, publication)?;
-    let _version = txn.commit().await?;
-    Ok(Published::Installing(Installing::Installed(space)))
+    Ok(Published::Installing(came))
 }
 
 /// The publisher `id` of the space called `name` as it stands, if it is one,

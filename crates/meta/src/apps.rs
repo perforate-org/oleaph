@@ -51,6 +51,7 @@ use oleaph_storage::{
 use self::spending::{
     SPENT, SPENT_END, WINDOWS, WINDOWS_END, Window, spent_by, spent_of, window_key,
 };
+use self::stand_ins::{Leaving, STANDS, STANDS_END};
 use crate::Unread;
 use crate::space::{Space, SpaceName};
 
@@ -59,6 +60,7 @@ pub(crate) mod controllers;
 pub(crate) mod publications;
 pub(crate) mod publishers;
 pub(crate) mod spending;
+pub(crate) mod stand_ins;
 
 pub(crate) use spending::spend;
 pub use spending::{Day, Spending};
@@ -132,6 +134,9 @@ pub(crate) struct Apps {
     spent: BTreeMap<SpaceId, BTreeMap<AppName, Spent>>,
     /// What each app with limits may spend, and the window of its day.
     limits: BTreeMap<SpaceId, BTreeMap<AppName, (Limits, Window)>>,
+    /// Until when each stand-in for a pull request lasts, in seconds since
+    /// 1970.
+    stands: BTreeMap<SpaceId, BTreeMap<AppName, u64>>,
 }
 
 impl Apps {
@@ -139,6 +144,22 @@ impl Apps {
     /// kept, by name.
     pub(crate) fn of(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.installed.get(&space).into_iter().flatten()
+    }
+
+    /// The apps of `space` that stood in for another one for a pull request and
+    /// are to leave its shards at `now`, in seconds since 1970, by name.
+    pub(crate) fn leaving(
+        &self,
+        space: SpaceId,
+        now: u64,
+    ) -> impl Iterator<Item = (&AppName, Leaving)> {
+        let installed = self.installed.get(&space);
+        let is_there = move |app: &AppName| installed.is_some_and(|apps| apps.contains_key(app));
+        let stands = self.stands.get(&space).into_iter().flatten();
+        stands.filter_map(move |(app, until)| {
+            let removed = (!is_there(app)).then_some(Leaving::Erased);
+            Some((app, stand_ins::leaving(*until, now).or(removed)?))
+        })
     }
 
     /// Who may write `space`: [`Writers::Anyone`] unless the operator
@@ -321,6 +342,12 @@ impl Apps {
                 *window = Window::decode(&value)?;
             }
         }
+        for entry in kv.range(Bound::Included(STANDS), Bound::Excluded(STANDS_END)) {
+            let (key, until) = entry.map_err(Unread::Medium)?;
+            let (id, app) = named_in(&key, STANDS)?;
+            let stands = apps.stands.entry(installs(id)?).or_default();
+            let _earlier = stands.insert(app, stand_ins::read(&until)?);
+        }
         Ok(apps)
     }
 
@@ -331,12 +358,14 @@ impl Apps {
     /// u8)* | count u32 | (space u32 | count u32 | (name | grants)*)* |
     /// count u32 | (space u32 | count u32 | (name | fuel u64 | stored
     /// u64)*)* | count u32 | (space u32 | count u32 | (name | limits |
-    /// day u64 | fuel u64)*)*`: the apps of each space that has any, then
+    /// day u64 | fuel u64)*)* | count u32 | (space u32 | count u32 | (name |
+    /// until u64)*)*`: the apps of each space that has any, then
     /// the spaces only apps write, then the fuel, the fuel of reads, the
     /// memory, the bodies and the destinations of each space that records
     /// them, then the spaces indexed for search, then the grants of each
-    /// app granted any, what each app that spent anything spent, and the
-    /// limits and the window of each app with limits, all in order, the
+    /// app granted any, what each app that spent anything spent, the
+    /// limits and the window of each app with limits, and until when each
+    /// stand-in for a pull request lasts, all in order, the
     /// records of reads, memory and bodies, the destinations, the grants and
     /// the limits as text, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -412,6 +441,15 @@ impl Apps {
                 out.extend_from_slice(&window.encode());
             }
         }
+        put_count(out, self.stands.len())?;
+        for (id, apps) in &self.stands {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            put_count(out, apps.len())?;
+            for (app, until) in apps {
+                put_bytes(out, app.as_str().as_bytes())?;
+                out.extend_from_slice(&until.to_le_bytes());
+            }
+        }
         Ok(())
     }
 
@@ -448,6 +486,7 @@ impl Apps {
             grants: by_space(reader, &installs, |reader| filled(decode_grants(reader)?))?,
             spent: by_space(reader, &installs, |reader| filled(decode_spent(reader)?))?,
             limits: by_space(reader, &installs, |reader| filled(decode_limits(reader)?))?,
+            stands: by_space(reader, &installs, |reader| filled(decode_stands(reader)?))?,
         })
     }
 }
@@ -511,6 +550,20 @@ fn decode_limits(
     Ok(apps)
 }
 
+/// Reads `count u32 | (name | until u64)*` off the front of `reader`, the
+/// names in order.
+fn decode_stands(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, u64>, DecodeError> {
+    let mut apps: BTreeMap<AppName, u64> = BTreeMap::new();
+    for _ in 0..reader.read::<u32>()? {
+        let app = spelled(reader.bytes()?)?;
+        if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
+            return Err(DecodeError::Invalid);
+        }
+        let _new = apps.insert(app, reader.read()?);
+    }
+    Ok(apps)
+}
+
 /// Reads `count u32 | (name | grants)*` off the front of `reader`, the
 /// names in order.
 fn decode_grants(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Grants>, DecodeError> {
@@ -567,6 +620,9 @@ pub enum Installing {
     /// That guards the machines the space is on: the operator says it,
     /// no controller. Nothing changed.
     Reserved(Space),
+    /// The app of that name stands in for another one for a pull request, or
+    /// did lately. Nothing changed.
+    Lent(Space),
 }
 
 const INSTALLED: u8 = 1;
@@ -577,6 +633,7 @@ const UNCONTROLLED: u8 = 5;
 const RESERVED: u8 = 6;
 const LACKING: u8 = 7;
 const UNKEPT: u8 = 8;
+const LENT: u8 = 9;
 
 impl Installing {
     /// Appends
@@ -586,6 +643,7 @@ impl Installing {
     /// 3 unknown bytes(name) | 4 unadmitted bytes(space) unadmitted
     /// 5 uncontrolled bytes(space) | 6 reserved bytes(space)
     /// 7 lacking count u32 lacked* | 8 unkept bytes(space)
+    /// 9 lent bytes(space)
     /// ```
     ///
     /// # Errors
@@ -612,6 +670,7 @@ impl Installing {
             Self::Uncontrolled(space) => (UNCONTROLLED, space),
             Self::Reserved(space) => (RESERVED, space),
             Self::Unkept(space) => (UNKEPT, space),
+            Self::Lent(space) => (LENT, space),
         };
         out.push(tag);
         let mut encoded = Vec::new();
@@ -642,6 +701,7 @@ impl Installing {
             UNCONTROLLED => Self::Uncontrolled(space(reader)?),
             RESERVED => Self::Reserved(space(reader)?),
             UNKEPT => Self::Unkept(space(reader)?),
+            LENT => Self::Lent(space(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -1460,7 +1520,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
                 .collect();
             let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 40][..], &ids, &spaces].concat()
+            [&[0; 40][..], &ids, &spaces, &[0; 4]].concat()
         };
         let read = |ids: &[u32], names: &[&str]| {
             Apps::decode(&mut Reader::new(&limited(ids, names)), installs)
@@ -1502,7 +1562,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
                 .collect();
             let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 36][..], &ids, &spaces, &[0; 4]].concat()
+            [&[0; 36][..], &ids, &spaces, &[0; 8]].concat()
         };
         let read = |ids: &[u32], names: &[&str]| {
             Apps::decode(&mut Reader::new(&spent(ids, names)), installs)
@@ -1670,7 +1730,7 @@ mod tests {
         let fuels = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| fuel(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 8][..], &count, &listed, &[0; 32]].concat()
+            [&[0; 8][..], &count, &listed, &[0; 36]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&fuels(&[2, 3])), installs).is_ok(),
@@ -1690,7 +1750,7 @@ mod tests {
         let places = |ids: &[u32]| {
             let listed: Vec<u8> = ids.iter().flat_map(|id| place(*id)).collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 24][..], &count, &listed, &[0; 16]].concat()
+            [&[0; 24][..], &count, &listed, &[0; 20]].concat()
         };
         assert!(
             Apps::decode(&mut Reader::new(&places(&[2, 3])), installs).is_ok(),
@@ -1712,7 +1772,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &[TEXT]].concat())
                 .collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 28][..], &count, &listed, &[0; 12]].concat()
+            [&[0; 28][..], &count, &listed, &[0; 16]].concat()
         };
         let read = |ids: &[u32]| Apps::decode(&mut Reader::new(&indexed(ids)), installs);
         assert!(read(&[2, 3]).is_ok(), "searchable in order");
@@ -1740,9 +1800,9 @@ mod tests {
             listed.extend_from_slice(&vec![0; after * 4]);
             Apps::decode(&mut Reader::new(&listed), installs)
         };
-        let heaps = |ids: &[u32], text: &str| listing((4, 6), ids, text);
-        let bodies = |ids: &[u32], text: &str| listing((5, 5), ids, text);
-        let read_fuels = |ids: &[u32], text: &str| listing((3, 7), ids, text);
+        let heaps = |ids: &[u32], text: &str| listing((4, 7), ids, text);
+        let bodies = |ids: &[u32], text: &str| listing((5, 6), ids, text);
+        let read_fuels = |ids: &[u32], text: &str| listing((3, 8), ids, text);
         assert!(read_fuels(&[2, 3], "7").is_ok(), "read fuels in order");
         for (ids, text, why) in [
             (&[3, 3][..], "7", "a read fuel twice"),
@@ -1785,7 +1845,7 @@ mod tests {
                 .collect();
             let count = u32::try_from(names.len()).unwrap().to_le_bytes();
             let space = [&1_u32.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
-            [&[0; 32][..], &space, &count, &listed, &[0; 8]].concat()
+            [&[0; 32][..], &space, &count, &listed, &[0; 12]].concat()
         };
         let read = |names: &[&str]| Apps::decode(&mut Reader::new(&granted(names)), installs);
         let apps = read(&["cart", "shop"]).unwrap();
@@ -1803,7 +1863,7 @@ mod tests {
                 .flat_map(|id| [&id.to_le_bytes()[..], &one].concat())
                 .collect();
             let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-            [&[0; 32][..], &count, &listed, &[0; 8]].concat()
+            [&[0; 32][..], &count, &listed, &[0; 12]].concat()
         };
         let spread = |ids: &[u32]| Apps::decode(&mut Reader::new(&spaces(ids)), installs);
         assert!(spread(&[2, 3]).is_ok(), "spaces in order");
@@ -1813,6 +1873,34 @@ mod tests {
             Err(DecodeError::Invalid),
             "spaces out of order"
         );
+    }
+
+    #[test]
+    fn stand_ins_decode_only_with_their_apps_in_order() {
+        let counted = |count: usize| u32::try_from(count).unwrap().to_le_bytes();
+        let one = |name: &str| {
+            let length = counted(name.len());
+            [&length[..], name.as_bytes(), &7_u64.to_le_bytes()].concat()
+        };
+        let read = |ids: &[u32], names: &[&str]| {
+            let listed: Vec<u8> = names.iter().flat_map(|name| one(name)).collect();
+            let count = counted(names.len());
+            let of = |id: &u32| [&id.to_le_bytes()[..], &count, &listed].concat();
+            let spaces: Vec<u8> = ids.iter().flat_map(of).collect();
+            let all = [&[0; 44][..], &counted(ids.len()), &spaces].concat();
+            Apps::decode(&mut Reader::new(&all), installs)
+        };
+        let apps = read(&[2, 3], &["shop-pr-1", "shop-pr-2"]).unwrap();
+        assert_eq!(apps.leaving(SpaceId::new(3), 7).count(), 2, "in order");
+        for (ids, names, why) in [
+            (&[3, 3][..], &["shop-pr-1"][..], "a space twice"),
+            (&[3, 2], &["shop-pr-1"], "spaces out of order"),
+            (&[2], &["shop-pr-1", "shop-pr-1"], "one twice"),
+            (&[2], &["shop-pr-2", "shop-pr-1"], "out of order"),
+            (&[2], &[], "a space without any"),
+        ] {
+            assert_eq!(read(ids, names), Err(DecodeError::Invalid), "{why}");
+        }
     }
 
     #[test]

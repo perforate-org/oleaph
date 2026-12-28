@@ -8,7 +8,7 @@ use crate::{Issuer, Job, Protection, ServiceKey, Token, Trigger, Untrusted, Vouc
 
 mod text;
 
-pub use self::text::BadPublisher;
+pub use self::text::{BadPublisher, BadRight};
 
 /// What a job asks to do with a version of an app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,6 +17,9 @@ pub enum Right {
     /// Put it in the app's stand-in for the pull request with this number,
     /// which has data of its own.
     PullRequest(u64),
+    /// Remove the app's stand-in for the pull request with this number, with
+    /// its data. This is of no version.
+    Closing(u64),
     /// Put it next to the live one, for a controller to make live.
     Candidate,
     /// Make it live.
@@ -109,7 +112,7 @@ impl Source {
             (Self::Environment(meant), Trigger::Branch(_) | Trigger::Tag(_)) => {
                 job.environment() == Some(meant)
             }
-            (_, Trigger::PullRequest(_))
+            (_, Trigger::PullRequest(_) | Trigger::Merged(_))
             | (Self::Branch(_), Trigger::Tag(_))
             | (Self::Tags, Trigger::Branch(_)) => false,
         }
@@ -120,7 +123,9 @@ impl Grant {
     /// Whether what `job` runs is what this is for.
     fn is_for(&self, job: &Job) -> bool {
         match self {
-            Self::PullRequests => matches!(job.trigger(), Trigger::PullRequest(_)),
+            Self::PullRequests => {
+                matches!(job.trigger(), Trigger::PullRequest(_) | Trigger::Merged(_))
+            }
             Self::Candidates(source) | Self::Live(source) => source.runs_in(job),
         }
     }
@@ -128,7 +133,7 @@ impl Grant {
     /// Whether this holds `right`.
     const fn holds(&self, right: Right) -> bool {
         match self {
-            Self::PullRequests => matches!(right, Right::PullRequest(_)),
+            Self::PullRequests => matches!(right, Right::PullRequest(_) | Right::Closing(_)),
             Self::Candidates(_) => matches!(right, Right::Candidate),
             Self::Live(_) => matches!(right, Right::Candidate | Right::Live),
         }
@@ -137,10 +142,14 @@ impl Grant {
 
 /// Whether `job` is known to be of another pull request than `right` names.
 /// Where its service does not say which it is of, the job's word is taken: it
-/// could as well be one of a pull request that its author opened besides.
+/// could as well be one of a pull request that its author opened besides. One
+/// that was merged is over, whichever it was, and has nothing more to put.
 const fn of_another(job: &Job, right: Right) -> bool {
     match (job.trigger(), right) {
-        (Trigger::PullRequest(Some(of)), Right::PullRequest(named)) => *of != named,
+        (Trigger::PullRequest(Some(of)), Right::PullRequest(named) | Right::Closing(named)) => {
+            *of != named
+        }
+        (Trigger::Merged(_), Right::PullRequest(_)) => true,
         _ => false,
     }
 }

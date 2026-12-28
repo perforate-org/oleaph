@@ -14,7 +14,7 @@ use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
 use crate::command::Command;
-use crate::command::install::AppName;
+use crate::command::install::{AppName, Install};
 use crate::command::kept::Procedures;
 use crate::command::script::Graphing;
 use crate::command::script::asked::Published;
@@ -60,6 +60,9 @@ mod transit;
 mod trial;
 mod versions;
 mod view;
+
+/// The most keys that one command erases of an app.
+const MOST_ERASED: usize = 1024;
 
 /// How many bytes `key` and its newest `value` take: none with no value.
 fn taken(key: &[u8], value: Option<&[u8]>) -> u64 {
@@ -573,6 +576,16 @@ impl<M: Keys> KvStateOn<M> {
             Command::Script(script) => return self.run(version, &script, noted),
             Command::Call(call) => return self.call(version, (&call, tried), graph, noted),
             Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
+            Command::Install(Install::Erasure(app)) => {
+                let batch = self.erased(&app)?;
+                if let Some(abort) = self.blocks(&batch) {
+                    return Ok(Outcome::Aborted(abort));
+                }
+                if batch.ops().len() < MOST_ERASED {
+                    self.procedures.install(Install::Erasure(app));
+                }
+                batch
+            }
             Command::Install(install) => {
                 if !self.procedures.meets(&install) {
                     return Ok(Outcome::Aborted(Abort::Uninstalled));
@@ -593,6 +606,18 @@ impl<M: Keys> KvStateOn<M> {
             Command::Graph(_) | Command::Tick => WriteBatch::new(),
         };
         self.write(version, writes, noted)
+    }
+
+    /// What removes the first of the keys that `app` keeps its own.
+    fn erased(&self, app: &AppName) -> Result<WriteBatch, M::Error> {
+        let area = app.area();
+        self.range(Bound::Included(&area), Bound::Unbounded)
+            .take_while(|entry| !matches!(entry, Ok((key, _)) if !key.starts_with(&area)))
+            .take(MOST_ERASED)
+            .try_fold(WriteBatch::new(), |batch, entry| {
+                let (key, _value) = entry?;
+                Ok(batch.delete(key))
+            })
     }
 
     /// Commits `whole` at `version`, unless its transaction was decided

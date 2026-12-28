@@ -1685,6 +1685,7 @@ fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
     assert_ne!(cut_checkpoint(&now, cut), expected, "what changed since");
 }
 
+mod erasure;
 mod expiry;
 mod fielded;
 mod handover;
