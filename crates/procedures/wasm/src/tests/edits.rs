@@ -29,9 +29,11 @@ enum Kind {
     Linked,
     Unlinked,
     Revised,
+    Joined,
+    Numbered,
 }
 
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 9] = [
     Kind::Added,
     Kind::Relabeled,
     Kind::Rewritten,
@@ -39,6 +41,8 @@ const KINDS: [Kind; 7] = [
     Kind::Linked,
     Kind::Unlinked,
     Kind::Revised,
+    Kind::Joined,
+    Kind::Numbered,
 ];
 
 /// The query that makes the changes of the outline that says `all`.
@@ -88,6 +92,12 @@ fn linked(ends: Ends, value: Option<i64>) -> (Kind, Vec<u8>) {
 
 fn removed(vertex: GlobalVertexId) -> (Kind, Vec<u8>) {
     (Kind::Removed, vertex.to_bits().to_le_bytes().to_vec())
+}
+
+/// That `keep` is `other` too.
+fn joined(keep: GlobalVertexId, other: GlobalVertexId) -> (Kind, Vec<u8>) {
+    let both = [keep, other].map(|vertex| vertex.to_bits().to_le_bytes());
+    (Kind::Joined, both.concat())
 }
 
 fn relabeled(vertex: GlobalVertexId, of: &[NodeLabel]) -> (Kind, Vec<u8>) {
@@ -339,6 +349,33 @@ fn a_node_that_goes_by_its_number_takes_what_goes_by_names_with_it() {
     assert_eq!(keys.collect::<Vec<_>>(), left, "no record and no entry");
     let another = outline(&[added(&[robot()], Some(7), &[])]);
     assert_eq!(placed(&told(&mut state, 9, another)).len(), 1, "free again");
+}
+
+#[test]
+fn a_node_that_goes_by_its_number_becomes_another_with_what_goes_by_names() {
+    let mut state = shard(&unique());
+    let robot_seven = added(&[robot()], Some(7), &[]);
+    let query = outline(&[
+        robot_seven.clone(),
+        added(&[], None, &[]),
+        linked(Ends::new(new(0), made(), new(0)), Some(8)),
+    ]);
+    let nodes = placed(&told(&mut state, 2, query));
+    let [other, keep] = nodes[..] else {
+        panic!("{nodes:?}");
+    };
+    let join = outline(&[joined(keep, other)]);
+    assert_eq!(told(&mut state, 3, join.clone()), b"[]");
+    let [number] = between(&mut state, 4, kept(Ends::new(keep, made(), keep)))[..] else {
+        panic!("one edge");
+    };
+    let of = [(keep, u64::MAX), (other, u64::MAX), (keep, number)];
+    let (node, edge) = (record(Some(7)), record(Some(8)));
+    let kept_now = format!("[Some({node:?}), None, Some({edge:?})]");
+    assert_eq!(told(&mut state, 5, records(&of)), kept_now.into_bytes());
+    let again = told(&mut state, 6, outline(&[robot_seven]));
+    assert_eq!(again, b"taken", "its entry in the index is the other's");
+    assert_eq!(told(&mut state, 7, join), b"missing");
 }
 
 #[test]

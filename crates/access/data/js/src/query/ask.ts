@@ -8,6 +8,7 @@ import { type Reader, Writer } from "../frame.ts";
 import type { NodeId } from "../node.ts";
 import * as t from "./column.ts";
 import { type QueryResult, readResult } from "./result.ts";
+import { putSubGraph, type SubGraphOptions } from "./sub-graph.ts";
 import { putParameter, putRecord, type QueryParameter } from "./value.ts";
 
 /** Something to ask: the `frame` that does, and what `read` makes of the answer. */
@@ -35,6 +36,15 @@ export type Direction = "out" | "in" | "both";
 /** Which edges of a node: those of any label unless one is given, and `"out"`. */
 export type EdgeOptions = { readonly label?: string; readonly direction?: Direction };
 
+/** What is asked of a new edge beside what it is. */
+export type NewEdgeOptions = {
+  /**
+   * Whether the edge must close no cycle of edges of its label: it fails
+   * then as `"constraint-violation"`. A folder is in no folder of its own.
+   */
+  readonly acyclic?: boolean;
+};
+
 const WAYS = { out: 0, in: 1, both: 2 } as const satisfies Record<Direction, number>;
 
 const Tag = {
@@ -53,6 +63,10 @@ const Tag = {
   linked: 12,
   follow: 13,
   sql: 14,
+  shortest: 15,
+  mergeNodes: 16,
+  addEdgeAcyclic: 17,
+  within: 18,
 } as const;
 
 const asking = (what: keyof typeof Tag): Writer => new Writer().byte(Tag[what]);
@@ -86,6 +100,18 @@ function count(result: QueryResult, name: string): number {
   return result.as({ [name]: t.number })[0]?.[name] ?? 0;
 }
 
+/** What is asked of a graph, of a part of it instead. */
+export type Within = <T>(ask: Ask<T>) => Ask<T>;
+
+/** Asks all of a graph. */
+export const all: Within = (ask) => ask;
+
+/** Asks what `options` say is in a part, of all that `within` asks of. */
+export function part(within: Within, options: SubGraphOptions): Within {
+  const { frame: laid } = putSubGraph(asking("within"), options);
+  return ({ frame, read }) => within({ frame: new Writer().raw(laid).raw(frame).frame, read });
+}
+
 /** The query `text`, in GQL, whose parameters `$name` are the values of `parameters`. */
 export function gql(text: string, parameters: Properties): Ask<QueryResult> {
   return ask(putRecord(asking("gql").text(text), parameters), (result) => result);
@@ -109,8 +135,20 @@ export function removeNode(id: NodeId): Ask<boolean> {
   return ask(asking("removeNode").node(id), (result) => count(result, "removed") > 0);
 }
 
-export function addEdge(from: NodeId, to: NodeId, label: string, properties: Properties): Ask<void> {
-  return change(putRecord(asking("addEdge").node(from).node(to).text(label), properties));
+/** Whether there were both. */
+export function mergeNodes(keep: NodeId, other: NodeId): Ask<boolean> {
+  return ask(asking("mergeNodes").node(keep).node(other), (result) => count(result, "merged") > 0);
+}
+
+export function addEdge(
+  from: NodeId,
+  to: NodeId,
+  label: string,
+  properties: Properties,
+  { acyclic = false }: NewEdgeOptions,
+): Ask<void> {
+  const asked = asking(acyclic ? "addEdgeAcyclic" : "addEdge");
+  return change(putRecord(asked.node(from).node(to).text(label), properties));
 }
 
 /** How many edges there were. */
@@ -168,4 +206,10 @@ export function traverse(
 ): Ask<NodeId[]> {
   const asked = many(many(asking("follow"), starts, putNode), steps, putHop);
   return ask(asked, (result) => result.as({ reached: t.nodeId }).map((row) => row.reached));
+}
+
+/** One of the shortest paths from one node to another, `undefined` if there is none. */
+export function shortestPath(from: NodeId, to: NodeId, options: EdgeOptions): Ask<t.Path | undefined> {
+  const asked = putHop(asking("shortest").node(from).node(to), options);
+  return ask(asked, (result) => result.as({ path: t.path })[0]?.path);
 }

@@ -4,6 +4,8 @@
 mod closing;
 pub(super) mod near;
 pub(super) mod paged;
+mod shortest;
+mod trail;
 pub(super) mod walk;
 
 use std::collections::BTreeSet;

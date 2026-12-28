@@ -55,6 +55,25 @@ impl Laying {
         self.record.as_ref()
     }
 
+    /// It, for a vertex that is to have `cells` too, which are in none of these
+    /// columns.
+    pub(crate) fn beside(mut self, cells: &[Cell]) -> Self {
+        self.set.extend_from_slice(cells);
+        self
+    }
+
+    /// What is to be done to the columns of `vertex`, which it is, that only
+    /// programs know of.
+    pub(crate) fn of_programs(&self, vertex: GlobalVertexId) -> impl Iterator<Item = Change> {
+        let cells = self.set.iter().filter(|cell| cell.is_of_program());
+        cells.map(move |cell| cell.set(vertex))
+    }
+
+    /// Whether nothing is to be written.
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.record.is_none() && self.set.is_empty() && self.cleared.is_empty()
+    }
+
     /// What is to be done to the columns of `vertex`, which it is.
     pub(crate) fn changes(&self, vertex: GlobalVertexId) -> impl Iterator<Item = Change> {
         let cleared = self.cleared.iter().map(move |cell| cell.cleared(vertex));
@@ -66,6 +85,12 @@ impl Cell {
     /// What the graph has in a column, as it said it.
     pub(crate) const fn new(column: AnyProperty, value: PropertyValue) -> Self {
         Self { column, value }
+    }
+
+    /// Whether a program numbered the property that it is of: no query sees
+    /// what it is.
+    pub(crate) const fn is_of_program(&self) -> bool {
+        self.column.id() < FIRST_NAMED
     }
 
     /// The change that has `vertex` have it.
@@ -87,7 +112,7 @@ impl Cell {
     }
 
     /// Whether `other` is in the same column.
-    fn is_beside(&self, other: &Self) -> bool {
+    pub(crate) fn is_beside(&self, other: &Self) -> bool {
         self.column == other.column
     }
 }

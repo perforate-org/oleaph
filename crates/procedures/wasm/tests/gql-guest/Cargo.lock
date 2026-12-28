@@ -479,6 +479,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-data",
  "oleaph-graph",
+ "oleaph-paths",
  "thiserror",
 ]
 
@@ -503,6 +504,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-paths"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+]
+
+[[package]]
 name = "oleaph-procedure"
 version = "0.0.1"
 dependencies = [
@@ -512,6 +520,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-paths",
  "thiserror",
  "wit-bindgen",
 ]

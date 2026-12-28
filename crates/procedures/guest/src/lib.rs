@@ -78,6 +78,23 @@
 //! }
 //! ```
 //!
+//! [`Graph::sub_graph`] and [`GraphMut::sub_graph`] give a part of it, which is
+//! a graph too, in which nothing else is there:
+//!
+//! ```no_run
+//! use oleaph_procedure::{EdgeLabel, Graph, NodeLabel, Property, SubGraph};
+//!
+//! const PLAYER: NodeLabel = NodeLabel::new(0);
+//! const FRIEND: EdgeLabel = EdgeLabel::new(0);
+//! const LEVEL: Property<u32> = Property::new(0);
+//!
+//! /// The players of level 10 or more, and who are friends of these.
+//! fn veterans(graph: &Graph) -> Graph {
+//!     let players = SubGraph::default().nodes_where(PLAYER, LEVEL, |level| level >= 10);
+//!     graph.sub_graph(players.edges(FRIEND))
+//! }
+//! ```
+//!
 //! A call runs on the shard that holds its keys. One that reaches for a
 //! node of another runs again, across both, and does the same there. A
 //! timer, a message and an outcall's answer start calls that stay on their
@@ -174,8 +191,6 @@ mod call;
 mod caller;
 mod card;
 mod error;
-#[cfg(feature = "gql")]
-pub mod gql;
 mod graph;
 mod kept;
 mod outcall;
@@ -210,7 +225,9 @@ pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
-pub use graph::{Graph, GraphMut};
+#[cfg(feature = "gql")]
+pub use graph::gql;
+pub use graph::{Graph, GraphMut, SubGraph};
 pub use kept::cell::Cell;
 pub use kept::every::{Due, Every};
 pub use kept::objects::{Bucket, Fault, Object, Upload, Voucher, When};

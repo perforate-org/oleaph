@@ -40,6 +40,7 @@ pub use catalog::name::{BadName, Name};
 pub use catalog::permit::condition::{
     Comparison, Heading, Leg, Proviso, Test, Tip, Trail, Unconditional,
 };
+pub use catalog::permit::sub_graph::SubGraph;
 pub use catalog::permit::writable::Act;
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};

@@ -14,8 +14,8 @@ use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
 use oleaph_gql::{
     Allowed, Answered, Broken, Catalog, Changes, Counted, Distance, Draft, Edit, Graph, Listing,
-    Mark, Named, Outline, Page, Paged, Parsed, RecordOf, Resume, Sequence, Stretch, Unnamed,
-    Unplaced, Uuid, Uuids, View, Viewed, Writer,
+    Mark, Named, Outline, Page, Paged, Parsed, RecordOf, Resume, Sequence, Stretch, SubGraph,
+    Unnamed, Unplaced, Uuid, Uuids, View, Viewed, Writer,
 };
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
@@ -129,8 +129,9 @@ pub fn write(statement: &Statement) -> Result<Answer, Error> {
 ///
 /// As [`ForCaller::ask`](crate::ForCaller::ask).
 pub fn read_for_caller(statement: &Statement) -> Result<Answer, Error> {
-    ask(statement, |text, parameters| {
-        find_out_for(allowed()?.as_ref(), &Parsed::of(text)?, parameters)
+    ask(statement, |within, text, parameters| {
+        let allowed = seen(within, allowed()?);
+        find_out_for(allowed.as_ref(), &Parsed::of(text)?, parameters)
     })
 }
 
@@ -141,16 +142,27 @@ pub fn read_for_caller(statement: &Statement) -> Result<Answer, Error> {
 ///
 /// As [`ForCaller::ask`](crate::ForCaller::ask).
 pub fn write_for_caller(statement: &Statement) -> Result<Answer, Error> {
-    ask(statement, |text, parameters| {
+    ask(statement, |within, text, parameters| {
         let (allowed, parsed) = (allowed()?, Parsed::of(text)?);
         if parsed.is_edit() {
             // Where nobody ever granted anything, they see all of it.
             let allowed = allowed.unwrap_or_else(Allowed::to_read);
-            carry_out_for(&allowed, &parsed, parameters)
+            let allowed = seen(within, Some(allowed)).unwrap_or_default();
+            carry_out_for(&allowed, Writer::new, (&parsed, parameters))
         } else {
-            find_out_for(allowed.as_ref(), &parsed, parameters)
+            find_out_for(seen(within, allowed).as_ref(), &parsed, parameters)
         }
     })
+}
+
+/// What is `allowed` in the part of the graph `within`; `None` for anything.
+fn seen(within: Option<&SubGraph>, allowed: Option<Allowed>) -> Option<Allowed> {
+    match within {
+        None => allowed,
+        Some(within) => {
+            Some(allowed.map_or_else(|| within.allowed(), |allowed| within.of(&allowed)))
+        }
+    }
 }
 
 /// What whoever made the call was granted: `None` where nobody ever granted
@@ -182,14 +194,15 @@ fn find_out_for(
 }
 
 /// The answer to the query `parsed`, which may change the graph, for
-/// `parameters`, to one who sees and changes what is `allowed`.
+/// `parameters`, to one who sees and changes what is `allowed`, as `opened`
+/// has them do that.
 fn carry_out_for(
     allowed: &Allowed,
-    parsed: &Parsed,
-    parameters: &Parameters,
+    opened: fn(&Allowed, &Catalog, &[Named]) -> Writer,
+    (parsed, parameters): (&Parsed, &Parameters),
 ) -> Result<Answer, Error> {
     let mut catalog = names()?;
-    let mut writer = Writer::new(allowed, &catalog, &[]);
+    let mut writer = opened(allowed, &catalog, &[]);
     let parameters = &*parsed.timed(parameters, now);
     let edit = match Edit::new(parsed, writer.catalog(), parameters) {
         // They are told the same of a name that is hidden from them as of one
@@ -198,8 +211,11 @@ fn carry_out_for(
             if unlearned.iter().all(|named| allowed.names(named)) =>
         {
             catalog = learn(&catalog, &unlearned)?;
-            writer = Writer::new(allowed, &catalog, &unlearned);
+            writer = opened(allowed, &catalog, &unlearned);
             Edit::new(parsed, writer.catalog(), parameters)
+        }
+        Err(Unfit::Refused(Refused::Unlearned(_))) if let Some(fault) = writer.unnamed() => {
+            return Err(Broken::Fault(fault).into());
         }
         edit => edit,
     }?;
@@ -228,16 +244,23 @@ pub(crate) fn named<K: Into<String>>(
 /// What `answer` answers to `statement`.
 fn ask(
     statement: &Statement,
-    answer: fn(Text, &Parameters) -> Result<Answer, Error>,
+    answer: fn(Option<&SubGraph>, Text, &Parameters) -> Result<Answer, Error>,
 ) -> Result<Answer, Error> {
-    let answered = statement.answered(|text, parameters| ready(answer(text, parameters)));
+    let answered =
+        statement.answered(|within, text, parameters| ready(answer(within, text, parameters)));
     // Nothing here waits: a host call returns with what it found.
     answered.now_or_never().ok_or(Refusal::Declined)?
 }
 
-/// The answer to the query `text`, which only reads, for `parameters`.
-fn find_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
-    found(&Parsed::of(text)?, parameters, &*names()?, &Beside)
+/// The answer to the query `text`, which only reads, for `parameters`,
+/// in the part of the graph `within`.
+fn find_out(
+    within: Option<&SubGraph>,
+    text: Text,
+    parameters: &Parameters,
+) -> Result<Answer, Error> {
+    let allowed = within.map(SubGraph::allowed);
+    find_out_for(allowed.as_ref(), &Parsed::of(text)?, parameters)
 }
 
 /// What the query `parsed` finds in `graph`, whose names are those in
@@ -258,13 +281,24 @@ fn found<G: Graph<Error = Refusal>>(
 }
 
 /// The answer to the query `text`, which may change the graph, for
-/// `parameters`.
-fn carry_out(text: Text, parameters: &Parameters) -> Result<Answer, Error> {
+/// `parameters`, in the part of it `within`.
+fn carry_out(
+    within: Option<&SubGraph>,
+    text: Text,
+    parameters: &Parameters,
+) -> Result<Answer, Error> {
     let parsed = Parsed::of(text)?;
+    let allowed = within.map(SubGraph::allowed);
     if !parsed.is_edit() {
         // It has better ways to read what none of its parts changes; the host
         // tells of what the call changed before.
-        return found(&parsed, parameters, &*names()?, &Beside);
+        return find_out_for(allowed.as_ref(), &parsed, parameters);
+    }
+    if let Some(allowed) = &allowed {
+        let openly = |may: &Allowed, names: &Catalog, heard: &[Named]| {
+            Writer::new(may, names, heard).openly()
+        };
+        return carry_out_for(allowed, openly, (&parsed, parameters));
     }
     let mut catalog = names()?;
     let parameters = &*parsed.timed(parameters, now);

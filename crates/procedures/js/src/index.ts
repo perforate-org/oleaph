@@ -23,15 +23,20 @@ export {
 } from "@oleaph/data";
 export type { Bounds, DataType, KeyPartType, KeyType, RangeOptions, ValueType } from "@oleaph/data";
 export type {
+  Comparison,
+  Conditions,
   Direction,
   Edge,
   EdgeOptions,
   JsonValue,
+  NewEdgeOptions,
   NewNode,
   Node,
   Path,
   QueryParameter,
   QueryValue,
+  Selection,
+  SubGraphOptions,
   TemporalValue,
 } from "@oleaph/data";
 export { type Of, Scope, type ScopeKey } from "./scope.ts";
@@ -50,5 +55,6 @@ export { change, defineData, settled, type Change, type Changes, type Data } fro
 export { every, Every, type Due, type Job } from "./every.ts";
 export { sockets, type Handlers, type Said, type Socket } from "./socket.ts";
 export * as db from "./db.ts";
+export type { Graph, SubGraph } from "./graph.ts";
 export { GraphError, Refused, shared, type Caller, type Hit, type Refusal, type SearchOptions } from "./db.ts";
 export type { Bucket, Listing, StoredObject, Upload, Voucher } from "./objects.ts";

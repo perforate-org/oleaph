@@ -8,7 +8,7 @@ use oleaph_gql::{Allowed, Catalog, View};
 use oleaph_grants::Grants;
 use oleaph_storage::Deadline;
 
-use crate::asker::Asker;
+use crate::asker::Asking;
 
 /// As of when they read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,14 +39,10 @@ pub(super) enum Sight<'g> {
 }
 
 impl<'g> Sight<'g> {
-    /// What `asker` sees by `grants`, and by what names, those in `catalog`.
-    pub(super) fn of(asker: &Asker, grants: &'g Grants, catalog: Arc<Catalog>) -> Self {
-        let allowed = match asker {
-            Asker::Trusted => None,
-            Asker::Caller(caller) => grants.of(caller.as_ref()),
-            Asker::Signed(caller, _) => grants.of(Some(caller)),
-        };
-        Self::new(allowed, catalog)
+    /// What whoever is `asking` sees by `grants`, and by what names, those in
+    /// `catalog`.
+    pub(super) fn of(asking: &Asking, grants: &'g Grants, catalog: Arc<Catalog>) -> Self {
+        Self::new(asking.sees(grants), catalog)
     }
 
     fn new(allowed: Option<Cow<'g, Allowed>>, catalog: Arc<Catalog>) -> Self {
@@ -56,6 +52,15 @@ impl<'g> Sight<'g> {
                 let view = View::new(&allowed, &catalog);
                 Self::Part(allowed, Box::new(view))
             }
+        }
+    }
+
+    /// Whether something goes by each name that says what is seen, in the
+    /// `catalog` that this is by.
+    pub(super) fn is_known(&self, catalog: &Catalog) -> bool {
+        match self {
+            Self::Whole(_) => true,
+            Self::Part(allowed, _) => catalog.knows(allowed),
         }
     }
 

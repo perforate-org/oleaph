@@ -352,6 +352,28 @@ impl Leap {
         walks.skip(least).fold(0, usize::saturating_add)
     }
 
+    /// Where it leads from `start` in up to `most` edges, none of them twice,
+    /// and in how many, each way there is.
+    pub(crate) fn trails(
+        &self,
+        drawing: &Drawing,
+        start: usize,
+        most: usize,
+    ) -> Vec<(usize, usize)> {
+        let mut ahead = vec![(start, Vec::new())];
+        let mut found = Vec::new();
+        while let Some((here, taken)) = ahead.pop() {
+            found.push((here, taken.len()));
+            if taken.len() < most {
+                let steps = self.steps(drawing, here).into_iter();
+                let steps = steps.filter(|(_, edge)| !taken.contains(edge));
+                let longer = |edge| taken.iter().copied().chain([edge]).collect();
+                ahead.extend(steps.map(|(end, edge)| (end, longer(edge))));
+            }
+        }
+        found
+    }
+
     /// Where it leads from `start`, and over which edges.
     fn walks(&self, drawing: &Drawing, start: usize) -> Vec<(usize, Vec<usize>)> {
         let (least, most) = self.times.unwrap_or((1, 1));
@@ -375,7 +397,7 @@ impl Leap {
 
 impl Condition {
     /// Whether it holds of nodes whose `x` are these, if that is known.
-    fn holds(&self, x: &impl Fn(usize) -> Option<i64>) -> Option<bool> {
+    pub(crate) fn holds(&self, x: &impl Fn(usize) -> Option<i64>) -> Option<bool> {
         match self {
             Self::IsNull(node) => Some(x(*node).is_none()),
             Self::Less(node, most) => x(*node).map(|x| x < *most),
