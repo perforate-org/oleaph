@@ -642,7 +642,9 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
     );
     // The session let the call at these, which it does not declare.
     let z = group::key(b"b", b"z");
-    let beside = keys.beside(&[z.clone(), group::key(b"b", b"none")]).unwrap();
+    let beside = keys
+        .beside(&[z.clone(), group::key(b"b", b"none")])
+        .unwrap();
     let [Some((value, _lasting)), None] = beside.as_slice() else {
         panic!("{beside:?}")
     };

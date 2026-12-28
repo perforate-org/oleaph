@@ -16,6 +16,7 @@ exclude_re = [
     "replace Interpret::catalog -> Result<Vec<Card>, String> with Ok\\(vec!\\[\\]\\)",
     # An app that says no formats has the default ones, which is what the
     # function returns.
+    "replace Procedures::migrations -> Migrations with Default::default\\(\\)",
     "replace Interpret::formats -> Result<Formats, String> with Ok\\(Default::default\\(\\)\\)",
     "replace Procedures::catalog -> Vec<Card> with vec!\\[\\]",
     # A procedure's reads and writes call the host's imports, which only a
