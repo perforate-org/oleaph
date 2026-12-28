@@ -117,9 +117,14 @@ impl Fetching {
         Self(runtime)
     }
 
-    /// Lets it go on for a tenth of a second.
+    /// Lets it go on for a tenth of a second, and as far as it gets then.
     fn goes_on(&self) {
-        self.0.block_on(advance(Duration::from_millis(100)));
+        self.0.block_on(async {
+            advance(Duration::from_millis(100)).await;
+            for _ in 0..200 {
+                tokio::task::yield_now().await;
+            }
+        });
     }
 
     /// Lets it go on until `held`, which takes some seconds at most.
