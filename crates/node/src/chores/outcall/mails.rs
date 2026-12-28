@@ -16,7 +16,6 @@ use oleaph_net::{Near, Replica, Wall};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AnyMedium, Deadline, KvStateOn, MailId, OutcallId, Outcalled, Sent};
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 
 use super::{EVERY, hand};
 
@@ -30,19 +29,10 @@ type Mails = BTreeSet<OutcallId>;
 #[derive(Debug, Default)]
 pub(super) struct Couriers(BTreeMap<(ShardId, DaemonName), Carrying>);
 
-/// A courier's task, which stops when this is dropped.
+/// A courier at work, which stops after its round once this is dropped: it
+/// hears no more of the mails its shard awaits answers to.
 #[derive(Debug)]
-struct Carrying {
-    task: JoinHandle<()>,
-    /// The mails its shard awaits answers to.
-    mails: watch::Sender<Mails>,
-}
-
-impl Drop for Carrying {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
+struct Carrying(watch::Sender<Mails>);
 
 impl Couriers {
     /// Has a courier carry the mails of each shard of `led` to each daemon
@@ -94,18 +84,18 @@ impl Carrying {
         };
         let (mails, awaited) = watch::channel(Mails::new());
         let mailbox = OleaphMailbox::new(Arc::clone(&post.client), post.space(), daemon);
-        let task = tokio::spawn(carry(
+        let _detached = tokio::spawn(carry(
             Arc::clone(client),
             Courier::new(mailbox, post),
             awaited,
         ));
-        Self { task, mails }
+        Self(mails)
     }
 
     /// Tells the courier of the `mails` its shard awaits answers to, if they
     /// changed.
     fn awaits(&self, mails: Mails) {
-        let _changed = self.mails.send_if_modified(|known| {
+        let _changed = self.0.send_if_modified(|known| {
             let changed = *known != mails;
             *known = mails;
             changed
@@ -113,7 +103,8 @@ impl Carrying {
     }
 }
 
-/// Has `courier` carry the mails `awaited` tells of, for good.
+/// Has `courier` carry the mails that `awaited` tells of, until nobody tells
+/// more.
 async fn carry(
     client: Arc<Client<Near, Wall>>,
     mut courier: Courier<Client<Near, Wall>, Post>,
