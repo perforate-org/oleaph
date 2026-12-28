@@ -204,7 +204,7 @@ mod tests {
     use oleaph_follow::{State, Status};
     use oleaph_search::IndexName;
 
-    use super::{LONGEST, fitting, line};
+    use super::{LONGEST, PART, fitting, line, part};
 
     #[test]
     fn a_line_says_what_is_done() {
@@ -222,6 +222,28 @@ mod tests {
         let error = "gone".to_owned();
         status.state = State::Failing { error };
         assert_eq!(line(&index, &status), "goods: failing: gone\n");
+    }
+
+    #[test]
+    fn a_part_ends_once_it_is_long_enough() {
+        let json = |len: usize| Some(format!("\"{}\"", "x".repeat(len.saturating_sub(2))));
+        let half = PART >> 1;
+        // Each with an id of one byte.
+        for (second, left) in [(half - 1, 1), (half - 2, 0)] {
+            let changes = [("a", json(half - 1)), ("b", json(second)), ("c", None)];
+            let mut changes = changes
+                .map(|(id, document)| (id.to_owned(), document))
+                .into_iter();
+            assert_eq!(part(&mut changes).1, 0);
+            assert_eq!(changes.count(), left);
+        }
+        // One that cannot be kept is told of, and counts for its id alone.
+        let changes = [("a", Some("?".to_owned())), ("b", None), ("c", json(3))];
+        let mut changes = changes
+            .map(|(id, document)| (id.to_owned(), document))
+            .into_iter();
+        assert_eq!(part(&mut changes).1, 1);
+        assert_eq!(changes.count(), 0);
     }
 
     #[test]
