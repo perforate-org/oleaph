@@ -26,7 +26,7 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use oleaph_client::{Client, Reach, Signer, Time, Unresolved};
+use oleaph_client::{Client, Reach, Signer, Time, Unheard, Unresolved};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
 use oleaph_meta::SpaceName;
@@ -46,8 +46,8 @@ pub enum Error {
     #[error(transparent)]
     Net(#[from] NetError),
     /// No node told the client where the shards are.
-    #[error("no node answered")]
-    Unreached,
+    #[error(transparent)]
+    Unreached(#[from] Unheard),
     /// The cluster has no space of that name.
     #[error("there is no space {0}")]
     NoSpace(SpaceName),
@@ -135,8 +135,9 @@ impl Entry {
         let client = anchors.give(client.signing(caller));
         // A client that starts from a charter needs no node to map the
         // shards.
-        if !client.learn().await && anchors.is_empty() {
-            return Err(Error::Unreached);
+        let learned = client.try_learn().await;
+        if anchors.is_empty() {
+            learned?;
         }
         anchors.follow(&client).await?;
         Ok((endpoint, client))
@@ -153,11 +154,17 @@ pub async fn resolve(
     client: &Client<impl Reach, impl Time>,
     name: &SpaceName,
 ) -> Result<SpaceId, Error> {
-    client.resolve(name).await.map_err(|error| match error {
-        Unresolved::Unanchored => Error::Unanchored(name.clone()),
-        Unresolved::Unanswered => Error::Unreached,
-        Unresolved::Unnamed | _ => Error::NoSpace(name.clone()),
-    })
+    match client.resolve(name).await {
+        Ok(space) => Ok(space),
+        Err(Unresolved::Unanchored) => Err(Error::Unanchored(name.clone())),
+        // One that starts from a charter joined without a word from the
+        // nodes: what keeps them from talking shows only now.
+        Err(Unresolved::Unanswered) => {
+            let why = client.try_learn().await.err();
+            Err(why.unwrap_or(Unheard::Silent).into())
+        }
+        Err(Unresolved::Unnamed | _) => Err(Error::NoSpace(name.clone())),
+    }
 }
 
 /// A number no other client of the cluster picks, but by chance, for it to

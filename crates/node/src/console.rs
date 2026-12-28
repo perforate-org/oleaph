@@ -161,6 +161,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -183,6 +184,7 @@ use oleaph_shard::Applied;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{AppName, FieldedState, Outcome, WriteBatch};
+use tokio::time::{Sleep, sleep};
 
 use crate::Net;
 use crate::args::installation::Installation;
@@ -1135,7 +1137,8 @@ async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
 /// The replica of the shard that holds `key`, as this node knows it, or
 /// what to show instead. The meta shard holds none of the cluster's keys.
 async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, String> {
-    meta_elected(store).await;
+    let mut patience = patience();
+    drop(meta_within(store, &mut patience).await);
     // Boxed: the meta shard's calls nest deeper than the console's
     // future can lay out.
     let space = Box::pin(space::resolve(store, ask, &key.space))
@@ -1144,7 +1147,7 @@ async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, St
     let key = key.key.as_bytes();
     loop {
         let replica = held_in(store, space, key).ok_or_else(unheld)?;
-        elected(&replica).await;
+        elected(&replica, &mut patience).await;
         // A replica that just started may not have applied yet that its
         // shard split, and still claim the keys of the other half: a read
         // waits until it has. A shard only ever gives keys away, so this ends.
@@ -1155,15 +1158,27 @@ async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, St
     }
 }
 
-/// How long the console waits for a shard to elect a leader it knows
-/// of no leader yet.
+/// How long one command waits, over all the shards it needs, for them to
+/// elect leaders.
 const ELECTION: Duration = Duration::from_secs(20);
 
-/// Waits until `replica` knows its shard's leader, for a while: a command
-/// right after a shard starts or splits waits out its election rather
-/// than failing.
-async fn elected(replica: &Replica) {
-    drop(tokio::time::timeout(ELECTION, replica.led()).await);
+/// What is left of a command's [`ELECTION`]. One command waits on one of
+/// these: a node cut off from the others knows no leader of any shard, and
+/// would otherwise wait as long for each.
+type Patience = Pin<Box<Sleep>>;
+
+fn patience() -> Patience {
+    Box::pin(sleep(ELECTION))
+}
+
+/// Waits until `replica` knows its shard's leader, or `patience` runs out: a
+/// command right after a shard starts or splits waits out its election
+/// rather than failing.
+async fn elected(replica: &Replica, patience: &mut Patience) {
+    tokio::select! {
+        _ = replica.led() => {}
+        () = patience => {}
+    }
 }
 
 /// Waits until this node's replica of the meta shard, if it holds one,
@@ -1196,8 +1211,13 @@ fn each_committee(
 /// This node's replica of the meta shard, once it knows its leader as
 /// [`elected`] waits for.
 async fn meta(store: &Store) -> Option<Arc<Replica>> {
+    meta_within(store, &mut patience()).await
+}
+
+/// As [`meta`], within `patience`.
+async fn meta_within(store: &Store, patience: &mut Patience) -> Option<Arc<Replica>> {
     let meta = store.inbox().replica(ShardId::META)?;
-    elected(&meta).await;
+    elected(&meta, patience).await;
     Some(meta)
 }
 
@@ -1250,7 +1270,8 @@ async fn split(store: &Store, ask: &Quic, at: &Key) -> String {
 /// Splits the default space's shard where `slot` begins.
 async fn split_slot(store: &Store, ask: &Quic, slot: Slot) -> String {
     let name = SpaceName::default_name();
-    meta_elected(store).await;
+    let mut patience = patience();
+    drop(meta_within(store, &mut patience).await);
     let space = match Box::pin(space::resolve(store, ask, &name)).await {
         Ok(space) => space,
         Err(error) => return format!("error: {error}"),
@@ -1259,7 +1280,7 @@ async fn split_slot(store: &Store, ask: &Quic, slot: Slot) -> String {
     let Some(replica) = held_in(store, space, &at) else {
         return unheld();
     };
-    elected(&replica).await;
+    elected(&replica, &mut patience).await;
     match crate::chores::split::split(store, ask, replica.shard_id(), &at).await {
         Ok(halves) => format!("ok: {} | {}", halves.left(), halves.right()),
         Err(error) => format!("error: {error}"),
