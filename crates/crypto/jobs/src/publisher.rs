@@ -1,31 +1,22 @@
-//! Which jobs may put versions of an app.
+//! Which jobs, and which machines with keys of their own, may put versions of
+//! an app.
 //!
 //! `specs/publish/publish.qnt` is of what is done with the answer.
 
 use std::future::Future;
 
-use crate::{Issuer, Job, Protection, ServiceKey, Token, Trigger, Untrusted, Vouched};
+use oleaph_crypto::{Principal, ResistantKey};
+
+use crate::token::Says;
+use crate::{Issuer, Job, Protection, Right, ServiceKey, Token, Trigger, Untrusted, Vouched};
 
 mod json;
+mod machine;
 mod text;
 
-pub use self::text::{BadPublisher, BadRight};
+pub use machine::Machine;
 
-/// What a job asks to do with a version of an app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Right {
-    /// Put it in the app's stand-in for the pull request with this number,
-    /// which has data of its own.
-    PullRequest(u64),
-    /// Remove the app's stand-in for the pull request with this number, with
-    /// its data. This is of no version.
-    Closing(u64),
-    /// Put it next to the live one, for a controller to make live.
-    Candidate,
-    /// Make it live.
-    Live,
-}
+pub use self::text::BadPublisher;
 
 /// Which code of a repository that has been taken is meant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -53,9 +44,34 @@ pub enum Grant {
     Live(Source),
 }
 
-/// A workflow of a repository whose jobs may put versions of an app.
+/// What a machine with a key of its own may do. No service says whose code it
+/// runs, so nothing is said of that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Reach {
+    /// It puts versions of the app's stand-ins for pull requests.
+    PullRequests,
+    /// It puts candidates.
+    Candidates,
+    /// It makes versions live, and puts candidates.
+    Live,
+}
+
+/// Who may put versions of an app: the jobs of a workflow of a repository, or
+/// a machine with a key of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Publisher {
+pub struct Publisher(Who);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Who {
+    Jobs(Jobs),
+    /// The machine whose key has this principal.
+    Machine(Principal, Reach),
+}
+
+/// The jobs of a workflow of a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Jobs {
     issuer: Issuer,
     repository: u64,
     owner: u64,
@@ -69,12 +85,12 @@ pub struct Publisher {
 #[non_exhaustive]
 pub struct Incomplete;
 
-/// Why a job may not do what it asks.
+/// Why a job, or a machine, may not do what it asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Refused {
-    /// Another service vouches for it.
-    #[error("a job of another service")]
+    /// Another service vouches for it, or another machine is asking.
+    #[error("a job of another service, or another machine")]
     Issuer,
     /// It is of another repository, or the repository has another owner now.
     #[error("a job of another repository or owner")]
@@ -131,22 +147,42 @@ impl Grant {
         }
     }
 
-    /// Whether this holds `right`.
-    const fn holds(&self, right: Right) -> bool {
+    /// How far it goes, whoever's code it is.
+    const fn reach(&self) -> Reach {
         match self {
-            Self::PullRequests => matches!(right, Right::PullRequest(_) | Right::Closing(_)),
-            Self::Candidates(_) => matches!(right, Right::Candidate),
-            Self::Live(_) => matches!(right, Right::Candidate | Right::Live),
+            Self::PullRequests => Reach::PullRequests,
+            Self::Candidates(_) => Reach::Candidates,
+            Self::Live(_) => Reach::Live,
         }
     }
 }
 
-/// Whether `job` is known to be of another pull request than `right` names.
+impl Reach {
+    /// Whether this is for `code`, as the machine tells of it.
+    const fn is_for(self, code: &Trigger) -> bool {
+        match self {
+            Self::PullRequests => matches!(code, Trigger::PullRequest(_) | Trigger::Merged(_)),
+            Self::Candidates | Self::Live => matches!(code, Trigger::Branch(_) | Trigger::Tag(_)),
+        }
+    }
+
+    /// Whether this holds `right`.
+    const fn holds(self, right: Right) -> bool {
+        match self {
+            Self::PullRequests => matches!(right, Right::PullRequest(_) | Right::Closing(_)),
+            Self::Candidates => matches!(right, Right::Candidate),
+            Self::Live => matches!(right, Right::Candidate | Right::Live),
+        }
+    }
+}
+
+/// Whether what runs `code` is known to be of another pull request than `right`
+/// names.
 /// Where its service does not say which it is of, the job's word is taken: it
 /// could as well be one of a pull request that its author opened besides. One
 /// that was merged is over, whichever it was, and has nothing more to put.
-const fn of_another(job: &Job, right: Right) -> bool {
-    match (job.trigger(), right) {
+const fn of_another(code: &Trigger, right: Right) -> bool {
+    match (code, right) {
         (Trigger::PullRequest(Some(of)), Right::PullRequest(named) | Right::Closing(named)) => {
             *of != named
         }
@@ -168,7 +204,7 @@ pub trait Keyring: Sync {
     ) -> impl Future<Output = Result<Option<ServiceKey>, Self::Error>> + Send;
 }
 
-/// Why no service vouches for a job by its token.
+/// Why nobody vouches for whoever brings a token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Unvouched<E> {
@@ -178,6 +214,9 @@ pub enum Unvouched<E> {
     /// The service has no such key.
     #[error("its CI service has no key of that name")]
     Unnamed,
+    /// The machine did not show its key.
+    #[error("the machine's key was not shown")]
+    Keyless,
     /// The token is not believed.
     #[error(transparent)]
     Untrusted(#[from] Untrusted),
@@ -205,23 +244,24 @@ impl Publisher {
         if workflow.is_empty() || !named {
             return Err(Incomplete);
         }
-        Ok(Self {
+        Ok(Self(Who::Jobs(Jobs {
             issuer,
             repository,
             owner,
             workflow,
             grant,
-        })
+        })))
     }
 
-    /// What its jobs may do.
+    /// The machine whose key has the principal `principal`.
     #[must_use]
-    pub const fn grant(&self) -> &Grant {
-        &self.grant
+    pub const fn machine(principal: Principal, reach: Reach) -> Self {
+        Self(Who::Machine(principal, reach))
     }
 
-    /// What the service that vouches for its jobs says by `token`, if it signed
-    /// that with one of `keys`.
+    /// What is said of whoever brings `token`, if the service that vouches for
+    /// these jobs signed it with one of `keys`, or the machine this is with its
+    /// own key, `shown`.
     ///
     /// # Errors
     ///
@@ -230,37 +270,64 @@ impl Publisher {
         &self,
         token: &Token,
         keys: &K,
+        shown: Option<&ResistantKey>,
     ) -> Result<Vouched, Unvouched<K::Error>> {
-        let key = keys.key(&self.issuer, token.key_id()).await;
+        let issuer = match &self.0 {
+            Who::Jobs(jobs) => &jobs.issuer,
+            Who::Machine(principal, _) => {
+                let key = shown.ok_or(Unvouched::Keyless)?;
+                return Ok(token.check_own(principal, key)?);
+            }
+        };
+        let key = keys.key(issuer, token.key_id()).await;
         let key = key.map_err(Unvouched::Unlisted)?;
         let key = key.ok_or(Unvouched::Unnamed)?;
-        Ok(token.check(&self.issuer, &key)?)
+        Ok(token.check(issuer, &key)?)
     }
 
-    /// Whether the job that `vouched` tells of may do what `right` says.
+    /// Whether whoever `vouched` tells of may do what `right` says.
     ///
     /// # Errors
     ///
     /// When it may not, with the first reason why.
     pub fn admits(&self, vouched: &Vouched, right: Right) -> Result<(), Refused> {
-        let job = vouched.job();
+        match (&self.0, vouched.says()) {
+            (Who::Jobs(jobs), Says::Job(issuer, job)) => jobs.admit((issuer, job), right),
+            (Who::Machine(principal, reach), Says::Machine(asking, work)) => first([
+                (principal == asking, Refused::Issuer),
+                (reach.is_for(work.code()), Refused::Source),
+                (reach.holds(right), Refused::Right),
+                (!of_another(work.code(), right), Refused::PullRequest),
+            ]),
+            (Who::Jobs(_), Says::Machine(..)) | (Who::Machine(..), Says::Job(..)) => {
+                Err(Refused::Issuer)
+            }
+        }
+    }
+}
+
+/// The first of `checks` that does not hold, if any does not.
+fn first<const CHECKS: usize>(checks: [(bool, Refused); CHECKS]) -> Result<(), Refused> {
+    let mut failed = checks.into_iter().filter(|(holds, _why)| !holds);
+    failed.next().map_or(Ok(()), |(_not, why)| Err(why))
+}
+
+impl Jobs {
+    /// Whether `job`, that `issuer` vouches for, may do what `right` says.
+    fn admit(&self, (issuer, job): (&Issuer, &Job), right: Right) -> Result<(), Refused> {
         let repository = job.repository();
         let open = job.protection() == Protection::Open;
-        let checks = [
-            (*vouched.issuer() == self.issuer, Refused::Issuer),
+        first([
+            (*issuer == self.issuer, Refused::Issuer),
             (
                 (repository.id(), repository.owner()) == (self.repository, self.owner),
                 Refused::Repository,
             ),
             (job.workflow() == self.workflow, Refused::Workflow),
             (self.grant.is_for(job), Refused::Source),
-            (self.grant.holds(right), Refused::Right),
-            (!of_another(job, right), Refused::PullRequest),
+            (self.grant.reach().holds(right), Refused::Right),
+            (!of_another(job.trigger(), right), Refused::PullRequest),
             (!(right == Right::Live && open), Refused::Unprotected),
-        ];
-        checks
-            .into_iter()
-            .find(|(holds, _why)| !holds)
-            .map_or(Ok(()), |(_not, why)| Err(why))
+        ])
     }
 }
