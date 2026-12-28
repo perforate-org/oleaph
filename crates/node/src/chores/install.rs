@@ -22,7 +22,7 @@
 //! that shard tells the meta shard what came of it, which has the others let
 //! the app take calls, or takes the app out of its records.
 //!
-//! What an app keeps is rewritten as [`rewriting`] says when a version of it
+//! What an app keeps is rewritten, as `rewriting` says, when a version of it
 //! changes the format.
 //!
 //! Each node with a replica that does not lead starts to
