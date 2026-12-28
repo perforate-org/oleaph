@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use futures_util::future::join;
 use lenticel_conformance::{JobCall, does_jobs_like_memory, job_calls};
 use lenticel_core::{
     CursorAdvance, Draft, Generation, InputPos, Job, JobEnd, PlotError, PlotStore as _,
@@ -307,4 +308,14 @@ fn leaders_that_bring_at_the_same_time_lose_nothing() {
         done += 1;
     }
     assert_eq!(done, 80);
+}
+
+#[test]
+fn a_leader_that_another_came_before_looks_again() {
+    let cluster = Cluster::new();
+    let (one, two) = (cluster.mailbox("bot"), cluster.mailbox("bot"));
+    let (first, second) = ([letter(mail(1, 1))], [letter(mail(2, 1))]);
+    let both = join(one.bring(&first), two.bring(&second));
+    let (first, second) = cluster.runtime.block_on(both);
+    first.and(second).unwrap();
 }
