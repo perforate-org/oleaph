@@ -9,7 +9,7 @@
 //! command of its own, so that calls run between them.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::future::join_all;
 use oleaph_consensus::{Duty, Replicated as _};
@@ -17,6 +17,7 @@ use oleaph_meta::{Left, Look, Looked, Registry};
 use oleaph_net::{Inbox, Replica};
 use oleaph_shard::ShardStateOn;
 use oleaph_storage::{AppName, Command, Install, Medium, Outcome};
+use tokio::time::timeout;
 
 use super::installs;
 
@@ -31,25 +32,26 @@ pub(super) async fn rewrite(inbox: &Inbox, registry: &Registry) -> Vec<Looked> {
     let replicas = inbox.replicas();
     let led = replicas
         .iter()
-        .filter(|replica| installs(replica) && replica.duty() == Duty::Mine);
+        .filter(|replica| installs(replica))
+        .filter(|replica| replica.duty() == Duty::Mine);
     let each = join_all(led.map(async |replica| {
-        rewrite_on(replica).await;
+        // What it did not come to is left for a later round.
+        let _late = timeout(LASTS, rewrite_on(replica)).await;
         looks(replica, registry)
     }));
     each.await.into_iter().flatten().collect()
 }
 
-/// The same for the shard of `replica`, for [`LASTS`].
+/// The same for the shard of `replica`, until none is left that it can rewrite.
 async fn rewrite_on(replica: &Replica) {
-    let since = Instant::now();
     while let Some(app) = replica.read_local(next) {
         let proposed = replica
             .propose(Command::Install(Install::Rewriting(app)))
             .await;
         // A value that a transaction holds is looked at in a later round.
-        if !matches!(proposed, Ok(Outcome::Committed(_))) || since.elapsed() >= LASTS {
+        let Ok(Outcome::Committed(_)) = proposed else {
             return;
-        }
+        };
     }
 }
 
