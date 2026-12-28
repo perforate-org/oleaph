@@ -417,10 +417,50 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         reserved.contains("only default's operator says that"),
         "{reserved}"
     );
+    let publisher =
+        "shop github https://token.actions.githubusercontent.com 12 3 deploy.yml live branch:main";
+    let enrols = [
+        &["publishers", "add"],
+        &*publisher.split(' ').collect::<Vec<_>>(),
+    ]
+    .concat();
+    let (added, listed) = installs(&enrols);
+    assert!(added, "{listed}");
+    let number = listed
+        .strip_suffix(publisher)
+        .map(str::trim)
+        .unwrap_or_default();
+    assert_eq!(number.len(), 32, "{listed}");
+    assert_eq!(
+        console.ask("publishers default", 1).trim(),
+        format!("{number} {publisher}")
+    );
+    a_job_puts_nothing_without_a_token(web, number);
+    let removal = format!("publishers default remove {number}");
+    let none = "ok: default has no publishers";
+    assert_eq!(console.ask(&removal, 1).trim(), none);
     drop(ask_for(&mut console, "controllers default none", 1, "ok"));
+    let (read, uncontrolled) = installs(&["publishers"]);
+    assert!(!read, "a controller's to read: {uncontrolled}");
     let (removed, past) = installs(&["uninstall", "shop"]);
     assert!(!removed, "a controller no more: {past}");
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The publisher `number` of the shop may ask the node over HTTP, which
+/// believes only who brings a token.
+fn a_job_puts_nothing_without_a_token(web: &str, number: &str) {
+    let path = format!("/_publish/default/{number}");
+    let told = http(web, "GET", &path, "");
+    assert!(told.starts_with("HTTP/1.1 200 "), "{told}");
+    // The shop was installed once.
+    assert!(told.ends_with(r#"{"app":"shop","turn":1}"#), "{told}");
+    let zeros = "0".repeat(64);
+    let wish = format!("{path}?right=live&turn=1&body={zeros}&files={zeros}");
+    let refused = http(web, "POST", &wish, "");
+    assert!(refused.starts_with("HTTP/1.1 401 "), "{refused}");
+    let other = http(web, "GET", &format!("{path}0"), "");
+    assert!(other.starts_with("HTTP/1.1 404 "), "{other}");
 }
 
 /// A server on this machine that answers one request with `price`, and

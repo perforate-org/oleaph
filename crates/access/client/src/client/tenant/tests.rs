@@ -19,6 +19,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
+use oleaph_meta::tenants::founding::{self, Purpose};
 use oleaph_meta::tenants::{Ask, Phase, Tenants};
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
@@ -675,24 +676,33 @@ fn run_errands(town: &Arc<Town>) {
     }
 }
 
-/// Brings `to` all of `tenant` that `from` gave.
+/// Brings `to` what `from` holds of `tenant`, until that has it let go or, once
+/// it did, until it is there.
 fn land(town: &Arc<Town>, tenant: Tenant, [from, to]: [ShardId; 2]) {
     let carrier = client(town, STEWARD);
-    let chunk = || {
+    let residence = |shard: ShardId| {
         let ledgers = town.ledgers.lock();
-        let kept = Residence::of(ledgers.get(&to).unwrap().kv(), tenant).unwrap();
-        drop(ledgers);
-        match kept {
-            Some(Residence::Awaited(awaited)) => awaited.chunk(tenant),
-            _ => None,
-        }
+        Residence::of(ledgers[&shard].kv(), tenant).unwrap()
     };
-    while let Some(chunk) = chunk() {
+    while let Some(Residence::Awaited(awaited)) = residence(to) {
+        let is_leaving = matches!(residence(from), Some(Residence::Leaving(..)));
+        if is_leaving && awaited.is_copied(tenant) {
+            return;
+        }
+        let chunk = awaited.chunk(tenant).unwrap();
         assert!(
             carried(&carrier, (from, chunk), (to, tenant.landing())),
             "it lands"
         );
     }
+}
+
+/// Has `from` let `tenant` go, of which `to` has nearly all.
+fn let_go(town: &Arc<Town>, tenant: Tenant, [from, to]: [ShardId; 2]) {
+    let carrier = client(town, STEWARD);
+    let record = Window::from(Span::only(&tenant.record()));
+    let went = carried(&carrier, (to, record), (from, tenant.landing()));
+    assert!(went, "it goes");
 }
 
 /// Has the directory learn what it waits for of `tenant`.
@@ -722,6 +732,11 @@ fn a_client_follows_a_space_that_moves() {
     asked(&town, &Ask::Move(SHOP, WEST));
     run_errands(&town);
     let apple = Some(b"apple".to_vec());
+    land(&town, SHOP, [EAST, WEST]);
+    put(&ann, shop, "a", "plum").unwrap();
+    put(&ann, shop, "a", "apple").unwrap();
+    assert!(ready(ann.tenancy(&name("shop"))).is_ok_and(|(shard, _)| shard == EAST));
+    let_go(&town, SHOP, [EAST, WEST]);
     assert_eq!(get(&ann, shop, b"a"), apple, "the giver answers");
     assert!(put(&ann, shop, "a", "pear").is_err(), "neither is written");
     assert_eq!(ready(ann.open(&name("shop"))), Ok(shop), "still open");
@@ -844,8 +859,11 @@ fn what_is_paid_for_a_space_that_moves_waits_until_it_came() {
     asked(&town, &Ask::Move(SHOP, WEST));
     run_errands(&town);
     let steward = steward(&town);
-    let paid = ready(steward.pay(&name("shop"), Credits::new(5)));
-    assert_eq!(paid, Err(Unopened::Pending));
+    let pay = |paid| ready(steward.pay(&name("shop"), Credits::new(paid)));
+    assert_eq!(pay(4), Ok(()), "it did not go yet");
+    land(&town, SHOP, [EAST, WEST]);
+    let_go(&town, SHOP, [EAST, WEST]);
+    assert_eq!(pay(5), Err(Unopened::Pending));
     let (shard, _) = ready(ann.tenancy(&name("shop"))).unwrap();
     assert_eq!(shard, EAST, "which gave it, and tells of it still");
 }
@@ -888,6 +906,8 @@ fn whoever_moves_a_space_waits_until_the_directory_knows_from_anyone() {
     let learnt = || ready(lodging.learnt(DIRECTORY, (SHOP, &moving)));
     assert_eq!(learnt(), Err(Unopened::Pending), "it is not there");
     run_errands(&town);
+    land(&town, SHOP, [EAST, WEST]);
+    let_go(&town, SHOP, [EAST, WEST]);
     land(&town, SHOP, [EAST, WEST]);
     learn(&town, SHOP);
     assert_eq!(learnt(), Ok(()), "another told it");
@@ -978,6 +998,22 @@ fn a_steward_reserves_a_shard_for_a_space_at_once() {
 }
 
 #[test]
+fn a_steward_has_a_shard_founded_for_a_space() {
+    let town = Town::new();
+    let ann = client(&town, 1);
+    let _shop = ready(ann.open(&name("shop"))).unwrap();
+    let new = ShardId::new(93);
+    let found = |by: &Client<_, _>, called| ready(by.found_for(&name(called), (new, EAST)));
+    assert_eq!(found(&ann, "shop"), Err(Unopened::Refused), "hers");
+    let steward = steward(&town);
+    assert_eq!(found(&steward, "game"), Err(Unopened::Unnamed));
+    assert_eq!(found(&steward, "shop"), Ok(()));
+    let wanted = founding::of(town.ledgers.lock()[&DIRECTORY].kv(), EAST).unwrap();
+    let wanted = wanted.map(|wanted| (wanted.shard(), wanted.purpose()));
+    assert_eq!(wanted, Some((new, Purpose::Only(SHOP))));
+}
+
+#[test]
 fn a_shard_is_reserved_for_a_space_that_is_on_its_way_there() {
     let town = Town::new();
     shares(&town, WEST);
@@ -1006,6 +1042,8 @@ fn what_began_before_a_space_moved_does_not_commit_after() {
 
     asked(&town, &Ask::Move(SHOP, WEST));
     run_errands(&town);
+    land(&town, SHOP, [EAST, WEST]);
+    let_go(&town, SHOP, [EAST, WEST]);
     land(&town, SHOP, [EAST, WEST]);
     learn(&town, SHOP);
     put(&ann, shop, "a", "3").unwrap();

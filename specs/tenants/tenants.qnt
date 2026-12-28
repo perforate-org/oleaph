@@ -28,8 +28,9 @@
 ///   the code its owner asks, or anyone for them, and where the directory
 ///   names openers only those; here it opens one for whomever, whenever.
 /// - Moved: the directory asks the shard that holds the space to give
-///   it, and the other to expect it. The giver takes no more writes to it
-///   and keeps it as it is, for anyone to bring to the taker. Until the
+///   it, and the other to expect it. The giver takes writes to it until
+///   anyone brought nearly all of it to the taker, then no more, and keeps
+///   it as it was. Until the
 ///   directory learns that it arrived, by a proof of the taker's state, it
 ///   asks nothing more of the space; then it asks the giver to erase
 ///   what it kept, and until it learns that this is done it has the
@@ -86,9 +87,9 @@
 ///   as a client with a stale directory does, and claim it is another's. A
 ///   write once sent may be put in a block of any shard, for any
 ///   space, any number of times.
-/// - The contents move in one step: `specs/handover` checks how they are
-///   copied while writes go on. In the code they are copied in chunks, off what the giver keeps
-///   and no one writes to.
+/// - The giver gives a space, and its contents move, in one step each. In
+///   the code they are copied in chunks while its owner writes to it, which
+///   `specs/leaving` checks.
 /// - Which committee a shard is in the hands of is not told here. In the code
 ///   the directory tells clients that, a steward's word at first, and the
 ///   successions its committees signed from then on: `specs/registry` checks

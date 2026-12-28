@@ -1,0 +1,40 @@
+[package]
+name = "oleaph-acme"
+description = "Has the certificates of the names a node of Oleaph DB serves made and renewed, by ACME"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "http1"] }
+instant-acme.workspace = true
+oleaph-fetch.workspace = true
+oleaph-tls.workspace = true
+parking_lot.workspace = true
+rand = { workspace = true, features = ["thread_rng"] }
+rcgen.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+x509-parser.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+rcgen = { workspace = true, features = ["x509-parser"] }
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

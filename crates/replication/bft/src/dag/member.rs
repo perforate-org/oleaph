@@ -54,8 +54,8 @@ use super::{
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
-use crate::order::Order;
 use crate::order::callers::Callers;
+use crate::order::{Addressee, Order};
 use crate::rejection::Rejection;
 use crate::replica::{
     Course as Checkpoints, Depot, Helping, Ledger, Posted, Settled, moment, start,
@@ -662,6 +662,12 @@ impl Member {
         self.reached.shard().clone()
     }
 
+    /// Whom a client that believes what this member does signs an ingress for.
+    #[must_use]
+    pub fn addressee(&self) -> Addressee {
+        Addressee::new(self.reached.shard(), &self.vouchers)
+    }
+
     /// Where the members of the committee of its epoch are, as the
     /// change that began the epoch says, if it is not the first the
     /// member knew of.
@@ -969,7 +975,7 @@ impl Member {
         let due = self.now.after(self.beat);
         for (from, vertex) in shown {
             self.reach.heard(&self.core, from, &vertex);
-            self.waits.heard(vertex.header().round(), due);
+            self.waits.heard(from, vertex.header(), due);
         }
         done.sends.extend(self.reach.onward(&self.core));
         Ok(())
@@ -1295,7 +1301,8 @@ impl Member {
         self.journal.keep(&self.core, &step)?;
         self.asked.beat();
         let next = self.next();
-        let again = asks(&step)
+        let wanted = self.waits.to_ask(&self.core, step.wanted());
+        let again = asks(&step, wanted)
             .into_iter()
             .filter_map(|(whom, ask)| Some((whom.or(next)?, ask)));
         done.sends.extend(again);
@@ -1322,7 +1329,8 @@ impl Member {
         // One that closed its epoch lacks no block of it, and one that
         // awaits its state takes none.
         let blocks = self.closing.is_none() && !self.awaits();
-        let holds = blocks.then(|| Message::holds(&self.core));
+        let holds =
+            (blocks && !self.waits.takes_in(&self.core)).then(|| Message::holds(&self.core));
         let awaits = self.awaits() || ahead.is_some();
         let awaits = awaits.then_some(Message::Awaits);
         let said: Vec<Message> = holds.into_iter().chain(awaits).chain([sits]).collect();
@@ -1374,7 +1382,7 @@ impl Member {
                 let ahead = ahead.map(|other| (other, Message::Section(section.clone())));
                 done.sends.extend(ahead);
             }
-            let (held, rest) = holders.of(step.wanted());
+            let (held, rest) = holders.of(&self.waits.to_ask(&self.core, step.wanted()));
             let other = rest.first().and_then(|_| self.next());
             for (holder, names) in held.into_iter().chain(other.zip(Some(rest))) {
                 let asks = self.asked.of(holder, &names);

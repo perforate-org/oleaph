@@ -14,7 +14,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, FieldedState, WriteBatch};
 
 use super::tenant::{ERRANDS_RAN, Tenant};
-use super::{Disallowed, Move, Proofs, Residence, Roll, Tenancy, residence};
+use super::{Disallowed, Leaving, Move, Proofs, Residence, Roll, Tenancy, residence};
 use crate::rejection::{Faulty as _, Undone};
 
 /// What the directory's keys of errands start with.
@@ -74,6 +74,13 @@ impl Errand {
         counted(&proofs.value(shard, ERRANDS_RAN)?)
     }
 
+    /// Whether `proofs` show that `shard` runs: a state of its own that its
+    /// committee certified, whatever errands it ran by then.
+    #[must_use]
+    pub fn shows_running(proofs: &Proofs<'_>, shard: ShardId) -> bool {
+        proofs.held(shard, ERRANDS_RAN).is_some()
+    }
+
     /// The key the directory holds the errand of `shard` at `place` under,
     /// counted from zero.
     #[must_use]
@@ -107,6 +114,7 @@ impl Errand {
                 let batch = erased(kv, *tenant)?;
                 let is_last = batch.ops().len() < MOST_ERASED;
                 let batch = Roll::ENDED.without(kv, *tenant, batch)?;
+                let batch = Roll::LEAVING.without(kv, *tenant, batch)?;
                 if is_last { ran(batch) } else { batch }
             }
         };
@@ -180,13 +188,16 @@ fn opened(
     Ok(batch.put(tenant.fence(), Vec::new()))
 }
 
-/// What gives `tenant` away by the move `to` on `kv`; nothing if it is not
-/// there.
+/// What has `tenant` begin to leave `kv` by the move `to`; nothing if it is
+/// not there, or leaves already.
 fn given(kv: &FieldedState, tenant: Tenant, to: Move) -> Result<WriteBatch, Undone<Disallowed>> {
     let batch = WriteBatch::new();
-    match Residence::tenancy(kv, tenant)? {
-        Some(tenancy) => Residence::Given(to, tenancy).put(tenant, batch),
-        None => Ok(batch),
+    match Residence::of(kv, tenant)? {
+        Some(Residence::Here { tenancy, .. }) => {
+            let batch = Roll::LEAVING.with(kv, tenant, batch)?;
+            Residence::Leaving(Leaving::new(to), tenancy).put(tenant, batch)
+        }
+        _ => Ok(batch),
     }
 }
 
@@ -200,10 +211,10 @@ fn expected(kv: &FieldedState, tenant: Tenant, by: Move) -> Result<WriteBatch, U
 }
 
 /// What erases the first of what `kv` holds of `tenant`: its record comes
-/// first, its fence last.
+/// first.
 fn erased(kv: &FieldedState, tenant: Tenant) -> Result<WriteBatch, Undone<Disallowed>> {
-    let (record, fence) = (tenant.record(), tenant.fence());
-    let held = kv.range(Bound::Included(&record), Bound::Included(&fence));
+    let (record, end) = (tenant.record(), tenant.end());
+    let held = kv.range(Bound::Included(&record), end.bound());
     held.take(MOST_ERASED)
         .try_fold(WriteBatch::new(), |batch, entry| {
             let (key, _value) = entry.faulty()?;
@@ -219,7 +230,7 @@ mod tests {
     use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use super::{ERRANDS_RAN, Errand, MOST_ERASED, Move, Residence, Tenancy, Tenant};
+    use super::{ERRANDS_RAN, Errand, Leaving, MOST_ERASED, Move, Residence, Tenancy, Tenant};
     use crate::rejection::Undone;
 
     const SHOP: Tenant = Tenant::new(7);
@@ -329,17 +340,14 @@ mod tests {
         assert_eq!(run(&mut kv, 2, &Errand::Expect(SHOP, by)), 1);
         assert_eq!(Residence::tenancy(&kv, SHOP).unwrap(), Some(tenancy("ann")));
         assert_eq!(run(&mut kv, 3, &Errand::Give(SHOP, by)), 1);
-        let given = Residence::Given(by, tenancy("ann"));
-        assert_eq!(Residence::of(&kv, SHOP).unwrap(), Some(given.clone()));
-        assert_eq!(
-            Residence::tenancy(&kv, SHOP).unwrap(),
-            None,
-            "none may write"
-        );
+        let leaving = Residence::Leaving(Leaving::new(by), tenancy("ann"));
+        assert_eq!(Residence::of(&kv, SHOP).unwrap(), Some(leaving.clone()));
+        let kept = Residence::tenancy(&kv, SHOP).unwrap();
+        assert_eq!(kept, Some(tenancy("ann")), "written to as before");
 
         let again = Move::new(4, ShardId::new(6));
         assert_eq!(run(&mut kv, 4, &Errand::Give(SHOP, again)), 1);
-        assert_eq!(Residence::of(&kv, SHOP).unwrap(), Some(given), "once");
+        assert_eq!(Residence::of(&kv, SHOP).unwrap(), Some(leaving), "once");
         let away = Tenant::new(9);
         assert_eq!(run(&mut kv, 5, &Errand::Give(away, by)), 1);
         assert_eq!(Residence::of(&kv, away).unwrap(), None);

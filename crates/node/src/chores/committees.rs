@@ -5,6 +5,7 @@ pub mod convey;
 pub mod endorse;
 pub mod errand;
 pub mod follow;
+pub mod found;
 mod pledge;
 mod record;
 

@@ -10,22 +10,26 @@ pub use self::arrears::Overdue;
 pub use self::errand::Errand;
 pub(crate) use self::meter::Grown;
 pub use self::meter::{Meter, Quota};
-pub use self::residence::{Awaited, Move, Residence};
+pub use self::moves::Move;
+pub use self::residence::{Awaited, Residence};
 pub use self::roll::Roll;
 pub use self::standing::Standing;
 pub use self::strain::{Burden, Strain};
 pub use self::tenant::Tenant;
+pub use self::trail::Leaving;
 pub use self::usage::{Stored, Usage};
 
 mod account;
 mod arrears;
 mod errand;
 mod meter;
+mod moves;
 mod residence;
 mod roll;
 mod standing;
 mod strain;
 mod tenant;
+mod trail;
 mod usage;
 
 use std::collections::BTreeSet;
@@ -233,7 +237,9 @@ impl Tenancy {
 /// as the directory of spaces holds it, runs a step of that errand.
 /// Anyone may bring one. A command that is the [number](Tenant::landing) of
 /// a space on its way to the shard, with a proof of the next
-/// [chunk](Awaited::chunk) of it, brings that: anyone's to send, too.
+/// [chunk](Awaited::chunk) of it, brings that: anyone's to send, too. So is
+/// the number of one that [leaves](Leaving) the shard, with a proof that the
+/// other shard has nearly all of it: the shard lets it go then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shared {
     directory: ShardId,
@@ -312,14 +318,14 @@ impl Shared {
             let why = format_args!("{sender} is not whom the shard's spaces pay");
             return Err(Disallowed::new(why).into());
         };
-        let Some(Residence::Here { since, tenancy }) = Residence::of(kv, tenant)? else {
-            return Err(Disallowed::new(format_args!("{tenant} is not on the shard")).into());
-        };
+        let away = || Disallowed::new(format_args!("{tenant} is not on the shard"));
+        let residence = Residence::of(kv, tenant)?.ok_or_else(away)?;
+        let tenancy = residence.there().ok_or_else(away)?.clone();
         lasting(&tenancy, tenant)?;
         let tenancy = tenancy
             .having_paid(deposit.paid(), (till.prices(), second_of(now)))
             .ok_or_else(|| Disallowed::new(format_args!("as much was paid for {tenant} before")))?;
-        let batch = Residence::Here { since, tenancy }.put(tenant, WriteBatch::new())?;
+        let batch = residence.keeping(tenancy).put(tenant, WriteBatch::new())?;
         Ok(Command::Kv(batch))
     }
 }
@@ -385,7 +391,7 @@ impl Rules for Shared {
         if !command.is_empty() {
             let tenant = Tenant::landed(command)
                 .ok_or_else(|| Disallowed::new("an errand comes with no command of its own"))?;
-            return residence::land(kv, proofs, tenant);
+            return residence::go_on(kv, proofs, tenant);
         }
         let place = Errand::ran(kv)?;
         let shown = proofs.value(self.directory, &Errand::key(proofs.here(), place));
@@ -462,7 +468,7 @@ mod tests {
         Credits, Deposit, Errand, Prices, Quota, Residence, Shared, Tenancy, Tenant, Till,
     };
     use crate::Docket;
-    use crate::fixture::{Tick, caller, ingress, order, vouchers};
+    use crate::fixture::{Tick, caller, ingress, kept, order, vouchers};
     use crate::order::SignedIngress;
     use crate::rejection::Undone;
     use crate::replica::rules::fixture::{apply, proving, side, vouched};
@@ -874,7 +880,7 @@ mod tests {
         let mut nonces = 0..;
         let mut order = |command: &[u8], grounds: &Grounds| {
             let ingress = ingress(SECOND, nonces.next().unwrap(), command.to_vec());
-            let signed = SignedIngress::sign(&key, &side(b"m", 1), ingress);
+            let signed = SignedIngress::sign(&key, &kept(&side(b"m", 1)), ingress);
             grounds.order(signed).unwrap().encode()
         };
         let none = Grounds::default();
@@ -951,7 +957,7 @@ mod tests {
         let mut nonces = 0..;
         let mut bring = |command: &[u8], grounds: &Grounds| {
             let ingress = ingress(100, nonces.next().unwrap(), command.to_vec());
-            let signed = SignedIngress::sign(&key, &side(b"m", 1), ingress);
+            let signed = SignedIngress::sign(&key, &kept(&side(b"m", 1)), ingress);
             let settled = apply(&mut here, grounds.order(signed).unwrap().encode());
             let ran = Errand::ran(here.kv()).unwrap();
             let there = Residence::tenancy(here.kv(), SHOP).unwrap().is_some();
@@ -983,7 +989,7 @@ mod tests {
         long.push(0);
         for garbled in [b"?".to_vec(), long] {
             let ingress = ingress(100, 0, vec![]);
-            let signed = SignedIngress::sign(&caller(), &side(b"m", 1), ingress);
+            let signed = SignedIngress::sign(&caller(), &kept(&side(b"m", 1)), ingress);
             let shown = proof(&directory(&[garbled]), 0, 2);
             let order = shown.order(signed).unwrap().encode();
             let Settled::Disallowed(why) = apply(&mut empty(), order) else {

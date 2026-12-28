@@ -60,12 +60,11 @@ impl Overdue {
     ) -> Result<Command, Undone<Disallowed>> {
         let tenant = self.0;
         let nothing = || Disallowed::new(format_args!("{tenant} is not due"));
-        let Some(Residence::Here { since, tenancy }) = Residence::of(kv, tenant)? else {
-            return Err(nothing().into());
-        };
+        let residence = Residence::of(kv, tenant)?.ok_or_else(nothing)?;
+        let tenancy = residence.there().ok_or_else(nothing)?.clone();
         let standing = tenancy.falls(till, second_of(now)).ok_or_else(nothing)?;
         let tenancy = tenancy.standing_as(standing);
-        let batch = Residence::Here { since, tenancy }.put(tenant, WriteBatch::new())?;
+        let batch = residence.keeping(tenancy).put(tenant, WriteBatch::new())?;
         Ok(Command::Kv(if standing == Standing::Ended {
             Roll::ENDED.with(kv, tenant, batch)?
         } else {

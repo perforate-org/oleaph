@@ -74,7 +74,7 @@ pub(crate) fn told(issuer: &Issuer, claims: &[u8]) -> Result<Job, Untold> {
 }
 
 /// A number as the services write it, in a string: with one spelling.
-fn number(text: &str) -> Option<u64> {
+pub(crate) fn number(text: &str) -> Option<u64> {
     text.parse()
         .ok()
         .filter(|number: &u64| number.to_string() == text)

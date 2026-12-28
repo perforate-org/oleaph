@@ -6,7 +6,9 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::pin::pin;
 use std::sync::LazyLock;
+use std::task::{Context, Poll, Waker};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeyPair, KeySize};
@@ -14,8 +16,8 @@ use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oleaph_jobs::{
-    Grant, Incomplete, Issuer, Job, Malformed, Protection, Publisher, Refused, Right, Service,
-    ServiceKey, Source, Token, Trigger, Untold, Untrusted, Vouched,
+    Grant, Incomplete, Issuer, Job, Keyring, Malformed, Protection, Publisher, Refused, Right,
+    Service, ServiceKey, Source, Token, Trigger, Untold, Untrusted, Unvouched, Vouched,
 };
 use proptest::prelude::{any, proptest};
 use serde_json::{Value, json};
@@ -97,8 +99,8 @@ fn of_github() -> Value {
 /// The claims of GitLab's own example, with those added since.
 fn of_gitlab() -> Value {
     json!({
-        "space_id": "72",
-        "space_path": "my-group",
+        "namespace_id": "72",
+        "namespace_path": "my-group",
         "project_id": "20",
         "project_path": "my-group/my-project",
         "job_project_id": "20",
@@ -142,12 +144,20 @@ fn but(mut claims: Value, changes: &Value) -> String {
     claims.to_string()
 }
 
+fn on_github(changes: &Value) -> Result<Vouched, Untrusted> {
+    check(&Issuer::github(), &but(of_github(), changes))
+}
+
+fn on_gitlab(changes: &Value) -> Result<Vouched, Untrusted> {
+    check(&gitlab(), &but(of_gitlab(), changes))
+}
+
 fn github_job(changes: &Value) -> Result<Job, Untrusted> {
-    check(&Issuer::github(), &but(of_github(), changes)).map(|vouched| vouched.job().clone())
+    on_github(changes).map(|vouched| vouched.job().clone())
 }
 
 fn gitlab_job(changes: &Value) -> Result<Job, Untrusted> {
-    check(&gitlab(), &but(of_gitlab(), changes)).map(|vouched| vouched.job().clone())
+    on_gitlab(changes).map(|vouched| vouched.job().clone())
 }
 
 fn branch(name: &str) -> Trigger {
@@ -199,6 +209,8 @@ fn a_token_holds_from_one_moment_until_another() {
     ] {
         assert_eq!(vouched.holds_at(now), holds, "{now}");
     }
+    let said = (vouched.from(), vouched.issued(), vouched.until());
+    assert_eq!(said, (1_632_492_967, 1_632_493_567, 1_632_493_867));
 }
 
 #[test]
@@ -419,7 +431,7 @@ fn gitlab_tells_all_of_a_job() {
         json!({"project_id": "21", "pipeline_source": "merge_request_event"}),
         json!({"job_project_id": "21"}),
         json!({"job_project_id": null}),
-        json!({"space_id": "x"}),
+        json!({"namespace_id": "x"}),
         json!({"pipeline_id": "x"}),
         json!({"user_id": "x"}),
         json!({"ref_path": "main"}),
@@ -454,22 +466,22 @@ fn publisher(grant: Grant) -> Publisher {
 }
 
 /// What of the three rights a job has with `grant`.
-fn rights(grant: Grant, job: &Job) -> [Result<(), Refused>; 3] {
+fn rights(grant: Grant, job: &Vouched) -> [Result<(), Refused>; 3] {
     let publisher = publisher(grant);
-    [Right::PullRequest, Right::Candidate, Right::Live]
-        .map(|right| publisher.admits(&Issuer::github(), job, right))
+    [Right::PullRequest(12), Right::Candidate, Right::Live]
+        .map(|right| publisher.admits(job, right))
 }
 
-fn of_tag() -> Job {
-    github_job(&json!({
+fn of_tag() -> Vouched {
+    on_github(&json!({
         "ref": "refs/tags/v1",
         "workflow_ref": "octo-org/octo-repo/.github/workflows/deploy.yml@refs/tags/v1",
     }))
     .unwrap()
 }
 
-fn of_pull_request() -> Job {
-    github_job(&json!({
+fn of_pull_request() -> Vouched {
+    on_github(&json!({
         "event_name": "pull_request",
         "ref": "refs/pull/12/merge",
         "workflow_ref": "octo-org/octo-repo/.github/workflows/deploy.yml@refs/pull/12/merge",
@@ -479,7 +491,7 @@ fn of_pull_request() -> Job {
 
 #[test]
 fn a_publisher_has_the_rights_it_was_given() {
-    let job = github_job(&json!({})).unwrap();
+    let job = on_github(&json!({})).unwrap();
     let main = || Source::Branch("main".to_owned());
     let no = Err(Refused::Right);
     assert_eq!(rights(Grant::Candidates(main()), &job), [no, Ok(()), no]);
@@ -488,11 +500,13 @@ fn a_publisher_has_the_rights_it_was_given() {
         rights(Grant::PullRequests, &of_pull_request()),
         [Ok(()), no, no]
     );
+    let other = publisher(Grant::PullRequests).admits(&of_pull_request(), Right::PullRequest(13));
+    assert_eq!(other, Err(Refused::PullRequest));
 }
 
 #[test]
 fn a_publisher_is_for_some_code() {
-    let main = github_job(&json!({})).unwrap();
+    let main = on_github(&json!({})).unwrap();
     let (tag, pull) = (of_tag(), of_pull_request());
     let environment = |name: &str| Grant::Live(Source::Environment(name.to_owned()));
     for (grant, [of_main, of_tag, of_pull]) in [
@@ -509,8 +523,45 @@ fn a_publisher_is_for_some_code() {
     ] {
         for (job, is) in [(&main, of_main), (&tag, of_tag), (&pull, of_pull)] {
             let refused = rights(grant.clone(), job) == [Err(Refused::Source); 3];
-            assert_eq!(!refused, is, "{grant:?} {:?}", job.trigger());
+            assert_eq!(!refused, is, "{grant:?} {:?}", job.job().trigger());
         }
+    }
+}
+
+/// GitHub's one key, if it is in reach.
+struct Ring(Option<ServiceKey>);
+
+impl Keyring for Ring {
+    type Error = &'static str;
+
+    async fn key(&self, issuer: &Issuer, id: &str) -> Result<Option<ServiceKey>, &'static str> {
+        assert_eq!(issuer, &Issuer::github(), "the publisher's");
+        let key = self.0.clone().ok_or("out of reach")?;
+        Ok(Some(key).filter(|key| key.id() == id))
+    }
+}
+
+#[test]
+fn a_publisher_s_service_vouches_by_its_own_keys() {
+    let publisher = publisher(Grant::Live(Source::Tags));
+    let vouched = |claims: &Value, ring| {
+        let token = Token::read(&signed(HEADER, &claims.to_string())).unwrap();
+        let ring = Ring(ring);
+        let asked = pin!(publisher.vouched(&token, &ring));
+        // Nothing keeps the ring waiting.
+        match asked.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(vouched) => vouched,
+            Poll::Pending => panic!("it waits"),
+        }
+    };
+    let told = vouched(&of_github(), Some(key("one"))).unwrap();
+    assert_eq!(told.issuer(), &Issuer::github());
+    for (claims, ring, why) in [
+        (of_github(), None, Unvouched::Unlisted("out of reach")),
+        (of_github(), Some(key("two")), Unvouched::Unnamed),
+        (of_gitlab(), Some(key("one")), Untrusted::OtherIssuer.into()),
+    ] {
+        assert_eq!(vouched(&claims, ring), Err(why), "{why}");
     }
 }
 
@@ -518,33 +569,30 @@ fn a_publisher_is_for_some_code() {
 fn a_publisher_is_one_workflow_of_one_repository() {
     let on_main = || Grant::Live(Source::Branch("main".to_owned()));
     let publisher = publisher(on_main());
-    assert_eq!(publisher.issuer(), &Issuer::github());
     assert_eq!(publisher.grant(), &on_main());
-    let ask = |issuer: &Issuer, changes: &Value| {
-        publisher.admits(issuer, &github_job(changes).unwrap(), Right::Live)
-    };
-    let github = Issuer::github();
-    assert_eq!(ask(&gitlab(), &json!({})), Err(Refused::Issuer));
+    let ask = |changes: &Value| publisher.admits(&on_github(changes).unwrap(), Right::Live);
+    let elsewhere = on_gitlab(&json!({})).unwrap();
+    assert_eq!(elsewhere.issuer(), &gitlab());
+    assert_eq!(
+        publisher.admits(&elsewhere, Right::Live),
+        Err(Refused::Issuer)
+    );
     for changes in [
         json!({"repository_id": "75"}),
         json!({"repository_owner_id": "66"}),
     ] {
-        assert_eq!(
-            ask(&github, &changes),
-            Err(Refused::Repository),
-            "{changes}"
-        );
+        assert_eq!(ask(&changes), Err(Refused::Repository), "{changes}");
     }
     let other = json!({
         "workflow_ref": "octo-org/octo-repo/.github/workflows/test.yml@refs/heads/main",
     });
-    assert_eq!(ask(&github, &other), Err(Refused::Workflow));
+    assert_eq!(ask(&other), Err(Refused::Workflow));
     // A new name changes nothing.
     let renamed = json!({
         "repository": "octo-org/new",
         "workflow_ref": "octo-org/new/.github/workflows/deploy.yml@refs/heads/main",
     });
-    assert_eq!(ask(&github, &renamed), Ok(()));
+    assert_eq!(ask(&renamed), Ok(()));
 }
 
 #[test]
@@ -552,10 +600,30 @@ fn only_what_is_protected_goes_live() {
     let grant = Grant::Live(Source::Branch("main".to_owned()));
     let publisher = Publisher::new(gitlab(), 20, 72, ".gitlab-ci.yml".to_owned(), grant).unwrap();
     for (protected, live) in [("true", Ok(())), ("false", Err(Refused::Unprotected))] {
-        let job = gitlab_job(&json!({"ref_protected": protected})).unwrap();
-        assert_eq!(publisher.admits(&gitlab(), &job, Right::Live), live);
-        assert_eq!(publisher.admits(&gitlab(), &job, Right::Candidate), Ok(()));
+        let job = on_gitlab(&json!({"ref_protected": protected})).unwrap();
+        assert_eq!(publisher.admits(&job, Right::Live), live);
+        assert_eq!(publisher.admits(&job, Right::Candidate), Ok(()));
     }
+}
+
+/// Whoever keeps tokens apart by these tells one of each service, and each id,
+/// from every other.
+#[test]
+fn a_token_has_a_fingerprint_of_its_own() {
+    let of = |vouched: Result<Vouched, Untrusted>| vouched.unwrap().fingerprint();
+    let one = of(on_github(&json!({"jti": "one"})));
+    assert_eq!(of(on_github(&json!({"jti": "one", "aud": "more"}))), one);
+    assert_ne!(of(on_github(&json!({"jti": "two"}))), one);
+    assert_ne!(of(on_gitlab(&json!({"jti": "one"}))), one);
+}
+
+/// GitLab does not say which merge request a job is of.
+#[test]
+fn a_job_s_word_is_taken_for_its_merge_request() {
+    let grant = Grant::PullRequests;
+    let publisher = Publisher::new(gitlab(), 20, 72, ".gitlab-ci.yml".to_owned(), grant).unwrap();
+    let job = on_gitlab(&json!({"pipeline_source": "merge_request_event"})).unwrap();
+    assert_eq!(publisher.admits(&job, Right::PullRequest(5)), Ok(()));
 }
 
 #[test]

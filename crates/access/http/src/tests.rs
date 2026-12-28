@@ -1,7 +1,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use http_body_util::Full;
+use hyper::body::{Bytes, Incoming as Arriving};
+use hyper::{Request, StatusCode};
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
 use oleaph_crypto::Principal;
 use oleaph_objects::{Failed, Found, Put, Store, When};
@@ -16,7 +20,7 @@ use oleaph_storage::{
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Apps, Door, Entrance, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
+use super::{Apps, Door, Entrance, Handed, MOST_AHEAD, MOUNTED, Signer, Standing, serve};
 
 /// One space, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
@@ -144,6 +148,16 @@ impl Apps for Echo {
         self.names.texts(name)
     }
 
+    /// It takes what is asked below `/_publish/`.
+    async fn publish(&self, request: Request<Arriving>) -> Handed {
+        if !request.uri().path().starts_with("/_publish/") {
+            return ControlFlow::Continue(request);
+        }
+        let mut taken = hyper::Response::new(Full::new(Bytes::from("published")));
+        *taken.status_mut() = StatusCode::ACCEPTED;
+        ControlFlow::Break(taken)
+    }
+
     async fn space(&self, name: &str) -> Option<SpaceId> {
         match name {
             "games" => Some(GAMES),
@@ -166,11 +180,17 @@ impl Apps for Echo {
 
     async fn standing(
         &self,
-        _space: SpaceId,
-        _app: &AppName,
-        _keys: Vec<Vec<u8>>,
+        space: SpaceId,
+        shown: &Shown,
+        keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
-        Ok(Standing::new(hosted::running(), Vec::new()))
+        // `site` stands on `games` alone, with one version beside the one
+        // that runs, and holds nothing.
+        let stands = [site().into(), hosted::tried()].contains(shown);
+        if stands && space == GAMES && keys.is_empty() {
+            return Ok(Standing::new(hosted::running(), Vec::new()));
+        }
+        Err(Error::Unanswered)
     }
 
     async fn call(&self, space: SpaceId, call: Call) -> Result<Interpreted, Error> {
@@ -287,6 +307,11 @@ impl Apps for Echo {
 
 /// The response to `request`, sent as is to a server of `apps`.
 async fn exchange(apps: &Arc<Echo>, request: &[u8]) -> String {
+    String::from_utf8(exchanged(apps, request).await).unwrap()
+}
+
+/// The same, in bytes.
+async fn exchanged(apps: &Arc<Echo>, request: &[u8]) -> Vec<u8> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(serve(Entrance::plain(listener), Arc::clone(apps)));
@@ -295,7 +320,7 @@ async fn exchange(apps: &Arc<Echo>, request: &[u8]) -> String {
     let mut response = Vec::new();
     let _read = stream.read_to_end(&mut response).await.unwrap();
     server.abort();
-    String::from_utf8(response).unwrap()
+    response
 }
 
 /// A request of `method` to `target` with `body`, after which the
@@ -331,6 +356,24 @@ async fn a_get_calls_a_query_and_answers_its_reply() {
     )
     .with_access(Access::Read);
     assert_eq!(calls, [(SpaceId::new(7), expected)]);
+}
+
+#[tokio::test]
+async fn an_answer_that_repeats_itself_comes_in_fewer_bytes_to_who_takes_that() {
+    let apps = Arc::new(Echo::default());
+    let target = format!("/{}/shop/stock", "a".repeat(2000));
+    let answered = async |accepted: &'static str| {
+        let accepted = hyper::header::HeaderValue::from_static(accepted);
+        let headers = [(hyper::header::ACCEPT_ENCODING, accepted)];
+        let asked = request_with("GET", &target, "", &headers.into_iter().collect());
+        exchanged(&apps, &asked).await
+    };
+    let whole = answered("gzip").await;
+    let coded = answered("br, zstd").await;
+    assert!(whole.len() > 2000 && coded.len() < 500);
+    let named = b"content-encoding: zstd\r\n";
+    let is_named = |said: &[u8]| said.windows(named.len()).any(|said| said == named);
+    assert!(is_named(&coded) && !is_named(&whole));
 }
 
 #[tokio::test]

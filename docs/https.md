@@ -15,6 +15,76 @@ oleaph run --id 1 --dir node1 --listen 0.0.0.0:7001 \
 - An app sees who asks in `x-forwarded-for` and `x-forwarded-proto`, as the node saw them. What a
   client writes there itself is dropped.
 
+## Certificates from an authority
+
+Instead of bringing files, a node can have its certificates made by an authority such as Let's
+Encrypt (ACME):
+
+```sh
+oleaph run --id 1 --dir node1 --listen 0.0.0.0:7001 \
+  --https '[::]:443' --http '[::]:80' --http-apps https://apps.example --https-acme letsencrypt
+```
+
+- The names must lead to the node, on port 443. Nothing else is needed: no change of DNS records, and
+  no other port.
+- Each name gets a certificate of its own, when its first client comes: the base domain, the origins
+  of the apps that are installed and of the versions kept beside them, and the apps' own domains.
+  Nobody can have one made for a name that the node does not serve.
+- Let's Encrypt makes at most 50 new certificates a week for a domain and all those below it. To try
+  more versions than that, bring a wildcard certificate, `*.<space>.apps.example`, in a file.
+- A certificate is renewed when the authority says, or once a third of its time is left.
+- Certificates and keys are kept in `certificates` in the node's directory. A name then has to lead
+  to that one node. Where it leads to several, [have them share](#nodes-that-share-certificates).
+- After the authority refuses, the node asks it again in 5 minutes, and then after ever longer, up to
+  an hour.
+- `letsencrypt-staging` is for trying it out. Any other authority goes by the `https://` address of
+  its ACME directory, and by `--https-acme-root <pem>` if browsers do not know who vouches for it.
+- With `--https-cert` as well, only names that the certificate in the file does not cover get one.
+
+## Nodes that share certificates
+
+Where a name leads to several nodes of one cluster, they keep their certificates in a space that
+all of them reach, sealed by a key that only they hold. Make the key once, and copy the file to each
+node:
+
+```sh
+oleaph seal certificates.seal
+```
+
+Make a space for them, in the console of one node:
+
+```text
+space edge cft
+```
+
+Then start every node with these options beside the others:
+
+```sh
+--https-acme letsencrypt --https-acme-in edge --https-acme-seal certificates.seal
+```
+
+- One node has a certificate made, and all of them show it. The authority may come to any of them.
+- Whoever reads the space learns the names, but not the keys. Do not lose the file, or give it to
+  anyone: without it nothing there can be read, and new certificates have to be made.
+- To change the key, run `oleaph seal certificates.seal` again, which adds one at the end, and give
+  the file to every node, and start each again. Then move the new key to the top of the file, and do
+  the same. The nodes seal what is there by the first key as they read it, within about an hour.
+  After that, remove the old one.
+- The space has to be crash fault tolerant (`cft`), of nodes that one operator runs. Operators who
+  do not trust each other each have certificates of their own.
+
+## Compression
+
+A node sends text, JSON, scripts and the like of 1 KiB or more compressed, in Zstandard or Brotli,
+to clients that take that. It does so with `--http` as well.
+
+- An answer with `cache-control: no-transform`, or with a `content-encoding` of its own, goes as the
+  app made it.
+- An answer goes uncompressed to a request with a cookie or an `authorization` header that another
+  site has the browser make. Otherwise that site could learn secrets in the answer from its length
+  (the BREACH attack). Requests that the page's own origin makes, and pages that the user opens
+  themselves, are compressed.
+
 ## Behind a proxy
 
 With Caddy, Cloudflare or another proxy in front, use `--http` alone, and have the proxy speak HTTPS.

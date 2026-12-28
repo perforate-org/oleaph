@@ -1,6 +1,7 @@
 //! What a split of the shard asks of its members, and what it leaves them.
 
 use super::*;
+use crate::order::Founding;
 
 /// Has the replica `node` of `cluster` endorse `reshaping` through the
 /// shard's blocks.
@@ -158,6 +159,60 @@ impl Directory for Splitting {
     }
 }
 
+/// Has the replica `node` of `cluster` post the key it votes with in the shard
+/// asked for first.
+fn posts(cluster: &Cluster, node: u64) {
+    let mut posted: Waited<'_> = Box::pin(async {
+        let posted = cluster.replica(node).renew(Tenure::Founder(1)).await;
+        posted.map(|()| Settled::Endorsed)
+    });
+    let became = cluster.settle(&mut posted, &[1, 2, 3]);
+    assert_eq!(became, Settled::Endorsed, "{node}");
+}
+
+#[test]
+fn a_quorum_founds_a_shard_beside_theirs_with_the_keys_they_posted_for_it() {
+    let cluster = Cluster::new();
+    let (beside, new) = (shard().id(), ShardId::new(9));
+    let founding = |node, round| cluster.replica(node).founding(new, round);
+    assert_eq!(founding(1, 1), None, "no keys posted");
+    // None but its own node has a member post a key for it.
+    posts(&cluster, 1);
+    for _ in 0..8 {
+        cluster.carry();
+        cluster.expire(&[1, 2, 3]);
+    }
+    assert_eq!(founding(1, 1), None, "too few of them");
+    posts(&cluster, 2);
+    posts(&cluster, 3);
+    let ours = founding(1, 1).unwrap();
+    assert_eq!(
+        (ours.shard(), ours.beside(), ours.round()),
+        (new, beside, 1)
+    );
+    assert_eq!(founding(1, 2), None, "another ask");
+    // It endorses none that hands the shard to a key a member did not post.
+    let astray = Founding::new((new, beside), 2, ours.heirs().clone());
+    let refused = cluster.replica(1).reshape(Reshaping::Found(astray));
+    let refused = cluster.finish(refused).unwrap_err().to_string();
+    assert!(refused.contains("posted"), "{refused}");
+
+    let found = Reshaping::Found(ours.clone());
+    for node in [1, 2] {
+        divide(&cluster, node, &found);
+        assert_eq!(cluster.replica(3).reshaped(), [], "no quorum yet");
+    }
+    assert_eq!(founding(3, 1), Some(ours), "the one others endorse");
+    divide(&cluster, 3, &found);
+    let consented = cluster.replica(1).reshaped();
+    let opened = consented
+        .into_iter()
+        .map(|each| each.open(beside, &vouchers()));
+    let opened: Vec<_> = opened.map(|each| each.unwrap().0).collect();
+    assert_eq!(opened, [found]);
+    assert_eq!(cluster.replica(1).shard(), shard(), "its span stays");
+}
+
 /// The state of a shard of `id` that holds `key`.
 fn holding(id: ShardId, key: &str) -> ShardState {
     let mut kv = KvState::default();
@@ -202,9 +257,12 @@ fn every_member_tells_its_node_of_the_shard_a_split_made() {
         1
     );
     follower.carry();
-    let recorded = follower.replica(2).splits(&listed).unwrap();
-    let right: Vec<ShardId> = recorded.iter().map(Split::right).collect();
-    assert_eq!(right, [ShardId::new(8)], "the split the registry records");
+    let recorded = follower.replica(2).issue_of(&listed).unwrap();
+    assert_eq!(
+        recorded,
+        [ShardId::new(8)],
+        "the split the registry records"
+    );
     let told = |cluster: &Cluster| {
         let parted = cluster.net.parted.lock().clone();
         let told = parted
