@@ -533,6 +533,8 @@ fn a_space_is_its_owner_s_alone() {
     assert_eq!(get(&ann, shop, b"a"), None, "as it was");
 }
 
+//= docs/shared-shards.md#tag-the-names
+//# `open shop` again: you get the space you have, not another
 #[test]
 fn a_directory_that_tags_names_has_one_for_each_who_asks() {
     let town = Town::calling(Naming::Tagged, Shared::new(DIRECTORY));
