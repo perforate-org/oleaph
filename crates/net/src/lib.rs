@@ -78,13 +78,13 @@ pub use bft::{
     Wiring,
 };
 pub use connection::{Quic, QuicLink};
-pub use endpoint::{Endpoint, Near, NetError, Server};
+pub use endpoint::{Endpoint, Near, NetError, Server, found};
 pub use given::{
     Holding, Judges, Offer, Routing, Running, Scoring, Searching, Telling, Told, Unsearched,
 };
 pub use publish::{Hearing, Plane, Publisher};
 pub use socket::Cramped;
-pub use steer::{Leading, Steer, Steered, leading};
+pub use steer::{Change, Founding, Leading, Steer, Steered, leading};
 pub use wall::Wall;
 
 oleaph_raft::declare_config!(

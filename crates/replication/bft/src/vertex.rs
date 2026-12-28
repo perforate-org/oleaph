@@ -23,7 +23,7 @@ use oleaph_crypto::{Signature, SigningKey};
 
 pub use self::batch::{Batch, Command, Section, TooLong};
 pub use self::lanes::{Lane, Laned};
-pub(crate) use self::lanes::{Lanes, Load};
+pub(crate) use self::lanes::{Lanes, Load, Sealed};
 pub use self::lean::Lean;
 pub use self::parcel::{Given, NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};

@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use oleaph_client::{Reach, Reply, Request, Sharing};
 use oleaph_codec::DecodeError;
-use oleaph_consensus::Replicated as _;
+use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_crypto::{NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Call, Meta};
-use oleaph_raft::{Message, NodeId, Peer, Refusal, Response, Said};
+use oleaph_raft::{Backup, Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{ShardId, SpaceId};
 use quinn::crypto::rustls::QuicServerConfig;
 use tokio::task::JoinSet;
@@ -32,7 +32,7 @@ use crate::given::{
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
 use crate::socket::{self, Cramped};
-use crate::steer::{Steer, Steered, leading};
+use crate::steer::{Founding, Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
 
 /// Why an endpoint could not start.
@@ -666,6 +666,7 @@ async fn stream(
         }
         (Some((Channel::Meta, call)), Caller::Node(_)) => meta(call, &serving.inbox).await,
         (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving).await,
+        (Some((Channel::Copy, shard)), Caller::Node(_)) => copied(shard, &serving.inbox).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
         (Some((Channel::Meta, call)), Caller::Client | Caller::Member(_)) => {
             controlled(call, &key, &serving.inbox).await
@@ -673,6 +674,7 @@ async fn stream(
         (Some((Channel::Raft, _)), Caller::Client | Caller::Member(_)) => {
             Response::Refused(Refusal::Forged).encode()
         }
+        (Some((Channel::Copy, _)), Caller::Client | Caller::Member(_)) => Vec::new(),
         // It tells a member of a committee that this node runs, which the
         // member would otherwise not know from having no answer.
         (Some((Channel::Steer, _)), Caller::Client | Caller::Member(_)) => {
@@ -737,6 +739,35 @@ fn unheld() -> Answer {
     Answer::Failed("no replica of the meta shard here".to_owned())
 }
 
+/// A copy of the shard whose id `bytes` are, for a backup, made off the
+/// runtime's threads: empty unless this node leads it.
+async fn copied(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
+    let led = bytes
+        .try_into()
+        .ok()
+        .and_then(|id| inbox.replica(ShardId::new(u64::from_le_bytes(id))))
+        .filter(|replica| replica.duty() == Duty::Mine);
+    let Some(replica) = led else {
+        return Vec::new();
+    };
+    let copy = tokio::task::spawn_blocking(move || Backup::copy(&replica)).await;
+    copy.map(Result::unwrap_or_default).unwrap_or_default()
+}
+
+/// Starts the shard of `founding` on the node of `inbox`, unless it holds the
+/// shard already.
+///
+/// # Errors
+///
+/// When the shard has no voters, or the node cannot store it.
+pub fn found(inbox: &Inbox, founding: Founding) -> oleaph_raft::Result<()> {
+    let (shard, voters) = founding.into_parts();
+    match inbox.found_shard(shard, voters) {
+        Err(oleaph_raft::Error::Initialized) => Ok(()),
+        made => made,
+    }
+}
+
 /// Does the [`Steer`] `bytes` asks of the shards this node leads, and
 /// encodes what came of it. An answer too long to encode is none.
 async fn steered(bytes: &[u8], serving: &Serving) -> Vec<u8> {
@@ -752,6 +783,17 @@ async fn steered(bytes: &[u8], serving: &Serving) -> Vec<u8> {
         },
         Ok(Steer::Split(shard, at, right)) => match inbox.split(shard, &at, right).await {
             Ok(_) => Steered::Halved,
+            Err(error) => Steered::Failed(error.to_string()),
+        },
+        Ok(Steer::Change(shard, change)) => match inbox.replica(shard) {
+            Some(replica) => match change.make(&replica).await {
+                Ok(_) => Steered::Changed,
+                Err(error) => Steered::Failed(error.to_string()),
+            },
+            None => Steered::Failed(format!("this node holds no replica of {shard}")),
+        },
+        Ok(Steer::Found(founding)) => match found(inbox, founding) {
+            Ok(()) => Steered::Founded,
             Err(error) => Steered::Failed(error.to_string()),
         },
         Ok(Steer::Look) => serving.telling.get().map_or_else(

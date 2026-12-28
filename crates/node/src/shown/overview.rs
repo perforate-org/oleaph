@@ -13,14 +13,17 @@ use std::sync::Arc;
 
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_console::{Folder, Measures, Watched};
+use oleaph_fetch::Authorities;
 use oleaph_net::Quic;
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
+use super::apps::{self, Apps};
 use super::cluster::Cluster;
-use super::fare::{Fare, Witness, now};
+use super::linking::{Link, Linked, Linker};
 use super::others::{Other, Others};
+use crate::chores::balance::fare::{Fare, Witness, now};
 
 /// The console a node serves. It stops when dropped.
 #[derive(Debug)]
@@ -59,17 +62,20 @@ pub struct View {
     node: Me,
     witness: Arc<Witness>,
     others: Others,
+    linker: Linker,
 }
 
 impl View {
     /// That of node `id`, which is reached as `peer` and by `doors`, whose
     /// replicas `witness` sees, and which asks the others through `quic`
-    /// from now on, on the runtime this is called on.
+    /// from now on, on the runtime this is called on. The CI services that
+    /// `authorities` vouch for tell it of repositories.
     #[must_use]
     pub fn new(
         (id, peer): (NodeId, &Peer),
         doors: Doors,
         (witness, quic): (Arc<Witness>, Quic),
+        authorities: Authorities,
     ) -> Self {
         Self {
             node: Me {
@@ -77,6 +83,7 @@ impl View {
                 peer: format!("{},{}", peer.addr(), peer.key()),
                 doors,
             },
+            linker: Linker::new(quic.clone(), authorities),
             others: Others::start(Arc::clone(&witness), quic),
             witness,
         }
@@ -92,12 +99,25 @@ impl Watched for View {
             node: self.node.clone(),
             fare: self.witness.look(),
             others: self.others.all(),
-            cluster: self.witness.cluster(),
+            cluster: self.witness.registry().as_ref().map(Cluster::of),
         }
     }
 
     fn measures(&self) -> Measures {
         self.witness.measures()
+    }
+
+    type Apps = Apps;
+
+    fn apps(&self, space: u64) -> Option<Apps> {
+        apps::seen(&*self.witness.meta()?, space)
+    }
+
+    type Link = Link;
+    type Linked = Linked;
+
+    async fn link(&self, link: Link) -> Result<Linked, String> {
+        self.linker.link(self.witness.meta(), link).await
     }
 }
 

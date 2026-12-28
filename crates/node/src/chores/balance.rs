@@ -18,6 +18,8 @@
 //! lead moved or that split stays [`RESTING`] before it does again, so
 //! that leads do not swing.
 
+pub mod fare;
+pub mod homes;
 pub mod seat;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,9 +125,15 @@ impl Balancing {
         }
         let meta = Meta::new(&meta, ask);
         let registry = meta.registry().await.ok()?;
+        // A node that is drained takes no lead.
+        let draining = registry.draining();
         let replicas: BTreeMap<ShardId, BTreeSet<NodeId>> = registry
             .placements()
-            .map(|placement| (placement.id(), placement.replicas().clone()))
+            .map(|placement| {
+                let voters = placement.voters().into_iter();
+                let stay = voters.filter(|node| !draining.contains(node));
+                (placement.id(), stay.collect())
+            })
             .collect();
         let now = Instant::now();
         let peers = store.inbox().memberships().nodes();
@@ -173,7 +181,7 @@ impl Balancing {
 /// busiest and the least busy node closer.
 ///
 /// `busy` says how busy the shards are that each node leads, `replicas`
-/// which nodes hold each shard. The lead moves from the busiest node, of a
+/// which nodes may lead each shard. The lead moves from the busiest node, of a
 /// shard not `resting`, to another node of its replicas that it is busier
 /// than by more than a quarter, where the busiest and the least busy node
 /// end closest. When no lead does, the busiest node's shard that is busier

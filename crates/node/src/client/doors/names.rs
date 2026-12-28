@@ -11,7 +11,7 @@ use oleaph_http::Untold;
 
 /// The records of domain names, as one name server tells them.
 #[derive(Clone)]
-pub(super) struct Names(TokioResolver);
+pub(in crate::client) struct Names(TokioResolver);
 
 impl std::fmt::Debug for Names {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -25,7 +25,7 @@ impl Names {
     /// # Errors
     ///
     /// When what asks it cannot be made.
-    pub(super) fn told_by(server: SocketAddr) -> io::Result<Self> {
+    pub(in crate::client) fn told_by(server: SocketAddr) -> io::Result<Self> {
         let connections = [ConnectionConfig::udp(), ConnectionConfig::tcp()]
             .into_iter()
             .map(|mut connection| {
@@ -49,7 +49,7 @@ impl Names {
     /// # Errors
     ///
     /// [`Untold`] when the server does not tell.
-    pub(super) async fn texts(&self, name: &str) -> Result<Vec<String>, Untold> {
+    pub(in crate::client) async fn texts(&self, name: &str) -> Result<Vec<String>, Untold> {
         // The name ends there, in no domain of the machine's.
         let told = match self.0.txt_lookup(format!("{name}.")).await {
             Ok(told) => told,

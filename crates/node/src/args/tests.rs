@@ -2,15 +2,18 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::args::Joining;
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::deploying::{Deploying, Way};
 use crate::args::installation::job::{Doing, Job};
+use crate::args::installation::linking::Linking;
 use crate::args::installation::{Inquiry, Installation};
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
-use oleaph_jobs::Right;
+use oleaph_jobs::{PublisherId, Right};
+use oleaph_link::{Publishing, Repository, Wish};
 use oleaph_meta::SpaceName;
 use oleaph_raft::{NodeId, Waiting};
 
@@ -341,7 +344,7 @@ fn a_run_line_parses() {
     let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
     let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
     let line = format!(
-        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --connections-each 5000 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
+        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --connections-each 5000 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --lost-after 90 --keep-free 7 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
     );
     let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
         panic!("parses");
@@ -374,6 +377,9 @@ fn a_run_line_parses() {
         "ceilings"
     );
     assert_eq!(settings.ceilings().heat(), heat, "how busy");
+    let upkeep = settings.upkeep();
+    assert_eq!(upkeep.lost_after(), Duration::from_secs(90), "lost");
+    assert_eq!(upkeep.reserve().of(100), 7, "kept free");
     assert_eq!(
         settings.metrics().map(|addr| addr.port()),
         Some(9100),
@@ -412,18 +418,6 @@ fn a_run_line_parses() {
         &Start::Restore("b".into()),
         "restores a backup"
     );
-    let rewind = "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z --restore b --archive c --archive-days 30";
-    let Ok(Invocation::Run(rewinding)) = parse(args(rewind)) else {
-        panic!("parses");
-    };
-    let epoch = "1970-01-01T00:00Z".parse().unwrap();
-    assert_eq!(
-        rewinding.start(),
-        &Start::Rewind(Place::Directory("b".into()), epoch)
-    );
-    let archive = rewinding.archive().unwrap();
-    assert_eq!(archive.place(), &Place::Directory("c".into()));
-    assert_eq!(archive.kept(), Duration::from_hours(30 * 24));
     assert_eq!(waiting.archive(), None, "keeps none by default");
     assert!(waiting.peers().is_empty(), "no peers");
     assert!(waiting.clients().is_empty(), "no clients");
@@ -438,6 +432,22 @@ fn a_run_line_parses() {
     assert_eq!(waiting.metrics(), None, "no metrics");
     assert_eq!(waiting.console(), None, "no console");
     assert_eq!(waiting.redis(), None, "no Redis clients");
+}
+
+#[test]
+fn a_run_line_goes_back_to_a_moment() {
+    let rewind = "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z --restore b --archive c --archive-days 30";
+    let Ok(Invocation::Run(rewinding)) = parse(args(rewind)) else {
+        panic!("parses");
+    };
+    let epoch = "1970-01-01T00:00Z".parse().unwrap();
+    assert_eq!(
+        rewinding.start(),
+        &Start::Rewind(Place::Directory("b".into()), epoch)
+    );
+    let archive = rewinding.archive().unwrap();
+    assert_eq!(archive.place(), &Place::Directory("c".into()));
+    assert_eq!(archive.kept(), Duration::from_hours(30 * 24));
 }
 
 #[test]
@@ -1038,6 +1048,11 @@ fn a_bft_shard_is_rewound_against_its_charter() {
         (Path::new("c"), Path::new("d"))
     );
     assert_eq!(rewinding.at(), "1970-01-01T00:00Z".parse().unwrap());
+    assert_eq!(rewinding.shard(), None, "the charter's");
+    let Ok(Invocation::Rewind(beside)) = parse(args(&format!("{line} --shard 93"))) else {
+        panic!("parses");
+    };
+    assert_eq!(beside.shard(), Some(ShardId::new(93)));
     let bucket = "rewind https://h/b/c --archive-keys k --charter c --at 1970-01-01T00:00Z --to d";
     let Ok(Invocation::Rewind(keyed)) = parse(args(bucket)) else {
         panic!("parses");
@@ -1395,4 +1410,65 @@ fn a_shard_splits_above_the_ceiling_of_where_it_keeps_its_keys() {
         "128 MiB"
     );
     assert_eq!(Ceiling::PAGED.bytes().get(), 8 << 30, "8 GiB it is");
+}
+
+#[test]
+fn a_repository_is_linked_as_the_line_says() {
+    let link = |rest: &str| -> (Joining, Linking) {
+        let line = format!("link site --dir c --charter r {rest}");
+        let Ok(Invocation::Link(linking)) = parse(args(&line)) else {
+            panic!("{line}");
+        };
+        *linking
+    };
+    let (joining, least) = link("--to https://db.example");
+    assert_eq!(joining.space().to_string(), "default");
+    assert_eq!(least.authority(), None);
+    let origin: Repository = "https://github.com/octocat/shop".parse().unwrap();
+    let its = Wish::new("site".parse().unwrap(), origin.clone());
+    assert_eq!(least.wish(|| Ok::<_, ()>(origin)), Ok(its));
+    assert_eq!(least.wish(|| Err("no remote")), Err("no remote"));
+
+    let (there, all) = link(
+        "--space games --to http://[::1]:8080 --repository git@github.com:octocat/site.git \
+         --branch trunk --candidate --bucket pages --build make --ca own.pem",
+    );
+    let ids = [[1; 16], [2; 16]].map(PublisherId::new);
+    let section = format!(
+        "[deploy.site]\nto = \"http://[::1]:8080\"\nspace = \"games\"\npublisher = \"{}\"\n\
+         pr-publisher = \"{}\"\n",
+        ids[0], ids[1]
+    );
+    assert_eq!(all.section(ids), section);
+    assert_eq!(there.space().to_string(), "games");
+    let named = "https://github.com/octocat/site".parse().unwrap();
+    let mut wish = Wish::new("site".parse().unwrap(), named);
+    wish.branch = Some("trunk".parse().unwrap());
+    wish.publishing = Publishing::Candidate;
+    wish.bucket = Some("pages".parse().unwrap());
+    "make".clone_into(&mut wish.build);
+    assert_eq!(all.wish(|| Err("not asked")), Ok(wish));
+    assert_eq!(all.authority(), Some(Path::new("own.pem")));
+
+    let to = "--to https://db.example";
+    for (bad, error) in [
+        ("link".to_owned(), UsageError::Missing("link <app>")),
+        (
+            "link site --dir c --charter r".to_owned(),
+            UsageError::Missing("--to"),
+        ),
+        (
+            format!("link site {to} --branch"),
+            UsageError::Missing("--branch"),
+        ),
+        (
+            format!("link site {to} --pr"),
+            UsageError::Option("--pr".to_owned()),
+        ),
+    ] {
+        assert_eq!(parse(args(&bad)), Err(error), "{bad}");
+    }
+    for bad in ["--repository octocat", "--branch a*", "--to db"] {
+        assert!(parse(args(&format!("link site {bad}"))).is_err(), "{bad}");
+    }
 }

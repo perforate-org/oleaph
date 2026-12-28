@@ -25,7 +25,7 @@
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
@@ -424,6 +424,19 @@ impl ReadSet {
     }
 }
 
+/// Whether `BTreeMap::range` accepts the bounds: it panics when start is
+/// after end, or when both exclude the same key.
+pub(crate) fn is_ordered(start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
+    match (start, end) {
+        (Bound::Excluded(start), Bound::Excluded(end)) => start < end,
+        (
+            Bound::Included(start) | Bound::Excluded(start),
+            Bound::Included(end) | Bound::Excluded(end),
+        ) => start <= end,
+        (Bound::Unbounded, _) | (_, Bound::Unbounded) => true,
+    }
+}
+
 /// The keys between two bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyRange {
@@ -445,6 +458,19 @@ impl KeyRange {
 
     pub(crate) fn end(&self) -> Bound<&[u8]> {
         self.end.as_ref().map(Vec::as_slice)
+    }
+
+    /// What is left of it `from` a bound on, in `order`.
+    pub(crate) fn onward(&self, order: Order, from: Bound<&[u8]>) -> Self {
+        match order {
+            Order::Ascending => Self::new(from, self.end()),
+            Order::Descending => Self::new(self.start(), from),
+        }
+    }
+
+    /// Whether it starts no later than it ends, as [`is_ordered`] says.
+    pub(crate) fn is_ordered(&self) -> bool {
+        is_ordered(self.start(), self.end())
     }
 
     pub(crate) fn contains(&self, key: &[u8]) -> bool {

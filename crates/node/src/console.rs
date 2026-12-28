@@ -87,7 +87,8 @@
 //! searchable <name> text|reranked|judged|none
 //!                          have the space's replicas index the text of its values for search, or not (the default);
 //!                          `reranked` and `judged` also say how a search ranks unless it says so itself
-//! search <name> <query…>  the passages of the space that best match the query, as this node indexed them
+//! search <name> <query…>  the passages of the space that best match the query, as this node indexed them, or the
+//!                          shards' leaders did unless it holds them all
 //! gql <name> <statement…>  what the space's graph answers to the statement, in JSON: this is how an operator makes the
 //!                          indexes of an app's queries, as with `CREATE INDEX ages FOR (n:Person) ON (n.age)`
 //! apps                     every space with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
@@ -120,9 +121,12 @@
 //! load                     reads, writes and bytes a second, and where each shard would split evenly
 //! status                   role, term, leader and log positions, by shard
 //! members                  voters and learners with their peers, by shard
-//! add <id> <addr> <key>    add a learner to every shard
+//! add <id> <addr> <key>    take a node in: a learner of every shard, or once the meta shard has
+//!                          three voters of that alone, and the shards spread to it by themselves
 //! promote <id>             make a learner that caught up a voter in every shard
-//! remove <id>              take a node out of every shard
+//! drain <id>               have other nodes take over the shards of a node, or say which it still holds
+//! undrain <id>             let a node hold shards again
+//! remove <id>              take a node out of every shard, once it is drained if there are more than three
 //! committees               the epoch and committee of each BFT shard this node holds a replica of
 //! renew <id>               have the members of BFT shard <id> post the keys they vote with in the epoch after;
 //!                          prints a proposal under those posted so far, to put the operators in
@@ -151,8 +155,8 @@
 //!                          to ask of that: see [`Asking`]
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! reap                     remove the expired values among the first keys of each shard this node leads
-//! backup <dir>             write every CFT shard this node holds, and its large objects, to <dir>, which must not
-//!                          exist; see `run --restore`
+//! backup <dir>             write every CFT shard of the cluster, and its large objects, to <dir> on this node, which
+//!                          must not exist; see `run --restore`
 //! quit
 //! ```
 //!
@@ -165,19 +169,15 @@
 //! it leads once they pass their ceiling, every
 //! [`split::EVERY`](crate::chores::split::EVERY).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
-use oleaph_bft::dag::Track;
-use oleaph_bft::{Committee, Settled, Tenure};
+use oleaph_bft::Tenure;
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_http::Views;
-use oleaph_meta::global::{Found, Refusal, Registry};
+use oleaph_meta::global::Found;
 use oleaph_meta::{
     Announcement, Assurance, Controllers, Controlling, Durability, Keeping, Meta, MetaError, Mix,
     Mixing, Protecting, Protection, Reported, Space, SpaceName,
@@ -186,36 +186,40 @@ use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_objects::Depot;
 use oleaph_raft::Backup;
 use oleaph_raft::Busy;
-use oleaph_shard::Applied;
-use oleaph_shard::{ShardId, SpaceId};
+use oleaph_shard::{ShardId, ShardMap, SpaceId};
 use oleaph_storage::group::Slot;
-use oleaph_storage::{AppName, FieldedState, Outcome, WriteBatch};
-use tokio::time::{Sleep, sleep};
+use oleaph_storage::{AppName, WriteBatch};
 
-use crate::Net;
 use crate::args::installation::Installation;
 use crate::args::installation::publishing::Publishing;
 use crate::args::{addr, key};
-use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
+use crate::charter::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::directory::Asking;
 use crate::charter::proposal::{self, Proposal};
-use crate::charter::registration::Registration;
+use crate::charter::registries::{listening, register, registry, replacements, turns, vouch};
 use crate::charter::restore::Unrestored;
 use crate::charter::votes::Credentials;
 use crate::chores::Chore;
 use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
-use crate::chores::install::asked;
+use crate::chores::install::asked::{self, Operated};
 use crate::chores::report;
 use crate::client::gql;
 use crate::client::watch::Watch;
 use crate::space::{self, Region};
+use crate::{Net, NodeError};
+use holding::{Holder, held, meta};
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;
 
 pub use crate::charter::Committees;
+
+mod elsewhere;
+mod gather;
+mod holding;
+mod nodes;
 
 /// A key the console names: the key, and the space it is a key of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,6 +322,10 @@ pub enum Command {
     Promote(NodeId),
     /// Has the leader of a shard on this node hand its lead to a voter.
     Lead(ShardId, NodeId),
+    /// Has others take over the shards of a node.
+    Drain(NodeId),
+    /// Lets a node hold shards again.
+    Undrain(NodeId),
     /// Removes a node.
     Remove(NodeId),
     /// Shows the epoch and committee of each BFT shard.
@@ -409,7 +417,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
-                    | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | renew <id> | endorse <proposal> | change <proposal> \
+                    | drain <id> | undrain <id> | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | renew <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> | tenants <id> \
@@ -466,6 +474,8 @@ impl Command {
             }
             ["promote", id] => Self::Promote(id.parse().ok()?),
             ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), id.parse().ok()?),
+            ["drain", id] => Self::Drain(id.parse().ok()?),
+            ["undrain", id] => Self::Undrain(id.parse().ok()?),
             ["remove", id] => Self::Remove(id.parse().ok()?),
             ["committees"] => Self::Committees,
             ["turns"] => Self::Turns,
@@ -527,16 +537,17 @@ pub async fn execute(
     let net = (store, ask, anchors);
     let caller = credentials.caller();
     let shown = match command {
-        Command::Put { key, value } => match holder(store, ask, &key).await {
-            Ok(replica) => logged(replica.write(WriteBatch::new().put(key.key, value)).await),
-            Err(error) => error,
-        },
-        Command::Delete(key) => match holder(store, ask, &key).await {
-            Ok(replica) => logged(replica.write(WriteBatch::new().delete(key.key)).await),
-            Err(error) => error,
-        },
-        Command::Get(key) => match holder(store, ask, &key).await {
-            Ok(replica) => get(&replica, &key.key).await,
+        Command::Put { key, value } => {
+            let batch = WriteBatch::new().put(key.key.clone(), value);
+            write(net, &key, batch).await
+        }
+        Command::Delete(key) => {
+            let batch = WriteBatch::new().delete(key.key.clone());
+            write(net, &key, batch).await
+        }
+        Command::Get(key) => match holder(store, ask, &key.space, key.key.as_bytes()).await {
+            Ok(Holder::Here(replica)) => get(&replica, &key.key).await,
+            Ok(Holder::Elsewhere(space)) => elsewhere::get(net, space, &key.key).await,
             Err(error) => error,
         },
         Command::Split(at) => split(store, ask, &at).await,
@@ -556,10 +567,7 @@ pub async fn execute(
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
-        Command::Install(name, installation) => match meta(store).await {
-            Some(meta) => asked::install(&Meta::new(&meta, ask), name, installation).await,
-            None => no_meta(),
-        },
+        Command::Install(name, installation) => install(store, ask, name, installation).await,
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
         Command::History(name, app) => history(store, ask, name, app).await,
@@ -568,7 +576,7 @@ pub async fn execute(
         Command::Watch(watch, name, app) => {
             Box::pin(watch.show((net, committees), views, (&name, &app))).await
         }
-        Command::Search(name, query) => search(store, ask, indexes, &name, &query).await,
+        Command::Search(name, query) => search(net, indexes, &name, &query).await,
         Command::Gql(name, statement) => Box::pin(gql::ask(net, &name, &statement)).await,
         Command::Region(region) => match meta(store).await {
             Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, net)).await,
@@ -577,10 +585,12 @@ pub async fn execute(
         Command::Load => by_shard(store, |replica| busy(&replica.busy())),
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
-        Command::Add(id, peer) => add(store, id, &peer).await,
-        Command::Promote(id) => promote(store, id).await,
+        Command::Add(id, peer) => nodes::add(store, ask, id, &peer).await,
+        Command::Promote(id) => nodes::promote(store, ask, id).await,
         Command::Lead(shard, to) => lead(store, shard, to).await,
-        Command::Remove(id) => remove(store, id).await,
+        Command::Drain(id) => nodes::drain(store, ask, id).await,
+        Command::Undrain(id) => nodes::undrain(store, ask, id).await,
+        Command::Remove(id) => nodes::remove(store, ask, id).await,
         Command::Committees => each_committee(committees, |shard, replica| {
             format!("{shard} {}{}", replica.epoch(), members(&replica.members()))
         }),
@@ -619,20 +629,45 @@ pub async fn execute(
     Reply::Show(shown)
 }
 
-/// Does what `publishing` says of who publishes the apps of `space`.
-async fn publishers(store: &Store, ask: &Quic, space: SpaceName, publishing: Publishing) -> String {
+/// What `doing` says that it did to the apps of `space`.
+async fn operate(
+    store: &Store,
+    ask: &Quic,
+    space: SpaceName,
+    doing: impl AsyncFnOnce(Operated<'_>) -> Result<String, NodeError>,
+) -> String {
     match meta(store).await {
-        Some(meta) => asked::publishers(&Meta::new(&meta, ask), space, publishing).await,
+        Some(meta) => doing(Operated::new(Meta::new(&meta, ask), space))
+            .await
+            .unwrap_or_else(|error| format!("error: {error}")),
         None => no_meta(),
     }
 }
 
+/// Has the shards of `space` install `installation`.
+async fn install(
+    store: &Store,
+    ask: &Quic,
+    space: SpaceName,
+    installation: Installation,
+) -> String {
+    operate(store, ask, space, async |apps| {
+        apps.install(installation).await
+    })
+    .await
+}
+
+/// Does what `publishing` says of who publishes the apps of `space`.
+async fn publishers(store: &Store, ask: &Quic, space: SpaceName, publishing: Publishing) -> String {
+    operate(store, ask, space, async |apps| {
+        apps.publishers(publishing).await
+    })
+    .await
+}
+
 /// Shows which versions `app` of `space` was given, when, and by whom.
 async fn history(store: &Store, ask: &Quic, space: SpaceName, app: AppName) -> String {
-    match meta(store).await {
-        Some(meta) => asked::history(&Meta::new(&meta, ask), space, app).await,
-        None => no_meta(),
-    }
+    operate(store, ask, space, async |apps| apps.history(app).await).await
 }
 
 /// Lists the installed apps.
@@ -643,24 +678,6 @@ async fn apps(store: &Store, ask: &Quic) -> String {
     }
 }
 
-/// Makes `id` a voter of every shard this node holds.
-async fn promote(store: &Store, id: NodeId) -> String {
-    let mut outcomes = Vec::new();
-    for replica in held(store) {
-        outcomes.push((replica.shard_id(), replica.promote(id).await));
-    }
-    everywhere(outcomes)
-}
-
-/// Removes `id` from every shard this node holds.
-async fn remove(store: &Store, id: NodeId) -> String {
-    let mut outcomes = Vec::new();
-    for replica in held(store) {
-        outcomes.push((replica.shard_id(), replica.remove(id).await));
-    }
-    everywhere(outcomes)
-}
-
 /// Removes the expired values among the first keys of each shard this node
 /// leads.
 async fn reap(store: &Store) -> String {
@@ -668,20 +685,7 @@ async fn reap(store: &Store) -> String {
     format!("ok: reaped {reaped}")
 }
 
-/// Adds `id`, reached as `peer`, as a learner of every shard this node
-/// holds.
-async fn add(store: &Store, id: NodeId, peer: &Peer) -> String {
-    let mut outcomes = Vec::new();
-    for replica in held(store) {
-        outcomes.push((
-            replica.shard_id(),
-            replica.add_learner(id, peer.clone()).await,
-        ));
-    }
-    everywhere(outcomes)
-}
-
-/// Writes every CFT shard the node holds to `dir`, with the large objects
+/// Writes every CFT shard of the cluster to `dir`, with the large objects
 /// they name.
 async fn back_up(
     store: &Store,
@@ -689,24 +693,27 @@ async fn back_up(
     (quic, anchors): (&Quic, &Anchors),
     dir: &Path,
 ) -> String {
+    let backup = match Box::pin(gather::whole(store, quic)).await {
+        Ok(backup) => backup,
+        Err(error) => return format!("error: {error}"),
+    };
     let source = Asked::through(crate::client((store, quic, anchors)));
-    match Box::pin(written(store, &source, dir)).await {
+    match Box::pin(written(&backup, &source, dir)).await {
         Ok(written) => format!("ok: {written}{}", unwritten(committees)),
         Err(error) => format!("error: {error}"),
     }
 }
 
-/// Writes every CFT shard of `store` to `dir`, and beside them the chunks that
+/// Writes `backup` to `dir`, and beside them the chunks that
 /// the objects they name lie in, from `source`: what it wrote, in words.
 async fn written(
-    store: &Store,
+    backup: &Backup,
     source: &(impl Source + Sync),
     dir: &Path,
 ) -> Result<String, Unrestored> {
-    let backup = Backup::of(store)?;
     let writing = backup.writing(dir)?;
     let depot = Depot::open(writing.path().join(CHUNKS))?;
-    let gathered = bodies::gathered(&backup, source, &depot).await;
+    let gathered = bodies::gathered(backup, source, &depot).await;
     let lost = gathered.map_err(|(space, error)| Unrestored::Bodies(space, error))?;
     writing.finish()?;
     let written = format!("{} shards in {}", backup.shards().count(), dir.display());
@@ -814,202 +821,6 @@ async fn amend(committees: &Committees, file: &Path) -> String {
         }
         Err(error) => error,
     }
-}
-
-/// The registration in `file`.
-fn registration(file: &Path) -> Result<Registration, String> {
-    let text = std::fs::read_to_string(file)
-        .map_err(|error| format!("error: {}: {error}", file.display()))?;
-    Registration::parse(&text).map_err(|error| format!("error: {}: {error}", file.display()))
-}
-
-/// The lines this node signs of the registration in `file`: as a member
-/// of the shard's committee, and of the registry's.
-fn vouch(committees: &Committees, credentials: &Credentials, file: &Path) -> String {
-    let registration = match registration(file) {
-        Ok(registration) => registration,
-        Err(error) => return error,
-    };
-    let endorsed = registration
-        .shard()
-        .and_then(|shard| committees.get(&shard))
-        .and_then(|replica| registration.endorse(replica, credentials))
-        .map(|signed| signed.unwrap_or_else(|error| format!("error: {error}")));
-    let registry = committees.get(&registration.registry());
-    let vouched = registry.and_then(|replica| registration.vouch(replica));
-    let vouched =
-        vouched.map(|signed| signed.unwrap_or_else(|rejection| format!("error: {rejection}")));
-    let mut lines: Vec<String> = [endorsed, vouched].into_iter().flatten().collect();
-    let domain = |shard| {
-        committees
-            .get(&shard)
-            .map(|replica| replica.vouchers().domain())
-    };
-    lines.extend(registration.statement(domain).map(|statement| {
-        format!(
-            "# for its operator: oleaph operator sign <secret> {}",
-            statement.iter().fold(String::new(), |mut text, byte| {
-                // Writing to a string does not fail.
-                let _written = std::fmt::Write::write_fmt(&mut text, format_args!("{byte:02x}"));
-                text
-            })
-        )
-    }));
-    if lines.is_empty() {
-        "error: this node signs none of it".to_owned()
-    } else {
-        lines.join("\n")
-    }
-}
-
-/// Submits the registration in `file` to the registry through this
-/// node's replica of it, and waits until the registry decides it.
-async fn register(committees: &Committees, file: &Path) -> String {
-    let registration = match registration(file) {
-        Ok(registration) => registration,
-        Err(error) => return error,
-    };
-    let Some(replica) = committees.get(&registration.registry()) else {
-        return format!("error: no replica of {} here", registration.registry());
-    };
-    let mutation = match registration.mutation() {
-        Ok(mutation) => mutation,
-        Err(error) => return format!("error: {}: {error}", file.display()),
-    };
-    let command = match mutation.encode() {
-        Ok(command) => command,
-        Err(error) => return format!("error: {error}"),
-    };
-    match replica.issue(command).await {
-        Ok(Settled::Applied(Applied::Data(Outcome::Committed(_)))) => {
-            let version = replica.read(|state| Registry::version(state.kv())).await;
-            match version {
-                Ok(Ok(version)) => format!("ok: the registry is at version {version}"),
-                Ok(Err(refusal)) => format!("error: {refusal}"),
-                Err(error) => format!("error: {error}"),
-            }
-        }
-        Ok(Settled::Disallowed(disallowed)) => format!("error: {disallowed}"),
-        Ok(other) => format!("error: the registration settled as {other:?}"),
-        Err(error) => format!("error: {error}"),
-    }
-}
-
-/// Every shard the registry that `shard` keeps records, as this node's
-/// replica of it decided.
-async fn registry(committees: &Committees, shard: ShardId) -> String {
-    let Some(replica) = committees.get(&shard) else {
-        return format!("error: no replica of {shard} here");
-    };
-    match replica
-        .read(|state| Registry::recorded_shards(state.kv()))
-        .await
-    {
-        Ok(Ok(shards)) if shards.is_empty() => "none recorded".to_owned(),
-        Ok(Ok(shards)) => shards
-            .iter()
-            .map(|(id, standing)| {
-                format!(
-                    "{id} {} domain {} members {}",
-                    standing.epoch(),
-                    standing.vouchers().domain(),
-                    listening(standing.peers())
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Ok(Err(refusal)) => format!("error: {refusal}"),
-        Err(error) => format!("error: {error}"),
-    }
-}
-
-/// For each member of each of `committees`, how many of its own last
-/// turns it missed, of how many it had, such as `s40 1 missed 0 of 12`.
-fn turns(committees: &Committees) -> String {
-    committees
-        .iter()
-        .flat_map(|(shard, replica)| {
-            replica.tracks().into_iter().map(move |(member, track)| {
-                format!(
-                    "{shard} {} missed {} of {}",
-                    member.get(),
-                    track.missed(),
-                    track.turns()
-                )
-            })
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// For each member of each of `committees` to replace, by what the
-/// registry that `registry` keeps requires, how it lapsed and the standby
-/// node to seat in its place, such as
-/// `s40 4 stopped: replace with 5@127.0.0.1:7005`.
-async fn replacements(committees: &Committees, registry: ShardId) -> String {
-    let Some(keeper) = committees.get(&registry) else {
-        return format!("error: no replica of {registry} here");
-    };
-    let mut lines = Vec::new();
-    for (shard, replica) in committees {
-        let tracks = replica.tracks();
-        let committee = replica.vouchers().committee().clone();
-        match keeper
-            .read(move |state| replacing(state.kv(), &tracks, &committee))
-            .await
-        {
-            Ok(Ok(found)) => lines.extend(found.into_iter().map(|line| format!("{shard} {line}"))),
-            Ok(Err(refusal)) => return format!("error: {refusal}"),
-            Err(error) => return format!("error: {error}"),
-        }
-    }
-    if lines.is_empty() {
-        "none to replace".to_owned()
-    } else {
-        lines.join("\n")
-    }
-}
-
-/// The members of `committee` to replace by `tracks`, their own last
-/// turns, as the registry in `kv` judges them, each with how it lapsed
-/// and the standby node to seat in its place.
-fn replacing(
-    kv: &FieldedState,
-    tracks: &BTreeMap<NodeId, Track>,
-    committee: &Committee,
-) -> Result<Vec<String>, Refusal> {
-    let assessment = Registry::requirements(kv)?.lapses().assess(tracks);
-    let mut lines = Vec::new();
-    for (how, members) in [
-        ("stopped", assessment.stopped()),
-        ("lapsed", assessment.lapsed()),
-    ] {
-        for member in members {
-            let with = Registry::replacement(kv, committee, *member)?.map_or_else(
-                || "no standby node fits".to_owned(),
-                |successor| {
-                    let listening = successor.listening();
-                    format!(
-                        "replace with {}@{}",
-                        listening.node().get(),
-                        listening.peer().addr()
-                    )
-                },
-            );
-            lines.push(format!("{} {how}: {with}", member.get()));
-        }
-    }
-    Ok(lines)
-}
-
-/// Each of `peers` as its node and where it listens, such as
-/// `1@127.0.0.1:7001`.
-fn listening(peers: &BTreeMap<NodeId, Peer>) -> String {
-    peers
-        .iter()
-        .map(|(node, peer)| format!("{}@{}", node.get(), peer.addr()))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Where the space `name` lives, as a client that starts from the
@@ -1131,14 +942,6 @@ async fn list(net: Net<'_>, committees: &Committees, shard: ShardId) -> String {
     }
 }
 
-/// The replicas of `store` that hold a state, by shard.
-fn held(store: &Store) -> impl Iterator<Item = Arc<Replica>> {
-    store
-        .replicas()
-        .into_iter()
-        .filter(|replica| replica.is_initialized())
-}
-
 /// Has this node's replica of `asked`, which leads it, hand its lead to
 /// `to`.
 async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
@@ -1152,66 +955,45 @@ async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
     }
 }
 
-/// The replica of the shard that holds `key`, as this node knows it, or
-/// what to show instead. The meta shard holds none of the cluster's keys.
-async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, String> {
-    let mut patience = patience();
-    drop(meta_within(store, &mut patience).await);
+/// Who answers for the shard of `space` that holds `key`, as this node knows, or what
+/// to show instead. The meta shard holds none of the cluster's keys.
+async fn holder(
+    store: &Store,
+    ask: &Quic,
+    space: &SpaceName,
+    key: &[u8],
+) -> Result<Holder, String> {
+    let mut patience = holding::patience();
+    drop(holding::meta_within(store, &mut patience).await);
     // Boxed: the meta shard's calls nest deeper than the console's
     // future can lay out.
-    let space = Box::pin(space::resolve(store, ask, &key.space))
+    let space = Box::pin(space::resolve(store, ask, space))
         .await
         .map_err(|error| format!("error: {error}"))?;
-    let key = key.key.as_bytes();
-    loop {
-        let replica = held_in(store, space, key).ok_or_else(unheld)?;
-        elected(&replica, &mut patience).await;
-        // A replica that just started may not have applied yet that its
-        // shard split, and still claim the keys of the other half: a read
-        // waits until it has. A shard only ever gives keys away, so this ends.
-        let current = replica.read(|_state| ()).await;
-        if current.is_err() || replica.shard().keys().contains(key) {
-            return Ok(replica);
-        }
-    }
+    holding::answers(store, space, key, &mut patience)
+        .await
+        .ok_or_else(no_shard)
 }
 
-/// How long one command waits, over all the shards it needs, for them to
-/// elect leaders.
-const ELECTION: Duration = Duration::from_secs(20);
-
-/// What is left of a command's [`ELECTION`]. One command waits on one of
-/// these: a node cut off from the others knows no leader of any shard, and
-/// would otherwise wait as long for each.
-type Patience = Pin<Box<Sleep>>;
-
-fn patience() -> Patience {
-    Box::pin(sleep(ELECTION))
+/// What a node of no cluster says of a key.
+fn no_shard() -> String {
+    "error: no shard on this node holds the key".to_owned()
 }
 
-/// Waits until `replica` knows its shard's leader, or `patience` runs out: a
-/// command right after a shard starts or splits waits out its election
-/// rather than failing.
-async fn elected(replica: &Replica, patience: &mut Patience) {
-    tokio::select! {
-        _ = replica.led() => {}
-        () = patience => {}
+/// Writes `batch`, of `key` alone, to the shard that holds it.
+async fn write(net: Net<'_>, key: &Key, batch: WriteBatch) -> String {
+    let (store, ask, _) = net;
+    match holder(store, ask, &key.space, key.key.as_bytes()).await {
+        Ok(Holder::Here(replica)) => logged(replica.write(batch).await),
+        Ok(Holder::Elsewhere(space)) => elsewhere::write(net, space, batch).await,
+        Err(error) => error,
     }
 }
 
 /// Waits until this node's replica of the meta shard, if it holds one,
-/// knows its leader, as [`elected`] does.
+/// knows its leader, as [`holding::elected`] does.
 async fn meta_elected(store: &Store) {
     drop(meta(store).await);
-}
-
-/// The replica of the shard of `space` that holds `key`, if this node
-/// holds one.
-fn held_in(store: &Store, space: SpaceId, key: &[u8]) -> Option<Arc<Replica>> {
-    held(store).find(|replica| {
-        let shard = replica.shard();
-        replica.shard_id() != ShardId::META && shard.space() == space && shard.keys().contains(key)
-    })
 }
 
 /// What `show` makes of each BFT shard this node holds, one a line.
@@ -1226,31 +1008,14 @@ fn each_committee(
         .join("\n")
 }
 
-/// This node's replica of the meta shard, once it knows its leader as
-/// [`elected`] waits for.
-async fn meta(store: &Store) -> Option<Arc<Replica>> {
-    meta_within(store, &mut patience()).await
-}
-
-/// As [`meta`], within `patience`.
-async fn meta_within(store: &Store, patience: &mut Patience) -> Option<Arc<Replica>> {
-    let meta = store.inbox().replica(ShardId::META)?;
-    elected(&meta, patience).await;
-    Some(meta)
-}
-
 fn no_meta() -> String {
     "error: this node holds no replica of the meta shard".to_owned()
-}
-
-fn unheld() -> String {
-    "error: no shard on this node holds the key".to_owned()
 }
 
 /// `value` as text on one line, as the console answers: its line breaks
 /// written as `\n` and `\r`, so a value that holds them, as an object's
 /// entry may, answers one line all the same.
-fn one_line(value: &[u8]) -> String {
+pub(crate) fn one_line(value: &[u8]) -> String {
     String::from_utf8_lossy(value)
         .replace('\n', "\\n")
         .replace('\r', "\\r")
@@ -1275,33 +1040,37 @@ async fn get(replica: &Replica, key: &str) -> String {
 
 /// Splits the shard that holds `at` there; see [`crate::chores::split::split`].
 async fn split(store: &Store, ask: &Quic, at: &Key) -> String {
-    let replica = match holder(store, ask, at).await {
-        Ok(replica) => replica,
-        Err(error) => return error,
-    };
-    match crate::chores::split::split(store, ask, replica.shard_id(), at.key.as_bytes()).await {
-        Ok(halves) => format!("ok: {} | {}", halves.left(), halves.right()),
-        Err(error) => format!("error: {error}"),
+    match holder(store, ask, &at.space, at.key.as_bytes()).await {
+        Ok(holder) => split_at(store, ask, holder, at.key.as_bytes()).await,
+        Err(error) => error,
+    }
+}
+
+/// Splits the shard that holds the key `at`, which `holder` says where to
+/// find.
+async fn split_at(store: &Store, ask: &Quic, holder: Holder, at: &[u8]) -> String {
+    match holder {
+        Holder::Here(replica) => {
+            match crate::chores::split::split(store, ask, replica.shard_id(), at).await {
+                Ok(halves) => format!("ok: {} | {}", halves.left(), halves.right()),
+                Err(error) => format!("error: {error}"),
+            }
+        }
+        Holder::Elsewhere(space) => {
+            match crate::chores::split::elsewhere(store, ask, space, at).await {
+                Ok((left, right)) => format!("ok: {left} splits, and {right} is the new half"),
+                Err(error) => format!("error: {error}"),
+            }
+        }
     }
 }
 
 /// Splits the default space's shard where `slot` begins.
 async fn split_slot(store: &Store, ask: &Quic, slot: Slot) -> String {
-    let name = SpaceName::default_name();
-    let mut patience = patience();
-    drop(meta_within(store, &mut patience).await);
-    let space = match Box::pin(space::resolve(store, ask, &name)).await {
-        Ok(space) => space,
-        Err(error) => return format!("error: {error}"),
-    };
     let at = slot.start();
-    let Some(replica) = held_in(store, space, &at) else {
-        return unheld();
-    };
-    elected(&replica, &mut patience).await;
-    match crate::chores::split::split(store, ask, replica.shard_id(), &at).await {
-        Ok(halves) => format!("ok: {} | {}", halves.left(), halves.right()),
-        Err(error) => format!("error: {error}"),
+    match holder(store, ask, &SpaceName::default_name(), &at).await {
+        Ok(holder) => split_at(store, ask, holder, &at).await,
+        Err(error) => error,
     }
 }
 
@@ -1428,26 +1197,26 @@ fn controlling(found: Result<Controlling, MetaError>) -> String {
     }
 }
 
-/// Every space's apps, each with the digest of its version, who may
-/// write the space, what a call in it may use, and where its
-/// apps may call out to.
-/// The passages of the space `name` this node indexed that best match
-/// `query`, one a line: the document's key, the passage's number and its
-/// text on one line.
-async fn search(
-    store: &Store,
-    ask: &Quic,
-    indexes: &Indexes,
-    name: &SpaceName,
-    query: &str,
-) -> String {
+/// The passages of the space `name` that best match `query`, as this node
+/// indexed them if it holds all of the space, and as the leaders of its
+/// shards did otherwise, one a line: the document's key, the passage's
+/// number and its text on one line.
+async fn search(net: Net<'_>, indexes: &Indexes, name: &SpaceName, query: &str) -> String {
+    let (store, ask, _) = net;
     // Boxed: the meta shard's calls nest deeper than the console's
     // future can lay out.
     let space = match Box::pin(space::resolve(store, ask, name)).await {
         Ok(space) => space,
         Err(error) => return format!("error: {error}"),
     };
-    match indexes.search_here(space, query, SEARCHED) {
+    let here = held(store).map(|replica| replica.shard());
+    let found = if ShardMap::from_shards(space, here).is_some() {
+        let found = indexes.search_here(space, query, usize::from(SEARCHED));
+        found.map_err(|error| error.to_string())
+    } else {
+        Box::pin(elsewhere::search(net, space, query, SEARCHED)).await
+    };
+    match found {
         Ok(hits) if hits.is_empty() => format!("no passage of {name} matches"),
         Ok(hits) => hits
             .iter()
@@ -1459,7 +1228,7 @@ async fn search(
 }
 
 /// How many passages `search` shows.
-const SEARCHED: usize = 10;
+const SEARCHED: u16 = 10;
 
 /// Has the replicas of the space `name` keep its writes as
 /// `durability` says.
@@ -1470,7 +1239,7 @@ async fn keep(store: &Store, ask: &Quic, name: SpaceName, durability: Durability
     match Box::pin(Meta::new(&meta, ask).keep(name, durability)).await {
         Ok(Keeping::Kept(space, durability)) => format!(
             "ok: {space} keeps writes {durability}, on each node within {}s",
-            space::KEPT_EVERY.as_secs()
+            crate::chores::KEPT_EVERY.as_secs()
         ),
         Ok(Keeping::Unkept(space)) => {
             format!("error: {space} syncs each write: its members answer for what they acknowledge")
@@ -1490,7 +1259,7 @@ async fn protect(store: &Store, ask: &Quic, name: SpaceName, protection: Protect
     match Box::pin(Meta::new(&meta, ask).protect(name, protection)).await {
         Ok(Protecting::Protected(space, protection)) => format!(
             "ok: {space} keeps its logs {protection}, on each node within {}s",
-            space::KEPT_EVERY.as_secs()
+            crate::chores::KEPT_EVERY.as_secs()
         ),
         Ok(Protecting::Unprotected(space)) => {
             format!("error: {space} is signed: its members sign what they vote for")
@@ -1565,18 +1334,6 @@ fn busy(busy: &Busy) -> String {
     )
 }
 
-/// `ok` with every shard that took a change, or the first refusal.
-fn everywhere<T>(outcomes: Vec<(ShardId, oleaph_raft::Result<T>)>) -> String {
-    let mut shards = Vec::new();
-    for (shard, outcome) in outcomes {
-        match outcome {
-            Ok(_) => shards.push(shard.to_string()),
-            Err(error) => return format!("error on {shard}: {error}"),
-        }
-    }
-    format!("ok on {}", shards.join(", "))
-}
-
 fn logged<T: std::fmt::Display>(result: oleaph_raft::Result<T>) -> String {
     match result {
         Ok(log_id) => format!("ok at {log_id}"),
@@ -1611,7 +1368,7 @@ mod tests {
     use oleaph_meta::{Assurance, Mix, Space, SpaceName};
     use oleaph_shard::SpaceId;
 
-    use super::{Command, Key, Region, Slot, members, replacing};
+    use super::{Command, Key, Region, Slot, members};
 
     /// `key` of the default space.
     fn default(key: &str) -> Key {
@@ -1621,31 +1378,6 @@ mod tests {
     fn peer(id: u8) -> Peer {
         let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Transport);
         Peer::new(format!("127.0.0.1:700{id}").parse().unwrap(), key)
-    }
-
-    #[test]
-    fn a_member_that_stopped_is_shown_with_its_replacement() {
-        let keys = (1..=4)
-            .map(|id| {
-                let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Enrolment);
-                (NodeId::new(u64::from(id)), key)
-            })
-            .collect();
-        let committee = oleaph_bft::Committee::new(keys).unwrap();
-        let kept = oleaph_bft::dag::Track::new(20, 0).unwrap();
-        let mut tracks: BTreeMap<NodeId, oleaph_bft::dag::Track> =
-            (1..=3).map(|id| (NodeId::new(id), kept)).collect();
-        let kv = oleaph_storage::FieldedState::default();
-        assert_eq!(replacing(&kv, &tracks, &committee), Ok(Vec::new()), "none");
-        let _stopped = tracks.insert(
-            NodeId::new(4),
-            oleaph_bft::dag::Track::new(5, 0b111).unwrap(),
-        );
-        assert_eq!(
-            replacing(&kv, &tracks, &committee),
-            Ok(vec!["4 stopped: no standby node fits".to_owned()]),
-            "a registry that records no node"
-        );
     }
 
     #[test]
@@ -1936,6 +1668,8 @@ mod tests {
                 Some(Command::Add(NodeId::new(4), peer(4))),
             ),
             ("promote 4", Some(Command::Promote(NodeId::new(4)))),
+            ("drain 2", Some(Command::Drain(NodeId::new(2)))),
+            ("undrain 2", Some(Command::Undrain(NodeId::new(2)))),
             ("remove 2", Some(Command::Remove(NodeId::new(2)))),
             ("moves", Some(Command::Region(Region::Moves))),
             ("flush 3", Some(Command::Region(Region::Flush(3)))),

@@ -4,20 +4,23 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
 //! oleaph recovery <file> --archive-seal <file> [--split <needed>/<all>]
 //! oleaph recover <archive> --recovery <file>... --to <file> [--archive-keys <file>]
 //! oleaph reseal <archive> --archive-seal <file> [--archive-keys <file>]
-//! oleaph rewind <archive>... --charter <charter> --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
+//! oleaph rewind <archive>... --charter <charter> [--shard <id>] --at <moment> --to <dir> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience] [--to <https url> --publisher <number> [--space <name>]]
+//! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
+//! oleaph mcp --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph operator (key <file> | sign <file> <statement>)
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph keeper <places> --seal <file> [--every <minutes> | --once] --archive <archive> --as <name> [--archive-keys <file>] [--archive-seal <file>]
@@ -67,6 +70,11 @@
 //! publishers: it asks the node at `--to`, or the one that `oleaph.toml` in
 //! the folder it runs in says, and `--audience`
 //! prints what its token is to be for.
+//!
+//! `oleaph link` has the CI jobs of a repository at GitHub or a GitLab do that
+//! from then on: as one of the space's controllers it adds them to the app's
+//! publishers, and it writes `oleaph.toml` and the service's file into the
+//! folder it runs in.
 //!
 //! `oleaph space` opens a space that shares its shard with others,
 //! or erases one with all it holds, as whoever owns it: it signs with its
@@ -305,6 +313,12 @@
 //! hash to `<sha256>`. The node starts it again whenever it stops, and
 //! stops it as the node stops. Unless given, the node judges no search.
 //!
+//! `--lost-after` says how many seconds a node of a cluster of more than
+//! three may be silent before others take over its shards: half an hour,
+//! unless given. The node that leads the meta shard goes by its own.
+//! `--keep-free` says how much of its disk this node keeps free, in percent:
+//! it takes in no replica that would leave it less. A fifth, unless given.
+//!
 //! `--awake` keeps a task that awaits a CFT replica's answer awake for
 //! up to that many microseconds, while no other task awaits one, before
 //! it sleeps (see [`Waiting::Awake`]). It saves a lone client's write a
@@ -315,7 +329,8 @@
 //! no other and founds what it needs in `<dir>`, and that puts, removes and
 //! finds documents over HTTP at `--listen`, `127.0.0.1:7700` unless given
 //! ([`oleaph_search`]). It asks nobody who they are, so it takes an address of
-//! the machine's own only. `--embedder` and `--reranker` are as above, and a
+//! the machine's own only, unless `--admin-key` names the file of the key that
+//! may do everything: then everyone shows one. `--embedder` and `--reranker` are as above, and a
 //! reranker reads the best of what every search finds. It has no console, and
 //! runs until it is told to end.
 //!
@@ -358,7 +373,9 @@
 //! and prints the `restored` line that has a new charter start from it
 //! ([`charter`](crate::charter)). When the space lay in several shards by
 //! then, the state is that of them all; those whose committees no one member
-//! was in all of take the archives of several.
+//! was in all of take the archives of several. A shard that spaces share is
+//! taken back alone, and `--shard` takes back one that was founded beside it,
+//! which has no charter, instead.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -384,10 +401,12 @@ use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
 use crate::args::installation::deploying::Deploying;
+use crate::args::installation::linking::Linking;
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
+use crate::args::upkeep::Upkeep;
 
 pub mod archival;
 mod doors;
@@ -399,6 +418,7 @@ pub mod platform;
 pub mod seating;
 mod standalone;
 pub mod tending;
+pub mod upkeep;
 
 pub use doors::{Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres};
 pub(crate) use doors::{Held, Kept};
@@ -453,6 +473,8 @@ pub enum Invocation {
     /// Put an app and its files in place, as one of the controllers of its
     /// space or as a CI job.
     Deploy(Deploying),
+    /// Have the CI jobs of a repository deploy an app.
+    Link(Box<(Joining, Linking)>),
     /// Open or erase a space that shares its shard with others.
     Space(Lodger),
     /// Serve a space of a cluster to Redis clients.
@@ -483,6 +505,7 @@ pub enum Invocation {
 pub struct Rewinding {
     from: Vec<Place>,
     charter: PathBuf,
+    shard: Option<ShardId>,
     at: Moment,
     to: PathBuf,
 }
@@ -498,6 +521,12 @@ impl Rewinding {
     #[must_use]
     pub fn charter(&self) -> &Path {
         &self.charter
+    }
+
+    /// The shard, if it is another than the charter's.
+    #[must_use]
+    pub const fn shard(&self) -> Option<ShardId> {
+        self.shard
     }
 
     /// The moment.
@@ -805,6 +834,7 @@ pub struct Settings {
     charters: Vec<PathBuf>,
     trusted: Vec<PathBuf>,
     ceilings: Ceilings,
+    upkeep: Upkeep,
     shown: Shown,
     redis: Option<Redis>,
     http: Option<Http>,
@@ -1117,6 +1147,12 @@ impl Settings {
         self.judge.as_ref()
     }
 
+    /// When it moves replicas, and takes them in.
+    #[must_use]
+    pub const fn upkeep(&self) -> Upkeep {
+        self.upkeep
+    }
+
     /// How a task that awaits a CFT replica's answer waits.
     #[must_use]
     pub const fn waiting(&self) -> Waiting {
@@ -1241,6 +1277,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
         Some("deploy") => Deploying::parse(args).map(Invocation::Deploy),
+        Some("link") => Linking::parse(args).map(|asked| Invocation::Link(Box::new(asked))),
         Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
@@ -1266,8 +1303,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut peers = Vec::new();
     let mut callers = Callers::default();
     let mut founding = 0;
-    let mut charters = Vec::new();
-    let mut trusted = Vec::new();
+    let (mut charters, mut trusted) = (Vec::new(), Vec::new());
     let mut ceilings = Ceilings::DEFAULT;
     let mut shown = Shown::default();
     let mut redis = None;
@@ -1279,6 +1315,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let (mut judge, mut judge_server) = (None, None);
     let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
+    let mut upkeep = Upkeep::DEFAULT;
     let mut archive = Told::default();
     let mut moment = None;
     let mut start = Start::Wait;
@@ -1296,6 +1333,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--split-above" | "--split-above-in-pages" | "--split-busier" => {
                 ceilings.note(&arg, value)?;
             }
+            "--lost-after" | "--keep-free" => upkeep.note(&arg, value)?,
             "--metrics" | "--console" => shown.note(&arg, value)?,
             "--redis" => {
                 let at = read("--redis", &value("--redis")?, addr)?;
@@ -1344,6 +1382,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         charters,
         trusted,
         ceilings,
+        upkeep,
         shown,
         redis: databases(redis, numbered)?,
         http: http.settled()?,
@@ -1387,12 +1426,16 @@ fn alone(
 fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageError> {
     let mut from = Vec::new();
     let mut opening = Opening::default();
-    let (mut charter, mut at, mut to) = (None, None, None);
+    let (mut charter, mut shard, mut at, mut to) = (None, None, None, None);
     while let Some(option) = args.next() {
         let mut value = |of| args.next().ok_or(UsageError::Missing(of));
         match option.as_str() {
             "--archive-keys" | "--archive-seal" => opening.note(&option, value)?,
             "--charter" => charter = Some(value("--charter")?.into()),
+            "--shard" => {
+                let id = |id: &str| id.parse().ok().map(ShardId::new);
+                shard = Some(read("--shard", &value("--shard")?, id)?);
+            }
             "--at" => at = Some(read("--at", &value("--at")?, |text| text.parse().ok())?),
             "--to" => to = Some(value("--to")?.into()),
             _ if !option.starts_with("--") => from.push(option),
@@ -1406,6 +1449,7 @@ fn rewind(mut args: impl Iterator<Item = String>) -> Result<Rewinding, UsageErro
     Ok(Rewinding {
         from: from.into_iter().map(place).collect::<Result<_, _>>()?,
         charter: charter.ok_or(UsageError::Missing("--charter"))?,
+        shard,
         at: at.ok_or(UsageError::Missing("--at"))?,
         to: to.ok_or(UsageError::Missing("--to"))?,
     })
@@ -1650,7 +1694,6 @@ pub(crate) fn addr(text: &str) -> Option<SocketAddr> {
     text.parse().ok()
 }
 
-/// A ceiling: a positive number of bytes.
 /// Microseconds to stay awake for.
 fn awake(text: &str) -> Option<Waiting> {
     text.parse()
@@ -1664,6 +1707,7 @@ fn busier(text: &str) -> Option<Heat> {
     Some(Heat::new(writes.parse().ok()?, reads.parse().ok()?))
 }
 
+/// A ceiling: a positive number of bytes.
 fn bytes(text: &str) -> Option<Ceiling> {
     text.parse().ok().map(Ceiling::new)
 }
