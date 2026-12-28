@@ -329,6 +329,7 @@ mod tests {
         assert_eq!(which(&|format| all.reads(format)), [3, 4, 5, 6]);
         assert_eq!(which(&|format| all.writes(format)), [4, 5, 6]);
         let none = Formats::default();
+        assert!(none.is_first() && !all.is_first());
         assert_eq!(which(&|format| none.reads(format)), [1]);
         assert_eq!(which(&|format| none.writes(format)), [1]);
         let gone = Formats::default().settled(3).settled(2);
