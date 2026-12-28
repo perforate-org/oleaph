@@ -21,7 +21,7 @@ struct Engine {
     dir: PathBuf,
     process: Child,
     addr: String,
-    /// The lines it says, from the second on.
+    /// The lines it says next.
     said: Receiver<String>,
 }
 
@@ -36,23 +36,22 @@ impl Engine {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut said = BufReader::new(process.stdout.take().unwrap());
-        let mut first = String::new();
-        let _length = said.read_line(&mut first).unwrap();
-        let addr = first.trim_end().strip_prefix("searching at http://");
-        let addr = addr.unwrap_or_else(|| panic!("{first}")).to_owned();
-        let (say, lines) = channel();
+        let lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        let (say, said) = channel();
         let _saying = std::thread::spawn(move || {
-            for line in said.lines() {
+            for line in lines {
                 // Nobody has to listen.
                 let _heard = say.send(line.unwrap());
             }
         });
+        let first: String = said.recv_timeout(LONG).unwrap();
+        let addr = first.strip_prefix("searching at http://");
+        let addr = addr.unwrap_or_else(|| panic!("{first}")).to_owned();
         Self {
             dir: dir.to_owned(),
             process,
             addr,
-            said: lines,
+            said,
         }
     }
 
@@ -92,9 +91,11 @@ impl Engine {
             .collect()
     }
 
-    /// Waits until it says a line that starts with `start`.
+    /// Waits until it says a line that starts with `start`, before many
+    /// others.
     fn says(&self, start: &str) {
-        while !self.said.recv_timeout(LONG).unwrap().starts_with(start) {}
+        let mut lines = (0..8).map(|_| self.said.recv_timeout(LONG).unwrap());
+        assert!(lines.any(|line| line.starts_with(start)), "no {start}");
     }
 
     /// Kills it.

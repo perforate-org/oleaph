@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use oleaph_follow::{Sink, Source, State, Status, follow};
-use oleaph_search::{Document, Id, IndexName, Unserved};
+use oleaph_search::{Document, Id, IndexName};
 use oleaph_storage::WriteBatch;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::watch;
@@ -87,15 +87,10 @@ struct Fill {
     index: IndexName,
 }
 
-/// What cannot be done, as whoever follows a source is told.
-fn unfilled(unserved: &Unserved) -> String {
-    unserved.to_string()
-}
-
 impl Sink for Fill {
     async fn load(&self) -> Result<Option<String>, String> {
         let records = self.indexed.entries(RECORDS).await;
-        let mut records = records.map_err(|error| unfilled(&error))?.into_iter();
+        let mut records = records.map_err(|error| error.to_string())?.into_iter();
         let name = self.index.as_str().as_bytes();
         let record = records.find(|(index, _)| index == name);
         let record = record.map(|(_, record)| String::from_utf8(record));
@@ -108,10 +103,10 @@ impl Sink for Fill {
             .indexed
             .made(&self.index)
             .await
-            .map_err(|error| unfilled(&error))?;
+            .map_err(|error| error.to_string())?;
         let batch = WriteBatch::new().put(self.index.as_str(), record);
         let saved = self.indexed.change_in(RECORDS, batch).await;
-        saved.map_err(|error| unfilled(&error))
+        saved.map_err(|error| error.to_string())
     }
 
     async fn stored(&self, ids: Vec<String>) -> Result<Vec<Option<String>>, String> {
@@ -120,14 +115,14 @@ impl Sink for Fill {
         };
         let keys: Vec<Vec<u8>> = ids.into_iter().map(String::into_bytes).collect();
         let stored = self.indexed.values(known.space, &keys).await;
-        let stored = stored.map_err(|error| unfilled(&error))?;
+        let stored = stored.map_err(|error| error.to_string())?;
         let read = |json: Option<Vec<u8>>| json.and_then(|json| String::from_utf8(json).ok());
         Ok(stored.into_iter().map(read).collect())
     }
 
     async fn apply(&self, changes: Vec<(String, Option<String>)>) -> Result<u64, String> {
         let known = self.indexed.made(&self.index).await;
-        let known = known.map_err(|error| unfilled(&error))?;
+        let known = known.map_err(|error| error.to_string())?;
         let mut skipped = 0_u64;
         let mut changes = changes.into_iter().peekable();
         while changes.peek().is_some() {
@@ -136,7 +131,7 @@ impl Sink for Fill {
             // Whoever searches finds them a little later: the source is not
             // to wait for an index that is slower than it.
             let written = self.indexed.write(known.space, batch).await;
-            let _version = written.map_err(|error| unfilled(&error))?;
+            let _version = written.map_err(|error| error.to_string())?;
         }
         Ok(skipped)
     }
@@ -150,7 +145,7 @@ impl Sink for Fill {
         let mut start = Some(start.unwrap_or_default());
         loop {
             let entries = self.indexed.next(known.space, &mut start).await;
-            let Some(entries) = entries.map_err(|error| unfilled(&error))? else {
+            let Some(entries) = entries.map_err(|error| error.to_string())? else {
                 return Ok(Vec::new());
             };
             let ids = entries.into_iter();
@@ -168,7 +163,7 @@ impl Sink for Fill {
             return Ok(());
         };
         let cleared = self.indexed.clear(known.space).await;
-        cleared.map_err(|error| unfilled(&error))
+        cleared.map_err(|error| error.to_string())
     }
 }
 
