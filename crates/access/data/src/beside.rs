@@ -186,34 +186,28 @@ impl WordedAs {
     /// The one that `bytes` are; `None` when they are none.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let (property, rest) = number(bytes)?;
-        let (count, mut rest) = number(rest)?;
-        let mut labels = Vec::new();
-        for _ in 0..count {
-            let (label, after) = number(rest)?;
-            labels.push(label);
-            rest = after;
-        }
+        let (property, bytes) = bytes.split_first_chunk()?;
+        let (count, bytes) = bytes.split_first_chunk()?;
+        let labeled = usize::from(u16::from_be_bytes(*count)).checked_mul(2)?;
+        let (labels, mut rest) = bytes.split_at_checked(labeled)?;
+        let (labels, _) = labels.as_chunks();
         let mut beside = Vec::new();
-        while !rest.is_empty() {
-            let (id, after) = number(rest)?;
-            let (len, after) = number(after)?;
-            let (value, after) = after.split_at_checked(len.into())?;
+        while let [high, low, longer, shorter, after @ ..] = rest {
+            let long = u16::from_be_bytes([*longer, *shorter]);
+            let (value, after) = after.split_at_checked(long.into())?;
+            let id = u16::from_be_bytes([*high, *low]);
             beside.push((PropertyId::new(id), value.to_vec()));
             rest = after;
         }
+        if !rest.is_empty() {
+            return None;
+        }
         Some(Self {
-            property: PropertyId::new(property),
-            labels,
+            property: PropertyId::new(u16::from_be_bytes(*property)),
+            labels: labels.iter().copied().map(u16::from_be_bytes).collect(),
             beside,
         })
     }
-}
-
-/// The number that `bytes` begin with, and what is after it.
-fn number(bytes: &[u8]) -> Option<(u16, &[u8])> {
-    let (number, rest) = bytes.split_first_chunk()?;
-    Some((u16::from_be_bytes(*number), rest))
 }
 
 /// What the keys that are the own ones of the slot `partition` begin with.
