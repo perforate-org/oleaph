@@ -7,7 +7,7 @@
 //! two others has room. When an end or a gap runs out, every member gets
 //! a new place, [`GAP`] apart around the middle, in the same order.
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 
 use super::{Act, Head, Members};
 use crate::across::Deadline;
@@ -302,10 +302,11 @@ fn end_of<H: Holding + ?Sized>(
     range: &KeyRange,
     side: Side,
 ) -> Result<Option<Vec<u8>>, H::Error> {
-    match side {
-        Side::Front => keys.first(range),
-        Side::Back => keys.last(range),
-    }
+    let order = match side {
+        Side::Front => Order::Ascending,
+        Side::Back => Order::Descending,
+    };
+    Ok(keys.first_in(order, range, 1)?.pop())
 }
 
 /// The place a member's name spells, if it is one.
