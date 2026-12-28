@@ -2,6 +2,7 @@
 
 use blake3::{Hash, Hasher};
 use leaph_gql::Value as Stated;
+use oleaph_data::unmarked;
 use serde_json::Value;
 
 use crate::facts::Facts;
@@ -95,8 +96,10 @@ impl Contents {
 /// text has too. The text is the strings of a JSON object or array,
 /// one paragraph each (an object's in the order of their keys), a JSON string,
 /// or the value itself when it is UTF-8 and not JSON. Other JSON (numbers,
-/// booleans, null) and bytes that are not UTF-8 hold no text.
+/// booleans, null) and bytes that are not UTF-8 hold no text. A value that says
+/// its [`Format`], as an app may keep it, is read without that.
 fn contents_of(value: &[u8]) -> Option<Contents> {
+    let (_, value) = unmarked(value).ok()?;
     let Ok(json) = serde_json::from_slice::<Value>(value) else {
         let text = std::str::from_utf8(value).ok()?.to_owned();
         let (title, facts) = (String::new(), Facts::default());
@@ -149,6 +152,12 @@ mod tests {
             text_of("今日は晴れ".as_bytes()).as_deref(),
             Some("今日は晴れ")
         );
+    }
+
+    #[test]
+    fn a_value_that_says_its_format_is_read_without_that() {
+        assert_eq!(text_of(b"\xC1\x02\"Tea\"").as_deref(), Some("Tea"));
+        assert_eq!(text_of(b"\xC1"), None);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 // The console's own small parts, each drawn with shadcn-nsh's.
-import { Clipboard, type JSX, Text, View } from "nsh";
+import { Clipboard, type JSX, Scroll, Text, View } from "nsh";
+import { Link } from "nsh/base";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -67,6 +68,23 @@ export function Status(props: { tone: Tone; children: string }) {
   );
 }
 
+/** Takes `code`, which `title` names, along. */
+function CopyButton(props: { title: string; code: string }) {
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      accessibilityLabel={`Copy ${props.title}`}
+      onPress={async () => {
+        await Clipboard.writeText(props.code);
+        toast("Copied");
+      }}
+    >
+      Copy
+    </Button>
+  );
+}
+
 /** Code to take along, with what it is for. */
 export function Copyable(props: { title: string; code: string }) {
   return (
@@ -75,17 +93,51 @@ export function Copyable(props: { title: string; code: string }) {
         <Text class="text-[12px] leading-[18px] text-muted-foreground">{props.title}</Text>
         <Text class="select-text font-mono text-[13px] leading-[20px] text-foreground">{props.code}</Text>
       </View>
-      <Button
-        variant="outline"
-        size="sm"
-        accessibilityLabel={`Copy ${props.title}`}
-        onPress={async () => {
-          await Clipboard.writeText(props.code);
-          toast("Copied");
-        }}
-      >
-        Copy
-      </Button>
+      <CopyButton title={props.title} code={props.code} />
+    </View>
+  );
+}
+
+/** A file to take along: its path, what is to be done with it, and its text. */
+export function FileCard(props: { path: string; place: string; text: string }) {
+  return (
+    <View role="group" accessibilityLabel={props.path} class="overflow-hidden rounded-lg border border-border">
+      <View class="flex-row items-center gap-3 border-b border-border bg-muted py-2 pr-2.5 pl-4">
+        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-3 gap-y-1">
+          <Text class="min-w-0 max-w-full select-text font-mono text-[13px] leading-[20px] font-medium text-foreground">{props.path}</Text>
+          <Chip>{props.place}</Chip>
+        </View>
+        <CopyButton title={props.path} code={props.text} />
+      </View>
+      <Scroll horizontal class="max-h-[420px]">
+        <Text class="select-text p-4 font-mono text-[13px] leading-[20px] text-foreground">
+          {props.text.trimEnd()}
+        </Text>
+      </Scroll>
+    </View>
+  );
+}
+
+/** A page elsewhere, by a few of its words. */
+export function Out(props: { to: string; children: string }) {
+  return (
+    <Link href={props.to} class="rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
+      <Text class="font-mono text-[13px] leading-[20px] text-foreground underline underline-offset-4">{props.children}</Text>
+    </Link>
+  );
+}
+
+/** A step of what to do, in order. */
+export function Step(props: { at: number; title: string; children?: JSX.Element }) {
+  return (
+    <View class="flex-row gap-3">
+      <View class="size-6 items-center justify-center rounded-full border border-border">
+        <Text class="text-[12px] leading-[16px] font-medium tabular-nums text-foreground">{props.at}</Text>
+      </View>
+      <View class="min-w-0 flex-1 gap-2">
+        <Text class="text-[14px] leading-[24px] font-medium text-foreground">{props.title}</Text>
+        {props.children}
+      </View>
     </View>
   );
 }
@@ -96,7 +148,7 @@ export function PageHeader(props: { title: string; state?: JSX.Element; children
     <View class="flex-row flex-wrap items-center gap-x-3 gap-y-2">
       <PageTitle>{props.title}</PageTitle>
       {props.state}
-      <View class="ml-auto flex-row flex-wrap gap-2 max-md:ml-0">{props.children}</View>
+      <View class="ml-auto flex-row flex-wrap items-center gap-2 max-md:ml-0">{props.children}</View>
     </View>
   );
 }
