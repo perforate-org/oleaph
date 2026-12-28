@@ -25,11 +25,10 @@ pub fn leaves(plot: &Plot, fields: &Fields) -> Result<Leaves, FieldError> {
 /// Brings `tree` up to date with `written`, keys in order, each with the
 /// digest of what it holds now, or none for one that holds nothing.
 ///
-/// It reads the page of every plot they are in from `fields`, in up to
-/// `hands` threads.
-///
 /// Each plot notes what changed in it since its page was written, so nothing
-/// but the tree need remember that.
+/// but the tree need remember that, and the hashes beside. So this reads the
+/// page of a plot from `fields`, in up to `hands` threads, only for a key
+/// that did not change since, or one that comes or goes.
 ///
 /// # Errors
 ///
@@ -41,8 +40,12 @@ pub fn tend(
     hands: NonZeroUsize,
 ) -> Result<(), FieldError> {
     tend_tree(tree, written, hands, |plot, written| {
+        let since = Since::of(plot)?;
+        if let Some(turned) = since.turned(plot, written)? {
+            return Ok(Some(turned));
+        }
         let page = fields.page(plot.place())?;
-        Since::of(plot)?.with(written).plot(plot, &page)
+        since.redrawn(plot, &page, written)
     })
 }
 
