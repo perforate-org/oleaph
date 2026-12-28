@@ -8,9 +8,7 @@ use hyper::{Method, Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_edge::Unread;
 use oleaph_query::{Broken, Fault, Unanswered};
-use oleaph_storage::{
-    Abort, Barred, Bodies, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE,
-};
+use oleaph_storage::{Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE};
 use oleaph_web::Unasked;
 
 use crate::Door;
