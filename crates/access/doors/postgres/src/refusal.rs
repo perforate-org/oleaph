@@ -68,6 +68,8 @@ pub(crate) enum State {
     /// A row that does not meet a condition of its table.
     Check,
     Unique,
+    /// Something it does not go with, and what that is, is not told.
+    Unfitting,
     /// More rows than one where there may be one.
     Twice,
     /// Others came first: the transaction is to be tried again.
@@ -155,6 +157,7 @@ impl State {
             Self::NullValue => "23502",
             Self::ForeignKey => "23503",
             Self::Unique => "23505",
+            Self::Unfitting => "23000",
             Self::Check => "23514",
             Self::Twice => "21000",
             Self::Contended => "40001",

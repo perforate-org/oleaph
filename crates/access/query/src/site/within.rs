@@ -186,12 +186,12 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
 
     /// Makes all that is changed of it, over `basis`, unless something else is
     /// there by now after `tries`; and in `live`, the same space, what
-    /// could not be done before. The catalog that it has then.
+    /// could not be done before.
     pub(crate) async fn commit(
         self,
         (basis, tries): (&Basis<'_, S>, Tries),
         live: Live<'_, S>,
-    ) -> Result<Arc<Catalog>, Unanswered> {
+    ) -> Result<(), Unanswered> {
         let Self {
             graph,
             written,
@@ -206,11 +206,10 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         // same partitions all the time.
         Box::pin(basis.insist(&changes, tries)).await?;
         graph.leave(&counts);
-        let latest = Arc::clone(&own.latest);
         // All of it came to pass. Indexes that are left half dropped are as
         // those of whoever stopped while dropping them.
         let _finished = Box::pin(own.finish(live)).await;
-        Ok(latest)
+        Ok(())
     }
 
     /// `graph` with what was written so far, which is to go by the latest
