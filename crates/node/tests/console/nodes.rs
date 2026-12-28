@@ -1,0 +1,168 @@
+//! A cluster of more nodes than hold each shard: it fills the shards of a
+//! node that is lost up again, empties one that is drained, and answers for
+//! all its shards from any of its nodes.
+
+use std::net::UdpSocket;
+use std::path::PathBuf;
+
+use super::{Console, LONG, ask_for, key_of};
+
+/// The nodes of a cluster, whose directories lie under a root of their own.
+struct Nodes {
+    root: tempfile::TempDir,
+    at: Vec<String>,
+}
+
+impl Nodes {
+    /// As many as `count`, none of them started.
+    fn new(count: usize) -> Self {
+        // Held until all are known, so that no two are the same.
+        let sockets = (0..count).map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let sockets: Vec<UdpSocket> = sockets.collect();
+        let at = sockets.iter().map(|socket| socket.local_addr().unwrap());
+        Self {
+            root: tempfile::tempdir().unwrap(),
+            at: at.map(|at| at.to_string()).collect(),
+        }
+    }
+
+    fn dir(&self, id: usize) -> PathBuf {
+        self.root.path().join(format!("n{id}"))
+    }
+
+    /// Where node `id` listens.
+    fn at(&self, id: usize) -> &str {
+        self.at
+            .iter()
+            .zip(1..)
+            .find(|(_, other)| *other == id)
+            .unwrap()
+            .0
+    }
+
+    /// `<address>` and the key of node `id`, `between` them.
+    fn reached(&self, id: usize, between: &str) -> String {
+        format!("{}{between}{}", self.at(id), key_of(&self.dir(id)))
+    }
+
+    /// Starts node `id`, which knows nodes 1 to 3 and takes a node that is
+    /// silent for a second to be lost.
+    fn start(&self, id: usize, more: &[&str]) -> Console {
+        let own = id.to_string();
+        let mut args = vec!["--id", &own, "--listen", self.at(id)];
+        // However full the disk of the machine that runs this is.
+        args.extend(["--lost-after", "1", "--keep-free", "0"]);
+        let others = (1..=3).filter(|other| *other != id);
+        let peers: Vec<String> = others
+            .map(|other| format!("{other}={}", self.reached(other, ",")))
+            .collect();
+        for peer in &peers {
+            args.extend(["--peer", peer]);
+        }
+        args.extend(more);
+        Console::start(&args, &self.dir(id))
+    }
+}
+
+/// Waits until `console` says that the shards, `count` of them, are on
+/// `nodes`.
+fn until_on(console: &mut Console, count: usize, nodes: &str) {
+    let mut shards = String::new();
+    let mut settled = |asked: &mut Console| {
+        shards = asked.ask("shards", count);
+        shards.lines().all(|shard| shard.ends_with(nodes))
+    };
+    // Each round of the checks takes ten seconds, unless replicas move.
+    let settles = console.rounds_within("beat", 2 * LONG, &mut settled);
+    assert!(settles, "never{nodes}: {shards}");
+}
+
+#[test]
+fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
+    let nodes = Nodes::new(4);
+    let mut first = nodes.start(1, &["--found"]);
+    let mut second = nodes.start(2, &[]);
+    let mut third = nodes.start(3, &[]);
+    let mut fourth = nodes.start(4, &[]);
+    drop(ask_for(&mut first, "put apple red", 1, "ok"));
+    drop(ask_for(&mut first, "split m", 1, "ok"));
+    drop(ask_for(&mut first, "put melon green", 1, "ok"));
+    let refused = first.ask("drain 2", 1);
+    assert!(refused.starts_with("error: a shard is kept by 3 nodes"));
+    let add = format!("add 4 {}", nodes.reached(4, " "));
+    assert_eq!(first.ask(&add, 1), "ok on s0", "the meta shard alone");
+    until_on(&mut first, 2, " on n1 n2 n3");
+
+    // The fourth holds the meta shard alone, and answers for the others.
+    assert!(
+        fourth.rounds_until("beat", |fourth| fourth.ask("get apple", 1) == "red"),
+        "it hears of the shards"
+    );
+    drop(ask_for(&mut fourth, "put melon ripe", 1, "ok"));
+    assert_eq!(first.ask("get melon", 1), "ripe");
+    let backup = nodes.root.path().join("monday");
+    let backup = backup.to_str().unwrap();
+    let written = fourth.ask(&format!("backup {backup}"), 1);
+    assert!(written.starts_with("ok: 3 shards in"), "whole: {written}");
+    let still = first.ask("remove 3", 1);
+    assert_eq!(still, "error: n3 holds s1, s2: `drain` it first");
+
+    // Killed, not asked to quit.
+    third.node.kill().unwrap();
+    let _status = third.node.wait().unwrap();
+    until_on(&mut first, 2, " on n1 n2 n4");
+    assert_eq!(fourth.ask("get apple", 1), "red", "though it does not lead");
+
+    // Back again, it drops what others took over. It takes nothing new in
+    // meanwhile.
+    let out = first.ask("drain 3", 1);
+    assert_eq!(out, "ok: n3 holds no shard; `remove` takes it out");
+    let mut back = nodes.start(3, &[]);
+    let drops = back.rounds_until("check", |back| {
+        back.ask("lead 1 1", 1) == "error: this node holds no replica of s1"
+            && back.ask("lead 2 1", 1) == "error: this node holds no replica of s2"
+    });
+    assert!(drops, "it holds a shard it was left out of");
+
+    assert_eq!(first.ask("undrain 3", 1), "ok");
+    // The node that is drained next leads, and is to hand its lead over.
+    let leads = first.rounds_until("beat", |first| {
+        for console in [&mut *first, &mut fourth] {
+            let _unless_it_follows = console.ask("lead 1 2", 1);
+        }
+        let itself = second.ask("lead 1 2", 1);
+        itself.ends_with("n2 is no other voter")
+    });
+    assert!(leads, "the second never leads");
+    let emptied = first.ask("drain 2", 1);
+    assert_eq!(emptied, "ok: n2 is being emptied; it holds s1, s2");
+    until_on(&mut first, 2, " on n1 n3 n4");
+    assert!(first.ask("drain 2", 1).ends_with("`remove` takes it out"));
+    // A new shard starts where replicas are to be, whoever asks for it.
+    let made = ask_for(&mut second, "space notes cft", 1, "ok");
+    assert!(made.starts_with("ok: notes starts as s3"), "{made}");
+    drop(ask_for(
+        &mut first,
+        "space drafts cft",
+        1,
+        "ok: drafts starts as s4",
+    ));
+    until_on(&mut first, 4, " on n1 n3 n4");
+    drop(ask_for(&mut fourth, "put pear sweet in notes", 1, "ok"));
+    // The second holds nothing of the space, and asks who does.
+    drop(ask_for(&mut first, "searchable notes text", 1, "ok"));
+    let mut found = String::new();
+    let finds = second.rounds_within("beat", 2 * LONG, |second| {
+        found = second.ask("search notes sweet", 1);
+        found == "pear #0 sweet"
+    });
+    assert!(finds, "{found}");
+    let removed = first.rounds_until("beat", |first| first.ask("remove 2", 1) == "ok on s0");
+    assert!(removed, "it is out");
+    assert_eq!(first.ask("get melon", 1), "ripe");
+    for console in [first, back, fourth] {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
+    // It is of no cluster any more.
+    second.node.kill().unwrap();
+}

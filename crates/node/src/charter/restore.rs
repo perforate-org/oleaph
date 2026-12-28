@@ -18,7 +18,7 @@ use oleaph_raft::{Archive, Audit, Backup, Broken, Check, Deadline, Held, NodeId,
 use oleaph_shard::{ShardId, SpaceId};
 
 use crate::args::archival::moment::Moment;
-use crate::bodies::{self, CHUNKS, Source, Uncarried};
+use crate::charter::bodies::{self, CHUNKS, Source, Uncarried};
 use crate::charter::chronicle::Chronicle;
 
 /// Why no cluster was founded from a backup or an archive.
