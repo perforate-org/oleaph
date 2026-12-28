@@ -87,24 +87,25 @@ async fn a_key_does_what_it_was_made_for() {
         ("GET /indexes/goods/documents/1", ""),
         ("DELETE /indexes/goods/documents/1", ""),
         ("GET /keys", ""),
+        ("GET /sources", ""),
         ("DELETE /indexes/goods", ""),
     ];
     for (terms, statuses) in [
         (
             json!({"rights": ["search"], "indexes": ["goo*"]}),
-            [200, 403, 403, 403, 403, 403, 403],
+            [200, 403, 403, 403, 403, 403, 403, 403],
         ),
         (
             json!({"rights": ["documents"]}),
-            [403, 403, 200, 200, 204, 403, 403],
+            [403, 403, 200, 200, 204, 403, 403, 403],
         ),
         (
             json!({"rights": ["documents", "search"], "indexes": ["goods"]}),
-            [200, 403, 200, 200, 204, 403, 403],
+            [200, 403, 200, 200, 204, 403, 403, 403],
         ),
         (
             json!({"rights": ["admin"]}),
-            [200, 200, 200, 200, 204, 200, 204],
+            [200, 200, 200, 200, 204, 200, 200, 204],
         ),
     ] {
         let (key, _) = served.made(terms.clone()).await;
