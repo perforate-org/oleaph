@@ -19,6 +19,9 @@
 /// - The members that close an epoch sign the state it ended with, so that
 ///   a quorum's closings are its word for that state. In the next committee
 ///   members may sit that hold no state: they could speak for none.
+/// - A member takes in blocks only while a quorum of its committee says that
+///   it has not gone on (`specs/tenure`, `guarded`). Those of the committee
+///   that have yet to come to the epoch cannot say so, and come first.
 /// - A member shows how each epoch it went past ended, to one that is any
 ///   number of epochs behind.
 ///
@@ -93,6 +96,14 @@ module settling {
   def led(epoch: int, later: int): bool =
     Ends.indices().filter(e => epoch <= e and e < later).forall(e => closed(e))
 
+  /// Whether `n` can be told by a quorum that its committee has not gone on
+  /// from its epoch, of whom the liars `helping` do say so.
+  def told(n: int, helping: Set[int]): bool =
+    val epoch = members.get(n).epoch
+    Committees[epoch].filter(m =>
+      helping.contains(m) or (Honest.contains(m) and members.get(m).epoch == epoch)
+    ).size() >= Quorum
+
   /// Whether `giver` can send `n` the block of the height it lacks next.
   def sends(giver: int, n: int): bool =
     val held = members.get(giver)
@@ -143,6 +154,7 @@ module settling {
 
   /// `n` is sent the block it lacks next.
   action catchUp(n: int): bool = all {
+    told(n, Corrupt),
     Honest.exists(giver => sends(giver, n)),
     becomes(n, { ...members.get(n), applied: members.get(n).applied + 1 }),
   }
@@ -259,13 +271,19 @@ module settling {
   // Safety
   // ------------------------------------------------------------------
 
+  //= docs/bft.md#change-the-committee
+  //# A new member starts with the same charter and catches up from the others.
   /// Whoever lags is sent a block or a state by someone, or finds that its
-  /// epoch ended where it is. All of them catch up in the end, so a quorum
+  /// epoch ended where it is, or waits for one of its committee that is an
+  /// epoch behind it: that one is helped first. All of them catch up in the end, so a quorum
   /// speaks for a state again and again, and what is kept stays little.
   val helped: bool = Honest.forall(n => or {
     members.get(n).applied == top,
     ends(members.get(n).epoch, members.get(n).applied) and closed(members.get(n).epoch),
-    Honest.exists(giver => sends(giver, n) or hands(giver, n)),
+    Honest.exists(giver => (told(n, Set()) and sends(giver, n)) or hands(giver, n)),
+    Committees[members.get(n).epoch].exists(m =>
+      Honest.contains(m) and members.get(m).epoch < members.get(n).epoch
+    ),
   })
 
   /// What a member settled on it can show to whoever starts from the charter.

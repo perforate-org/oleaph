@@ -11,6 +11,7 @@
 //! POST   /indexes/<index>/documents/delete
 //! POST   /indexes/<index>/search
 //! POST   /search
+//! GET    /sources
 //! GET    /keys
 //! POST   /keys
 //! DELETE /keys/<id>
@@ -78,6 +79,11 @@
 //! `{"results": [{"hits": …}, …]}` in the same order, or with why one of them
 //! has no answer.
 //!
+//! An index may have its documents from elsewhere, such as a table of a
+//! database. They are changed there alone: what puts or removes any here is
+//! answered `409 Conflict`. `/sources` answers how each of these indexes
+//! does, `{"sources": [{"index": "goods", "state": "following", …}, …]}`.
+//!
 //! What cannot be answered is told as RFC 9457 has it, in
 //! `application/problem+json`: `{"status": 404, "title": "Not Found",
 //! "detail": "there is no index shoes"}`.
@@ -135,9 +141,8 @@ use hyper::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_MAX_AGE, HeaderValue,
 };
-use hyper::service::service_fn;
 use hyper::{Method, Request, Response};
-use hyper_util::rt::TokioIo;
+use oleaph_edge::Entrance;
 use tokio::net::TcpListener;
 use tokio::task::spawn_blocking;
 
@@ -146,7 +151,7 @@ pub use crate::document::{BadId, Document, Id};
 pub use crate::grant::Grant;
 pub use crate::key::{BadKey, Key, KeyId};
 pub use crate::name::{BadIndexName, IndexName};
-pub use crate::shelf::{Found, Hit, Kept, Shelf, Unserved};
+pub use crate::shelf::{Found, Hit, Kept, Shelf, Sourced, Unserved};
 pub use oleaph_index::{Facet, Query, Words};
 
 use crate::access::{Barred, Gate, Keys};
@@ -203,17 +208,8 @@ impl<S: Shelf> Server<S> {
     /// until the task that runs it is dropped.
     pub async fn serve(self, listener: TcpListener) -> Infallible {
         let server = Arc::new(self);
-        loop {
-            let stream = oleaph_doors::next(&listener).await;
-            let answering = Arc::clone(&server);
-            let service = service_fn(move |request| Arc::clone(&answering).respond(request));
-            drop(tokio::spawn(async move {
-                // A connection that breaks ends; the others go on.
-                let _ended = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
-            }));
-        }
+        let each = move |request| Arc::clone(&server).respond(request);
+        Entrance::plain(listener).each(each).await
     }
 
     /// The response to `request`.
@@ -273,6 +269,7 @@ impl<S: Shelf> Server<S> {
                 let found = try_join_all(found).await?;
                 written(move || Answer::each_found(&found)).await?
             }
+            Asked::Sources => Answer::sources(&self.shelf.sources().await?),
             Asked::Keys => Answer::keys(&self.gate.keys()?.made()),
             Asked::Make(terms) => self.make(self.gate.keys()?, terms).await?,
             Asked::Forget(id) => self.forget(self.gate.keys()?, &id).await?,

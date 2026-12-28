@@ -5,6 +5,7 @@ pub(crate) mod column;
 pub(crate) mod constraint;
 pub(crate) mod index;
 pub(crate) mod made;
+pub(crate) mod privilege;
 pub(crate) mod relation;
 pub(crate) mod sequence;
 
@@ -15,9 +16,11 @@ use oleaph_gql::Catalog;
 
 use self::column::Column;
 use self::constraint::Constraint;
+use self::privilege::Privileges;
 use self::relation::{Relation, Shape};
 use crate::kind::Kind;
 use crate::object::Oid;
+use crate::roles::{Roles, Standing};
 
 /// The schema that something is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,16 +165,24 @@ fn own(number: u32, table: &SystemTable) -> Relation {
 pub(crate) struct Schema {
     declared: Vec<Relation>,
     constraints: Vec<Constraint>,
+    privileges: Privileges,
 }
 
 impl Schema {
-    /// What `catalog` declares.
-    pub(crate) fn of(catalog: &Catalog) -> Self {
+    /// What `catalog` declares, and who of `roles` may do what with it by
+    /// `standing`.
+    pub(crate) fn of(catalog: &Catalog, standing: &Standing, roles: &Roles) -> Self {
         let (declared, constraints) = made::made(catalog);
         Self {
             declared,
             constraints,
+            privileges: Privileges::of(catalog, standing, roles),
         }
+    }
+
+    /// Who may do what with the tables who does not own them.
+    pub(crate) const fn privileges(&self) -> &Privileges {
+        &self.privileges
     }
 
     /// What is declared.

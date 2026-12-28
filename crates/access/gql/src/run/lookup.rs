@@ -207,6 +207,22 @@ pub(super) async fn along<G: Graph>(
     Ok((found, others))
 }
 
+/// How many vertices with `label` there are, or how many at all without one, in
+/// a graph that nothing changes. It learns of indexes as [`vertices`] does.
+pub(super) async fn count<G: Graph>(
+    known: &mut Known<'_, G>,
+    label: Option<NodeLabel>,
+) -> Result<u64, Broken<G::Error>> {
+    let (graph, facts) = known.parts();
+    if facts.mark().is_some() {
+        return graph.count(label).await.map_err(Broken::Unread);
+    }
+    let both = try_join(graph.count(label), graph.listing(&[])).await;
+    let (count, listing) = both.map_err(Broken::Unread)?;
+    known.meet(Some(listing.mark));
+    Ok(count)
+}
+
 /// The vertices with `label`, or all of them without one. It has the graph
 /// say what indexes there are, for a query that knows of none.
 pub(super) async fn vertices<G: Graph>(

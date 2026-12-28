@@ -243,7 +243,7 @@ impl Replay {
                 .keys()
                 .map(|name| (name.id(), NodeId::new(name.author)))
                 .collect(),
-            rota: Rota::new(members.iter().copied().map(NodeId::new), Rank::TOP),
+            rota: Rota::new(members.iter().copied().map(NodeId::new), Rank::TOP).changing(),
             turns: Turns::new(members.iter().copied().map(NodeId::new), DOMAIN),
             tolerance: Tolerance::of(members.len()).unwrap(),
             last: Round::new(last.round),

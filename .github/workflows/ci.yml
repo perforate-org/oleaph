@@ -49,8 +49,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked
-      - name: The transport without BFT, as a Raft-only build uses it
-        run: cargo clippy -p oleaph-net --all-targets --locked
+      # Not with `--all-targets`: the tests of these depend on their own crate
+      # with BFT, which turns it on for the library too.
+      - name: The crates that can leave BFT out, without it, as a Raft-only build uses them
+        run: cargo clippy -p oleaph-net -p oleaph-client -p oleaph-meta --locked
       - run: cargo doc --workspace --no-deps --locked
       - uses: taiki-e/install-action@v2
         with:
@@ -252,19 +254,6 @@ jobs:
           npm ci --no-audit --no-fund --prefix typescript
           npm run --prefix typescript check
           ./check.sh
-      - name: The canvas, with its nodes broken while a crowd paints
-        working-directory: examples/canvas
-        run: |
-          npm ci --no-audit --no-fund
-          npm run check
-          (
-            cd app
-            rustup target add wasm32-wasip2
-            cargo fmt --check
-            cargo clippy --release --target wasm32-wasip2 --target-dir target --locked -- -D warnings
-            cargo build --release --target wasm32-wasip2 --target-dir target --locked
-          )
-          node check.ts --oleaph ../../target/debug/oleaph --app app/target/wasm32-wasip2/release/oleaph-canvas.wasm
       - name: The signer's types, and what it signs against the Rust signer's
         working-directory: crates/access/http/js
         run: |
@@ -279,6 +268,24 @@ jobs:
       - name: The console in a browser, against the node
         working-directory: crates/host/console/web
         run: npm run test:browser
+      # The canvas signs with ML-DSA, which Node 22 has none of.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: The canvas, with its nodes broken while a crowd paints
+        working-directory: examples/canvas
+        run: |
+          npm ci --no-audit --no-fund
+          npm run page
+          npm run check
+          (
+            cd app
+            rustup target add wasm32-wasip2
+            cargo fmt --check
+            cargo clippy --release --target wasm32-wasip2 --target-dir target --locked -- -D warnings
+            cargo build --release --target wasm32-wasip2 --target-dir target --locked
+          )
+          node check.ts --oleaph ../../target/debug/oleaph --app app/target/wasm32-wasip2/release/oleaph-canvas.wasm
 
   deslop:
     name: deslop-please
@@ -367,6 +374,30 @@ jobs:
         env:
           AEL_NO_DAEMON: "1"
         run: ael diff --base "$AEL_BASE" HEAD >> "$GITHUB_STEP_SUMMARY"
+
+  promises:
+    name: what the docs promise
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: duvet
+        run: echo "version=$(cat .duvet/version)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.duvet
+          key: duvet-${{ runner.os }}-${{ steps.duvet.outputs.version }}
+      - name: Install Duvet
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.duvet.outputs.version }}
+          # The lints are for this repository's code.
+          RUSTFLAGS: ""
+        run: cargo install --locked --root ~/.duvet "duvet@$VERSION"
+      - run: PATH="$HOME/.duvet/bin:$PATH" docs/check.sh
 
   kani:
     name: kani proofs
@@ -747,6 +778,7 @@ jobs:
       - deslop
       - qlty
       - ael
+      - promises
       - kani
       - quint-parts
       - quint

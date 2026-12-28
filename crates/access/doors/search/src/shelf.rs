@@ -3,6 +3,8 @@
 use std::future::Future;
 
 use oleaph_index::{Facet, Query, Words};
+use serde::Serialize;
+use serde_json::{Map, Value};
 
 use crate::document::{Document, Id};
 use crate::grant::Grant;
@@ -39,6 +41,9 @@ pub trait Shelf: Send + Sync + 'static {
     /// Removes `index` with all its documents.
     fn drop_index(&self, index: &IndexName) -> impl Future<Output = Result<(), Unserved>> + Send;
 
+    /// The indexes whose documents come from elsewhere.
+    fn sources(&self) -> impl Future<Output = Result<Vec<Sourced>, Unserved>> + Send;
+
     /// The documents of `index` that `query` asks for.
     fn search(
         &self,
@@ -54,6 +59,25 @@ pub trait Shelf: Send + Sync + 'static {
 
     /// Removes the grant of the key `id`, if there is one.
     fn forget(&self, id: &KeyId) -> impl Future<Output = Result<(), Unserved>> + Send;
+}
+
+/// An index whose documents come from elsewhere.
+#[derive(Debug, Clone, Serialize)]
+pub struct Sourced {
+    index: String,
+    #[serde(flatten)]
+    told: Map<String, Value>,
+}
+
+impl Sourced {
+    /// `index`, of whose source `told` is told.
+    #[must_use]
+    pub fn new(index: &IndexName, told: Map<String, Value>) -> Self {
+        Self {
+            index: index.to_string(),
+            told,
+        }
+    }
 }
 
 /// How far a change to an index came.
@@ -145,6 +169,10 @@ pub enum Unserved {
     /// There is no index of this name.
     #[error("there is no index {0}")]
     NoIndex(IndexName),
+    /// The documents of this index come from elsewhere, and are changed
+    /// there.
+    #[error("the documents of {0} come from its source, and are changed there")]
+    Sourced(IndexName),
     /// The database cannot answer now, and nothing changed.
     #[error("the database does not answer now; try again")]
     Unavailable,

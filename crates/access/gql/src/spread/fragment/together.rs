@@ -514,7 +514,7 @@ fn a_hop_leads_only_where_the_next_ones_find_the_edge_that_they_want() {
         // The edges of the second vertex, those of the first, and of the ends
         // that are left.
         let asked: usize = near.told().iter().sum();
-        let sides = along.directions().len();
+        let sides = if along == Along::Either { 2 } else { 1 };
         assert_eq!(asked, 1 + sides + sides * (sides + 1), "{along:?}");
     }
 }

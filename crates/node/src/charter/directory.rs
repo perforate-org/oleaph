@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use oleaph_bft::{Settled, Tenant};
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::tenants::founding::{self, Purpose};
-use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, Unlistable, standings};
+use oleaph_meta::tenants::{Ask, Listed, Phase, Taking, Tenants, Unlistable, standings};
 use oleaph_shard::{Applied, ShardId};
 use oleaph_storage::Outcome;
 
@@ -62,6 +62,11 @@ enum Unasked {
 ///                          (`run --founding`)
 /// tenant <id> reserve <n> <id> like <id>
 ///                          the same, for the space of that number alone, which then moves there
+/// tenant <id> empty <id>   place no space on the second shard any more, and move those there to others; `share` it to
+///                          undo that; a steward's to ask
+/// tenant <id> remove <id>  remove the second shard, which that directory had founded and which holds no space, for
+///                          good: its nodes delete it; a steward's to ask, unless it was one space's alone, when the
+///                          directory does so by itself
 /// tenant <id> erase <n>    erase the space of that number for good; its owner's to ask
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +85,7 @@ pub enum Asking {
 
 impl Asking {
     /// What `verb` and the console's `words` after it ask: `tenants <id>`,
-    /// or `tenant <id>` and `shards`, `share <shard id>`, `stand <shard id>`, `open <name>
+    /// or `tenant <id>` and `shards`, `share <shard id>`, `stand <shard id>`, `remove <shard id>`, `empty <shard id>`, `open <name>
     /// [<owner>]`, `erase <number>`, `move <number> <shard id>` or `reserve
     /// <number> <shard id>`. A shard to share or to reserve that is not there
     /// yet is founded beside another by `like <shard id>` after it.
@@ -98,6 +103,8 @@ impl Asking {
                 return Some(Self::Stand(shard(id)?, shard(taker)?));
             }
             ("tenant", [id, "share", taker]) => (id, Ask::Share(shard(taker)?)),
+            ("tenant", [id, "empty", shut]) => (id, Ask::Empty(shard(shut)?)),
+            ("tenant", [id, "remove", gone]) => (id, Ask::Remove(shard(gone)?)),
             ("tenant", [id, "share", new, "like", beside]) => {
                 (id, found(beside, new, Purpose::Shared)?)
             }
@@ -230,11 +237,16 @@ async fn shards(committees: &Committees, directory: ShardId) -> Result<String, U
         .iter()
         .map(|(shard, standing)| (*shard, format!("epoch {}", standing.epoch().get())))
         .collect();
-    for (shard, only) in sharers {
+    for (shard, taking) in sharers {
         let line = lines
             .entry(shard)
             .or_insert_with(|| "nowhere told".to_owned());
-        line.push_str(&only.map_or_else(|| " shared".to_owned(), |only| format!(" only {only}")));
+        let taken = match taking {
+            Taking::Only(only) => format!("only {only}"),
+            Taking::Nothing => "emptying".to_owned(),
+            Taking::Any | _ => "shared".to_owned(),
+        };
+        line.extend([" ", &taken]);
     }
     for (beside, one) in wanted {
         let line = lines
@@ -323,6 +335,9 @@ mod tests {
                     Purpose::Shared,
                 )),
             ),
+            ("tenant 90 remove 93", asks(Ask::Remove(ShardId::new(93)))),
+            ("tenant 90 remove", None),
+            ("tenant 90 empty 91", asks(Ask::Empty(ShardId::new(91)))),
             ("tenant 90 share 93 like", None),
             ("tenant 90 reserve 1", None),
             ("tenant 90 move 1", None),

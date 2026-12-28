@@ -67,30 +67,15 @@ impl Foresight {
         )
     }
 
-    /// The names of the blocks `messages` carry.
-    pub(super) fn named<'m>(messages: impl IntoIterator<Item = &'m Message>) -> BTreeSet<BlockId> {
-        let vertices = messages.into_iter().flat_map(|message| match message {
-            Message::Blocks(blocks) => blocks.iter().map(Block::vertex).collect(),
-            Message::Lean(lean) => vec![lean.vertex()],
-            Message::Section(_)
-            | Message::Parcel(_)
-            | Message::Want(_)
-            | Message::Round(..)
-            | Message::All(_)
-            | Message::Holds(..)
-            | Message::More(..)
-            | Message::Need(_)
-            | Message::State(_)
-            | Message::Part(..)
-            | Message::Manifest(..)
-            | Message::Chunk(..)
-            | Message::Twigs(..)
-            | Message::Leaves(..)
-            | Message::Sits(_)
-            | Message::Succeeded(_)
-            | Message::Awaits => Vec::new(),
-        });
-        vertices.map(|vertex| vertex.header().id()).collect()
+    /// The names of the blocks `messages` carry whole.
+    pub(super) fn whole<'m>(messages: impl IntoIterator<Item = &'m Message>) -> BTreeSet<BlockId> {
+        let mut ids = BTreeSet::new();
+        for message in messages {
+            if let Message::Blocks(blocks) = message {
+                ids.extend(blocks.iter().map(|block| block.header().id()));
+            }
+        }
+        ids
     }
 
     /// Adds to `due` the signatures `message` carries to check: of its
