@@ -20,6 +20,7 @@ pub(crate) mod wanted;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -40,7 +41,7 @@ use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
-use crate::plan::change::Merge;
+use crate::plan::change::{Drawing, Merge};
 use crate::plan::expr::{Expr, Fold, Order};
 use crate::plan::ranked::first_of;
 use crate::plan::{
@@ -55,6 +56,13 @@ use crate::run::group::{Alike, Groups, Seen};
 
 /// The most rows for which a query within another is asked at once.
 const MOST_AROUND: usize = 4096;
+
+/// What `make` makes, in a place of its own: what it took to make it is off the
+/// stack before it runs. Steps lie within one another, and without optimisation
+/// each would keep there what it takes to make any of them.
+fn apart<F>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(make())
+}
 
 /// The most rows a query may have at once.
 const MOST_ROWS: usize = 1 << 20;
@@ -280,45 +288,45 @@ impl<'run, G: Graph> Run<'run, G> {
             return Ok(rows.into_owned());
         };
         match step {
-            Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
-            Step::Census(listed, times) => self.census(*times, *listed, &rows).await,
-            Step::Seek(slot, id) => self.seek(*slot, id, rows.into_owned()).await,
+            Step::Scan(slot, listed) => apart(|| self.scan(*slot, *listed, &rows)).await,
+            Step::Census(listed, times) => apart(|| self.census(*times, *listed, &rows)).await,
+            Step::Seek(slot, id) => apart(|| self.seek(*slot, id, rows.into_owned())).await,
             Step::Lookup(slot, label, lookup) => {
-                lookup::lookup(&mut self.known, (*slot, *label), lookup, &rows).await
+                apart(|| lookup::lookup(&mut self.known, (*slot, *label), lookup, &rows)).await
             }
-            Step::Along(hop, lookup) => self.along(hop, lookup, &rows).await,
-            Step::Hop(hop) => walk::hop(&mut self.known, hop, &rows).await,
-            Step::Tally(hop, times) => walk::tally(&mut self.known, (hop, *times), &rows).await,
-            Step::Near(hop, lookup) => near::near(&mut self.known, hop, lookup, &rows).await,
+            Step::Along(hop, lookup) => apart(|| self.along(hop, lookup, &rows)).await,
+            Step::Hop(hop) => apart(|| walk::hop(&mut self.known, hop, &rows)).await,
+            Step::Near(hop, lookup) => {
+                apart(|| near::near(&mut self.known, hop, lookup, &rows)).await
+            }
+            Step::Tally(hop, times) => {
+                apart(|| walk::tally(&mut self.known, (hop, *times), &rows)).await
+            }
             Step::Page(hop, lookup, paging) => {
-                paged::paged(&mut self.known, hop, (lookup, paging), &rows).await
+                apart(|| paged::paged(&mut self.known, hop, (lookup, paging), &rows)).await
             }
-            Step::Leading(leading) => self.leading(within, leading, rows.into_owned()).await,
-            Step::Filter(conditions) => self.known.filter(conditions, rows).await,
-            Step::Let(slot, value) => {
-                let values = self.each_value(value, &rows).await?;
-                Ok(putting(*slot, values, rows))
+            Step::Leading(leading) => {
+                apart(|| self.leading(within, leading, rows.into_owned())).await
             }
-            Step::Score(score) => scored::score(&mut self.known, score, rows.into_owned()).await,
-            Step::Worded(texts) => worded::worded(&mut self.known, texts, &rows).await,
+            Step::Filter(conditions) => apart(|| self.known.filter(conditions, rows)).await,
+            Step::Let(slot, value) => apart(|| self.put(*slot, value, rows)).await,
+            Step::Score(score) => {
+                apart(|| scored::score(&mut self.known, score, rows.into_owned())).await
+            }
+            Step::Worded(texts) => apart(|| worded::worded(&mut self.known, texts, &rows)).await,
             Step::Unnest {
                 entry,
                 list,
                 number,
                 unnested,
             } => {
-                let lists = self.each_value(list, &rows).await?;
+                let lists = apart(|| self.each_value(list, &rows)).await?;
                 unnest(*entry, *number, &left_behind(*unnested, rows), &lists)
             }
             Step::DistinctEdges(slots) => Ok(trails(rows, slots)),
-            Step::Optional(branch) => Ok(self
-                .branch(within, 0, branch, &rows)
-                .await?
-                .or_unmatched(rows.into_owned())),
+            Step::Optional(branch) => apart(|| self.optional(within, branch, rows)).await,
             Step::Pair { left, right, fills } => {
-                let left = self.branch(within, 0, left, &rows).await?;
-                let right = self.branch(within, 1, right, &rows).await?;
-                left.pair(&right, fills)
+                apart(|| self.pair(within, (left, right), fills, &rows)).await
             }
             Step::Each {
                 steps,
@@ -326,47 +334,48 @@ impl<'run, G: Graph> Run<'run, G> {
                 unmatched,
             } => {
                 let beside = |row, found: &[Row]| branch::beside(row, found, fills, *unmatched);
-                self.each(within, steps, rows.into_owned(), beside).await
+                apart(|| self.each(within, steps, rows.into_owned(), beside)).await
             }
-            Step::Beside(beside) => self.beside(within, beside, rows.into_owned()).await,
-            Step::Fixpoint(fixpoint) => self.fixpoint(within, fixpoint, rows.into_owned()).await,
+            Step::Beside(beside) => apart(|| self.beside(within, beside, rows.into_owned())).await,
+            Step::Fixpoint(fixpoint) => {
+                apart(|| self.fixpoint(within, fixpoint, rows.into_owned())).await
+            }
             Step::Fold {
                 by,
                 sets,
                 folds,
                 times,
             } => {
-                let folded = self.fold((by, sets), folds, *times, &rows).await?;
-                Ok(match began.first() {
-                    // What is made of no rows is still of the one that these are for.
-                    Some(row) if rows.is_empty() => {
-                        branch::beside(row.clone(), &folded, &step.places(), Unmatched::Dropped)
-                    }
+                let folded = apart(|| self.fold((by, sets), folds, *times, &rows)).await?;
+                Ok(match began {
+                    [row, ..] if rows.is_empty() => of_none(row, &folded, &step.places()),
                     _ => folded,
                 })
             }
-            Step::Window(window) => group::window::window(&mut self.known, window, &rows).await,
-            Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
-            Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
-            Step::Sort(keys) => self.sort(keys, first_of(after), rows.into_owned()).await,
-            Step::Draw(slot, of) => {
-                let values = change::draw::drawn(&mut self.known, of, &rows).await?;
-                Ok(putting(*slot, values, rows))
+            Step::Window(window) => {
+                apart(|| group::window::window(&mut self.known, window, &rows)).await
             }
-            Step::Aside(aside) => self.aside(within, aside, rows.into_owned()).await,
+            Step::Alike { of, times } => Ok(Alike::all(of, *times, &rows)),
+            Step::Project(columns, repeats) => {
+                apart(|| self.project(columns, *repeats, &rows)).await
+            }
+            Step::Sort(keys) => apart(|| self.sort(keys, first_of(after), rows.into_owned())).await,
+            Step::Draw(slot, of) => apart(|| self.draw(*slot, of, rows)).await,
+            Step::Aside(aside) => apart(|| self.aside(within, aside, rows.into_owned())).await,
             Step::Current => {
                 self.known.facts_mut().catch_up();
                 Ok(rows.into_owned())
             }
             Step::Change(change) => {
                 self.known.facts_mut().catch_up();
-                change::change(&mut self.known, change, rows.into_owned()).await
+                apart(|| change::change(&mut self.known, change, rows.into_owned())).await
             }
             Step::Merge(pattern, merge) => {
-                self.merge(within, (pattern, merge), rows.into_owned())
-                    .await
+                apart(|| self.merge(within, (pattern, merge), rows.into_owned())).await
             }
-            Step::Slice { skip, most } => self.slice([skip, most], rows.into_owned()).await,
+            Step::Slice { skip, most } => {
+                apart(|| self.slice([skip, most], rows.into_owned())).await
+            }
             Step::Combine { how, with, columns } => {
                 let others = within.steps(self, 0, with, began.to_vec()).await?;
                 Ok(combined(*how, columns, rows.into_owned(), &others))
@@ -397,6 +406,52 @@ impl<'run, G: Graph> Run<'run, G> {
         let skip = self.number(skip.as_ref()).await?.unwrap_or(0);
         let most = self.number(most.as_ref()).await?.unwrap_or(usize::MAX);
         Ok(rows.into_iter().skip(skip).take(most).collect())
+    }
+
+    /// `rows` with what `value` comes to for each at `slot`.
+    async fn put(
+        &mut self,
+        slot: Slot,
+        value: &Expr,
+        rows: Cow<'_, [Row]>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let values = self.each_value(value, &rows).await?;
+        Ok(putting(slot, values, rows))
+    }
+
+    /// `rows` with what is drawn of `of` for each at `slot`.
+    async fn draw(
+        &mut self,
+        slot: Slot,
+        of: &Drawing,
+        rows: Cow<'_, [Row]>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let values = change::draw::drawn(&mut self.known, of, &rows).await?;
+        Ok(putting(slot, values, rows))
+    }
+
+    /// What `branch` finds for `rows`, and those for which it finds nothing.
+    async fn optional(
+        &mut self,
+        within: &impl Within<G>,
+        branch: &Branch,
+        rows: Cow<'_, [Row]>,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let found = self.branch(within, 0, branch, &rows).await?;
+        Ok(found.or_unmatched(rows.into_owned()))
+    }
+
+    /// What the branches `left` and `right` find for `rows`, side by side.
+    async fn pair(
+        &mut self,
+        within: &impl Within<G>,
+        (left, right): (&Branch, &Branch),
+        fills: &[Slot],
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let found = self.branch(within, 0, left, rows).await?;
+        let others = self.branch(within, 1, right, rows).await?;
+        found.pair(&others, fills)
     }
 
     /// What `branch`, the list `nth` within its step, finds for `rows`.
@@ -823,6 +878,12 @@ fn unnest<E>(
         }
     }
     Ok(out)
+}
+
+/// What a fold, which fills `places`, makes of no rows: `folded` is still of
+/// the `row` that these are for.
+fn of_none(row: &Row, folded: &[Row], places: &[Slot]) -> Vec<Row> {
+    branch::beside(row.clone(), folded, places, Unmatched::Dropped)
 }
 
 /// Those of `rows` that have no edge twice in `slots`.
