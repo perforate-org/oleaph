@@ -8,12 +8,15 @@
 //! | `PUT`, `HEAD`, `DELETE /<bucket>` | `CreateBucket`, `HeadBucket`, `DeleteBucket` |
 //! | `GET /<bucket>?list-type=2&prefix=…&delimiter=…&max-keys=…&start-after=…&continuation-token=…` | `ListObjectsV2` |
 //! | `PUT /<bucket>/<key>` | `PutObject` (`If-None-Match: *`, `Content-Type`, `x-amz-meta-*`), or `CopyObject` with `x-amz-copy-source` |
-//! | `GET`, `HEAD /<bucket>/<key>` | `GetObject` (`Range: bytes=…`), `HeadObject` |
+//! | `GET`, `HEAD /<bucket>/<key>` | `GetObject` (`Range: bytes=…`, `If-Match`), `HeadObject` |
 //! | `DELETE /<bucket>/<key>` | `DeleteObject` |
 //! | `POST /<bucket>/<key>?uploads` | `CreateMultipartUpload` |
 //! | `PUT /<bucket>/<key>?partNumber=…&uploadId=…` | `UploadPart` |
 //! | `POST /<bucket>/<key>?uploadId=…` | `CompleteMultipartUpload` |
 //! | `DELETE /<bucket>/<key>?uploadId=…` | `AbortMultipartUpload` |
+//!
+//! What a query or a condition asks beyond these is refused with `501`, never
+//! ignored: `DELETE /<bucket>/<key>?tagging` is not to delete the object.
 //!
 //! A body may be signed by its SHA-256, unsigned, or sent unsigned in
 //! `aws-chunked` chunks with trailing checksums, as the AWS SDKs send it
@@ -43,7 +46,7 @@ use oleaph_edge::{Arriving, Entrance};
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
-use crate::catalog::{Catalog, Filling};
+use crate::catalog::{Catalog, Filling, Refused};
 use crate::s3::fault::Fault;
 pub use crate::s3::keyring::{Keyed, Keyring, LEAST_SECRET, Unreadable};
 use crate::s3::opening::Opening;
@@ -237,8 +240,11 @@ async fn run<S: Store, B: Body<Data = Bytes> + Unpin>(
             let from = (&from_bucket, &from_key);
             reply::copied(&catalog.copy(from, (&to_bucket, &to_key), now).await?)
         }
-        Asked::GetObject((bucket, key), read, range) => {
+        Asked::GetObject((bucket, key), read, range, expected) => {
             let entry = catalog.get(&bucket, &key).await?;
+            if !expected.takes(&entry.etag()) {
+                return Err(Refused::Precondition.into());
+            }
             let within = range
                 .map(|range| range.of(entry.size()).ok_or(Fault::InvalidRange))
                 .transpose()?;

@@ -21,24 +21,27 @@ use serde_json::json;
 use super::apps::{GUEST, controlled_with, edition_of, http};
 use super::deploying::{answers, built};
 use super::postgres::certified;
-use super::{OLEAPH, once};
+use super::{OLEAPH, ask_for, key_of, once};
 
 /// A GitLab, with the one key it signs its jobs' tokens with.
-struct GitLab {
+pub(super) struct GitLab {
     url: String,
     pair: KeyPair,
 }
 
 /// Answers the request that comes over `stream`: where the keys of the GitLab
-/// at `url` are, or their list, `keys`.
+/// at `url` are, their list, `keys`, or what it says of its project, and of the
+/// hidden one to the bearer of `secret`.
 fn answer(stream: impl Read + Write, url: &str, keys: &str) -> std::io::Result<()> {
     let mut stream = BufReader::new(stream);
     let mut asked = String::new();
     let _first = stream.read_line(&mut asked)?;
     let mut rest = String::from(" ");
+    let mut trusted = false;
     while !rest.trim_end_matches(['\r', '\n']).is_empty() {
         rest.clear();
         let _next = stream.read_line(&mut rest)?;
+        trusted |= rest.to_lowercase().trim_end() == "authorization: bearer secret";
     }
     let (status, body) = match asked.split(' ').nth(1) {
         Some("/.well-known/openid-configuration") => (
@@ -46,6 +49,14 @@ fn answer(stream: impl Read + Write, url: &str, keys: &str) -> std::io::Result<(
             json!({"issuer": url, "jwks_uri": format!("{url}/oauth/discovery/keys")}).to_string(),
         ),
         Some("/oauth/discovery/keys") => ("200 OK", keys.to_owned()),
+        Some("/api/v4/projects/my-group%2Fmy-project") => (
+            "200 OK",
+            json!({"id": 20, "namespace": {"id": 72}, "default_branch": "main"}).to_string(),
+        ),
+        Some("/api/v4/projects/my-group%2Fhidden") if trusted => (
+            "200 OK",
+            json!({"id": 21, "namespace": {"id": 72}, "default_branch": "main"}).to_string(),
+        ),
         _ => ("404 Not Found", String::new()),
     };
     let stream = stream.get_mut();
@@ -59,7 +70,7 @@ fn answer(stream: impl Read + Write, url: &str, keys: &str) -> std::io::Result<(
 
 impl GitLab {
     /// One that shows the certificate in `dir`.
-    fn run(dir: &Path) -> Self {
+    pub(super) fn run(dir: &Path) -> Self {
         let chain = CertificateDer::from_pem_file(dir.join("cert.pem")).unwrap();
         let key = PrivateKeyDer::from_pem_file(dir.join("key.pem")).unwrap();
         let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
@@ -95,9 +106,14 @@ impl GitLab {
         Self { url, pair }
     }
 
+    /// What it calls itself.
+    pub(super) fn url(&self) -> &str {
+        &self.url
+    }
+
     /// What it signs for a job that `source` started, on the code `code`, with
     /// the audience `audience`.
-    fn token(&self, audience: &str, (source, code): (&str, &str)) -> String {
+    pub(super) fn token(&self, audience: &str, (source, code): (&str, &str)) -> String {
         let claims = json!({
             "namespace_id": "72",
             "project_id": "20",
@@ -135,15 +151,21 @@ impl GitLab {
     }
 }
 
-/// What `oleaph deploy` with `args` says in a job that has `token`, and
-/// whether it is done.
-fn job(args: &[&str], token: &str) -> (bool, String) {
+/// What `oleaph` with `args` says in `folder`, and whether it is done, where
+/// the job has `token`.
+pub(super) fn within(folder: &Path, args: &[&str], token: &str) -> (bool, String) {
     let mut command = Command::new(OLEAPH);
-    let command = command.arg("deploy").args(args);
+    let command = command.args(args).current_dir(folder);
     let output = command.env("OLEAPH_TOKEN", token).output().unwrap();
     let mut shown = String::from_utf8(output.stdout).unwrap();
     shown.push_str(&String::from_utf8(output.stderr).unwrap());
     (output.status.success(), shown)
+}
+
+/// What `oleaph deploy` with `args` says in a job that has `token`, and
+/// whether it is done.
+fn job(args: &[&str], token: &str) -> (bool, String) {
+    within(Path::new("."), &[&["deploy"], args].concat(), token)
 }
 
 #[test]
@@ -196,8 +218,7 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
     let elsewhere = gitlab.token(&asked, ("push", "refs/heads/other"));
     let (done, why) = job(&to(&live), &elsewhere);
     assert!(!done && why.contains("answered 403"), "{why}");
-    let token = gitlab.token(&asked, pushed);
-    deploys(&to(&live), &token, "files: 1 sent");
+    deploys(&to(&live), &gitlab.token(&asked, pushed), "files: 1 sent");
     let site = (web.as_str(), "/default/site");
     answers(&mut console, "keep", site, ("echo?arg=a", "a"));
     let kept = console.ask(&format!("get objects/pages/k/{script}"), 1);
@@ -211,7 +232,7 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
     answers(&mut console, "keep", stand_in, ("echo?arg=b", "b"));
     deploys(&closed, &gitlab.token(&audience(&closed), merging), "ok: ");
     let mut left = String::new();
-    let gone = console.rounds_within("keep", 100, |_| {
+    let gone = console.rounds_until("keep", |_| {
         left = http(&web, "GET", "/default/site-pr-7/echo?arg=b", "");
         left.starts_with("HTTP/1.1 404 ")
     });
@@ -234,9 +255,11 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
 
     // The node tells the next one what the versions kept have.
     let _next = built(folder.path(), GUEST, "// two");
-    let again = gitlab.token(&audience(&to(&live)), pushed);
-    let since = "told by what changed since older ones: 1";
-    deploys(&to(&live), &again, since);
+    let deploy = |told| {
+        let to = to(&live);
+        deploys(&to, &gitlab.token(&audience(&to), pushed), told);
+    };
+    deploy("told by what changed since older ones: 1");
     // Both put the same body, which came to run once.
     let told = console.ask("history default site", 1);
     let origin = format!(
@@ -249,10 +272,69 @@ fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
         told.contains("Z live ") && told.ends_with(&origin),
         "{told}"
     );
-    assert_ne!(
-        console.ask(&noted, 1),
-        as_it_was,
-        "the node knows that the space keeps no such version"
-    );
+    // It notes that the space keeps no such version as a job comes once it
+    // looked at the registry again.
+    let is_noted = console.rounds_until("keep", |console| {
+        deploy("");
+        console.ask(&noted, 1) != as_it_was
+    });
+    assert!(is_noted, "the space keeps no such version");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_linked_repository_deploys_with_no_more_said() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let its = tempfile::tempdir().unwrap();
+    let _trusting = certified(its.path());
+    let gitlab = GitLab::run(its.path());
+    let vouching = its.path().join("cert.pem");
+    let vouching = vouching.to_str().unwrap();
+    let options = ["--http-publish-ca", vouching];
+    let (mut console, web, peer) = controlled_with(&options, dir.path(), afar.path());
+    let controls = format!("controllers default {}", key_of(afar.path()));
+    drop(ask_for(&mut console, &controls, 1, "ok: "));
+
+    let project = tempfile::tempdir().unwrap();
+    let _script = built(&project.path().join("dist/oleaph"), GUEST, "// one");
+    let here = |args: &[&str], token: &str| within(project.path(), args, token);
+    let node = format!("http://{web}");
+    let page = format!("{}/my-group/my-project", gitlab.url);
+    let joins = ["--dir", afar.path().to_str().unwrap(), "--peer", &peer];
+    let named = ["link", "site", "--to", &node, "--ca", vouching];
+    let link = |more: &[&str], says: &str| {
+        let (done, said) = here(&[named.as_slice(), &joins, more].concat(), "");
+        assert!(said.contains(says), "{said}");
+        done
+    };
+    assert!(!link(&[], "--repository"));
+    let nowhere = format!("{}/my-group/other", gitlab.url);
+    assert!(!link(&["--repository", &nowhere], "no such repository"));
+    let whole = ["--repository", &page, "--bucket", "pages"];
+    assert!(link(&whole, "wrote .gitlab-ci.yml"));
+    assert!(!link(&whole, "[deploy.site]"));
+
+    let merging = ("merge_request_event", "refs/merge-requests/7/head");
+    for (rest, whose) in [
+        ([].as_slice(), ("push", "refs/heads/main")),
+        (&["--pr", "7"], merging),
+    ] {
+        let deploy = [["deploy", "site"].as_slice(), rest].concat();
+        let (told, audience) = here(&[deploy.as_slice(), &["--audience"]].concat(), "");
+        assert!(told, "{audience}");
+        let (put, said) = here(&deploy, &gitlab.token(audience.trim(), whose));
+        assert!(put && said.contains("ok: "), "{said}");
+    }
+
+    // Linked anew, its jobs are the publishers that they were.
+    let settings = project.path().join("oleaph.toml");
+    let before = std::fs::read(&settings).unwrap();
+    std::fs::remove_file(&settings).unwrap();
+    assert!(!link(&whole, ".gitlab/oleaph-site.yml: "));
+    std::fs::remove_file(project.path().join(".gitlab/oleaph-site.yml")).unwrap();
+    assert!(link(&whole, "add this to .gitlab-ci.yml:"));
+    assert_eq!(std::fs::read(&settings).unwrap(), before);
+    let listed = console.ask("publishers default", 2);
+    assert_eq!(listed.lines().count(), 2, "{listed}");
     assert!(console.quit().is_empty(), "nothing more");
 }

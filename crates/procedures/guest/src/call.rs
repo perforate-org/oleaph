@@ -2,23 +2,31 @@
 
 use std::marker::PhantomData;
 use std::ops::{Deref, RangeBounds};
+use std::time::Duration;
 
 use oleaph_data::{Counter, Key, Map, Value};
 
-use crate::__bindings::oleaph::db::{channels, clock, outcalls};
+#[cfg(not(any(test, feature = "testing")))]
+use crate::__bindings::oleaph::db::clock;
+use crate::__bindings::oleaph::db::{channels, outcalls};
+#[cfg(any(test, feature = "testing"))]
+use crate::area::memory::clock;
+use crate::area::place::{Answered, Placed};
+use crate::area::search::{Hit, find};
 use crate::caller::Caller;
 use crate::error::{Error, Failed, Refusal};
 #[cfg(feature = "gql")]
 use crate::gql;
 use crate::graph::{Graph, GraphMut};
 use crate::outcall::{Message, Request, Timer};
-use crate::place::{Answered, Placed};
 use crate::said::Said;
-use crate::search::{Hit, find};
 
 /// The entries a range of a map reads: its keys and values, in the order
 /// they were read in.
-type Entries<M> = Vec<(<M as Placed>::Key, <M as Placed>::Value)>;
+type Entries<M> = Vec<Entry<M>>;
+
+/// A key of a map and the value it holds.
+type Entry<M> = (<M as Placed>::Key, <M as Placed>::Value);
 
 /// A call of a procedure: its name, the prefixes it declares, and its
 /// arguments.
@@ -178,6 +186,24 @@ impl Query<'_> {
             map.__place()
                 .entries_back(range.start(), range.end(), limit),
         )
+    }
+
+    /// The entry of `map` whose key is the first, if it has any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::range`].
+    pub fn first<M: Placed>(&self, map: &M) -> Result<Option<Entry<M>>, Error> {
+        Ok(self.range(map, &.., 1)?.pop())
+    }
+
+    /// The entry of `map` whose key is the last, if it has any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::range`].
+    pub fn last<M: Placed>(&self, map: &M) -> Result<Option<Entry<M>>, Error> {
+        Ok(self.range_back(map, &.., 1)?.pop())
     }
 
     /// The best passages for `query` of the values of `map` in `bounds`, at
@@ -378,7 +404,7 @@ impl Update<'_> {
         }
     }
 
-    /// Sets `key` of `map` to `value`: the value it held.
+    /// Sets `key` of `map` to `value`, which lasts: the value it held.
     ///
     /// # Errors
     ///
@@ -396,6 +422,29 @@ impl Update<'_> {
         Ok(held.map(M::Value::from_bytes).transpose()?)
     }
 
+    /// Sets `key` of `map` to `value` for as long as `expires_in`, from the
+    /// moment the call runs at ([`Query::now`]) on: the value it held. Then
+    /// `key` holds nothing, and the database frees what it took: no app has
+    /// to remove it. A later [`Update::put`] has it last, and an
+    /// [`Update::add`] leaves it its end.
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses it, or the value it held is not a `V`.
+    pub fn put_expiring<M: Placed>(
+        &mut self,
+        map: &M,
+        key: &M::Key,
+        value: &M::Value,
+        expires_in: Duration,
+    ) -> Result<Option<M::Value>, Error> {
+        let held = map
+            .__place()
+            .put_expiring(&map.__map().key(key), &value.to_bytes(), expires_in)
+            .map_err(Refusal::from)?;
+        Ok(held.map(M::Value::from_bytes).transpose()?)
+    }
+
     /// Removes `key` of `map`: the value it held.
     ///
     /// # Errors
@@ -407,6 +456,60 @@ impl Update<'_> {
             .take(&map.__map().key(key))
             .map_err(Refusal::from)?;
         Ok(held.map(M::Value::from_bytes).transpose()?)
+    }
+
+    /// Removes the entry of `map` whose key is the first: what it was, if
+    /// there was any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::range`].
+    pub fn pop_first<M: Placed>(&mut self, map: &M) -> Result<Option<Entry<M>>, Error> {
+        let first = self.first(map)?;
+        self.popped(map, first)
+    }
+
+    /// Removes the entry of `map` whose key is the last: what it was, if
+    /// there was any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::range`].
+    pub fn pop_last<M: Placed>(&mut self, map: &M) -> Result<Option<Entry<M>>, Error> {
+        let last = self.last(map)?;
+        self.popped(map, last)
+    }
+
+    /// `entry` of `map`, once it is removed.
+    fn popped<M: Placed>(
+        &mut self,
+        map: &M,
+        entry: Option<Entry<M>>,
+    ) -> Result<Option<Entry<M>>, Error> {
+        if let Some((key, _)) = &entry {
+            let _held = self.remove(map, key)?;
+        }
+        Ok(entry)
+    }
+
+    /// Removes the first `limit` entries of `map` in `bounds`: how many
+    /// there were. Fewer than `limit` when it removed them all, so an app
+    /// clears what is large in several calls.
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses it.
+    pub fn remove_range<M: Placed>(
+        &mut self,
+        map: &M,
+        bounds: &impl RangeBounds<M::Key>,
+        limit: u32,
+    ) -> Result<u32, Error> {
+        let Some(range) = map.__map().range(bounds) else {
+            return Ok(0);
+        };
+        let removed = map.__place().remove_entries(&range, limit);
+        Ok(removed.map_err(Refusal::from)?)
     }
 
     /// Adds `by` to the counter `key` of `map`, none being zero: the sum.
