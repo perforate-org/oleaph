@@ -8,7 +8,8 @@ import { test } from "node:test";
 
 import { Writer } from "../src/frame.ts";
 import type { KeyLayout, PartLayout } from "../src/key.ts";
-import { type Bounds, type DataType, DecodeError, defineMap, mark, split, splitPlot, t, type TypedMap, wholeMap } from "../src/index.ts";
+import { type Bounds, type DataType, DecodeError, defineMap, mark, split, t, type TypedMap, wholeMap } from "../src/index.ts";
+import { locate } from "../src/wire.ts";
 
 type Kind = string | string[];
 type Said = string | boolean | Said[];
@@ -93,7 +94,7 @@ test("maps lie as the layout says", () => {
     if (each.map.named !== undefined) {
       const plot = each.map.plot && encoded(...typed(each.map.plot.kind, each.map.plot.value));
       const outside = defineMap(each.map.named, t.raw, t.bytes).key(key);
-      assert.deepEqual(splitPlot(map.key(key)), [plot, outside]);
+      assert.deepEqual(locate(map.key(key)), { plot, parts: [], key: outside });
     }
   }
 });

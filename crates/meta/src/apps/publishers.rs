@@ -21,10 +21,10 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_jobs::{Publisher, PublisherId, Right};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, BucketName};
+use oleaph_storage::{AppName, BucketName, KvStateOn, Medium};
 
 use super::stand_ins::stand_in;
-use crate::{Result, Space, SpaceName};
+use crate::{Result, Space, SpaceName, Unread};
 
 /// The prefix of every publisher's key.
 const PUBLISHERS: &[u8] = b"publishers/";
@@ -104,6 +104,25 @@ impl Enrolment {
 pub struct Publishers(BTreeMap<PublisherId, Enrolment>);
 
 impl Publishers {
+    /// Those of `space` that the meta shard's replica whose keys are `kv`
+    /// applied: there may be newer ones.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or a record in it does not decode.
+    pub fn read<M: Medium>(
+        kv: &KvStateOn<M>,
+        space: SpaceId,
+    ) -> std::result::Result<Self, Unread<M::Error>> {
+        let (start, end) = space_keys(space);
+        let held = kv.range(Bound::Included(&start), Bound::Excluded(&end));
+        let held = held.map(|entry| {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            Ok(enrolled(space, &key, &value)?)
+        });
+        held.collect::<std::result::Result<_, _>>().map(Self)
+    }
+
     /// Each with its number, in the order of these.
     pub fn iter(&self) -> impl Iterator<Item = (PublisherId, &Enrolment)> {
         self.0.iter().map(|(id, enrolment)| (*id, enrolment))
@@ -260,18 +279,23 @@ pub(crate) fn one(
 
 /// The publishers `txn` reads of `space`.
 pub(crate) fn read(txn: &mut impl Transaction, space: SpaceId) -> Result<Publishers> {
-    let prefix = space_key(space);
-    let end = [prefix.as_slice(), &[u8::MAX; 17]].concat();
-    let held = txn.range(Bound::Included(&prefix), Bound::Excluded(&end))?;
-    let publishers = held.iter().map(|(key, value)| {
-        let id = key.strip_prefix(prefix.as_slice());
-        let id = id.and_then(|id| id.try_into().ok());
-        let enrolment = std::str::from_utf8(value).ok();
-        let enrolment = enrolment.and_then(|text| text.parse().ok());
-        Some((PublisherId::new(id?), enrolment?))
-    });
-    let publishers: Option<_> = publishers.collect();
-    Ok(publishers.map(Publishers).ok_or(DecodeError::Invalid)?)
+    let (start, end) = space_keys(space);
+    let held = txn.range(Bound::Included(&start), Bound::Excluded(&end))?;
+    let held = held.iter().map(|(key, value)| enrolled(space, key, value));
+    let publishers: std::result::Result<_, _> = held.collect();
+    Ok(Publishers(publishers?))
+}
+
+/// The publisher of `space` that is recorded as `value` at `key`.
+fn enrolled(
+    space: SpaceId,
+    key: &[u8],
+    value: &[u8],
+) -> std::result::Result<(PublisherId, Enrolment), DecodeError> {
+    let id = key.strip_prefix(space_key(space).as_slice());
+    let id = id.and_then(|id| id.try_into().ok());
+    let id = id.ok_or(DecodeError::Invalid)?;
+    Ok((PublisherId::new(id), super::spelled(value)?))
 }
 
 /// Takes the publishers of `app` off the records of `space`.
@@ -287,6 +311,13 @@ pub(crate) fn forget(txn: &mut impl Transaction, space: SpaceId, app: &AppName) 
 /// What the keys of the publishers of the space `space` start with.
 fn space_key(space: SpaceId) -> Vec<u8> {
     [PUBLISHERS, &space.get().to_be_bytes()].concat()
+}
+
+/// The keys that those of the publishers of the space `space` are between.
+fn space_keys(space: SpaceId) -> (Vec<u8>, Vec<u8>) {
+    let start = space_key(space);
+    let end = [start.as_slice(), &[u8::MAX; 17]].concat();
+    (start, end)
 }
 
 /// The key of the publisher `id` of the space `space`.
@@ -368,7 +399,7 @@ impl Enrolled {
 #[cfg(test)]
 pub(crate) mod tests {
     use futures_util::FutureExt as _;
-    use oleaph_consensus::NodeId;
+    use oleaph_consensus::{NodeId, Replicated as _};
     use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
     use oleaph_jobs::{Grant, Issuer, Source};
     use oleaph_storage::{Install, WriteBatch};
@@ -496,9 +527,12 @@ pub(crate) mod tests {
 
     /// The numbers and apps of the publishers of the space called `within`.
     fn listed(meta: &Alone, within: &str) -> Vec<(PublisherId, String)> {
-        let Enrolled::Enrolled(_, publishers) = enrols(meta, within, &Enrolling::List) else {
+        let Enrolled::Enrolled(space, publishers) = enrols(meta, within, &Enrolling::List) else {
             panic!("{within} has publishers");
         };
+        let local = meta.read(|state| Publishers::read(state.kv(), space.id()));
+        let local = local.now_or_never().unwrap().unwrap().unwrap();
+        assert_eq!(local, publishers, "a replica reads as the leader does");
         let listed = publishers.iter();
         listed
             .map(|(id, enrolment)| (id, enrolment.app().to_string()))

@@ -4,25 +4,11 @@
  */
 
 import { DecodeError } from "./decode-error.ts";
-import { Writer } from "./frame.ts";
-import { type KeyLayout, type KeyStart, putEscaped, Reader, readEscaped } from "./key.ts";
+import { Reader, Writer } from "./frame.ts";
+import { type KeyLayout, type KeyStart, putEscaped } from "./key.ts";
+import { PLOT } from "./path.ts";
 import type { KeyType, ValueType } from "./type.ts";
 import type { ValueLayout } from "./value.ts";
-
-/** The byte that starts a plot: see `oleaph-data`'s `Map::in_plot`. */
-const PLOT = 0xff;
-
-/**
- * The plot that `key` of an app's area lies in, as a key of the plot's type
- * lies, or `undefined` for none, and what is left of `key` past it.
- */
-export function splitPlot(key: Uint8Array): [plot: Uint8Array | undefined, rest: Uint8Array] {
-  if (key[0] !== PLOT) {
-    return [undefined, key];
-  }
-  const reader = new Reader(key.subarray(1));
-  return [readEscaped(reader), reader.rest()];
-}
 
 /** The last byte there is: no bytes that start with it come after others. */
 const LAST = 0xff;
@@ -64,6 +50,9 @@ export function readLimit({ limit }: { readonly limit?: number }): number | unde
 export type Span = { start: Uint8Array; end: Uint8Array | undefined };
 
 const utf8 = new TextEncoder();
+
+/** Where each key is laid out: a writer of its own takes longer than the key. */
+const LAID = new Writer();
 
 function compare(left: Uint8Array, right: Uint8Array): number {
   const shorter = Math.min(left.length, right.length);
@@ -118,14 +107,22 @@ export class TypedMap<K, V> {
     return this.#prefix.slice();
   }
 
-  /** The prefix of its keys outside of every plot: the same in each. */
+  /**
+   * What tells the map from others: the prefix of its keys outside of every plot,
+   * and the same for each key that a scope is split by.
+   */
   get name(): Uint8Array {
     return this.#name.slice();
   }
 
+  /** @internal The map of the same name that lies in no plot, and in a scope that nothing splits. */
+  get unsplit(): TypedMap<K, V> {
+    return new TypedMap(this.#name, this.#key, this.value);
+  }
+
   /** The bytes of `key` in this map. */
   key(key: K): Uint8Array {
-    const bytes = new Writer().raw(this.#prefix);
+    const bytes = LAID.clear().raw(this.#prefix);
     this.#key.encode(key, bytes);
     return bytes.frame.slice();
   }
@@ -136,6 +133,37 @@ export class TypedMap<K, V> {
       throw new DecodeError("the key is of another map");
     }
     return this.#key.decode(bytes.subarray(this.#prefix.length));
+  }
+
+  /**
+   * @internal Appends `key` and the bytes `value` to `out`, as a host packs
+   * entries: each after its length.
+   */
+  putEntry(key: K, value: Uint8Array, out: Writer): void {
+    this.putKey(key, out);
+    out.bytes(value);
+  }
+
+  /** @internal Appends the bytes of `key` in this map to `out`, after their length. */
+  putKey(key: K, out: Writer): void {
+    out.sized(() => {
+      out.raw(this.#prefix);
+      this.#key.encode(key, out);
+    });
+  }
+
+  /**
+   * @internal The entries that a host packed, which lists those of a {@link span}
+   * of this map, whose values lie there as `value` says.
+   */
+  readEntries(packed: Uint8Array, value: ValueLayout<V>): Array<[K, V]> {
+    const [reader, start] = [new Reader(packed), this.#prefix.length];
+    const entries: Array<[K, V]> = [];
+    while (reader.more) {
+      const key = this.#key.decode(reader.bytes().subarray(start));
+      entries.push([key, value.fromBytes(reader.bytes())]);
+    }
+    return entries;
   }
 
   /** The keys `bounds` cover, or `undefined` when they cover none. */

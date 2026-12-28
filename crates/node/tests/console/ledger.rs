@@ -23,7 +23,7 @@ pub(super) fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&st
         .join("\n");
     amend(console, dir, 0, &peer);
     amend(console, dir, 1, "follow 90");
-    let followed = awaited(console, "follow", ("terms", 2), |terms| {
+    let followed = awaited(console, "endorse follow", ("terms", 2), |terms| {
         terms.contains("follow s90")
     });
     assert!(followed.contains("follow s90"), "{followed}");
@@ -53,7 +53,7 @@ pub(super) fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&st
     require_of_shards(console, file, (2, "64MiB"));
     // The node, a member of the registry's committee, records the split
     // on its own, and starts the new shard's replica once s40 follows.
-    let born = awaited(console, "follow", ("divide 91", 1), |shown| {
+    let born = awaited(console, "endorse follow", ("divide 91", 1), |shown| {
         shown == "none to split"
     });
     assert_eq!(born, "none to split", "s91 runs here, with one key");
@@ -68,7 +68,7 @@ pub(super) fn renew_ledger(console: &mut Console, dir: &Path, file: &str) {
     let before = std::fs::read(dir.join("votes").join("40")).unwrap();
     require_of_shards(console, file, (3, "64MiB 1s"));
     let renewed = |terms: &str| !terms.contains("s40 epoch 0 ");
-    let recorded = awaited(console, "follow", ("registry 90", 3), renewed);
+    let recorded = awaited(console, "endorse follow", ("registry 90", 3), renewed);
     assert!(renewed(&recorded), "{recorded}");
     let after = std::fs::read(dir.join("votes").join("40")).unwrap();
     assert_ne!(before, after, "the key before is gone");
@@ -114,7 +114,7 @@ pub(super) fn hand_ledger_over(console: &mut Console) {
     );
     conveying(console, 0);
 
-    let back = console.ask(&convey(91, 40, "within 30000"), 1);
+    let back = console.ask(&convey(91, 40, "within 10000"), 1);
     assert!(
         back.starts_with("ok: consented as a member of s91 and s40 until "),
         "{back}"

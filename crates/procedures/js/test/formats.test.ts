@@ -4,9 +4,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { defineMap, t, wholeMap } from "@oleaph/data";
+import { defineCell } from "../src/cell.ts";
+import * as db from "../src/db.ts";
 import { isChanged, keptOf } from "../src/formats.ts";
 import { change, type Data, define, each, once, settled } from "../src/migrations.ts";
 import { procedures } from "../src/procedures.ts";
+import { Scope } from "../src/scope.ts";
+import { testDb } from "../src/testing.ts";
 
 type UserV1 = { first: string; last: string };
 type UserV3 = { name: string };
@@ -19,12 +23,17 @@ const users = defineMap("users", t.text, t.json<User>());
 const waits = defineMap("waits", t.text, t.u64);
 const orders = defineMap("orders", t.u32, t.text);
 const plain = defineMap("plain", t.u32, t.bytes);
+const rooms = defineCell("rooms", t.u64);
+const game = Scope.named("game");
+const scores = (room: string) => game.of(room).map("scores", t.text, t.u64);
 
 const toUserV3 = change(users, {
   up: ({ first, last }: UserV1): UserV3 => ({ name: `${first} ${last}` }),
   down: ({ name }): UserV1 => ({ first: name, last: "" }),
 });
 const waitsInMs = change(waits, { from: t.text, up: (seconds) => BigInt(seconds) * 1000n });
+const doubled = <K>(map: Parameters<typeof change<K, bigint, bigint>>[0]) =>
+  change(map, { up: (one: bigint) => one * 2n, down: (two) => two / 2n });
 const toUser = change(users, {
   up: ({ name }: UserV3): User => ({ name, words: name.split(" ").length }),
   down: ({ name }): UserV3 => ({ name }),
@@ -44,7 +53,6 @@ test("migrations are numbered from 2 on, without a gap", () => {
   assert.throws(() => defineData({ migrations: { 1: toUser } }), /no migration 2/);
   assert.throws(() => defineData({ migrations: { 2: toUser, 4: toUserV3 } }), /no migration 3/);
   assert.throws(() => defineData({ migrations: { 2: change(wholeMap(t.raw, t.bytes), { up: (all) => all }) } }), /every key/);
-  assert.throws(() => defineData({ migrations: { 2: each(users.inPlot(t.u32, 7), () => {}) } }), /in every plot/);
 });
 
 test("a value is read in the format that it says, and written in the one asked for", () => {
@@ -61,6 +69,9 @@ test("a value is read in the format that it says, and written in the one asked f
       }),
       7: once(() => did.push("once")),
       8: settled(),
+      9: doubled(rooms),
+      10: doubled(scores("any")),
+      11: each(scores("any"), (name, score, { of }) => did.push([name, score, of])),
     },
   });
   assert.throws(() => defineData({}), /already/);
@@ -124,7 +135,16 @@ const failing = (why: RegExp) => (thrown: unknown) => {
 test("the app says its formats as the database reads them", () => {
   const said = catalog().find(({ name }) => name === "oleaph:migrations");
   const hex = (name: string) => Buffer.from(name).toString("hex") + "0001";
-  const lines = [`map ${hex("orders")} 3`, `map ${hex("users")} 1 2 5 6`, `map ${hex("waits")} 1 4!`, "once 7", "settled 8", ""];
+  const lines = [
+    `map ${hex("orders")} 3`,
+    `map ${hex("users")} 1 2 5 6`,
+    `map ${hex("waits")} 1 4!`,
+    `map fe01${hex("game")}01${hex("scores")}10 1 10 11`,
+    `map fe01${hex("rooms")}12 1 9`,
+    "once 7",
+    "settled 8",
+    "",
+  ];
   assert.equal(said?.description, lines.join("\n"));
 });
 
@@ -154,9 +174,41 @@ test("the database has values written again, once a migration did with each what
   assert.throws(() => rewrite(users.key("bad"), old), failing(/a bad user/));
 });
 
+test("the database has values written again of each cell and map that a key tells apart", () => {
+  did.length = 0;
+  written.clear();
+  const [board, open] = [game.of("lobby", 7).inPlot(t.u8, 1).map("scores", t.text, t.u64), rooms.of("lobby").held];
+  call("oleaph:migrate", [], [board.key("ann"), utf8.encode("5"), open.key(true), utf8.encode("4")]);
+  assert.deepEqual([...written], [[latin(board.key("ann")), marked(11, "10")], [latin(open.key(true)), marked(9, "8")]]);
+  assert.deepEqual(did, [["ann", 10n, ["lobby", 7n]]]);
+});
+
 test("the database has done once what is done once", () => {
   did.length = 0;
   call("oleaph:once", [], [utf8.encode("7")]);
   assert.deepEqual(did, ["once"]);
   assert.throws(() => call("oleaph:once", [], [utf8.encode("6")]), failing(/no change 6/));
+});
+
+test("a change is of every cell and map that a key or a plot tells apart", () => {
+  testDb.clear();
+  assert.deepEqual([isChanged(rooms.of("a", 7).inPlot(t.u8, 1).held), isChanged(scores("b"))], [true, true]);
+  assert.equal(isChanged(game.map("others", t.text, t.u64)), false);
+  const lobby = rooms.of("lobby");
+  assert.equal(lobby.set(8n), undefined);
+  assert.equal(lobby.get(), 8n);
+  assert.throws(() => lobby.add(1n), /integer/);
+});
+
+test("many values at once are each in the format that they say", () => {
+  testDb.clear();
+  const board = scores("lobby");
+  const { host } = testDb;
+  (host["keys"] as { put: (key: Uint8Array, value: Uint8Array) => void }).put(board.key("ann"), utf8.encode("5"));
+  db.putMany(board, [["bob", 7n]]);
+  assert.deepEqual(db.getMany(board, ["bob", "cat", "ann"]), [7n, undefined, 10n]);
+  assert.deepEqual(db.range(board), [["ann", 10n], ["bob", 7n]]);
+  assert.deepEqual(db.first(board), ["ann", 10n]);
+  assert.deepEqual(db.popLast(board), ["bob", 7n]);
+  assert.equal(db.put(board, "ann", 1n), 10n);
 });

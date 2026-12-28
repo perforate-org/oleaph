@@ -20,7 +20,7 @@ use super::{Console, OLEAPH, ask_for, key_of, once};
 pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
     let target = format!("{}/{}", site.1, asked.0);
     let mut shown = String::new();
-    let answered = console.rounds_within(chore, 100, |_| {
+    let answered = console.rounds_until(chore, |_| {
         shown = http(site.0, "GET", &target, "");
         shown.starts_with("HTTP/1.1 200 ") && shown.ends_with(&format!("\r\n\r\n{}", asked.1))
     });

@@ -209,6 +209,15 @@ impl KeyPart for bool {
     }
 }
 
+/// Nothing: the key of a map that holds one entry. It is no bytes.
+impl KeyPart for () {
+    fn put(&self, _out: &mut Vec<u8>) {}
+
+    fn read(_reader: &mut KeyReader<'_>) -> Result<Self, Malformed> {
+        Ok(())
+    }
+}
+
 /// Unsigned integers: big-endian at full width.
 macro_rules! unsigned {
     ($($ty:ty),*) => {$(
