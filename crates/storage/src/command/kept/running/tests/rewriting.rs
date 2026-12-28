@@ -214,6 +214,8 @@ fn large_values_are_given_a_few_at_a_time() {
     assert_eq!(formats, [2, 2, 1]);
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# Install a version that handles the value, and it goes on.
 #[test]
 fn a_value_that_the_app_cannot_read_stops_it_until_another_version_runs() {
     let mut state = holding(&[("n1", b"a"), ("n2", b"bad"), ("n3", b"c")]);
@@ -323,6 +325,8 @@ fn what_stopped_an_app_is_told_in_words() {
     assert_eq!(change.to_string(), "at the change to format 3");
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# runs once for the space, on the shard that holds the app's first key
 #[test]
 fn a_change_does_nothing_where_the_first_key_of_the_app_is_not() {
     let does = "formats once 2\nonce 2 set at 2";
@@ -538,6 +542,8 @@ fn a_controller_has_an_app_go_on_to_the_newest_format_and_back() {
     assert_eq!(install(&mut state, 20, back), committed(20));
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# A version that cannot read all the data is refused
 #[test]
 fn a_version_that_lacks_a_format_kept_here_is_not_taken() {
     let mut state = holding(&[("n1", b"a")]);
