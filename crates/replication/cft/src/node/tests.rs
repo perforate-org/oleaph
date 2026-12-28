@@ -297,11 +297,16 @@ impl Cluster {
         let founding = cluster.nodes[&node(1)]
             .handle()
             .found((1..=3).map(node).collect());
-        assert_eq!(
-            founding.settle(),
-            Some(Outcome::Committed(Index::new(1))),
-            "the founding entry commits"
-        );
+        // On a busy machine, no election may end for so long that n1 says it
+        // does not know. The entry is in its log: the next leader commits it.
+        match founding.settle() {
+            Some(Outcome::Committed(index)) => assert_eq!(index, Index::new(1)),
+            Some(Outcome::Unknown) => {
+                let (_leader, held) = cluster.read();
+                assert!(held >= Index::new(1), "the founding entry commits");
+            }
+            other => panic!("the founding came to {other:?}"),
+        }
         assert_eq!(
             cluster.nodes[&node(2)]
                 .handle()
@@ -353,8 +358,34 @@ impl Cluster {
             .unwrap_or_else(|| after(gone))
     }
 
-    /// Proposes `command` until a leader commits it.
+    /// Whom to ask once the replica `asked` refused, for it does not lead.
+    fn instead_of(&self, asked: NodeId, handle: &Handle, refused: NotLeader) -> NodeId {
+        match refused {
+            NotLeader::Follows(leader) => leader,
+            // The voter it hands to may still follow it: wait until that
+            // voter knows another leader, itself once it took the lead, so
+            // the two do not send the question back and forth.
+            NotLeader::Handing(heir) => self
+                .handle(heir)
+                .and_then(|heirs| heirs.led_besides(asked).wait_for(HEARSAY))
+                .unwrap_or(heir),
+            NotLeader::Unknown => handle.next_after(asked),
+        }
+    }
+
+    /// The last entry with `command` that a replica's machine applied.
+    fn done(&self, command: &[u8]) -> Option<Index> {
+        let last = |record: &Record| {
+            let applied = record.applied.lock().unwrap().clone();
+            let same = applied.into_iter().rfind(|(_, done)| done == command);
+            same.map(|(index, _)| index)
+        };
+        self.machines.values().filter_map(last).max()
+    }
+
+    /// Proposes `command` until a leader commits it, once.
     fn commit(&self, command: &[u8]) -> Index {
+        let before = self.done(command);
         let mut to = node(1);
         for _ in 0..ATTEMPTS {
             let running = self.handle(to);
@@ -362,33 +393,27 @@ impl Cluster {
                 to = self.leader_besides(to);
                 continue;
             };
-            match handle.propose(command.to_vec()).settle() {
-                Some(Outcome::Applied(index, ())) => {
-                    *self.led.lock().unwrap() = Some(to);
-                    return index;
+            let committed = match handle.propose(command.to_vec()).settle() {
+                Some(Outcome::Applied(index, ())) => Some(index),
+                Some(Outcome::Refused(refused)) => {
+                    to = self.instead_of(to, &handle, refused);
+                    None
                 }
-                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
-                // The voter it hands to may still follow it: wait until
-                // that voter knows another leader, itself once it took
-                // the lead, so the two do not send the proposal back and
-                // forth.
-                Some(Outcome::Refused(NotLeader::Handing(heir))) => {
-                    to = self
-                        .handle(heir)
-                        .and_then(|heirs| heirs.led_besides(to).wait_for(HEARSAY))
-                        .unwrap_or(heir);
+                Some(Outcome::Lost) => {
+                    to = handle.next_after(to);
+                    None
                 }
-                Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost | Outcome::Unknown)
-                | None => to = handle.next_after(to),
-                Some(
-                    outcome @ (Outcome::Committed(_)
-                    | Outcome::Declined(_)
-                    | Outcome::NotFounded(_)
-                    | Outcome::Appended(_)
-                    | Outcome::Readable(_)),
-                ) => {
-                    panic!("a proposal came to {outcome:?}")
+                // It may be committed all the same. A leader that answers a
+                // read has applied it by then, or it never will be.
+                Some(Outcome::Unknown) | None => {
+                    to = self.read().0;
+                    self.done(command).filter(|at| Some(*at) > before)
                 }
+                Some(outcome) => panic!("a proposal came to {outcome:?}"),
+            };
+            if let Some(index) = committed {
+                *self.led.lock().unwrap() = Some(to);
+                return index;
             }
         }
         panic!("no leader committed {command:?}");
@@ -404,30 +429,12 @@ impl Cluster {
                 to = self.leader_besides(to);
                 continue;
             };
-            match handle.read().settle() {
+            to = match handle.read().settle() {
                 Some(Outcome::Readable(index)) => return (to, index),
-                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
-                // The voter it hands to may still follow it: wait until
-                // that voter knows another leader, itself once it took
-                // the lead, so the two do not send the proposal back and
-                // forth.
-                Some(Outcome::Refused(NotLeader::Handing(heir))) => {
-                    to = self
-                        .handle(heir)
-                        .and_then(|heirs| heirs.led_besides(to).wait_for(HEARSAY))
-                        .unwrap_or(heir);
-                }
-                Some(Outcome::Refused(NotLeader::Unknown)) | None => to = handle.next_after(to),
-                Some(
-                    outcome @ (Outcome::Committed(_)
-                    | Outcome::Applied(..)
-                    | Outcome::Lost
-                    | Outcome::Unknown
-                    | Outcome::Declined(_)
-                    | Outcome::Appended(_)
-                    | Outcome::NotFounded(_)),
-                ) => panic!("a read came to {outcome:?}"),
-            }
+                Some(Outcome::Refused(refused)) => self.instead_of(to, &handle, refused),
+                None => handle.next_after(to),
+                Some(outcome) => panic!("a read came to {outcome:?}"),
+            };
         }
         panic!("no leader answered a read");
     }
