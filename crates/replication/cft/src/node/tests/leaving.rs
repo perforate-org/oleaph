@@ -1,6 +1,50 @@
-//! A replica that the members left out.
+//! Replicas that the members left out, and brought back.
 
 use super::*;
+
+#[test]
+fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
+    let mut cluster = Cluster::new();
+    cluster.start(node(4));
+    // A busy machine may elect another leader meanwhile: ask the new one.
+    let mut attempts = 0..ATTEMPTS;
+    let (leader, handle) = loop {
+        let _before = cluster.commit(b"before");
+        let leader = cluster.leader();
+        let handle = cluster.handles.lock().unwrap()[&leader].clone();
+        let voters = (1..=4).map(node).filter(|id| *id != leader).collect();
+        match handle.change(voters, BTreeSet::new()).settle() {
+            Some(Outcome::Committed(_)) => break (leader, handle),
+            Some(
+                Outcome::Lost
+                | Outcome::Unknown
+                | Outcome::Refused(_)
+                | Outcome::Declined(ChangeError::Unsettled),
+            ) => assert!(attempts.next().is_some(), "the joint entry commits"),
+            other => panic!("the joint entry commits, not {other:?}"),
+        }
+    };
+    // The leader may still lead while the new voters' entry commits.
+    let _after = cluster.commit(b"after");
+    let mut stepping = 0..ATTEMPTS;
+    while matches!(
+        handle.propose(b"left".to_vec()).settle(),
+        Some(Outcome::Applied(..))
+    ) {
+        assert!(stepping.next().is_some(), "the former leader stepped down");
+    }
+    let _later = cluster.commit(b"later");
+    assert_ne!(cluster.leader(), leader, "another voter leads");
+    // The newcomer among them, unless it led by the time a change went in,
+    // after an earlier try took it in. One that an earlier try left out, and
+    // this one brought back, drops its log first.
+    for id in (1..=4).map(node).filter(|id| *id != leader) {
+        assert!(
+            cluster.catches_up(id, &[b"before", b"later"]),
+            "{id:?} has the whole log"
+        );
+    }
+}
 
 /// A replica the members left out learns so once it asks, stops, and
 /// leaves a journal that keeps nothing of its log.
