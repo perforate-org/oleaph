@@ -73,7 +73,8 @@ currency = "JPY"
 - It has the fuel and the memory of one call. It writes the app's own data, and the graph if the app
   is granted that.
 - The config is no place for a secret: whoever may read the space's records can read it.
-- A CI job sends no config. Say it once on the console or with `oleaph apps`. The app for a
+- A CI job sends no config, and does not wait for the setup. Say the config once on the console or
+  with `oleaph apps`, which tells how the setup went too. The app for a
   [pull request](#show-a-pull-request) is set up with the config of the app itself.
 
 ### Change the data an app keeps
