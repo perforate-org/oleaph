@@ -3,12 +3,16 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, db, defineMap, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
+import { Card, db, defineCell, defineMap, defineSet, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
 import { cached, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
 /** The count, under the key `count` of the app's area. */
 const counts = defineMap("counts", t.text, t.i64);
+
+/** Who likes each post, and how often it was seen. */
+const likes = defineSet("likes", t.text);
+const views = defineCell("views", t.i64);
 
 /** A job that adds the moment it was due to the count, every second. */
 const ticking = every("tick", 1_000, ({ at }) => {
@@ -57,6 +61,19 @@ app.get("/empty", (c) => c.body(null, 204));
 app.post("/room", (c) => room(c.req.raw));
 app.get("/count", (c) => c.text(String(db.get(counts, "count") ?? 0n)));
 app.post("/count", (c) => c.text(String(db.add(counts, "count", 1n))));
+app.post("/lend", async (c) => {
+  // What the count of what is lent is, before it is lent for the body's time.
+  const held = db.get(counts, "lent") ?? 0n;
+  const said = await c.req.text();
+  try {
+    if (said !== "") {
+      db.put(counts, "lent", 1n, { expiresIn: Number(said) });
+    }
+    return c.text(String(held));
+  } catch (error) {
+    return c.text(String(error));
+  }
+});
 app.post("/list", (c) => {
   for (const [at, name] of ["ann", "bob", "cat"].entries()) {
     db.put(counts, name, BigInt(at));
@@ -64,6 +81,27 @@ app.post("/list", (c) => {
   const options = c.req.query("reverse") === undefined ? {} : { reverse: true };
   const names = db.range(counts, { ...options, limit: 2 }).map(([name]) => name);
   return c.text(names.join(" "));
+});
+app.post("/like/:post/:user", (c) => {
+  const [post, user] = [likes.of(c.req.param("post")), c.req.param("user")];
+  const seen = views.of(c.req.param("post"));
+  return c.json([post.add(user), post.has(user), post.range(), String(seen.add(1n))]);
+});
+app.delete("/like/:post/:user", (c) => {
+  return c.json([likes.of(c.req.param("post")).delete(c.req.param("user"))]);
+});
+app.post("/many", (c) => {
+  db.putMany(counts, [["ann", 1n], ["bob", 2n]]);
+  db.putMany(counts, [["cat", 3n]], { expiresIn: Number(c.req.query("lives")) });
+  return c.json(db.getMany(counts, ["cat", "dan", "ann"]).map(String));
+});
+app.get("/many", (c) => c.json(db.getMany(counts, ["cat", "bob"]).map(String)));
+/** Takes the ends of the counts out, and then all there are but one. */
+app.post("/ends", (c) => {
+  const seen = [db.first(counts), db.last(counts)].map((entry) => entry?.[0]);
+  const popped = [db.popFirst(counts), db.popLast(counts)].map((entry) => entry?.[0]);
+  const gone = [db.deleteRange(counts, { limit: 1 }), db.deleteRange(counts, { gt: "b" })];
+  return c.json([seen, popped, gone, db.range(counts).map(([name]) => name)]);
 });
 app.get("/find/:query", (c) => {
   try {

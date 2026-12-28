@@ -1,4 +1,5 @@
-//! Lengths as they are written: one byte for a short one.
+//! Lengths as what lies on disk of a tree has them, its pages and the notes
+//! of its plots: one byte for a short one.
 
 use std::io::{self, Write};
 
@@ -8,7 +9,11 @@ use oleaph_codec::{DecodeError, Reader};
 const WIDE: u8 = u8::MAX;
 
 /// Writes `len`.
-pub(crate) fn put_len(out: &mut impl Write, len: usize) -> io::Result<()> {
+///
+/// # Errors
+///
+/// When it is more than a `u32`, or `out` fails.
+pub fn put_len(out: &mut impl Write, len: usize) -> io::Result<()> {
     match u8::try_from(len) {
         Ok(short) if short < WIDE => out.write_all(&[short]),
         Ok(_) | Err(_) => {
@@ -20,7 +25,11 @@ pub(crate) fn put_len(out: &mut impl Write, len: usize) -> io::Result<()> {
 }
 
 /// Reads what [`put_len`] wrote.
-pub(crate) fn read_len(reader: &mut Reader<'_>) -> Result<usize, DecodeError> {
+///
+/// # Errors
+///
+/// When `reader` ends before it does.
+pub fn read_len(reader: &mut Reader<'_>) -> Result<usize, DecodeError> {
     let short = reader.read::<u8>()?;
     if short < WIDE {
         return Ok(usize::from(short));
@@ -29,7 +38,8 @@ pub(crate) fn read_len(reader: &mut Reader<'_>) -> Result<usize, DecodeError> {
 }
 
 /// How many bytes [`put_len`] writes for `len`.
-pub(crate) const fn width(len: usize) -> usize {
+#[must_use]
+pub const fn width(len: usize) -> usize {
     if len < 0xff { 1 } else { 5 }
 }
 

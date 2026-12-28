@@ -1,0 +1,26 @@
+[package]
+name = "oleaph-link"
+description = "Links a repository to an app: who its CI jobs are, and what makes them deploy it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+hyper.workspace = true
+oleaph-fetch.workspace = true
+oleaph-jobs.workspace = true
+oleaph-meta.workspace = true
+oleaph-storage.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true
