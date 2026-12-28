@@ -11,7 +11,7 @@ use super::{Console, ask_for};
 fn indexed(console: &mut Console, search: &str, expected: &str) -> String {
     let mut answer = String::new();
     assert!(
-        console.rounds_until("index", |console| {
+        console.rounds_until("keep index", |console| {
             answer = console.ask(search, 1);
             answer.starts_with(expected)
         }),
@@ -131,7 +131,7 @@ fn a_node_that_starts_again_opens_the_indexes_it_saved() {
     drop(indexed(&mut last, "search notes 緑茶", "tea #0"));
     drop(ask_for(&mut last, "searchable notes none", 1, "ok"));
     assert!(
-        last.rounds_until("index", |_| files(&saved).is_empty()),
+        last.rounds_until("keep index", |_| files(&saved).is_empty()),
         "what is not searchable is not kept: {:?}",
         files(&saved)
     );
@@ -189,7 +189,7 @@ pub(super) fn clients_search_across_shards(console: &mut Console, dir: &str, pee
     drop(ask_for(console, "put tea 緑茶の淹れ方", 1, "ok"));
     let mut shown = String::new();
     assert!(
-        console.rounds_until("index", |_| {
+        console.rounds_until("keep index", |_| {
             let searched;
             (searched, shown) = super::client(&["--dir", dir, "--peer", peer, "search", "緑茶"]);
             let mut found: Vec<&str> = shown.lines().filter(|line| line.contains('#')).collect();
@@ -222,7 +222,7 @@ pub(super) fn an_ai_remembers_and_asks_over_mcp(console: &mut Console, dir: &str
     assert!(remembered.contains(r#""key":"note/"#), "{remembered}");
     let mut asked = String::new();
     assert!(
-        console.rounds_until("index", |_| {
+        console.rounds_until("keep index", |_| {
             asked = super::mcp(&joining, &[request(2, "ask", r#"{"question":"鍵はどこ"}"#)]);
             asked.contains("予備の鍵は青い鉢の下")
         }),
@@ -265,7 +265,7 @@ fn a_node_answers_searches_over_http() {
     let target = "/notes/_search?q=green";
     let mut found = String::new();
     assert!(
-        console.rounds_until("index", |_| {
+        console.rounds_until("keep index", |_| {
             found = super::apps::http(&addr, "GET", target, "");
             found.contains(r#""key":"tea""#)
         }),
@@ -334,7 +334,7 @@ fn a_node_with_a_reranker_reads_what_a_reranked_search_found() {
     let best = r#""score":16777216"#;
     let mut fast = String::new();
     assert!(
-        console.rounds_until("index", |_| {
+        console.rounds_until("keep index", |_| {
             fast = super::apps::http(&addr, "GET", "/notes/_search?q=green", "");
             fast.contains(best)
         }),
@@ -349,7 +349,7 @@ fn a_node_with_a_reranker_reads_what_a_reranked_search_found() {
     drop(ask_for(&mut console, "searchable notes reranked", 1, "ok"));
     let mut declared = String::new();
     assert!(
-        console.rounds_until("index", |_| {
+        console.rounds_until("keep index", |_| {
             declared = super::apps::http(&addr, "GET", "/notes/_search?q=green", "");
             declared.contains(r#""key":"tea""#) && !declared.contains(best)
         }),
@@ -434,7 +434,7 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
     // Words alone put the tea first; the judge, matcha.
     let mut fast = String::new();
     assert!(
-        console.rounds_until("index", |_| {
+        console.rounds_until("keep index", |_| {
             fast = super::apps::http(
                 &addr,
                 "GET",
@@ -448,7 +448,7 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
     assert!(fast.contains(r#"{"hits":[{"key":"tea""#), "{fast}");
     let mut judged = String::new();
     assert!(
-        console.rounds_until("index", |_| {
+        console.rounds_until("keep index", |_| {
             judged = super::apps::http(
                 &addr,
                 "GET",
@@ -471,7 +471,7 @@ fn a_node_with_a_judge_orders_what_a_judged_search_found() {
     drop(ask_for(&mut console, "searchable notes judged", 1, "ok"));
     let mut declared = String::new();
     assert!(
-        console.rounds_until("index", |_| {
+        console.rounds_until("keep index", |_| {
             declared = super::apps::http(
                 &addr,
                 "GET",
