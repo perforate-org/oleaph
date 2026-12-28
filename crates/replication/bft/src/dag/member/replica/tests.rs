@@ -463,7 +463,13 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
             assert_eq!(replica.epoch(), Epoch::FIRST);
         }
         assert!(cluster.replica(1).height().get() > 0);
-        // Each member's votes count, and no stranger's.
+        // Each member's votes count, once a leader's block that is
+        // committed reaches them, and no stranger's.
+        for nonce in 2..=5 {
+            let mut waited = cluster.put(1, put(nonce, "b", b"1"));
+            let settled = cluster.settle(&mut waited, &[]);
+            assert!(matches!(settled, Settled::Applied(_)));
+        }
         let replica = cluster.replica(1);
         let votes = |member: u64| replica.votes(NodeId::new(member));
         assert!((1..=4).all(|member| votes(member) > 0));
@@ -905,17 +911,26 @@ fn a_replica_waits_for_the_leaders_of_a_round_no_longer_than_its_host_lets_it() 
 fn a_timer_that_runs_for_a_round_runs_on_while_the_replica_waits_for_it() {
     let cluster = Cluster::new();
     cluster.cut(&[4]);
-    let mut waited = cluster.put(1, put(1, "a", b"1"));
-    // Whatever the first hears while it waits, and each beat, has the
-    // member name the round again.
-    for _ in 0..4 {
-        cluster.beat();
-    }
     let armed = || {
         let armed = cluster.net.armed.lock().clone();
         let own = armed.into_iter().filter(|(node, _)| node.get() == 1);
         own.map(|(_, round)| round).collect::<Vec<Round>>()
     };
+    // The three commit without a wait until it is the fourth's turn.
+    let mut nonces = 1..;
+    let mut waited = loop {
+        let nonce = nonces.next().unwrap();
+        let mut waited = cluster.put(1, put(nonce, &nonce.to_string(), b"1"));
+        cluster.carry();
+        if poll(&mut waited).is_none() {
+            break waited;
+        }
+    };
+    // Whatever the first hears while it waits, and each beat, has the
+    // member name the round again.
+    for _ in 0..4 {
+        cluster.beat();
+    }
     let first = armed();
     let mut once = first.clone();
     once.dedup();
@@ -924,7 +939,7 @@ fn a_timer_that_runs_for_a_round_runs_on_while_the_replica_waits_for_it() {
     // Once it ran out, the next wait is a timer of its own.
     let settled = cluster.settle(&mut waited, &[1, 2, 3]);
     assert!(matches!(settled, Settled::Applied(_)));
-    without_the_fourth(&cluster, 2, 3);
+    without_the_fourth(&cluster, nonces.next().unwrap(), 9);
     for _ in 0..4 {
         cluster.beat();
     }
