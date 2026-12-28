@@ -81,6 +81,12 @@ impl Halves {
         }
     }
 
+    /// They, of replicas that make no copies of their state.
+    pub(super) fn without_copies(self) -> Self {
+        let replicas = self.replicas.map(Fake::without_copies);
+        Self { replicas, ..self }
+    }
+
     fn replica(&self, vgp: Vgp) -> &Fake {
         self.holder(&Slot::new(vgp.get()).unwrap().start())
     }

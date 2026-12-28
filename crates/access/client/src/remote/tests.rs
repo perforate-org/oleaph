@@ -27,6 +27,14 @@ use super::{Moved, Moving, Parting};
 /// How calls and replies are encoded.
 mod wire;
 
+/// Of what a [`Fake`] has reads that take longer read.
+#[derive(Debug, Clone, Copy)]
+enum ReadApart {
+    Copy,
+    /// The state itself, as a replica that has no memory for another.
+    State,
+}
+
 /// A replica of the keys before `m`, or of every key, led by node 1 or
 /// not.
 #[derive(Debug)]
@@ -36,6 +44,7 @@ pub(crate) struct Fake {
     shard: Shard,
     /// The moment its next command applies at.
     clock: Mutex<Deadline>,
+    apart: ReadApart,
 }
 
 /// No transactions: a client builds its own.
@@ -85,7 +94,14 @@ impl Fake {
             route,
             shard,
             clock: Mutex::new(Deadline::ZERO),
+            apart: ReadApart::Copy,
         }
+    }
+
+    /// It, as a replica that makes no copies of its state.
+    pub(crate) fn without_copies(self) -> Self {
+        let apart = ReadApart::State;
+        Self { apart, ..self }
     }
 
     /// Has the commands from now on apply at `millis`.
@@ -171,8 +187,12 @@ impl Replicated for Fake {
         read: impl FnOnce(oleaph_shard::Reading<'_, oleaph_storage::Memory>) -> R + Send + 'static,
     ) -> oleaph_consensus::Result<R> {
         self.leads()?;
-        let copy = self.state.lock().unwrap().clone();
-        Ok(read(oleaph_shard::Reading::from(&copy).copied()))
+        let state = self.state.lock().unwrap().clone();
+        let reading = oleaph_shard::Reading::from(&state);
+        Ok(read(match self.apart {
+            ReadApart::Copy => reading.copied(),
+            ReadApart::State => reading,
+        }))
     }
 
     async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
