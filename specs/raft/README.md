@@ -48,6 +48,13 @@ covers spaces kept in memory, where a write counts once a majority has it in mem
   stand itself until it holds that much again.
 - **It comes back in a new incarnation**, which the leader named as it let it go. An
   acknowledgement from before it dropped its log then counts for nothing.
+- **A removed replica that never heard, and is taken back, drops its old log all the same.** Its log
+  and snapshot would do for the consensus, but not for what they refer to outside the log. While it
+  was no member, nobody asked what it still needed: the body of an app that its snapshot names may
+  be gone (see [`specs/disuse`](../disuse/README.md)). It sees both changes in what the leader
+  sends, and starts over before it writes or acknowledges any of it. It keeps the index of the
+  change that removed it, so that the same change in the leader's whole log does not make it start
+  over again. For the same reason a removed replica never compacts that change away.
 
 ## What it leaves out
 
@@ -81,6 +88,7 @@ prints the new seed to put into `check.sh`.
 | `m4-handed` | a leader hands the lead to another voter | `ledByHandover` |
 | `m4-took-back` | a leader takes back a voter it had removed | `tookBackAVoter` |
 | `m4-dropped` | a removed replica drops its log, and takes part again | `droppedAndCameBack` |
+| `m4-untold` | a removed replica that nobody told comes back, and drops its old log first | `cameBackUntold` |
 
 If a change to the model makes one of them impossible, record it again from this directory:
 
@@ -90,5 +98,5 @@ quint run --backend typescript --main n3 --step progress --invariant committedIn
 ```
 
 For another run, change the witness and the file. The runs of `m4` also need
-`--main m4 --init ledInit` (`m4-dropped` needs `leftInit`), and `m4-took-back` needs
+`--main m4 --init ledInit` (`m4-dropped` and `m4-untold` need `leftInit`), and `m4-took-back` needs
 `--max-samples 50000`.

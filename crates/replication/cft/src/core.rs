@@ -280,7 +280,10 @@ impl Role {
 ///   says so, drops its log ([`Snapshot::Dropped`]). It keeps its term, its
 ///   vote and where its log ended, by which it votes on: without them it
 ///   would vote for a replica that never heard of the change, and the old
-///   voters could elect a leader that lacks what is committed since.
+///   voters could elect a leader that lacks what is committed since. One
+///   that never asked, and whose members bring it back, drops its log
+///   before it takes that change: what its snapshot
+///   needs beside the log may be gone, as others kept no such thing for it.
 ///
 /// - **The fast path (CURP).** A replica witnesses a write that touches
 ///   no key of another write it holds ([`Core::witness`]); the leader
@@ -605,6 +608,10 @@ impl Core {
         }
         if upto <= self.snapshotted() {
             return Err(CompactError::Held);
+        }
+        let absences = self.log.absences(self.config.me(), upto);
+        if absences.gone().is_some() {
+            return Err(CompactError::Left);
         }
         Ok(())
     }
@@ -951,6 +958,7 @@ impl Core {
         let Role::Leader { dismissed, .. } = &mut self.role else {
             return;
         };
+        let left = self.changed;
         let named = dismissed.entry(from).or_default();
         *named = (*named).max(incarnation.next());
         step.send(
@@ -958,6 +966,7 @@ impl Core {
             Message::Dismiss {
                 term: self.hard.term(),
                 incarnation: *named,
+                left,
             },
         );
     }
@@ -966,14 +975,22 @@ impl Core {
     /// out, and starts `incarnation`. An answer to an incarnation before
     /// its own, or of a leader before the latest it heard of, may come
     /// after it joined again: it drops nothing then.
-    fn dismissed(&mut self, term: Term, incarnation: Incarnation) -> Option<Snapshot> {
+    fn dismissed(&mut self, term: Term, incarnation: Incarnation, left: Index) -> Option<Snapshot> {
         if term != self.hard.term() || incarnation <= self.hard.incarnation() {
             return None;
         }
-        let last = self.log.last();
-        if last.covers(self.hard.ended()) {
-            self.hard = self.hard.dropped(last);
-        }
+        Some(self.drop_log(self.log.last(), incarnation, left))
+    }
+
+    /// Drops its log, which ended at `last`, over the change at `left`, and
+    /// starts `incarnation`.
+    fn drop_log(&mut self, last: Position, incarnation: Incarnation, left: Index) -> Snapshot {
+        let ended = if last.covers(self.hard.ended()) {
+            last
+        } else {
+            self.hard.ended()
+        };
+        self.hard = self.hard.dropped(ended, left);
         self.hard = self.hard.incarnated(incarnation);
         let wait = match self.role {
             Role::Follower { wait, .. } => wait,
@@ -985,7 +1002,14 @@ impl Core {
         self.log.reset(Base::default());
         self.disk.reset(Index::ZERO);
         self.rebase();
-        Some(Snapshot::Dropped)
+        Snapshot::Dropped
+    }
+
+    /// The change that left it out before the last one that brought it back,
+    /// if its log names both and it did not drop a log over that yet.
+    fn returned(&self) -> Option<Index> {
+        let absences = self.log.absences(self.config.me(), self.changed);
+        Some(absences.back()).filter(|left| *left > self.hard.left())
     }
 
     /// As the leader, hands its lead to the voter `to`: it takes no write
@@ -1576,7 +1600,7 @@ impl Core {
                 verdict,
                 testimony,
             } => self.vote(from, (term, verdict, testimony), step),
-            Message::Append(append) => self.take(from, &append, step),
+            Message::Append(append) => return self.take(from, &append, step),
             Message::Ack {
                 term,
                 answer,
@@ -1594,7 +1618,11 @@ impl Core {
             ),
             Message::Unheard { term, writes } => self.drop_unheard(term, writes, step),
             Message::Snapshot { term, base } => return self.install(from, term, base, step),
-            Message::Dismiss { term, incarnation } => return self.dismissed(term, incarnation),
+            Message::Dismiss {
+                term,
+                incarnation,
+                left,
+            } => return self.dismissed(term, incarnation, left),
             Message::PreVote { .. }
             | Message::PreVoted { .. }
             | Message::Handover { .. }
@@ -1714,18 +1742,21 @@ impl Core {
         Heard::Followed
     }
 
-    /// As a follower, takes entries from the leader of its term.
-    fn take(&mut self, from: NodeId, append: &Append, step: &mut Step) {
+    /// As a follower, takes entries from the leader of its term. Entries
+    /// that bring it back after it was left out it takes none of: it drops
+    /// its log.
+    fn take(&mut self, from: NodeId, append: &Append, step: &mut Step) -> Option<Snapshot> {
         let term = append.term();
         let prev = append.prev();
         let entries = append.entries();
         if self.follow(from, term, Some(append.stamp()), step) == Heard::Stale {
-            return;
+            return None;
         }
         // The leader sent this once it heard from this incarnation, or
         // named a later one as it dismissed this replica, which never
         // heard: it answers in that one from now on.
-        let known = append.incarnation() == Some(self.hard.incarnation());
+        let own = self.hard.incarnation();
+        let known = append.incarnation() == Some(own);
         if let Some(named) = append.incarnation() {
             let latest = self.hard.incarnation().max(named);
             self.hard = self.hard.incarnated(latest);
@@ -1741,17 +1772,27 @@ impl Core {
                     incarnation: self.hard.incarnation(),
                 },
             );
-            return;
+            return None;
         }
+        let held = self.log.last();
         if let Merged::Took { keep } = self.log.merge(prev.index(), entries) {
             self.recount(keep);
+            let mut taken = self.log.after(keep).iter();
+            // Before anything of it is on disk or acknowledged: the leader
+            // counts on nothing that goes.
+            if taken.any(|entry| matches!(entry.payload(), Payload::Change(_)))
+                && let Some(left) = self.returned()
+            {
+                let incarnation = own.next().max(self.hard.incarnation());
+                return Some(self.drop_log(held, incarnation, left));
+            }
             let end = self.log.last_index();
             let id = self.disk.write(keep, end);
             step.write(Write::new(id, keep, self.log.after(keep).to_vec()));
         }
         let last = append.last();
         let Role::Follower { verified, .. } = &mut self.role else {
-            return;
+            return None;
         };
         *verified = (*verified).max(last);
         // An append of a leader that heard from this incarnation runs to
@@ -1768,6 +1809,7 @@ impl Core {
             Prompt::Growth
         };
         self.acknowledge(prompt, step);
+        None
     }
 
     /// As a follower, takes the snapshot `base` from the leader of its
