@@ -24,8 +24,9 @@ use super::paged::decode;
 use super::sweeping::sweep_in_batches;
 use super::{
     Areas, History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept,
-    areas_of_all, holding_of_all, is_ordered, nth_holding_of_all, reaching_from,
+    areas_of_all, first_holding_of_all, holding_of_all, nth_holding_of_all, reaching_from,
 };
+use crate::command::txn::is_ordered;
 use crate::state::medium::leaf::named;
 use crate::state::{Footprint, Version, Versions};
 
@@ -553,6 +554,18 @@ impl Keys for Fielded {
         match self.gathered() {
             None => Ok(self.changed.nth_holding(start, index, newest).sure()),
             Some(_) => nth_holding_of_all(self, start, index, newest),
+        }
+    }
+
+    fn first_holding(
+        &self,
+        order: Order,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
+        newest: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        match self.gathered() {
+            None => Ok(self.changed.first_holding(order, bounds, newest).sure()),
+            Some(_) => first_holding_of_all(self, order, bounds, newest),
         }
     }
 

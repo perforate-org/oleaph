@@ -38,6 +38,15 @@ export const text: ValueLayout<string> = {
   fromBytes: (value) => decoded(value, "not UTF-8"),
 };
 
+/** Nothing but that the key is there, as no bytes. */
+export const empty: ValueLayout<true> = {
+  toBytes: () => new Uint8Array(),
+  fromBytes(value) {
+    if (value.length !== 0) throw new DecodeError("something where there is to be nothing");
+    return true;
+  },
+};
+
 /** A truth, as `1` or `0`. */
 export const bool: ValueLayout<boolean> = {
   toBytes: (value) => utf8.encode(value ? "1" : "0"),

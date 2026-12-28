@@ -802,6 +802,32 @@ fn commands_go_to_each_member_once_and_before_the_block_that_names_them() {
     assert_eq!(read(&table, 3, "a"), Some(b"1".to_vec()));
 }
 
+#[test]
+fn a_block_goes_before_the_commands_of_the_blocks_after_it() {
+    let mut table = Table::new();
+    let value = vec![7; 60_000];
+    for nonce in 1..=60 {
+        table.submit(0, put(nonce, "a", &value));
+    }
+    let mut ahead: BTreeSet<Digest> = BTreeSet::new();
+    let mut full = 0_usize;
+    while let Some((from, to, message)) = table.flights.pop_front() {
+        let watched = from.get() == 1 && to.get() == 2;
+        if let (true, Message::Section(section)) = (watched, &message) {
+            assert!(ahead.insert(section.name()), "sent once");
+        } else if let (true, Message::Lean(lean)) = (watched, &message)
+            && !lean.names().is_empty()
+        {
+            let named: BTreeSet<Digest> = lean.names().iter().copied().collect();
+            assert_eq!(ahead, named, "its own and no other");
+            full = full.saturating_add(usize::from(named.len() > 4));
+            ahead.clear();
+        }
+        table.hand(from, to, message);
+    }
+    assert!(ahead.is_empty() && full >= 2, "{full} full blocks");
+}
+
 /// The heights of the states the member at `seat` keeps, once on disk.
 fn kept(table: &Table, seat: usize) -> Vec<u64> {
     table.members[seat].holding.runner().depot().wait();
