@@ -6,8 +6,8 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::{Response, StatusCode};
+use oleaph_jobs::Right;
 use oleaph_meta::{Installing, MetaError, Published, Standing};
-use oleaph_storage::Debut;
 use serde_json::{Value, json};
 
 /// What a job is answered.
@@ -81,8 +81,8 @@ impl Answer {
         Self::told(StatusCode::OK, told)
     }
 
-    /// What came of a version that was to come as `debut` says.
-    pub(crate) fn published(published: &Published, debut: Debut) -> Self {
+    /// What came of what a job had the `right` to.
+    pub(crate) fn published(published: &Published, right: Right) -> Self {
         let came = match published {
             Published::Installing(came) => came,
             Published::Struck => {
@@ -93,15 +93,19 @@ impl Answer {
                 let why = format!("the live version has changed since: this is turn {turn}");
                 return Self::why(StatusCode::CONFLICT, why);
             }
+            Published::Crowded => {
+                let why = "the app has as many stand-ins for pull requests as it may: close some";
+                return Self::why(StatusCode::CONFLICT, why);
+            }
+            Published::Occupied => {
+                let why = "another app has the name of the pull request's";
+                return Self::why(StatusCode::CONFLICT, why);
+            }
             _ => return Self::unknown(),
         };
         match came {
             Installing::Installed(_) => {
-                let placed = match debut {
-                    Debut::Live => "live",
-                    Debut::Trial => "candidate",
-                };
-                Self::told(StatusCode::OK, json!({"placed": placed}))
+                Self::told(StatusCode::OK, json!({"done": right.to_string()}))
             }
             Installing::Lacking(parts) => {
                 let parts: Vec<String> = parts.iter().map(|it| it.part().hex()).collect();
@@ -110,6 +114,10 @@ impl Answer {
             Installing::Unadmitted(_, why) => Self::why(StatusCode::UNPROCESSABLE_ENTITY, why),
             Installing::Unkept(_) => {
                 let why = "there is no such app yet: its first version goes live";
+                Self::why(StatusCode::CONFLICT, why)
+            }
+            Installing::Lent(_) => {
+                let why = "the app has the name of one for a pull request";
                 Self::why(StatusCode::CONFLICT, why)
             }
             Installing::Unknown(_) | Installing::Uninstalled(_) => Self::elsewhere(),

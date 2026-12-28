@@ -23,7 +23,8 @@
 //! tenants/founding/<shard>         what it asks of the committee of a shard
 //! tenants/born/<shard><shard>      of a shard born beside the first: how
 //!                                  often the directory had said where a
-//!                                  shard stands, then, u64
+//!                                  shard stands, then, u64; gone once
+//!                                  that is [removed](super::removing)
 //! ```
 
 use std::ops::Bound;
@@ -189,6 +190,32 @@ pub fn all(kv: &FieldedState) -> Result<Vec<(ShardId, Wanted)>, Unlistable> {
     wanted.collect()
 }
 
+/// The key of when `shard` was born beside `beside`.
+pub(super) fn born_key(beside: ShardId, shard: ShardId) -> Vec<u8> {
+    [
+        numbered(BORN, beside.get()).as_slice(),
+        &shard.get().to_be_bytes(),
+    ]
+    .concat()
+}
+
+/// Every shard that was born beside another and is there yet, each after that
+/// one, by the ids of those.
+pub(super) fn born(kv: &FieldedState) -> Result<Vec<(ShardId, ShardId)>, Unlistable> {
+    let [first, last] = [0, u64::MAX].map(ShardId::new).map(|id| born_key(id, id));
+    let records = kv.range(Bound::Included(&first), Bound::Included(&last));
+    let born = records.map(|record| {
+        let (key, _since) = record?;
+        let ids = key
+            .strip_prefix(BORN)
+            .and_then(|ids| ids.split_last_chunk());
+        let (beside, shard) = ids.ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
+        let shard = ShardId::new(u64::from_be_bytes(*shard));
+        Ok((shard_of(beside, b"")?, shard))
+    });
+    born.collect()
+}
+
 /// The span of the shards that were born beside `beside`.
 pub(super) fn births(beside: ShardId) -> Option<Span> {
     under(&numbered(BORN, beside.get()))
@@ -259,8 +286,7 @@ pub(super) fn bear(
     let standing = Standing::new(vouchers, parent.peers().clone());
     let batch = standings::say(kv, wanted.shard, &standing)?;
     let since = next(standings::said(kv)?)?;
-    let mut born = numbered(BORN, beside.get());
-    born.extend_from_slice(&wanted.shard.get().to_be_bytes());
+    let born = born_key(beside, wanted.shard);
     let stage = Stage::Born;
     Ok(batch
         .put(born, since.to_le_bytes())

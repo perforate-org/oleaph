@@ -94,11 +94,12 @@ impl Ledger for Arc<Book> {
         let grant = match space.as_str() {
             "games" => Grant::Live(main()),
             "waits" => Grant::Candidates(main()),
+            "pulls" => Grant::PullRequests,
             "broken" => return Err(MetaError::NoLeader),
             _ => return Ok(None),
         };
         let mut enrolment = enrolment(grant);
-        if space.as_str() == "games" {
+        if matches!(space.as_str(), "games" | "pulls") {
             enrolment = enrolment.with_files("site".parse().unwrap());
         }
         Ok((id == ID).then(|| Standing::new(enrolment, 3)))
@@ -118,8 +119,9 @@ impl Ledger for Arc<Book> {
         Some(Catalog::new(self.objects.clone()))
     }
 
-    fn editions(&self, _: &SpaceName, _: &AppName) -> Option<Editions> {
-        self.kept.lock().clone()
+    fn editions(&self, _: &SpaceName, app: &AppName) -> Option<Editions> {
+        let kept = self.kept.lock().clone();
+        kept.filter(|_| app.as_str() == "shop")
     }
 }
 
@@ -131,6 +133,11 @@ fn modulus() -> Vec<u8> {
     rest.last_chunk::<256>().unwrap().to_vec()
 }
 
+/// What a job is of that is for the pull request 12, and for one as it was
+/// merged, where others are of a branch.
+const PULL: &str = "pull/12/merge";
+const MERGED: &str = "merged";
+
 /// The token of a job for a push to `branch`, signed with the key called
 /// `key`, whose audience is that of `ask`.
 fn token(key: &str, branch: &str, ask: &Ask) -> String {
@@ -139,12 +146,17 @@ fn token(key: &str, branch: &str, ask: &Ask) -> String {
 
 /// The same for `audience`, signed at `at`, in seconds since 1970.
 fn signed(key: &str, branch: &str, (audience, at): (&str, u64)) -> String {
+    let (event, reference) = match branch {
+        PULL => ("pull_request", format!("refs/{PULL}")),
+        MERGED => ("pull_request", "refs/heads/main".to_owned()),
+        branch => ("push", format!("refs/heads/{branch}")),
+    };
     let claims = json!({
         "jti": "a", "aud": audience, "iss": ISSUER,
-        "ref": format!("refs/heads/{branch}"), "ref_type": "branch", "event_name": "push",
+        "ref": reference, "ref_type": "branch", "event_name": event,
         "sha": "a", "run_id": "9", "actor_id": "1",
         "repository": "octo/shop", "repository_id": "74", "repository_owner_id": "65",
-        "workflow_ref": format!("octo/shop/.github/workflows/deploy.yml@refs/heads/{branch}"),
+        "workflow_ref": format!("octo/shop/.github/workflows/deploy.yml@{reference}"),
         "nbf": at, "iat": at, "exp": at.saturating_add(300),
     });
     let header = json!({"alg": "RS256", "kid": key});
@@ -164,8 +176,13 @@ fn signed(key: &str, branch: &str, (audience, at): (&str, u64)) -> String {
 
 /// The shop's `body` on its way, none of it sent yet.
 fn version(body: &[u8], debut: u8) -> Vec<u8> {
+    version_of("shop", body, debut)
+}
+
+/// That of `app`.
+fn version_of(app: &str, body: &[u8], debut: u8) -> Vec<u8> {
     let mut bytes = Vec::new();
-    put_bytes(&mut bytes, b"shop").unwrap();
+    put_bytes(&mut bytes, app.as_bytes()).unwrap();
     bytes.push(debut);
     Manifest::of(body).0.encode(&mut bytes).unwrap();
     bytes.extend_from_slice(&0_u32.to_le_bytes());
@@ -286,9 +303,39 @@ async fn a_job_puts_a_version_by_its_token() {
         let body = version(b"one", debut);
         let (status, told) = entrance.sent(&path(space, right), &token, body).await;
         assert_eq!(status, 200, "{told}");
-        assert_eq!(told, json!({"placed": says}).to_string());
+        assert_eq!(told, json!({"done": says}).to_string());
         assert_eq!(entrance.book.published.lock().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it() {
+    let entrance = entrance();
+    let (puts, closes) = (Right::PullRequest(12), Right::Closing(12));
+    let (its, own) = (version_of("shop-pr-12", b"one", 0), version(b"one", 0));
+    for (branch, right, said, body, answer) in [
+        (PULL, puts, "pr-12", &its, 200),
+        (PULL, puts, "pr-12", &own, 403),
+        (PULL, puts, "pr-13", &its, 403),
+        (PULL, Right::PullRequest(13), "pr-13", &its, 403),
+        (MERGED, puts, "pr-12", &its, 403),
+        ("main", puts, "pr-12", &its, 403),
+        (PULL, closes, "close-12", &vec![], 200),
+        (MERGED, closes, "close-12", &vec![], 200),
+        ("main", closes, "close-12", &vec![], 403),
+        (PULL, Right::Live, "live", &own, 403),
+    ] {
+        *entrance.book.comes.lock() = Ok(placed());
+        let token = token("one", branch, &ask(right));
+        let (status, told) = entrance
+            .sent(&path("pulls", said), &token, body.clone())
+            .await;
+        assert_eq!(status, answer, "{branch} {said}: {told}");
+        if status == 200 {
+            assert_eq!(told, json!({"done": said}).to_string());
+        }
+    }
+    assert_eq!(entrance.book.published.lock().len(), 3);
 }
 
 #[tokio::test]
@@ -315,6 +362,10 @@ async fn a_token_is_good_for_what_it_was_asked_for() {
         (&path("waits", "live"), &live, &one, 403),
         (&games, &live, &b"no version".to_vec(), 400),
         (&games.replace("live", "all"), &live, &one, 400),
+        (&games.replace("live", "pr-"), &live, &one, 400),
+        (&games.replace("live", "close-x"), &live, &one, 400),
+        (&path("games", "pr-12"), &live, &one, 403),
+        (&path("games", "close-12"), &live, &one, 403),
         (&games.replace("&turn=3", ""), &live, &one, 400),
         (&games.replace("turn=3", "turn=three"), &live, &one, 400),
         (&games.replace("files=ab", "files="), &live, &one, 400),
@@ -346,10 +397,13 @@ async fn a_job_learns_what_came_of_its_version() {
         ),
         (Ok(Installing::Unadmitted(founding, unfit)), 422, "no app"),
         (Ok(Installing::Unkept(founding)), 409, "no such app"),
+        (Ok(Installing::Lent(founding)), 409, "for a pull request"),
         (Ok(Installing::Uninstalled(founding)), 404, "publisher"),
         (Err(Published::Struck), 403, "removed"),
         (Err(Published::Expired), 401, "no more"),
         (Err(Published::Overtaken(5)), 409, "turn 5"),
+        (Err(Published::Crowded), 409, "as many"),
+        (Err(Published::Occupied), 409, "another app"),
     ] {
         let entrance = entrance();
         let came = came.map_or_else(|other| other, Published::Installing);
