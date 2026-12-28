@@ -89,6 +89,8 @@ fn a_client_in_a_node_signs_what_it_writes_to_the_shards_that_node_does_not_keep
             .signing_abroad(crate::Signer::key(key))
     };
     let abroad = beside(5);
+    // The write has its time, as on a clock that moves.
+    *abroad.time.longest.lock() = Some(Duration::from_secs(1));
     assert_eq!(
         agreed(&abroad, write()),
         Some(Reply::Applied(Outcome::Committed(Version::new(5)))),
@@ -402,6 +404,18 @@ fn a_write_that_stays_pending_gives_up() {
         crate::signed::STATUS_POLLS,
         "a pause after each watch that ended at once"
     );
+}
+
+#[test]
+fn a_client_in_a_node_waits_no_longer_for_a_write_it_signs_than_for_another() {
+    let pending = Node::says(Reply::Status(crate::Status::Pending));
+    let members = [1, 2, 3, 4].map(|id| (id, pending.clone()));
+    let key = SigningKey::from_seed(Algorithm::MlDsa65, [9; 32]);
+    let client = committee(&members)
+        .beside(NodeId::new(5))
+        .signing_abroad(crate::Signer::key(key));
+    assert_eq!(agreed(&client, write()), None, "never settled");
+    assert_eq!(client.time.paused(), 0, "not until its ingress expired");
 }
 
 #[test]
