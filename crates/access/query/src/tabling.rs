@@ -281,8 +281,7 @@ impl<L: Site> Tabling<L> {
             self.site().mark(catalog).await?;
             self.indexing.serve().await?;
             let _greatest = self.site().each(rows, catalog, Pass::Look).await?;
-            let _settled = self.with(|held| held.settle(rows, begun)).await?;
-            Ok(())
+            self.settled(rows, begun).await
         };
         let settled = settled.await;
         let back = |held: &Catalog| {
@@ -340,8 +339,15 @@ impl<L: Site> Tabling<L> {
         }
         self.indexing.serve().await?;
         let _greatest = self.site().each(rows, catalog, Pass::Adapt).await?;
-        let _settled = self.with(|held| held.settle(rows, since)).await?;
-        Ok(())
+        self.settled(rows, since).await
+    }
+
+    /// Has the table of `rows` hold, as all of them were found to be as it says
+    /// since it `begun` to ask that.
+    async fn settled(&mut self, rows: Rows, begun: Mark) -> Result<(), Unanswered> {
+        let settled = self.with(|held| held.settle(rows, begun)).await?;
+        // A query goes by the table where the graph says that it holds.
+        self.site().tell(&settled).await
     }
 
     /// Takes the column `column` off the table of `rows`, with its indexes:
@@ -376,7 +382,7 @@ impl<L: Site> Tabling<L> {
         let begun = since(&leaving, rows);
         self.site().mark(&leaving).await?;
         if self.site().is_occupied(rows).await? {
-            let _stays = self.with(|held| held.settle(rows, begun)).await?;
+            self.settled(rows, begun).await?;
             return Err(Undeclared::Occupied(catalog.called(rows)).into());
         }
         self.without(rows, |held| held.undeclare(rows, begun))

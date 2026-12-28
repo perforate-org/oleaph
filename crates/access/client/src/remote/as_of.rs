@@ -6,13 +6,13 @@
 //! as-of     = u64(moment) count u32 look*
 //! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
 //!           | 5 u16(vgp) | 6 walk | 7 common
-//!           | 8 sweep
+//!           | 8 sweep | 9 roster | 10 bytes(question)
 //! found     = count u32 sight*
 //! walk      = count u32 step* count u32 vertex*
 //! common    = vertex vertex step
 //! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
 //!           | 5 shard u64(version) | 6 walked
-//!           | 8 swept
+//!           | 8 swept | 9 u64
 //! walked    = u32(taken) finding
 //! sweep     = window
 //! swept     = count u32 (bytes(key) bytes(value))* value(next)
@@ -43,6 +43,7 @@ const WALK: u8 = 6;
 const COMMON: u8 = 7;
 const SWEEP: u8 = 8;
 const COUNT: u8 = 9;
+const QUERY: u8 = 10;
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
@@ -76,6 +77,9 @@ pub enum Look {
     /// Of how many vertices there are, all that the roster would list a page
     /// after another: a [`Sight::Count`].
     Count(Roster),
+    /// Of what a whole query comes to, all of whose space the shard holds: a
+    /// [`Sight::Rows`]. The bytes are of a [`Question`](oleaph_gql::Question).
+    Query(Vec<u8>),
 }
 
 /// Hops one after another, from some vertices on.
@@ -277,6 +281,10 @@ impl Look {
                 out.push(COUNT);
                 roster.encode(out);
             }
+            Self::Query(question) => {
+                out.push(QUERY);
+                put_bytes(out, question)?;
+            }
         }
         Ok(())
     }
@@ -292,6 +300,7 @@ impl Look {
             COMMON => Ok(Self::Common(Common::decode(reader)?)),
             SWEEP => Ok(Self::Sweep(Window::decode(reader)?)),
             COUNT => Ok(Self::Count(Roster::decode(reader)?)),
+            QUERY => Ok(Self::Query(reader.bytes()?.to_vec())),
             other => Err(DecodeError::Tag(other)),
         }
     }

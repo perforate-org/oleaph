@@ -7,12 +7,13 @@ pub(crate) mod asked;
 mod details;
 pub(crate) mod fragment;
 pub(crate) mod list;
+pub(crate) mod question;
 pub(crate) mod shown;
 pub(crate) mod viewed;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::marker::PhantomData;
 
 use futures_util::future::BoxFuture;
@@ -23,12 +24,13 @@ use crate::catalog::index::entry::Stretch;
 use crate::plan::Step;
 use crate::row::Row;
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
-use crate::run::wanted::{Kept, Wanted};
+use crate::run::group::wanted::{Kept, Wanted};
 use crate::run::{Broken, Run, Within, within_bounds};
 use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
 use crate::spread::fragment::{Carried, Fragment, Placed, Standing, advance};
 use crate::spread::list::Place;
+use crate::spread::question::Question;
 use crate::spread::viewed::Viewed;
 
 /// A graph in parts, each of which can carry out part of a query.
@@ -40,6 +42,16 @@ pub trait Parted: Graph {
         &self,
         fragment: Fragment,
     ) -> impl Future<Output = Result<Carried, Self::Error>> + Send;
+
+    /// Has the one part that is the whole graph answer `question`
+    /// ([`Posed::answer`](crate::Posed::answer)), as of that moment too;
+    /// `None` when no part is.
+    fn answer(
+        &self,
+        _question: Question,
+    ) -> impl Future<Output = Result<Option<Carried>, Self::Error>> + Send {
+        ready(Ok(None))
+    }
 }
 
 impl<G: Parted> Parted for Viewed<'_, G> {
@@ -52,6 +64,14 @@ impl<G: Parted> Parted for Viewed<'_, G> {
         }
         let fragment = fragment.seen_as(self.visible().clone());
         self.whole().carry(fragment).await
+    }
+
+    async fn answer(&self, question: Question) -> Result<Option<Carried>, G::Error> {
+        if let Err(broken) = self.approach().await {
+            self.unsure(broken)?;
+        }
+        let question = question.seen_as(self.visible().clone());
+        self.whole().answer(question).await
     }
 }
 
@@ -111,6 +131,21 @@ impl<'s, G: Parted> Spread<'s, G> {
     /// The query `asked` of `graph`.
     pub(crate) const fn new(graph: &'s G, asked: &'s Asked) -> Self {
         Self { graph, asked }
+    }
+
+    /// The last rows of the query, all of which one part of the graph found,
+    /// if one is the whole graph and could; `run` hears what it told.
+    pub(crate) async fn found(
+        &self,
+        run: &mut Run<'_, G>,
+    ) -> Result<Option<Vec<Row>>, Broken<G::Error>> {
+        let question = Question::new(self.asked.clone());
+        let carried = self.graph.answer(question).await.map_err(Broken::Unread)?;
+        let Some(mut carried) = carried else {
+            return Ok(None);
+        };
+        heard(run, &mut carried)?;
+        Ok(carried.into_done())
     }
 
     /// What the rows `began` come to after `steps`, those of the query in
@@ -245,9 +280,7 @@ impl<G: Parted> Trip<'_, G> {
             if !wanting.is_empty() {
                 at_once = at_once.saturating_add(at_once.get());
                 let mut carried = self.carry(wanting).await?;
-                run.known().meet(carried.indexes());
-                let (labels, records) = carried.take_details().into_parts();
-                run.known().hear(labels, records)?;
+                heard(run, &mut carried)?;
                 sorted.add(carried);
             }
             done.add(sorted.done)?;
@@ -300,6 +333,13 @@ impl<G: Parted> Trip<'_, G> {
         };
         within_bounds(run.step(ahead, rows.into(), began, &inside).await?)
     }
+}
+
+/// Has `run` hear what `carried` tells of the graph.
+fn heard<G: Graph>(run: &mut Run<'_, G>, carried: &mut Carried) -> Result<(), Broken<G::Error>> {
+    run.known().meet(carried.indexes());
+    let (labels, records) = carried.take_details().into_parts();
+    Ok(run.known().hear(labels, records)?)
 }
 
 /// Those of `rows` that owe nothing, or a vertex that is there.

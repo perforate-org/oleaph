@@ -36,7 +36,7 @@ impl Asked {
             parameters: parameters.clone(),
             // What a statement in SQL means is for the tables to say too.
             names: match text.language() {
-                Language::Gql => catalog.only(&lowered.known),
+                Language::Gql => catalog.only_read(&lowered.known),
                 Language::Sql | Language::Counted => catalog.only_tables(&lowered.known),
             },
         }

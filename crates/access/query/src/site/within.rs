@@ -255,6 +255,10 @@ impl<S: Shards> Site for Within<'_, '_, S> {
         Ok(())
     }
 
+    async fn tell(&mut self, _catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
+        Ok(())
+    }
+
     async fn each(
         &mut self,
         rows: Rows,

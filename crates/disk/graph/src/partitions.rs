@@ -1,6 +1,5 @@
 //! The partitions a shard holds, and how a change and a read reach them.
 
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
@@ -8,7 +7,6 @@ use lara_graph::low_level::{LowLevel, NodeState};
 use lara_graph::memory::Memory;
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
 
-pub(crate) mod answer;
 pub(crate) mod apart;
 pub(crate) mod chunks;
 mod contents;
@@ -17,13 +15,13 @@ mod edges;
 pub(crate) mod gathered;
 pub(crate) mod ghosts;
 pub(crate) mod memory;
-pub(crate) mod past;
 pub(crate) mod reads;
 pub(crate) mod removal;
 mod reserved;
 mod room;
 #[cfg(feature = "replica")]
 pub(crate) mod stored;
+mod table;
 
 use crate::change::Change;
 use crate::change::intents::EdgeIntents;
@@ -34,9 +32,11 @@ use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
 use crate::partitions::ghosts::{Ghosts, View};
 use crate::partitions::memory::SharedMemory;
+use crate::partitions::reads::fans::Fans;
 use crate::partitions::reads::{Ghost, Unread};
 use crate::partitions::removal::{Lost, Side, Vanished};
 use crate::partitions::room::Endings;
+use crate::partitions::table::Table;
 use crate::read::Roster;
 use crate::read::{GraphRead, Neighbors};
 use crate::refusal::Refusal;
@@ -72,7 +72,7 @@ const STANDS_FOR: Property<u64> = Property::new(0);
 /// bytes: replicas that applied the same changes in the same order.
 #[derive(Debug, Clone)]
 pub struct Partitions<M: Memory = SharedMemory> {
-    held: BTreeMap<Vgp, Partition<M>>,
+    held: Table<Partition<M>>,
     /// The partition part way in from its chunks, if any.
     incoming: Assembly,
     /// The partitions on their way in from another shard.
@@ -252,7 +252,7 @@ impl<M: Memory + PartialEq> PartialEq for Partitions<M> {
             && self
                 .held
                 .iter()
-                .zip(&other.held)
+                .zip(other.held.iter())
                 .all(|((a, mine), (b, theirs))| {
                     a == b
                         && LowLevel::new(&mine.graph).memory()
@@ -263,23 +263,18 @@ impl<M: Memory + PartialEq> PartialEq for Partitions<M> {
 
 impl<M: Memory + Eq> Eq for Partitions<M> {}
 
-impl<M: Memory + Default> Partitions<M> {
+impl<M: Memory + Default + Clone> Partitions<M> {
     /// Holds a copy of `vgp` as `held` does, unless it holds one already or
     /// `held` holds none.
-    fn copy_from(&mut self, held: &Self, vgp: Vgp)
-    where
-        M: Clone,
-    {
-        if let Entry::Vacant(vacant) = self.held.entry(vgp)
-            && let Some(partition) = held.held.get(&vgp)
-        {
-            let _copy = vacant.insert(partition.clone());
+    fn copy_from(&mut self, held: &Self, vgp: Vgp) {
+        if !self.held.has(vgp) {
+            self.held.copy_from(&held.held, vgp);
         }
     }
 
     /// Holds each partition `changed` does as it does.
     fn take_in(&mut self, changed: Self) {
-        self.held.extend(changed.held);
+        self.held.take_in(changed.held);
     }
 
     /// Holds `vgp`, empty.
@@ -289,7 +284,7 @@ impl<M: Memory + Default> Partitions<M> {
     /// [`Error::Held`] when it is already held, [`Error::Graph`] when its
     /// memory cannot grow to hold an empty graph.
     pub fn hold_new(&mut self, vgp: Vgp) -> Result<(), Error> {
-        if self.held.contains_key(&vgp) {
+        if self.held.has(vgp) {
             return Err(Error::Held(vgp));
         }
         let graph = Graph::init(M::default()).map_err(|error| Error::Graph {
@@ -524,7 +519,7 @@ impl<M: Memory + Default> Partitions<M> {
     fn remove_whole(&mut self, vertex: GlobalVertexId) -> Result<Effect, Error> {
         let removal = self.removal_of(vertex)?;
         // An edge leads to a vertex, so a partition with none is elsewhere.
-        if !removal.vgps().all(|vgp| self.held.contains_key(&vgp)) {
+        if !removal.vgps().all(|vgp| self.held.has(vgp)) {
             return Err(Error::Scattered(vertex));
         }
         self.remove(&removal)
@@ -636,7 +631,7 @@ impl<M: Memory + Default> Partitions<M> {
         let mut refused = BTreeSet::new();
         for (vgp, mut here) in by {
             here.retain(|(place, _)| !refused.contains(place));
-            let failed = match self.held.get_mut(&vgp) {
+            let failed = match self.held.get_mut(vgp) {
                 Some(partition) => partition.link_all(vgp, &here),
                 None => here,
             };
@@ -655,7 +650,7 @@ impl<M: Memory + Default> Partitions<M> {
             return;
         };
         for before in link.vgps().filter(|before| *before < vgp) {
-            if let Some(partition) = self.held.get_mut(&before) {
+            if let Some(partition) = self.held.get_mut(before) {
                 let _: Removed = partition.unlink(before, link.ends(), &[value]);
             }
         }
@@ -668,7 +663,7 @@ impl<M: Memory + Default> Partitions<M> {
         vgps: impl Iterator<Item = Vgp>,
         change: impl FnOnce(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let fresh: Vec<Vgp> = vgps.filter(|vgp| !self.held.contains_key(vgp)).collect();
+        let fresh: Vec<Vgp> = vgps.filter(|vgp| !self.held.has(*vgp)).collect();
         let applied = fresh
             .iter()
             .try_for_each(|&vgp| self.hold_new(vgp))
@@ -686,7 +681,7 @@ impl<M: Memory + Default> Partitions<M> {
     #[must_use]
     pub fn split_off(&mut self, at: Vgp) -> Self {
         Self {
-            held: self.held.split_off(&at),
+            held: self.held.split_off(at),
             incoming: Assembly::default(),
             arriving: Arriving::default(),
         }
@@ -696,14 +691,14 @@ impl<M: Memory + Default> Partitions<M> {
 impl<M: Memory> Default for Partitions<M> {
     fn default() -> Self {
         Self {
-            held: BTreeMap::new(),
+            held: Table::default(),
             incoming: Assembly::default(),
             arriving: Arriving::default(),
         }
     }
 }
 
-impl<M: Memory> Partitions<M> {
+impl<M: Memory + Clone> Partitions<M> {
     /// Holds `vgp`, whose graph is `graph`.
     ///
     /// # Errors
@@ -711,34 +706,34 @@ impl<M: Memory> Partitions<M> {
     /// [`Error::Held`] when it is already held, [`Error::Graph`] when a
     /// ghost's vertex cannot be read back.
     pub fn take(&mut self, vgp: Vgp, graph: Graph<M>) -> Result<(), Error> {
-        let Entry::Vacant(place) = self.held.entry(vgp) else {
+        if self.held.has(vgp) {
             return Err(Error::Held(vgp));
-        };
+        }
         let mut ghosts = Ghosts::default();
         for node in graph.nodes_with_label(GHOST) {
             if let Some(vertex) = ghosts::stands_for(&graph, vgp, node)? {
                 ghosts.insert(vertex, node);
             }
         }
-        let _: &mut Partition<M> = place.insert(Partition { graph, ghosts });
+        self.held.insert(vgp, Partition { graph, ghosts });
         Ok(())
     }
 
     /// Lets go of `vgp`, handing back its graph; `None` when it is not
     /// held.
     pub fn release(&mut self, vgp: Vgp) -> Option<Graph<M>> {
-        self.held.remove(&vgp).map(|partition| partition.graph)
+        self.held.remove(vgp).map(|partition| partition.graph)
     }
 
     /// The partitions held, ascending.
     pub fn held(&self) -> impl Iterator<Item = Vgp> + '_ {
-        self.held.keys().copied()
+        self.held.iter().map(|(vgp, _)| vgp)
     }
 
     /// `vgp`'s graph, to read; `None` when it is not held.
     #[must_use]
     pub fn graph(&self, vgp: Vgp) -> Option<&Graph<M>> {
-        self.held.get(&vgp).map(|partition| &partition.graph)
+        self.held.get(vgp).map(|partition| &partition.graph)
     }
 
     /// The vertices at the other end of `vertex`'s edges of `label` in
@@ -790,7 +785,7 @@ impl<M: Memory> Partitions<M> {
     pub fn edges_between(&self, ends: Ends) -> Result<Vec<Option<EdgeValue>>, Error> {
         let from = ends.from();
         let vgp = from.vgp();
-        let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+        let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
         partition.vertex(from)?;
         Ok(partition.values(vgp, ends))
     }
@@ -837,7 +832,7 @@ impl<M: Memory> Partitions<M> {
     pub fn read(&self, read: &GraphRead) -> Finding {
         let found = self
             .held
-            .get(&read.vgp())
+            .get(read.vgp())
             .ok_or_else(|| Error::Unheld(read.vgp()).into())
             .and_then(|partition| reads::read_in(partition.view(), read, self.ghost(read)));
         found.map_err(|unread| match unread {
@@ -861,17 +856,17 @@ impl<M: Memory> Partitions<M> {
         for run in reads.chunk_by(GraphRead::goes_with) {
             match run {
                 [GraphRead::Neighbors(first), _, ..]
-                    if let Some(partition) = self.held.get(&first.vertex().vgp()) =>
+                    if let Some(partition) = self.held.get(first.vertex().vgp()) =>
                 {
                     reads::neighbors_each(partition.view(), *first, run, &mut found);
                 }
                 [GraphRead::Edges(first), _, ..]
-                    if let Some(partition) = self.held.get(&first.vertex().vgp()) =>
+                    if let Some(partition) = self.held.get(first.vertex().vgp()) =>
                 {
                     reads::edges_each(partition.view(), *first, run, &mut found);
                 }
                 [GraphRead::Properties(first), _, ..]
-                    if let Some(partition) = self.held.get(&first.vgp()) =>
+                    if let Some(partition) = self.held.get(first.vgp()) =>
                 {
                     reads::properties_each(&partition.graph, run, &mut found);
                 }
@@ -881,6 +876,56 @@ impl<M: Memory> Partitions<M> {
         found
     }
 
+    /// Where the edges of `label` lead in `direction` from each of `vertices`:
+    /// what [`Neighbors`] finds of each, in one list. Those of one partition
+    /// one after another are read together, as [`Self::read_each`] says.
+    ///
+    /// # Errors
+    ///
+    /// Why one of them is not read, as [`Self::neighbors`] says.
+    pub fn fans(
+        &self,
+        vertices: &[GlobalVertexId],
+        label: EdgeLabel,
+        direction: Direction,
+    ) -> Result<Fans, Refusal> {
+        let mut fans = Fans::of(vertices.len());
+        for run in vertices.chunk_by(|one, other| one.vgp() == other.vgp()) {
+            let Some(vgp) = run.first().map(|vertex| vertex.vgp()) else {
+                continue;
+            };
+            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
+            reads::fans_in(partition.view(), run, (label, direction), &mut fans)?;
+        }
+        Ok(fans)
+    }
+
+    /// How many edges of `label` go in `direction` from each of `vertices`:
+    /// what [`Degree`] finds of each, read as by [`Self::fans`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fans`].
+    pub fn degrees(
+        &self,
+        vertices: &[GlobalVertexId],
+        label: EdgeLabel,
+        direction: Direction,
+    ) -> Result<Vec<u32>, Refusal> {
+        let mut degrees = Vec::with_capacity(vertices.len());
+        for run in vertices.chunk_by(|one, other| one.vgp() == other.vgp()) {
+            let Some(vgp) = run.first().map(|vertex| vertex.vgp()) else {
+                continue;
+            };
+            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
+            for vertex in run {
+                is_vertex(&partition.graph, *vertex)?;
+                degrees.push(partition.graph.degree(vertex.node(), label, direction));
+            }
+        }
+        Ok(degrees)
+    }
+
     /// The first vertices `roster` asks for that `keeps` holds of, ascending.
     pub(crate) fn list(
         &self,
@@ -888,11 +933,11 @@ impl<M: Memory> Partitions<M> {
         keeps: impl Fn(GlobalVertexId) -> bool,
     ) -> Vec<GlobalVertexId> {
         let mut listed = Vec::new();
-        for (vgp, partition) in self.held.range(roster.partitions()) {
+        for (vgp, partition) in self.held.range(&roster.partitions()) {
             if listed.len() >= roster.most() {
                 break;
             }
-            reads::list_in(&partition.graph, *vgp, roster, &keeps, &mut listed);
+            reads::list_in(&partition.graph, vgp, roster, &keeps, &mut listed);
         }
         listed
     }
@@ -900,13 +945,13 @@ impl<M: Memory> Partitions<M> {
     /// How many vertices `roster` asks for, however many it wants at most, in
     /// all of its partitions.
     pub(crate) fn count(&self, roster: &Roster) -> u64 {
-        let held = self.held.range(roster.partitions());
+        let held = self.held.range(&roster.partitions());
         let counts = held.map(|(_, partition)| reads::count_in(&partition.graph, roster.label()));
         counts.fold(0, u64::saturating_add)
     }
 
     /// Whether `vertex` is there and carries `label`, if one is asked for.
-    pub(crate) fn carries(&self, vertex: GlobalVertexId, label: Option<NodeLabel>) -> bool {
+    pub fn carries(&self, vertex: GlobalVertexId, label: Option<NodeLabel>) -> bool {
         self.node_labels(vertex)
             .is_ok_and(|labels| label.is_none_or(|label| labels.contains(&label)))
     }
@@ -918,7 +963,7 @@ impl<M: Memory> Partitions<M> {
             return Ghost::Absent;
         };
         self.held
-            .get(&read.vgp())
+            .get(read.vgp())
             .and_then(|partition| partition.ghosts.node(ends.to()))
             .map_or(Ghost::Absent, Ghost::Node)
     }
@@ -932,7 +977,7 @@ impl<M: Memory> Partitions<M> {
     /// The graph of `vertex`'s partition, and its ghosts.
     fn view_of(&self, vertex: GlobalVertexId) -> Result<View<'_, M>, Error> {
         let vgp = vertex.vgp();
-        let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+        let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
         Ok(partition.view())
     }
 
@@ -972,7 +1017,7 @@ impl<M: Memory> Partitions<M> {
         for vertex in intent.vertices() {
             let vgp = vertex.vgp();
             // A partition not held yet is one with no vertex.
-            let partition = self.held.get(&vgp).ok_or(Error::Graph {
+            let partition = self.held.get(vgp).ok_or(Error::Graph {
                 vgp,
                 source: lara_graph::Error::UnknownNode,
             })?;
@@ -992,7 +1037,7 @@ impl<M: Memory> Partitions<M> {
             .into_iter()
             .flat_map(|of| of.vgps().map(move |vgp| (of, vgp)))
         {
-            let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
             let carried = Carried::from_iter(partition.values(vgp, intent.ends()));
             let undergone = carried.undergo(alike.iter().map(EdgeIntent::act));
             undergone.map_err(|unfit| match unfit {
@@ -1042,7 +1087,7 @@ impl<M: Memory> Partitions<M> {
         for at in endings.by_vertex().filter(|at| at.is_owned()) {
             let vgp = at.vgp();
             // A partition not held yet is one with no vertex.
-            let partition = self.held.get(&vgp).ok_or(Error::Graph {
+            let partition = self.held.get(vgp).ok_or(Error::Graph {
                 vgp,
                 source: lara_graph::Error::UnknownNode,
             })?;
@@ -1057,12 +1102,12 @@ impl<M: Memory> Partitions<M> {
             let graph = |vgp| move |source| Error::Graph { vgp, source };
             let (vgp, label, of) =
                 carried.map_err(|vgp| graph(vgp)(lara_graph::Error::WrongKind))?;
-            let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
             edges::check_type(&partition.graph, label, of).map_err(graph(vgp))?;
         }
         for at in endings.by_vertex() {
             let vgp = at.vgp();
-            let partition = self.held.get(&vgp).ok_or(Error::Unheld(vgp))?;
+            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
             at.check(&partition.graph, partition.node(vgp, at.vertex()))
                 .map_err(|source| Error::Graph { vgp, source })?;
         }
@@ -1154,7 +1199,7 @@ impl<M: Memory> Partitions<M> {
             return Ok(());
         }
         // A partition not held yet is one with no vertex.
-        if !self.held.contains_key(&vertex.vgp()) {
+        if !self.held.has(vertex.vgp()) {
             return Err(Error::Graph {
                 vgp: vertex.vgp(),
                 source: lara_graph::Error::UnknownNode,
@@ -1183,7 +1228,7 @@ impl<M: Memory> Partitions<M> {
         let mut gone = Vanished::default();
         for vgp in removal.vgps() {
             // One not held yet has no ghost.
-            if let Some(partition) = self.held.get_mut(&vgp)
+            if let Some(partition) = self.held.get_mut(vgp)
                 && let Some(node) = partition.node(vgp, vertex)
             {
                 gone.add(vgp, partition.remove(vgp, vertex, node)?);
@@ -1203,7 +1248,7 @@ impl<M: Memory> Partitions<M> {
     }
 
     fn partition(&mut self, vgp: Vgp) -> Result<&mut Partition<M>, Error> {
-        self.held.get_mut(&vgp).ok_or(Error::Unheld(vgp))
+        self.held.get_mut(vgp).ok_or(Error::Unheld(vgp))
     }
 }
 

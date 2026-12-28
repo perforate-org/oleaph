@@ -5,17 +5,15 @@
 //! It is the plainest way to a right answer, and so what a faster one is
 //! held against.
 
+pub(crate) mod batch;
 mod branch;
 pub(crate) mod change;
 pub(crate) mod eval;
 pub(crate) mod facts;
 pub(crate) mod fault;
-pub(crate) mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
-pub(crate) mod known;
 mod lookup;
-pub(crate) mod wanted;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -28,14 +26,14 @@ use leaph_gql::ast::SetOp;
 use oleaph_graph::GlobalVertexId;
 
 use self::branch::Marked;
-use self::eval::Sight;
+use self::eval::known::{Known, kept};
+use self::eval::{Sight, function};
 use self::facts::Facts;
 use self::facts::changed::Changes;
 use self::fault::Fault;
-use self::known::{Known, kept};
+use self::group::wanted::{self, Wanted, last};
 use self::lookup::paged::Ahead;
 use self::lookup::{near, paged, walk};
-use self::wanted::{Wanted, last};
 use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
@@ -87,6 +85,9 @@ pub enum Broken<E> {
     /// It asks for something random where there is nothing of the kind.
     #[error("nothing random is to be had here")]
     Certain,
+    /// It takes more than it was to.
+    #[error("it takes too much")]
+    TooMuch,
 }
 
 /// `rows`, or what is to become them, unless they are too many.

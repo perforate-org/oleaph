@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 
 use oleaph_codec::Order;
+use oleaph_cow::Packed;
 
 use super::clock::Seen;
 use super::medium::is_ordered;
@@ -79,6 +80,24 @@ impl<'a, M: Keys> View<'a, M> {
         Ok(versions
             .and_then(|versions| self.shown(versions))
             .and_then(|stored| alive(stored, self.seen.moment())))
+    }
+
+    /// Has `see` see the value of each of `keys`, as [`View::get`] gives it,
+    /// with its place among them. Keys that ascend may be found together.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn get_each(
+        self,
+        keys: &Packed,
+        mut see: impl FnMut(usize, Option<&[u8]>),
+    ) -> Result<(), M::Error> {
+        self.keys.versions_each(keys, self.newest, |place, kept| {
+            let stored = kept.and_then(|history| self.shown(history));
+            let value = stored.and_then(|stored| alive(stored, self.seen.moment()));
+            see(place, value.as_deref());
+        })
     }
 
     /// The value of `key` at this version and its lifetime, alive or not.

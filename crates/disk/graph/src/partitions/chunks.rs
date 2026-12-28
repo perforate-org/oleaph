@@ -270,7 +270,7 @@ impl Partitions<SharedMemory> {
     ///
     /// When it is on its way in, or held, already.
     pub(crate) fn expect_in(&mut self, vgp: Vgp, memory: SharedMemory) -> Result<(), Error> {
-        if self.held.contains_key(&vgp) {
+        if self.held.has(vgp) {
             return Err(Error::Held(vgp));
         }
         self.arriving.put(vgp, memory).ok_or(Error::Held(vgp))
@@ -282,12 +282,12 @@ impl Partitions<SharedMemory> {
         let mut arriving = self.arriving.iter().peekable();
         std::iter::from_fn(move || {
             let first = match (held.peek(), arriving.peek()) {
-                (Some((held, _)), Some((arriving, _))) => *held <= arriving,
+                (Some((held, _)), Some((arriving, _))) => *held <= *arriving,
                 (next, _) => next.is_some(),
             };
             if first {
                 let (vgp, partition) = held.next()?;
-                Some((*vgp, LowLevel::new(&partition.graph).memory()))
+                Some((vgp, LowLevel::new(&partition.graph).memory()))
             } else {
                 arriving.next()
             }

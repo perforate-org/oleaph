@@ -11,11 +11,11 @@ use crate::catalog::mark::Mark;
 use crate::plan::{Along, Hop, Landing, Reach, Repeats, Slot, Taken, Walks};
 use crate::row::element::{Edge, Element, Walk};
 use crate::row::{Held, Row};
+use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::facts::changed::is_nowhere;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::multiplied;
-use crate::run::known::Known;
 use crate::run::{Broken, within_bounds};
 
 /// A walk that a row takes.

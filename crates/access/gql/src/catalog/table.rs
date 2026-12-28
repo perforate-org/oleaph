@@ -15,6 +15,7 @@ pub(crate) mod reference;
 pub(crate) mod rules;
 pub(crate) mod sequence;
 pub(crate) mod source;
+pub(crate) mod told;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +35,7 @@ use self::sequence::{Owner, Separate, Sequence, Sequences};
 use self::source::Source;
 use super::by::By;
 use super::fixed::Fixed;
-use super::index::Carriers;
+use super::index::{Carriers, End};
 use super::layout::{Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
@@ -197,6 +198,17 @@ pub enum Orphan {
     Holds,
     /// It goes as well.
     Goes,
+}
+
+/// Whether a query may go by what a table says of its rows, and leave out to
+/// look at them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Telling {
+    /// It may.
+    All,
+    /// It may not: the graph is of a moment before the table held, or whoever
+    /// it is for does not see all labels at the ends of its edges.
+    Some,
 }
 
 /// What each row of a table keeps under a property.
@@ -459,12 +471,16 @@ pub struct Table {
     /// The labels that an edge goes from and to, one pair of these. None
     /// for vertices.
     ends: Vec<(NodeLabel, NodeLabel)>,
+    telling: Telling,
     orphan: Orphan,
     stage: Stage,
     /// The mark of the catalog that began what it is at or, when it is
     /// settled, came through. A table that is gone may come again: whoever
     /// is still at the first one tells it from the other by this.
     since: Mark,
+    /// The mark of the catalog in which it last came to hold: a graph that says
+    /// so, or a newer one, is as it says.
+    sure: Mark,
 }
 
 impl Table {
@@ -478,9 +494,11 @@ impl Table {
             conditions: Vec::new(),
             openness: Openness::Open,
             ends: Vec::new(),
+            telling: Telling::All,
             orphan: Orphan::Holds,
             stage: Stage::Declared,
             since: Mark::NONE,
+            sure: Mark::NONE,
         }
     }
 
@@ -526,7 +544,43 @@ impl Table {
         });
         seen.ends
             .retain(|(from, to)| visible.has_nodes(*from) && visible.has_nodes(*to));
+        if seen.ends.len() < self.ends.len() {
+            seen.telling = Telling::Some;
+        }
         seen
+    }
+
+    /// It, but for what no query that only reads goes by.
+    fn for_reading(&self) -> Self {
+        let columns = self.columns.iter();
+        let needed = columns.filter(|column| column.need == Need::Required);
+        let bare = |column: &Column| column.clone().preset_to(None);
+        Self {
+            columns: needed.map(bare).collect(),
+            keys: self.primary().into_iter().cloned().collect(),
+            references: Vec::new(),
+            conditions: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The label that the vertex at `end` of each of its edges carries, if it
+    /// is one for all.
+    fn label_at(&self, end: End) -> Option<NodeLabel> {
+        if self.telling == Telling::Some {
+            return None;
+        }
+        let mut labels = self.ends.iter().map(|(from, to)| match end {
+            End::From => *from,
+            End::To => *to,
+        });
+        let label = labels.next()?;
+        labels.all(|other| other == label).then_some(label)
+    }
+
+    /// Whether rows may lack `property` still, or have it of another type.
+    fn is_changing(&self, property: PropertyId) -> bool {
+        self.is_new(property) || self.stage == Stage::Altered(property)
     }
 
     /// Its columns, in the order they were declared.
@@ -682,6 +736,7 @@ impl Table {
             Stage::Requiring => out.push(6),
         }
         out.extend_from_slice(&self.since.encode());
+        out.extend_from_slice(&self.sure.encode());
         out.push(match self.openness {
             Openness::Open => 0,
             Openness::Strict => 1,
@@ -689,6 +744,10 @@ impl Table {
         out.push(match self.orphan {
             Orphan::Holds => 0,
             Orphan::Goes => 1,
+        });
+        out.push(match self.telling {
+            Telling::All => 0,
+            Telling::Some => 1,
         });
         put_count(out, self.keys.len())?;
         self.keys.iter().try_for_each(|key| key.encode(out))?;
@@ -721,8 +780,10 @@ impl Table {
             _ => return Err(DecodeError::Invalid),
         };
         let since = Mark::read(reader)?;
+        let sure = Mark::read(reader)?;
         let openness = choice(reader, [Openness::Open, Openness::Strict])?;
         let orphan = choice(reader, [Orphan::Holds, Orphan::Goes])?;
+        let telling = choice(reader, [Telling::All, Telling::Some])?;
         let keys = (0..reader.read::<u32>()?).map(|_| Key::decode(reader));
         let keys = keys.collect::<Result<_, _>>()?;
         let references = (0..reader.read::<u32>()?).map(|_| Reference::decode(reader));
@@ -742,9 +803,11 @@ impl Table {
             conditions,
             openness,
             ends,
+            telling,
             orphan,
             stage,
             since,
+            sure,
         })
     }
 
@@ -1189,7 +1252,7 @@ impl Tables {
             Step::Require(condition) => self.require(rows, condition, (name, mark)),
             Step::Unbind(key) => self.unbind(rows, key, (name, mark)),
             Step::Leave => self.leaving(rows, (name, mark)),
-            Step::Settle(since) => self.settled(rows, (name, since)),
+            Step::Settle(begun) => self.settled(rows, begun, (name, mark)),
             Step::Remove(since) => self.without(rows, (name, since)),
         }
     }
@@ -1469,10 +1532,18 @@ impl Tables {
     }
 
     /// These, in which the table of `rows`, called `name`, holds, which it
-    /// is on its way to since `since`: they alone, when it came through.
-    fn settled(&self, rows: Rows, (name, since): (&Name, Mark)) -> Result<Self, Undeclared> {
-        let mut table = self.since(rows, (name, since))?.clone();
-        table.stage = Stage::Settled;
+    /// is on its way to since `begun`: they alone, when it came through.
+    fn settled(
+        &self,
+        rows: Rows,
+        begun: Mark,
+        (name, mark): (&Name, Mark),
+    ) -> Result<Self, Undeclared> {
+        let mut table = self.since(rows, (name, begun))?.clone();
+        if table.stage != Stage::Settled {
+            table.stage = Stage::Settled;
+            table.sure = mark;
+        }
         Ok(self.having(rows, table))
     }
 
@@ -1526,6 +1597,39 @@ impl Tables {
         }
     }
 
+    /// These, but for what no query that only reads goes by.
+    pub(super) fn for_reading(&self) -> Self {
+        let held = self.iter();
+        Self {
+            held: held
+                .map(|(rows, table)| (rows, table.for_reading()))
+                .collect(),
+            sequences: Sequences::default(),
+        }
+    }
+
+    /// These, none of which a query may go by to look at less.
+    pub(super) fn unheeded(&self) -> Self {
+        let held = self.iter().map(|(rows, table)| {
+            let unheeded = Table {
+                telling: Telling::Some,
+                ..table.clone()
+            };
+            (rows, unheeded)
+        });
+        Self {
+            held: held.collect(),
+            sequences: self.sequences.clone(),
+        }
+    }
+
+    /// Whether one of them says less than it does of a graph that all is seen
+    /// of.
+    pub(super) fn hide(&self) -> bool {
+        let mut held = self.held.values();
+        held.any(|table| table.telling == Telling::Some)
+    }
+
     /// These, as they are to whoever sees what is `visible`, and may change what
     /// is `writable`.
     pub(super) fn seen(&self, visible: &Visible, writable: Option<&Writable>) -> Self {
@@ -1557,7 +1661,7 @@ impl Tables {
     }
 
     /// Appends `count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
-    /// since u64 | openness u8 | orphan u8 | keys u32 (name | rank u8 | by)* |
+    /// since u64 | sure u64 | openness u8 | orphan u8 | telling u8 | keys u32 (name | rank u8 | by)* |
     /// references u32 (reference)* | conditions u32 (condition)* |
     /// ends u32 (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
     /// storage u8 | has_preset u8 (preset)?)*)* | sequences`, the rows ascending.

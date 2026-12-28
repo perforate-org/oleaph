@@ -15,7 +15,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
-use oleaph_gql::{Carried, Fragment, Mark, Page, Stretch, Uuids};
+use oleaph_gql::{Carried, Fragment, Mark, Page, Question, Stretch, Uuids};
 use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
@@ -449,6 +449,38 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         Ok(carried.into_iter().collect())
     }
 
+    /// What the shard that holds all of the space makes of `question`;
+    /// `None` when none holds it all.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn answer(&self, question: &Question) -> Result<Option<Carried>, Error> {
+        let bytes = question
+            .encode()
+            .map_err(|error| Error::Failed(error.to_string()))?;
+        let mut pauses = pauses();
+        while let Some(shard) = self.alone() {
+            let look = Look::Query(bytes.clone());
+            let round = self.round(vec![(shard, vec![((), look)])]).await?;
+            if let Some(((), sight)) = round.found.first() {
+                return rows(sight).map(Some);
+            }
+            self.pause(&mut pauses, round.waits.unwrap_or_else(unfit))
+                .await?;
+        }
+        Ok(None)
+    }
+
+    /// The shard that holds all of the space's graph, if one does.
+    fn alone(&self) -> Option<ShardId> {
+        let runs = self.direct.shards.partitions(self.space);
+        let [(run, shard)] = runs.as_slice() else {
+            return None;
+        };
+        (*run == Self::roster(None).partitions()).then_some(*shard)
+    }
+
     /// `fragments`, each cut to the rows that one shard takes on, at most
     /// [`MOST_LATEST`] of them: a call for each.
     fn fragments(&self, fragments: Vec<Fragment>) -> Result<Vec<(ShardId, Part<Fragment>)>, Error> {
@@ -619,7 +651,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             }
             Look::Value(key) | Look::Start(key) => self.direct.locate(self.space, key),
             Look::Sweep(window) => self.direct.locate(self.space, window.span().start()),
-            Look::Rows(_) | Look::Walk(_) | Look::Common(_) => Err(unfit()),
+            Look::Rows(_) | Look::Walk(_) | Look::Common(_) | Look::Query(_) => Err(unfit()),
         }
     }
 

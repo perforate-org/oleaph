@@ -3,7 +3,7 @@
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Carried, Fragment, Graph, Listing, Page, Paged, Parted, RecordOf, Stretch, Uuids,
+    Carried, Fragment, Graph, Listing, Page, Paged, Parted, Question, RecordOf, Stretch, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::SpaceId;
@@ -69,5 +69,9 @@ impl<S: Shards> Graph for Moment<'_, S> {
 impl<S: Shards> Parted for Moment<'_, S> {
     async fn carry(&self, fragment: Fragment) -> Result<Carried, Error> {
         self.0.carry(fragment).await
+    }
+
+    async fn answer(&self, question: Question) -> Result<Option<Carried>, Error> {
+        self.0.answer(&question).await
     }
 }

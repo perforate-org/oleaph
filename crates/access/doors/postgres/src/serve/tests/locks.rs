@@ -193,6 +193,8 @@ fn who_waits_too_long_is_told_so() {
         follow(&mut other, &script).await;
 
         other.send(Asks::default().query(wait)).await;
+        // Only what runs already can be stopped.
+        SimRuntime::sleep(Duration::from_secs(3)).await;
         let mut third = Client::dialed(server);
         third.cancel(other.key()).await;
         assert_eq!(other.until(b'Z').await, "error 57014, idle");

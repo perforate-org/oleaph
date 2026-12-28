@@ -3,11 +3,11 @@
 use std::error::Error;
 use std::future::{Future, ready};
 
-use lara_graph::{EdgeLabel, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Beside, edge_record_key};
-use oleaph_graph::{Ask, Ends, GlobalVertexId, Refusal, Vgp};
+use oleaph_graph::{Ask, Degree, Ends, Fans, GlobalVertexId, Neighbors, NodeLabels, Refusal, Vgp};
 
 use crate::catalog::bond::{Bond, Numbered, node_of};
 use crate::catalog::index::entry::Stretch;
@@ -202,6 +202,76 @@ pub trait Graph: Sync {
         &self,
         asks: &[A],
     ) -> impl Future<Output = Result<Finds<A>, Self::Error>> + Send;
+
+    /// Where the edges that the graph has under `label` lead in `direction`
+    /// from each of `vertices`; `None` when one of them is not read.
+    fn fans(
+        &self,
+        vertices: &[GlobalVertexId],
+        label: EdgeLabel,
+        direction: Direction,
+    ) -> impl Future<Output = Result<Option<Fans>, Self::Error>> + Send {
+        async move {
+            let asks = vertices.iter();
+            let asks = asks.map(|vertex| Neighbors::new(*vertex, label, direction));
+            let asks: Vec<_> = asks.collect();
+            let mut fans = Fans::of(asks.len());
+            for others in self.read(&asks).await? {
+                let Ok(others) = others else {
+                    return Ok(None);
+                };
+                fans.push(others);
+            }
+            Ok(Some(fans))
+        }
+    }
+
+    /// How many edges the graph has under `label` in `direction` from each of
+    /// `vertices`; `None` when one of them is not read.
+    fn degrees(
+        &self,
+        vertices: &[GlobalVertexId],
+        label: EdgeLabel,
+        direction: Direction,
+    ) -> impl Future<Output = Result<Option<Vec<u32>>, Self::Error>> + Send {
+        async move {
+            let asks = vertices.iter();
+            let asks = asks.map(|vertex| Neighbors::new(*vertex, label, direction));
+            let asks: Vec<_> = asks.map(Degree::new).collect();
+            let degrees = self.read(&asks).await?.into_iter();
+            Ok(degrees.map(Result::ok).collect())
+        }
+    }
+
+    /// Whether each of `vertices` carries `label`; `None` when one of them is
+    /// not read.
+    fn labeled(
+        &self,
+        vertices: &[GlobalVertexId],
+        label: NodeLabel,
+    ) -> impl Future<Output = Result<Option<Vec<bool>>, Self::Error>> + Send {
+        async move {
+            let asks: Vec<_> = vertices.iter().copied().map(NodeLabels::new).collect();
+            let labels = self.read(&asks).await?.into_iter();
+            let carries = labels.map(|labels| Some(labels.ok()?.contains(&label)));
+            Ok(carries.collect())
+        }
+    }
+
+    /// Has `see` see what each of `records` holds, with its place among them.
+    fn see_records(
+        &self,
+        records: &[RecordOf],
+        mut see: impl FnMut(usize, Option<&[u8]>) + Send,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        async move {
+            let held = self.records(records).await?;
+            for (place, held) in held.iter().enumerate() {
+                see(place, held.as_deref());
+            }
+            Ok(())
+        }
+    }
 
     /// What each of `records` holds, in their order.
     fn records(

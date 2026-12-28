@@ -11,6 +11,7 @@ mod queries;
 mod ranges;
 mod rows;
 mod walk;
+mod whole;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;

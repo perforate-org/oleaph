@@ -6,7 +6,7 @@ use std::convert::Infallible;
 use std::ops::Bound;
 
 use oleaph_codec::Order;
-use oleaph_cow::{CowMap, HEAD, Keep, Lent, Pack, Parts, Weigh, Weight};
+use oleaph_cow::{CowMap, HEAD, Keep, Lent, Pack, Packed, Parts, Weigh, Weight};
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
@@ -69,6 +69,25 @@ pub trait Keys: Sync {
     ///
     /// When it cannot read them.
     fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, Self::Error>;
+
+    /// Has `see` see the versions of each of `keys`, as [`Keys::versions`]
+    /// gives them, with its place among them. Keys that ascend may be found
+    /// together.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read them.
+    fn versions_each<'a>(
+        &'a self,
+        keys: &Packed,
+        newest: Version,
+        mut see: impl FnMut(usize, Option<History<'a>>),
+    ) -> Result<(), Self::Error> {
+        for (place, key) in keys.iter().enumerate() {
+            see(place, self.versions(key, newest)?);
+        }
+        Ok(())
+    }
 
     /// Its keys between `start` and `end`, none of their versions newer
     /// than `newest`. An empty or reversed range yields nothing.
@@ -435,6 +454,17 @@ impl Keys for Memory {
 
     fn versions(&self, key: &[u8], _: Version) -> Result<Option<History<'_>>, Infallible> {
         Ok(self.0.get(key).map(History::from))
+    }
+
+    fn versions_each<'a>(
+        &'a self,
+        keys: &Packed,
+        _: Version,
+        mut see: impl FnMut(usize, Option<History<'a>>),
+    ) -> Result<(), Infallible> {
+        self.0
+            .each(keys, |place, kept| see(place, kept.map(History::from)));
+        Ok(())
     }
 
     fn walk<'a>(

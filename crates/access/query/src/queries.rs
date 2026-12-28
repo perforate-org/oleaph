@@ -24,7 +24,7 @@ use oleaph_storage::{Deadline, Delivery};
 pub(crate) use self::access::{Access, told};
 pub(crate) use self::edits::{Editor, Fitted, edits, unlearned};
 pub(crate) use self::hand::Hand;
-use self::sight::{Sight, When};
+use self::sight::{Sight, Tables, When};
 use crate::asker::Asker;
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
@@ -416,8 +416,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut catalog = self.access.latest(space);
         let mut grants = self.access.last_granted(space);
         let mut is_newest = false;
+        let mut tables = Tables::Heeded;
         for _ in 0..TRIES {
-            let sight = Sight::of(self.access.asker(), &grants, Arc::clone(&catalog));
+            let sight = Sight::of(self.access.asker(), &grants, tables.of(&catalog));
             let query = Query::new(parsed, sight.names(), parameters);
             // One that is refused may be right by what was declared since. A
             // name that is unknown may be the field of a record or one that
@@ -492,8 +493,14 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                     || !query.as_ref().is_ok_and(holds));
             if is_other {
                 catalog = newest;
-            } else if when != When::Now || !answer.as_ref().is_err_and(is_unsettled) {
-                return answer;
+                continue;
+            }
+            match answer.transpose() {
+                Some(answer) if when != When::Now || !answer.as_ref().is_err_and(is_unsettled) => {
+                    return answer;
+                }
+                Some(_) => {}
+                None => tables = Tables::Unheeded,
             }
         }
         Err(Broken::Unread(Contended).into())
@@ -514,28 +521,40 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     }
 
     /// The answer of `graph`, that of `space`, to `query`, for whoever has
-    /// `sight` of it.
+    /// `sight` of it. None if the query heeds tables which did not hold yet at the
+    /// moment that the graph is of, or it may have failed for that.
     async fn run(
         &self,
         (space, graph): (SpaceId, Moment<'_, S>),
         query: &Query,
         sight: &Sight<'_>,
-    ) -> Result<Answer, Unanswered> {
-        match sight {
+    ) -> Result<Option<Answer>, Unanswered> {
+        let answer = match sight {
             Sight::Whole(_) => {
-                let found = Box::pin(query.spread(&graph)).await?;
-                Box::pin(self.tell(space, found, sight)).await
+                let answer = async {
+                    let found = Box::pin(query.spread(&graph)).await?;
+                    let is_sure = query.is_sure(found.mark());
+                    let answer = Box::pin(self.tell(space, found, sight)).await?;
+                    Ok(is_sure.then_some(answer))
+                };
+                answer.await
             }
             Sight::Part(_, view) => {
                 let graph = Viewed::new(view, &graph);
                 let answer = async {
                     let found = Box::pin(query.spread(&graph)).await?;
-                    Box::pin(self.tell(space, found, sight)).await
+                    let is_sure = query.is_sure(found.mark());
+                    let answer = Box::pin(self.tell(space, found, sight)).await?;
+                    Ok(is_sure.then_some(answer))
                 };
                 let answer = answer.await;
                 graph.sure()?;
                 answer
             }
+        };
+        match answer {
+            Err(Unanswered::Broken(Broken::Fault(_))) if query.heeds() => Ok(None),
+            answer => answer,
         }
     }
 

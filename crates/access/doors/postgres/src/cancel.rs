@@ -69,10 +69,19 @@ impl Entry {
     {
         tokio::select! {
             done = work => Ok(done?),
-            () = self.stop.notified() => {
-                let said = "canceling statement due to user request";
-                Err(Refusal::new(State::Canceled, said))
-            }
+            why = self.stopped() => Err(why),
+        }
+    }
+
+    /// Comes once someone stops it after this was called, also between two
+    /// polls: work that may not be dropped at any point looks at it wherever
+    /// it may be.
+    pub(crate) fn stopped(&self) -> impl Future<Output = Refusal> + '_ {
+        let stopped = self.stop.notified();
+        async move {
+            stopped.await;
+            let said = "canceling statement due to user request";
+            Refusal::new(State::Canceled, said)
         }
     }
 }
@@ -120,6 +129,11 @@ mod tests {
         let next = one.unless_stopped(ready(Ok::<_, Refusal>(1)));
         assert_eq!(next.now_or_never(), Some(Ok(1)));
         drop(waits);
+        // Nor is it lost when nobody looks at the time.
+        let stopped = one.stopped();
+        running.stop(one.key());
+        assert!(stopped.now_or_never().is_some());
+        assert!(one.stopped().now_or_never().is_none());
         drop((one, two));
         assert!(running.0.lock().is_empty());
     }

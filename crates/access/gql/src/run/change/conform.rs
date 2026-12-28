@@ -14,9 +14,9 @@ use crate::plan::{Along, Taken};
 use crate::row::element::Edge;
 use crate::run::Broken;
 use crate::run::eval::Sight;
+use crate::run::eval::known::Known;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 
 /// Takes away the edges that go with an end that left its table, and refuses
 /// what else does not keep to a table, of all that was written since the
@@ -42,8 +42,10 @@ pub(in crate::run) async fn conform<G: Graph>(
         .await?;
     let added = known.facts_mut().added();
     let keeps = |sight: &Sight<'_>| {
-        let mut added = added.iter();
-        added.try_for_each(|edge| Ok(joins(sight, *edge)??))
+        let added = added.iter().map(|edge| Ok(joins(sight, *edge)??));
+        // Every edge has its turn, also after one that seems not to join: all
+        // that is not known yet is then read at once.
+        added.fold(Ok(()), |kept: Result<(), Fault>, one| kept.and(one))
     };
     known.settle(keeps).await
 }

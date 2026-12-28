@@ -11,8 +11,8 @@
 use criterion as _;
 use oleaph_itf as _;
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decision, Draft, KvState, Lifetime, Outcome, Outline, Part,
-    Prepare, Primary, Retention, SpaceId, Sure as _, TxnId, Unsettled, Version, WriteBatch,
+    Abort, Command, Deadline, Decide, Decision, Draft, KeyRow, KvState, Lifetime, Outcome, Outline,
+    Part, Prepare, Primary, Retention, SpaceId, Sure as _, TxnId, Unsettled, Version, WriteBatch,
 };
 use proptest::prelude::*;
 use tempfile as _;
@@ -56,7 +56,19 @@ impl Shard {
 
     fn as_of(&self, at: u64, key: &str) -> Option<String> {
         let view = self.state.as_of(moment(at)).unwrap();
-        let value = view.get(key.as_bytes()).sure()?;
+        let value = view.get(key.as_bytes()).sure();
+        let mut keys = KeyRow::new();
+        for key in ["", key, key, "~"] {
+            keys.push(key.as_bytes());
+        }
+        let mut together = vec![None; keys.len()];
+        view.get_each(&keys, |place, found| {
+            together[place] = found.map(<[u8]>::to_vec);
+        })
+        .sure();
+        let alone = value.as_deref().map(<[u8]>::to_vec);
+        assert_eq!(together[1..], [alone.clone(), alone, None], "{key}");
+        let value = value?;
         Some(String::from_utf8(value.into_owned()).unwrap())
     }
 }

@@ -11,16 +11,22 @@
 
 use std::collections::BTreeSet;
 
+use lara_graph::NodeLabel;
 use leaph_gql::ast::AggregateFunc;
 
 use super::early::{mentions, reads};
 use super::expr::{Expr, Fold};
-use super::{Along, Hop, Landing, Reach, Repeats, Slot, Step, Taken};
+use super::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
+use crate::catalog::Catalog;
+use crate::catalog::index::End;
 
 /// `steps`, with a [`Step::Alike`] before each that makes many rows of one
 /// where rows may be alike by then, if what looks at all of them in the end
 /// takes one for several.
-pub(super) fn narrow(steps: Vec<Step>) -> Vec<Step> {
+///
+/// What the tables of `catalog` say of the ends of edges has a row for each
+/// vertex that some come to, where they were gone through one by one.
+pub(super) fn narrow(steps: Vec<Step>, catalog: &Catalog) -> Vec<Step> {
     let mut mentioned = BTreeSet::new();
     let mut out = Vec::with_capacity(steps.len());
     let mut run = Vec::new();
@@ -36,7 +42,7 @@ pub(super) fn narrow(steps: Vec<Step>) -> Vec<Step> {
             let fresh = mentioned.last().map_or(Slot::FIRST, |last| last.next());
             let _is_new = mentioned.insert(fresh);
             *times = fresh;
-            out.extend(narrowed(run, Some(fresh)));
+            out.extend(narrowed(turned(run, catalog), Some(fresh)));
         } else if matches!(step, Step::Project(_, Repeats::Dropped)) {
             out.extend(narrowed(run, None));
         } else {
@@ -117,6 +123,53 @@ fn is_unread(hop: &Hop, live: &BTreeSet<Slot>) -> bool {
         && hop.edge.is_none_or(is_unread)
 }
 
+/// `run`, whose rows are taken one for several with how many they are, where a
+/// hop from every vertex of a table comes to others of it, and no later step
+/// reads which it left: it is then taken from these others backwards, each
+/// of which is there once, with how many there are to it.
+fn turned(mut run: Vec<Step>, catalog: &Catalog) -> Vec<Step> {
+    let live = live(&mut run);
+    for at in 0..run.len() {
+        let next = at.saturating_add(1);
+        let Some([first, second]) = run.get_mut(at..next.saturating_add(1)) else {
+            break;
+        };
+        let after = live.get(next.saturating_add(1)).and_then(Option::as_ref);
+        if let (Step::Scan(from, Listed::With(label)), Step::Hop(hop), Some(after)) =
+            (&mut *first, &mut *second, after)
+            && let Some(back) = backwards(hop, (*from, *label), catalog)
+            && after.contains(&back.from)
+            && is_unread(&back, after)
+        {
+            *from = back.from;
+            *hop = back;
+        }
+    }
+    run
+}
+
+/// `hop`, from every vertex of `label` in the place `from`, as it is from where
+/// it leads, if that is every vertex of the label that it leads to.
+fn backwards(hop: &Hop, (from, label): (Slot, NodeLabel), catalog: &Catalog) -> Option<Hop> {
+    let (Taken::Of(edges), Landing::Fill(to)) = (&hop.taken, hop.to) else {
+        return None;
+    };
+    let along = match hop.along {
+        Along::Out => Along::In,
+        Along::In => Along::Out,
+        Along::Either | Along::Neither => return None,
+    };
+    let is_within = [End::From, End::To]
+        .into_iter()
+        .all(|end| catalog.label_at(*edges, end) == Some(label));
+    (is_within && hop.from == from).then(|| Hop {
+        from: to,
+        to: Landing::Fill(from),
+        along,
+        ..hop.clone()
+    })
+}
+
 /// `run`, whose rows are taken one for several with how many they are in
 /// `times`.
 fn narrowed(mut run: Vec<Step>, times: Option<Slot>) -> Vec<Step> {
@@ -143,6 +196,16 @@ fn narrowed(mut run: Vec<Step>, times: Option<Slot>) -> Vec<Step> {
         out.push(step);
     }
     out
+}
+
+/// The places that `steps` read of the rows before them; `None` when all may
+/// be.
+pub(crate) fn live_after(steps: &[Step]) -> Option<BTreeSet<Slot>> {
+    let ends = steps
+        .iter()
+        .position(|step| matches!(step, Step::Project(..)))?;
+    let mut steps: Vec<_> = steps.iter().take(ends.saturating_add(1)).cloned().collect();
+    live(&mut steps).into_iter().next().flatten()
 }
 
 /// The places that are read from each step of `run` on; `None` when all
@@ -228,11 +291,17 @@ mod tests {
     use lara_graph::EdgeLabel;
     use leaph_gql::ast::AggregateFunc;
 
-    use super::{counting_rows, narrow};
+    use super::counting_rows;
+    use crate::catalog::Catalog;
     use crate::plan::expr::{Expr, Fold};
     use crate::plan::{
         Along, Branch, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken, Walks,
     };
+
+    /// As [`super::narrow`], of a graph without tables.
+    fn narrow(steps: Vec<Step>) -> Vec<Step> {
+        super::narrow(steps, &Catalog::default())
+    }
 
     /// The place `at`.
     fn slot(at: usize) -> Slot {

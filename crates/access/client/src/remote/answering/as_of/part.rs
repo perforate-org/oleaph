@@ -3,11 +3,14 @@
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
-use oleaph_gql::{Page, Stretch};
-use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
-use oleaph_shard::{Reading, Shard};
-use oleaph_storage::group::{holds_partition, holds_partitions};
-use oleaph_storage::{Deadline, End, KeyValue, Keys, Limit, Span, Unsettled, Version, Window};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use oleaph_gql::{Mark, Page, RecordOf, Stretch};
+use oleaph_graph::{Ask, Fans, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
+use oleaph_shard::{Reading, Shard, Source};
+use oleaph_storage::group::{holds_partition, holds_partitions, roster};
+use oleaph_storage::{
+    Deadline, End, KeyRow, KeyValue, Keys, Limit, Order, Span, Unsettled, Version, Window,
+};
 
 use super::sweep::sweep;
 use crate::remote::Swept;
@@ -24,6 +27,9 @@ pub(super) enum Unread<E> {
     /// The medium of its keys failed.
     #[error(transparent)]
     Medium(E),
+    /// It is more than the shard is to read at once.
+    #[error("it is too much to read at once")]
+    TooMuch,
 }
 
 impl<E> From<Unsettled> for Unread<E> {
@@ -53,6 +59,11 @@ impl<'s, M: Keys> Part<'s, M> {
         self.state.shard()
     }
 
+    /// What it reads.
+    pub(super) const fn source(&self) -> Source {
+        self.state.source()
+    }
+
     /// The last version of which the moment sees all.
     pub(super) fn version(&self) -> Result<Version, Unread<M::Error>> {
         Ok(self.state.as_of(self.moment)?.at())
@@ -72,6 +83,11 @@ impl<'s, M: Keys> Part<'s, M> {
     /// Whether the shard holds each of `partitions`.
     pub(super) fn holds_all(&self, partitions: &RangeInclusive<Vgp>) -> bool {
         holds_partitions(self.state.shard().keys(), partitions)
+    }
+
+    /// Whether the shard holds all of the space's graph and its indexes.
+    pub(super) fn holds_graph(&self) -> bool {
+        self.holds_all(&roster(None).partitions()) && self.holds_key(&Mark::read_key())
     }
 
     /// Whether the shard holds `key`.
@@ -98,6 +114,49 @@ impl<'s, M: Keys> Part<'s, M> {
         found.collect()
     }
 
+    /// Where the edges under `label` lead in `direction` from each of
+    /// `vertices`; `None` when one of them is not read.
+    pub(super) fn fans(
+        &self,
+        vertices: &[GlobalVertexId],
+        along: (EdgeLabel, Direction),
+    ) -> Result<Option<Fans>, Unread<M::Error>> {
+        Ok(self.state.fans_as_of(self.moment, vertices, along)?.ok())
+    }
+
+    /// How many edges under `label` go in `direction` from each of `vertices`;
+    /// `None` when one of them is not read.
+    pub(super) fn degrees(
+        &self,
+        vertices: &[GlobalVertexId],
+        along: (EdgeLabel, Direction),
+    ) -> Result<Option<Vec<u32>>, Unread<M::Error>> {
+        Ok(self.state.degrees_as_of(self.moment, vertices, along)?.ok())
+    }
+
+    /// Whether each of `vertices` was there and carried `label`.
+    pub(super) fn labeled(
+        &self,
+        vertices: &[GlobalVertexId],
+        label: NodeLabel,
+    ) -> Result<Vec<bool>, Unread<M::Error>> {
+        Ok(self.state.carry_as_of(self.moment, vertices, label)?)
+    }
+
+    /// Has `see` see what each of `records` held, with its place among them.
+    pub(super) fn see_records(
+        &self,
+        records: &[RecordOf],
+        see: impl FnMut(usize, Option<&[u8]>),
+    ) -> Result<(), Unread<M::Error>> {
+        let view = self.state.as_of(self.moment)?;
+        let mut keys = KeyRow::new();
+        for record in records {
+            keys.push(&record.key());
+        }
+        view.get_each(&keys, see).map_err(Unread::Medium)
+    }
+
     /// The vertices that `roster` lists.
     pub(super) fn list(&self, roster: &Roster) -> Result<Vec<GlobalVertexId>, Unread<M::Error>> {
         Ok(self.state.vertices_as_of(self.moment, roster)?)
@@ -117,11 +176,22 @@ impl<'s, M: Keys> Part<'s, M> {
 
     /// The entries where `page` is, all of which the shard holds.
     pub(super) fn entries(&self, page: &Page) -> Result<Vec<KeyValue>, Unread<M::Error>> {
-        let Stretch { start, end, .. } = &page.stretch;
+        self.within(&page.stretch, page.order, page.most.into())
+    }
+
+    /// The first `most` entries of `stretch` in `order`, all of which the
+    /// shard holds.
+    pub(super) fn within(
+        &self,
+        stretch: &Stretch,
+        order: Order,
+        most: u64,
+    ) -> Result<Vec<KeyValue>, Unread<M::Error>> {
+        let Stretch { start, end, .. } = stretch;
         let Some(span) = Span::new(start.clone(), End::Before(end.clone())) else {
             return Ok(Vec::new());
         };
-        let window = Window::new(span, page.order, Limit::entries(page.most.into()));
+        let window = Window::new(span, order, Limit::entries(most));
         let view = self.state.as_of(self.moment)?;
         let entries = view.window(&window).map(|entry| {
             let (key, value) = entry.map_err(Unread::Medium)?;

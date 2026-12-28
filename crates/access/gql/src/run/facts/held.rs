@@ -195,13 +195,13 @@ impl Properties {
     }
 
     /// The columns that a value of `property` may be in.
-    fn columns_of(&self, property: PropertyId) -> impl Iterator<Item = AnyProperty> {
+    pub(super) fn columns_of(&self, property: PropertyId) -> impl Iterator<Item = AnyProperty> {
         self.layouts.columns_of(property)
     }
 
     /// The property that `cell` is of, and its value, if there is such a
     /// column.
-    fn read(&self, cell: &Cell) -> Option<(PropertyId, Vec<u8>)> {
+    pub(super) fn read(&self, cell: &Cell) -> Option<(PropertyId, Vec<u8>)> {
         self.layouts.read(cell)
     }
 
@@ -222,7 +222,7 @@ impl Properties {
     }
 
     /// `partition` is marked `mark`.
-    fn mark(&mut self, partition: Vgp, mark: Mark) -> Result<(), Fault> {
+    pub(super) fn mark(&mut self, partition: Vgp, mark: Mark) -> Result<(), Fault> {
         if self.are_older(mark) {
             return Err(Fault::Unlaid);
         }
@@ -247,17 +247,23 @@ impl Properties {
                 }
                 whole.ok_or(Fault::Unlaid)?
             }
-            Owner::Edge(edge) => match edge.packed() {
-                Some(number) => {
-                    let layout = self.layouts.get(edge.label());
-                    let record = layout.and_then(|layout| layout.unpack(number));
-                    record.ok_or(Fault::Unlaid)?
-                }
+            Owner::Edge(edge) => match self.unpacked(edge)? {
+                Some(record) => record,
                 None => kept(bytes)?,
             },
         };
         self.write(owner, whole);
         Ok(())
+    }
+
+    /// What `edge` has with it, if it has its properties there.
+    pub(super) fn unpacked(&self, edge: Edge) -> Result<Option<Record>, Fault> {
+        let Some(number) = edge.packed() else {
+            return Ok(None);
+        };
+        let layout = self.layouts.get(edge.label());
+        let record = layout.and_then(|layout| layout.unpack(number));
+        record.map(Some).ok_or(Fault::Unlaid)
     }
 
     /// The columns for `property` have nothing of `vertex`, unless
@@ -362,7 +368,7 @@ impl Read {
             Distance::Near => Default::default(),
         };
         let unsure = asked.vertices.iter().chain(&absent).copied();
-        let pages = unmarked(unsure, known);
+        let pages = unmarked(unsure.map(GlobalVertexId::vgp), known);
         let vertices = asked.vertices.iter().chain(&rests).copied();
         let edges = asked.edges.iter().map(|(_, record)| *record);
         let records: Vec<_> = vertices.map(RecordOf::vertex).chain(edges).collect();
@@ -461,7 +467,8 @@ impl Read {
             let held = graph.records(&records).await.map_err(Broken::Unread)?;
             self.add_rests(rests, held)?;
         }
-        let pages = unmarked(self.absent(known).into_iter(), known);
+        let absent = self.absent(known).into_iter();
+        let pages = unmarked(absent.map(GlobalVertexId::vgp), known);
         if !pages.is_empty() {
             let marks = graph.paged(&pages).await.map_err(Broken::Unread)?;
             self.marked(&pages, marks);
@@ -610,10 +617,8 @@ pub(crate) fn place(owner: Owner) -> Option<RecordOf> {
     }
 }
 
-/// What reads the marks of the partitions of `vertices`, but for those that are
-/// `known`.
-fn unmarked(vertices: impl Iterator<Item = GlobalVertexId>, known: &Properties) -> Vec<Page> {
-    let partitions = vertices.map(GlobalVertexId::vgp);
+/// What reads the marks of `partitions`, but for those that are `known`.
+pub(super) fn unmarked(partitions: impl Iterator<Item = Vgp>, known: &Properties) -> Vec<Page> {
     let unmarked: BTreeSet<_> = partitions.filter(|one| !known.is_marked(*one)).collect();
     unmarked.into_iter().map(Page::nothing).collect()
 }

@@ -3,6 +3,7 @@
 pub(crate) mod asked;
 mod defined;
 mod edited;
+mod gathered;
 mod within;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +27,8 @@ use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, Found, GlobalVertexId, GraphRead,
     Neighbors, NodeLabels, Partitions, PropertiesOf, PropertyValue, Refusal, SharedMemory, Vgp,
 };
+
+pub(crate) use self::gathered::Gathered;
 
 /// The partitions of the nodes, one after another.
 const PARTITIONS: [u16; 4] = [1, 9, 2, 10];
@@ -601,7 +604,14 @@ impl Held {
         let viewed = Viewed::new(&view, self);
         let answered = async { query.spread(&viewed).await?.answer(view.catalog()).await };
         let answered = answered.now_or_never().unwrap();
-        viewed.sure()?;
+        let sure = viewed.sure();
+        let all = Gathered(self);
+        let viewed = Viewed::new(&view, &all);
+        let together = async { query.spread(&viewed).await?.answer(view.catalog()).await };
+        let together = self.uncounted(|| together.now_or_never().unwrap());
+        assert_eq!(viewed.sure().is_ok(), sure.is_ok());
+        sure?;
+        alike(&query, &answered, &together);
         named(answered?)
     }
 
@@ -614,10 +624,75 @@ impl Held {
         self.asked_apart(&Query::new(&Parsed::gql(text)?, &self.catalog, parameters)?)
     }
 
-    /// The answer to `query`, made by two shards.
+    /// The answer to `text`, made by one shard that holds all.
+    pub(crate) fn gathered(
+        &self,
+        text: &str,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Failed> {
+        let query = Query::new(&Parsed::gql(text)?, &self.catalog, parameters)?;
+        let all = Gathered(self);
+        let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
+        named(answered.now_or_never().unwrap()?)
+    }
+
+    /// What `work` comes to, which nothing here counts.
+    fn uncounted<T>(&self, work: impl FnOnce() -> T) -> T {
+        let counts = [
+            &self.trips,
+            &self.fetched,
+            &self.looks,
+            &self.found,
+            &self.scans,
+            &self.sides,
+            &self.ends,
+        ];
+        let before = counts.map(|count| count.load(Ordering::Relaxed));
+        let done = work();
+        for (count, before) in counts.into_iter().zip(before) {
+            count.store(before, Ordering::Relaxed);
+        }
+        done
+    }
+
+    /// The answer to `query`, made by two shards: one that holds all makes the
+    /// same.
     fn asked_apart(&self, query: &Query) -> Result<Answer, Failed> {
         let answered = async { query.spread(self).await?.answer(&self.catalog).await };
-        named(answered.now_or_never().unwrap()?)
+        let apart = answered.now_or_never().unwrap();
+        let all = Gathered(self);
+        let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
+        let together = self.uncounted(|| answered.now_or_never().unwrap());
+        if self.turns > 0 {
+            alike(query, &apart, &together);
+        }
+        named(apart?)
+    }
+}
+
+/// Fails unless `one` and `other` answer `query` alike, but for the order
+/// of rows that may come in any.
+fn alike(
+    query: &Query,
+    one: &Result<Answered, Broken<Infallible>>,
+    other: &Result<Answered, Broken<Infallible>>,
+) {
+    let rows = |answered: &Result<Answered, Broken<Infallible>>| match answered {
+        Ok(Answered::Named(answer) | Answered::Numbered(answer)) => {
+            let rows = answer.rows().iter().map(|row| format!("{row:?}"));
+            let mut rows: Vec<_> = rows.collect();
+            rows.sort();
+            Ok(rows)
+        }
+        Err(broken) => Err(broken.to_string()),
+    };
+    let (one, other) = (rows(one), rows(other));
+    // Which rows are the first may be told by no order.
+    let is_cut = ["LIMIT", "OFFSET", "FETCH"];
+    if is_cut.iter().any(|cut| format!("{query:?}").contains(cut)) {
+        assert_eq!(one.map(|rows| rows.len()), other.map(|rows| rows.len()));
+    } else {
+        assert_eq!(one, other, "{query:?}");
     }
 }
 

@@ -2,6 +2,7 @@
 
 pub(super) mod joined;
 mod sets;
+pub(crate) mod wanted;
 pub(super) mod window;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -14,8 +15,8 @@ use leaph_gql::{GroupKey, Value, hash_value_for_join};
 use leaph_gql_eval::aggregate::{Accumulator, Duplicates, Operands};
 
 use super::eval::Sight;
+use super::eval::function::known;
 use super::fault::Fault;
-use super::function::known;
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::{Repeats, Sets, Slot};
 use crate::row::{Held, Row};
@@ -23,7 +24,7 @@ use crate::row::{Held, Row};
 /// The very values that a row holds, of which one row can stand for all with
 /// the same: 5 and 5.0 are two, though they are in one group.
 #[derive(Debug, Clone, PartialEq)]
-struct Key(Vec<Held>);
+pub(super) struct Key(Vec<Held>);
 
 impl Eq for Key {}
 
@@ -39,6 +40,11 @@ impl Hash for Key {
 }
 
 impl Key {
+    /// That of a row that holds `held` where it matters.
+    pub(super) const fn new(held: Vec<Held>) -> Self {
+        Self(held)
+    }
+
     /// What `row` holds in `slots`.
     fn of(slots: &[Slot], row: &Row) -> Self {
         Self(slots.iter().map(|slot| row.held(*slot).clone()).collect())

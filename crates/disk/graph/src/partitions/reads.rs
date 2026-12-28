@@ -1,12 +1,17 @@
 //! A read of a vertex, from its partition's graph: what a replica runs on
 //! its own pages, and a client on those it is shown.
 
+pub(crate) mod answer;
+pub(crate) mod fans;
+pub(crate) mod past;
+
 use std::ops::ControlFlow;
 
 use lara_graph::low_level::{LowLevel, NodeState};
 use lara_graph::memory::{Memory, PAGE_SIZE};
-use lara_graph::{Direction, Graph, NodeId, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel};
 
+use self::fans::Fans;
 use super::contents::Columns;
 use super::edges::Joined;
 use super::ghosts::View;
@@ -120,6 +125,36 @@ pub(super) fn neighbors_each<M: Memory>(
             found.push(near.map(Found::Neighbors).map_err(Refusal::from));
         }
     }
+}
+
+/// Adds to `fans` where the edges of `label` lead in `direction` from each of
+/// `run`, vertices of `view`'s partition.
+pub(super) fn fans_in<M: Memory>(
+    view: View<'_, M>,
+    run: &[GlobalVertexId],
+    (label, direction): (EdgeLabel, Direction),
+    fans: &mut Fans,
+) -> Result<(), Error> {
+    let Some(vgp) = run.first().map(|vertex| vertex.vgp()) else {
+        return Ok(());
+    };
+    let graph = LowLevel::new(view.graph());
+    let (mut nodes, mut ends) = (Vec::with_capacity(AT_ONCE), Vec::new());
+    let mut listed = lara_graph::Neighbors::new();
+    for some in run.chunks(AT_ONCE) {
+        nodes.clear();
+        nodes.extend(some.iter().map(|vertex| vertex.node()));
+        graph.neighbors_each(&nodes, label, direction, &mut listed, &mut ends);
+        let mut start = 0_usize;
+        for (vertex, end) in some.iter().zip(&ends) {
+            // Checked last, as its record is near by now.
+            is_vertex(view.graph(), *vertex)?;
+            let near = (start..*end).filter_map(|at| listed.get(at));
+            fans.try_push(near.map(|node| view.vertex(vgp, node)))?;
+            start = *end;
+        }
+    }
+    Ok(())
 }
 
 /// Adds to `found` what each of `run` has of properties in `graph`, that of

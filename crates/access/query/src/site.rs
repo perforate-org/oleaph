@@ -54,6 +54,13 @@ pub(crate) trait Site: Send {
         catalog: &Arc<Catalog>,
     ) -> impl Future<Output = Result<(), Unanswered>> + Send;
 
+    /// Has everyone who asks something from here on learn that `catalog` is
+    /// there, or once anyone sees any of this.
+    fn tell(
+        &mut self,
+        catalog: &Arc<Catalog>,
+    ) -> impl Future<Output = Result<(), Unanswered>> + Send;
+
     /// Goes through all that is of the table of `rows` in `catalog` as `pass`
     /// says: the greatest number that is in a column which numbers them, as
     /// far as it looked at that.

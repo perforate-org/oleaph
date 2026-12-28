@@ -7,17 +7,17 @@ use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
-use super::Broken;
-use super::eval::Sight;
-use super::facts::Facts;
-use super::facts::held::Read;
-use super::fault::Fault;
-use super::graph::Graph;
+use super::Sight;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::Expr;
 use crate::row::Row;
 use crate::row::element::Owner;
+use crate::run::Broken;
+use crate::run::facts::Facts;
+use crate::run::facts::held::Read;
+use crate::run::fault::Fault;
+use crate::run::graph::Graph;
 
 /// The graph as of the moment of a query, and what the query has read of it
 /// and changed.
@@ -30,12 +30,12 @@ pub(crate) struct Known<'run, G> {
 impl<'run, G: Graph> Known<'run, G> {
     /// `graph`, of which nothing is known, whose edges have their properties
     /// with them as `layouts` say.
-    pub(super) fn new(graph: &'run G, layouts: Layouts) -> Self {
+    pub(in crate::run) fn new(graph: &'run G, layouts: Layouts) -> Self {
         Self::with(graph, Facts::laid(layouts))
     }
 
     /// `graph`, of which `facts` are known.
-    pub(super) const fn with(graph: &'run G, facts: Facts) -> Self {
+    pub(in crate::run) const fn with(graph: &'run G, facts: Facts) -> Self {
         Self { graph, facts }
     }
 
@@ -45,7 +45,7 @@ impl<'run, G: Graph> Known<'run, G> {
     }
 
     /// What is known, without where it is from.
-    pub(super) fn into_facts(self) -> Facts {
+    pub(in crate::run) fn into_facts(self) -> Facts {
         self.facts
     }
 
@@ -70,8 +70,13 @@ impl<'run, G: Graph> Known<'run, G> {
     }
 
     /// Where to read, and what is known already.
-    pub(super) const fn parts(&self) -> (&'run G, &Facts) {
+    pub(in crate::run) const fn parts(&self) -> (&'run G, &Facts) {
         (self.graph, &self.facts)
+    }
+
+    /// Where to read, and what is known already, to add to it.
+    pub(in crate::run) const fn parts_mut(&mut self) -> (&'run G, &mut Facts) {
+        (self.graph, &mut self.facts)
     }
 
     /// What `work` makes of what is known, once all it looks at is: it is
@@ -120,7 +125,7 @@ impl<'run, G: Graph> Known<'run, G> {
 
 /// Those of `rows` of which `are_kept` says so, copied only where others keep
 /// them too.
-pub(super) fn kept(rows: Cow<'_, [Row]>, are_kept: Vec<bool>) -> Vec<Row> {
+pub(in crate::run) fn kept(rows: Cow<'_, [Row]>, are_kept: Vec<bool>) -> Vec<Row> {
     let mut are_kept = are_kept.into_iter();
     let mut is_kept = |_: &Row| are_kept.next().unwrap_or_default();
     match rows {
