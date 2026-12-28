@@ -308,6 +308,26 @@ mod tests {
         assert_eq!(order, vec![mail(1), mail(2)]);
     }
 
+    #[test]
+    fn what_was_checked_waits_behind_what_was_passed_on() {
+        let (passes, passed) = sync_channel(AHEAD);
+        let (taken, took) = std_mpsc::channel();
+        let (_, backlog) = alone();
+        let way = Way {
+            take: Arc::new(move |checked: Vec<u8>| taken.send(checked).unwrap()),
+            passes,
+            behind: Behind::default(),
+            backlog,
+        };
+        way.walk((1, Vec::new())).unwrap();
+        assert_eq!(took.try_recv(), Ok(vec![1]), "nothing is before it");
+        way.pass((2, Vec::new())).unwrap();
+        way.walk((3, Vec::new())).unwrap();
+        assert!(took.try_recv().is_err(), "it overtook the one before");
+        let order: Vec<u8> = passed.try_iter().map(|(one, _)| one).collect();
+        assert_eq!(order, vec![2, 3]);
+    }
+
     #[tokio::test]
     async fn a_lone_message_wakes_no_other_thread() {
         let (taken, took) = std_mpsc::channel();
