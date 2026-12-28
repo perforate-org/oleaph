@@ -180,6 +180,33 @@ deploy:
 A GitLab of your own works like gitlab.com. If its certificate is from an authority of your own too,
 start the nodes with `--http-publish-ca <pem>`, a file with that authority's certificate.
 
+### Publish from a machine of your own
+
+A machine that no service signs for, such as your own CI or one that follows a Radicle repository,
+has a key of its own. The first line makes it in `<dir>`, if there is none, and prints its principal,
+which the publisher names:
+
+```sh
+oleaph key <dir> --publisher
+```
+
+```text
+publishers default add shop key <principal> live
+```
+
+```sh
+oleaph deploy shop --key <dir>
+```
+
+The right is `pr`, `candidate` or `live`, as for a job but with no source: which branches go where is
+up to whoever runs the machine. The key does nothing else in the cluster, and stays on the machine:
+it signs a token for one version and its files, good for 10 minutes. Whoever gets hold of it can do
+what the publisher may until `publishers <space> remove` ends that.
+
+What the [history](#see-who-published-what) says of the repository, the branch and the commit is the
+machine's word. It reads them from the checkout that it runs in, or takes them from `--repository
+<name>` and `--branch <name>`.
+
 ### See who published what
 
 `history <space> <app>` at the console, or `oleaph apps history <app>` as a controller, tells which
@@ -196,8 +223,10 @@ first](#give-a-new-version-to-some-people-first) has a line for each share, such
 when it was `held`, `resumed` or `stopped`. What it did by itself says `rollout 12/0`: how many
 people the new version had failed, and how many the old one. For a job that is the number of its
 publisher, then the service, the repository's number and name, the branch, tag or pull request, the
-commit, and the numbers of the run and of the account that started it. The last 100 are kept, until
-the app is uninstalled.
+commit, and the numbers of the run and of the account that started it. For a [machine with its own
+key](#publish-from-a-machine-of-your-own) it is its principal in place of the service, and what it
+says of the repository, the branch and the commit. The last 100 are kept, until the app is
+uninstalled.
 
 ### Link a repository
 
@@ -375,14 +404,18 @@ changes, keep it one that the version before can read.
 
 | Console command | What it limits | Default | Most |
 | --- | --- | --- | --- |
-| `fuel <name> <n>` | instructions of a call that may write | 1 billion | 10 billion |
-| `read-fuel <name> <n>` | instructions of a call that only reads | 5 billion | 10 billion |
+| `fuel <name> <n>` | fuel of a call that may write | 1 billion | 10 billion |
+| `read-fuel <name> <n>` | fuel of a call that only reads | 5 billion | 10 billion |
 | `memory <name> <n>MiB` | memory of a call | 128 MiB | 512 MiB |
 | `http <name> <n>MiB <m>MiB` | bodies of an HTTP request and of its response | 2 and 4 MiB | 32 MiB each |
 | `sizes <name> body <bytes> …` | the size of an app | 64 MiB | 100 MiB |
 | `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
 | `writers <name> apps` | who writes the space: its apps alone, or `anyone` | `anyone` | |
 | `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
+
+A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or
+writes, and 100 for each key it comes to when it lists a range. One that burns more than it has
+stops, and none of its writes apply.
 
 Reads that span shards, and reads of a `cft` shard that keeps its keys in pages, have the fuel of
 writes. A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for
@@ -461,6 +494,9 @@ pages default shop     # how many requests a kept page answered, and how long th
 A request may carry a signature, and the app then sees who made it. Without one, the caller is
 nobody. [`@oleaph/signer`](../crates/access/http/js/README.md) signs requests and WebSocket
 messages in a web page.
+
+A daemon of the same space needs no signature: the app sees the daemon's name. See
+[Calling an app](daemons.md#calling-an-app).
 
 In a `bft` space the signed request itself goes to the committee. Every member checks the
 signature and derives the call from the request, so the node in between can change neither the

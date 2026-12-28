@@ -318,7 +318,10 @@ mod tests {
         assert!(query(call("get", &["a"])).is_none(), "it may write");
         let key = oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32]);
         let caller = Caller::Principal(oleaph_crypto::Principal::of(&key.verifying_key()));
-        assert!(query(reads.clone().by(caller)).is_none(), "unproved");
+        assert!(
+            query(reads.clone().by(caller.clone())).is_none(),
+            "unproved"
+        );
         let session =
             oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [1; 32]);
         let chain = oleaph_crypto::Chain::direct(session.verifying_key());
