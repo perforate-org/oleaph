@@ -162,7 +162,7 @@ pub(super) fn leaving(until: u64, now: u64) -> Option<Leaving> {
 
 /// Uninstalls `name` from `space`, and has it stand in for none.
 fn forget(txn: &mut impl Transaction, space: SpaceId, name: &AppName) -> Result<()> {
-    let _recorded = super::record(txn, space, &Install::Removal(name.clone()))?;
+    super::record(txn, space, &Install::Removal(name.clone()))?;
     txn.delete(key(space, name));
     Ok(())
 }
@@ -176,7 +176,7 @@ pub(crate) fn close(
 ) -> Result<()> {
     let key = key(space, name);
     if let Some(until) = txn.get(&key)? {
-        let _recorded = super::record(txn, space, &Install::Removal(name.clone()))?;
+        super::record(txn, space, &Install::Removal(name.clone()))?;
         txn.put(key, read(&until)?.min(now).to_le_bytes());
     }
     Ok(())
@@ -187,7 +187,7 @@ pub(crate) fn close(
 pub(crate) fn sweep(txn: &mut impl Transaction, space: SpaceId, now: u64) -> Result<()> {
     for (name, until) in all(txn, space)? {
         if until <= now {
-            let _recorded = super::record(txn, space, &Install::Removal(name.clone()))?;
+            super::record(txn, space, &Install::Removal(name.clone()))?;
         }
         if until.saturating_add(TAKEN) <= now {
             forget(txn, space, &name)?;

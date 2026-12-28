@@ -197,18 +197,21 @@ pub enum Inquiry {
     Change(Installation),
     /// Which versions of an app it keeps.
     Versions(AppName),
+    /// Which versions an app was given, when, and by whom.
+    History(AppName),
     /// Who may put versions of its apps from a CI service, or a change to
     /// that.
     Publishers(Publishing),
 }
 
 impl Inquiry {
-    /// The inquiry `verb` makes of `words`: `versions`, `publishers`, or a
-    /// change that [`Installation::parse`] names.
+    /// The inquiry `verb` makes of `words`: `versions`, `history`,
+    /// `publishers`, or a change that [`Installation::parse`] names.
     #[must_use]
     pub fn parse(verb: &str, words: &[&str]) -> Option<Self> {
         match (verb, words) {
             ("versions", [app]) => app.parse().ok().map(Self::Versions),
+            ("history", [app]) => app.parse().ok().map(Self::History),
             ("publishers", words) => Publishing::parse(words).map(Self::Publishers),
             _ => Installation::parse(verb, words).map(Self::Change),
         }
@@ -323,6 +326,8 @@ mod tests {
     fn a_line_tries_switches_and_goes_back() {
         let shop = || "shop".parse().unwrap();
         assert_eq!(asked("versions shop"), Some(Inquiry::Versions(shop())));
+        assert_eq!(asked("history shop"), Some(Inquiry::History(shop())));
+        assert_eq!(asked("history"), None, "of no app");
         assert_eq!(
             asked("publishers"),
             Some(Inquiry::Publishers(Publishing::List))

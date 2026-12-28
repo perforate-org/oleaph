@@ -341,9 +341,7 @@ impl Enrolled {
             Self::Uncontrolled(space) => (UNCONTROLLED, space),
         };
         out.push(tag);
-        let mut encoded = Vec::new();
-        space.encode(&mut encoded)?;
-        put_bytes(out, &encoded)?;
+        space.put(out)?;
         if let Self::Enrolled(_, publishers) = self {
             put_bytes(out, publishers.to_string().as_bytes())?;
         }

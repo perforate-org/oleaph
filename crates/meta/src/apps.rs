@@ -23,7 +23,8 @@
 //! [`spending`] keeps it, and who else may install
 //! apps as [`controllers`], [`publishers`] and [`publications`] do, and what
 //! an app that has yet to be set up is told, and why one failed to be, as
-//! [`starting`] does.
+//! [`starting`] does. Who gave an app which version is told as [`history`]
+//! keeps it.
 //!
 //! A space without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
@@ -45,11 +46,12 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Config, Curb, Debut, Destinations, Editions, Fuel, Grants, Heap,
-    Install, KvStateOn, Lacked, Limits, Manifest, Medium, ReadFuel, Searchable, Sizes, Spent,
-    Start, Unadmitted, Writers,
+    Allowance, AppName, Bodies, Config, Curb, Debut, Destinations, Digest, Edition, Editions, Fuel,
+    Grants, Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, ReadFuel, Searchable,
+    Sizes, Spent, Start, Unadmitted, Writers,
 };
 
+use self::history::{Act, Change};
 use self::spending::{
     SPENT, SPENT_END, WINDOWS, WINDOWS_END, Window, spent_by, spent_of, window_key,
 };
@@ -60,6 +62,7 @@ use crate::space::{Space, SpaceName};
 
 pub(crate) mod bodies;
 pub(crate) mod controllers;
+pub(crate) mod history;
 pub(crate) mod publications;
 pub(crate) mod publishers;
 pub(crate) mod spending;
@@ -755,7 +758,8 @@ impl Installing {
 }
 
 /// Records in `txn` that `app` of the space `space` has the version of
-/// `manifest`, whose parts [`bodies::keep_part`] kept, as `debut` says. The
+/// `manifest`, whose parts [`bodies::keep_part`] kept, as `debut` says, by
+/// `act`. The
 /// body is kept from then on: a replica that starts from a snapshot fetches
 /// the body of each app it runs from here, the app's version since replaced
 /// or not.
@@ -771,24 +775,84 @@ impl Installing {
 /// When the versions of the app do not read, and as [`bodies::record`].
 pub(crate) fn record_version(
     txn: &mut impl Transaction,
-    (space, app): (SpaceId, &AppName),
-    manifest: &Manifest,
-    debut: Debut,
+    of: (SpaceId, &AppName),
+    (manifest, debut): (&Manifest, Debut),
+    act: &Act,
 ) -> crate::Result<bool> {
-    let kept = editions(txn, space, app)?;
-    let before = kept.as_ref().map(Editions::live);
-    let taken = match (kept, debut) {
+    let kept = editions(txn, of.0, of.1)?;
+    let taken = match (kept.clone(), debut) {
         (Some(mut editions), _) if editions.start() == Start::Running => {
             editions.take(manifest.body(), debut);
             editions
         }
-        (_, Debut::Live) => starting::begin(txn, (space, app), manifest.body())?,
+        (_, Debut::Live) => starting::begin(txn, of, manifest.body())?,
         (_, Debut::Trial) => return Ok(false),
     };
     bodies::record(txn, manifest)?;
-    publications::count(txn, (space, app), before, taken.live())?;
-    txn.put(app_key(space, app), versions(&taken));
+    let change = match debut {
+        Debut::Live => Change::Live,
+        Debut::Trial => Change::Tried,
+    };
+    turn(
+        txn,
+        of,
+        (kept.as_ref(), &taken),
+        (change, manifest.body()),
+        act,
+    )?;
     Ok(true)
+}
+
+/// Records in `txn` that `app` of the space `space` runs the version `digest`,
+/// which it kept, by `act`.
+///
+/// Whether it is recorded: a version that is not kept is not.
+///
+/// # Errors
+///
+/// When the versions of the app do not read.
+pub(crate) fn switch_version(
+    txn: &mut impl Transaction,
+    of: (SpaceId, &AppName),
+    digest: Digest,
+    act: &Act,
+) -> crate::Result<bool> {
+    let (space, app) = of;
+    let Some(kept) = editions(txn, space, app)? else {
+        return Ok(false);
+    };
+    let mut switched = kept.clone();
+    if !switched.switch(digest) {
+        return Ok(false);
+    }
+    turn(
+        txn,
+        of,
+        (Some(&kept), &switched),
+        (Change::Switched, digest),
+        act,
+    )?;
+    Ok(true)
+}
+
+/// Records in `txn` that an app of a space keeps the versions `after` instead
+/// of `before`, which `change` of the version of `digest` by `act` made of
+/// them, if they are others.
+fn turn(
+    txn: &mut impl Transaction,
+    of: (SpaceId, &AppName),
+    (before, after): (Option<&Editions>, &Editions),
+    (change, digest): (Change, Digest),
+    act: &Act,
+) -> crate::Result<()> {
+    if before == Some(after) {
+        return Ok(());
+    }
+    let (space, app) = of;
+    publications::count(txn, of, before.map(Editions::live), after.live())?;
+    history::note(txn, of, (change, Edition::of(digest)), act)?;
+    txn.put(app_key(space, app), versions(after));
+    Ok(())
 }
 
 /// What the version of `app` that `space` runs is made of, as `txn`
@@ -807,9 +871,7 @@ fn installed(
 }
 
 /// Records `install` for the space `space` in `txn`: all but an
-/// app's version, which [`record_version`] does.
-///
-/// Whether it is recorded: a version to switch to that is not kept is not.
+/// app's version, which [`record_version`] and [`switch_version`] do.
 ///
 /// # Errors
 ///
@@ -818,20 +880,8 @@ pub(crate) fn record(
     txn: &mut impl Transaction,
     space: SpaceId,
     install: &Install,
-) -> crate::Result<bool> {
+) -> crate::Result<()> {
     match install {
-        Install::Switch { app, digest } => {
-            let kept = editions(txn, space, app)?;
-            let Some(mut editions) = kept else {
-                return Ok(false);
-            };
-            let before = editions.live();
-            if !editions.switch(*digest) {
-                return Ok(false);
-            }
-            publications::count(txn, (space, app), Some(before), *digest)?;
-            txn.put(app_key(space, app), versions(&editions));
-        }
         Install::Removal(app) => {
             let key = app_key(space, app);
             txn.delete(key);
@@ -841,6 +891,7 @@ pub(crate) fn record(
             starting::forget(txn, (space, app));
             publishers::forget(txn, space, app)?;
             publications::forget(txn, space, app);
+            history::forget(txn, space, app)?;
         }
         Install::Config { app, config } => starting::tell(txn, (space, app), config),
         Install::Limits { app, limits } => {
@@ -918,7 +969,7 @@ pub(crate) fn record(
         // operator's record.
         Install::Curb { .. } | _ => {}
     }
-    Ok(true)
+    Ok(())
 }
 
 /// How large the space `space` lets the body of an app be, as

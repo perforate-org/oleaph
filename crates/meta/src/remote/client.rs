@@ -11,7 +11,8 @@ use oleaph_wal::Protection;
 
 use crate::apps::Spending;
 use crate::apps::bodies::{self, Consignment, Weighed};
-use crate::apps::controllers::{self, Controllers, Installer, Leave};
+use crate::apps::controllers::{self, Controllers, Controlling, Installer, Leave};
+use crate::apps::history::{Act, Author, History};
 use crate::apps::publications::{self, Due, Publication, Published, Standing, seconds};
 use crate::apps::publishers::{self, Enrolled, Enrolling, Entry};
 use crate::apps::stand_ins::{self, Tenure};
@@ -25,7 +26,7 @@ use crate::registry::{
 };
 use crate::space::durability::Durability;
 use crate::space::mix::Mix;
-use crate::space::signing;
+use crate::space::signing::{self, Protecting};
 use crate::space::{Assurance, Space, SpaceName};
 use crate::{MetaError, Result};
 
@@ -317,8 +318,13 @@ async fn try_install(
         Leave::Uncontrolled => return Ok(Installing::Uncontrolled(space)),
         Leave::Reserved => return Ok(Installing::Reserved(space)),
     }
-    if !apps::record(&mut txn, space.id(), install)? {
-        return Ok(Installing::Unkept(space));
+    if let Install::Switch { app, digest } = install {
+        let act = Act::new(Author::of(installer), seconds(SystemTime::now()));
+        if !apps::switch_version(&mut txn, (space.id(), app), *digest, &act)? {
+            return Ok(Installing::Unkept(space));
+        }
+    } else {
+        apps::record(&mut txn, space.id(), install)?;
     }
     let _version = txn.commit().await?;
     Ok(Installing::Installed(space))
@@ -362,7 +368,8 @@ async fn try_deliver(
     for (digest, part) in &fresh {
         retried(|| keep_part(meta, *digest, part)).await?;
     }
-    let came = consignment.record(&mut txn, space, (Tenure::Own, now))?;
+    let act = Act::new(Author::of(installer), now);
+    let came = consignment.record(&mut txn, space, Tenure::Own, &act)?;
     if matches!(came, Installing::Installed(_)) {
         let _version = txn.commit().await?;
     }
@@ -424,7 +431,7 @@ async fn try_publish(
     for (digest, part) in &fresh {
         retried(|| keep_part(meta, *digest, part)).await?;
     }
-    let came = consignment.record(&mut txn, space, (tenure, now))?;
+    let came = consignment.record(&mut txn, space, tenure, &publication.act(now))?;
     if matches!(came, Installing::Installed(_)) {
         publications::spend(&mut txn, id, publication)?;
         let _version = txn.commit().await?;
@@ -511,19 +518,6 @@ async fn keep_part(meta: &impl Replicated, digest: Digest, part: &Packed) -> Res
     bodies::keep_part(&mut txn, digest, part)?;
     let _version = txn.commit().await?;
     Ok(())
-}
-
-/// What [`control`] or [`controllers`] found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Controlling {
-    /// These are the space's controllers from now on.
-    Controlled(Space, Controllers),
-    /// A Byzantine fault tolerant space's controllers are those its
-    /// charter names. Nothing changed.
-    Chartered(Space),
-    /// There is no space of this name. Nothing changed.
-    Unknown(SpaceName),
 }
 
 /// Has `them`, and no one else, control the space called
@@ -633,18 +627,26 @@ async fn try_enrol(
     Ok(Enrolled::Enrolled(space, publishers))
 }
 
-/// What [`protect`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Protecting {
-    /// The space's replicas protect their logs so from now on, as
-    /// each node learns of it.
-    Protected(Space, Protection),
-    /// A Byzantine fault tolerant space's members always sign what
-    /// they vote for. Nothing changed.
-    Unprotected(Space),
-    /// There is no space of this name. Nothing changed.
-    Unknown(SpaceName),
+/// The changes of the versions of `app` in the space called `name`, for
+/// `installer`, as `meta`, the meta shard's leader, records them: none when
+/// `installer` has no apps installed there.
+///
+/// # Errors
+///
+/// As [`create`].
+pub(crate) async fn history(
+    meta: &impl Replicated,
+    (name, app): (&SpaceName, &AppName),
+    installer: Installer<'_>,
+) -> Result<Option<History>> {
+    let mut txn = meta.begin().await?;
+    let Ok(space) = installable(&mut txn, name)? else {
+        return Ok(None);
+    };
+    if !installer.controls(&mut txn, space.id())? {
+        return Ok(None);
+    }
+    apps::history::read(&mut txn, space.id(), app).map(Some)
 }
 
 /// Has the replicas of the space called `name` protect the entries

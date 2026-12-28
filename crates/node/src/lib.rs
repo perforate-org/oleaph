@@ -38,7 +38,7 @@ use oleaph_net::{
 };
 
 use crate::client::Publishing;
-use crate::client::standalone::{Engine, Indexed};
+use crate::client::{Engine, Indexed};
 use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
@@ -496,7 +496,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut out = tokio::io::stdout();
     let scrapes = shown::metrics::Endpoint::bind(settings.metrics()).await?;
     let engine = match settings.searches() {
-        Some(engine) => Some((TcpListener::bind(engine.listen()).await?, engine.access()?)),
+        Some(engine) => {
+            let listener = TcpListener::bind(engine.listen()).await?;
+            Some((listener, (engine.access()?, engine.sources()?)))
+        }
         None => None,
     };
     let mut commands = match engine {
@@ -558,7 +561,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
     let engine = engine
-        .map(|(listener, access)| {
+        .map(|(listener, serving)| {
             let client = within(&settings, me.clone(), (&store, &server), starts)?;
             let shelf = Indexed::new(
                 client,
@@ -566,7 +569,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 credentials.caller().clone(),
                 indexes.clone(),
             );
-            Ok::<_, NodeError>(Engine::start(listener, shelf, access)?)
+            Ok::<_, NodeError>(Engine::start(listener, shelf, serving)?)
         })
         .transpose()?;
     let turns = Turns::default();

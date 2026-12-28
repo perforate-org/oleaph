@@ -16,9 +16,10 @@ use super::*;
 use crate::alone::Alone;
 use crate::apps::bodies::tests::{consignments, of_app, of_shop as consignment};
 use crate::apps::controllers::Installer;
+use crate::apps::history::Change;
 use crate::apps::stand_ins::{Leaving, stands_for};
 use crate::apps::starting::tests::set_up;
-use crate::remote::client::{deliver, publish, standing as stands};
+use crate::remote::client::{deliver, history, publish, standing as stands};
 use crate::{Answer, Call, Enrolling, SpaceName, answer_client, control, enrol, install, registry};
 
 /// When the tests begin, in seconds since 1970.
@@ -37,6 +38,7 @@ prop_compose! {
         Publication {
             publisher: PublisherId::new(publisher),
             token: Slip { id, from, until },
+            origin: origin(),
             deed: match of {
                 0 => Deed::Version { turn: number, consignment },
                 1 => Deed::StandIn { number, consignment },
@@ -44,6 +46,10 @@ prop_compose! {
             },
         }
     }
+}
+
+fn origin() -> Origin {
+    crate::apps::history::tests::ORIGIN.parse().unwrap()
 }
 
 const PUBLISHER: PublisherId = PublisherId::new([1; 16]);
@@ -93,6 +99,7 @@ fn asked(token: u8, turn: u64, body: &[u8], debut: Debut) -> Publication {
             from: NOW,
             until: NOW + HOLDS,
         },
+        origin: origin(),
         deed: Deed::Version {
             turn,
             consignment: consignment(body, debut, &[body]),
@@ -141,6 +148,15 @@ fn a_job_puts_its_version_once() {
     }
     let second = asked(2, 1, b"two", Debut::Live);
     assert_eq!(published(&meta, &second, NOW), PLACED);
+    let shop = "shop".parse().unwrap();
+    let told = history(&meta, (&space(), &shop), Installer::Operator).now_or_never();
+    let told = told.unwrap().unwrap().unwrap();
+    let by = Author::Publisher(PUBLISHER, origin());
+    let entries: Vec<_> = told
+        .iter()
+        .map(|told| (told.at(), told.change(), told.by()))
+        .collect();
+    assert_eq!(entries, [(NOW, Change::Live, &by); 2]);
     let late = NOW + HOLDS + LIFE;
     assert_eq!(published(&meta, &first, late), PLACED, "it was, long ago");
     let live = versions(&meta)[0].0;
@@ -411,6 +427,7 @@ fn a_node_admits_what_the_token_was_asked_for() {
         assert_eq!(publication.publisher, PUBLISHER);
         assert_eq!(publication.token.from, NOW);
         assert_eq!(publication.token.until, NOW + HOLDS);
+        assert_eq!(publication.origin, Origin::of(&vouched));
         let brought = Deed::Version {
             turn: 7,
             consignment: consignment(b"one", debut, &[]),
@@ -503,6 +520,7 @@ fn does(token: u8, now: u64, deed: Deed) -> Publication {
             from: now,
             until: now.saturating_add(HOLDS),
         },
+        origin: origin(),
         deed,
     }
 }

@@ -5,7 +5,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::str::FromStr;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::SpaceId;
 
 pub(crate) mod durability;
@@ -192,6 +192,13 @@ impl Space {
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.id.get().to_le_bytes())?;
         self.assurance.encode(out)
+    }
+
+    /// Appends `bytes(space)`.
+    pub(crate) fn put(self, out: &mut Vec<u8>) -> io::Result<()> {
+        let mut encoded = Vec::new();
+        self.encode(&mut encoded)?;
+        put_bytes(out, &encoded)
     }
 
     /// Decodes what [`Space::encode`] wrote, all of `bytes`.

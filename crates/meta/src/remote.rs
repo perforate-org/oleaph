@@ -23,8 +23,9 @@
 //!        | 17 control bytes(name) bytes(controllers)
 //!        | 18 controllers bytes(name) | 21 enrol bytes(name) bytes(enrolling)
 //!        | 22 publish bytes(name) publication
-//!        | 23 standing bytes(name) publisher [u8; 16] | 24 started started
-//!        | 25 progress bytes(name) bytes(app)
+//!        | 23 standing bytes(name) publisher [u8; 16]
+//!        | 24 history bytes(name) bytes(app) | 25 started started
+//!        | 26 progress bytes(name) bytes(app)
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
@@ -33,7 +34,8 @@
 //!        | 15 installing installing | 16 controlling controlling
 //!        | 17 parted option(bytes(part))
 //!        | 18 enrolled enrolled | 19 published published
-//!        | 20 standing (0 none | 1 some standing) | 21 progress progress
+//!        | 20 standing (0 none | 1 some standing)
+//!        | 21 history (0 none | 1 some bytes(history)) | 22 progress progress
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
 //! created  = 1 founded shard | 2 taken bytes(space) | 3 spent
@@ -86,14 +88,15 @@ use oleaph_storage::{AppName, Digest, Install, Packed};
 use oleaph_wal::Protection;
 
 use self::client::{
-    Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
-    controllers, create, deliver, enrol, enrol_as, install_as, keep, mix, part, progress, protect,
-    publish, registry, report, spend, standing, started,
+    Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, deliver,
+    enrol, enrol_as, history, install_as, keep, mix, part, progress, protect, publish, registry,
+    report, spend, standing, started,
 };
 use crate::apps::Installing;
 use crate::apps::Spending;
 use crate::apps::bodies::Consignment;
-use crate::apps::controllers::{Controllers, Installer};
+use crate::apps::controllers::{Controllers, Controlling, Installer};
+use crate::apps::history::History;
 use crate::apps::publications::{Publication, Published, Standing, seconds};
 use crate::apps::publishers::{Enrolled, Enrolling};
 use crate::apps::starting::{Progress, Started};
@@ -108,7 +111,7 @@ use crate::nodes::placement::{Placement, Reported};
 use crate::registry::Registry;
 use crate::space::durability::Durability;
 use crate::space::mix::Mix;
-use crate::space::signing;
+use crate::space::signing::{self, Protecting};
 use crate::space::{Space, SpaceName};
 use crate::{MetaError, Result};
 
@@ -135,8 +138,9 @@ const PART: u8 = 20;
 const ENROL: u8 = 21;
 const PUBLISH: u8 = 22;
 const STANDING: u8 = 23;
-const STARTED: u8 = 24;
-const PROGRESS: u8 = 25;
+const HISTORY: u8 = 24;
+const STARTED: u8 = 25;
+const PROGRESS: u8 = 26;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -158,7 +162,8 @@ const PARTED: u8 = 17;
 const ENROLLED: u8 = 18;
 const PUBLISHED: u8 = 19;
 const STANDS: u8 = 20;
-const PROGRESSED: u8 = 21;
+const RECOUNTED: u8 = 21;
+const PROGRESSED: u8 = 22;
 
 const RECORDED: u8 = 1;
 const STALE: u8 = 2;
@@ -173,12 +178,6 @@ const UNKNOWN: u8 = 3;
 
 const KEPT: u8 = 1;
 const UNKEPT: u8 = 2;
-
-const PROTECTED: u8 = 1;
-const UNPROTECTED: u8 = 2;
-
-const CONTROLLED: u8 = 1;
-const CHARTERED: u8 = 2;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -245,6 +244,8 @@ pub enum Call {
     Publish(SpaceName, Publication),
     /// Read how the publisher with this number of the space so called stands.
     Standing(SpaceName, PublisherId),
+    /// Read the changes of the versions of an app in the space so called.
+    History(SpaceName, AppName),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant space's
@@ -336,20 +337,6 @@ impl Chartered {
     }
 }
 
-/// Writes `nodes` as the module documentation lays `nodes` out.
-/// Writes `bytes(space)`.
-fn put_space(out: &mut Vec<u8>, space: Space) -> io::Result<()> {
-    let mut encoded = Vec::new();
-    space.encode(&mut encoded)?;
-    put_bytes(out, &encoded)
-}
-
-/// Appends `tag bytes(name)`.
-fn put_named(out: &mut Vec<u8>, tag: u8, name: &SpaceName) -> io::Result<()> {
-    out.push(tag);
-    put_bytes(out, name.as_str().as_bytes())
-}
-
 /// Appends an [`Answer::Mixing`].
 fn put_mixing(out: &mut Vec<u8>, mixing: &Mixing) -> io::Result<()> {
     out.push(MIXING);
@@ -373,7 +360,7 @@ fn put_created(out: &mut Vec<u8>, created: &Created) -> io::Result<()> {
         }
         Created::Taken(space) => {
             out.extend_from_slice(&[CREATED, TAKEN]);
-            put_space(out, *space)
+            space.put(out)
         }
         Created::Spent => {
             out.extend_from_slice(&[CREATED, SPENT]);
@@ -382,53 +369,40 @@ fn put_created(out: &mut Vec<u8>, created: &Created) -> io::Result<()> {
     }
 }
 
-/// Writes what [`Call::Protect`] did, tagged.
-fn put_protecting(out: &mut Vec<u8>, protecting: &Protecting) -> io::Result<()> {
-    match protecting {
-        Protecting::Protected(space, protection) => {
-            out.extend_from_slice(&[PROTECTING, PROTECTED]);
-            put_space(out, *space)?;
-            signing::encode(*protection, out);
+/// Writes `tag` and `bytes(name)`, which the calls about one space begin with.
+fn put_named(out: &mut Vec<u8>, tag: u8, name: &SpaceName) -> io::Result<()> {
+    out.push(tag);
+    put_bytes(out, name.as_str().as_bytes())
+}
+
+/// Writes what [`Call::Keep`] did, tagged.
+fn put_keeping(out: &mut Vec<u8>, keeping: &Keeping) -> io::Result<()> {
+    match keeping {
+        Keeping::Kept(space, durability) => {
+            out.extend_from_slice(&[KEEPING, KEPT]);
+            space.put(out)?;
+            durability.encode(out);
         }
-        Protecting::Unprotected(space) => {
-            out.extend_from_slice(&[PROTECTING, UNPROTECTED]);
-            put_space(out, *space)?;
+        Keeping::Unkept(space) => {
+            out.extend_from_slice(&[KEEPING, UNKEPT]);
+            space.put(out)?;
         }
-        Protecting::Unknown(name) => {
-            out.extend_from_slice(&[PROTECTING, UNKNOWN]);
+        Keeping::Unknown(name) => {
+            out.extend_from_slice(&[KEEPING, UNKNOWN]);
             put_bytes(out, name.as_str().as_bytes())?;
         }
     }
     Ok(())
 }
 
-/// Writes what [`Call::Control`] or [`Call::Controllers`] found, tagged.
-fn put_controlling(out: &mut Vec<u8>, controlling: &Controlling) -> io::Result<()> {
-    match controlling {
-        Controlling::Controlled(space, controllers) => {
-            out.extend_from_slice(&[CONTROLLING, CONTROLLED]);
-            put_space(out, *space)?;
-            put_bytes(out, controllers.to_string().as_bytes())
-        }
-        Controlling::Chartered(space) => {
-            out.extend_from_slice(&[CONTROLLING, CHARTERED]);
-            put_space(out, *space)
-        }
-        Controlling::Unknown(name) => {
-            out.extend_from_slice(&[CONTROLLING, UNKNOWN]);
-            put_bytes(out, name.as_str().as_bytes())
-        }
-    }
-}
-
-/// Reads what [`put_controlling`] wrote after its first tag.
-fn read_controlling(reader: &mut Reader<'_>) -> std::result::Result<Controlling, DecodeError> {
-    Ok(match reader.read::<u8>()? {
-        CONTROLLED => Controlling::Controlled(Space::decode(reader.bytes()?)?, read_text(reader)?),
-        CHARTERED => Controlling::Chartered(Space::decode(reader.bytes()?)?),
-        UNKNOWN => Controlling::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
-        other => return Err(DecodeError::Tag(other)),
-    })
+/// Writes what [`Call::History`] found, tagged.
+fn put_history(out: &mut Vec<u8>, history: Option<&History>) -> io::Result<()> {
+    let Some(history) = history else {
+        out.extend_from_slice(&[RECOUNTED, NONE]);
+        return Ok(());
+    };
+    out.extend_from_slice(&[RECOUNTED, SOME]);
+    put_bytes(out, history.to_string().as_bytes())
 }
 
 /// Reads `bytes(…)` of what has a text form.
@@ -439,6 +413,7 @@ fn read_text<T: FromStr>(reader: &mut Reader<'_>) -> std::result::Result<T, Deco
         .ok_or(DecodeError::Invalid)
 }
 
+/// Writes `nodes` as the module documentation lays `nodes` out.
 fn put_nodes(out: &mut Vec<u8>, nodes: &BTreeSet<NodeId>) -> io::Result<()> {
     let count = u32::try_from(nodes.len()).map_err(io::Error::other)?;
     out.extend_from_slice(&count.to_le_bytes());
@@ -505,6 +480,9 @@ pub enum Answer {
     Enrolled(Enrolled),
     /// What [`Call::Publish`] did.
     Published(Published),
+    /// What [`Call::History`] read, if there is such a space and whoever asked
+    /// may install apps there.
+    History(Option<History>),
     /// The publisher [`Call::Standing`] read, if it is one.
     Standing(Option<Standing>),
     /// What [`Call::Progress`] read.
@@ -610,6 +588,10 @@ impl Call {
                 put_named(&mut out, STANDING, name)?;
                 out.extend_from_slice(id.as_bytes());
             }
+            Self::History(name, app) => {
+                put_named(&mut out, HISTORY, name)?;
+                put_bytes(&mut out, app.as_str().as_bytes())?;
+            }
             Self::Controllers(name) => put_named(&mut out, CONTROLLERS, name)?,
         }
         Ok(out)
@@ -680,6 +662,10 @@ impl Call {
                 SpaceName::from_bytes(reader.bytes()?)?,
                 PublisherId::new(reader.read()?),
             ),
+            HISTORY => Self::History(
+                SpaceName::from_bytes(reader.bytes()?)?,
+                read_text(&mut reader)?,
+            ),
             CONTROLLERS => Self::Controllers(SpaceName::from_bytes(reader.bytes()?)?),
             other => return Err(DecodeError::Tag(other)),
         };
@@ -728,25 +714,19 @@ impl Answer {
             }
             Self::Created(created) => put_created(&mut out, created)?,
             Self::Mixing(mixing) => put_mixing(&mut out, mixing)?,
-            Self::Keeping(Keeping::Kept(space, durability)) => {
-                out.extend_from_slice(&[KEEPING, KEPT]);
-                put_space(&mut out, *space)?;
-                durability.encode(&mut out);
+            Self::Keeping(keeping) => put_keeping(&mut out, keeping)?,
+            Self::Protecting(protecting) => {
+                out.push(PROTECTING);
+                protecting.encode(&mut out)?;
             }
-            Self::Keeping(Keeping::Unkept(space)) => {
-                out.extend_from_slice(&[KEEPING, UNKEPT]);
-                put_space(&mut out, *space)?;
-            }
-            Self::Keeping(Keeping::Unknown(name)) => {
-                out.extend_from_slice(&[KEEPING, UNKNOWN]);
-                put_bytes(&mut out, name.as_str().as_bytes())?;
-            }
-            Self::Protecting(protecting) => put_protecting(&mut out, protecting)?,
             Self::Installing(installing) => {
                 out.push(INSTALLING);
                 installing.encode(&mut out)?;
             }
-            Self::Controlling(controlling) => put_controlling(&mut out, controlling)?,
+            Self::Controlling(controlling) => {
+                out.push(CONTROLLING);
+                controlling.encode(&mut out)?;
+            }
             Self::Parted(None) => out.extend_from_slice(&[PARTED, NONE]),
             Self::Parted(Some(part)) => {
                 out.extend_from_slice(&[PARTED, SOME]);
@@ -769,6 +749,7 @@ impl Answer {
                 out.extend_from_slice(&[STANDS, SOME]);
                 standing.encode(&mut out)?;
             }
+            Self::History(history) => put_history(&mut out, history.as_ref())?,
             Self::Operating(operating) => {
                 out.push(OPERATING);
                 operating.encode(&mut out);
@@ -837,17 +818,9 @@ impl Answer {
                 UNKNOWN => Keeping::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
-            PROTECTING => Self::Protecting(match reader.read::<u8>()? {
-                PROTECTED => Protecting::Protected(
-                    Space::decode(reader.bytes()?)?,
-                    signing::decode(&mut reader)?,
-                ),
-                UNPROTECTED => Protecting::Unprotected(Space::decode(reader.bytes()?)?),
-                UNKNOWN => Protecting::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            PROTECTING => Self::Protecting(Protecting::decode(&mut reader)?),
             INSTALLING => Self::Installing(Installing::decode(&mut reader)?),
-            CONTROLLING => Self::Controlling(read_controlling(&mut reader)?),
+            CONTROLLING => Self::Controlling(Controlling::decode(&mut reader)?),
             PARTED => Self::Parted(match reader.read::<u8>()? {
                 NONE => None,
                 SOME => Some(Packed::kept(reader.bytes()?)),
@@ -859,6 +832,11 @@ impl Answer {
             STANDS => Self::Standing(match reader.read::<u8>()? {
                 NONE => None,
                 SOME => Some(Standing::decode(&mut reader)?),
+                other => return Err(DecodeError::Tag(other)),
+            }),
+            RECOUNTED => Self::History(match reader.read::<u8>()? {
+                NONE => None,
+                SOME => Some(read_text(&mut reader)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
             OPERATING => Self::Operating(Operating::decode(&mut reader)?),
@@ -936,6 +914,9 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
                 .map(Answer::Published)
         }
         Call::Standing(name, id) => standing(meta, name, *id).await.map(Answer::Standing),
+        Call::History(name, app) => history(meta, (name, app), Installer::Operator)
+            .await
+            .map(Answer::History),
     };
     settled(answered)
 }
@@ -943,8 +924,8 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
 /// Runs `call` as [`answer`] does, for whoever joined with `key`.
 ///
 /// `None` when it is not a client's to ask. A client reads who controls a
-/// space, and has it install what a controller may, and enrols its
-/// publishers, if `key` is one's.
+/// space, and has it install what a controller may, enrols its publishers, and
+/// reads the history of its apps, if `key` is one's.
 pub async fn answer_client(
     meta: &impl Replicated,
     call: &Call,
@@ -970,6 +951,10 @@ pub async fn answer_client(
     if let Call::Progress(name, app) = call {
         let found = progress(meta, name, app, Installer::Client(key)).await;
         return Some(settled(found.map(Answer::Progress)));
+    }
+    if let Call::History(name, app) = call {
+        let told = history(meta, (name, app), Installer::Client(key)).await;
+        return Some(settled(told.map(Answer::History)));
     }
     if matches!(call, Call::Controllers(_)) {
         return Some(answer(meta, call).await);
@@ -1282,6 +1267,17 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
         Ok(standing)
     }
 
+    /// The changes of the versions of `app` in the space called `name`, the
+    /// newest first, as the meta shard's leader records them: none when there is
+    /// no such space, or a committee keeps it.
+    ///
+    /// # Errors
+    ///
+    /// As [`controllers`], and as [`Meta::call`].
+    pub async fn history(&self, name: SpaceName, app: AppName) -> Result<Option<History>> {
+        told(self.call(Call::History(name, app)).await?)
+    }
+
     async fn created(&self, call: Call) -> Result<Created> {
         let answer = self.call(call).await?;
         let Answer::Created(created) = answer else {
@@ -1375,6 +1371,14 @@ fn enrolled(answer: Answer) -> Result<Enrolled> {
     Ok(enrolled)
 }
 
+/// The history of an app, as `answer` says.
+fn told(answer: Answer) -> Result<Option<History>> {
+    let Answer::History(history) = answer else {
+        return Err(unanswered(answer));
+    };
+    Ok(history)
+}
+
 /// The meta shard as a controller sees it, which joined the cluster as a
 /// client and holds no replica: the nodes it knows, and an [`Ask`] to
 /// reach them.
@@ -1438,6 +1442,18 @@ impl<'client, A: Ask> Outside<'client, A> {
             return Err(unanswered(answer));
         };
         Ok(progress)
+    }
+
+    /// As [`Meta::history`], as a controller: none when it is none of the
+    /// space called `name` either.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn history(&self, name: SpaceName, app: AppName) -> Result<Option<History>> {
+        let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
+        let call = Call::History(name, app);
+        told(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
     }
 
     /// What `question` finds of who controls a space, and the leader
@@ -1513,6 +1529,7 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Published(_)
         | Answer::Standing(_)
         | Answer::Progress(_)
+        | Answer::History(_)
         | Answer::Operating(_)
         | Answer::Ordered(_)
         | Answer::Moves(_)

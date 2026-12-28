@@ -23,7 +23,7 @@ use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::publishing::Publishing;
 use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Installing, Joining};
-use crate::chores::install::{enlisted, told};
+use crate::chores::install::{Unrecorded, enlisted, recounted, told};
 use crate::space::KEPT_EVERY;
 
 /// The settings of a project, in the folder that a command is run in.
@@ -118,6 +118,19 @@ impl<'a> Joined<'a> {
         Ok(enlisted(self.name, enrolled)?)
     }
 
+    /// Tells which versions `app` was given, when, and by whom.
+    async fn history(&self, app: AppName) -> Result<String, NodeError> {
+        if self.client.assurance(self.id) != Some(Assurance::Cft) {
+            return Err(Unrecorded::Untold(self.name.clone()).into());
+        }
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let told = Outside::new(&nodes, &ask)
+            .history(self.name.clone(), app.clone())
+            .await?;
+        let history = told.ok_or_else(|| Unrecorded::Uncontrolled(self.name.clone()))?;
+        Ok(recounted(&app, &history))
+    }
+
     /// Its buckets, which whoever joined writes as any key.
     const fn catalog(&self) -> Catalog<Keys<'_, Client<Quic, Wall>>> {
         // What a bucket lacks is sent: it has to tell of all it has now.
@@ -157,6 +170,7 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
             let kept = joined.editions(&app).await?;
             return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
         }
+        Inquiry::History(app) => return joined.history(app).await,
         Inquiry::Publishers(publishing) => return joined.enrol(publishing).await,
     };
     let kept = match installation.turns() {
