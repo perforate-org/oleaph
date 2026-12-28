@@ -52,6 +52,10 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
         }
         Invocation::Apps(installing) => client::installing::install(installing).await?,
         Invocation::Deploy(deploying) => client::installing::deploy(deploying).await?,
+        Invocation::Follow(following) => {
+            client::installing::following::follow(&following).await?;
+            return Ok(None);
+        }
         Invocation::Radicle(radicle) => {
             client::installing::radicle::follow(&radicle).await?;
             return Ok(None);

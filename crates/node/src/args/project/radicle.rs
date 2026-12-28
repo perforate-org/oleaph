@@ -5,72 +5,52 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use oleaph_jobs::Right;
-use oleaph_storage::AppName;
 
+use crate::args::UsageError;
 use crate::args::project::deploying::Deploying;
-use crate::args::project::keyed::{self, Keyed};
-use crate::args::{UsageError, read};
+use crate::args::project::unattended::{Command, SETTINGS, Unattended};
 
 /// What puts an app in place each time a Radicle node's CI broker tells of
-/// new code: the program that builds it, and what is done with what it leaves.
+/// new code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Radicle {
-    app: AppName,
-    key: PathBuf,
+    by: Unattended,
     settings: PathBuf,
-    branch: Option<String>,
-    merged: Right,
     storage: Option<PathBuf>,
-    builder: Vec<OsString>,
 }
+
+const COMMAND: Command = Command::new("radicle", "radicle <app>", "-- <adapter>");
+
+const STORAGE: &str = "--storage";
 
 impl Radicle {
     /// Reads the arguments after `radicle`.
-    pub(in crate::args) fn parse(
-        mut args: impl Iterator<Item = String>,
-    ) -> Result<Self, UsageError> {
-        let app = args.next().ok_or(UsageError::Missing("radicle <app>"))?;
-        let app = read("radicle", &app, |name| name.parse().ok())?;
-        let (mut key, mut settings) = (None, None);
-        let (mut branch, mut storage) = (None, None);
-        let mut merged = Right::Live;
-        while let Some(arg) = args.next() {
-            let mut value = |named| args.next().ok_or(UsageError::Missing(named));
-            match arg.as_str() {
-                keyed::KEY => key = Some(PathBuf::from(value(keyed::KEY)?)),
-                "--settings" => settings = Some(PathBuf::from(value("--settings")?)),
-                keyed::BRANCH => branch = Some(value(keyed::BRANCH)?),
-                "--storage" => storage = Some(PathBuf::from(value("--storage")?)),
-                "--preview" => merged = Right::Candidate,
-                "--" => break,
-                _ => return Err(UsageError::Option(arg)),
+    pub(in crate::args) fn parse(args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
+        let mut storage = None;
+        let by = Unattended::parse(COMMAND, args, |arg, value| {
+            if arg == STORAGE {
+                storage = Some(PathBuf::from(value(STORAGE)?));
             }
-        }
-        let builder: Vec<OsString> = args.map(OsString::from).collect();
-        if builder.is_empty() {
-            return Err(UsageError::Missing("-- <adapter>"));
-        }
+            Ok(arg == STORAGE)
+        })?;
+        let settings = by.settings().ok_or(UsageError::Missing(SETTINGS))?;
         Ok(Self {
-            app,
-            key: key.ok_or(UsageError::Missing(keyed::KEY))?,
-            settings: settings.ok_or(UsageError::Missing("--settings"))?,
-            branch,
-            merged,
+            settings: settings.to_owned(),
+            by,
             storage,
-            builder,
         })
     }
 
     /// The program that builds, with its arguments.
     #[must_use]
     pub fn builder(&self) -> &[OsString] {
-        &self.builder
+        self.by.builder()
     }
 
     /// The branch whose code goes to the app, where the repository's own is
     /// `main`, and what is done with it there.
     pub(crate) fn merged<'a>(&'a self, main: &'a str) -> (&'a str, Right) {
-        (self.branch.as_deref().unwrap_or(main), self.merged)
+        (self.by.branch().unwrap_or(main), self.by.merged())
     }
 
     /// Where the Radicle node keeps its repositories, if the line says so.
@@ -83,11 +63,7 @@ impl Radicle {
     /// what `right` says.
     #[must_use]
     pub fn deploying(&self, right: Right) -> (&Path, Deploying) {
-        let machine = Keyed::new(self.key.clone());
-        (
-            &self.settings,
-            Deploying::by(machine, self.app.clone(), right),
-        )
+        (&self.settings, self.by.deploying(right))
     }
 }
 
