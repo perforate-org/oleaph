@@ -19,16 +19,31 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::{Digest, Path, Twig};
-use oleaph_storage::{Fielded, Mend, StateLeaves};
+use oleaph_storage::{Fielded, StateLeaves};
 
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part};
-use crate::replica::Haul;
+use crate::replica::{Haul, Load, Spool, Spooled};
 
 /// How many parts it asks for at once.
 const WINDOW: usize = 8;
 
-/// Leaves of trees, by the hashes of the trees.
-pub(crate) type Spare = BTreeMap<Digest, StateLeaves>;
+/// Leaves of trees that it took, by the hashes of the trees, and where more
+/// are to wait.
+#[derive(Debug, Default)]
+pub(crate) struct Spare {
+    held: BTreeMap<Digest, Spooled>,
+    spool: Spool,
+}
+
+impl Spare {
+    /// None yet, to wait in `spool`.
+    pub(crate) const fn new(spool: Spool) -> Self {
+        Self {
+            held: BTreeMap::new(),
+            spool,
+        }
+    }
+}
 
 /// A subtree of the tree over the keys, found.
 #[derive(Debug)]
@@ -36,7 +51,7 @@ enum Found {
     /// The replica's own tree has it.
     Own(Twig),
     /// It took it.
-    Taken(Digest, StateLeaves),
+    Taken(Digest, Spooled),
 }
 
 /// The keys of the state, as far as the replica took them in.
@@ -54,7 +69,7 @@ impl Keys {
     /// Has the subtree of hash `hash` at `way` as what it took before, or
     /// wants it.
     fn want(&mut self, way: Path, hash: Digest) {
-        match self.spare.remove(&hash) {
+        match self.spare.held.remove(&hash) {
             Some(leaves) => drop(self.found.insert(way, Found::Taken(hash, leaves))),
             None => drop(self.wanted.insert(way, hash)),
         }
@@ -94,7 +109,7 @@ impl Keys {
             return false;
         };
         let _found = self.wanted.remove(way);
-        let taken = Found::Taken(twig.hash(), leaves);
+        let taken = Found::Taken(twig.hash(), self.spare.spool.keep(leaves));
         let _new = self.found.insert(way.clone(), taken);
         true
     }
@@ -113,12 +128,12 @@ impl Keys {
     }
 
     /// What makes the replica's own keys these.
-    fn mend(self) -> Vec<Mend> {
-        let parts = self.found.into_values().map(|found| match found {
-            Found::Own(twig) => Mend::Stay(twig.first().to_vec(), twig.last().to_vec()),
-            Found::Taken(_, leaves) => Mend::Are(leaves),
+    fn loads(self) -> Vec<Load> {
+        let loads = self.found.into_values().map(|found| match found {
+            Found::Own(twig) => Load::Own(twig),
+            Found::Taken(_, leaves) => Load::Taken(leaves),
         });
-        parts.collect()
+        loads.collect()
     }
 
     /// What it took.
@@ -127,7 +142,7 @@ impl Keys {
             Found::Taken(hash, leaves) => Some((hash, leaves)),
             Found::Own(_) => None,
         });
-        self.spare.extend(taken);
+        self.spare.held.extend(taken);
         self.spare
     }
 }
@@ -301,7 +316,7 @@ impl<C> Catchup<C> {
         // A manifest counts its chunks in a u32, so they always frame.
         match (Framed::frame(&chunks), keys) {
             (Ok(framed), Some(keys)) => {
-                Ok((self.certificate, Haul::new(framed, keys, self.keys.mend())))
+                Ok((self.certificate, Haul::new(framed, keys, self.keys.loads())))
             }
             (Err(_), _) | (_, None) => {
                 let spare = self.keys.into_spare();
@@ -319,6 +334,7 @@ mod tests {
 
     use super::{Catchup, Spare, WINDOW};
     use crate::checkpoint::{Framed, Height, Manifest, Milestone, Part};
+    use crate::replica::Haul;
 
     /// The manifest of `chunks`.
     fn manifest(chunks: &[Vec<u8>]) -> Manifest {
@@ -341,7 +357,7 @@ mod tests {
         let (chunks, (certificate, named)) = state();
         let manifest = manifest(&chunks);
         let members = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
-        let mut catchup = Catchup::new(certificate, named, Spare::new());
+        let mut catchup = Catchup::new(certificate, named, Spare::default());
         assert_eq!(catchup.height(), Height::new(9), "its height");
         let first = catchup.asks(&members);
         assert_eq!(wanted(&first), vec![Part::Manifest], "the manifest first");
@@ -399,19 +415,24 @@ mod tests {
         let (certified, haul) = catchup.finish(|_| false).unwrap();
         assert_eq!(certified, "certified", "the certificate");
         assert_eq!(haul.framed(), Framed::frame(&chunks).unwrap(), "the state");
-        assert!(haul.parts().is_empty(), "no keys");
+        assert_eq!(haul.parts().count(), 0, "no keys");
     }
 
     #[test]
     fn it_finishes_only_with_every_chunk() {
         let (chunks, (certificate, named)) = state();
-        let catchup = Catchup::new(certificate, named, Spare::new());
+        let catchup = Catchup::new(certificate, named, Spare::default());
         let Err(mut catchup) = catchup.finish(|_| false) else {
             panic!("no manifest yet");
         };
         assert!(catchup.manifest(Height::new(9), manifest(&chunks)), "taken");
         assert!(catchup.chunk(Height::new(9), 0, chunks[0].clone()), "one");
         assert!(catchup.finish(|_| false).is_err(), "one chunk is not all");
+    }
+
+    /// The parts of `haul`, all of which can be read.
+    fn parts(haul: &Haul) -> Vec<Mend> {
+        haul.parts().map(Result::unwrap).collect()
     }
 
     const HEIGHT: Height = Height::new(9);
@@ -462,7 +483,7 @@ mod tests {
     #[test]
     fn it_takes_the_keys_from_the_root_down_and_checks_each() {
         let whole = leaves(16, 1);
-        let mut catchup = taking(&whole, Spare::new());
+        let mut catchup = taking(&whole, Spare::default());
         assert_eq!(ways(&mut catchup), [Path::TOP], "the root first");
         let (twigs, below) = cut(&whole, 4);
         let (others, _) = cut(&leaves(16, 2), 4);
@@ -501,7 +522,7 @@ mod tests {
         assert!(catchup.leaves((HEIGHT, below[1].clone()), run(1)));
         let ((), haul) = catchup.finish(|_| false).unwrap();
         let all: Vec<_> = (0..4).map(|at| Mend::Are(run(at))).collect();
-        assert_eq!(haul.parts(), all, "in the order of the keys");
+        assert_eq!(parts(&haul), all, "in the order of the keys");
         assert_eq!(
             haul.keys(),
             Twig::over(&whole, Fielded::named).unwrap().hash()
@@ -513,13 +534,13 @@ mod tests {
         let whole = leaves(16, 1);
         let (twigs, below) = cut(&whole, 8);
         let own = |twig: &Twig| *twig == twigs[0];
-        let mut catchup = taking(&whole, Spare::new());
+        let mut catchup = taking(&whole, Spare::default());
         assert!(catchup.twigs((HEIGHT, Path::TOP), twigs.clone(), own));
         let rest = whole[8..].to_vec();
         assert!(catchup.leaves((HEIGHT, below[1].clone()), rest.clone()));
         let ((), haul) = catchup.finish(own).unwrap();
         assert_eq!(
-            haul.parts(),
+            parts(&haul),
             [Mend::Stay(vec![0], vec![7]), Mend::Are(rest)]
         );
     }
@@ -528,18 +549,18 @@ mod tests {
     fn what_it_took_for_a_state_it_gave_up_it_does_not_ask_for() {
         let mut before = leaves(16, 1);
         let (twigs, below) = cut(&before, 8);
-        let mut catchup = taking(&before, Spare::new());
+        let mut catchup = taking(&before, Spare::default());
         assert!(catchup.twigs((HEIGHT, Path::TOP), twigs, |_| false));
         for (way, run) in below.iter().zip(before.chunks(8)) {
             assert!(catchup.leaves((HEIGHT, way.clone()), run.to_vec()));
         }
         let spare = catchup.into_spare();
-        assert_eq!(spare.len(), 2);
+        assert_eq!(spare.held.len(), 2);
         before[15].1 = wrote(2);
         let (now, there) = cut(&before, 8);
         let mut again = taking(&before, spare);
         assert!(again.twigs((HEIGHT, Path::TOP), now, |_| false));
         assert_eq!(ways(&mut again), [there[1].clone()], "what changed");
-        assert_eq!(again.into_spare().len(), 2, "still at hand");
+        assert_eq!(again.into_spare().held.len(), 2, "still at hand");
     }
 }

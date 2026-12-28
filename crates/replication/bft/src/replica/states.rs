@@ -33,11 +33,9 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::merkle::{Digest, Path as Way, Twig};
+use oleaph_crypto::merkle::{Path as Way, Twig};
 use oleaph_shard::FieldedShard;
-use oleaph_storage::{
-    Fielded, Gathered, Gathering, Mend, Shelf, Shelved, Shelving, Stock, Version,
-};
+use oleaph_storage::{Fielded, Gathered, Gathering, Shelf, Shelved, Shelving, Stock, Version};
 use oleaph_wal::{disk, sync_dir};
 
 use super::imports::Imports;
@@ -156,70 +154,6 @@ impl Snapshot {
     #[cfg(test)]
     pub(crate) fn fresh(&self) -> &[(ChunkHash, Vec<u8>)] {
         &self.fresh
-    }
-}
-
-/// A state taken from the others: what its manifest names, of which it
-/// has only the keys that the one that takes it does not hold.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Haul {
-    /// All but the keys, framed.
-    framed: Vec<u8>,
-    /// The root of the tree over the keys.
-    keys: Digest,
-    /// The keys, in their order.
-    parts: Vec<Mend>,
-}
-
-impl Haul {
-    /// The state of the chunks `framed` holds, and of `parts`, the keys
-    /// whose tree has the root `keys`.
-    pub(crate) const fn new(framed: Vec<u8>, keys: Digest, parts: Vec<Mend>) -> Self {
-        Self {
-            framed,
-            keys,
-            parts,
-        }
-    }
-
-    /// All but the keys, framed.
-    pub(crate) fn framed(&self) -> &[u8] {
-        &self.framed
-    }
-
-    /// The root of the tree over the keys.
-    pub(crate) const fn keys(&self) -> Digest {
-        self.keys
-    }
-
-    /// The keys, in their order.
-    pub(crate) fn parts(&self) -> &[Mend] {
-        &self.parts
-    }
-
-    /// Its manifest.
-    ///
-    /// # Errors
-    ///
-    /// When the chunks are not framed.
-    pub(crate) fn manifest(&self) -> Result<Manifest, DecodeError> {
-        let chunks = Framed::read(&self.framed)?.chunks();
-        Ok(Manifest::over(chunks, self.keys))
-    }
-
-    /// The state as one that kept it at `height` finds it: all of its keys
-    /// are at hand.
-    #[cfg(test)]
-    pub(crate) fn stored(self, height: Height) -> Stored {
-        let mut keys = Fielded::default();
-        let _keys = keys.mend(&self.parts, Version::new(u64::MAX)).unwrap();
-        let none = Milestone::NONE.root();
-        let root = self.manifest().map_or(none, |manifest| manifest.root());
-        Stored {
-            milestone: Milestone::new(height, root),
-            framed: self.framed,
-            keys,
-        }
     }
 }
 
@@ -955,6 +889,26 @@ pub(crate) struct Found {
     newest: Stored,
     /// The one settled on.
     exhibit: Option<Exhibit>,
+}
+
+#[cfg(test)]
+impl super::Haul {
+    /// It, as one that kept it at `height` finds it: all of its keys are at
+    /// hand.
+    pub(crate) fn stored(&self, height: Height) -> Stored {
+        let newest = Version::new(u64::MAX);
+        let mut keys = oleaph_storage::Mending::new(Fielded::default(), newest);
+        for part in self.parts() {
+            keys.take(part.unwrap()).unwrap();
+        }
+        let none = Milestone::NONE.root();
+        let root = self.manifest().map_or(none, |manifest| manifest.root());
+        Stored {
+            milestone: Milestone::new(height, root),
+            framed: self.framed().to_vec(),
+            keys: keys.finish().unwrap().0,
+        }
+    }
 }
 
 /// A state that something shows to others.

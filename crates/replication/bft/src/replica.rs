@@ -10,6 +10,7 @@ pub(crate) use self::receipts::{Page, Receipts};
 pub use self::annals::Annals;
 pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
 pub use self::feeds::{Feed, Feeds, Grant};
+pub(crate) use self::haul::{Haul, Load, Spool, Spooled, read_leaves, write_leaves};
 pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
@@ -35,12 +36,13 @@ pub use self::rules::shared::{
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
 pub(crate) use self::states::Snapshot;
-pub(crate) use self::states::{Depot, Haul, States, Whole, annals, start};
+pub(crate) use self::states::{Depot, States, Whole, annals, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod annals;
 mod certified;
 mod feeds;
+mod haul;
 mod imports;
 mod ledger;
 mod listing;

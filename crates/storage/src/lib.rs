@@ -114,13 +114,13 @@ pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use span::{End, Limit, Reach, SpaceId, Span, Spans, Window};
 pub use state::{
-    AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Earlier, Entry,
-    Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Forgotten, Freezing,
-    Gathered, Gathering, Gathers, Held, History, Housing, Keeping, KeyLeaf, Keys, KvState,
-    KvStateOn, Lanes, Layering, Lock, Medium, Memory, MemoryRange, Mend, Merged, Merging, Moving,
-    Noted, Notes, Older, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Past, Record,
-    Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves, Stock, Strata,
-    StrataRange, Stratified, Sure, Swept, Tile, Trials, Tried, Uncut, Unshown, Versions, View,
-    Written,
+    Altered, AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Earlier,
+    Entry, Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Forgotten,
+    Freezing, Gathered, Gathering, Gathers, Held, History, Housing, Keeping, KeyLeaf, Keys,
+    KvState, KvStateOn, Lanes, Layering, Lock, Medium, Memory, MemoryRange, Mend, Mending, Merged,
+    Merging, Moving, Noted, Notes, Older, Paged, PagedCheckpoint, PagedError, PagedRange,
+    PagedState, Past, Record, Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing,
+    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trials, Tried, Uncut,
+    Unshown, Versions, View, Written,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

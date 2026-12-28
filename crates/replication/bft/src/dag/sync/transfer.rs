@@ -18,17 +18,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Twig;
 
-use self::catchup::Catchup;
+use self::catchup::{Catchup, Spare};
 use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
 use crate::committee::Vouchers;
 use crate::dag::{Certificate, Weight};
-use crate::replica::{Haul, Outline, Summary};
+use crate::replica::{Haul, Outline, Spool, Summary};
 use crate::view::Epoch;
 
 mod catchup;
@@ -181,9 +182,28 @@ pub(in crate::dag) struct Transfer {
     /// The state it takes from the others, with the committee that
     /// named it.
     taking: Option<Catchup<Named>>,
+    /// Where what it takes waits until all of it is there: in memory if
+    /// nowhere else.
+    dir: Option<PathBuf>,
 }
 
 impl Transfer {
+    /// One that has the states it takes wait in the directory `dir`.
+    pub(in crate::dag) fn new(dir: PathBuf) -> Self {
+        Self {
+            dir: Some(dir),
+            ..Self::default()
+        }
+    }
+
+    /// The same, as it was before it heard anything.
+    pub(in crate::dag) fn afresh(&mut self) -> Self {
+        Self {
+            dir: self.dir.take(),
+            ..Self::default()
+        }
+    }
+
     /// Notes what the ledger the member applied at `height` says of
     /// the shard.
     pub(in crate::dag) fn applied(&mut self, height: Height, outline: Outline) {
@@ -246,7 +266,11 @@ impl Transfer {
     /// Takes `state` from now on, which `named` names, and no other.
     fn begin(&mut self, named: Named, state: Milestone) {
         let spare = self.taking.take().map(Catchup::into_spare);
-        self.taking = Some(Catchup::new(named, state, spare.unwrap_or_default()));
+        let spare = spare.unwrap_or_else(|| {
+            let spool = self.dir.clone().map(Spool::new);
+            Spare::new(spool.unwrap_or_default())
+        });
+        self.taking = Some(Catchup::new(named, state, spare));
     }
 
     /// Starts taking the state `stated` says the shard kept last, if
@@ -417,7 +441,7 @@ mod tests {
 
     use oleaph_consensus::NodeId;
 
-    use super::catchup::Spare;
+    use super::Spare;
     use super::{Catchup, Named, Namer, SAID, Transfer};
     use crate::checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone};
     use crate::dag::{Applied, Certificate, Message, Stated};
@@ -514,7 +538,7 @@ mod tests {
                 others: others.to_vec(),
             };
             let shown = Message::Awaits;
-            let taking = Some(Catchup::new(Named { by, shown }, state, Spare::new()));
+            let taking = Some(Catchup::new(Named { by, shown }, state, Spare::default()));
             let mut transfer = Transfer {
                 taking,
                 ..Transfer::default()
