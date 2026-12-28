@@ -163,4 +163,10 @@ mod tests {
         assert_eq!(queue.leave(&[at(0)], at(300)), Standing::Behind);
         assert_eq!(queue.leave(&[at(0)], at(400)), Standing::Abreast);
     }
+
+    #[test]
+    fn a_backlog_shows_what_waits() {
+        let shown = format!("{:?}", Backlog::open(drop));
+        assert!(shown.contains("waiting: 0"), "{shown}");
+    }
 }
