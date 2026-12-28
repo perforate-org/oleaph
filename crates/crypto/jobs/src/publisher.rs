@@ -6,6 +6,7 @@ use std::future::Future;
 
 use crate::{Issuer, Job, Protection, ServiceKey, Token, Trigger, Untrusted, Vouched};
 
+mod json;
 mod text;
 
 pub use self::text::{BadPublisher, BadRight};

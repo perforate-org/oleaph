@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use oleaph_bft::dag::Standing;
@@ -83,8 +84,13 @@ impl Witness {
     /// The registry, as its replica of the meta shard knows it, if it holds one
     /// with a state.
     pub(crate) fn registry(&self) -> Option<Registry> {
-        let meta = self.inbox.replica(ShardId::META)?;
+        let meta = self.meta()?;
         meta.read_local(|state| Registry::read(state.kv())).ok()
+    }
+
+    /// The node's replica of the meta shard, if it holds one.
+    pub(crate) fn meta(&self) -> Option<Arc<Replica>> {
+        self.inbox.replica(ShardId::META)
     }
 
     /// What it serves of each space as a leader.

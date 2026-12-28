@@ -24,21 +24,24 @@ use super::postgres::certified;
 use super::{OLEAPH, ask_for, key_of, once};
 
 /// A GitLab, with the one key it signs its jobs' tokens with.
-struct GitLab {
+pub(super) struct GitLab {
     url: String,
     pair: KeyPair,
 }
 
 /// Answers the request that comes over `stream`: where the keys of the GitLab
-/// at `url` are, their list, `keys`, or what it says of its one project.
+/// at `url` are, their list, `keys`, or what it says of its project, and of the
+/// hidden one to the bearer of `secret`.
 fn answer(stream: impl Read + Write, url: &str, keys: &str) -> std::io::Result<()> {
     let mut stream = BufReader::new(stream);
     let mut asked = String::new();
     let _first = stream.read_line(&mut asked)?;
     let mut rest = String::from(" ");
+    let mut trusted = false;
     while !rest.trim_end_matches(['\r', '\n']).is_empty() {
         rest.clear();
         let _next = stream.read_line(&mut rest)?;
+        trusted |= rest.to_lowercase().trim_end() == "authorization: bearer secret";
     }
     let (status, body) = match asked.split(' ').nth(1) {
         Some("/.well-known/openid-configuration") => (
@@ -49,6 +52,10 @@ fn answer(stream: impl Read + Write, url: &str, keys: &str) -> std::io::Result<(
         Some("/api/v4/projects/my-group%2Fmy-project") => (
             "200 OK",
             json!({"id": 20, "namespace": {"id": 72}, "default_branch": "main"}).to_string(),
+        ),
+        Some("/api/v4/projects/my-group%2Fhidden") if trusted => (
+            "200 OK",
+            json!({"id": 21, "namespace": {"id": 72}, "default_branch": "main"}).to_string(),
         ),
         _ => ("404 Not Found", String::new()),
     };
@@ -63,7 +70,7 @@ fn answer(stream: impl Read + Write, url: &str, keys: &str) -> std::io::Result<(
 
 impl GitLab {
     /// One that shows the certificate in `dir`.
-    fn run(dir: &Path) -> Self {
+    pub(super) fn run(dir: &Path) -> Self {
         let chain = CertificateDer::from_pem_file(dir.join("cert.pem")).unwrap();
         let key = PrivateKeyDer::from_pem_file(dir.join("key.pem")).unwrap();
         let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
@@ -99,9 +106,14 @@ impl GitLab {
         Self { url, pair }
     }
 
+    /// What it calls itself.
+    pub(super) fn url(&self) -> &str {
+        &self.url
+    }
+
     /// What it signs for a job that `source` started, on the code `code`, with
     /// the audience `audience`.
-    fn token(&self, audience: &str, (source, code): (&str, &str)) -> String {
+    pub(super) fn token(&self, audience: &str, (source, code): (&str, &str)) -> String {
         let claims = json!({
             "namespace_id": "72",
             "project_id": "20",
@@ -141,7 +153,7 @@ impl GitLab {
 
 /// What `oleaph` with `args` says in `folder`, and whether it is done, where
 /// the job has `token`.
-fn within(folder: &Path, args: &[&str], token: &str) -> (bool, String) {
+pub(super) fn within(folder: &Path, args: &[&str], token: &str) -> (bool, String) {
     let mut command = Command::new(OLEAPH);
     let command = command.args(args).current_dir(folder);
     let output = command.env("OLEAPH_TOKEN", token).output().unwrap();

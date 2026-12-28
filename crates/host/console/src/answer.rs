@@ -11,9 +11,10 @@ use hyper::{Method, Response, StatusCode};
 use oleaph_crypto::{Principal, Trust};
 use oleaph_storage::Deadline;
 use serde::Serialize;
+use tokio::runtime::Handle;
 
 use crate::site::{Lasting, Site};
-use crate::{Console, Folder, Invitation, Unenrolled, Watched};
+use crate::{Console, Folder, Invitation, MOST_BODY, MOST_LINK, Unenrolled, Watched};
 
 /// Where a new key hands an invitation in.
 const OPERATORS: &str = "/api/operators";
@@ -22,6 +23,10 @@ const OVERVIEW: &str = "/api/overview";
 /// Where an operator reads what a node served of a space, whose id
 /// follows.
 const HISTORY: &str = "/api/history/";
+/// Where an operator reads the apps of a space, whose id follows.
+const APPS: &str = "/api/apps/";
+/// Where an operator has the jobs of a repository put versions of an app.
+const LINKS: &str = "/api/links";
 
 /// Where a page that signs asks whether its requests are for another host
 /// than its own, as an app's at a domain of its own are. A console's never
@@ -60,53 +65,129 @@ struct Refusal<'why> {
     error: &'why str,
 }
 
+/// What a request is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// A file of the web app.
+    Page,
+    /// To make its signer an operator.
+    Enrolment,
+    /// What only an operator gets.
+    Work(Work),
+}
+
+/// What an operator asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// What the node sees.
+    Overview,
+    /// What it served of a space.
+    History(u64),
+    /// The apps of a space.
+    Apps(u64),
+    /// To link a repository to an app.
+    Link,
+}
+
+impl Wanted {
+    /// What a request to `path` is for, if to anything.
+    fn at(path: &str) -> Option<Self> {
+        if !path.starts_with("/api/") {
+            return Some(Self::Page);
+        }
+        let space = |under: &str| path.strip_prefix(under)?.parse().ok();
+        let work = match path {
+            OPERATORS => return Some(Self::Enrolment),
+            OVERVIEW => Some(Work::Overview),
+            LINKS => Some(Work::Link),
+            _ => {
+                let history = space(HISTORY).map(Work::History);
+                history.or_else(|| space(APPS).map(Work::Apps))
+            }
+        };
+        work.map(Self::Work)
+    }
+
+    /// The method of such a request.
+    const fn method(self) -> Method {
+        match self {
+            Self::Enrolment | Self::Work(Work::Link) => Method::POST,
+            Self::Page | Self::Work(Work::Overview | Work::History(_) | Work::Apps(_)) => {
+                Method::GET
+            }
+        }
+    }
+}
+
+/// The most bytes that the body of a request to `path` may hold.
+pub(crate) fn most(path: &str) -> usize {
+    match Wanted::at(path) {
+        Some(Wanted::Work(Work::Link)) => MOST_LINK,
+        Some(Wanted::Page | Wanted::Enrolment | Wanted::Work(_)) | None => MOST_BODY,
+    }
+}
+
 impl<W: Watched> Console<W> {
-    /// The answer to the request of `parts` and `body` at `now`.
+    /// The answer to the request of `parts` and `body` at `now`. It is called on
+    /// a thread that may wait.
     pub(crate) fn answer(
         &self,
         parts: &Parts,
         body: &[u8],
         now: Deadline,
     ) -> Response<Full<Bytes>> {
-        let allowed = match parts.uri.path() {
-            OPERATORS => Method::POST,
-            path if path == OVERVIEW || space(path).is_some() || !path.starts_with("/api/") => {
-                Method::GET
-            }
-            _ => return refused(StatusCode::NOT_FOUND, "there is no such page"),
+        let Some(wanted) = Wanted::at(parts.uri.path()) else {
+            return refused(StatusCode::NOT_FOUND, "there is no such page");
         };
+        let allowed = wanted.method();
         let is_read = allowed == Method::GET && parts.method == Method::HEAD;
         if parts.method != allowed && !is_read {
             return elsewise(&allowed);
         }
-        if !parts.uri.path().starts_with("/api/") {
-            return page(self.site, parts);
-        }
-        let answered = signer(parts, body, now).and_then(|signer| {
-            if parts.uri.path() == OPERATORS {
-                enrolled(&self.folder, &signer, body, now)
-            } else {
-                admitted(&self.folder, &signer).map(|()| self.tell(parts.uri.path(), now))
-            }
-        });
+        let answered = match wanted {
+            Wanted::Page => return page(self.site, parts),
+            Wanted::Enrolment => signer(parts, body, now)
+                .and_then(|signer| enrolled(&self.folder, &signer, body, now)),
+            Wanted::Work(work) => signer(parts, body, now)
+                .and_then(|signer| admitted(&self.folder, &signer))
+                .map(|()| self.done(work, body, now)),
+        };
         answered.unwrap_or_else(|refusal| refusal)
     }
 
-    /// What an operator reads at `path`.
-    fn tell(&self, path: &str, now: Deadline) -> Response<Full<Bytes>> {
-        let Some(space) = space(path) else {
-            return told(&self.watched.overview());
-        };
+    /// The answer to an operator who asks for `work` with `body` at `now`.
+    fn done(&self, work: Work, body: &[u8], now: Deadline) -> Response<Full<Bytes>> {
+        match work {
+            Work::Overview => told(&self.watched.overview()),
+            Work::History(space) => self.history(space, now),
+            Work::Apps(space) => self.watched.apps(space).map_or_else(
+                || refused(StatusCode::NOT_FOUND, "the node knows of no such space"),
+                |apps| told(&apps),
+            ),
+            Work::Link => self.linked(body),
+        }
+    }
+
+    /// What the node served of `space`.
+    fn history(&self, space: u64, now: Deadline) -> Response<Full<Bytes>> {
         match self.folder.history().of(space, now) {
             Ok(track) => told(&track.with(space, self.minute.lock().so_far())),
             Err(error) => failed(&error),
         }
     }
-}
 
-/// The space whose history `path` asks for.
-fn space(path: &str) -> Option<u64> {
-    path.strip_prefix(HISTORY)?.parse().ok()
+    /// Links the repository that `body` names.
+    fn linked(&self, body: &[u8]) -> Response<Full<Bytes>> {
+        let undone = |why: &str| refused(StatusCode::UNPROCESSABLE_ENTITY, why);
+        let link = match serde_json::from_slice(body) {
+            Ok(link) => link,
+            Err(error) => return undone(&error.to_string()),
+        };
+        match Handle::current().block_on(self.watched.link(link)) {
+            Ok(linked) => told(&linked),
+            Err(why) => undone(&why),
+        }
+    }
 }
 
 /// Who signed the request of `parts` and `body`, or the refusal of one that
