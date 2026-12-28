@@ -12,10 +12,12 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::time::Duration;
 
 use oleaph_data::Map;
 
 use crate::area::place::{Answered, Place};
+use crate::error::{Error, Refusal};
 
 /// The most pages remembered at once: 4 MiB of them.
 const MOST: usize = 1024;
@@ -113,8 +115,23 @@ impl Pages {
         })
     }
 
-    /// Has each slot hold what is beside it.
-    pub(crate) fn put(&self, mut slots: Vec<(Slot, Vec<u8>)>) -> Answered<()> {
+    /// The first of `pages` that holds anything.
+    pub(crate) fn first(&self, pages: &Range<u32>) -> Result<Option<u32>, Error> {
+        let Some(range) = self.0.range(pages) else {
+            return Ok(None);
+        };
+        let first = Place::Own.entries(range.start(), range.end(), 1);
+        let first = first.map_err(Refusal::from)?.pop();
+        Ok(first.map(|(key, _)| self.0.read_key(&key)).transpose()?)
+    }
+
+    /// Has each slot hold what is beside it, for as long as `lives` says or
+    /// until it is put again.
+    pub(crate) fn put(
+        &self,
+        mut slots: Vec<(Slot, Vec<u8>)>,
+        lives: Option<Duration>,
+    ) -> Answered<()> {
         for (_, held) in &mut slots {
             let last = held.iter().rposition(|byte| *byte != 0);
             held.truncate(last.map_or(0, |last| last.saturating_add(1)));
@@ -125,7 +142,7 @@ impl Pages {
             let entries = kept
                 .iter()
                 .map(|(slot, held)| (self.key(*slot), held.as_slice()));
-            Place::Own.put_all(entries)?;
+            Place::Own.put_all(entries, lives)?;
         }
         for (slot, _) in &zeros {
             let _held = Place::Own.take(&self.key(*slot))?;
@@ -177,3 +194,6 @@ impl Pages {
 pub(crate) fn forget() {
     READ.with_borrow_mut(|read| *read = Read::new());
 }
+
+#[cfg(test)]
+mod tests;

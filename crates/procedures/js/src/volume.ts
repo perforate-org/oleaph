@@ -1,8 +1,8 @@
 /** Volumes: bytes that an app lays out itself. */
 
-import { type KeyType, t, type TypedMap } from "@oleaph/data";
-import * as db from "./db.ts";
-import { forget, known, PAGE, remember, trimmed } from "./pages.ts";
+import type { KeyType } from "@oleaph/data";
+import { type Held, Pages } from "./paged.ts";
+import { PAGE } from "./pages.ts";
 import { type Of, Scope, type ScopeKey, Standard } from "./scope.ts";
 
 /** The pages a volume has: from `first` to before `end`. */
@@ -19,12 +19,7 @@ interface Part {
   readonly length: number;
 }
 
-/** Which pages a volume has is remembered as if it were a page before them. */
-const EXTENT = -1;
-
 const MOST_PAGES = 2 ** 32 - 1;
-
-const NOTHING = new Uint8Array();
 
 /** Bytes in pages of 4 KiB: what {@link defineVolume} defines. */
 export class Volume implements Of<Volume> {
@@ -32,15 +27,11 @@ export class Volume implements Of<Volume> {
   static readonly PAGE = PAGE;
 
   readonly #scope: Scope;
-  readonly #pages: TypedMap<number, Uint8Array>;
-  readonly #extent: TypedMap<true, Uint8Array>;
-  readonly #name: string;
+  readonly #pages: Pages;
 
   constructor(scope: Scope) {
     this.#scope = scope;
-    this.#pages = scope.holding(Standard.volume, t.u32, t.bytes);
-    this.#extent = scope.holding(Standard.volume, t.empty, t.bytes);
-    this.#name = String.fromCharCode(...this.#pages.prefix);
+    this.#pages = new Pages(scope, Standard.volume);
   }
 
   of(...key: [ScopeKey, ...ScopeKey[]]): Volume {
@@ -76,10 +67,10 @@ export class Volume implements Of<Volume> {
   /** The `length` bytes from `offset` on. */
   read(offset: number, length: number): Uint8Array {
     const parts = this.#parts(offset, length);
-    this.#fetch(parts.map(({ page }) => page));
+    this.#pages.fetch(parts.map(({ page }) => page));
     const bytes = new Uint8Array(length);
     for (const { page, at, from, length } of parts) {
-      bytes.set(this.#held(page).subarray(at, at + length), from);
+      bytes.set(this.#pages.get(page).subarray(at, at + length), from);
     }
     return bytes;
   }
@@ -87,25 +78,20 @@ export class Volume implements Of<Volume> {
   /** Writes `bytes` from `offset` on. */
   write(offset: number, bytes: Uint8Array): void {
     const parts = this.#parts(offset, bytes.length);
-    this.#fetch(parts.filter(({ length }) => length < PAGE).map(({ page }) => page));
-    const kept: Array<[number, Uint8Array]> = [];
-    const zeros: Array<[number, Uint8Array]> = [];
-    for (const { page, at, from, length } of parts) {
-      const old = length < PAGE ? this.#held(page) : NOTHING;
-      const written = new Uint8Array(Math.max(old.length, at + length));
-      written.set(old);
-      written.set(bytes.subarray(from, from + length), at);
-      const held = trimmed(written);
-      (held.length > 0 ? kept : zeros).push([page, held]);
-    }
-    if (kept.length > 0) {
-      db.putMany(this.#pages, kept);
-    }
-    remember(this.#name, kept);
-    for (const [page] of zeros) {
-      db.delete(this.#pages, page);
-    }
-    remember(this.#name, zeros);
+    this.#pages.fetch(parts.filter(({ length }) => length < PAGE).map(({ page }) => page));
+    this.#pages.put(
+      parts.map(({ page, at, from, length }): Held => {
+        const part = bytes.subarray(from, from + length);
+        if (length === PAGE) {
+          return [page, part.slice()];
+        }
+        const old = this.#pages.get(page);
+        const held = new Uint8Array(Math.max(old.length, at + length));
+        held.set(old);
+        held.set(part, at);
+        return [page, held];
+      }),
+    );
   }
 
   /**
@@ -119,36 +105,13 @@ export class Volume implements Of<Volume> {
     }
     if (page > first) {
       this.#have({ first: page, end });
-      db.deleteRange(this.#pages, { gte: first, lt: page });
-      forget();
-    }
-  }
-
-  /** What `page` holds, once it is fetched. */
-  #held(page: number): Uint8Array {
-    return known(this.#name, page) ?? db.get(this.#pages, page) ?? NOTHING;
-  }
-
-  /** Reads those of `pages` that are not known, all at once. */
-  #fetch(pages: number[]): void {
-    const asked = pages.filter((page) => known(this.#name, page) === undefined);
-    if (asked.length > 0) {
-      const held = db.getMany(this.#pages, asked);
-      remember(
-        this.#name,
-        asked.map((page, at) => [page, held[at] ?? NOTHING]),
-      );
+      this.#pages.drop(first, page);
     }
   }
 
   #has(): Extent {
-    let held = known(this.#name, EXTENT);
-    if (held === undefined) {
-      held = db.get(this.#extent, true) ?? NOTHING;
-      remember(this.#name, [[EXTENT, held]]);
-    }
     const whole = new Uint8Array(8);
-    whole.set(held);
+    whole.set(this.#pages.extent);
     const words = new DataView(whole.buffer);
     return { first: words.getUint32(4, true), end: words.getUint32(0, true) };
   }
@@ -157,9 +120,7 @@ export class Volume implements Of<Volume> {
     const words = new DataView(new ArrayBuffer(8));
     words.setUint32(0, end, true);
     words.setUint32(4, first, true);
-    const held = trimmed(new Uint8Array(words.buffer));
-    db.put(this.#extent, true, held);
-    remember(this.#name, [[EXTENT, held]]);
+    this.#pages.extent = new Uint8Array(words.buffer);
   }
 
   /** The parts that the `length` bytes from `offset` on have in each page. */

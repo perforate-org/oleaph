@@ -19,21 +19,19 @@ export function known(volume: string, page: number): Uint8Array | undefined {
   return read.get(volume)?.get(page);
 }
 
-/** Remembers what each of `pages` of the volume `volume` holds. */
-export function remember(volume: string, pages: Iterable<readonly [number, Uint8Array]>): void {
-  for (const [page, held] of pages) {
-    if (count >= MOST) {
-      forget();
-    }
-    let of = read.get(volume);
-    if (of === undefined) {
-      of = new Map();
-      read.set(volume, of);
-    }
-    const before = of.size;
-    of.set(page, held);
-    count += of.size - before;
+/** Remembers what page `page` of the volume `volume` holds. */
+export function remember(volume: string, page: number, held: Uint8Array): void {
+  if (count >= MOST) {
+    forget();
   }
+  let of = read.get(volume);
+  if (of === undefined) {
+    of = new Map();
+    read.set(volume, of);
+  }
+  const before = of.size;
+  of.set(page, held);
+  count += of.size - before;
 }
 
 /** Forgets every page. */

@@ -4,6 +4,8 @@ use oleaph_data::{Key, Map, Value};
 
 use crate::kept::cell::Cell;
 use crate::kept::path::{Path, ScopeKey, Standard};
+use crate::kept::records::journal::Journal;
+use crate::kept::records::queue::Queue;
 use crate::kept::set::Set;
 use crate::kept::volume::Volume;
 
@@ -77,6 +79,18 @@ impl Scope {
     #[must_use]
     pub fn volume(&self, name: &str) -> Volume {
         Volume::at(self.within(name))
+    }
+
+    /// The journal `name` of the scope.
+    #[must_use]
+    pub fn journal<V: Value>(&self, name: &str) -> Journal<V> {
+        Journal::at(self.within(name))
+    }
+
+    /// The queue `name` of the scope.
+    #[must_use]
+    pub fn queue<V: Value>(&self, name: &str) -> Queue<V> {
+        Queue::at(self.within(name))
     }
 
     /// The bytes that every key of the scope begins with: what a procedure

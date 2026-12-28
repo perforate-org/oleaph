@@ -217,6 +217,28 @@ fn a_volume_is_read_and_written_at_any_byte() {
 }
 
 #[test]
+fn a_journal_and_a_queue_go_on_from_call_to_call() {
+    let mut state = KvState::default();
+    let mut version = 0;
+    let mut records = |args: &[&str]| {
+        version += 1;
+        told(&mut state, (version, 0), call("records", &[""], args))
+    };
+    assert_eq!(
+        records(&["1", "a", "b", "c"]),
+        r#"0..3 [(0, "a"), (1, "b"), (2, "c")] ["a"] 2"#
+    );
+    assert_eq!(
+        records(&["2", "d", "e"]),
+        r#"3..5 [(1, "b"), (2, "c"), (3, "d"), (4, "e")] ["b", "c"] 2"#
+    );
+    assert_eq!(
+        records(&["9"]),
+        r#"5..5 [(1, "b"), (2, "c"), (3, "d"), (4, "e")] ["d", "e"] 0"#
+    );
+}
+
+#[test]
 fn a_map_gives_its_ends_and_removes_a_range() {
     let ends = |args: &[&str]| told(&mut KvState::default(), (1, 0), call("ends", &[""], args));
     assert_eq!(ends(&["c", "a", "e", "b", "d"]), "a e true 2 1");

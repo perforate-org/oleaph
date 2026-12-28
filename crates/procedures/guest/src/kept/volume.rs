@@ -100,7 +100,7 @@ impl Volume {
     /// when the database refuses it.
     pub fn grow(&self, update: &mut Update<'_>, pages: u32) -> Result<u32, Error> {
         let had = self.extent(**update)?;
-        if pages > 0 {
+        if pages != 0 {
             let end = had.end.checked_add(pages).ok_or(Error::OutOfBounds)?;
             self.extend(had.start..end)?;
         }
@@ -148,7 +148,7 @@ impl Volume {
             }
             written.push((slot, held));
         }
-        Ok(self.pages.put(written).map_err(Refusal::from)?)
+        Ok(self.pages.put(written, None).map_err(Refusal::from)?)
     }
 
     /// Drops the pages before `page`, which takes their room: no other page
@@ -163,10 +163,10 @@ impl Volume {
         if page > had.end {
             return Err(Error::OutOfBounds);
         }
-        if page > had.start {
+        let dropped = had.start..page;
+        if !dropped.is_empty() {
             self.extend(page..had.end)?;
-            let dropped = self.pages.drop_all(&(had.start..page));
-            dropped.map_err(Refusal::from)?;
+            self.pages.drop_all(&dropped).map_err(Refusal::from)?;
         }
         Ok(())
     }
@@ -183,7 +183,7 @@ impl Volume {
     /// Has it have the pages `extent`.
     fn extend(&self, extent: Extent) -> Result<(), Error> {
         let held = [extent.end.to_le_bytes(), extent.start.to_le_bytes()].concat();
-        let extended = self.pages.put(vec![(Slot::Extent, held)]);
+        let extended = self.pages.put(vec![(Slot::Extent, held)], None);
         Ok(extended.map_err(Refusal::from)?)
     }
 }
@@ -197,23 +197,21 @@ fn parts(
     extent: &Extent,
 ) -> Result<impl Iterator<Item = (u32, Range<usize>)> + use<>, Error> {
     let size = u64::try_from(Volume::PAGE).unwrap_or(u64::MAX);
-    let start = |page: u32| u64::from(page).saturating_mul(size);
-    let end = u64::try_from(len)
-        .ok()
-        .and_then(|len| offset.checked_add(len));
-    if offset < start(extent.start) || end.is_none_or(|end| end > start(extent.end)) {
+    let start = move |page: u32| u64::from(page).saturating_mul(size);
+    let end = u64::try_from(len).map_err(|_| Error::OutOfBounds)?;
+    let end = offset.checked_add(end).ok_or(Error::OutOfBounds)?;
+    if offset < start(extent.start) || end > start(extent.end) {
         return Err(Error::OutOfBounds);
     }
-    let mut page = u32::try_from(offset.div_euclid(size)).map_err(|_| Error::OutOfBounds)?;
-    let mut at = usize::try_from(offset.rem_euclid(size)).map_err(|_| Error::OutOfBounds)?;
-    let mut left = len;
-    Ok(std::iter::from_fn(move || {
-        let taken = left.min(Volume::PAGE.saturating_sub(at));
-        let part = (taken > 0).then(|| (page, at..at.saturating_add(taken)));
-        left = left.saturating_sub(taken);
-        (page, at) = (page.saturating_add(1), 0);
-        part
-    }))
+    let count = |pages: u64| u32::try_from(pages).map_err(|_| Error::OutOfBounds);
+    let pages = count(offset.div_euclid(size))?..count(end.div_ceil(size))?;
+    // Which byte of `page` the byte `at` of the volume is, or the one next to it.
+    let within = move |page, at: u64| {
+        let at = at.saturating_sub(start(page));
+        usize::try_from(at).map_or(Volume::PAGE, |at| at.min(Volume::PAGE))
+    };
+    let parts = pages.map(move |page| (page, within(page, offset)..within(page, end)));
+    Ok(parts.filter(|(_, part)| !part.is_empty()))
 }
 
 #[cfg(test)]

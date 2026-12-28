@@ -1,0 +1,377 @@
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use proptest::prelude::*;
+
+use super::{Records, between};
+use crate::kept::path::{Path, Standard};
+use crate::testing::TestDb;
+use crate::{Error, Journal, Queue};
+
+/// The numbers of no record.
+const NONE: [u64; 0] = [];
+
+fn journal() -> Journal<Vec<u8>> {
+    Journal::named("j")
+}
+
+fn queue() -> Queue<Vec<u8>> {
+    Queue::named("q")
+}
+
+fn numbers<V>(read: Result<Vec<(u64, V)>, Error>) -> Vec<u64> {
+    let read = read.unwrap();
+    read.into_iter().map(|(number, _)| number).collect()
+}
+
+/// How many keys there are.
+fn keys(db: &TestDb) -> usize {
+    let every = oleaph_data::Map::<oleaph_data::Raw, Vec<u8>>::whole();
+    db.query(|query| query.range(&every, &.., 9_999))
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn a_journal_numbers_what_it_is_given() {
+    let mut db = TestDb::new();
+    let journal = Journal::<String>::named("j");
+    let said = |text: &str| text.to_owned();
+    assert_eq!(db.update(|to| journal.append(to, &said("a"))), Ok(0));
+    let more = [said("b"), said(""), said("d")];
+    assert_eq!(db.update(|to| journal.extend(to, &more)), Ok(1..4));
+    assert_eq!(db.update(|to| journal.extend(to, &[])), Ok(4..4));
+    db.query(|query| {
+        assert_eq!(journal.get(query, 2), Ok(Some(said(""))));
+        assert_eq!(journal.get(query, 4), Ok(None));
+        let last = vec![(2, said("")), (3, said("d"))];
+        assert_eq!(journal.last(query, 2), Ok(last));
+        assert_eq!(numbers(journal.last(query, 9)), [0, 1, 2, 3]);
+        assert_eq!(numbers(journal.last(query, 0)), NONE);
+        assert_eq!(numbers(journal.range(query, &(1..), 2)), [1, 2]);
+        assert_eq!(numbers(journal.range(query, &(1..3), 9)), [1, 2]);
+        assert_eq!(numbers(journal.range(query, &(1..=3), 9)), [1, 2, 3]);
+        assert_eq!(numbers(journal.range(query, &.., 0)), NONE);
+        assert_eq!(numbers(journal.range_back(query, &(..3), 2)), [2, 1]);
+        assert_eq!(numbers(journal.range_back(query, &.., 9)), [3, 2, 1, 0]);
+        assert_eq!(numbers(journal.range_back(query, &(3..), 9)), [3]);
+        assert_eq!(numbers(journal.of("r").last(query, 9)), NONE, "another");
+    });
+    db.update(|to| journal.clear(to)).unwrap();
+    assert_eq!(numbers(db.query(|query| journal.last(query, 9))), NONE);
+    assert_eq!(db.update(|to| journal.append(to, &said("e"))), Ok(4));
+    assert_eq!(numbers(db.query(|query| journal.range(query, &.., 9))), [4]);
+}
+
+#[test]
+fn a_record_is_found_by_its_number_wherever_it_lies() {
+    let mut db = TestDb::new();
+    // Many small ones, some that run over pages, and then small ones again.
+    let long = |at: usize| match at % 1_000 {
+        500..510 => 9_000,
+        _ => at % 7,
+    };
+    let values: Vec<Vec<u8>> = (0..5_000_usize)
+        .map(|at| vec![at.to_le_bytes()[0]; long(at)])
+        .collect();
+    for part in values.chunks(700) {
+        let _numbers = db.update(|to| journal().extend(to, part)).unwrap();
+    }
+    db.query(|query| {
+        for (number, value) in (0..).zip(&values) {
+            let got = journal().get(query, number).unwrap();
+            assert_eq!(got.as_ref(), Some(value), "{number}");
+        }
+        let all = journal().range(query, &.., u32::MAX).unwrap();
+        assert!(all.iter().map(|(_, value)| value).eq(&values));
+    });
+}
+
+#[test]
+fn the_page_is_found_that_a_record_begins_in() {
+    let mut db = TestDb::new();
+    // Every tenth runs over pages in which no other begins.
+    let long = |at: usize| if at % 10 == 3 { 20_000 } else { 300 };
+    let values: Vec<Vec<u8>> = (0..100_usize).map(|at| vec![1; long(at)]).collect();
+    let _numbers = db.update(|to| journal().extend(to, &values)).unwrap();
+    let records = Records::of(Path::named("j").holding(Standard::Journal));
+    let held = db.query(|_| {
+        let state = records.state().unwrap();
+        let pages = state.pages.clone().map(|at| records.page(at).unwrap());
+        let begun: Vec<_> = pages.map(|page| page.unwrap().next()).collect();
+        for number in 0..100 {
+            let page = begun.partition_point(|next| *next <= number);
+            let found = records.find(state.pages.clone(), state.next, number);
+            assert_eq!(found.map(usize::try_from), Ok(Ok(page)), "{number}");
+        }
+        records.living(&state.pages)
+    });
+    assert_eq!(held, Ok(0));
+    let journal = journal().max_len(20);
+    let _more = db.update(|to| journal.extend(to, &values[..10])).unwrap();
+    db.query(|_| {
+        let state = records.state().unwrap();
+        assert!(state.pages.start > 1, "{state:?}");
+        assert_eq!(records.living(&(0..state.pages.end)), Ok(state.pages.start));
+        assert_eq!(records.living(&(0..2)), Ok(2), "none is left");
+    });
+}
+
+#[test]
+fn a_journal_keeps_as_many_as_it_is_told() {
+    let mut db = TestDb::new();
+    let journal = journal().max_len(50).of("each keeps so many");
+    for _ in 0..100 {
+        let _numbers = db
+            .update(|to| journal.extend(to, &vec![vec![1; 100]; 20]))
+            .unwrap();
+    }
+    db.query(|query| {
+        assert_eq!(
+            numbers(journal.range(query, &.., 999)),
+            (1_950..2_000).collect::<Vec<_>>()
+        );
+        assert_eq!(journal.get(query, 1_949), Ok(None));
+    });
+    assert!(keys(&db) <= 4, "two pages of them, one more and the state");
+    let more = journal.max_len(10);
+    assert_eq!(db.query(|query| more.last(query, 99)).unwrap().len(), 10);
+}
+
+#[test]
+fn a_journal_told_to_keep_less_shrinks_as_it_is_written() {
+    let mut db = TestDb::new();
+    let _numbers = db
+        .update(|to| journal().extend(to, &vec![vec![1; 4_066]; 200]))
+        .unwrap();
+    assert!(keys(&db) > 200);
+    for _ in 0..4 {
+        let _number = db
+            .update(|to| journal().max_len(1).append(to, &vec![1; 4_066]))
+            .unwrap();
+    }
+    assert!(keys(&db) <= 4, "{}", keys(&db));
+}
+
+#[test]
+fn a_journal_keeps_each_as_long_as_it_is_told() {
+    let mut db = TestDb::new();
+    let journal = journal().max_age(Duration::from_millis(100));
+    let put = |to: &mut TestDb, len| to.update(|to| journal.append(to, &vec![1; len])).unwrap();
+    assert_eq!(put(&mut db, 5), 0);
+    db.advance(Duration::from_millis(60));
+    assert_eq!(put(&mut db, 9_000), 1);
+    let left = |held: &TestDb| numbers(held.query(|query| journal.range(query, &.., 9)));
+    db.advance(Duration::from_millis(39));
+    assert_eq!(left(&db), [0, 1]);
+    db.advance(Duration::from_millis(1));
+    assert_eq!(left(&db), [1], "each on its own, though in one page");
+    db.advance(Duration::from_millis(60));
+    assert_eq!(left(&db), NONE);
+    assert_eq!(keys(&db), 1, "nothing but the number that is next");
+    assert_eq!(put(&mut db, 5), 2, "which goes on");
+    assert_eq!(left(&db), [2]);
+    assert_eq!(
+        db.query(|query| journal.get(query, 2)),
+        Ok(Some(vec![1; 5]))
+    );
+}
+
+#[test]
+fn a_journal_told_an_age_later_lets_go_of_what_is_older() {
+    let mut db = TestDb::new();
+    let _numbers = db
+        .update(|to| journal().extend(to, &vec![vec![1; 4_066]; 3]))
+        .unwrap();
+    db.advance(Duration::from_secs(9));
+    let aged = journal().max_age(Duration::from_secs(1));
+    assert_eq!(numbers(db.query(|query| aged.last(query, 9))), NONE);
+    let _number = db.update(|to| aged.append(to, &vec![2; 4_066])).unwrap();
+    assert_eq!(numbers(db.query(|query| aged.last(query, 9))), [3]);
+    assert!(keys(&db) <= 4, "{}", keys(&db));
+}
+
+#[test]
+fn a_queue_gives_back_in_order() {
+    let mut db = TestDb::new();
+    let queue = Queue::<String>::named("q");
+    let said = |text: &str| text.to_owned();
+    assert_eq!(db.update(|to| queue.pop(to)), Ok(None));
+    assert_eq!(keys(&db), 0, "nothing is written for it");
+    db.update(|to| queue.push(to, &said("a"))).unwrap();
+    db.update(|to| queue.extend(to, &[said("b"), said("c"), said("d")]))
+        .unwrap();
+    assert_eq!(
+        db.query(|query| (queue.len(query), queue.peek(query))),
+        (Ok(4), Ok(Some(said("a"))))
+    );
+    assert_eq!(db.update(|to| queue.pop(to)), Ok(Some(said("a"))));
+    assert_eq!(
+        db.update(|to| queue.pop_many(to, 2)),
+        Ok(vec![said("b"), said("c")])
+    );
+    assert_eq!(db.query(|query| queue.is_empty(query)), Ok(false));
+    assert_eq!(db.update(|to| queue.pop_many(to, 9)), Ok(vec![said("d")]));
+    assert_eq!(
+        db.query(|query| (queue.is_empty(query), queue.peek(query))),
+        (Ok(true), Ok(None))
+    );
+    assert_eq!(keys(&db), 0, "an empty one takes no space");
+    db.update(|to| queue.push(to, &said("e"))).unwrap();
+    db.update(|to| queue.clear(to)).unwrap();
+    assert_eq!(db.update(|to| queue.pop(to)), Ok(None));
+}
+
+#[test]
+fn journals_and_queues_of_other_keys_and_plots_are_apart() {
+    let mut db = TestDb::new();
+    let _number = db
+        .update(|to| journal().of(&1).append(to, &vec![]))
+        .unwrap();
+    db.update(|to| queue().in_plot(&1_u8).push(to, &vec![]))
+        .unwrap();
+    db.query(|query| {
+        assert_eq!(numbers(journal().last(query, 9)), NONE);
+        assert_eq!(numbers(journal().in_plot(&1_u8).last(query, 9)), NONE);
+        assert_eq!(numbers(journal().of(&1).last(query, 9)), [0]);
+        assert_eq!(queue().len(query), Ok(0));
+        assert_eq!(queue().of(&1).len(query), Ok(0));
+        assert_eq!(queue().in_plot(&1_u8).len(query), Ok(1));
+    });
+}
+
+#[test]
+fn a_page_is_guessed_from_the_number() {
+    assert_eq!(between((0, 0), (10, 1_000), 0), 0);
+    assert_eq!(between((0, 0), (10, 1_000), 550), 5);
+    assert_eq!(between((4, 400), (10, 1_000), 650), 6);
+    assert_eq!(between((4, 400), (10, 400), 400), 4);
+}
+
+#[test]
+fn nothing_is_left_of_what_was_removed() {
+    let mut db = TestDb::new();
+    let (journal, queue) = (journal().max_len(9), queue());
+    for _ in 0..2 {
+        let first = db.update(|to| {
+            queue.extend(to, &vec![vec![1; 3_000]; 5])?;
+            let _numbers = journal.extend(to, &vec![vec![1; 3_000]; 5])?;
+            journal.append(to, &vec![2])
+        });
+        assert_eq!(first.unwrap(), 5, "they are counted anew");
+        db.update(|to| journal.remove(to)).unwrap();
+        db.update(|to| queue.clear(to)).unwrap();
+        assert_eq!(keys(&db), 0);
+        assert_eq!(db.query(|query| queue.len(query)).unwrap(), 0);
+    }
+}
+
+/// What is done to a queue: values of these lengths added, or so many taken.
+#[derive(Debug, Clone)]
+enum Step {
+    Push(Vec<usize>),
+    Pop(u32),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let len = prop_oneof![8 => 0..60_usize, 1 => 3_900..9_000_usize];
+    prop_oneof![
+        prop::collection::vec(len, 0..60).prop_map(Step::Push),
+        (0..70_u32).prop_map(Step::Pop),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn a_queue_is_one(steps in prop::collection::vec(step(), 0..40)) {
+        let (mut db, mut model, mut each) = (TestDb::new(), VecDeque::new(), 0_u8);
+        for step in steps {
+            match step {
+                Step::Push(lens) => {
+                    let mut value = |len| { each = each.wrapping_add(1); vec![each; len] };
+                    let values: Vec<_> = lens.into_iter().map(&mut value).collect();
+                    db.update(|to| queue().extend(to, &values)).unwrap();
+                    model.extend(values);
+                }
+                Step::Pop(limit) => {
+                    let taken = db.update(|to| queue().pop_many(to, limit)).unwrap();
+                    let len = model.len().min(usize::try_from(limit).unwrap());
+                    prop_assert_eq!(taken, model.drain(..len).collect::<Vec<_>>());
+                }
+            }
+            let (len, first) = db.query(|query| (queue().len(query), queue().peek(query)));
+            prop_assert_eq!(len.unwrap(), u64::try_from(model.len()).unwrap());
+            prop_assert_eq!(first.unwrap(), model.front().cloned());
+        }
+    }
+
+    #[test]
+    fn a_journal_is_its_records(
+        steps in prop::collection::vec(prop::collection::vec(0..300_usize, 0..40), 0..20),
+        (from, limit, keeps) in (0..500_u64, 0..90_u32, 1..400_u64),
+    ) {
+        let (mut db, mut model) = (TestDb::new(), Vec::new());
+        let journal = journal().max_len(keeps);
+        for lens in steps {
+            let values: Vec<_> = lens.into_iter().map(|len| vec![1; len]).collect();
+            let _numbers = db.update(|to| journal.extend(to, &values)).unwrap();
+            model.extend((u64::try_from(model.len()).unwrap()..).zip(values));
+        }
+        let len = u64::try_from(model.len()).unwrap();
+        let first = from.max(len.saturating_sub(keeps));
+        let size = usize::try_from(limit).unwrap();
+        let after = model.iter().filter(|(number, _)| *number >= first).cloned();
+        let read = db.query(|query| journal.range(query, &(from..), limit)).unwrap();
+        prop_assert_eq!(read, after.clone().take(size).collect::<Vec<_>>());
+        let back = db.query(|query| journal.range_back(query, &(from..), limit)).unwrap();
+        prop_assert_eq!(back, after.rev().take(size).collect::<Vec<_>>());
+    }
+}
+
+/// The bytes `layout.json` gives for what is done as it says, which the JS SDK
+/// lays out the same (`crates/procedures/js/test/records.test.ts`).
+#[test]
+fn records_lie_as_the_layout_says() {
+    let layout: serde_json::Value = serde_json::from_str(include_str!("layout.json")).unwrap();
+    let number = |value: &serde_json::Value| value.as_u64().unwrap();
+    let mut each = 0;
+    let mut value = |len: &serde_json::Value| {
+        each += 1_u8;
+        vec![each; usize::try_from(number(len)).unwrap()]
+    };
+    let mut db = TestDb::new();
+    for step in layout["steps"].as_array().unwrap() {
+        db.advance(Duration::from_millis(number(&step["after"])));
+        let lens = step["append"].as_array().unwrap();
+        let values: Vec<_> = lens.iter().map(&mut value).collect();
+        let _taken = db
+            .update(|to| {
+                let _numbers = journal().extend(to, &values)?;
+                queue().extend(to, &values)?;
+                queue().pop_many(to, u32::try_from(number(&step["pop"])).unwrap())
+            })
+            .unwrap();
+    }
+    let hex = |bytes: &[u8]| {
+        bytes.iter().fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        })
+    };
+    let every = oleaph_data::Map::<oleaph_data::Raw, Vec<u8>>::whole();
+    let kept = db.query(|query| query.range(&every, &.., 99)).unwrap();
+    let kept: Vec<_> = kept
+        .iter()
+        .map(|(key, held)| {
+            let head = held.get(..64).unwrap_or(held);
+            serde_json::json!({
+                "key": hex(key.as_bytes()),
+                "length": held.len(),
+                "head": hex(head),
+                "sum": held.iter().map(|byte| u64::from(*byte)).sum::<u64>(),
+            })
+        })
+        .collect();
+    assert_eq!(serde_json::Value::from(kept), layout["keys"]);
+}

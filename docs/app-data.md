@@ -8,6 +8,8 @@ name and the types of what it holds, and reads and writes it like a collection o
 | [`Map`](#map) | values by key, in key order | users by id |
 | [`Set`](#set) | things, each once and in order | who liked a post |
 | [`Cell`](#cell) | one value | settings, or a counter |
+| [`Journal`](#journal) | records, only ever added, each with a number | the messages of a room |
+| [`Queue`](#queue) | values in line: first in, first out | who waits for a match |
 | [`Volume`](#volume) | bytes you lay out yourself | the file of a library |
 | [your own](#a-type-of-your-own) | what you build of these | a ranking |
 | [graph](queries.md) | nodes, edges and their properties | who follows whom |
@@ -124,6 +126,63 @@ views.of(&page).add(update, 1)?;
 Each `set` writes the whole value, so keep it small, 64 KiB at most as a guide. Put a long list in
 a map, one entry for each item.
 
+## Journal
+
+A journal holds what happened, in order: the messages of a room, the versions of a note, or who
+changed what.
+
+```ts
+const messages = defineJournal("messages", t.json<Message>(), { maxLength: 10_000 });
+
+const number = messages.of(room).append(message); // 0, 1, 2, …
+messages.of(room).get(number);
+messages.of(room).last(50); // [[number, message], …], oldest first
+messages.of(room).range({ gt: seen, limit: 100 }); // what came after number `seen`
+```
+
+```rust
+let messages = Journal::<Message>::named("messages").max_len(10_000);
+
+let number = messages.of(&room).append(update, &message)?;
+messages.of(&room).get(update, number)?;
+messages.of(&room).last(update, 50)?;
+messages.of(&room).range(update, &(seen + 1..), 100)?;
+```
+
+- The first record is number 0. A number is never used again, so a reader that saw number 120 goes
+  on from 121, whatever was removed since.
+- A record cannot be changed or removed by itself. Where that is needed, use a map.
+- It keeps every record, or the last `maxLength` (`max_len`), or each for `maxAge` milliseconds
+  (`max_age`, a `Duration`). `clear` removes them all, and
+  `delete` (`remove`) the numbers too, so that nothing is left.
+- To add many, `appendMany` (`extend` in Rust) is much faster than `append` for each.
+
+## Queue
+
+```ts
+const waiting = defineQueue("waiting", t.text);
+
+waiting.of(game).push(player);
+if (waiting.of(game).length >= 2) {
+  start(waiting.of(game).popMany(2)); // the two who waited longest
+}
+```
+
+```rust
+let waiting = Queue::<String>::named("waiting").of(&game);
+
+waiting.push(update, &player)?;
+if waiting.len(update)? >= 2 {
+    start(waiting.pop_many(update, 2)?);
+}
+```
+
+`peek` returns the first value and leaves it there, `pop` takes it, and `clear` empties the queue.
+`pushMany` (`extend` in Rust) adds many at once.
+
+Values leave in the order they came. For the most urgent first, or to take one out of the middle,
+use a map and `popFirst`.
+
 ## Volume
 
 Most apps need no volume. It is for a data structure that maps do not make well, or for a library
@@ -193,8 +252,8 @@ In Rust, implement [`Structure`](../crates/procedures/guest/src/kept/scope.rs), 
 has the same example.
 
 `scope` is a place of its own for the type's data. Two types never share a key, whatever they are
-called. `scope.set`, `scope.cell` and `scope.volume` declare the other parts, and `t.empty` is the
-value of a map whose keys say it all.
+called. `scope.set`, `scope.cell`, `scope.journal`, `scope.queue` and `scope.volume` declare the
+other parts, and `t.empty` is the value of a map whose keys say it all.
 
 The first argument, `"ranking"`, is part of where the data lies. Change it when the parts come to
 mean something else, and the new type starts empty.
@@ -204,7 +263,9 @@ mean something else, and the new type starts empty.
 | You want | Use |
 | --- | --- |
 | a counter | a `Cell` of `t.i64`, and `add` |
-| the newest 50 of something | a map by time or by number, and `range` with `reverse` |
+| the newest 50 of something, a chat or a history | a `Journal`, and `last` |
+| the same, where one can be edited or deleted | a map by time or by number, and `range` with `reverse` |
+| jobs in the order they came | a `Queue` |
 | the most urgent job next | a map by `[priority, id]`, and `popFirst` |
 | a session, a lock or a code sent by mail | a map, and `expiresIn` |
 
@@ -238,5 +299,5 @@ fn one_likes_a_post_once() {
 }
 ```
 
-It holds maps, sets, cells, volumes and your own types. The graph, search, files and what an app
+It holds every type of this page but the graph. The graph, search, files and what an app
 sends need a node.

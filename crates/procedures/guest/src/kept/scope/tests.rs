@@ -47,6 +47,14 @@ fn a_scope_lies_as_the_js_sdk_lays_it_out() {
         b"\xFE\x01game\0\x01\x01c\0\x01\x12"
     );
     assert_eq!(
+        game.journal::<u8>("j").prefix(),
+        b"\xFE\x01game\0\x01\x01j\0\x01\x14"
+    );
+    assert_eq!(
+        game.queue::<u8>("q").prefix(),
+        b"\xFE\x01game\0\x01\x01q\0\x01\x15"
+    );
+    assert_eq!(
         game.volume("v").prefix(),
         b"\xFE\x01game\0\x01\x01v\0\x01\x13"
     );
