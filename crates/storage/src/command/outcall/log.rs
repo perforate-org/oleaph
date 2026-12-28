@@ -141,11 +141,13 @@ fn failed(reason: &[u8]) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Weak};
+
     use oleaph_logs::{
         Entry, Level, Limits, Lines, Logs, Moment, Outcome, Owner, Query, Trigger, Work,
     };
 
-    use super::{Logged, Scribe as _, SpaceId};
+    use super::{Deadline, Digest, Logged, Logging, Scribe, SpaceId, log_with};
 
     fn sold() -> Entry {
         let mut lines = Lines::NONE;
@@ -175,5 +177,18 @@ mod tests {
     #[test]
     fn what_a_run_leaves_makes_it_no_other_run() {
         assert_eq!(Logged(Some(Box::new(sold()))), Logged::default());
+    }
+
+    #[test]
+    fn a_run_is_logged_only_while_someone_keeps_it() {
+        let run = || Logging::begun(Digest::of(b"shop"), Deadline::from_millis(5));
+        assert!(run().is_none(), "nobody yet");
+        let dir = tempfile::tempdir().unwrap();
+        let logs: Arc<dyn Scribe> = Arc::new(Logs::open(dir.path(), Limits::default()).unwrap());
+        let scribe: Weak<dyn Scribe> = Arc::downgrade(&logs);
+        log_with(scribe).unwrap();
+        assert!(run().is_some());
+        drop(logs);
+        assert!(run().is_none(), "nobody any more");
     }
 }
