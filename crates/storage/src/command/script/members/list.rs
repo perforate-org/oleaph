@@ -302,11 +302,25 @@ fn end_of<H: Holding + ?Sized>(
     range: &KeyRange,
     side: Side,
 ) -> Result<Option<Vec<u8>>, H::Error> {
+    Ok(ends_of(keys, range, side, 1)?.pop())
+}
+
+/// The `count` keys closest to `side` of `range` that hold a value now, that
+/// at the end first.
+///
+/// Whoever takes several asks for them at once: once one is taken, those past
+/// it are found by going over its place again.
+fn ends_of<H: Holding + ?Sized>(
+    keys: &mut Overlay<'_, H>,
+    range: &KeyRange,
+    side: Side,
+    count: u64,
+) -> Result<Vec<Vec<u8>>, H::Error> {
     let order = match side {
         Side::Front => Order::Ascending,
         Side::Back => Order::Descending,
     };
-    Ok(keys.first_in(order, range, 1)?.pop())
+    keys.first_in(order, range, count)
 }
 
 /// The place a member's name spells, if it is one.
@@ -415,8 +429,8 @@ fn pop<H: Holding + ?Sized>(
         Err(failure) => return Ok(Err(failure)),
     };
     let mut values = Vec::new();
-    for _ in 0..length.min(count) {
-        match take_end(members, side, keys, now)? {
+    for key in ends_of(keys, &members.range(), side, length.min(count))? {
+        match take(members, &key, keys, now)? {
             Ok(Some(value)) => values.push(value),
             Ok(None) => break,
             Err(failure) => return Ok(Err(failure)),
@@ -659,8 +673,8 @@ fn trim<H: Holding + ?Sized>(
     let (front, back) = trimmed(start, stop, length);
     let mut removed = 0_i64;
     for (side, count) in [(Side::Front, front), (Side::Back, back)] {
-        for _ in 0..count {
-            match take_end(members, side, keys, now)? {
+        for key in ends_of(keys, &members.range(), side, count)? {
+            match take(members, &key, keys, now)? {
                 Ok(Some(_)) => removed = removed.saturating_add(1),
                 Ok(None) => break,
                 Err(failure) => return Ok(Err(failure)),
