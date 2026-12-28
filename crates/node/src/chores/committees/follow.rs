@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use oleaph_bft::{Awaited, Listed};
+use oleaph_bft::{Listed, Roll};
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::tenants::Tenants;
 use oleaph_shard::ShardId;
@@ -91,8 +91,8 @@ pub async fn follow(
 
 /// Has each of `shards` that waits for another shard [`follow`] its directory.
 ///
-/// One that a space is on its way to waits, and so does a directory that
-/// is to learn what came of one. The directory may tell of the other shard
+/// One that a space is on its way to or from waits, and so does a directory
+/// that is to learn what came of one. The directory may tell of the other shard
 /// only since the space was to move.
 pub async fn follow_awaiting(
     net: Net<'_>,
@@ -105,7 +105,9 @@ pub async fn follow_awaiting(
         };
         let read = replica.read(|state| {
             let kv = state.kv();
-            Awaited::all(kv).is_ok_and(|awaited| !awaited.is_empty())
+            let rolls = [Roll::AWAITED, Roll::LEAVING].into_iter();
+            let mut moving = rolls.filter_map(|roll| roll.of(kv).ok()).flatten();
+            moving.next().is_some()
                 || Tenants::pending(kv, 1).is_ok_and(|pending| !pending.is_empty())
         });
         if read.await.unwrap_or(false) {
