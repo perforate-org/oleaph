@@ -16,7 +16,7 @@ pub use self::housing::Housing;
 use self::label::{NAMING, key_of, keys, label, labels};
 use self::layers::Layers;
 pub use self::layers::{Shelf, Shelved, Shelving};
-pub use self::mending::{Altered, Mend, Mending};
+pub use self::mending::{Mend, Mending};
 pub use self::range::FieldedRange;
 pub use self::stock::{StateLeaves, Stock};
 use self::tallies::{Crowded, Cutting, Tallies, Tally};

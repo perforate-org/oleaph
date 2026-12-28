@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::{Digest, Twig};
-use oleaph_storage::{Altered, Fielded, Mend, Mending, StateLeaves, Version};
+use oleaph_storage::{Fielded, Mend, Mending, PagedError, StateLeaves, Version};
 use parking_lot::Mutex;
 
 use crate::checkpoint::{Framed, Manifest};
@@ -230,8 +230,8 @@ impl Haul {
         given.unwrap().0
     }
 
-    /// `keys`, those of the one that takes it, made its own, and which of them
-    /// changed: `own` is the tree over them, as they are.
+    /// `keys`, those of the one that takes it, made its own, and the tree over
+    /// them: `own` is that over them as they are.
     ///
     /// They are written into files on the way, some at a time, whenever
     /// `is_due` says so: all of them may be more than its memory.
@@ -245,8 +245,9 @@ impl Haul {
         keys: Fielded,
         own: &StateTree,
         is_due: impl Fn(&Mending) -> bool,
-    ) -> io::Result<(Fielded, Altered)> {
+    ) -> io::Result<(Fielded, StateTree)> {
         let mut mending = Mending::new(keys, Version::new(u64::MAX));
+        let mut tree = own.clone();
         let mut twigs: Vec<Twig> = Vec::with_capacity(self.loads.len());
         // What it took goes together: each time, the keys that are between
         // are looked for.
@@ -274,17 +275,17 @@ impl Haul {
                 mending.take(next).map_err(Fault::from)?;
             }
             if is_due(&mending) {
-                mending.relieve().map_err(Fault::from)?;
+                relieve(&mut mending, &mut tree).map_err(Fault::from)?;
             }
         }
         mending.take(Mend::Are(taken)).map_err(Fault::from)?;
-        if is_due(&mending) {
-            mending.relieve().map_err(Fault::from)?;
-        }
+        mending.end().map_err(Fault::from)?;
+        tree.write(&mending.written(), mending.keys())
+            .map_err(Fault::from)?;
         if Twig::root(&twigs) != Some(self.keys) {
             return Err(Self::another());
         }
-        Ok(mending.finish().map_err(Fault::from)?)
+        Ok((mending.finish(), tree))
     }
 
     /// That it is not the state it was to be.
@@ -301,6 +302,22 @@ impl Haul {
         let chunks = Framed::read(&self.framed)?.chunks();
         Ok(Manifest::over(chunks, self.keys))
     }
+}
+
+/// Writes what `mending` changed into files, if that is much, and lets it go
+/// from memory: `tree`, that over its keys, goes by them then.
+///
+/// # Errors
+///
+/// When a file cannot be read or written: both are then of no use.
+fn relieve(mending: &mut Mending, tree: &mut StateTree) -> Result<(), PagedError> {
+    while let Some(gathering) = mending.gathering() {
+        tree.write(&mending.written(), mending.keys())?;
+        let gathered = gathering.write()?;
+        mending.install(&gathered)?;
+        tree.replant(&gathered, mending.keys())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

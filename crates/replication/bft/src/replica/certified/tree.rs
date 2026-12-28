@@ -6,7 +6,7 @@ use std::mem;
 use std::ops::Bound;
 
 use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness, write};
-use oleaph_field::{FieldError, Fields, cut as cut_tree, plant, replant, tend};
+use oleaph_field::{FieldError, Fields, Written, cut as cut_tree, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
@@ -118,14 +118,6 @@ impl Touched {
     /// now on, or is gone.
     pub(crate) fn taken(&mut self, id: MessageId, content: Option<Vec<u8>>) {
         let _before = self.taken.insert(id, content);
-    }
-
-    /// `key`'s leaf, which holds `versions` now, however many.
-    pub(crate) fn whole(&mut self, key: Vec<u8>, versions: Option<&History<'_>>) {
-        let digest = versions.map(History::digest);
-        let _before = self
-            .keys
-            .insert(key, digest.map_or(Known::Gone, Known::Digest));
     }
 
     /// Every leaf there is over `kv`, `receipts` and `imports`, but those
@@ -409,19 +401,19 @@ impl StateTree {
     }
 
     /// Names the files `gathered` in place of the keys they took, once they
-    /// are installed in `kv`, whose tree it is: it holds the same.
+    /// are installed in `keys`, whose tree it is: it holds the same.
     ///
     /// # Errors
     ///
-    /// When a key cannot be read, or they do not hold what `kv` did.
+    /// When a key cannot be read, or they do not hold what `keys` did.
     pub(crate) fn replant(
         &mut self,
         gathered: &Gathered,
-        kv: &FieldedState,
+        keys: &Fielded,
     ) -> Result<(), PagedError> {
         let merged = gathered.merged();
-        let fields = kv.fields().ok_or(FieldError::Stale)?;
-        let since = kv.ungathered(Some(merged.bounds()));
+        let fields = keys.fields().ok_or(FieldError::Stale)?;
+        let since = keys.written(merged.bounds());
         Ok(replant(
             &mut self.tree,
             merged,
@@ -806,9 +798,19 @@ impl StateTree {
         let pages = pages.into_iter();
         written.extend(pages.map(|page| (page_label(page), receipts.digest(page))));
         written.sort_unstable();
-        match kv.fields() {
-            Some(fields) => tend(&mut self.tree, &written, fields, oleaph_hands::most())?,
-            None => write(&mut self.tree, &written, oleaph_hands::most()),
+        self.write(&written, kv.medium())
+    }
+
+    /// Brings the leaves `written` names, in order, up to date: `keys` are
+    /// those it is the tree of.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn write(&mut self, written: &[Written], keys: &Fielded) -> Result<(), PagedError> {
+        match keys.fields() {
+            Some(fields) => tend(&mut self.tree, written, fields, oleaph_hands::most())?,
+            None => write(&mut self.tree, written, oleaph_hands::most()),
         }
         Ok(())
     }

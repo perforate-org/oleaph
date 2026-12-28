@@ -1,0 +1,134 @@
+//! The states a member hands to whoever lags, a part at a time.
+//!
+//! One that takes a large state needs longer for it than the shard does for
+//! the next checkpoint. Were the state gone by then, it would have to look
+//! through all that it took again to find what the next one shares with that,
+//! and would never have all of one. So a state that someone takes stays until
+//! it did, also once the member settled on another: the files its keys are in
+//! are open, whatever became of their names.
+
+use std::time::Duration;
+
+use super::Offered;
+use crate::checkpoint::{Height, Part};
+use crate::dag::Message;
+use crate::replica::Whole;
+use crate::view::Time;
+
+/// How long after someone asked for a part of a state it still takes that,
+/// for all the member knows.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// For how many states that the member settled on since it lends one at most:
+/// one that never has enough holds no more than this of what the shard
+/// overwrote.
+const TERM: u32 = 64;
+
+/// A state the member settled on once, which others take.
+#[derive(Debug)]
+struct Lent {
+    whole: Whole,
+    /// When someone asked for a part of it last.
+    asked: Time,
+    /// How many it settled on since.
+    since: u32,
+}
+
+impl Lent {
+    /// Whether someone takes it still, at `now`.
+    fn is_taken(&self, now: Time) -> bool {
+        self.since < TERM && now <= self.asked.after(PATIENCE)
+    }
+}
+
+/// The states a member hands over: the one it settled on, and one before that
+/// which someone still takes.
+#[derive(Debug, Default)]
+pub(in crate::dag::member) struct Lending {
+    offered: Option<Offered>,
+    /// When someone asked for a part of that last.
+    asked: Option<Time>,
+    lent: Option<Lent>,
+}
+
+impl Lending {
+    /// It hands over `offered`, if the member settled on a state.
+    pub(in crate::dag::member) fn new(offered: Option<Offered>) -> Self {
+        Self {
+            offered,
+            ..Self::default()
+        }
+    }
+
+    /// The state the member settled on.
+    pub(in crate::dag::member) const fn offered(&self) -> Option<&Offered> {
+        self.offered.as_ref()
+    }
+
+    /// The member settled on `offered`, at `now`: the one before stays if
+    /// someone takes it, unless an earlier one does.
+    pub(in crate::dag::member) fn settle(&mut self, offered: Option<Offered>, now: Time) {
+        let before = std::mem::replace(&mut self.offered, offered);
+        if let Some(lent) = &mut self.lent {
+            lent.since = lent.since.saturating_add(1);
+        }
+        self.look(now);
+        let taken = before.zip(self.asked.take()).map(|(before, asked)| Lent {
+            whole: before.whole,
+            asked,
+            since: 1,
+        });
+        if self.lent.is_none() {
+            self.lent = taken;
+            self.look(now);
+        }
+    }
+
+    /// Lets go of a state that nobody takes any more, at `now`.
+    pub(in crate::dag::member) fn look(&mut self, now: Time) {
+        let _done = self.lent.take_if(|lent| !lent.is_taken(now));
+    }
+
+    /// `part` of the state kept at `height`, for one that asks for it at
+    /// `now`, if the member hands that over.
+    pub(in crate::dag::member) fn part(
+        &mut self,
+        height: Height,
+        part: Part,
+        now: Time,
+    ) -> Option<Message> {
+        if let Some(lent) = self
+            .lent
+            .as_mut()
+            .filter(|lent| lent.whole.height() == height)
+        {
+            lent.asked = now;
+            return of(&lent.whole, part);
+        }
+        let whole = &self.offered.as_ref()?.whole;
+        if whole.height() != height {
+            return None;
+        }
+        self.asked = Some(now);
+        of(whole, part)
+    }
+}
+
+/// `part` of `whole`.
+fn of(whole: &Whole, part: Part) -> Option<Message> {
+    let height = whole.height();
+    match part {
+        Part::Chunk(index) => {
+            let chunk = whole.chunk(height, index);
+            chunk.map(|bytes| Message::Chunk(height, index, bytes))
+        }
+        Part::Manifest => {
+            let manifest = whole.manifest(height);
+            manifest.map(|manifest| Message::Manifest(height, manifest))
+        }
+        Part::Keys(way, tips) => {
+            let portions = whole.help(height, &way, &tips);
+            portions.map(|portions| Message::Portions(height, way, portions))
+        }
+    }
+}

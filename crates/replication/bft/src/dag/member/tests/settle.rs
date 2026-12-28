@@ -3,15 +3,18 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use oleaph_consensus::NodeId;
+use oleaph_crypto::merkle::Path as Way;
 
 use super::super::STATES;
+use super::super::archive::Lending;
 use super::{
     BLOCKS, Message, Table, Told, change, change_in, checks, crossed, goes_on, keeping, open,
     plain, put, read, shedding, shown, unwritten,
 };
-use crate::checkpoint::Height;
+use crate::checkpoint::{Height, Part, Tips};
 use crate::dag::CHECKED_FOR;
 use crate::order::Order;
 use crate::view::{Epoch, Time};
@@ -314,4 +317,67 @@ fn a_member_the_next_committee_leaves_out_hands_its_state_over() {
     assert_eq!(table.succeeded[4], retired);
     assert_eq!(table.members[4].node(), NodeId::new(5));
     assert_eq!(read(&table, 4, "a"), Some(b"1".to_vec()));
+}
+
+/// Has the first member of `table` settle on another state, and returns its
+/// height, and what its clock reads.
+fn another(table: &mut Table) -> (Height, Time) {
+    let before = table.members[0].settled();
+    let height = table.members[0].applied().height().get();
+    for nonce in height.saturating_mul(8).. {
+        if table.members[0].settled() != before {
+            break;
+        }
+        let nonce = u8::try_from(nonce).unwrap();
+        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+        table.carry();
+    }
+    let member = &table.members[0];
+    (member.settled().unwrap(), member.now)
+}
+
+#[test]
+fn a_state_someone_takes_stays_until_nobody_does() {
+    let mut table = Table::shaped(keeping, shedding);
+    let hands = |table_of: &mut Table, height: Height, now: Time| {
+        let part = Part::Keys(Way::TOP, Tips::default());
+        let lending = &mut table_of.members[0].lending;
+        lending.part(height, part, now).is_some()
+    };
+    let (first, _) = another(&mut table);
+    let (second, began) = another(&mut table);
+    assert!(!hands(&mut table, first, began), "nobody took it");
+    assert!(hands(&mut table, second, began));
+    // It settles on others meanwhile, and hands over both.
+    let (third, _) = another(&mut table);
+    let (fourth, at) = another(&mut table);
+    assert!(hands(&mut table, second, at), "someone takes it");
+    assert!(!hands(&mut table, third, at), "nobody took it");
+    assert!(hands(&mut table, fourth, at));
+    // Once nobody asks for a while, it lets go of the one before.
+    let later = at.after(Duration::from_secs(30));
+    table.members[0].lending.look(later);
+    assert!(hands(&mut table, second, at), "just as long");
+    let late = later.after(Duration::from_nanos(1));
+    table.members[0].lending.look(late);
+    assert!(!hands(&mut table, second, at), "nobody takes it");
+    assert!(hands(&mut table, fourth, at), "the one it settled on stays");
+}
+
+#[test]
+fn a_state_goes_after_so_many_others_though_someone_takes_it() {
+    let mut table = Table::shaped(keeping, shedding);
+    for nonce in 1..=9 {
+        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+        table.carry();
+    }
+    let offered = table.members[0].lending.offered().cloned();
+    let height = table.members[0].settled().unwrap();
+    let mut lending = Lending::new(offered);
+    let mut lasted = 0;
+    while lending.part(height, Part::Manifest, Time::ZERO).is_some() {
+        lending.settle(None, Time::ZERO);
+        lasted += 1;
+    }
+    assert_eq!(lasted, 64);
 }

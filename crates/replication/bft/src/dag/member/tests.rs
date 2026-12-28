@@ -124,9 +124,8 @@ fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -
 impl Member {
     /// The height of the state it settled on.
     fn settled(&self) -> Option<Height> {
-        self.offered
-            .as_ref()
-            .map(|offered| offered.whole().height())
+        let offered = self.lending.offered();
+        offered.map(|offered| offered.whole().height())
     }
 }
 
@@ -1169,7 +1168,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
         table.carry();
     }
     let member = &mut table.members[0];
-    let offered = member.offered.clone().unwrap();
+    let offered = member.lending.offered().cloned().unwrap();
     let written = offered.whole().height();
     assert_eq!(written, Height::new(6));
     let Message::State(shown) = offered.shown().clone() else {

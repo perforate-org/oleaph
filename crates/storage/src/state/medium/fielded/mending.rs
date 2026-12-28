@@ -4,10 +4,10 @@
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
-use oleaph_field::FieldError;
+use oleaph_field::{FieldError, Written};
 
-use super::label::key_of;
-use super::{Fielded, StateLeaves};
+use super::label::{key_of, label};
+use super::{Fielded, Gathered, Gathering, StateLeaves, digest};
 use crate::state::medium::paged::decode;
 use crate::state::medium::{Gathers as _, Keys as _, Medium as _, PagedError, Swept};
 use crate::state::{Footprint, Version, Versions};
@@ -26,45 +26,41 @@ pub enum Mend {
     Are(StateLeaves),
 }
 
-/// About how many bytes of changes wait in memory before they are written
-/// into files, if they are to be: enough that few files are written twice.
+/// About how many bytes it changed wait in memory before some are written into
+/// files, if they are to be: enough that few files are written twice.
 const BULK: u64 = 16 << 20;
 
 /// The keys of a state on the way to being another's, a part at a time in
 /// the order of the keys: a key in none of the parts goes.
 ///
 /// The parts may be more than fit in memory together: what they changed can
-/// be written into files [meanwhile](Self::relieve).
+/// be written into files [meanwhile](Self::gathering).
 #[derive(Debug)]
 pub struct Mending {
     keys: Fielded,
     newest: Version,
     /// The last key of the parts so far.
     after: Option<Vec<u8>>,
-    altered: Altered,
+    /// What it changed since it last told.
+    written: Vec<Written>,
     /// How many bytes of changes may wait in memory.
+    most: u64,
+    /// How many of them are written into files at once.
     bulk: u64,
-}
-
-/// Which keys changed as the keys of a state became another's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Altered {
-    /// These, or some of them: no other did.
-    Keys(Vec<Vec<u8>>),
-    /// Too many to tell: they are in files.
-    Many,
 }
 
 impl Mending {
     /// That of `keys`, none of whose versions is to be newer than `newest`.
     #[must_use]
-    pub const fn new(keys: Fielded, newest: Version) -> Self {
+    pub fn new(keys: Fielded, newest: Version) -> Self {
+        // What waited before it began is not its own to write.
+        let most = keys.changed().bytes().saturating_add(BULK);
         Self {
             keys,
             newest,
             after: None,
-            altered: Altered::Keys(Vec::new()),
+            written: Vec::new(),
+            most,
             bulk: BULK,
         }
     }
@@ -73,7 +69,7 @@ impl Mending {
     /// see it do with few keys.
     #[cfg(test)]
     pub(in crate::state) const fn of_at_most(mut self, bulk: u64) -> Self {
-        self.bulk = bulk;
+        (self.most, self.bulk) = (bulk, bulk);
         self
     }
 
@@ -130,8 +126,9 @@ impl Mending {
                 let same = self.clear(Bound::Included(&last), &set)?;
                 self.after = Some(last);
                 for (_, (key, versions)) in (0..).zip(set).filter(|(at, _)| !same.contains(at)) {
+                    self.written
+                        .push((label(&key), digest(&(&versions).into())));
                     self.keys.set(&key, newest, Some(versions))?;
-                    self.note(key);
                 }
             }
         }
@@ -168,42 +165,62 @@ impl Mending {
             let _gone =
                 self.keys
                     .sweep_key(&key, self.newest, |_| true, |_, _| (Swept::Gone, ()))?;
-            self.note(key);
+            self.written.push((label(&key), None));
         }
         Ok(same)
     }
 
-    /// Notes that `key` changed.
-    fn note(&mut self, key: Vec<u8>) {
-        if let Altered::Keys(keys) = &mut self.altered {
-            keys.push(key);
-        }
+    /// The leaves that changed since this last told, in order, as
+    /// [`Fielded::written`] gives them: what brings a tree over the keys up to
+    /// date.
+    #[must_use]
+    pub fn written(&mut self) -> Vec<Written> {
+        let mut written = std::mem::take(&mut self.written);
+        written.sort_unstable();
+        written
     }
 
-    /// Writes what changed into files, if that is much, and lets it go from
-    /// memory: keys that have no directory stay there.
+    /// Some of what changed, to write into files, if much waits in memory: not
+    /// for keys that have no directory.
+    #[must_use]
+    pub fn gathering(&self) -> Option<Gathering> {
+        let is_much = self.keys.changed().bytes() > self.most;
+        is_much
+            .then(|| self.keys.gathering_of(self.bulk.max(1)))
+            .flatten()
+    }
+
+    /// Goes by the files `gathered` for the keys they took, which leave
+    /// memory.
     ///
     /// # Errors
     ///
-    /// When a file cannot be read or written: the keys are then of no use.
-    pub fn relieve(&mut self) -> Result<(), PagedError> {
-        while self.keys.changed().bytes() > self.bulk
-            && let Some(gathering) = self.keys.gathering_of(self.bulk.max(1))
-        {
-            self.altered = Altered::Many;
-            self.keys.install(&gathering.write()?)?;
-        }
-        Ok(())
+    /// As [`Gathers::install`](super::Gathers::install).
+    pub fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
+        self.keys.install(gathered)
     }
 
-    /// The keys once every part was taken, and which of them changed.
+    /// The keys so far.
+    #[must_use]
+    pub const fn keys(&self) -> &Fielded {
+        &self.keys
+    }
+
+    /// Takes out the keys after the last part: those of the state are the
+    /// ones there are then.
     ///
     /// # Errors
     ///
     /// When a key cannot be read.
-    pub fn finish(mut self) -> Result<(Fielded, Altered), PagedError> {
+    pub fn end(&mut self) -> Result<(), PagedError> {
         let _none = self.clear(Bound::Unbounded, &[])?;
-        Ok((self.keys, self.altered))
+        Ok(())
+    }
+
+    /// The keys, once every part was taken and it [ended](Self::end).
+    #[must_use]
+    pub fn finish(self) -> Fielded {
+        self.keys
     }
 }
 
