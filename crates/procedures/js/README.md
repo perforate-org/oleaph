@@ -92,6 +92,36 @@ calendars, `Collator` and the rest) it does not guess: an option throws a
 `String.prototype.normalize` is added likewise, about 140 kB, to an app that
 calls it.
 
+## Many entries at once
+
+`db.getMany(map, keys)` and `db.putMany(map, entries)` read and write many entries in
+one step, faster than a loop.
+
+## Values that expire
+
+`expiresIn`, in milliseconds, says how long a value lives. Then its key holds
+nothing, and the database frees what it took, so an app needs no job that
+removes old values:
+
+```ts
+db.put(sessions, id, user, { expiresIn: 30 * 60_000 }); // half an hour
+```
+
+A later `put` without it has the value last. `add` leaves a value the end it had.
+
+## Sets, cells and types of your own
+
+`defineSet` declares a set, `defineCell` one value, and `defineType` a type
+that an app makes of maps, sets and cells. `of` gives one for each key:
+
+```ts
+const likes = defineSet("likes", t.text);
+likes.of(post).add(user); // whether they did not like it before
+```
+
+[What an app keeps](../../../docs/app-data.md) shows each, and how to test
+them without a node (`@oleaph/app/testing`).
+
 ## The graph, in GQL and SQL
 
 `db.gql` asks the graph the space keeps, as `@oleaph/client` does, and

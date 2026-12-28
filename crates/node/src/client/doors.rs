@@ -3,6 +3,7 @@
 
 mod certified;
 mod engine;
+mod names;
 mod sealed;
 mod sql;
 
@@ -25,6 +26,7 @@ use crate::args::{Entrances, Identity, Issued, Kept};
 
 use self::certified::Certified;
 pub use self::engine::{Engine, Indexed};
+pub(super) use self::names::Names;
 pub(super) use self::sealed::Sealed;
 pub use self::sql::Sql;
 
