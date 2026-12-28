@@ -58,8 +58,9 @@ pub use order::{
 };
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
-    Account, Awaited, Burden, Credits, Deposit, Errand, Meter, Move, Overdue, Prices, Quota,
-    Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage, second_of,
+    Account, Awaited, Burden, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue, Prices,
+    Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage,
+    second_of,
 };
 pub use replica::{
     Admit, Annals, Certified, Claim, DRIFT, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline,

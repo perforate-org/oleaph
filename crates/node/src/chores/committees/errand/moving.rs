@@ -1,12 +1,11 @@
 //! Bringing the spaces that a directory moves to where they go, at once.
 //!
-//! Nobody writes to a space from when its shard gave it until the shard
-//! it goes to holds it. By the [rounds](super::carry) of the two shards' own
-//! members, that takes a round or more, which is far longer than to copy what
-//! it holds. So the member of the directory whose turn it is, which looks
-//! [often](EVERY), brings one it finds all the way itself, as a client that
-//! moves one does ([`Client::convey`]), beside the node's other chores. One
-//! that did not get there it brings on when it looks next.
+//! The owner of a space cannot write to it from when its shard let it go
+//! until the shard it goes to holds it, so that is not to wait for the
+//! [rounds](super::carry) of the committees. The member of the directory whose
+//! turn it is, which looks [often](EVERY), brings one it finds all the way, as
+//! a client that moves one does ([`Client::convey`]), beside the node's other
+//! chores. One that did not get there it brings on when it looks next.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -25,7 +24,8 @@ use super::{MOST, on_turn};
 use crate::charter::Committees;
 
 /// How often a member whose turn it is looks for spaces that its
-/// directory moves: each second one is on its way, nobody writes to it.
+/// directory moves: its owner cannot write to one that its shard let go until
+/// the last of it came.
 pub const EVERY: Duration = Duration::from_secs(1);
 
 /// What this node brings to where it goes for each directory it keeps, one
@@ -40,8 +40,8 @@ pub struct Movers {
 
 impl Movers {
     /// Those that bring spaces with `client`, which signs, and believes
-    /// the shards that the charters this node was given are of. It brings
-    /// nothing between others.
+    /// the shards that the charters this node was given are of, and those that
+    /// a directory among them tells of.
     #[must_use]
     pub fn new(client: Client<Near, Wall>) -> Self {
         Self {
