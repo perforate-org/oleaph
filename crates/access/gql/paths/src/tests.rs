@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 
 use lara_graph::Direction;
 use proptest::collection::vec;
@@ -59,11 +60,14 @@ fn all(lead: &Lead, (begin, end): (u8, u8), least: usize, most: usize) -> BTreeS
     BTreeSet::new()
 }
 
+/// No search takes more turns, as a way passes each vertex once at most. One
+/// that goes on forever may use up all memory before it is stopped.
+const TURNS: Range<usize> = 0..100;
+
 /// `search` once it wants no more of `edges`.
 fn over(mut search: Shortest<u8, usize>, edges: &[Edge], taking: Taking) -> Shortest<u8, usize> {
     let leads = [Side::Begin, Side::End].map(|side| lead(edges, taking, side));
-    // A way passes each vertex once at most.
-    for _ in 0..=usize::from(u8::MAX) {
+    for _ in TURNS {
         if search.is_over() {
             return search;
         }
@@ -152,9 +156,12 @@ proptest! {
             steps.into_iter().map(|(_, far)| far).collect()
         };
         let mut route = Route::between(begin, end, direction);
-        while let Some((taken, wanted)) = route.wanted() {
-            route.found(wanted.iter().map(|near| next(taken, near)));
+        for _ in TURNS {
+            if let Some((taken, wanted)) = route.wanted() {
+                route.found(wanted.iter().map(|near| next(taken, near)));
+            }
         }
+        prop_assert_eq!(route.wanted(), None);
         let whole = if direction == Direction::Incoming { (end, begin) } else { (begin, end) };
         let shortest = all(&lead(&edges, taking, Side::Begin), whole, 0, edges.len());
         let shortest = shortest.first().map(|way| way.len().saturating_add(1));
@@ -178,13 +185,13 @@ proptest! {
         let expected = all(&lead, (root, root), 1, most.unwrap_or(edges.len()));
         for (kept, times) in [(Kept::All, expected.len()), (Kept::One, expected.len().min(1))] {
             let mut ring = Ring::new(root, taking, kept, most);
-            loop {
+            for _ in TURNS {
                 let wanted: BTreeSet<_> = ring.wanted().collect();
-                if wanted.is_empty() {
-                    break;
+                if !wanted.is_empty() {
+                    ring.found(&told(&lead, &wanted));
                 }
-                ring.found(&told(&lead, &wanted));
             }
+            prop_assert_eq!(ring.wanted().next(), None);
             let ways = ring.ways(usize::MAX);
             prop_assert_eq!(ways.len(), times);
             prop_assert!(ways.iter().all(|way| expected.contains(way)));
@@ -209,7 +216,7 @@ fn read(beside: usize) -> usize {
     let mut search = Shortest::new([(0, 4)], Kept::One, None);
     let mut read = Vec::new();
     while !search.is_over() {
-        assert!(read.len() < 100, "it goes on forever");
+        assert!(TURNS.contains(&read.len()), "it goes on forever");
         let [begin, end] = [Side::Begin, Side::End].map(|side| {
             let wanted = search.wanted(side);
             read.push(wanted.len());
@@ -237,4 +244,12 @@ fn a_tree_grows_for_all_that_begin_there() {
     search.found(&HashMap::from([(0, all)]), &HashMap::new());
     assert!(search.is_over());
     assert_eq!(search.held(), 199);
+}
+
+#[test]
+fn a_ring_holds_what_it_came_to() {
+    let mut ring = Ring::<u32, ()>::new(0, Taking::OneWay, Kept::One, None);
+    assert_eq!(ring.held(), 1, "where it begins");
+    ring.found(&HashMap::from([(0, vec![((), 1), ((), 2)])]));
+    assert_eq!(ring.held(), 3);
 }
