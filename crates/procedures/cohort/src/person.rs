@@ -86,3 +86,23 @@ impl Person {
 const NO_ONE: u8 = 0;
 /// The tag of a person.
 const SOMEONE: u8 = 1;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_person_or_no_one_reads_as_it_is_written() {
+        for person in [None, Some(Person::named(b"a")), Some(Person::named(b""))] {
+            let mut out = Vec::new();
+            Person::put(person, &mut out);
+            let mut reader = Reader::new(&out);
+            assert_eq!(Person::read(&mut reader), Ok(person));
+            assert!(reader.finish().is_ok());
+        }
+        assert_eq!(
+            Person::read(&mut Reader::new(&[2])),
+            Err(DecodeError::Tag(2))
+        );
+    }
+}

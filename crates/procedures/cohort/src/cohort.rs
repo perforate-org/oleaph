@@ -96,6 +96,18 @@ mod tests {
         assert!((20..100).contains(&both.count()));
     }
 
+    #[test]
+    fn a_cohort_reads_as_it_is_written() {
+        let few = cohort(7, "5%");
+        let more = few.widened("25%".parse().unwrap());
+        assert_eq!(more, cohort(7, "25%"), "the same people, and more");
+        let mut out = Vec::new();
+        more.encode(&mut out);
+        let mut reader = Reader::new(&out);
+        assert_eq!(Cohort::decode(&mut reader), Ok(more));
+        assert!(reader.finish().is_ok());
+    }
+
     proptest! {
         #[test]
         fn nobody_goes_back_as_more_get_it(
