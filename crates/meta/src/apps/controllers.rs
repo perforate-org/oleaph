@@ -18,15 +18,17 @@
 //! charter names.
 
 use std::fmt;
+use std::io;
 use std::str::FromStr;
 
-use oleaph_codec::DecodeError;
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_crypto::VerifyingKey;
 use oleaph_shard::SpaceId;
 use oleaph_storage::Install;
 
 use crate::Result;
+use crate::space::{Space, SpaceName};
 
 /// The prefix of every space's controllers' key.
 const CONTROLLERS: &[u8] = b"controllers/";
@@ -172,6 +174,66 @@ pub(crate) fn read(txn: &mut impl Transaction, space: SpaceId) -> Result<Control
 /// The key of the controllers of the space `space`.
 fn controllers_key(space: SpaceId) -> Vec<u8> {
     [CONTROLLERS, &space.get().to_be_bytes()].concat()
+}
+
+/// What [`control`](crate::control) or [`controllers`](crate::controllers) found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Controlling {
+    /// These are the space's controllers from now on.
+    Controlled(Space, Controllers),
+    /// A Byzantine fault tolerant space's controllers are those its
+    /// charter names. Nothing changed.
+    Chartered(Space),
+    /// There is no space of this name. Nothing changed.
+    Unknown(SpaceName),
+}
+
+const CONTROLLED: u8 = 1;
+const CHARTERED: u8 = 2;
+const UNKNOWN: u8 = 3;
+
+impl Controlling {
+    /// Appends
+    ///
+    /// ```text
+    /// 1 controlled bytes(space) bytes(controllers) | 2 chartered bytes(space)
+    /// 3 unknown bytes(name)
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When it is too long for its length to be written.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Controlled(space, controllers) => {
+                out.push(CONTROLLED);
+                space.put(out)?;
+                put_bytes(out, controllers.to_string().as_bytes())
+            }
+            Self::Chartered(space) => {
+                out.push(CHARTERED);
+                space.put(out)
+            }
+            Self::Unknown(name) => {
+                out.push(UNKNOWN);
+                put_bytes(out, name.as_str().as_bytes())
+            }
+        }
+    }
+
+    /// Reads what [`Controlling::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            CONTROLLED => {
+                let space = Space::decode(reader.bytes()?)?;
+                Self::Controlled(space, super::spelled(reader.bytes()?)?)
+            }
+            CHARTERED => Self::Chartered(Space::decode(reader.bytes()?)?),
+            UNKNOWN => Self::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
 }
 
 #[cfg(test)]

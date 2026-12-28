@@ -10,11 +10,12 @@ use oleaph_storage::{
 };
 
 use super::bodies::{Consignment, Module, keep_part, module};
+use super::history::{Act, Author};
 use super::starting::{Came, Started, settle};
 use super::{
     APPS, Apps, JUDGED, ONLY_APPS, SPENT, TEXT, WRITERS, app_key, app_of, bodies_key, fuel_key,
     grants_key, heap_key, id_of, limits_key, outcalls_key, read_fuel_key, record, record_version,
-    searchable_key, sizes, spend, versions, writers_key,
+    searchable_key, sizes, spend, switch_version, versions, writers_key,
 };
 use crate::apps::spending::{WINDOWS, WINDOWS_END};
 use crate::apps::{Day, Spending};
@@ -26,7 +27,9 @@ impl<'a> Applying<'a> {
     pub(crate) const fn new(state: &'a mut KvState) -> Self {
         Self(state)
     }
+}
 
+impl Applying<'_> {
     fn apply(&mut self, batch: WriteBatch) {
         let next = Version::new(self.0.version().get().saturating_add(1));
         let _applied = self
@@ -82,7 +85,7 @@ fn each_space_has_its_own_sizes_until_set_back_to_the_default() {
     assert_eq!(sizes(&mut txn, notes).unwrap(), Sizes::DEFAULT, "untouched");
     assert_eq!(
         record(&mut txn, games, &Install::Sizes(Sizes::DEFAULT)).ok(),
-        Some(true)
+        Some(())
     );
     assert_eq!(sizes(&mut txn, games).unwrap(), Sizes::DEFAULT);
     assert_eq!(txn.get(b"sizes/\0\0\0\x02").unwrap(), None, "no record");
@@ -92,14 +95,19 @@ fn each_space_has_its_own_sizes_until_set_back_to_the_default() {
 /// parts: whether it is.
 fn is_recorded(state: &mut KvState, space: SpaceId, install: &Install) -> bool {
     let mut txn = Applying(state);
+    let act = Act::new(Author::Operator, 0);
+    if let Install::Switch { app, digest } = install {
+        return switch_version(&mut txn, (space, app), *digest, &act).unwrap();
+    }
     let Some((app, body, debut)) = Consignment::version(install) else {
-        return record(&mut txn, space, install).unwrap();
+        record(&mut txn, space, install).unwrap();
+        return true;
     };
     let (manifest, parts) = Manifest::of(body);
     for (digest, part) in manifest.parts().iter().zip(parts) {
         keep_part(&mut txn, *digest, &Packed::new(part)).unwrap();
     }
-    record_version(&mut txn, (space, app), &manifest, debut).unwrap()
+    record_version(&mut txn, (space, app), (&manifest, debut), &act).unwrap()
 }
 
 /// Has `install` recorded for `space` in `state`.
@@ -260,7 +268,7 @@ fn a_space_that_says_less_or_more_is_recorded_until_the_default() {
     let mut kv = KvState::default();
     let games = SpaceId::new(2);
     let installing = |state: &mut KvState, install: Install| {
-        assert!(record(&mut Applying(state), games, &install).unwrap());
+        record(&mut Applying(state), games, &install).unwrap();
     };
     let open = Apps::read(&kv, installs).unwrap();
     assert_eq!(open.allowance(games), Allowance::DEFAULT);
@@ -407,7 +415,7 @@ fn an_app_over_its_limits_is_curbed_until_its_day_is_over() {
     let limiting = |state: &mut KvState, limits: Limits| {
         let app = shop();
         let set = Install::Limits { app, limits };
-        assert!(record(&mut Applying(state), games, &set).unwrap());
+        record(&mut Applying(state), games, &set).unwrap();
     };
     let limits: Limits = "stores 50 burns 30".parse().unwrap();
     limiting(&mut kv, limits);
@@ -442,7 +450,7 @@ fn an_app_over_its_limits_is_curbed_until_its_day_is_over() {
     limiting(&mut kv, limits);
     assert_eq!(
         record(&mut Applying(&mut kv), games, &Install::Removal(shop())).ok(),
-        Some(true)
+        Some(())
     );
     assert_eq!(
         Apps::read(&kv, installs).unwrap().limits(games).count(),

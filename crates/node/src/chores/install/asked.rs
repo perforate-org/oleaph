@@ -7,7 +7,7 @@ use oleaph_meta::{Day, Meta, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent, Start};
 
-use super::{enlisted, told};
+use super::{Unrecorded, enlisted, recounted, told};
 use crate::args::installation::publishing::Publishing;
 use crate::args::installation::{Installation, naming};
 
@@ -52,6 +52,19 @@ pub(crate) async fn publishers(
         Ok(enrolled) => {
             enlisted(&name, enrolled).unwrap_or_else(|unrecorded| format!("error: {unrecorded}"))
         }
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Tells which versions `app` of the space `name` was given, when, and by whom.
+pub(crate) async fn history(
+    meta: &Meta<'_, Replica, Quic>,
+    name: SpaceName,
+    app: AppName,
+) -> String {
+    match meta.history(name.clone(), app.clone()).await {
+        Ok(Some(history)) => recounted(&app, &history),
+        Ok(None) => format!("error: {}", Unrecorded::Untold(name)),
         Err(error) => format!("error: {error}"),
     }
 }

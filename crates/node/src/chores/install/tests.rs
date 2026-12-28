@@ -8,7 +8,7 @@ use oleaph_storage::{
     Install, Outcome, ReadFuel, Searchable, Start, Version, Writers,
 };
 
-use super::{ERASING, Mark, Shape, Step, Steps, asserted, changes, failure};
+use super::{ERASING, Mark, Shape, Step, Steps, asserted, changes, failure, recounted};
 
 fn app(name: &str) -> AppName {
     name.parse().unwrap()
@@ -363,4 +363,17 @@ fn only_a_setup_that_failed_is_told_as_one() {
     assert_eq!(failure(space, &start(Start::Starting(3)), &held), None);
     let removal = Install::Removal(app("shop"));
     assert_eq!(failure(space, &removal, &failed), None);
+}
+
+#[test]
+fn a_history_is_told_in_lines_with_the_time_of_day() {
+    let shop = "shop".parse().unwrap();
+    let kept = "1798410840 live 3fa85f64a1b2 operator\n0 tried 0b9c2d7e44f1 operator\n";
+    assert_eq!(
+        recounted(&shop, &kept.parse().unwrap()),
+        "2026-12-27T22:34:00Z live 3fa85f64a1b2 operator\n\
+         1970-01-01T00:00:00Z tried 0b9c2d7e44f1 operator"
+    );
+    let none = recounted(&shop, &"".parse().unwrap());
+    assert_eq!(none, "ok: shop has no history");
 }

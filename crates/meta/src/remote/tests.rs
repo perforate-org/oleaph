@@ -19,7 +19,7 @@ use crate::apps::{Day, Spending};
 use oleaph_jobs::PublisherId;
 
 use crate::apps::Installing;
-use crate::apps::controllers::Controllers;
+use crate::apps::controllers::{Controllers, Controlling};
 use crate::apps::publications::tests::publications;
 use crate::apps::publications::{Published, Standing};
 use crate::apps::publishers::Enrolled;
@@ -35,10 +35,10 @@ use crate::nodes::announcement::tests::gateways;
 use crate::nodes::placement::Reported;
 use crate::nodes::placement::tests::{placements, shards};
 use crate::registry::Registry;
-use crate::remote::client::Controlling;
-use crate::remote::client::{Created, Keeping, Mixing, Protecting};
+use crate::remote::client::{Created, Keeping, Mixing};
 use crate::space::durability::tests::durabilities;
 use crate::space::mix::tests::mixes;
+use crate::space::signing::Protecting;
 use crate::space::signing::tests::protections;
 use crate::space::tests::{names, spaces};
 
@@ -181,6 +181,7 @@ fn calls() -> impl Strategy<Value = Call> {
         (names(), publications()).prop_map(|(name, sent)| Call::Publish(name, sent)),
         (names(), any::<[u8; 16]>())
             .prop_map(|(name, id)| Call::Standing(name, PublisherId::new(id))),
+        (names(), "[a-z]{1,8}").prop_map(|(name, app)| Call::History(name, app.parse().unwrap())),
         (any::<u8>(), any::<u64>()).prop_map(|(seed, serial)| {
             Call::Operate(Handover::sign(operator(seed, serial), &signer(seed)))
         }),
@@ -264,6 +265,7 @@ fn answers() -> impl Strategy<Value = Answer> {
         Just(Answer::Published(Published::Expired)),
         any::<u64>().prop_map(|turn| Answer::Published(Published::Overtaken(turn))),
         Just(Answer::Standing(None)),
+        proptest::option::of(crate::apps::history::tests::histories()).prop_map(Answer::History),
         prop_oneof![
             Just(Progress::Absent),
             Just(Progress::Starting),
@@ -402,17 +404,22 @@ fn a_version_installed_by_calls_goes_over_the_one_before() {
 fn a_part_is_there_or_not() {
     assert_eq!(Answer::decode(&[17, 0]), Ok(Answer::Parted(None)));
     assert_eq!(Answer::decode(&[17, 2]), Err(DecodeError::Tag(2)));
+    assert_eq!(
+        Answer::decode(&[21, 2]),
+        Err(DecodeError::Tag(2)),
+        "history"
+    );
 }
 
 #[test]
 fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-    assert_eq!(Call::decode(&[26]), Err(DecodeError::Tag(26)), "call");
+    assert_eq!(Call::decode(&[27]), Err(DecodeError::Tag(27)), "call");
     assert_eq!(
         Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
         Err(DecodeError::Tag(4)),
         "durability"
     );
-    assert_eq!(Answer::decode(&[22]), Err(DecodeError::Tag(22)), "answer");
+    assert_eq!(Answer::decode(&[23]), Err(DecodeError::Tag(23)), "answer");
     assert_eq!(
         Answer::decode(&[15, 10]),
         Err(DecodeError::Tag(10)),

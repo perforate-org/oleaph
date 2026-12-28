@@ -6,6 +6,7 @@ use proptest::prelude::*;
 
 use super::{Came, MOST_TOLD, Progress, Started, progress, settle};
 use crate::alone::Alone;
+use crate::apps::history::{Act, Author};
 use crate::apps::tests::{Applying, recording, shop};
 use crate::apps::{Apps, record_version};
 use crate::nodes::placement::Reported;
@@ -139,7 +140,8 @@ fn installs_are_numbered_over_all_apps_of_a_space() {
         let (manifest, _) = Manifest::of(b"one");
         let mut txn = Applying::new(&mut kv);
         let live = oleaph_storage::Debut::Live;
-        assert!(record_version(&mut txn, (space, &app), &manifest, live).unwrap());
+        let act = Act::new(Author::Operator, 0);
+        assert!(record_version(&mut txn, (space, &app), (&manifest, live), &act).unwrap());
         let apps = read(&kv);
         let mut of = apps.of(space).filter(|(name, _)| **name == app);
         of.next().unwrap().1.start()
