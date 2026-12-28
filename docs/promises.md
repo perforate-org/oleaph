@@ -46,7 +46,7 @@ below are covered so far.
 | `GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a `403`, and no WebSocket opens. | Test: [`a_version_tried_answers_at_an_origin_of_its_own_and_only_reads`](../crates/access/http/src/tests/hosted.rs); Test: [`a_version_tried_opens_no_websocket`](../crates/access/http/src/tests/hosted.rs) |
 | what one app stores, and burns a day | Test: [`an_app_over_its_limits_is_curbed_until_its_day_is_over`](../crates/meta/src/apps/tests.rs); Test: [`a_curbed_app_runs_only_what_its_curb_lets_it`](../crates/procedures/wasm/src/tests.rs) |
 | who writes the space: its apps alone, or `anyone` | Test: [`only_apps_write_a_guarded_shard_and_anyone_reads_it`](../crates/storage/src/command/call/tests/apps.rs) |
-| A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for the next height. | Test: [`a_height_runs_calls_until_they_burned_its_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
+| A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for the next height. | Test: [`a_call_across_shards_burns_its_height_s_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB. | Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_request_be_larger_than_an_order_holds`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
@@ -166,7 +166,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | `oleaph key` makes the secret, or reads the one that is there, and prints the public key | Test: [`key_prints_the_same_key_every_time`](../crates/node/tests/console.rs) |
-| Nodes also split shards on their own, once they grow too large (`--split-above`) | Test: [`a_node_splits_a_shard_that_outgrows_its_ceiling`](../crates/node/tests/console.rs) |
+| Nodes also split shards on their own, once they grow too large (`--split-above`) | Test: [`a_node_splits_a_shard_that_outgrows_its_ceiling`](../crates/node/tests/console/nodes.rs) |
 | or too busy (`--split-busier`) | Test: [`a_shard_is_busy_enough_to_split_by_writes_or_by_reads`](../crates/node/src/args/tests.rs) |
 | `cannot vote yet` until the node has caught up. | Test: [`a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum`](../crates/checks/sim/tests/sim/layout/membership.rs) |
 | Once three do, the node takes in `s0` alone, and shards move to it on their own. | Test: [`a_shard_moves_from_a_full_node_to_an_empty_one`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
