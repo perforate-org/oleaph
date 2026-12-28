@@ -30,8 +30,17 @@ fn all<'h, T>(held: &'h [Held], of: impl Fn(&'h Value) -> Option<T>) -> Option<V
 }
 
 /// `value`, if it is an integer of eight bytes.
-const fn integer(value: &Value) -> Option<i64> {
+const fn long(value: &Value) -> Option<i64> {
     if let Value::Int64(number) = value {
+        Some(*number)
+    } else {
+        None
+    }
+}
+
+/// `value`, if it is an integer of four bytes.
+const fn short(value: &Value) -> Option<i32> {
+    if let Value::Int32(number) = value {
         Some(*number)
     } else {
         None
@@ -107,13 +116,16 @@ impl Likeness {
     }
 }
 
-/// Rows that hold `held`, by these, if they are all integers.
+/// Rows that hold `held`, by these, if they are all integers of one type.
 fn integers(held: &[Held]) -> Option<Alike> {
-    Some(Alike::by::<_, Spread>(all(held, integer)?.into_iter()))
+    if let Some(all) = all(held, long) {
+        return Some(Alike::by::<_, Spread>(all.into_iter()));
+    }
+    Some(Alike::by::<_, Spread>(all(held, short)?.into_iter()))
 }
 
 /// The rows of each group of `alike` that hold the same in `column` as one,
-/// with the group that each is in, if all of them hold integers.
+/// with the group that each is in, if all of them hold integers of one type.
 pub(super) fn with_integers(alike: &Alike, column: &Column) -> Option<(Alike, Vec<u32>)> {
     let Column::Mixed(held) = column else {
         return None;
@@ -187,11 +199,16 @@ mod tests {
     #[test]
     fn the_integers_of_each_group_are_told_apart_once() {
         let groups = Likeness::Equal.alike(&[Some(column([7, 7, 8, 7, 8].map(Value::Int64)))], 5);
-        let numbers = column([1, 2, 1, 1, 1].map(Value::Int64));
-        let (alike, of) = with_integers(&groups, &numbers).unwrap();
-        assert_eq!(alike.groups, [0, 1, 2, 0, 2]);
-        assert_eq!(alike.firsts, [0, 1, 2]);
-        assert_eq!(of, [0, 0, 1]);
+        let numbers = [1, 2, 1, 1, 1];
+        for numbers in [
+            numbers.map(Value::Int32),
+            numbers.map(|n| Value::Int64(n.into())),
+        ] {
+            let (alike, of) = with_integers(&groups, &column(numbers)).unwrap();
+            assert_eq!(alike.groups, [0, 1, 2, 0, 2]);
+            assert_eq!(alike.firsts, [0, 1, 2]);
+            assert_eq!(of, [0, 0, 1]);
+        }
         let other = column([
             Value::Int64(1),
             Value::Null,
