@@ -1,7 +1,7 @@
 // What the console shows until it can show the node.
-import { type JSX, Text, View } from "nsh";
+import { Text, View } from "nsh";
 
-import { Chip, Copyable, PageTitle } from "@/components/console/parts";
+import { Chip, Copyable, PageTitle, Step } from "@/components/console/parts";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
@@ -18,20 +18,6 @@ function Why(props: { why: string }) {
         {props.why}
       </Text>
     </If>
-  );
-}
-
-function Step(props: { at: number; title: string; children?: JSX.Element }) {
-  return (
-    <View class="flex-row gap-3">
-      <View class="size-6 items-center justify-center rounded-full border border-border">
-        <Text class="text-[12px] leading-[16px] font-medium tabular-nums text-foreground">{props.at}</Text>
-      </View>
-      <View class="min-w-0 flex-1 gap-2">
-        <Text class="text-[14px] leading-[24px] font-medium text-foreground">{props.title}</Text>
-        {props.children}
-      </View>
-    </View>
   );
 }
 

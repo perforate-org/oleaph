@@ -50,13 +50,32 @@ impl<V: Value> Cell<V> {
     /// room. See [`Scope::of`](crate::Scope::of).
     #[must_use]
     pub fn of<K: ScopeKey + ?Sized>(&self, key: &K) -> Self {
-        Self::at(self.path.of(key))
+        self.moved(self.path.of(key))
     }
 
     /// The cell in the plot `plot`. See [`Scope::in_plot`](crate::Scope::in_plot).
     #[must_use]
     pub fn in_plot<P: Key>(&self, plot: &P) -> Self {
-        Self::at(self.path.in_plot(plot))
+        self.moved(self.path.in_plot(plot))
+    }
+
+    /// The same cell at `path`.
+    fn moved(&self, path: Path) -> Self {
+        Self {
+            held: self.held.moved(path.under(Standard::Cell)),
+            path,
+        }
+    }
+
+    /// The same cell, whose value is in the format that the change `number` of
+    /// the app made, or in one that a later change here makes: see
+    /// [`Map::settled`].
+    #[must_use]
+    pub fn settled(self, number: u32) -> Self {
+        Self {
+            path: self.path,
+            held: self.held.settled(number),
+        }
     }
 
     /// The cell's key: what a procedure that reaches it declares.
@@ -118,5 +137,45 @@ impl<V: Value> Cell<V> {
         V: Counter,
     {
         update.add(&self.held, &(), by)
+    }
+}
+
+impl<V: Value + 'static> Cell<V> {
+    /// The same cell, whose value the change `number` of the app gives another
+    /// format, as [`Map::change`] does those of a map. It is that of
+    /// every cell that this one is split into then.
+    ///
+    /// ```
+    /// use oleaph_procedure::Cell;
+    ///
+    /// // How long a room stays open: seconds, and then milliseconds.
+    /// let open: Cell<u64> = Cell::<u32>::named("open").change(
+    ///     2,
+    ///     |seconds| u64::from(seconds) * 1000,
+    ///     |ms| u32::try_from(ms / 1000).unwrap_or(u32::MAX),
+    /// );
+    /// let lobby = open.of("lobby");
+    /// ```
+    #[must_use]
+    pub fn change<W: Value + 'static>(
+        self,
+        number: u32,
+        up: fn(V) -> W,
+        down: fn(&W) -> V,
+    ) -> Cell<W> {
+        Cell {
+            path: self.path,
+            held: self.held.change(number, up, down),
+        }
+    }
+
+    /// The same as [`change`](Self::change), with no way back: see
+    /// [`Map::change_for_good`].
+    #[must_use]
+    pub fn change_for_good<W: Value + 'static>(self, number: u32, up: fn(V) -> W) -> Cell<W> {
+        Cell {
+            path: self.path,
+            held: self.held.change_for_good(number, up),
+        }
     }
 }

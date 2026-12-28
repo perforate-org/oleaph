@@ -395,6 +395,11 @@ ael.Component("promises") {
     statement = "Holds each promise listed from `docs/` against the proof, model or test that quotes it, with Duvet: fails when either says something else than when they were last read side by side, and lists for readers what every promise rests on. It judges no promise itself."
 }
 
+ael.Component("site") {
+    title = "The docs as a site"
+    statement = "Makes a site with search of the pages of `docs/`, with Starlight, and fails on a link that leads nowhere. It holds no text of its own: the pages stay written for GitHub, and the tables of `docs/README.md` are its sidebar."
+}
+
 # AEL resolves imports inside one crate only: an import of another workspace
 # crate counts as external. To state a boundary between crates, the crate is
 # named again as an external package.
@@ -431,6 +436,7 @@ impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
 impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
 impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
+impl.Bind(ref.component("site")) { owns = [impl.glob("site/**")] }
 impl.Bind(ref.component("promises")) { owns = [impl.glob(".duvet/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
 impl.Bind(ref.component("jobs")) { owns = [impl.glob("crates/crypto/jobs/**")] }

@@ -3,13 +3,13 @@
 
 use std::time::Duration;
 
-use oleaph_data::{Key, Map, Range, Value};
+use oleaph_data::{Format, Key, Malformed, Map, Range, Value};
 
 use crate::__bindings::oleaph::db::keys::Refusal;
 #[cfg(not(any(test, feature = "testing")))]
-use crate::__bindings::oleaph::db::{keys, shared};
+use crate::__bindings::oleaph::db::{formats, keys, shared};
 #[cfg(any(test, feature = "testing"))]
-use crate::area::memory::{keys, shared};
+use crate::area::memory::{formats, keys, shared};
 
 /// A map a procedure reads and writes: a [`Map`] lies in its app's
 /// area; a [`Shared`] one lies outside it, among the keys the space
@@ -25,6 +25,14 @@ pub trait Placed {
 
     #[doc(hidden)]
     fn __place(&self) -> Place;
+
+    /// The value that the map keeps as `kept`.
+    #[doc(hidden)]
+    fn __read(&self, kept: &[u8]) -> Result<Self::Value, Malformed>;
+
+    /// What the map keeps of `value`.
+    #[doc(hidden)]
+    fn __write(&self, value: &Self::Value) -> Result<Vec<u8>, Malformed>;
 }
 
 #[doc(hidden)]
@@ -44,6 +52,16 @@ impl<K: Key, V: Value> Placed for Map<K, V> {
 
     fn __place(&self) -> Place {
         Place::Own
+    }
+
+    fn __read(&self, kept: &[u8]) -> Result<V, Malformed> {
+        self.read(kept)
+    }
+
+    fn __write(&self, value: &V) -> Result<Vec<u8>, Malformed> {
+        // Only a map that changed has more than one format to choose from.
+        let asked = self.is_changed().then(formats::writing).flatten();
+        self.write(value, asked.map_or_else(|| self.newest(), Format::new))
     }
 }
 
@@ -71,6 +89,24 @@ impl<K: Key, V: Value> Placed for Shared<'_, K, V> {
 
     fn __place(&self) -> Place {
         Place::Shared
+    }
+
+    // Others write these keys too, clients and Redis among them: a value says
+    // its format only in a map whose changes are known.
+    fn __read(&self, kept: &[u8]) -> Result<V, Malformed> {
+        if self.0.is_changed() {
+            self.0.read(kept)
+        } else {
+            V::from_bytes(kept.to_vec())
+        }
+    }
+
+    fn __write(&self, value: &V) -> Result<Vec<u8>, Malformed> {
+        if self.0.is_changed() {
+            self.0.write(value, self.0.newest())
+        } else {
+            Ok(value.to_bytes())
+        }
     }
 }
 
@@ -163,7 +199,32 @@ fn millis(length: Duration) -> u64 {
 mod tests {
     use std::time::Duration;
 
-    use super::millis;
+    use oleaph_data::Map;
+
+    use super::{Placed as _, Shared, millis};
+
+    #[test]
+    fn a_map_of_the_first_format_keeps_values_without_asking_which() {
+        let waits = Map::<String, u64>::named("waits");
+        assert_eq!(waits.__write(&300).as_deref(), Ok(b"300".as_slice()));
+        assert_eq!(waits.__read(b"300"), Ok(300));
+    }
+
+    #[test]
+    fn a_shared_map_says_its_format_once_it_changed() {
+        let words = Map::<String, Vec<u8>>::named("words");
+        let first = Shared::of(&words);
+        let marked = b"\xC1\x02ann".as_slice();
+        let kept = first.__write(&marked.to_vec());
+        assert_eq!(kept.as_deref(), Ok(marked), "as it is");
+        assert_eq!(first.__read(marked).as_deref(), Ok(marked), "as it is");
+
+        let words = words.clone().settled(2);
+        let second = Shared::of(&words);
+        let ann = b"ann".as_slice();
+        assert_eq!(second.__write(&ann.to_vec()).as_deref(), Ok(marked));
+        assert_eq!(second.__read(marked).as_deref(), Ok(ann));
+    }
 
     #[test]
     fn a_length_is_told_in_whole_milliseconds_and_never_cut_short() {

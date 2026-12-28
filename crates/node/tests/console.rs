@@ -34,6 +34,8 @@ mod jobs;
 mod lasting;
 #[path = "console/ledger.rs"]
 mod ledger;
+#[path = "console/nodes.rs"]
+mod nodes;
 #[path = "console/objects.rs"]
 mod objects;
 #[path = "console/doors/postgres.rs"]
@@ -75,6 +77,13 @@ fn key_prints_the_same_key_every_time() {
         "and the key in hex: {first:?}"
     );
     assert_eq!(key(), first, "stable");
+}
+
+#[test]
+fn the_program_says_its_version() {
+    let (went, said) = once("--version", &[]);
+    assert!(went);
+    assert_eq!(said, concat!("oleaph ", env!("CARGO_PKG_VERSION")));
 }
 
 #[test]

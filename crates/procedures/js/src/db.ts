@@ -12,13 +12,15 @@ import * as callerHost from "oleaph:db/caller@0.1.0";
 import * as channelsHost from "oleaph:db/channels@0.1.0";
 import * as clockHost from "oleaph:db/clock@0.1.0";
 import * as outcallsHost from "oleaph:db/outcalls@0.1.0";
+import * as formatsHost from "oleaph:db/formats@0.1.0";
 import * as keysHost from "oleaph:db/keys@0.1.0";
 import * as sharedHost from "oleaph:db/shared@0.1.0";
 
-import { type Bounds, type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
+import { type Bounds, type RangeOptions, readLimit, type TypedMap, type ValueLayout } from "@oleaph/data";
 import { Reader, Writer } from "@oleaph/data/wire";
 import { hosted } from "./build.ts";
-import { asking } from "./refused.ts";
+import { isChanged, keptOf } from "./formats.ts";
+import { asking, Refused } from "./refused.ts";
 import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
@@ -31,6 +33,7 @@ export { type Hit, search, type SearchOptions } from "./search.ts";
 const callers = hosted(callerHost);
 const channels = hosted(channelsHost);
 const clock = hosted(clockHost);
+const formats = hosted(formatsHost);
 const outcalls = hosted(outcallsHost);
 const own = hosted(keysHost);
 const granted = hosted(sharedHost);
@@ -55,8 +58,23 @@ export function shared<K, V>(map: TypedMap<K, V>): Shared<K, V> {
 /** A map in the app's area, or one the space grants it. */
 export type Placed<K, V> = TypedMap<K, V> | Shared<K, V>;
 
-function place<K, V>(placed: Placed<K, V>): [TypedMap<K, V>, typeof own] {
-  return placed instanceof Shared ? [placed.map, granted] : [placed, own];
+/** The format the app is to write: each call has an instance of its own. */
+let writing: number | undefined;
+
+/** The number of the format that the app is to write. */
+function asked(): number {
+  writing ??= asking(() => formats.writing()) ?? Infinity;
+  return writing;
+}
+
+/** Where a map lies, and how it keeps its values there. */
+function place<K, V>(placed: Placed<K, V>): [TypedMap<K, V>, typeof own, ValueLayout<V>] {
+  if (placed instanceof Shared) {
+    // Others write these keys too, clients and Redis among them, and their
+    // values say no format.
+    return [placed.map, granted, placed.map.value];
+  }
+  return [placed, own, keptOf(placed, asked)];
 }
 
 /** Who made a call. */
@@ -67,9 +85,9 @@ export type Caller =
 
 /** The value `key` of `map` holds. */
 export function get<K, V>(map: Placed<K, V>, key: K): V | undefined {
-  const [typed, keys] = place(map);
+  const [typed, keys, kept] = place(map);
   const held = asking(() => keys.get(typed.key(key)));
-  return held === undefined ? undefined : typed.value.fromBytes(held);
+  return held === undefined ? undefined : kept.fromBytes(held);
 }
 
 /** How `put` writes. */
@@ -90,11 +108,11 @@ export interface PutOptions {
  * end.
  */
 export function put<K, V>(map: Placed<K, V>, key: K, value: V, { expiresIn }: PutOptions = {}): V | undefined {
-  const [typed, keys] = place(map);
-  const [name, bytes] = [typed.key(key), typed.value.toBytes(value)];
+  const [typed, keys, kept] = place(map);
+  const [name, bytes] = [typed.key(key), kept.toBytes(value)];
   const lives = expiresIn === undefined ? undefined : milliseconds(expiresIn);
   const held = asking(() => (lives === undefined ? keys.put(name, bytes) : keys.putExpiring(name, bytes, lives)));
-  return held === undefined ? undefined : typed.value.fromBytes(held);
+  return held === undefined ? undefined : kept.fromBytes(held);
 }
 
 /**
@@ -102,7 +120,7 @@ export function put<K, V>(map: Placed<K, V>, key: K, value: V, { expiresIn }: Pu
  * less time than a {@link get} for each.
  */
 export function getMany<K, V>(map: Placed<K, V>, keys: Iterable<K>): Array<V | undefined> {
-  const [typed, held] = place(map);
+  const [typed, held, kept] = place(map);
   const asked = new Writer();
   for (const key of keys) {
     typed.putKey(key, asked);
@@ -110,7 +128,7 @@ export function getMany<K, V>(map: Placed<K, V>, keys: Iterable<K>): Array<V | u
   const packed = new Reader(asking(() => held.getPacked(asked.frame)));
   const values: Array<V | undefined> = [];
   while (packed.more) {
-    values.push(packed.byte() === 0 ? undefined : typed.value.fromBytes(packed.bytes()));
+    values.push(packed.byte() === 0 ? undefined : kept.fromBytes(packed.bytes()));
   }
   return values;
 }
@@ -128,10 +146,10 @@ export function putMany<K, V>(
   entries: Iterable<readonly [K, V]>,
   { expiresIn }: PutOptions = {},
 ): void {
-  const [typed, keys] = place(map);
+  const [typed, keys, kept] = place(map);
   const packed = new Writer();
   for (const [key, value] of entries) {
-    typed.putEntry(key, value, packed);
+    typed.putEntry(key, kept.toBytes(value), packed);
   }
   const lives = expiresIn === undefined ? undefined : milliseconds(expiresIn);
   asking(() => keys.putPacked(packed.frame, lives));
@@ -147,9 +165,9 @@ function milliseconds(length: number): bigint {
 
 /** Deletes `key` of `map`: the value it held. */
 function remove<K, V>(map: Placed<K, V>, key: K): V | undefined {
-  const [typed, keys] = place(map);
+  const [typed, keys, kept] = place(map);
   const held = asking(() => keys.take(typed.key(key)));
-  return held === undefined ? undefined : typed.value.fromBytes(held);
+  return held === undefined ? undefined : kept.fromBytes(held);
 }
 
 export { remove as delete };
@@ -157,6 +175,10 @@ export { remove as delete };
 /** Adds `by` to the counter `key` of `map`: the sum. */
 export function add<K>(map: Placed<K, bigint>, key: K, by: bigint): bigint {
   const [typed, keys] = place(map);
+  if (keys === own && isChanged(typed)) {
+    // The host adds to an integer that says no format.
+    throw new Refused("not-an-integer");
+  }
   // The host reads the 64 bits back as signed.
   return asking(() => keys.add(typed.key(key), BigInt.asUintN(64, by)));
 }
@@ -169,14 +191,14 @@ export function add<K>(map: Placed<K, bigint>, key: K, by: bigint): bigint {
  * ```
  */
 export function range<K, V>(map: Placed<K, V>, options: RangeOptions<K> = {}): Array<[K, V]> {
-  const [typed, keys] = place(map);
+  const [typed, keys, kept] = place(map);
   const limit = Math.min(readLimit(options) ?? MOST_ENTRIES, MOST_ENTRIES);
   const span = typed.span(options);
   if (span === undefined) {
     return [];
   }
   const order = options.reverse ? "descending" : "ascending";
-  return typed.readEntries(asking(() => keys.entriesPacked(span.start, span.end, limit, order)));
+  return typed.readEntries(asking(() => keys.entriesPacked(span.start, span.end, limit, order)), kept);
 }
 
 /** The entry of `map` whose key is the first, if it has any. */
