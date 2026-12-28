@@ -9,6 +9,7 @@ use oleaph_shard::ShardId;
 
 pub(super) use self::absent::Absent;
 pub(super) use self::budget::Budget;
+pub(super) use self::on::{Keepers, hand_on};
 pub(super) use self::over::{Hands, settle};
 use super::agree::Tally;
 use crate::remote::{Call, Reply};
@@ -16,6 +17,7 @@ use crate::signed::settled;
 
 mod absent;
 mod budget;
+mod on;
 mod over;
 
 /// How many members more than the first a write that did not settle has
@@ -43,26 +45,26 @@ pub(super) struct Write<'a> {
     shard: ShardId,
     submit: &'a Call,
     asks: &'a [Call],
-    first: usize,
+    turn: usize,
     wanted: usize,
 }
 
 impl<'a> Write<'a> {
     /// The write `submit` hands in to `shard`, whose ingresses `asks`
-    /// ask after, to the member at position `first` of its committee
-    /// first, on which `wanted` members must agree.
+    /// ask after, to the member of its committee whose `turn` it is first,
+    /// on which `wanted` members must agree.
     pub(super) const fn new(
         shard: ShardId,
         submit: &'a Call,
         asks: &'a [Call],
-        first: usize,
+        turn: usize,
         wanted: usize,
     ) -> Self {
         Self {
             shard,
             submit,
             asks,
-            first,
+            turn,
             wanted,
         }
     }
@@ -82,9 +84,9 @@ impl<'a> Write<'a> {
         (0..self.asks.len()).collect()
     }
 
-    /// The position in its committee of the member it goes to first.
-    pub(super) const fn first(self) -> usize {
-        self.first
+    /// The turn in which its committee's members are handed it.
+    pub(super) const fn turn(self) -> usize {
+        self.turn
     }
 
     /// The call that hands it in.

@@ -21,7 +21,7 @@
 //!
 //! and the bodies of the versions as [`bodies`] does, what apps spent as
 //! [`spending`] keeps it, and who else may install
-//! apps as [`controllers`] and [`publishers`] do.
+//! apps as [`controllers`], [`publishers`] and [`publications`] do.
 //!
 //! A space without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
@@ -56,6 +56,7 @@ use crate::space::{Space, SpaceName};
 
 pub(crate) mod bodies;
 pub(crate) mod controllers;
+pub(crate) mod publications;
 pub(crate) mod publishers;
 pub(crate) mod spending;
 
@@ -568,6 +569,84 @@ pub enum Installing {
     Reserved(Space),
 }
 
+const INSTALLED: u8 = 1;
+const UNINSTALLED: u8 = 2;
+const UNKNOWN: u8 = 3;
+const UNADMITTED: u8 = 4;
+const UNCONTROLLED: u8 = 5;
+const RESERVED: u8 = 6;
+const LACKING: u8 = 7;
+const UNKEPT: u8 = 8;
+
+impl Installing {
+    /// Appends
+    ///
+    /// ```text
+    /// 1 installed bytes(space) | 2 uninstalled bytes(space)
+    /// 3 unknown bytes(name) | 4 unadmitted bytes(space) unadmitted
+    /// 5 uncontrolled bytes(space) | 6 reserved bytes(space)
+    /// 7 lacking count u32 lacked* | 8 unkept bytes(space)
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When it is too long for its length to be written.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let (tag, space) = match self {
+            Self::Unknown(name) => {
+                out.push(UNKNOWN);
+                return put_bytes(out, name.as_str().as_bytes());
+            }
+            Self::Lacking(parts) => {
+                out.push(LACKING);
+                let count = u32::try_from(parts.len()).map_err(io::Error::other)?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for part in parts {
+                    part.encode(out);
+                }
+                return Ok(());
+            }
+            Self::Installed(space) => (INSTALLED, space),
+            Self::Uninstalled(space) => (UNINSTALLED, space),
+            Self::Unadmitted(space, _) => (UNADMITTED, space),
+            Self::Uncontrolled(space) => (UNCONTROLLED, space),
+            Self::Reserved(space) => (RESERVED, space),
+            Self::Unkept(space) => (UNKEPT, space),
+        };
+        out.push(tag);
+        let mut encoded = Vec::new();
+        space.encode(&mut encoded)?;
+        put_bytes(out, &encoded)?;
+        if let Self::Unadmitted(_, unadmitted) = self {
+            unadmitted.encode(out).map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Installing::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag: u8 = reader.read()?;
+        if tag == UNKNOWN {
+            return Ok(Self::Unknown(SpaceName::from_bytes(reader.bytes()?)?));
+        }
+        if tag == LACKING {
+            let count: u32 = reader.read()?;
+            let parts = (0..count).map(|_| Lacked::decode(reader));
+            return Ok(Self::Lacking(parts.collect::<Result<_, _>>()?));
+        }
+        let space = |from: &mut Reader<'_>| Space::decode(from.bytes()?);
+        Ok(match tag {
+            INSTALLED => Self::Installed(space(reader)?),
+            UNINSTALLED => Self::Uninstalled(space(reader)?),
+            UNADMITTED => Self::Unadmitted(space(reader)?, Unadmitted::decode(reader)?),
+            UNCONTROLLED => Self::Uncontrolled(space(reader)?),
+            RESERVED => Self::Reserved(space(reader)?),
+            UNKEPT => Self::Unkept(space(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
+}
+
 /// Records in `txn` that `app` of the space `space` has the version of
 /// `manifest`, whose parts [`bodies::keep_part`] kept, as `debut` says. The
 /// body is kept from then on: a replica that starts from a snapshot fetches
@@ -586,7 +665,9 @@ pub(crate) fn record_version(
     manifest: &Manifest,
     debut: Debut,
 ) -> crate::Result<bool> {
-    let taken = match (editions(txn, space, app)?, debut) {
+    let kept = editions(txn, space, app)?;
+    let before = kept.as_ref().map(Editions::live);
+    let taken = match (kept, debut) {
         (Some(mut editions), _) => {
             editions.take(manifest.body(), debut);
             editions
@@ -595,6 +676,7 @@ pub(crate) fn record_version(
         (None, Debut::Trial) => return Ok(false),
     };
     bodies::record(txn, manifest)?;
+    publications::count(txn, (space, app), before, taken.live())?;
     txn.put(app_key(space, app), versions(&taken));
     Ok(true)
 }
@@ -633,9 +715,11 @@ pub(crate) fn record(
             let Some(mut editions) = kept else {
                 return Ok(false);
             };
+            let before = editions.live();
             if !editions.switch(*digest) {
                 return Ok(false);
             }
+            publications::count(txn, (space, app), Some(before), *digest)?;
             txn.put(app_key(space, app), versions(&editions));
         }
         Install::Removal(app) => {
@@ -645,6 +729,7 @@ pub(crate) fn record(
             txn.delete(limits_key(space, app));
             txn.delete(window_key(space, app));
             publishers::forget(txn, space, app)?;
+            publications::forget(txn, space, app);
         }
         Install::Limits { app, limits } => {
             if *limits == Limits::NONE {

@@ -6,20 +6,16 @@
 //! take it on, each handing it to the next ([`Succession`]): no steward puts
 //! another committee under spaces that are there.
 //!
-//! The shards follow the directory by it ([`Listings`]): each believes the
-//! others' committees as the directory tells of them, with a count of how
-//! often it said anything of them, which orders what they learn.
-//!
-//! [`Listings`]: crate::global::Listings
+//! The directory counts how often it said anything of this, which orders what
+//! the shards that follow it learn.
 
 use std::ops::Bound;
 
-use oleaph_bft::{Granted, Listing, Peers, Succession};
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_bft::Succession;
 use oleaph_shard::ShardId;
-use oleaph_storage::{FieldedState, SpaceId, Span, WriteBatch};
+use oleaph_storage::{FieldedState, Span, WriteBatch};
 
-use super::{Unlistable, held, numbered, shard_of};
+use super::{Unlistable, count, held, next, numbered, shard_of};
 use crate::nodes::standing::Standing;
 use crate::{alone, under, whole};
 
@@ -59,34 +55,37 @@ pub fn all(kv: &FieldedState) -> Result<Vec<(ShardId, Standing)>, Unlistable> {
     standings.collect()
 }
 
-/// The spans of all that the directory says of where its shards stand.
-pub(crate) fn spans() -> [Option<Span>; 2] {
+/// The spans of all that the directory says of where its shards stand, which
+/// [`told`] reads.
+pub(super) fn spans() -> [Option<Span>; 2] {
     [alone(SAID.to_vec()), under(STANDINGS)]
 }
 
-/// What `entries` list for a shard that follows the directory, if they hold
-/// what a directory says in its [`spans`]: the committees of its shards. It
-/// grants nothing.
-pub(crate) fn listing(entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Option<Listing>, Unlistable> {
-    let mut said = None;
-    let mut peers = Peers::none();
-    for (key, bytes) in entries {
-        if key == SAID {
-            said = Some(whole(bytes, count).map_err(Unlistable::Unreadable)?);
-        } else if key.starts_with(STANDINGS) {
-            let shard = shard_of(key, STANDINGS)?;
-            let standing = whole(bytes, Standing::decode).map_err(Unlistable::Unreadable)?;
-            peers = peers
-                .with(shard, standing.vouchers().clone())
-                .keeping(shard, SpaceId::DEFAULT);
-        }
-    }
-    Ok(said.map(|said| Listing::new(said, peers, Granted::default())))
+/// One record of what a directory says of where its shards stand.
+pub(super) enum Told {
+    /// How often it said anything of it.
+    Said(u64),
+    /// Where this shard stands.
+    Stands(ShardId, Standing),
 }
 
-/// Reads how often the directory said where a shard stands.
-fn count(reader: &mut Reader<'_>) -> Result<u64, DecodeError> {
-    reader.read()
+/// What the record under `key` with the value `bytes` says of where shards
+/// stand; `None` of any other record.
+pub(super) fn told(key: &[u8], bytes: &[u8]) -> Result<Option<Told>, Unlistable> {
+    let told = if key == SAID {
+        Told::Said(whole(bytes, count).map_err(Unlistable::Unreadable)?)
+    } else if key.starts_with(STANDINGS) {
+        let standing = whole(bytes, Standing::decode).map_err(Unlistable::Unreadable)?;
+        Told::Stands(shard_of(key, STANDINGS)?, standing)
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(told))
+}
+
+/// How often the directory in `kv` said where a shard stands.
+pub(super) fn said(kv: &FieldedState) -> Result<u64, Unlistable> {
+    Ok(held(kv, SAID, count)?.unwrap_or(0))
 }
 
 /// What the directory in `kv` says once `shard` stands as `standing` tells.
@@ -95,8 +94,7 @@ pub(super) fn say(
     shard: ShardId,
     standing: &Standing,
 ) -> Result<WriteBatch, Unlistable> {
-    let said = held(kv, SAID, count)?.unwrap_or(0);
-    let said = said.checked_add(1).ok_or(Unlistable::Exhausted)?;
+    let said = next(said(kv)?)?;
     Ok(WriteBatch::new()
         .put(SAID, said.to_le_bytes())
         .put(key(shard), standing.to_bytes()))

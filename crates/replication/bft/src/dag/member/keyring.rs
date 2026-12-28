@@ -40,8 +40,9 @@ type Source = Box<dyn FnMut(&mut [u8; VoteSecret::LEN]) -> io::Result<()> + Send
 /// drew it.
 ///
 /// Beside them, in files of their own, are the keys it drew for the shards
-/// that splits of this one make ([`Keyring::heir`]), until the keyring of
-/// such a shard takes its own over.
+/// that splits of this one make ([`Keyring::heir`]), or that it founds beside
+/// this one ([`Keyring::founder`]), until the keyring of such a shard takes
+/// its own over.
 pub struct Keyring {
     vault: Vault,
     source: Source,
@@ -120,6 +121,13 @@ impl Keyring {
         path.with_extension(format!("heir-{}", span.get()))
     }
 
+    /// Where the key for the shard asked for in `round` is, of the member
+    /// whose keys of the shard it is founded beside are at `path`.
+    #[must_use]
+    pub fn founders(path: &Path, round: u64) -> PathBuf {
+        path.with_extension(format!("founder-{round}"))
+    }
+
     /// Goes to `epoch`, where the committee knows the member by `seat`,
     /// if it holds it, and returns the key it votes with there: none if
     /// it does not hold that key, or went to a later epoch already. The
@@ -176,8 +184,23 @@ impl Keyring {
     ///
     /// As [`Keyring::upcoming`].
     pub fn heir(&mut self, span: SpanEpoch) -> io::Result<SigningKey> {
-        let key = Vault::shared(&Self::heirs(&self.path, span))?.next(&mut self.source)?;
-        Ok((self.hands)(key))
+        self.drawn(&Self::heirs(&self.path, span))
+    }
+
+    /// The key the member is to vote with in the shard it is asked to found
+    /// in `round`, on its disk: the same until that shard's keyring takes it
+    /// over.
+    ///
+    /// # Errors
+    ///
+    /// As [`Keyring::upcoming`].
+    pub fn founder(&mut self, round: u64) -> io::Result<SigningKey> {
+        self.drawn(&Self::founders(&self.path, round))
+    }
+
+    /// The key in the file at `path`, drawn if it holds none.
+    fn drawn(&mut self, path: &Path) -> io::Result<SigningKey> {
+        Vault::shared(path)?.next(&mut self.source).map(self.hands)
     }
 
     /// The key the member of `config` votes with in `tenure`, signed with
@@ -198,6 +221,7 @@ impl Keyring {
         let next = match tenure {
             Tenure::Next => self.upcoming()?,
             Tenure::Heir(span) => self.heir(span)?,
+            Tenure::Founder(round) => self.founder(round)?,
         };
         let next = NextKey::sign(now, domain, config.node(), (tenure, &next));
         Ok(Some(next))
@@ -655,6 +679,29 @@ mod tests {
         assert!(!missing.exists(), "none made");
         drop(born);
         assert_eq!(enter(&mut open(&child, 9), 0, &heir), Some(heir), "kept");
+    }
+
+    #[test]
+    fn a_keyring_holds_a_key_for_each_shard_it_is_to_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("7");
+        let mut ring = open(&parent, 1);
+        let first = ring.founder(1).unwrap();
+        assert_eq!(ring.founder(1).unwrap(), first, "drawn once");
+        assert_ne!(ring.founder(2).unwrap(), first, "of one round");
+        assert_ne!(
+            ring.heir(SpanEpoch::new(1)).unwrap(),
+            first,
+            "nor a split's"
+        );
+        let spare = Keyring::founders(&parent, 1);
+        assert!(
+            holds(&spare, 1) && !holds(&parent, 1),
+            "beside the parent's"
+        );
+        let mut born = open(&dir.path().join("9"), 9).sparing([spare.clone()]);
+        assert_eq!(enter(&mut born, 0, &first), Some(first), "taken over");
+        assert!(!holds(&spare, 1), "moved");
     }
 
     #[test]

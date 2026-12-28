@@ -1,0 +1,33 @@
+[package]
+name = "oleaph-publish"
+description = "Lets CI jobs put versions of apps in an Oleaph DB cluster over HTTPS, by the tokens that GitHub Actions and GitLab CI sign for them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+http-body-util.workspace = true
+hyper.workspace = true
+oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
+oleaph-fetch.workspace = true
+oleaph-jobs.workspace = true
+oleaph-meta.workspace = true
+oleaph-storage.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+
+[lints]
+workspace = true
