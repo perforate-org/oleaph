@@ -5,7 +5,7 @@
 
 import { forget, keep, recall, SessionKey, Signer } from "@oleaph/signer";
 
-import type { Answer, Overview, Track } from "../features/api.ts";
+import type { Answer, Apps, Linked, Linking, Overview, Track, Wish } from "../features/api.ts";
 
 /** What this browser's key is kept as. */
 const OPERATOR = "operator";
@@ -24,13 +24,16 @@ async function remembered(): Promise<Signer> {
 }
 
 /** Why the node refused with `answer`, as it says. */
-async function refusal(answer: Response): Promise<Answer> {
+async function reason(answer: Response): Promise<string> {
   const said: unknown = await answer.json().catch(() => null);
-  const why =
-    typeof said === "object" && said !== null && "error" in said && typeof said.error === "string"
-      ? said.error
-      : `the node answered ${answer.status}`;
-  return { state: answer.status === 401 || answer.status === 403 ? "out" : "away", why };
+  return typeof said === "object" && said !== null && "error" in said && typeof said.error === "string"
+    ? said.error
+    : `the node answered ${answer.status}`;
+}
+
+/** What it means for the session that the node refused with `answer`. */
+async function refusal(answer: Response): Promise<Answer> {
+  return { state: answer.status === 401 || answer.status === 403 ? "out" : "away", why: await reason(answer) };
 }
 
 /** The secret of the link the page was opened with, which leaves the address. */
@@ -74,15 +77,29 @@ class Session {
     }
   }
 
-  /** What the node served of the space `id` in the last day: nothing if it does not say. */
-  async history(id: string): Promise<Track | null> {
+  /** What the node tells at `path`: nothing if it does not say. */
+  async read<T>(path: string): Promise<T | null> {
     this.#signer ??= remembered();
     const signer = await this.#signer;
     try {
-      const answer = await signer.fetch(`/api/history/${encodeURIComponent(id)}`);
-      return answer.ok ? ((await answer.json()) as Track) : null;
+      const answer = await signer.fetch(path);
+      return answer.ok ? ((await answer.json()) as T) : null;
     } catch {
       return null;
+    }
+  }
+
+  /** Has the jobs of the repository that `wish` names put versions of its app. */
+  async link(wish: Wish): Promise<Linking> {
+    this.#signer ??= remembered();
+    const signer = await this.#signer;
+    try {
+      const answer = await signer.fetch("/api/links", { method: "POST", body: JSON.stringify(wish) });
+      return answer.ok
+        ? { state: "linked", linked: (await answer.json()) as Linked }
+        : { state: "refused", why: await reason(answer) };
+    } catch {
+      return { state: "refused", why: "the node did not answer" };
     }
   }
 
@@ -113,7 +130,10 @@ export function createHost(): { call(name: string, data?: unknown): Promise<unkn
   const session = new Session();
   const functions = new Map<string, (data: unknown) => Promise<unknown>>([
     ["overview", () => session.overview()],
-    ["history", (space) => session.history(String(space))],
+    // What the node served of a space in the last day.
+    ["history", (space) => session.read<Track>(`/api/history/${encodeURIComponent(String(space))}`)],
+    ["apps", (space) => session.read<Apps>(`/api/apps/${encodeURIComponent(String(space))}`)],
+    ["link", (wish) => session.link(wish as Wish)],
     ["leave", () => session.leave()],
   ]);
   return {

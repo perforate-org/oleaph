@@ -19,11 +19,11 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
-use super::apps::Apps;
+use super::apps::{self, Apps};
 use super::cluster::Cluster;
-use super::fare::{Fare, Witness, now};
 use super::linking::{Link, Linked, Linker};
 use super::others::{Other, Others};
+use crate::chores::balance::fare::{Fare, Witness, now};
 
 /// The console a node serves. It stops when dropped.
 #[derive(Debug)]
@@ -99,7 +99,7 @@ impl Watched for View {
             node: self.node.clone(),
             fare: self.witness.look(),
             others: self.others.all(),
-            cluster: self.witness.cluster(),
+            cluster: self.witness.registry().as_ref().map(Cluster::of),
         }
     }
 
@@ -110,7 +110,7 @@ impl Watched for View {
     type Apps = Apps;
 
     fn apps(&self, space: u64) -> Option<Apps> {
-        self.witness.apps(space)
+        apps::seen(&*self.witness.meta()?, space)
     }
 
     type Link = Link;

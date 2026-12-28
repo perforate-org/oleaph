@@ -85,6 +85,7 @@ fn a_replica_left_out_drops_its_log_and_keeps_where_it_ended() {
         [Message::Dismiss {
             term: Term::new(1),
             incarnation: Incarnation::new(1),
+            left: Index::new(4),
         }],
         "the leader lets it go"
     );
@@ -96,6 +97,7 @@ fn a_replica_left_out_drops_its_log_and_keeps_where_it_ended() {
         assert_eq!(replica.core.commit(), Index::ZERO, "{when}");
         assert_eq!(replica.core.hard().ended(), ended, "{when}");
         assert_eq!(replica.core.hard().incarnation().get(), 1, "{when}");
+        assert_eq!(replica.core.hard().left(), Index::new(4), "{when}");
         assert_eq!(replica.core.term(), Term::new(1), "{when}");
         cluster.crash(node(3));
     }
@@ -202,6 +204,7 @@ fn a_late_dismissal_drops_nothing() {
     let late = Message::Dismiss {
         term: Term::new(1),
         incarnation: Incarnation::new(1),
+        left: Index::new(4),
     };
     let mut cluster = two_committed();
     assert_eq!(
@@ -229,6 +232,124 @@ fn a_late_dismissal_drops_nothing() {
     assert_eq!(cluster.replicas[&node(3)].core.last(), before, "kept");
 }
 
+/// The leader changes the members to `voters` and `learners`.
+fn change(cluster: &mut Cluster, voters: &[u64], learners: &[u64]) {
+    let leader = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    let set = |ids: &[u64]| ids.iter().copied().map(node).collect();
+    let (_, step) = leader.change(set(voters), set(learners)).unwrap();
+    cluster.carry(node(1), step);
+}
+
+/// What n1 holds after its first `prev` entries, as it would send it.
+fn append(cluster: &Cluster, prev: u64, named: Option<Incarnation>) -> Message {
+    let core = &cluster.replicas[&node(1)].core;
+    let at = Index::new(prev);
+    let term = if prev == 0 { Term::ZERO } else { Term::new(1) };
+    let entries = core.log.after(at).to_vec();
+    let sent = Append::new(
+        Term::new(1),
+        Position::new(at, term),
+        entries,
+        core.commit(),
+    );
+    Message::Append(sent.addressed(named))
+}
+
+/// n3 never heard that it was left out: what brings it back drops its old
+/// log, before it tells of any of it or writes it, and the same change in
+/// the leader's whole log drops nothing more.
+#[test]
+fn a_replica_back_drops_its_old_log_once() {
+    let mut cluster = two_committed();
+    let ended = cluster.replicas[&node(3)].core.last();
+    change(&mut cluster, &[1, 4], &[3]);
+    let back = append(&cluster, 3, None);
+    assert_eq!(answers(&mut cluster, 3, 1, back), [], "it tells nothing");
+    let replica = &cluster.replicas[&node(3)];
+    let hard = replica.core.hard();
+    assert_eq!(replica.core.last(), Position::ORIGIN);
+    assert!(replica.disk.is_empty() && replica.unsynced.is_empty());
+    assert_eq!((hard.ended(), hard.left()), (ended, Index::new(4)));
+    assert_eq!(hard.incarnation().get(), 1);
+    cluster.crash(node(3));
+    let entries = append(&cluster, 0, None);
+    let _acks = answers(&mut cluster, 3, 1, entries);
+    cluster.sync(node(3));
+    let (taken, whole) = (&cluster.replicas[&node(3)], &cluster.replicas[&node(1)]);
+    assert_eq!(taken.core.last(), whole.core.last(), "the whole log");
+    assert_eq!(taken.core.hard().incarnation().get(), 1, "one drop");
+}
+
+/// The leader named n3 a later incarnation as it dismissed it: n3 starts
+/// that one as it drops its log.
+#[test]
+fn a_replica_back_starts_the_incarnation_the_leader_named() {
+    for (named, expected) in [(0, 1), (1, 1), (5, 5)] {
+        let mut cluster = two_committed();
+        change(&mut cluster, &[1, 4], &[3]);
+        let back = append(&cluster, 3, Some(Incarnation::new(named)));
+        let _none = answers(&mut cluster, 3, 1, back);
+        let core = &cluster.replicas[&node(3)].core;
+        assert_eq!(core.last(), Position::ORIGIN, "named {named}");
+        assert_eq!(core.hard().incarnation().get(), expected, "named {named}");
+    }
+}
+
+/// n3 slept through all of it: one append leaves it out, takes it back to
+/// learn and lets it vote.
+#[test]
+fn a_replica_that_slept_through_its_return_drops_its_old_log() {
+    let mut cluster = two_committed();
+    change(&mut cluster, &[1, 4], &[3]);
+    deliver_among(&mut cluster, &[1, 4]);
+    change(&mut cluster, &[1, 3, 4], &[]);
+    let leader = &cluster.replicas[&node(1)].core;
+    assert!(leader.members().votes(node(3)), "it votes");
+    let slept = append(&cluster, 2, None);
+    let _none = answers(&mut cluster, 3, 1, slept);
+    let core = &cluster.replicas[&node(3)].core;
+    assert_eq!(core.last(), Position::ORIGIN);
+    assert_eq!(core.hard().left(), Index::new(4), "not the joint entry");
+}
+
+/// A learner that starts to vote was never out, nor was a newcomer before
+/// it came.
+#[test]
+fn a_replica_that_was_never_out_keeps_its_log() {
+    let mut cluster = committed_at_1000();
+    cluster.join(node(4), 99);
+    for (voters, learners) in [
+        (&[1, 2, 3][..], &[4][..]),
+        (&[1, 2, 3, 4], &[]),
+        (&[1, 2, 3], &[4]),
+    ] {
+        change(&mut cluster, voters, learners);
+        deliver_among(&mut cluster, &[1, 2, 3, 4]);
+    }
+    for id in 1..=4 {
+        let core = &cluster.replicas[&node(id)].core;
+        assert_eq!(core.last(), cluster.replicas[&node(1)].core.last(), "{id}");
+        assert_eq!(core.hard().incarnation().get(), 0, "{id}");
+    }
+}
+
+/// n1 leaves itself out: a snapshot in place of what came before that
+/// change is fine, and none in place of the change.
+#[test]
+fn a_replica_left_out_keeps_the_change_that_says_so() {
+    let mut cluster = committed_at_1000();
+    change(&mut cluster, &[2, 3], &[]);
+    deliver_among(&mut cluster, &[1, 2, 3]);
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    assert_eq!(
+        core.commit(),
+        Index::new(4),
+        "the change that leaves it out"
+    );
+    assert_eq!(core.compact(Index::new(4)).err(), Some(CompactError::Left));
+    let _step = core.compact(Index::new(3)).unwrap();
+}
+
 #[test]
 fn a_dismissal_of_an_earlier_term_drops_nothing() {
     let mut cluster = two_committed();
@@ -238,6 +359,7 @@ fn a_dismissal_of_an_earlier_term_drops_nothing() {
     let late = Message::Dismiss {
         term: Term::new(1),
         incarnation: Incarnation::new(1),
+        left: Index::new(4),
     };
     let _nothing = answers(&mut cluster, 3, 1, late);
     assert_eq!(cluster.replicas[&node(3)].core.last(), before, "kept");
@@ -253,6 +375,7 @@ fn a_leader_names_an_incarnation_later_than_it_heard_of() {
         let expected = Message::Dismiss {
             term: Term::new(1),
             incarnation: Incarnation::new(named),
+            left: Index::new(4),
         };
         assert_eq!(answered, [expected], "told of {told}");
     }
