@@ -136,7 +136,7 @@ impl Doors {
         let changing = async move {
             tokio::select! {
                 () = renewing => {}
-                Some(()) = OptionFuture::from(moving) => {}
+                Some(never) = OptionFuture::from(moving) => match never {},
             }
         };
         Ok((Entrance::edge(self.listener, tls), Box::pin(changing)))
