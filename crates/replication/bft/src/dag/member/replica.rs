@@ -584,10 +584,10 @@ impl<H: Host> Replica<H> {
         self.holding.consent(|consent| consent.reshapes(reshaping))
     }
 
-    /// The split, the handover and the founding a quorum of the committee
-    /// endorsed through [`Replica::reshape`], if any, in the heights this replica
-    /// applied in its epoch, each with their signatures: what the registry
-    /// takes to record it.
+    /// Each split, handover and founding that a quorum of the committee
+    /// endorsed through [`Replica::reshape`] in the heights this replica applied
+    /// in its epoch, with their signatures: what the registry takes to
+    /// record it.
     #[must_use]
     pub fn reshaped(&self) -> Vec<Consented> {
         let shard = self.holding.ledger().shard().clone();

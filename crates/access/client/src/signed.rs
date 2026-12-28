@@ -468,8 +468,8 @@ fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
     }
 }
 
-/// The split and the handover a quorum of `replica`'s committee endorsed,
-/// with their signatures, if it knows of any.
+/// The splits, the handovers and the foundings that quorums of `replica`'s
+/// committee endorsed, with their signatures, as far as it knows of any.
 fn reshaped<H: Host>(replica: &Replica<H>) -> Reply {
     let mut bytes = Vec::new();
     let known = replica.reshaped();

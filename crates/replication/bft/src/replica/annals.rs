@@ -199,21 +199,30 @@ impl Annals {
     /// first endorser has the least id.
     #[must_use]
     pub fn endorsed(&self, committee: &Committee) -> Option<ChangeCertificate> {
-        quorum(&self.endorsed, committee, |_| true)
+        quorums(&self.endorsed, committee, |_| true)
+            .next()
             .map(|(change, endorsements)| ChangeCertificate::new(change, endorsements))
     }
 
-    /// The split of `shard`, as it is, the handover of its keys and the
-    /// shard to found beside it that a quorum of `committee` endorses, if
-    /// one does, each with their
-    /// signatures, and chosen as [`Annals::endorsed`] chooses. One of the
-    /// span before it last changed is no longer one.
+    /// Each split of `shard`, as it is, each handover of its keys and each
+    /// shard to found beside it that a quorum of `committee` endorses, with
+    /// their signatures. Those of its span before that last changed are no
+    /// longer among them; but whether one was made since the committee
+    /// endorsed it, only who records them can tell.
     #[must_use]
     pub fn reshaped(&self, committee: &Committee, shard: &oleaph_shard::Shard) -> Vec<Consented> {
         let split = gathered(&self.divided, committee, shard, Reshaping::Split);
         let convey = gathered(&self.conveyed, committee, shard, Reshaping::Convey);
         let found = gathered(&self.founded, committee, shard, Reshaping::Found);
-        split.into_iter().chain(convey).chain(found).collect()
+        split.chain(convey).chain(found).collect()
+    }
+
+    /// The most that [`Annals::reshaped`] can be, for `committee`: fewer than
+    /// two of its quorums fit in it, and as many things are kept of each
+    /// member, of each of three kinds.
+    #[must_use]
+    pub const fn most_reshaped(committee: &Committee) -> usize {
+        kept(committee).saturating_mul(2 * 3)
     }
 
     /// The split of `shard`, as it is, that the most members endorse,
@@ -313,38 +322,37 @@ fn gathered<T: PartialEq + Clone>(
     latest: &Latest<T>,
     committee: &Committee,
     shard: &oleaph_shard::Shard,
-    reshaping: impl Fn(T) -> Reshaping,
-) -> Option<Consented> {
-    let current = |thing: &T| reshaping(thing.clone()).reshapes(shard);
-    let (thing, endorsements) = quorum(latest, committee, current)?;
-    let signatures = endorsements
-        .into_iter()
-        .map(|endorsement| (endorsement.signer(), endorsement.signature().clone()));
-    Some(Consented::new(
-        reshaping(thing),
-        Signatures::new(signatures),
-    ))
+    reshaping: impl Fn(T) -> Reshaping + Copy,
+) -> impl Iterator<Item = Consented> {
+    let current = move |thing: &T| reshaping(thing.clone()).reshapes(shard);
+    quorums(latest, committee, current).map(move |(thing, endorsements)| {
+        let signatures = endorsements
+            .into_iter()
+            .map(|endorsement| (endorsement.signer(), endorsement.signature().clone()));
+        Consented::new(reshaping(thing), Signatures::new(signatures))
+    })
 }
 
-/// What a quorum of `committee` endorses in `latest`, with their
-/// endorsements, if they endorse one thing that is `current`: of those
-/// endorsed, the one whose first endorser has the least id.
-fn quorum<T: PartialEq + Clone>(
+/// Each thing that is `current` and that a quorum of `committee` endorses in
+/// `latest`, with their endorsements: first those whose first endorser has
+/// the least id.
+fn quorums<T: PartialEq + Clone>(
     latest: &Latest<T>,
     committee: &Committee,
     current: impl Fn(&T) -> bool,
-) -> Option<(T, Vec<Endorsement>)> {
-    latest.all().find_map(|(endorsed, _)| {
-        if !current(endorsed) {
-            return None;
+) -> impl Iterator<Item = (T, Vec<Endorsement>)> {
+    let mut endorsed: Vec<(&T, Vec<Endorsement>)> = Vec::new();
+    for (thing, by) in latest.all().filter(|(thing, _)| current(thing)) {
+        match endorsed.iter_mut().find(|(other, _)| *other == thing) {
+            Some((_, theirs)) => theirs.push(by.clone()),
+            None => endorsed.push((thing, vec![by.clone()])),
         }
-        let endorsements: Vec<Endorsement> = latest
-            .all()
-            .filter(|(other, _)| other == endorsed)
-            .map(|(_, endorsement)| endorsement.clone())
-            .collect();
-        (endorsements.len() >= committee.quorum()).then(|| (endorsed.clone(), endorsements))
-    })
+    }
+    let quorum = committee.quorum();
+    let made = endorsed
+        .into_iter()
+        .filter(move |(_, by)| by.len() >= quorum);
+    made.map(|(thing, by)| (thing.clone(), by))
 }
 
 /// Writes the count of the endorsements in `latest`, `u32`, then each
@@ -736,7 +744,7 @@ mod tests {
         recorded(&mut annals, &commands);
         assert_eq!(annals.founding(|_| true), Some(first.clone()), "the most");
         let later = annals.founding(|founding| founding.round() == 2);
-        assert_eq!(later, Some(second), "the most of the sound");
+        assert_eq!(later, Some(second.clone()), "the most of the sound");
         assert_eq!(annals.reshaped(&committee(), &seven()), [], "two and one");
         assert_eq!(annals.division(&seven(), |_| true), None, "no split");
         recorded(&mut annals, &[found(3, &first)]);
@@ -755,6 +763,13 @@ mod tests {
         assert!(!annals.reshapes(NodeId::new(4), &wanted), "none of its own");
         let nine = Shard::whole(SpaceId::DEFAULT, ShardId::new(9));
         assert_eq!(annals.reshaped(&committee(), &nine), [], "another shard's");
+        // One that the directory recorded long ago hides none it asks for next.
+        recorded(&mut annals, &[found(1, &second), found(2, &second)]);
+        let both = annals.reshaped(&committee(), &seven()).into_iter();
+        let both = both.map(|each| each.open(ShardId::new(7), &vouchers()).unwrap().0);
+        assert_eq!(both.collect::<Vec<_>>(), [wanted, Reshaping::Found(second)]);
+        let most = Annals::most_reshaped(&committee());
+        assert_eq!(most, 54, "nine of each of three kinds, by two quorums");
     }
 
     /// How long `next` is as it encodes.

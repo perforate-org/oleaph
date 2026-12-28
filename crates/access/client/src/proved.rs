@@ -20,7 +20,8 @@ use std::time::Duration;
 
 use oleaph_bft::dag::Weight;
 use oleaph_bft::{
-    Certified, Consented, IngressId, Keys, Lookup, Reshaping, Signatures, Time, Vouched, Vouchers,
+    Annals, Certified, Consented, IngressId, Keys, Lookup, Reshaping, Signatures, Time, Vouched,
+    Vouchers,
 };
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
@@ -170,14 +171,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Certified> {
     Some(certified)
 }
 
-/// The most a member says its shard's committee consents to at once: a
-/// split, and a handover.
-const MAX_RESHAPED: usize = 2;
-
 /// What `bytes`, a [`Reply::Reshaped`], hold: what changes the span of
 /// `shard`, each with the signatures of a quorum of `vouchers`, the
 /// committee the registry records for it, in its domain; or `None` when
-/// one does not check.
+/// one does not check, or there are more than they can endorse.
 pub(crate) fn reshaped(
     bytes: &[u8],
     shard: ShardId,
@@ -185,7 +182,7 @@ pub(crate) fn reshaped(
 ) -> Option<Vec<(Reshaping, Signatures)>> {
     let mut reader = Reader::new(bytes);
     let count = usize::try_from(reader.read::<u32>().ok()?).ok()?;
-    if count > MAX_RESHAPED {
+    if count > Annals::most_reshaped(vouchers.committee()) {
         return None;
     }
     let reshaped = (0..count)
@@ -392,7 +389,7 @@ mod tests {
     use oleaph_bft::{Consented, Division, Reshaping, Signatures};
 
     use super::fixture::{ATTESTED, DOMAIN, certified, encoded, key, ledger, vouchers};
-    use super::{FRESHNESS, Provers, answer, decode, reshaped};
+    use super::{Annals, FRESHNESS, Provers, answer, decode, reshaped};
     use crate::remote::{Call, Reply, Status};
     use crate::terms::claim;
     use lara_graph::{Direction, EdgeLabel};
@@ -724,8 +721,10 @@ mod tests {
         assert_eq!(read(&told(&[]), 40), Some(Vec::new()), "none known");
         let two = told(&[&quorum, &quorum]);
         assert_eq!(read(&two, 40), Some(vec![one.clone(), one]), "two");
-        let three = told(&[&quorum, &quorum, &quorum]);
-        assert_eq!(read(&three, 40), None, "more than there are kinds");
+        let most = Annals::most_reshaped(vouchers().committee());
+        let read_of = |many| read(&told(&vec![&quorum; many]), 40).map(|read| read.len());
+        assert_eq!(read_of(most), Some(most), "as many as they can endorse");
+        assert_eq!(read_of(most.saturating_add(1)), None, "more");
         let longer = [bytes.as_slice(), &[0]].concat();
         assert_eq!(read(&longer, 40), None, "more after");
     }
