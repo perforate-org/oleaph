@@ -9,7 +9,7 @@ use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Lacked, MessageId, OutcallId,
-    Outcalled, Packed, Published, Request, Unhanded, Way,
+    Outcalled, Packed, Published, Request, Unhanded, Version, Way,
 };
 
 use super::Disallowed;
@@ -250,15 +250,21 @@ impl Apps {
         self.burned.is_half()
     }
 
-    /// What the members of `committee` can do at `now` of what they asked
-    /// for, on `state`.
+    /// Whether an answer to the outcall `id` came, which members run its
+    /// handler with.
+    pub(crate) fn has_answer(&self, id: OutcallId) -> bool {
+        self.handlers.until(Due::Answer(id)).is_some()
+    }
+
+    /// What the members of `committee` can do of what they asked for, on
+    /// `state`, at the version the height began at and its moment.
     pub(crate) fn errands(
         &self,
         state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
-        now: Deadline,
+        height: (Version, Deadline),
     ) -> Errands {
-        errands::due(state, (&self.answers, &self.handlers, committee), now)
+        errands::due(state, (&self.answers, &self.handlers, committee), height)
     }
 
     /// The first moment there is something in [`Apps::errands`].

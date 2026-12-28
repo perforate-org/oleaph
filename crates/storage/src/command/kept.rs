@@ -45,6 +45,7 @@ use crate::command::install::{
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::journal::{Journal, Told};
+use crate::command::outcall::mail::{Mail, MailId};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
@@ -501,6 +502,13 @@ impl Procedures {
     /// The outcalls awaiting answers, in the order they were asked for.
     pub(crate) fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
         self.outbox.iter()
+    }
+
+    /// The outcall that is the mail `id`, if it awaits an answer, and the
+    /// mail.
+    pub(crate) fn posted(&self, id: MailId) -> Option<(OutcallId, &Mail)> {
+        let id = self.outbox.mail(id)?;
+        Some((id, self.outbox.get(id)?.outcall().mail()?))
     }
 
     /// The daemons whose mailboxes may hold something of the shard's apps.

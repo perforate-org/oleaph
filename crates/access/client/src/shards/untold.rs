@@ -148,6 +148,7 @@ impl Changed {
             | Command::Collect(_)
             | Command::Install(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Hand(_)
             | Command::Tick
             | _ => false,

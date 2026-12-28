@@ -516,6 +516,7 @@ impl<M: Keys> ShardStateOn<M> {
             command,
             Command::Call(_)
                 | Command::Outcalled(_)
+                | Command::Mailed(_)
                 | Command::Prepare(_)
                 | Command::Whole(_)
                 | Command::Ahead(_)

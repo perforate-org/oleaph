@@ -732,6 +732,29 @@ const FAILED: u8 = 8;
 /// The tag of a timer that came due.
 const FIRED: u8 = 9;
 
+/// Appends the tag of an answer and the answer, or the tag of why there was
+/// none.
+fn put_fetched(out: &mut Vec<u8>, came: std::result::Result<&Response, Unanswered>) -> Result<()> {
+    match came {
+        Ok(response) => {
+            out.push(ANSWERED);
+            response.encode(out)
+        }
+        Err(unanswered) => {
+            out.push(unanswered.tag());
+            Ok(())
+        }
+    }
+}
+
+/// Reads the rest of what [`put_fetched`] wrote, once its `tag` was read.
+fn read_fetched(tag: u8, reader: &mut Reader<'_>) -> std::result::Result<Fetched, DecodeError> {
+    Ok(match tag {
+        ANSWERED => Ok(Response::decode(reader)?),
+        tag => Err(Unanswered::of(tag)?),
+    })
+}
+
 /// The answer to an outcall, as its shard's leader brings it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcalled {
@@ -804,14 +827,8 @@ impl Outcalled {
                 out.push(FIRED);
                 Ok(())
             }
-            Ok(Returned::Response(response)) => {
-                out.push(ANSWERED);
-                response.encode(out)
-            }
-            Err(unanswered) => {
-                out.push(unanswered.tag());
-                Ok(())
-            }
+            Ok(Returned::Response(response)) => put_fetched(out, Ok(response)),
+            Err(unanswered) => put_fetched(out, Err(*unanswered)),
         }
     }
 
@@ -823,7 +840,6 @@ impl Outcalled {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let id = OutcallId::decode(reader)?;
         let answer = match reader.read::<u8>()? {
-            ANSWERED => Ok(Returned::Response(Response::decode(reader)?)),
             REPLIED => Ok(Returned::Reply(Interpreted::Replied(
                 reader.bytes()?.to_vec(),
             ))),
@@ -831,7 +847,7 @@ impl Outcalled {
                 reader.bytes()?.to_vec(),
             ))),
             FIRED => Ok(Returned::Fired),
-            tag => Err(Unanswered::of(tag)?),
+            tag => read_fetched(tag, reader)?.map(Returned::Response),
         };
         Ok(Self { id, answer })
     }

@@ -8,14 +8,17 @@
 //! for keys of another shard is carried there, and its reply back, with
 //! proofs ([`letters`](super::letters)). What a handler that lies on several
 //! shards is owed, an answer or a message, one member after another runs it with
-//! ([`handlers`](super::handlers)).
+//! ([`handlers`](super::handlers)). A mail its daemon fetches, and brings
+//! what came of it: the members only give up one that it never does.
 
 use crate::rejection::{Fault, Undone};
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Call, Command, Deadline, FieldedState, OutcallId, Outcalled, Recipient, Unanswered,
+    Call, Command, Deadline, FieldedState, Mail, OutcallId, Outcalled, Recipient, Unanswered,
+    Version,
 };
 
 use super::answers::{self, Answers};
@@ -39,11 +42,12 @@ enum Errand {
 
 /// The errands of `kv`, the keys `shard` holds, on its `terms`, at `now`, in
 /// the order they were asked for, by what the members of `committee` say in
-/// `answers`, but for the `handlers` members run across shards.
+/// `answers`, but for the `handlers` members run across shards, in a height
+/// that `began` at this version.
 pub(super) fn due(
     (shard, terms, kv): (&Shard, &Terms, &FieldedState),
     (answers, handlers, committee): (&Answers, &Handlers, &Committee),
-    now: Deadline,
+    (began, now): (Version, Deadline),
 ) -> Errands {
     let refused = |id| Errand::Tell(Outcalled::replied(id, Err(Unanswered::Refused)));
     let due = kv.outbox().filter_map(|(id, sent)| {
@@ -68,11 +72,31 @@ pub(super) fn due(
                 None => refused(id),
             },
             Recipient::Web(_) => Errand::Tell(answers.verdict(id, committee, now)?),
-            Recipient::Daemon(_) | _ => refused(id),
+            Recipient::Daemon(mail) => {
+                let why = match given_up(kv, &mail) {
+                    // No one was shown it yet.
+                    None if id > OutcallId::new(began, u32::MAX) => Unanswered::Refused,
+                    Some(until) if !until.has_passed(now) => return None,
+                    None | Some(_) => Unanswered::Unknown,
+                };
+                Errand::Tell(Outcalled::replied(id, Err(why)))
+            }
+            _ => refused(id),
         })
     });
     Errands(due.collect())
 }
+
+/// Until when the members wait for what came of `mail`, if `kv` lets the
+/// daemon in that it is for: one that is not cannot say.
+fn given_up(kv: &FieldedState, mail: &Mail) -> Option<Deadline> {
+    let _principal = kv.outsiders().principal(mail.daemon())?;
+    Some(mail.posted()?.until().after(RETURNS))
+}
+
+/// How long past the moment a mail waits until its daemon has to bring what
+/// came of it: its program may have taken it on just before.
+const RETURNS: Duration = Duration::from_secs(60 * 60);
 
 /// The first moment `kv`, the keys `shard` holds, has an errand at on its
 /// `terms`, if it has any, by what the members of `committee` say in
@@ -99,6 +123,8 @@ pub(super) fn next(
                 None
             } else if awaited.contains(&id) {
                 answers.decided(id, committee)
+            } else if let Some(mail) = sent.outcall().mail() {
+                Some(given_up(kv, mail).map_or(Deadline::ZERO, Deadline::next))
             } else {
                 Some(sent.outcall().due().unwrap_or(Deadline::ZERO))
             }

@@ -23,6 +23,7 @@ use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
+use crate::command::outcall::mail::{Mail, MailId, Mailed};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
@@ -238,6 +239,7 @@ impl<M> KvStateOn<M> {
             | Command::Call(_)
             | Command::Install(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Hand(_)
             | Command::Tick => return false,
@@ -604,6 +606,23 @@ impl<M: Medium> KvStateOn<M> {
     /// asked, or what came of it.
     pub fn asked_daemons(&self) -> impl Iterator<Item = &DaemonName> {
         self.procedures.daemons()
+    }
+
+    /// The outcall that is the mail `id`, if the shard awaits an answer to
+    /// it, and the mail.
+    #[must_use]
+    pub fn posted(&self, id: MailId) -> Option<(OutcallId, &Mail)> {
+        self.procedures.posted(id)
+    }
+
+    /// `mailed`, for the outcall that awaits it.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Unawaited`] when none does.
+    pub fn mailed(&self, mailed: Mailed) -> Result<Outcalled, Abort> {
+        let (id, mail) = self.posted(mailed.id()).ok_or(Abort::Unawaited)?;
+        Ok(mailed.outcalled(id, mail))
     }
 
     /// The outcall `id`, if the shard awaits an answer to it.

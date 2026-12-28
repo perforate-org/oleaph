@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{MOST, MOST_DAEMONS, Outbox};
+use super::{MOST_BYTES, MOST_DAEMONS, MOST_MAILS, Outbox};
 use crate::across::Deadline;
 use crate::command::outcall::mail::{LIFE, Mail, MailId};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
@@ -37,6 +37,16 @@ fn numbers(outbox: &Outbox, daemon: &str) -> Vec<MailId> {
         .collect()
 }
 
+/// Whether `outbox` finds each of its mails by its number, and nothing else
+/// by that of one of `gone`.
+fn finds(outbox: &Outbox, gone: &[MailId]) -> bool {
+    let mails = outbox
+        .iter()
+        .filter_map(|(id, sent)| Some((id, sent.outcall().mail()?.posted()?.id())));
+    let mut mails = mails.map(|(id, mail)| outbox.mail(mail) == Some(id));
+    mails.all(|found| found) && gone.iter().all(|id| outbox.mail(*id).is_none())
+}
+
 fn encoded(outbox: &Outbox) -> Vec<u8> {
     let mut out = Vec::new();
     outbox.encode(&mut out).unwrap();
@@ -68,6 +78,7 @@ fn a_shard_numbers_its_mails_to_each_daemon() {
     put(&mut outbox, 3, [mail("bot", "b", 1)]);
     let last = numbers(&outbox, "bot").pop().unwrap();
     assert_eq!(last, MailId::new(one.line(), 3), "none has a number again");
+    assert!(finds(&outbox, &[two]));
     let sent = outbox.get(OutcallId::new(Version::new(3), 0)).unwrap();
     let posted = sent.outcall().mail().unwrap().posted().unwrap();
     assert_eq!(posted.until(), NOW.after(LIFE));
@@ -100,6 +111,7 @@ fn halves_keep_the_numbers_and_number_apart() {
     let mut high = low.split_off(b"app/shop/m");
     assert_eq!(numbers(&low, "bot"), [first]);
     assert_eq!(numbers(&high, "bot"), [second]);
+    assert!(finds(&low, &[second]) && finds(&high, &[first]));
 
     put(&mut low, 2, [mail("bot", "a", 1)]);
     put(&mut high, 2, [mail("bot", "z", 1)]);
@@ -111,6 +123,9 @@ fn halves_keep_the_numbers_and_number_apart() {
 
     low.join(&high, Version::new(3));
     assert_eq!(numbers(&low, "bot"), [first, third, second, apart]);
+    assert!(finds(&low, &[]), "where they are now");
+    let read = Outbox::decode(&mut Reader::new(&encoded(&low))).unwrap();
+    assert!(finds(&read, &[]));
     put(&mut low, 4, [mail("bot", "z", 1)]);
     let last = numbers(&low, "bot").pop().unwrap();
     assert_eq!(last, MailId::new(first.line(), 4), "in the line it had");
@@ -134,7 +149,7 @@ fn a_half_knows_the_daemons_that_its_keys_asked() {
 fn there_is_room_for_so_many_mails_and_bytes() {
     let mut outbox = Outbox::default();
     let timer = Outcall::to(Recipient::Later(NOW), b"rang");
-    let half = MOST.bytes.div_euclid(2);
+    let half = MOST_BYTES.div_euclid(2);
     put(&mut outbox, 1, [mail("bot", "a", half)]);
     let (fits, over) = (mail("bot", "z", half), mail("bot", "z", half + 1));
     assert_eq!(outbox.admits([&fits]), Ok(()));
@@ -158,7 +173,7 @@ fn there_is_room_for_so_many_mails_and_bytes() {
     );
 
     let mut many = Outbox::default();
-    put(&mut many, 1, (1..MOST.mails).map(|_| small.clone()));
+    put(&mut many, 1, (1..MOST_MAILS).map(|_| small.clone()));
     assert_eq!(many.admits([&small]), Ok(()));
     assert_eq!(many.admits([&small, &small]), Err(Abort::Overposted));
 }

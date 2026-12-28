@@ -7,6 +7,7 @@ use oleaph_web::{Unproven, vouched};
 
 use super::Disallowed;
 use super::apps::Apps;
+use super::calls::NOT_LET_IN;
 use crate::order::Asked;
 
 /// What a shard checks its callers with, the same on every replica: whose
@@ -129,9 +130,6 @@ impl<'ledger> Credence<'ledger> {
         })
     }
 }
-
-/// Why a call that names a daemon is refused.
-const NOT_LET_IN: &str = "the space lets no daemon of that name in that signs as this one";
 
 /// How the app `call` runs in `kv` meets the web.
 fn met(kv: &FieldedState, call: &Call) -> Face {

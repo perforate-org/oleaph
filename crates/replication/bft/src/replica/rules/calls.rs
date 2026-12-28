@@ -5,7 +5,7 @@
 //! and its reply is in its receipt, for the members to tell alike.
 
 use oleaph_crypto::Principal;
-use oleaph_storage::{Ahead, Call, Caller, Command, Install};
+use oleaph_storage::{Ahead, Call, Caller, Command, FieldedState, Install, Mailed};
 
 use super::Disallowed;
 
@@ -59,10 +59,14 @@ impl Burned {
         self.0 >= HEIGHT_FUEL >> 1
     }
 
-    /// Whether `command` has to wait for another height: it is a call, and
+    /// Whether `command` has to wait for another height: it runs an app, and
     /// those before it burned all this one may.
     pub(super) const fn holds_back(self, command: &Command) -> bool {
-        matches!(command, Command::Call(_) | Command::Ahead(_)) && self.0 >= HEIGHT_FUEL
+        let runs = matches!(
+            command,
+            Command::Call(_) | Command::Ahead(_) | Command::Mailed(_)
+        );
+        runs && self.0 >= HEIGHT_FUEL
     }
 }
 
@@ -88,6 +92,27 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
     }
     Ok(Command::Install(install))
 }
+
+/// What came of a mail, if the shard that holds `kv` awaits it and `sender`
+/// is the daemon it was for: no one else knows what its program answered.
+pub(super) fn mailed(
+    mailed: Mailed,
+    kv: &FieldedState,
+    sender: Principal,
+) -> Result<Command, Disallowed> {
+    let (_, mail) = kv
+        .posted(mailed.id())
+        .ok_or_else(|| Disallowed::unawaited("no app awaits what came of the mail"))?;
+    if kv.outsiders().principal(mail.daemon()) == Some(sender) {
+        Ok(Command::Mailed(mailed))
+    } else {
+        Err(Disallowed::new(NOT_LET_IN))
+    }
+}
+
+/// Why what one says as a daemon is refused.
+pub(super) const NOT_LET_IN: &str =
+    "the space lets no daemon of that name in that signs as this one";
 
 /// `call`, if `sender` may ask it of the shard.
 ///

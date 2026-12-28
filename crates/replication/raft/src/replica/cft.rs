@@ -1256,6 +1256,7 @@ impl Effect {
             | Command::Script(_)
             | Command::Call(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Tick => Self::Writes,
             // A command this does not know may lock keys too.

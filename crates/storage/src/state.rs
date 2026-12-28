@@ -576,6 +576,12 @@ impl<M: Keys> KvStateOn<M> {
             Command::Script(script) => return self.run(version, &script, noted),
             Command::Call(call) => return self.call(version, (&call, tried), graph, noted),
             Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
+            Command::Mailed(mailed) => {
+                return match self.mailed(mailed) {
+                    Ok(outcalled) => self.answer(version, &outcalled, graph, noted),
+                    Err(abort) => Ok(Outcome::Aborted(abort)),
+                };
+            }
             Command::Install(Install::Erasure(app)) => {
                 let batch = self.erased(&app)?;
                 if let Some(abort) = self.blocks(&batch) {

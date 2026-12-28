@@ -207,6 +207,7 @@ impl Tenant {
             | Command::Call(_)
             | Command::Install(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Hand(_)
             | Command::Tick

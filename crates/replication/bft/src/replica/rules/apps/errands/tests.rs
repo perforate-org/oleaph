@@ -1,8 +1,14 @@
+use std::time::Duration;
+
+use oleaph_crypto::Principal;
 use oleaph_shard::Applied;
-use oleaph_storage::{Call, Command, Deadline, Outcome};
+use oleaph_storage::{
+    Abort, Call, Command, Deadline, Install, MailId, Mailed, Outcalled, Outcome, Response,
+    Unanswered, Version,
+};
 
 use super::super::super::fixture::{called, installed, shop};
-use crate::fixture::{Tick, committee, tick, vouchers};
+use crate::fixture::{Tick, caller, client, committee, tick, vouchers};
 use crate::replica::ledger::{Ledger, Settled};
 use crate::view::Time;
 
@@ -87,4 +93,120 @@ fn what_apps_ask_for_takes_half_a_height_s_fuel_at_most() {
     assert_eq!(ledger.errand(&committee()), Some(Deadline::ZERO));
     empty(&mut ledger, 1);
     assert_eq!(noted(&ledger).0, 3, "the rest later, each once");
+}
+
+/// A ledger that lets the daemon `bot` in, which signs as `principal`, and
+/// whose app then sent it a mail that waits for 50 ms.
+fn mailing(principal: Principal) -> (Ledger, MailId) {
+    let mut ledger = installed();
+    let daemons = format!("bot={principal}").parse().unwrap();
+    let let_in = Command::Install(Install::Daemons(daemons));
+    let _let_in = ledger.apply(&tick(1, vec![let_in]), &vouchers());
+    asked(&mut ledger, 2, "mail", "bot 50");
+    let id = {
+        let (_, sent) = ledger.kv().outbox().next().unwrap();
+        sent.outcall().mail().unwrap().posted().unwrap().id()
+    };
+    (ledger, id)
+}
+
+/// Who signs what the tests' heights hold.
+fn me() -> Principal {
+    Principal::of(&caller().verifying_key())
+}
+
+/// What the app is told when nothing came of what it asked first, for `why`.
+fn unanswered(why: Unanswered) -> Vec<u8> {
+    let mut ledger = installed();
+    asked(&mut ledger, 2, "later", "1000");
+    let id = ledger.kv().outbox().next().unwrap().0;
+    let told = Outcalled::replied(id, Err(why));
+    let handler = super::super::Apps::handing(ledger.kv(), &told).unwrap();
+    handler.args().join(&b' ')
+}
+
+/// What becomes of the news that `body` came of the mail `id`.
+fn brought(ledger: &mut Ledger, nonce: u8, id: MailId, body: &[u8]) -> Settled {
+    let response = Response::new(200, Vec::new(), body.to_vec());
+    let mailed = Mailed::new(id, b"app/shop/".to_vec(), Ok(response));
+    let height = tick(nonce, vec![Command::Mailed(mailed)]);
+    ledger.apply(&height, &vouchers()).remove(0)
+}
+
+#[test]
+fn what_its_daemon_brings_of_a_mail_is_handed_on_once() {
+    let (mut ledger, id) = mailing(me());
+    assert_eq!(noted(&ledger).0, 0);
+    let unknown = MailId::new(id.line(), id.number().saturating_add(1));
+    let unawaited = |settled: Settled| {
+        let Settled::Disallowed(why) = settled else {
+            panic!("{settled:?}");
+        };
+        assert_eq!(why.outcome(), Outcome::Aborted(Abort::Unawaited));
+    };
+    unawaited(brought(&mut ledger, 3, unknown, b"42"));
+    assert_eq!(noted(&ledger).0, 0);
+    let taken = brought(&mut ledger, 4, id, b"42");
+    let taken_at = Outcome::Committed(Version::new(4));
+    assert_eq!(taken, Settled::Applied(Applied::Data(taken_at)));
+    let (count, said) = noted(&ledger);
+    assert_eq!(count, 1);
+    assert!(said.windows(2).any(|part| part == b"42"), "{said:?}");
+    unawaited(brought(&mut ledger, 5, id, b"42"));
+    assert_eq!(noted(&ledger).0, 1);
+}
+
+#[test]
+fn no_one_but_its_daemon_brings_what_came_of_a_mail() {
+    let (mut ledger, id) = mailing(Principal::of(&client(6).verifying_key()));
+    let settled = brought(&mut ledger, 3, id, b"42");
+    assert!(matches!(settled, Settled::Disallowed(_)), "{settled:?}");
+    assert!(format!("{settled:?}").contains("lets no daemon"));
+    assert_eq!(noted(&ledger).0, 0);
+}
+
+#[test]
+fn what_came_of_a_mail_waits_while_a_height_s_fuel_is_spent() {
+    let (mut ledger, id) = mailing(me());
+    let burns = called("tells", "1000000000");
+    let mailed = Mailed::new(id, Vec::new(), Err(Unanswered::GivenUp));
+    let height = tick(3, vec![burns, Command::Mailed(mailed)]);
+    let settled = ledger.apply(&height, &vouchers()).pop().unwrap();
+    let crowded = Outcome::Aborted(Abort::Crowded);
+    assert_eq!(settled, Settled::Applied(Applied::Data(crowded)));
+    assert_eq!(noted(&ledger).0, 0);
+}
+
+#[test]
+fn a_mail_to_a_daemon_that_is_not_let_in_is_refused_at_once() {
+    let mut ledger = installed();
+    asked(&mut ledger, 2, "mail", "bot 50");
+    assert_eq!(noted(&ledger), (1, unanswered(Unanswered::Refused)));
+    assert_eq!(ledger.errand(&committee()), None);
+}
+
+#[test]
+fn a_mail_to_a_daemon_let_in_no_more_may_have_been_done() {
+    let (mut ledger, _) = mailing(me());
+    let none = Command::Install(Install::Daemons("none".parse().unwrap()));
+    let _let_in = ledger.apply(&tick(3, vec![none]), &vouchers());
+    let (count, said) = noted(&ledger);
+    assert_eq!(count, 1);
+    assert!(said.ends_with(unanswered(Unanswered::Unknown).as_slice()));
+}
+
+#[test]
+fn a_mail_that_nothing_is_brought_of_is_given_up_an_hour_after_its_moment() {
+    let (mut ledger, _) = mailing(me());
+    let until = Deadline::from_millis(50).after(Duration::from_secs(3600));
+    assert_eq!(ledger.errand(&committee()), Some(until.next()));
+    let mut at = |moment| {
+        let height = Tick::at(Time::at(moment), Vec::new());
+        let _none = ledger.apply(&height, &vouchers());
+        noted(&ledger).0
+    };
+    assert_eq!(at(until), 0);
+    assert_eq!(at(until.next()), 1);
+    assert_eq!(ledger.errand(&committee()), None);
+    assert_eq!(noted(&ledger).1, unanswered(Unanswered::Unknown));
 }

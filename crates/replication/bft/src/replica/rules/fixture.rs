@@ -3,13 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     AppName, Body, Call, Calling, Command, Deadline, Digest, End, Install, Interpret, Interpreted,
-    KvState, Language, Library, Message, Outcall, Published, Readiness, Recipient, Request, Said,
-    SpaceId, Span, WriteBatch,
+    KvState, Language, Library, Mail, Message, Outcall, Published, Readiness, Recipient, Request,
+    Said, SpaceId, Span, WriteBatch,
 };
 
 use crate::committee::{Domain, Vouchers};
@@ -110,6 +111,13 @@ impl Interpret for Shop {
             Some(b"fetch") => {
                 let method = oleaph_storage::Method::Get;
                 Recipient::Web(Request::new(method, "https://example.com/", 100))
+            }
+            // To a daemon, for as many milliseconds as it is told.
+            Some(b"mail") => {
+                let (daemon, millis) = text.split_once(' ').unwrap();
+                let request = Request::new(oleaph_storage::Method::Get, "/", 100);
+                let life = Duration::from_millis(millis.parse().unwrap());
+                Recipient::Daemon(Mail::new(daemon.parse().unwrap(), request).within(life))
             }
             Some(b"tells") => {
                 session.burn(text.parse().unwrap_or(0));

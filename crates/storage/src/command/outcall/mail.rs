@@ -14,12 +14,13 @@
 use std::fmt;
 use std::time::Duration;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cow::Id;
 
-use super::{Fetched, Request, Unanswered};
+use super::{Fetched, OutcallId, Outcalled, Request, Unanswered, put_fetched, read_fetched};
 use crate::across::Deadline;
 use crate::command::install::DaemonName;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::version::Version;
 
 /// How long a mail may wait for the daemon's program, at most.
@@ -100,6 +101,22 @@ impl MailId {
     /// Reads what [`MailId::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self::new(Line(reader.read()?), reader.read()?))
+    }
+}
+
+impl Id for MailId {
+    fn key(&self) -> impl AsRef<[u8]> {
+        let mut key = [0; 24];
+        let (line, number) = key.split_at_mut(16);
+        line.copy_from_slice(&self.line.0);
+        number.copy_from_slice(&self.number.to_be_bytes());
+        key
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        let (line, number) = key.split_first_chunk()?;
+        let number = u64::from_be_bytes(number.try_into().ok()?);
+        Some(Self::new(Line(*line), number))
     }
 }
 
@@ -215,6 +232,17 @@ impl Mail {
         })
     }
 
+    /// It as its shard shows it to whom it is for, once one keeps it. The
+    /// first key of what is told of it is `home`.
+    #[must_use]
+    pub fn dispatch(&self, home: Vec<u8>) -> Option<Dispatch> {
+        Some(Dispatch {
+            posted: self.posted()?,
+            home,
+            request: self.request.clone(),
+        })
+    }
+
     /// How its shard keeps it, if one does.
     #[must_use]
     pub const fn posted(&self) -> Option<Posted> {
@@ -271,6 +299,116 @@ impl Mail {
             }
             other => Err(DecodeError::Tag(other)),
         }
+    }
+}
+
+/// A mail as its shard shows it to the daemon it is for: all that whoever
+/// brings back what came of it needs to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dispatch {
+    posted: Posted,
+    home: Vec<u8>,
+    request: Request,
+}
+
+impl Dispatch {
+    /// Which mail it is, and until when it waits.
+    #[must_use]
+    pub const fn posted(&self) -> Posted {
+        self.posted
+    }
+
+    /// The key whose shard is told what came of it.
+    #[must_use]
+    pub fn home(&self) -> &[u8] {
+        &self.home
+    }
+
+    /// What it asks.
+    #[must_use]
+    pub const fn request(&self) -> &Request {
+        &self.request
+    }
+
+    /// Appends `line [16] | number u64 | until u64 | home | request`, the
+    /// home length prefixed.
+    ///
+    /// # Errors
+    ///
+    /// When a part is longer than its prefix counts.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.posted.id.encode(out);
+        self.posted.until.encode(out);
+        put_bytes(out, &self.home).map_err(Error::too_large)?;
+        self.request.encode(out)
+    }
+
+    /// Reads what [`Dispatch::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are no mail.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let posted = Posted::new(MailId::decode(reader)?, Deadline::decode(reader)?);
+        let home = reader.bytes()?.to_vec();
+        let request = Request::decode(reader)?;
+        Ok(Self {
+            posted,
+            home,
+            request,
+        })
+    }
+}
+
+/// What came of a mail, as whoever serves the daemon tells the shard that
+/// awaits it. It names the mail by its number: where a shard keeps it may
+/// change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mailed {
+    id: MailId,
+    home: Vec<u8>,
+    came: Fetched,
+}
+
+impl Mailed {
+    /// That `came` of the mail `id`, to the shard of the key `home`.
+    #[must_use]
+    pub const fn new(id: MailId, home: Vec<u8>, came: Fetched) -> Self {
+        Self { id, home, came }
+    }
+
+    /// The mail.
+    #[must_use]
+    pub const fn id(&self) -> MailId {
+        self.id
+    }
+
+    /// The key whose shard awaits it.
+    #[must_use]
+    pub fn home(&self) -> &[u8] {
+        &self.home
+    }
+
+    /// The same, for `mail`, which its shard awaits as `id`.
+    #[must_use]
+    pub fn outcalled(self, id: OutcallId, mail: &Mail) -> Outcalled {
+        Outcalled::new(id, mail.told(self.came))
+    }
+
+    /// Appends `line [16] | number u64 | home | came`, the home length
+    /// prefixed.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.id.encode(out);
+        put_bytes(out, &self.home).map_err(Error::too_large)?;
+        put_fetched(out, self.came.as_ref().map_err(|why| *why))
+    }
+
+    /// Reads what [`Mailed::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = MailId::decode(reader)?;
+        let home = reader.bytes()?.to_vec();
+        let tag = reader.read()?;
+        Ok(Self::new(id, home, read_fetched(tag, reader)?))
     }
 }
 

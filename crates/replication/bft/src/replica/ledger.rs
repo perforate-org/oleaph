@@ -439,6 +439,7 @@ impl Ledger {
         dockets: impl IntoIterator<Item = &'a Docket>,
         vouchers: &Vouchers,
     ) -> Result<Vec<Settled>, Fault> {
+        let began = self.state.kv().version();
         self.height = self.height.next().unwrap_or(self.height);
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
@@ -461,7 +462,7 @@ impl Ledger {
         self.callers.sit(vouchers, self.receipts.now());
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
-        self.run_errands(vouchers.committee())?;
+        self.run_errands(vouchers.committee(), began)?;
         let dockets: Vec<&Docket> = dockets.into_iter().collect();
         self.tries = self.try_calls(&dockets, time);
         let becoming = dockets
@@ -471,7 +472,7 @@ impl Ledger {
         self.write_gathered()?;
         self.record_used()?;
         let settled = self.group.settle(becoming);
-        self.run_errands(vouchers.committee())?;
+        self.run_errands(vouchers.committee(), began)?;
         self.taken = None;
         self.tries = Tries::default();
         self.forget_owed()?;
@@ -574,14 +575,14 @@ impl Ledger {
     }
 
     /// Does what the shard's apps asked for, as far as `committee` can
-    /// now.
-    fn run_errands(&mut self, committee: &Committee) -> Result<(), Fault> {
+    /// now, in a height that `began` at this version.
+    fn run_errands(&mut self, committee: &Committee, began: Version) -> Result<(), Fault> {
         let now = moment(self.receipts.now());
         for settled in self.apps.settle(self.state.kv(), now) {
             self.touched.taken(settled, self.apps.came_to(settled));
         }
         let state = (self.state.shard(), &self.terms, self.state.kv());
-        let errands = self.apps.errands(state, committee, now);
+        let errands = self.apps.errands(state, committee, (began, now));
         errands.run(self)
     }
 
@@ -613,6 +614,27 @@ impl Ledger {
             }
             Some(_) => Ok(self.write(Command::Outcalled(outcalled))?.map(drop)),
         }
+    }
+
+    /// What a daemon is told that brought `outcalled`, what came of a mail:
+    /// its app has it now, or it is to try again. `None` when the shard used
+    /// every version there is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn tell_mailed(&mut self, outcalled: Outcalled) -> Result<Option<Outcome>, Fault> {
+        let id = outcalled.id();
+        if self.tell(outcalled)?.is_none() {
+            return Ok(None);
+        }
+        let kv = self.state.kv();
+        let is_open = kv.awaited(id).is_some() && !self.apps.has_answer(id);
+        Ok(Some(if is_open {
+            Outcome::Aborted(Abort::Crowded)
+        } else {
+            Outcome::Committed(kv.version())
+        }))
     }
 
     /// Whether its members run calls of its apps across shards, which take
@@ -1549,12 +1571,22 @@ impl Ledger {
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
+        let mailed = if let Command::Mailed(mailed) = &whole {
+            self.state.kv().mailed(mailed.clone()).ok()
+        } else {
+            None
+        };
         let held_back = self
             .unheard(&whole)
             .or_else(|| self.apps.holds_back(&whole));
         let tried = self.tries.take(id);
         let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
+        } else if let Some(mailed) = mailed {
+            let Some(outcome) = self.tell_mailed(mailed)? else {
+                return Ok(Settled::Exhausted);
+            };
+            Applied::Data(outcome)
         } else if let Some(applied) = self.write_tried(whole, tried)? {
             applied
         } else {

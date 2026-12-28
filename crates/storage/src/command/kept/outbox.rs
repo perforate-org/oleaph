@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_cow::Sharing;
 
+use self::awaited::{Awaited, Load};
 use crate::across::Deadline;
 use crate::command::call::Call;
 use crate::command::install::DaemonName;
@@ -20,11 +20,13 @@ use crate::outcome::Abort;
 use crate::span::Span;
 use crate::version::Version;
 
-/// How much of mails to daemons a shard keeps before it takes no more.
-const MOST: Load = Load {
-    mails: 10_000,
-    bytes: 64 << 20,
-};
+mod awaited;
+
+/// How many mails to daemons a shard keeps before it takes no more.
+const MOST_MAILS: usize = 10_000;
+
+/// How many bytes of them it keeps before it takes no more.
+const MOST_BYTES: usize = 64 << 20;
 
 /// How many daemons a shard's apps may send mails to.
 const MOST_DAEMONS: usize = 10_000;
@@ -32,48 +34,10 @@ const MOST_DAEMONS: usize = 10_000;
 /// The outcalls that await answers, in the order they were asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Outbox {
-    /// A copy of the shard shares them.
-    awaited: Sharing<OutcallId, Sent>,
+    awaited: Awaited,
     /// The daemons that were sent mails from keys that are here, with the
     /// last one numbered here.
     daemons: BTreeMap<DaemonName, Option<MailId>>,
-    /// How much of what is awaited is mails.
-    load: Load,
-}
-
-/// How many mails there are, and how many bytes their requests hold.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Load {
-    mails: usize,
-    bytes: usize,
-}
-
-impl Load {
-    /// What `outcall` adds to it: nothing unless it is a mail.
-    fn of(outcall: &Outcall) -> Self {
-        outcall.mail().map_or_else(Self::default, |mail| Self {
-            mails: 1,
-            bytes: mail.size(),
-        })
-    }
-
-    const fn with(self, other: Self) -> Self {
-        Self {
-            mails: self.mails.saturating_add(other.mails),
-            bytes: self.bytes.saturating_add(other.bytes),
-        }
-    }
-
-    const fn without(self, other: Self) -> Self {
-        Self {
-            mails: self.mails.saturating_sub(other.mails),
-            bytes: self.bytes.saturating_sub(other.bytes),
-        }
-    }
-
-    const fn is_within(self, most: Self) -> bool {
-        self.mails <= most.mails && self.bytes <= most.bytes
-    }
 }
 
 impl Outbox {
@@ -96,8 +60,11 @@ impl Outbox {
                 let _new = daemons.insert(mail.daemon());
             }
         }
+        let most = Load::new(MOST_MAILS, MOST_BYTES);
         let daemons = self.daemons.len().saturating_add(daemons.len());
-        if new.mails == 0 || (self.load.with(new).is_within(MOST) && daemons <= MOST_DAEMONS) {
+        if new.is_empty()
+            || (self.awaited.load().with(new).is_within(most) && daemons <= MOST_DAEMONS)
+        {
             Ok(())
         } else {
             Err(Abort::Overposted)
@@ -118,8 +85,7 @@ impl Outbox {
             let new = || Line::from(&home, id, now);
             let sent =
                 sent.numbered(|mail| Posted::new(self.next(mail.daemon(), new), mail.until(now)));
-            self.load = self.load.with(Load::of(sent.outcall()));
-            let _new = self.awaited.insert(&OutcallId::new(at, index), sent);
+            self.awaited.insert(OutcallId::new(at, index), sent);
         }
     }
 
@@ -134,14 +100,17 @@ impl Outbox {
 
     /// Awaits no answer to `id` any more.
     pub(crate) fn forget(&mut self, id: OutcallId) {
-        let load = self.get(id).map(|sent| Load::of(sent.outcall()));
-        self.load = self.load.without(load.unwrap_or_default());
-        let _awaited = self.awaited.remove(&id);
+        let _awaited = self.awaited.remove(id);
     }
 
     /// The outcall `id`, if it awaits an answer.
     pub(crate) fn get(&self, id: OutcallId) -> Option<&Sent> {
-        self.awaited.get(&id)
+        self.awaited.get(id)
+    }
+
+    /// The outcall that is the mail `id`, if it awaits an answer.
+    pub(crate) fn mail(&self, id: MailId) -> Option<OutcallId> {
+        self.awaited.mail(id)
     }
 
     /// Everything that awaits an answer, in the order it was asked for.
@@ -163,15 +132,12 @@ impl Outbox {
     /// What the half of a split from `at` on keeps, which this one then does
     /// not: the outcalls whose handlers' first keys lie there.
     pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
-        let leaves = |_, sent: &Sent| Call::awaited_at(sent).as_slice() >= at;
-        let moved: Sharing<_, _> = self.awaited.take(leaves).into_iter().collect();
-        let load = load(&moved);
-        self.load = self.load.without(load);
+        let leaves = |sent: &Sent| Call::awaited_at(sent).as_slice() >= at;
+        let moved = self.awaited.split_off(leaves);
         let daemons = self.daemons.keys();
         Self {
             awaited: moved,
             daemons: daemons.map(|daemon| (daemon.clone(), None)).collect(),
-            load,
         }
     }
 
@@ -180,13 +146,12 @@ impl Outbox {
     /// numbered here as before.
     pub(crate) fn join(&mut self, other: &Self, at: Version) {
         // No call ran at `at`, so no outcall here has one of these ids.
-        let sent = (0_u32..).zip(other.awaited.iter());
-        self.awaited
-            .extend(sent.map(|(index, (_, sent))| (OutcallId::new(at, index), sent.clone())));
+        for (index, (_, sent)) in (0_u32..).zip(other.awaited.iter()) {
+            self.awaited.insert(OutcallId::new(at, index), sent.clone());
+        }
         for daemon in other.daemons.keys() {
             let _last = self.daemons.entry(daemon.clone()).or_default();
         }
-        self.load = self.load.with(other.load);
     }
 
     /// Appends `count u32 | (id | sent)* | count u32 | (daemon | 0)*`, or
@@ -218,14 +183,14 @@ impl Outbox {
     ///
     /// [`DecodeError::Invalid`] when anything is out of order.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut awaited = Sharing::default();
+        let mut awaited = Awaited::default();
         let mut newest: Option<OutcallId> = None;
         for _ in 0..reader.read::<u32>()? {
             let id = OutcallId::decode(reader)?;
             if newest.replace(id).is_some_and(|before| before >= id) {
                 return Err(DecodeError::Invalid);
             }
-            let _new = awaited.insert(&id, Sent::decode(reader)?);
+            awaited.insert(id, Sent::decode(reader)?);
         }
         let mut daemons = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
@@ -241,19 +206,8 @@ impl Outbox {
             }
             let _new = daemons.insert(daemon, last);
         }
-        let load = load(&awaited);
-        Ok(Self {
-            awaited,
-            daemons,
-            load,
-        })
+        Ok(Self { awaited, daemons })
     }
-}
-
-/// How much of `awaited` is mails.
-fn load(awaited: &Sharing<OutcallId, Sent>) -> Load {
-    let loads = awaited.iter().map(|(_, sent)| Load::of(sent.outcall()));
-    loads.fold(Load::default(), Load::with)
 }
 
 /// Appends `count` as a `u32`.

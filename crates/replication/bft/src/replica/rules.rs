@@ -182,6 +182,15 @@ impl Disallowed {
         }
     }
 
+    /// Disallowed for `reason`, as the shard awaits no such thing, or no
+    /// more.
+    pub(crate) fn unawaited(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Unawaited,
+            ..Self::new(reason)
+        }
+    }
+
     /// What its sender is told became of the command.
     #[must_use]
     pub fn outcome(&self) -> Outcome {
@@ -355,6 +364,7 @@ impl Wanted {
                 let apart = |call: &Call| credence.vouches_apart(kv, call, signed);
                 calls::ahead(ahead, asker.principal(), apart)
             }
+            (Command::Mailed(mailed), _) => calls::mailed(mailed, kv, asker.principal()),
             (other @ (Command::Kv(_) | _), _) => ordinary(other, passing, now),
         }
         .map_err(Unread::Disallowed)
