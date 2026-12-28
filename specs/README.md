@@ -64,7 +64,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 
 | Specification | Question |
 | --- | --- |
-| [`stores`](stores/README.md) | Do a replica's keys, graph and volumes come back as of the same moment after a power loss? |
+| [`stores`](stores/README.md) | Do a replica's keys and graph come back as of the same moment after a power loss? |
 
 ### Apps
 

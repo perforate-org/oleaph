@@ -4,7 +4,7 @@
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Scope, Set, Shared, Timer, Upload, Voucher, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Scope, Set, Shared, Timer, Upload, Volume, Voucher, When};
 
 struct Guest;
 
@@ -60,6 +60,7 @@ fn said(error: Error) -> Vec<u8> {
         Error::Refused(Refusal::Reserved) => "reserved",
         Error::Refused(Refusal::Crowded) => "crowded",
         Error::Refused(Refusal::Declined) => "declined",
+        Error::OutOfBounds => "out of bounds",
         Error::Refused(_) | Error::Malformed(_) | _ => "malformed",
     };
     format!("refused: {why}").into_bytes()
@@ -244,6 +245,26 @@ impl Procedures for Guest {
                     };
                     Ok(format!("{came:?}").into_bytes())
                 })())
+            }
+            // Writes the second argument into a volume from the byte the
+            // first says, once it has two pages, and reads as many bytes from
+            // the one the third says; fails after that when a fourth is given.
+            "volume" => {
+                let volume = Volume::named("volume");
+                let bytes = call.text(1)?;
+                let [to, from] = [0, 2].map(|index| integer(&call, index, 0).unsigned_abs());
+                let fails = call.arg(3).is_ok();
+                let mut update = call.update();
+                let read = replied((|| {
+                    if volume.size(&update)? == 0 {
+                        volume.grow(&mut update, 2)?;
+                    }
+                    volume.write(&mut update, to, bytes.as_bytes())?;
+                    let mut read = vec![0; bytes.len()];
+                    volume.read(&update, from, &mut read)?;
+                    Ok(read)
+                })());
+                if fails { Err(Failed::with("it is to fail")) } else { read }
             }
             // Puts its arguments in a map of a scope and takes the first and
             // the last out, then the first two of those left: what it took.

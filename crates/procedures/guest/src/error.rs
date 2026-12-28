@@ -95,6 +95,10 @@ pub enum Error {
     /// What a key or value held is not what its map's types say.
     #[error("malformed: {0}")]
     Malformed(#[from] Malformed),
+    /// A read or a write reaches bytes that the [`Volume`](crate::Volume)
+    /// does not have.
+    #[error("out of the bounds of the volume")]
+    OutOfBounds,
 }
 
 /// Why a procedure failed: the caller gets its bytes, and none of the

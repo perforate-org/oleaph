@@ -2,9 +2,9 @@
 
 When a replica loses power, do its keys and its graph come back as they were at the same moment?
 
-A shard keeps its keys, its graph and the pages of volumes each in files of their own. One command
-may change all of them. From time to time a replica writes a _checkpoint_ of each, and then removes
-the commands before it from its log. Each store has a list of its files, which is replaced in one
+A shard keeps its keys and its graph each in files of their own. One command may change both.
+From time to time a replica writes a _checkpoint_ of each, and then removes the commands before it
+from its log. Each store has a list of its files, which is replaced in one
 step, but no single step replaces all the lists. Power may go between any two of them.
 
 The order of the steps makes up for that. First, each store beside the keys lists its new
@@ -14,7 +14,7 @@ keys first, and each other store at the checkpoint that the keys name.
 
 The code is [`checkpoints.rs`](../../crates/storage/src/state/medium/checkpoints.rs) in
 `oleaph-storage` and [`space.rs`](../../crates/disk/pages/src/space.rs) in `oleaph-pages`. The
-volumes are not there yet: they are to follow the same order. The model is
+model has a second store beside the keys too, since a later one would follow the same order:
 [`stores.qnt`](stores.qnt).
 
 ## What it checks

@@ -8,6 +8,7 @@ use std::time::Duration;
 use oleaph_data::Value as _;
 
 use crate::__bindings::oleaph::db::keys::Refusal;
+use crate::area::pages;
 
 thread_local! {
     /// The database that the call this thread runs reaches.
@@ -36,7 +37,9 @@ impl Held {
     /// that then holds.
     pub(crate) fn run<T>(self, run: impl FnOnce() -> T) -> (T, Self) {
         let before = OPEN.replace(Some(self));
+        pages::forget();
         let ran = run();
+        pages::forget();
         (ran, OPEN.replace(before).unwrap_or_default())
     }
 
@@ -150,13 +153,25 @@ fn count(limit: u32) -> usize {
     usize::try_from(limit).unwrap_or(usize::MAX)
 }
 
+/// The entries `packed` holds: each key and value after its length.
+fn unpacked(mut packed: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let mut part = move || {
+        let (len, rest) = packed.split_first_chunk()?;
+        let len = usize::try_from(u32::from_le_bytes(*len)).ok()?;
+        let (part, rest) = rest.split_at_checked(len)?;
+        packed = rest;
+        Some(part)
+    };
+    std::iter::from_fn(move || part().zip(part()))
+}
+
 /// The functions of the host for the keys in `$area`, as `wit-bindgen`
 /// gives them.
 macro_rules! host {
     ($(#[$doc:meta])* $name:ident, $area:ident) => {
         $(#[$doc])*
         pub(crate) mod $name {
-            use super::{Answered, Entry, Kept, after, asked, count};
+            use super::{Answered, Entry, Kept, after, asked, count, unpacked};
 
             pub(crate) fn get(key: &[u8]) -> Answered<Option<Vec<u8>>> {
                 asked(|held| Ok(held.$area.get(key, held.now).map(|kept| kept.value.clone())))
@@ -187,6 +202,13 @@ macro_rules! host {
                     };
                     Ok(held.$area.put(key, kept, held.now))
                 })
+            }
+
+            pub(crate) fn put_packed(entries: &[u8], expires_in: Option<u64>) -> Answered<()> {
+                for (key, value) in unpacked(entries) {
+                    let _held = kept(key, value, |now| Some(after(now, expires_in?)))?;
+                }
+                Ok(())
             }
 
             pub(crate) fn take(key: &[u8]) -> Answered<Option<Vec<u8>>> {
