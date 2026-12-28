@@ -1,5 +1,5 @@
 # What docs/bft.md promises, in its own words. A promise is either cited by
-# what backs it, or listed under `todo` below as well.
+# what backs it, or listed under `todo` as well.
 
 [[spec]]
 target = "docs/bft.md#byzantine-fault-tolerant-spaces"
@@ -92,10 +92,3 @@ quote = "the members renew their keys when the key period ends"
 [[spec]]
 target = "docs/bft.md#replacing-members-automatically"
 quote = "A member that lost its vote key gets its seat back through the key it posted to the registry."
-
-# Not backed yet.
-
-[[todo]]
-target = "docs/bft.md#byzantine-fault-tolerant-spaces"
-quote = "available even if up to `f` of them stop, lie or sign two different things"
-reason = "Whether a shard always goes on deciding while a member lies is being studied."

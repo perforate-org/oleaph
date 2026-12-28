@@ -340,6 +340,21 @@ fn a_range_reads_the_first_entries_from_either_end() {
     assert_eq!(list(3, "/list?reverse"), (200, "cat bob".to_owned()));
 }
 
+#[test]
+fn a_value_put_to_expire_lives_until_then() {
+    let mut state = installed();
+    let mut post = |at, body| visit(&mut state, at, (Method::Post, "/lend", body));
+    assert_eq!(post((2, 1_000), "50"), (200, "0".to_owned()));
+    assert_eq!(post((3, 1_049), ""), (200, "1".to_owned()), "it lives");
+    assert_eq!(post((4, 1_050), ""), (200, "0".to_owned()), "and is gone");
+    assert_eq!(post((5, 2_000), "0.5"), (200, "0".to_owned()));
+    assert_eq!(post((6, 2_000), ""), (200, "1".to_owned()), "rounded up");
+    for (version, wrong) in (7..).zip(["-1", "NaN", "Infinity"]) {
+        let (_, said) = post((version, 3_000), wrong);
+        assert!(said.starts_with("RangeError: expiresIn"), "{said}");
+    }
+}
+
 /// An index that finds one note at the end of the keys it is asked for.
 #[derive(Debug)]
 struct Index;
