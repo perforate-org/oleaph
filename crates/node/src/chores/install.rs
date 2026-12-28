@@ -19,11 +19,13 @@
 //! compile the new version as soon as it sees it recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{Day, Enrolled, Installing, Registry, SpaceName, module};
-use oleaph_net::{Inbox, Replica};
+use oleaph_meta::{Day, Enrolled, Installing, Leaving, Meta, Registry, SpaceName, module};
+use oleaph_net::{Inbox, Quic, Replica};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
     Allowance, AppName, Command, Curb, Destinations, Digest, Editions, Grants, Install, Outcome,
@@ -55,6 +57,12 @@ pub enum Unrecorded {
     /// That guards the machines the space is on.
     #[error("only {0}'s operator says that, at the console")]
     Reserved(SpaceName),
+    /// The app of that name stands in for another one for a pull request.
+    #[error(
+        "{0} had an app of that name for a pull request, or has: it is free for another two \
+         days after that one was closed"
+    )]
+    Lent(SpaceName),
     /// A committee keeps the space, and takes versions of its apps from its
     /// controllers alone.
     #[error("{0} is kept by a committee, and has no publishers")]
@@ -86,6 +94,7 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
         Installing::Unkept(_) => Err(Unrecorded::Unkept(name)),
         Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
+        Installing::Lent(_) => Err(Unrecorded::Lent(name)),
         other @ (Installing::Lacking(_) | _) => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
 }
@@ -118,8 +127,11 @@ pub fn enlisted(name: &SpaceName, enrolled: Enrolled) -> Result<String, Unrecord
 /// this node leads those its space's records say.
 ///
 /// How many changes applied; `None` when this node holds no replica of
-/// the meta shard, or its records do not read.
-pub async fn install(inbox: &Inbox) -> Option<usize> {
+/// the meta shard, or its records do not read. That replica may be behind,
+/// and a later round sets right what it got wrong. What an app kept does not
+/// come back, so before any is erased the meta shard's leader is asked, over
+/// `ask`.
+pub async fn install(inbox: &Inbox, ask: &Quic) -> Option<usize> {
     let meta = inbox.replica(ShardId::META)?;
     let registry = meta.read_local(|state| Registry::read(state.kv())).ok()?;
     // Whether each version recorded is ready to run here.
@@ -139,7 +151,13 @@ pub async fn install(inbox: &Inbox) -> Option<usize> {
         .filter(|replica| installs(replica))
     {
         if replica.duty() == Duty::Mine {
-            applied = applied.saturating_add(install_on(&replica, &registry, ready).await);
+            let changes = wanted(&replica, &registry, ready);
+            let latest = async {
+                let newest = Meta::new(&meta, ask).registry().await.ok()?;
+                Some(wanted(&replica, &newest, ready))
+            };
+            let changes = asserted(changes, latest).await;
+            applied = applied.saturating_add(apply(&replica, changes).await);
         } else {
             // What its leader would propose, read only to prepare the
             // versions here too.
@@ -155,18 +173,98 @@ fn installs(replica: &Replica) -> bool {
     replica.shard_id() != ShardId::META && replica.is_initialized()
 }
 
-/// Proposes on `replica`, which this node leads, what makes its shard
-/// as `registry` records its space: how many changes applied.
-async fn install_on(
-    replica: &Replica,
-    registry: &Registry,
-    ready: impl Fn(Digest) -> bool,
-) -> usize {
-    let mut applied = 0_usize;
-    for change in wanted(replica, registry, ready) {
-        if let Ok(Outcome::Committed(_)) = replica.propose(Command::Install(change)).await {
-            applied = applied.saturating_add(1);
+/// The most commands of one round that erase what an app kept.
+const ERASING: usize = 64;
+
+/// Whether `change` erases what an app kept.
+const fn erases(change: &Install) -> bool {
+    matches!(change, Install::Erasure(_))
+}
+
+/// `changes`, if they erase nothing. Otherwise `latest`, which is what the
+/// shard lacks by the records as the meta shard's leader has them; if it tells
+/// none, those of `changes` that erase nothing.
+async fn asserted(
+    mut changes: Vec<Install>,
+    latest: impl Future<Output = Option<Vec<Install>>>,
+) -> Vec<Install> {
+    if !changes.iter().any(erases) {
+        return changes;
+    }
+    if let Some(latest) = latest.await {
+        return latest;
+    }
+    changes.retain(|change| !erases(change));
+    changes
+}
+
+/// What a command to change a shard came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// It did not apply.
+    Refused,
+    /// It applied, and some of what it erases is there yet.
+    Partial,
+    /// It applied, and nothing is left to do.
+    Whole,
+}
+
+impl Step {
+    /// What came of proposing `change`, by the answer and the names of the apps
+    /// that are `installed` since: an app stays one until all it kept is
+    /// erased, a part of it by each command.
+    fn of<'a, E>(
+        proposed: &Result<Outcome, E>,
+        change: &Install,
+        mut installed: impl Iterator<Item = &'a AppName>,
+    ) -> Self {
+        match (proposed, change) {
+            (Ok(Outcome::Committed(_)), Install::Erasure(app))
+                if installed.any(|name| name == app) =>
+            {
+                Self::Partial
+            }
+            (Ok(Outcome::Committed(_)), _) => Self::Whole,
+            (Ok(_) | Err(_), _) => Self::Refused,
         }
+    }
+}
+
+/// How many commands to make one change have applied.
+#[derive(Debug, Default)]
+struct Steps(usize);
+
+impl Steps {
+    /// Counts `step`: another one follows while there is more to erase, up to
+    /// [`ERASING`] of them.
+    fn after(&mut self, step: Step) -> ControlFlow<()> {
+        if step != Step::Refused {
+            self.0 = self.0.saturating_add(1);
+        }
+        if step == Step::Partial && self.0 < ERASING {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+}
+
+/// Proposes `changes` on `replica`, which this node leads: how many applied.
+async fn apply(replica: &Replica, changes: Vec<Install>) -> usize {
+    let mut applied = 0_usize;
+    for change in changes {
+        let mut steps = Steps::default();
+        loop {
+            let proposed = replica.propose(Command::Install(change.clone())).await;
+            let step = replica.read_local(|state| {
+                let installed = state.kv().apps().map(|(app, _)| app);
+                Step::of(&proposed, &change, installed)
+            });
+            if steps.after(step).is_break() {
+                break;
+            }
+        }
+        applied = applied.saturating_add(steps.0);
     }
     applied
 }
@@ -190,12 +288,18 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
                 .map(|(app, grants)| (app.clone(), grants.clone()))
                 .collect(),
             curbs: kv.curbs().map(|(app, curb)| (app.clone(), curb)).collect(),
+            leaving: BTreeMap::new(),
         };
         (state.shard().space(), installed)
     });
+    let leaving: BTreeMap<AppName, Leaving> = registry
+        .leaving(space, SystemTime::now())
+        .map(|(app, how)| (app.clone(), how))
+        .collect();
     let recorded = Shape {
         apps: registry
             .apps(space)
+            .filter(|(app, _)| !leaving.contains_key(*app))
             .map(|(app, editions)| (app.clone(), editions.clone()))
             .collect(),
         writers: registry.writers(space),
@@ -210,6 +314,7 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
             .curbs(space, Day::today())
             .map(|(app, curb)| (app.clone(), curb))
             .collect(),
+        leaving,
     };
     changes(recorded, &installed, ready)
 }
@@ -232,6 +337,8 @@ struct Shape {
     grants: BTreeMap<AppName, Grants>,
     /// What curbs each app that spent more than its limits let it.
     curbs: BTreeMap<AppName, Curb>,
+    /// The apps that stood in for others, and are none of those above.
+    leaving: BTreeMap<AppName, Leaving>,
 }
 
 /// What makes a shard that is as `installed` says as `recorded` says,
@@ -263,7 +370,13 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
             .apps
             .keys()
             .filter(|app| !recorded.apps.contains_key(*app))
-            .map(|app| Install::Removal(app.clone())),
+            .map(|app| {
+                if recorded.leaving.get(app) == Some(&Leaving::Erased) {
+                    Install::Erasure(app.clone())
+                } else {
+                    Install::Removal(app.clone())
+                }
+            }),
     );
     if recorded.writers != installed.writers {
         changes.push(Install::Writers(recorded.writers));

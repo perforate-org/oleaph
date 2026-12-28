@@ -4,16 +4,15 @@ use std::fmt;
 use std::str::FromStr;
 
 use hyper::Uri;
-use rustls::pki_types::CertificateDer;
+use oleaph_fetch::Authorities;
 
 /// An authority that makes certificates for whoever runs a name, by the URL
 /// of its directory (RFC 8555, 7.1.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Authority {
     directory: String,
-    /// Who vouches for the authority itself, besides those that browsers
-    /// trust.
-    roots: Vec<CertificateDer<'static>>,
+    /// Who vouches for the authority itself.
+    vouching: Authorities,
 }
 
 /// The authorities that go by a name.
@@ -48,7 +47,7 @@ impl FromStr for Authority {
         }
         Ok(Self {
             directory: directory.to_owned(),
-            roots: Vec::new(),
+            vouching: Authorities::default(),
         })
     }
 }
@@ -63,10 +62,10 @@ impl fmt::Display for Authority {
 }
 
 impl Authority {
-    /// The same, which `roots` vouch for as well: an organization's own.
+    /// The same, which `vouching` vouch for: an organization's own.
     #[must_use]
-    pub fn vouched_for_by(self, roots: Vec<CertificateDer<'static>>) -> Self {
-        Self { roots, ..self }
+    pub fn vouched_for_by(self, vouching: Authorities) -> Self {
+        Self { vouching, ..self }
     }
 
     /// A name for what is kept that is of this one alone, of letters, digits,
@@ -82,8 +81,8 @@ impl Authority {
         &self.directory
     }
 
-    pub(crate) fn roots(&self) -> &[CertificateDer<'static>] {
-        &self.roots
+    pub(crate) const fn vouching(&self) -> &Authorities {
+        &self.vouching
     }
 }
 

@@ -1,4 +1,5 @@
-use std::fmt::Write as _;
+mod files;
+
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::sync::{Arc, LazyLock};
@@ -13,6 +14,7 @@ use hyper::header::CONTENT_TYPE;
 use oleaph_codec::put_bytes;
 use oleaph_jobs::{Grant, Issuer, Publisher, Source};
 use oleaph_meta::{Enrolment, Installing, Space};
+use oleaph_objects::Memory;
 use oleaph_storage::{Digest, Lacked, Manifest, Unadmitted};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -58,11 +60,15 @@ impl Pages for Arc<Site> {
 }
 
 /// The publisher [`ID`] of the space `games`, what publishing is to come to,
-/// and what was published.
+/// at first and then, and what was published.
 #[derive(Debug)]
 struct Book {
     comes: Mutex<Result<Published, MetaError>>,
+    then: Mutex<Option<Published>>,
     published: Mutex<Vec<Publication>>,
+    /// What the space keeps, and the versions of the shop.
+    objects: Memory,
+    kept: Mutex<Option<Editions>>,
 }
 
 const ID: PublisherId = PublisherId::new([7; 16]);
@@ -86,10 +92,15 @@ impl Ledger for Arc<Book> {
         let grant = match space.as_str() {
             "games" => Grant::Live(main()),
             "waits" => Grant::Candidates(main()),
+            "pulls" => Grant::PullRequests,
             "broken" => return Err(MetaError::NoLeader),
             _ => return Ok(None),
         };
-        Ok((id == ID).then(|| Standing::new(enrolment(grant), 3)))
+        let mut enrolment = enrolment(grant);
+        if matches!(space.as_str(), "games" | "pulls") {
+            enrolment = enrolment.with_files("site".parse().unwrap());
+        }
+        Ok((id == ID).then(|| Standing::new(enrolment, 3)))
     }
 
     async fn publish(
@@ -98,7 +109,17 @@ impl Ledger for Arc<Book> {
         publication: Publication,
     ) -> Result<Published, MetaError> {
         self.published.lock().push(publication);
-        std::mem::replace(&mut *self.comes.lock(), Err(MetaError::Contended))
+        let then = self.then.lock().take().ok_or(MetaError::Contended);
+        std::mem::replace(&mut *self.comes.lock(), then)
+    }
+
+    fn catalog(&self, _: &SpaceName) -> Option<Catalog<impl Store>> {
+        Some(Catalog::new(self.objects.clone()))
+    }
+
+    fn editions(&self, _: &SpaceName, app: &AppName) -> Option<Editions> {
+        let kept = self.kept.lock().clone();
+        kept.filter(|_| app.as_str() == "shop")
     }
 }
 
@@ -110,16 +131,31 @@ fn modulus() -> Vec<u8> {
     rest.last_chunk::<256>().unwrap().to_vec()
 }
 
+/// What a job is of that is for the pull request 12, and for one as it was
+/// merged, where others are of a branch.
+const PULL: &str = "pull/12/merge";
+const MERGED: &str = "merged";
+
 /// The token of a job for a push to `branch`, signed with the key called
 /// `key`, whose audience is that of `ask`.
 fn token(key: &str, branch: &str, ask: &Ask) -> String {
+    signed(key, branch, (&ask.audience(), 0))
+}
+
+/// The same for `audience`, signed at `at`, in seconds since 1970.
+fn signed(key: &str, branch: &str, (audience, at): (&str, u64)) -> String {
+    let (event, reference) = match branch {
+        PULL => ("pull_request", format!("refs/{PULL}")),
+        MERGED => ("pull_request", "refs/heads/main".to_owned()),
+        branch => ("push", format!("refs/heads/{branch}")),
+    };
     let claims = json!({
-        "jti": "a", "aud": ask.audience(), "iss": ISSUER,
-        "ref": format!("refs/heads/{branch}"), "ref_type": "branch", "event_name": "push",
+        "jti": "a", "aud": audience, "iss": ISSUER,
+        "ref": reference, "ref_type": "branch", "event_name": event,
         "sha": "a", "run_id": "9", "actor_id": "1",
         "repository": "octo/shop", "repository_id": "74", "repository_owner_id": "65",
-        "workflow_ref": format!("octo/shop/.github/workflows/deploy.yml@refs/heads/{branch}"),
-        "nbf": 0, "iat": 0, "exp": 1,
+        "workflow_ref": format!("octo/shop/.github/workflows/deploy.yml@{reference}"),
+        "nbf": at, "iat": at, "exp": at.saturating_add(300),
     });
     let header = json!({"alg": "RS256", "kid": key});
     let [header, claims] = [header, claims].map(|part| URL_SAFE_NO_PAD.encode(part.to_string()));
@@ -138,8 +174,13 @@ fn token(key: &str, branch: &str, ask: &Ask) -> String {
 
 /// The shop's `body` on its way, none of it sent yet.
 fn version(body: &[u8], debut: u8) -> Vec<u8> {
+    version_of("shop", body, debut)
+}
+
+/// That of `app`.
+fn version_of(app: &str, body: &[u8], debut: u8) -> Vec<u8> {
     let mut bytes = Vec::new();
-    put_bytes(&mut bytes, b"shop").unwrap();
+    put_bytes(&mut bytes, app.as_bytes()).unwrap();
     bytes.push(debut);
     Manifest::of(body).0.encode(&mut bytes).unwrap();
     bytes.extend_from_slice(&0_u32.to_le_bytes());
@@ -162,7 +203,10 @@ fn entrance() -> Entrance {
     site.keys.lock().push("one");
     let book = Arc::new(Book {
         comes: Mutex::new(Ok(placed())),
+        then: Mutex::default(),
         published: Mutex::default(),
+        objects: Memory::default(),
+        kept: Mutex::default(),
     });
     Entrance {
         intake: Intake::new(Arc::clone(&book), Arc::clone(&site)),
@@ -205,7 +249,7 @@ impl Entrance {
 
 fn path(space: &str, right: &str) -> String {
     let files = "ab".repeat(32);
-    let body = hex(Digest::component(b"one"));
+    let body = Digest::component(b"one").hex();
     format!("/_publish/{space}/{ID}?right={right}&turn=3&body={body}&files={files}")
 }
 
@@ -220,7 +264,11 @@ async fn a_publisher_is_told_what_it_is_for() {
         .answers(get(&format!("/_publish/games/{ID}")))
         .await;
     let told: Value = serde_json::from_str(&told).unwrap();
-    assert_eq!((status, told), (200, json!({"app": "shop", "turn": 3})));
+    let stands = json!({"app": "shop", "turn": 3, "bucket": "site"});
+    assert_eq!((status, told), (200, stands));
+    let waits = get(&format!("/_publish/waits/{ID}"));
+    let (_, without) = entrance.answers(waits).await;
+    assert!(without.contains(r#""bucket":null"#), "{without}");
     let other = PublisherId::new([8; 16]);
     for (path, answer) in [
         (format!("/_publish/games/{other}"), 404),
@@ -248,9 +296,39 @@ async fn a_job_puts_a_version_by_its_token() {
         let body = version(b"one", debut);
         let (status, told) = entrance.sent(&path(space, right), &token, body).await;
         assert_eq!(status, 200, "{told}");
-        assert_eq!(told, json!({"placed": says}).to_string());
+        assert_eq!(told, json!({"done": says}).to_string());
         assert_eq!(entrance.book.published.lock().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it() {
+    let entrance = entrance();
+    let (puts, closes) = (Right::PullRequest(12), Right::Closing(12));
+    let (its, own) = (version_of("shop-pr-12", b"one", 0), version(b"one", 0));
+    for (branch, right, said, body, answer) in [
+        (PULL, puts, "pr-12", &its, 200),
+        (PULL, puts, "pr-12", &own, 403),
+        (PULL, puts, "pr-13", &its, 403),
+        (PULL, Right::PullRequest(13), "pr-13", &its, 403),
+        (MERGED, puts, "pr-12", &its, 403),
+        ("main", puts, "pr-12", &its, 403),
+        (PULL, closes, "close-12", &vec![], 200),
+        (MERGED, closes, "close-12", &vec![], 200),
+        ("main", closes, "close-12", &vec![], 403),
+        (PULL, Right::Live, "live", &own, 403),
+    ] {
+        *entrance.book.comes.lock() = Ok(placed());
+        let token = token("one", branch, &ask(right));
+        let (status, told) = entrance
+            .sent(&path("pulls", said), &token, body.clone())
+            .await;
+        assert_eq!(status, answer, "{branch} {said}: {told}");
+        if status == 200 {
+            assert_eq!(told, json!({"done": said}).to_string());
+        }
+    }
+    assert_eq!(entrance.book.published.lock().len(), 3);
 }
 
 #[tokio::test]
@@ -277,6 +355,10 @@ async fn a_token_is_good_for_what_it_was_asked_for() {
         (&path("waits", "live"), &live, &one, 403),
         (&games, &live, &b"no version".to_vec(), 400),
         (&games.replace("live", "all"), &live, &one, 400),
+        (&games.replace("live", "pr-"), &live, &one, 400),
+        (&games.replace("live", "close-x"), &live, &one, 400),
+        (&path("games", "pr-12"), &live, &one, 403),
+        (&path("games", "close-12"), &live, &one, 403),
         (&games.replace("&turn=3", ""), &live, &one, 400),
         (&games.replace("turn=3", "turn=three"), &live, &one, 400),
         (&games.replace("files=ab", "files="), &live, &one, 400),
@@ -308,10 +390,13 @@ async fn a_job_learns_what_came_of_its_version() {
         ),
         (Ok(Installing::Unadmitted(founding, unfit)), 422, "no app"),
         (Ok(Installing::Unkept(founding)), 409, "no such app"),
+        (Ok(Installing::Lent(founding)), 409, "for a pull request"),
         (Ok(Installing::Uninstalled(founding)), 404, "publisher"),
         (Err(Published::Struck), 403, "removed"),
         (Err(Published::Expired), 401, "no more"),
         (Err(Published::Overtaken(5)), 409, "turn 5"),
+        (Err(Published::Crowded), 409, "as many"),
+        (Err(Published::Occupied), 409, "another app"),
     ] {
         let entrance = entrance();
         let came = came.map_or_else(|other| other, Published::Installing);
@@ -320,7 +405,7 @@ async fn a_job_learns_what_came_of_its_version() {
         assert_eq!(answered, status, "{told}");
         assert!(told.contains(says), "{told}");
         if status == 202 {
-            assert_eq!(told, format!(r#"{{"lacking":["{}"]}}"#, hex(part)));
+            assert_eq!(told, format!(r#"{{"lacking":["{}"]}}"#, part.hex()));
         }
     }
     let entrance = entrance();
@@ -373,13 +458,6 @@ async fn a_service_out_of_reach_vouches_for_none() {
     assert_eq!(entrance.put("two").await.0, 502);
     *entrance.book.comes.lock() = Ok(placed());
     assert_eq!(entrance.put("one").await.0, 200);
-}
-
-fn hex(digest: Digest) -> String {
-    digest.bytes().iter().fold(String::new(), |mut hex, byte| {
-        write!(hex, "{byte:02x}").unwrap();
-        hex
-    })
 }
 
 /// A body of `left` pieces of a mebibyte, after which it stalls if `stalls`.

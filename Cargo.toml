@@ -221,6 +221,7 @@ proptest = "1.7"
 wycheproof = { version = "0.7", default-features = false, features = ["ecdsa", "eddsa", "mldsa_sign", "mldsa_verify"] }
 serde = "1"
 serde_json = "1"
+toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 openraft-rt = "0.10.1"

@@ -33,11 +33,11 @@ use self::agree::Tally;
 use self::anchor::{Anchor, Checks, Following};
 #[cfg(feature = "bft")]
 use self::batch::{Batching, Joined, Taken, Turn, yielded};
-#[cfg(feature = "bft")]
-use self::carry::Lands as _;
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
-use self::hand::{Absent, Budget, Hearing, Keepers, Write, hand_on, settle};
+use self::hand::{Absent, Budget, Hearing, Keepers, Usual, Write, hand_on, settle};
+#[cfg(feature = "bft")]
+use self::signs::{Signs, proposed};
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Lodging};
 use crate::across::Mixed;
@@ -45,7 +45,8 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request, Takes};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
+use crate::shards::reach::{Reach, Unheard, mapped};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
@@ -55,8 +56,8 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Addressee, Certified, Credits, Grounds, Listed, Onward, Succession, Tenancy, Tenant, Vouched,
-    Vouchers, dag::Weight,
+    Addressee, Certified, Credits, Listed, Onward, Succession, Tenancy, Tenant, Vouched, Vouchers,
+    dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
@@ -78,6 +79,8 @@ mod fast;
 mod hand;
 #[cfg(feature = "bft")]
 mod serving;
+#[cfg(feature = "bft")]
+mod signs;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
@@ -123,10 +126,10 @@ pub struct Client<R, T> {
     judged: AtomicU64,
     /// The shards it has yet to tell of transactions it committed.
     untold: Untold,
-    /// Who this client writes to Byzantine fault tolerant shards as, if
-    /// it signs its writes.
+    /// Which writes to Byzantine fault tolerant shards this client signs,
+    /// and as whom.
     #[cfg(feature = "bft")]
-    signer: Option<Signer>,
+    signs: Signs,
     /// How many writes it handed to Byzantine fault tolerant committees:
     /// each goes to the members from the next one on, so that every
     /// member carries writes in its blocks, not the first ones alone.
@@ -136,6 +139,9 @@ pub struct Client<R, T> {
     /// more member.
     #[cfg(feature = "bft")]
     hands: Budget,
+    /// How long its writes to each such shard take to settle.
+    #[cfg(feature = "bft")]
+    usual: Usual,
     /// The members it could not reach lately.
     #[cfg(feature = "bft")]
     absent: Absent,
@@ -385,11 +391,13 @@ impl<R: Reach, T: Time> Client<R, T> {
             judged: AtomicU64::new(0),
             untold: Untold::new(T::apart),
             #[cfg(feature = "bft")]
-            signer: None,
+            signs: Signs::Nothing,
             #[cfg(feature = "bft")]
             turns: AtomicUsize::new(0),
             #[cfg(feature = "bft")]
             hands: Budget::default(),
+            #[cfg(feature = "bft")]
+            usual: Usual::default(),
             #[cfg(feature = "bft")]
             absent: Absent::default(),
             #[cfg(feature = "bft")]
@@ -418,7 +426,18 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     #[must_use]
     pub fn signing(mut self, signer: Signer) -> Self {
-        self.signer = Some(signer);
+        self.signs = Signs::All(signer);
+        self
+    }
+
+    /// The client, signing as `signer` its writes to the Byzantine fault
+    /// tolerant shards that the node it runs in, which [`Client::beside`]
+    /// names, does not keep. That node writes for it to those it keeps, in
+    /// the node's name.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn signing_abroad(mut self, signer: Signer) -> Self {
+        self.signs = Signs::Abroad(signer);
         self
     }
 
@@ -551,27 +570,26 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Asks one node after another where the shards are and which
     /// spaces there are, until one answers; whether one did.
     pub async fn learn(&self) -> bool {
+        self.try_learn().await.is_ok()
+    }
+
+    /// As [`Client::learn`], and why no node answered.
+    ///
+    /// # Errors
+    ///
+    /// [`Unheard::Mismatched`] when a node is there and cannot talk to this
+    /// client, of the first such; otherwise [`Unheard::Silent`].
+    pub async fn try_learn(&self) -> Result<(), Unheard> {
         self.learn_from(self.peers()).await
     }
 
     /// Asks one of `peers` after another where the shards are and which
-    /// spaces there are, until one answers; whether one did.
-    async fn learn_from(&self, peers: BTreeMap<NodeId, Peer>) -> bool {
-        for (id, peer) in peers {
-            let answer = self
-                .time
-                .within(CALL_TIMEOUT, self.reach.reach(id, &peer, &Request::Map))
-                .await;
-            if let Some(Ok(Reply::Map {
-                registry,
-                peers: all,
-            })) = answer
-            {
-                self.adopt(*registry, all);
-                return true;
-            }
-        }
-        false
+    /// spaces there are, until one answers, or why none did.
+    async fn learn_from(&self, peers: BTreeMap<NodeId, Peer>) -> Result<(), Unheard> {
+        let asked = mapped((&self.reach, &self.time), peers, CALL_TIMEOUT);
+        let (registry, all) = asked.await?;
+        self.adopt(registry, all);
+        Ok(())
     }
 
     /// The client, finding spaces by name in `shard`, the global meta
@@ -916,7 +934,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 region: Some(region),
                 ..
             } => {
-                if !self.learn_from(region.entries().clone()).await {
+                if self.learn_from(region.entries().clone()).await.is_err() {
                     return None;
                 }
                 (self.space(name)? == space).then_some(space)
@@ -1069,14 +1087,14 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// whether enough of them say it did.
     #[cfg(feature = "bft")]
     pub async fn enter(&self, registry: ShardId, vouchers: &Vouchers, command: Vec<u8>) -> bool {
-        let Some(signer) = self.signer.as_ref() else {
+        let Some(signer) = self.signs.all() else {
             return false;
         };
         // A registry never splits, and is no space's.
         let target = Shard::whole(SpaceId::DEFAULT, registry);
         let whom = Addressee::new(&target, vouchers);
         let members = vouchers.committee().members().collect();
-        let told = self.batched(&members, whom, signer, command).await;
+        let told = self.batched((signer, &members), whom, command).await;
         matches!(
             told,
             Some(Reply::Applied(oleaph_storage::Outcome::Committed(_)))
@@ -1385,70 +1403,24 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 
     /// Writes `call`, a proposal, to the shard `shard` that `committee`
-    /// keeps, as an ingress this client signs: hands it to as many
+    /// keeps, as an ingress `signer` signs: hands it to as many
     /// members as must agree, then asks what became of it until one
     /// member proves, or enough agree, it settled.
     #[cfg(feature = "bft")]
     async fn write(
         &self,
-        committee: &BTreeSet<NodeId>,
+        (signer, committee): (&Signer, &BTreeSet<NodeId>),
         shard: ShardId,
         call: Call,
     ) -> Option<Reply> {
-        let (command, grounds) = match call {
-            Call::Propose(command) => (command, None),
-            Call::Grounded(command, proofs) => {
-                let proofs: Option<Vec<_>> =
-                    proofs.iter().map(|bytes| proved::decode(bytes)).collect();
-                (*command, Some(Grounds::new(proofs?)?))
-            }
-            Call::Begin
-            | Call::Get { .. }
-            | Call::Latest(_)
-            | Call::LatestRange(_)
-            | Call::LatestRanking(_)
-            | Call::LatestIndexing(_)
-            | Call::LatestSlice(..)
-            | Call::LatestGraph(_)
-            | Call::AsOf(_)
-            | Call::Moving(_)
-            | Call::Fate(_)
-            | Call::Locked(_)
-            | Call::Search(_)
-            | Call::Route(_)
-            | Call::Procedures
-            | Call::Query(_)
-            | Call::Face(_)
-            | Call::Editions(_)
-            | Call::Readiness(_)
-            | Call::Parting(_)
-            | Call::Run(_)
-            | Call::Rehearse(_)
-            | Call::Share(_)
-            | Call::Await { .. }
-            | Call::Scan { .. }
-            | Call::Submit(_)
-            | Call::Status { .. }
-            | Call::Watch { .. }
-            | Call::Certified(_)
-            | Call::Txn(..)
-            | Call::Deliver(..)
-            | Call::Listed(..)
-            | Call::Successions(_)
-            | Call::Reshaped
-            | Call::Parcel { .. }
-            | Call::Digests(_)
-            | Call::Accept { .. }
-            | Call::Witness { .. } => return None,
-        };
+        let (command, grounds) = proposed(call)?;
         let target = self.target(shard)?;
-        let signer = self.signer.as_ref()?;
         if grounds.is_some() {
             let calls = signer.sign(&target, command, self.time.now(), grounds.as_ref())?;
-            return self.settle(committee, shard, calls).await;
+            return self.settle_one(committee, shard, calls).await;
         }
         let bytes = command.encode().ok()?.payload().to_vec();
-        self.batched(committee, target, signer, bytes).await
+        self.batched((signer, committee), target, bytes).await
     }
 
     /// Writes `command`, the bytes of a command, to the shard of `whom`,
@@ -1457,9 +1429,8 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     async fn batched(
         &self,
-        committee: &BTreeSet<NodeId>,
+        (signer, committee): (&Signer, &BTreeSet<NodeId>),
         whom: Addressee,
-        signer: &Signer,
         command: Vec<u8>,
     ) -> Option<Reply> {
         let shard = whom.shard();
@@ -1506,6 +1477,20 @@ impl<R: Reach, T: Time> Client<R, T> {
             other.tell(told);
         }
         reply
+    }
+
+    /// Hands `submit`, a signed ingress, to the shard `shard` that
+    /// `committee` keeps, then asks with `ask` what became of it until
+    /// enough members agree it settled.
+    #[cfg(feature = "bft")]
+    async fn settle_one(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+        [submit, ask]: [Call; 2],
+    ) -> Option<Reply> {
+        let settled = self.settle_each(committee, shard, submit, vec![ask]);
+        settled.await.into_iter().next().flatten()
     }
 
     /// Hands `submit`, one or a batch of signed ingresses, to the shard
@@ -1576,13 +1561,18 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
     ) -> Option<Reply> {
         if matches!(call, Call::Propose(_) | Call::Grounded(..)) {
-            // A write waits as long as its ingress may still apply.
-            let reply = if self.signer.is_some() {
-                self.write(&committee, shard, call).await
+            let limit = whole(&call);
+            let reply = if let Some(signer) = self.signs.all() {
+                // It waits as long as its ingress may still apply.
+                self.write((signer, &committee), shard, call).await
+            } else if let Some(signer) = self.signs.to(self.beside, &committee) {
+                // Somebody waits at the node's door, and hears that what
+                // became of the write is not known sooner than that.
+                let written = self.write((signer, &committee), shard, call);
+                self.time.within(limit, written).await.flatten()
             } else {
                 let turn = self.turns.fetch_add(1, Ordering::Relaxed);
                 let keepers = Keepers::new(shard, &committee, self.beside, turn);
-                let limit = whole(&call);
                 let handed = hand_on((self, &self.time), keepers, call);
                 self.time.within(limit, handed).await.flatten()
             };

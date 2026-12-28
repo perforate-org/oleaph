@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use oleaph_coding::{Since, is_packed};
 use oleaph_objects::{
     BucketName, Catalog, Listing, Moment, ObjectKey, Refused, Store, Upload, When,
 };
@@ -12,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::contents::{Contents, Families};
 use crate::name::FileName;
+use crate::off::off;
+use crate::shape::Shape;
 
 /// How long the files of a version that is not kept any more stay, for pages
 /// that are open.
@@ -41,6 +44,19 @@ pub enum Unrecorded {
     },
 }
 
+/// What a bucket did with what it was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Taken {
+    /// It keeps it.
+    Kept,
+    /// It is not what its key says, and the bucket does not keep it.
+    Other,
+    /// It is a form of a file that is not there, or of what changed since one
+    /// that is not: the bucket cannot tell, and does not keep it.
+    Early,
+}
+
 /// A version whose files a bucket has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Record {
@@ -58,10 +74,11 @@ fn records(app: &AppName) -> String {
     format!("{RECORDS}{app}/")
 }
 
-/// Which version of its app the record at `key` is of, if it is one.
-fn recorded_at(key: &ObjectKey) -> Option<Edition> {
-    let (_app, version) = key.as_str().strip_prefix(RECORDS)?.split_once('/')?;
-    version.strip_suffix(".json")?.parse().ok()
+/// Which version of which app the record at `key` is of, if it is one.
+fn recorded_at(key: &ObjectKey) -> Option<(AppName, Edition)> {
+    let (app, version) = key.as_str().strip_prefix(RECORDS)?.split_once('/')?;
+    let edition = version.strip_suffix(".json")?.parse().ok()?;
+    Some((app.parse().ok()?, edition))
 }
 
 /// A bucket that keeps the files of apps, and which of them each version has.
@@ -109,6 +126,20 @@ impl<S: Store> Bucket<S> {
         Ok(keys)
     }
 
+    /// Where each form of the files `names` lies that it has.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    pub async fn there(
+        &self,
+        names: &BTreeSet<FileName>,
+    ) -> Result<BTreeSet<ObjectKey>, Unrecorded> {
+        let keys = self.keys(&Listing::all()).await?.into_iter();
+        let of_them = |key: &ObjectKey| Shape::at(key).is_some_and(|(of, _)| names.contains(&of));
+        Ok(keys.filter(of_them).collect())
+    }
+
     /// The files of the versions of `app` that it has, the last one last.
     ///
     /// # Errors
@@ -120,6 +151,17 @@ impl<S: Store> Bucket<S> {
         recorded.sort_by_key(|one| one.recorded);
         let families = recorded.iter().map(|one| one.contents.families().clone());
         Ok(families.collect())
+    }
+
+    /// The apps that it has the files of a version of.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    pub async fn apps(&self) -> Result<BTreeSet<AppName>, Unrecorded> {
+        let keys = self.keys(&Listing::all().under(RECORDS.to_owned())).await?;
+        let of = |key: &ObjectKey| recorded_at(key).map(|(app, _)| app);
+        Ok(keys.iter().filter_map(of).collect())
     }
 
     /// The file `name`, if it is there.
@@ -146,6 +188,43 @@ impl<S: Store> Bucket<S> {
         let now = SystemTime::now();
         let _entry = self.catalog.put(at, upload, When::Always, now).await?;
         Ok(())
+    }
+
+    /// Keeps `body` at `key`, if it is what the key says: a file, or a smaller
+    /// form of one that is there. It is for what someone sent who may put
+    /// nothing else there: whoever reads the key trusts it.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    pub async fn take(&self, key: &ObjectKey, body: Vec<u8>) -> Result<Taken, Unrecorded> {
+        let Some((name, shape)) = Shape::at(key) else {
+            return Ok(Taken::Other);
+        };
+        let is_it = match shape {
+            Shape::Whole(_) => name.names(&body),
+            Shape::Brotli(_) => {
+                let Some(whole) = self.file(&name).await? else {
+                    return Ok(Taken::Early);
+                };
+                let coded = body.clone();
+                off(move || Some(is_packed(&coded, &whole))).await == Some(true)
+            }
+            Shape::Since(_, older) => {
+                let (whole, older) = (self.file(&name).await?, self.file(&older).await?);
+                let (Some(whole), Some(older)) = (whole, older) else {
+                    return Ok(Taken::Early);
+                };
+                let coded = body.clone();
+                let made = move || Since::whole(&coded, &older, whole.len()).ok();
+                off(made).await.is_some_and(|made| name.names(&made))
+            }
+        };
+        if !is_it {
+            return Ok(Taken::Other);
+        }
+        self.keep(key, body).await?;
+        Ok(Taken::Kept)
     }
 
     /// Notes that the version `edition` of `app` has the files of `contents`,
@@ -188,7 +267,27 @@ impl<S: Store> Bucket<S> {
         kept: &Editions,
         now: SystemTime,
     ) -> Result<usize, Unrecorded> {
-        let kept: BTreeSet<Edition> = kept.all().map(Edition::of).collect();
+        let kept = kept.all().map(Edition::of).collect();
+        self.clear(app, &kept, now).await
+    }
+
+    /// Removes the files that only versions of `app` have, which is installed no
+    /// more, as [`tidy`](Self::tidy) does.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Bucket::before`].
+    pub async fn leave(&self, app: &AppName, now: SystemTime) -> Result<usize, Unrecorded> {
+        self.clear(app, &BTreeSet::new(), now).await
+    }
+
+    /// Removes the files of the versions of `app` that are not among `kept`.
+    async fn clear(
+        &self,
+        app: &AppName,
+        kept: &BTreeSet<Edition>,
+        now: SystemTime,
+    ) -> Result<usize, Unrecorded> {
         let now = Moment::of(now).millis();
         let stay = u64::try_from(STAY.as_millis()).unwrap_or(u64::MAX);
         let mut gone = BTreeSet::new();
@@ -240,7 +339,7 @@ impl<S: Store> Bucket<S> {
     ) -> Result<BTreeMap<ObjectKey, (Edition, Record)>, Unrecorded> {
         let keys = self.keys(&Listing::all().under(prefix)).await?;
         let of_versions = keys.into_iter().filter_map(|at| {
-            let edition = recorded_at(&at)?;
+            let (_, edition) = recorded_at(&at)?;
             Some((at, edition))
         });
         let mut reading = stream::iter(of_versions)

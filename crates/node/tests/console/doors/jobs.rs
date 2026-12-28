@@ -1,0 +1,246 @@
+//! A GitLab of one's own, whose jobs put versions of apps with the tokens
+//! that it signs for them.
+
+use std::io::{BufRead as _, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{KeyPair, KeySize};
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rustls::crypto::aws_lc_rs::default_provider;
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use serde_json::json;
+
+use super::apps::{GUEST, controlled_with, edition_of, http};
+use super::deploying::{answers, built};
+use super::postgres::certified;
+use super::{OLEAPH, once};
+
+/// A GitLab, with the one key it signs its jobs' tokens with.
+struct GitLab {
+    url: String,
+    pair: KeyPair,
+}
+
+/// Answers the request that comes over `stream`: where the keys of the GitLab
+/// at `url` are, or their list, `keys`.
+fn answer(stream: impl Read + Write, url: &str, keys: &str) -> std::io::Result<()> {
+    let mut stream = BufReader::new(stream);
+    let mut asked = String::new();
+    let _first = stream.read_line(&mut asked)?;
+    let mut rest = String::from(" ");
+    while !rest.trim_end_matches(['\r', '\n']).is_empty() {
+        rest.clear();
+        let _next = stream.read_line(&mut rest)?;
+    }
+    let (status, body) = match asked.split(' ').nth(1) {
+        Some("/.well-known/openid-configuration") => (
+            "200 OK",
+            json!({"issuer": url, "jwks_uri": format!("{url}/oauth/discovery/keys")}).to_string(),
+        ),
+        Some("/oauth/discovery/keys") => ("200 OK", keys.to_owned()),
+        _ => ("404 Not Found", String::new()),
+    };
+    let stream = stream.get_mut();
+    let len = body.len();
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n{body}"
+    )?;
+    stream.flush()
+}
+
+impl GitLab {
+    /// One that shows the certificate in `dir`.
+    fn run(dir: &Path) -> Self {
+        let chain = CertificateDer::from_pem_file(dir.join("cert.pem")).unwrap();
+        let key = PrivateKeyDer::from_pem_file(dir.join("key.pem")).unwrap();
+        let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![chain], key)
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "https://localhost:{}",
+            listener.local_addr().unwrap().port()
+        );
+        let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
+        // An `RSAPublicKey` of RFC 8017 ends in the modulus, then the exponent
+        // 65537 with its own tag and length.
+        let der = pair.public_key().as_ref();
+        let rest = der.strip_suffix(&[2, 3, 1, 0, 1]).unwrap();
+        let modulus = URL_SAFE_NO_PAD.encode(rest.last_chunk::<256>().unwrap());
+        let listed = json!({
+            "kty": "RSA", "alg": "RS256", "use": "sig", "kid": "one", "e": "AQAB", "n": modulus,
+        });
+        let keys = json!({ "keys": [listed] }).to_string();
+        let at = url.clone();
+        let _serving = std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let tls = ServerConnection::new(Arc::clone(&config)).unwrap();
+                // Whoever does not trust it hangs up.
+                let _answered = answer(StreamOwned::new(tls, stream), &at, &keys);
+            }
+        });
+        Self { url, pair }
+    }
+
+    /// What it signs for a job that `source` started, on the code `code`, with
+    /// the audience `audience`.
+    fn token(&self, audience: &str, (source, code): (&str, &str)) -> String {
+        let claims = json!({
+            "namespace_id": "72",
+            "project_id": "20",
+            "project_path": "my-group/my-project",
+            "job_project_id": "20",
+            "user_id": "1",
+            "pipeline_id": "574",
+            "pipeline_source": source,
+            "ref_path": code,
+            "ref_protected": "true",
+            "sha": "714a629c0b401fdce83e847fc9589983fc6f46bc",
+            "ci_config_ref_uri":
+                format!("localhost/my-group/my-project//.gitlab-ci.yml@{code}"),
+            "jti": format!("of {audience}"),
+            "iss": self.url,
+            // It holds from 2020 until 2100, whatever the node's clock says.
+            "iat": 1_577_836_800,
+            "nbf": 1_577_836_800,
+            "exp": 4_102_444_800_u64,
+            "aud": audience,
+        });
+        let header = json!({"typ": "JWT", "alg": "RS256", "kid": "one"});
+        let [header, claims] = [header, claims].map(|it| URL_SAFE_NO_PAD.encode(it.to_string()));
+        let message = format!("{header}.{claims}");
+        let mut signature = vec![0; self.pair.public_modulus_len()];
+        let random = SystemRandom::new();
+        let signed = self.pair.sign(
+            &RSA_PKCS1_SHA256,
+            &random,
+            message.as_bytes(),
+            &mut signature,
+        );
+        signed.unwrap();
+        format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+}
+
+/// What `oleaph deploy` with `args` says in a job that has `token`, and
+/// whether it is done.
+fn job(args: &[&str], token: &str) -> (bool, String) {
+    let mut command = Command::new(OLEAPH);
+    let command = command.arg("deploy").args(args);
+    let output = command.env("OLEAPH_TOKEN", token).output().unwrap();
+    let mut shown = String::from_utf8(output.stdout).unwrap();
+    shown.push_str(&String::from_utf8(output.stderr).unwrap());
+    (output.status.success(), shown)
+}
+
+#[test]
+fn a_gitlab_of_ones_own_publishes_an_app_and_shows_its_merge_requests() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let its = tempfile::tempdir().unwrap();
+    let _trusting = certified(its.path());
+    let gitlab = GitLab::run(its.path());
+    let vouching = its.path().join("cert.pem");
+    let options = ["--http-publish-ca", vouching.to_str().unwrap()];
+    let (mut console, web, _) = controlled_with(&options, dir.path(), afar.path());
+    let mut enrol = |right: &str, lines| {
+        let publisher = format!("gitlab {} 20 72 .gitlab-ci.yml {right}", gitlab.url);
+        let adding = format!("publishers default add site bucket:pages {publisher}");
+        let listed = console.ask(&adding, lines);
+        let mut numbered = listed.lines().filter_map(|line| line.split_once(' '));
+        let added = numbered.find(|(_, said)| said.ends_with(right));
+        added.unwrap_or_else(|| panic!("{listed}")).0.to_owned()
+    };
+    let live = enrol("live branch:main", 1);
+    let previews = enrol("pr", 2);
+
+    let folder = tempfile::tempdir().unwrap();
+    let script = built(folder.path(), GUEST, "// one");
+    let node = format!("http://{web}");
+    let from = folder.path().to_str().unwrap();
+    let to = |publisher| {
+        [
+            "site",
+            "--to",
+            &node,
+            "--publisher",
+            publisher,
+            "--from",
+            from,
+        ]
+    };
+    // A job before the one that deploys tells what the token is to be for.
+    let audience = |args: &[&str]| {
+        let (told, audience) = once("deploy", &[args, &["--audience"]].concat());
+        assert!(told, "{audience}");
+        audience
+    };
+    let deploys = |args: &[&str], token: &str, says: &str| {
+        let (done, said) = job(args, token);
+        assert!(done && said.contains(says), "{said}");
+    };
+    let pushed = ("push", "refs/heads/main");
+    let asked = audience(&to(&live));
+    let elsewhere = gitlab.token(&asked, ("push", "refs/heads/other"));
+    let (done, why) = job(&to(&live), &elsewhere);
+    assert!(!done && why.contains("answered 403"), "{why}");
+    let token = gitlab.token(&asked, pushed);
+    deploys(&to(&live), &token, "files: 1 sent");
+    let site = (web.as_str(), "/default/site");
+    answers(&mut console, "keep", site, ("echo?arg=a", "a"));
+    let kept = console.ask(&format!("get objects/pages/k/{script}"), 1);
+    assert!(!kept.starts_with("ok: nothing"), "{kept}");
+
+    let merging = ("merge_request_event", "refs/merge-requests/7/head");
+    let shown = [to(&previews).as_slice(), &["--pr", "7"]].concat();
+    let closed = [shown.as_slice(), &["--close"]].concat();
+    deploys(&shown, &gitlab.token(&audience(&shown), merging), "ok: ");
+    let stand_in = (web.as_str(), "/default/site-pr-7");
+    answers(&mut console, "keep", stand_in, ("echo?arg=b", "b"));
+    deploys(&closed, &gitlab.token(&audience(&closed), merging), "ok: ");
+    let mut left = String::new();
+    let gone = console.rounds_within("keep", 100, |_| {
+        left = http(&web, "GET", "/default/site-pr-7/echo?arg=b", "");
+        left.starts_with("HTTP/1.1 404 ")
+    });
+    assert!(gone, "{left}");
+    answers(&mut console, "keep", site, ("echo?arg=a", "a"));
+
+    // What is no app is refused once the node noted its files.
+    let broken = its.path().join("broken.wasm");
+    std::fs::write(&broken, "none").unwrap();
+    let broken = broken.to_str().unwrap();
+    let _same = built(folder.path(), broken, "// one");
+    let (put, refused) = job(&to(&live), &gitlab.token(&audience(&to(&live)), pushed));
+    assert!(!put, "{refused}");
+    let noted = format!(
+        "get objects/pages/k/versions/site/{}.json",
+        edition_of(broken)
+    );
+    let as_it_was = console.ask(&noted, 1);
+    assert!(!as_it_was.starts_with("ok: nothing"), "{as_it_was}");
+
+    // The node tells the next one what the versions kept have.
+    let _next = built(folder.path(), GUEST, "// two");
+    let again = gitlab.token(&audience(&to(&live)), pushed);
+    let since = "told by what changed since older ones: 1";
+    deploys(&to(&live), &again, since);
+    assert_ne!(
+        console.ask(&noted, 1),
+        as_it_was,
+        "the node knows that the space keeps no such version"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}

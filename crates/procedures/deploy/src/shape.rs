@@ -33,6 +33,22 @@ impl Shape {
         whole.into_iter().chain(brotli).chain(since).collect()
     }
 
+    /// The file that lies at `key`, and its form there, if the key says so. An
+    /// older file has the extension of the one that took its place.
+    pub(crate) fn at(key: &ObjectKey) -> Option<(FileName, Self)> {
+        let text = key.as_str();
+        if let Some(name) = text.strip_suffix(".br") {
+            return Some((name.parse().ok()?, Self::Brotli(key.clone())));
+        }
+        if let Some(rest) = text.strip_suffix(".dcz") {
+            let (name, older) = rest.rsplit_once('.')?;
+            let name: FileName = name.parse().ok()?;
+            let older = name.of(older)?;
+            return Some((name, Self::Since(key.clone(), older)));
+        }
+        Some((text.parse().ok()?, Self::Whole(key.clone())))
+    }
+
     /// Where it lies.
     pub(crate) const fn key(&self) -> &ObjectKey {
         match self {

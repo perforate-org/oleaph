@@ -19,6 +19,7 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 mod archive;
+mod leaving;
 mod pledge;
 
 use super::{Inbox, Memberships, Replica, Store};

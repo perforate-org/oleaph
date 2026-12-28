@@ -176,7 +176,8 @@ simulate() {
 # A spec whose random runs of `step` seldom reach the states worth
 # replaying sets record_step to an action whose runs are runs of `step`,
 # and record_init to an action that starts them further on (one whose
-# states the code can be brought to).
+# states the code can be brought to). Runs of an instance from a second
+# such state take a record_name of their own in place of INSTANCE.
 #
 # Usage: record_traces SPEC INSTANCE...
 record_traces() {
@@ -196,7 +197,7 @@ record_one() {
     quint run "${backend[@]}" --main "$1" --init "${record_init:-init}" --step "${record_step:-step}" \
       --invariant safety --mbt \
       --max-samples "$n" --n-traces "$n" --max-steps "$trace_steps" \
-      --out-itf "$replayed/$1-$batch-{seq}.itf.json" "$recorded_spec" > /dev/null
+      --out-itf "$replayed/${record_name:-$1}-$batch-{seq}.itf.json" "$recorded_spec" > /dev/null
     left=$((left - n))
     batch=$((batch + 1))
   done

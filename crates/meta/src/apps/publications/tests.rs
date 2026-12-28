@@ -14,8 +14,9 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::alone::Alone;
-use crate::apps::bodies::tests::{consignments, of_shop as consignment};
+use crate::apps::bodies::tests::{consignments, of_app, of_shop as consignment};
 use crate::apps::controllers::Installer;
+use crate::apps::stand_ins::{Leaving, stands_for};
 use crate::client::{deliver, publish, standing as stands};
 use crate::{Answer, Call, Enrolling, SpaceName, answer_client, control, enrol, install};
 
@@ -28,14 +29,18 @@ prop_compose! {
     pub(crate) fn publications()(
         publisher in any::<[u8; 16]>(),
         id in any::<[u8; 32]>(),
-        (from, until, turn) in any::<(u64, u64, u64)>(),
+        (from, until, number) in any::<(u64, u64, u64)>(),
         consignment in consignments(),
+        of in 0..3_u8,
     ) -> Publication {
         Publication {
             publisher: PublisherId::new(publisher),
             token: Slip { id, from, until },
-            turn,
-            consignment,
+            deed: match of {
+                0 => Deed::Version { turn: number, consignment },
+                1 => Deed::StandIn { number, consignment },
+                _ => Deed::Closing { number },
+            },
         }
     }
 }
@@ -87,8 +92,10 @@ fn asked(token: u8, turn: u64, body: &[u8], debut: Debut) -> Publication {
             from: NOW,
             until: NOW + HOLDS,
         },
-        turn,
-        consignment: consignment(body, debut, &[body]),
+        deed: Deed::Version {
+            turn,
+            consignment: consignment(body, debut, &[body]),
+        },
     }
 }
 
@@ -144,7 +151,7 @@ fn a_job_puts_its_version_once() {
 fn a_job_that_knew_of_fewer_changes_changes_nothing() {
     let meta = meta();
     let installs = |sent: &Consignment| {
-        let done = deliver(&meta, &space(), sent, Installer::Operator).now_or_never();
+        let done = deliver(&meta, &space(), sent, (Installer::Operator, NOW)).now_or_never();
         assert!(matches!(done, Some(Ok(Installing::Installed(_)))));
     };
     installs(&consignment(b"one", Debut::Live, &[b"one"]));
@@ -197,9 +204,11 @@ fn a_token_is_taken_while_it_holds() {
 
 /// `publication`, before it sends any part.
 fn unsent(publication: &Publication, body: &[u8]) -> Publication {
-    let debut = publication.consignment.debut();
     Publication {
-        consignment: consignment(body, debut, &[]),
+        deed: Deed::Version {
+            turn: 0,
+            consignment: consignment(body, Debut::Live, &[]),
+        },
         ..publication.clone()
     }
 }
@@ -343,7 +352,12 @@ static PAIR: LazyLock<KeyPair> = LazyLock::new(|| KeyPair::generate(KeySize::Rsa
 /// What GitHub says of a job for a push to the main branch, whose token is
 /// called `id` and says `audience`.
 fn vouched(id: &str, audience: &str) -> Vouched {
-    let claims = format!(
+    vouched_as(id, audience, &[])
+}
+
+/// The same, where it says the second of each of `instead` for the first.
+fn vouched_as(id: &str, audience: &str, instead: &[(&str, &str)]) -> Vouched {
+    let mut claims = format!(
         r#"{{"jti":"{id}","aud":"{audience}","ref":"refs/heads/main","sha":"a",
         "repository":"octo/shop","repository_owner":"octo","repository_id":"74",
         "repository_owner_id":"65","run_id":"9001","actor_id":"12","run_attempt":"1",
@@ -353,6 +367,9 @@ fn vouched(id: &str, audience: &str) -> Vouched {
         "nbf":{NOW},"iat":{NOW},"exp":{}}}"#,
         NOW + HOLDS
     );
+    for (said, says) in instead {
+        claims = claims.replace(said, says);
+    }
     let [header, claims] =
         [r#"{"alg":"RS256","kid":"one"}"#, &claims].map(|part| URL_SAFE_NO_PAD.encode(part));
     let message = format!("{header}.{claims}");
@@ -390,14 +407,27 @@ fn a_node_admits_what_the_token_was_asked_for() {
         let vouched = vouched("a", &asks.audience());
         let publication = admits(&live, &asks, &vouched, debut).unwrap();
         assert_eq!(publication.publisher, PUBLISHER);
-        assert_eq!(publication.turn, 7);
         assert_eq!(publication.token.from, NOW);
         assert_eq!(publication.token.until, NOW + HOLDS);
-        assert_eq!(publication.consignment, consignment(b"one", debut, &[]));
+        let brought = Deed::Version {
+            turn: 7,
+            consignment: consignment(b"one", debut, &[]),
+        };
+        assert_eq!(publication.deed, brought);
     }
 
     let asks = ask(Right::Live, b"one");
     let token = vouched("a", &asks.audience());
+    let admission = Admission::of(&live, &asks, &token).unwrap();
+    for (now, holds) in [
+        (NOW - 1, false),
+        (NOW, true),
+        (NOW + HOLDS - 1, true),
+        (NOW + HOLDS, false),
+    ] {
+        let at = UNIX_EPOCH.checked_add(Duration::from_secs(now)).unwrap();
+        assert_eq!(admission.holds_at(at), holds, "{now}");
+    }
     let of = |id| {
         let vouched = vouched(id, &asks.audience());
         admits(&live, &asks, &vouched, Debut::Live)
@@ -450,4 +480,249 @@ fn tokens_count_seconds_from_the_epoch() {
     assert_eq!(seconds(UNIX_EPOCH), 0);
     let before = UNIX_EPOCH.checked_sub(Duration::from_secs(1)).unwrap();
     assert_eq!(seconds(before), 0);
+}
+
+/// The meta shard with [`PUBLISHER`] enrolled for the shop's pull requests.
+fn for_pulls() -> Alone {
+    let meta = Alone::empty();
+    enrols(
+        &meta,
+        &Enrolling::Add(PUBLISHER, enrolment(Grant::PullRequests)),
+    );
+    meta
+}
+
+/// What the job with the token `token`, given out at `now`, does.
+fn does(token: u8, now: u64, deed: Deed) -> Publication {
+    Publication {
+        publisher: PUBLISHER,
+        token: Slip {
+            id: [token; 32],
+            from: now,
+            until: now.saturating_add(HOLDS),
+        },
+        deed,
+    }
+}
+
+/// That `body` is put, all of it sent, for the pull request `number`.
+fn puts(number: u64, body: &[u8]) -> Deed {
+    let app = format!("shop-pr-{number}");
+    Deed::StandIn {
+        number,
+        consignment: of_app(&app, body, Debut::Live, &[body]),
+    }
+}
+
+/// The names of the installed apps, and of those to be erased at `now`.
+fn names(meta: &Alone, now: u64) -> [Vec<String>; 2] {
+    let read = meta.read(|state| crate::apps::Apps::read(state.kv(), Ok).unwrap());
+    let apps = read.now_or_never().unwrap().unwrap();
+    let id = Space::founding().id();
+    let mut whole = Vec::new();
+    apps.encode(&mut whole).unwrap();
+    let installed = apps.of(id).map(|(app, _)| app.to_string()).collect();
+    let registry = crate::registry(meta).now_or_never().unwrap().unwrap();
+    let at = UNIX_EPOCH.checked_add(Duration::from_secs(now)).unwrap();
+    let leaving = registry.leaving(id, at);
+    let erased = leaving.filter(|(_, how)| *how == Leaving::Erased);
+    let erased = erased.map(|(app, _)| app.to_string()).collect();
+    [installed, erased]
+}
+
+/// What came of the operator's installing `app` at `now`.
+fn installs_at(meta: &Alone, app: &str, now: u64) -> Installing {
+    let sent = of_app(app, b"own", Debut::Live, &[b"own"]);
+    let done = deliver(meta, &space(), &sent, (Installer::Operator, now)).now_or_never();
+    done.unwrap().unwrap()
+}
+
+fn installs(meta: &Alone, app: &str) {
+    let done = installs_at(meta, app, NOW);
+    assert!(matches!(done, Installing::Installed(_)));
+}
+
+#[test]
+fn a_pull_request_has_an_app_of_its_own_until_it_closes() {
+    let meta = for_pulls();
+    installs(&meta, "shop");
+    assert_eq!(
+        published(&meta, &does(1, NOW, puts(12, b"one")), NOW),
+        PLACED
+    );
+    assert_eq!(
+        published(&meta, &does(2, NOW, puts(12, b"two")), NOW),
+        PLACED
+    );
+    let there = ["shop", "shop-pr-12"].map(str::to_owned).to_vec();
+    assert_eq!(names(&meta, NOW), [there, vec![]]);
+    let live: Vec<_> = versions(&meta).into_iter().map(|(live, _)| live).collect();
+    assert_eq!(
+        live,
+        [Digest::component(b"own"), Digest::component(b"two")],
+        "the app itself is as it was"
+    );
+
+    let closes = does(3, NOW + 1, Deed::Closing { number: 12 });
+    assert_eq!(published(&meta, &closes, NOW + 1), PLACED);
+    let gone = [vec!["shop".to_owned()], vec!["shop-pr-12".to_owned()]];
+    assert_eq!(names(&meta, NOW + 1), gone);
+    let again = does(4, NOW + 2, Deed::Closing { number: 12 });
+    assert_eq!(published(&meta, &again, NOW + 2), PLACED, "closed as it is");
+    assert_eq!(names(&meta, NOW + 1), gone);
+
+    let back = does(5, NOW + 3, puts(12, b"one"));
+    assert_eq!(published(&meta, &back, NOW + 3), PLACED, "it was reopened");
+    assert_eq!(names(&meta, NOW + 3)[1], Vec::<String>::new());
+}
+
+#[test]
+fn an_app_in_its_own_right_never_goes_with_a_pull_request() {
+    let meta = for_pulls();
+    installs(&meta, "shop-pr-1");
+    let puts_its = does(1, NOW, puts(1, b"one"));
+    assert_eq!(published(&meta, &puts_its, NOW), Published::Occupied);
+    let closes = |token, number| does(token, NOW, Deed::Closing { number });
+    assert_eq!(published(&meta, &closes(2, 1), NOW), PLACED);
+    let own = vec!["shop-pr-1".to_owned()];
+    assert_eq!(names(&meta, NOW), [own, vec![]]);
+
+    assert_eq!(
+        published(&meta, &does(3, NOW, puts(2, b"one")), NOW),
+        PLACED
+    );
+    let lent = Installing::Lent(Space::founding());
+    assert_eq!(installs_at(&meta, "shop-pr-2", NOW), lent);
+    assert_eq!(published(&meta, &closes(4, 2), NOW), PLACED);
+    let free = NOW + 2 * 24 * 60 * 60;
+    assert_eq!(installs_at(&meta, "shop-pr-2", free - 1), lent);
+    // A node that is behind sees it closed, and erases nothing that late.
+    let one = "shop-pr-1".to_owned();
+    let day = NOW + 24 * 60 * 60;
+    let two = vec!["shop-pr-2".to_owned()];
+    assert_eq!(names(&meta, day - 1), [vec![one.clone()], two]);
+    assert_eq!(names(&meta, day), [vec![one.clone()], vec![]]);
+    let done = installs_at(&meta, "shop-pr-2", free);
+    assert!(matches!(done, Installing::Installed(_)), "{done:?}");
+    assert_eq!(
+        names(&meta, free),
+        [vec![one, "shop-pr-2".to_owned()], vec![]]
+    );
+}
+
+#[test]
+fn an_app_takes_a_name_over_from_a_stand_in_without_its_versions() {
+    let meta = for_pulls();
+    let puts_it = does(1, NOW, puts(1, b"one"));
+    assert_eq!(published(&meta, &puts_it, NOW), PLACED);
+    // It lasted as long as it may, and nothing removed it since.
+    let free = NOW + 16 * 24 * 60 * 60;
+    let own = installs_at(&meta, "shop-pr-1", free);
+    assert!(matches!(own, Installing::Installed(_)), "{own:?}");
+    assert_eq!(versions(&meta), [(Digest::component(b"own"), vec![])]);
+    let [installed, erased] = names(&meta, free);
+    assert_eq!((installed.len(), erased.len()), (1, 0));
+    // It is no stand-in any more, which would go now.
+    let next = does(2, free, puts(2, b"two"));
+    assert_eq!(published(&meta, &next, free), PLACED);
+    let both = ["shop-pr-1", "shop-pr-2"].map(str::to_owned).to_vec();
+    assert_eq!(names(&meta, free), [both, vec![]]);
+}
+
+#[test]
+fn a_stand_in_that_closes_late_is_erased_no_longer_for_it() {
+    let days = |days: u64| NOW + days * 24 * 60 * 60;
+    let meta = for_pulls();
+    let puts_it = does(1, NOW, puts(1, b"one"));
+    assert_eq!(published(&meta, &puts_it, NOW), PLACED);
+    let closes = |token, now| {
+        let closing = does(token, now, Deed::Closing { number: 1 });
+        assert_eq!(published(&meta, &closing, now), PLACED);
+        names(&meta, now)
+    };
+    let its = vec!["shop-pr-1".to_owned()];
+    assert_eq!(closes(2, days(15) - 1), [vec![], its]);
+    assert_eq!(closes(3, days(15)), [Vec::<String>::new(), vec![]]);
+}
+
+#[test]
+fn a_stand_in_is_known_by_its_name() {
+    let shop = "shop".parse().unwrap();
+    let stands = |name: &str| stands_for(&name.parse().unwrap(), &shop);
+    assert!(stands("shop-pr-12"));
+    for other in ["shop", "shop-pr-one", "shop-pr-012", "blog-pr-12"] {
+        assert!(!stands(other), "{other}");
+    }
+}
+
+#[test]
+fn an_app_has_so_many_stand_ins_at_once_and_each_for_so_long() {
+    let days = |days: u64| NOW + days * 24 * 60 * 60;
+    let meta = for_pulls();
+    for number in 1..=10 {
+        let its = does(u8::try_from(number).unwrap(), NOW, puts(number, b"one"));
+        assert_eq!(published(&meta, &its, NOW), PLACED, "{number}");
+    }
+    let more = |token, now, number| published(&meta, &does(token, now, puts(number, b"two")), now);
+    assert_eq!(more(11, NOW, 11), Published::Crowded);
+    assert_eq!(more(12, days(1), 10), PLACED, "one of them, again");
+    let last = days(14) - 1;
+    assert_eq!(names(&meta, last)[1], Vec::<String>::new());
+    assert_eq!(more(13, last, 11), Published::Crowded);
+    assert_eq!(names(&meta, days(14))[1].len(), 9, "all but the tenth");
+    assert_eq!(more(14, days(14), 11), PLACED);
+    let left = ["shop-pr-10", "shop-pr-11"].map(str::to_owned).to_vec();
+    let [installed, erased] = names(&meta, days(14));
+    assert_eq!((installed, erased.len()), (left.clone(), 9));
+
+    assert_eq!(more(15, days(15) - 1, 11), PLACED);
+    assert_eq!(
+        names(&meta, days(15) - 1)[1].len(),
+        9,
+        "for the shards to see"
+    );
+    let tenth = vec!["shop-pr-10".to_owned()];
+    assert_eq!(names(&meta, days(15)), [left, tenth]);
+}
+
+#[test]
+fn a_node_admits_what_a_pull_request_s_token_was_asked_for() {
+    let pulls = enrolment(Grant::PullRequests);
+    let pull = |ask: &Ask| {
+        let claims = [
+            ("refs/heads/main", "refs/pull/12/merge"),
+            (r#""push","ref_type":"branch""#, r#""pull_request""#),
+        ];
+        vouched_as("a", &ask.audience(), &claims)
+    };
+    let puts_it = ask(Right::PullRequest(12), b"one");
+    let admission = || Admission::of(&pulls, &puts_it, &pull(&puts_it)).unwrap();
+    assert_eq!(admission().app.as_str(), "shop-pr-12");
+    let sent = of_app("shop-pr-12", b"one", Debut::Live, &[]);
+    let brought = admission().brings(sent.clone()).unwrap();
+    let deed = Deed::StandIn {
+        number: 12,
+        consignment: sent.clone(),
+    };
+    assert_eq!(brought.deed, deed);
+    for other in [
+        consignment(b"one", Debut::Live, &[]),
+        of_app("shop-pr-12", b"two", Debut::Live, &[]),
+        of_app("shop-pr-12", b"one", Debut::Trial, &[]),
+    ] {
+        assert_eq!(admission().brings(other), Err(Inadmissible::Otherwise));
+    }
+    assert_eq!(admission().closes(), Err(Inadmissible::Otherwise));
+
+    let removes_it = ask(Right::Closing(12), b"one");
+    let removal = || Admission::of(&pulls, &removes_it, &pull(&removes_it)).unwrap();
+    assert_eq!(removal().app.as_str(), "shop-pr-12");
+    let closed = removal().closes().unwrap();
+    assert_eq!(closed.deed, Deed::Closing { number: 12 });
+    assert_eq!(removal().brings(sent), Err(Inadmissible::Otherwise));
+
+    let long = "a".repeat(60).parse().unwrap();
+    let long = Enrolment::new(long, pulls.publisher().clone());
+    let refused = Admission::of(&long, &puts_it, &pull(&puts_it));
+    assert_eq!(refused, Err(Inadmissible::Long));
 }
