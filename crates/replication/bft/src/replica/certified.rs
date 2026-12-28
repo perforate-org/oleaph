@@ -31,7 +31,12 @@
 //! - each message an app of the shard sent and awaits the reply to, under
 //!   `s`, the version it was sent at, `u64` big-endian, and its place
 //!   there, `u32` big-endian, with the call it makes as it encodes: so
-//!   that the shard of the keys it is for can tell that it was sent; and
+//!   that the shard of the keys it is for can tell that it was sent;
+//! - each mail an app of the shard sent and awaits an answer to, under `d`,
+//!   the name of the daemon it is for, a zero, the version it was sent at,
+//!   `u64` big-endian, and its place there, `u32` big-endian, with all that
+//!   the daemon needs of it, a [`Dispatch`]: so that the daemon can tell
+//!   that these are all there are; and
 //! - what each message from another shard came to here, under `g` and the
 //!   message's id, as the [`Outcalled`] the shard that sent it hands its
 //!   app.
@@ -60,11 +65,12 @@ use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
 use oleaph_shard::{FieldedShard, Shard, ShardId};
 use oleaph_storage::{
-    Call, Command, Deadline, End, Fielded, FieldedState, KeyLeaf, Lifetime, Limit, MessageId,
-    OutcallId, Outcalled, PagedError, Past, Retention, Sent, Span, Standing, Stored, TxnId,
-    Unreadable, Unshown, Version, Window,
+    Call, Command, DaemonName, Deadline, Dispatch, End, Fielded, FieldedState, KeyLeaf, Lifetime,
+    Limit, MessageId, OutcallId, Outcalled, PagedError, Past, Retention, Sent, Span, Standing,
+    Stored, TxnId, Unreadable, Unshown, Version, Window,
 };
 
+use self::outgoing::{read_mail, shown_labels};
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
@@ -79,6 +85,7 @@ use crate::view::Time;
 use crate::wire::read_count;
 
 mod olders;
+mod outgoing;
 mod tree;
 
 // What labels start with: a key's with `k`, see [`Fielded::label`].
@@ -202,8 +209,17 @@ fn standing_content(standing: &Standing) -> Vec<u8> {
     content
 }
 
+/// The labels from one to another.
+type Labels = (Bound<Vec<u8>>, Bound<Vec<u8>>);
+
+/// `labels`, lent.
+fn bounds((start, end): &Labels) -> (Bound<&[u8]>, Bound<&[u8]>) {
+    let (start, end) = (start.as_ref(), end.as_ref());
+    (start.map(Vec::as_slice), end.map(Vec::as_slice))
+}
+
 /// The labels of the keys in `span`.
-fn span_labels(span: &Span) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+fn span_labels(span: &Span) -> Labels {
     let end = match span.end() {
         End::Before(end) => Bound::Excluded(key_label(end)),
         // Past every key: the first label after the keys'.
@@ -214,7 +230,7 @@ fn span_labels(span: &Span) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
 
 /// The labels of the keys of `window` up to `cut`, the one it is full with,
 /// or of all of its span without one.
-fn window_labels(window: &Window, cut: Option<&[u8]>) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+fn window_labels(window: &Window, cut: Option<&[u8]>) -> Labels {
     cut.map_or_else(
         || span_labels(window.span()),
         |key| span_labels(&window.up_to(key)),
@@ -592,6 +608,9 @@ enum Shows {
     Newest(BTreeMap<Vec<u8>, Shown>, Clock),
     /// Pages of the graph a read reads.
     Graph(Paged),
+    /// The leaves of the first mails to a daemon past one, and the last of
+    /// them if there are more.
+    Mails(Shown, Option<OutcallId>),
 }
 
 impl Shows {
@@ -600,7 +619,9 @@ impl Shows {
     const fn leaves(&self) -> Result<(&Shown, Option<&Reading>), Unproved> {
         match self {
             Self::Leaves { shown, reading } => Ok((shown, reading.as_ref())),
-            Self::Each(_) | Self::Newest(..) | Self::Graph(_) => Err(Unproved::Content),
+            Self::Each(_) | Self::Newest(..) | Self::Graph(_) | Self::Mails(..) => {
+                Err(Unproved::Content)
+            }
         }
     }
 }
@@ -810,12 +831,7 @@ impl Proof {
     ) -> Result<Vec<Kept>, Unproved> {
         let summary = self.state(root)?;
         let cut = self.reading()?.cut.as_deref();
-        let (start, end) = window_labels(window, cut);
-        let range = (
-            start.as_ref().map(Vec::as_slice),
-            end.as_ref().map(Vec::as_slice),
-        );
-        let leaves = self.leaves(root, range)?;
+        let leaves = self.leaves(root, bounds(&window_labels(window, cut)))?;
         let mut pasts = self.reading()?.pasts.iter();
         let mut kept: Vec<Kept> = Vec::new();
         for (label, content) in leaves {
@@ -953,6 +969,37 @@ impl Proof {
         self.each(root, &taken_label(id), whole(Outcalled::decode))
     }
 
+    /// The first mails that the apps of the shard sent `daemon` past `after`,
+    /// or of all, and awaited answers to, as the state whose attested root
+    /// is `root` shows, in the order they were sent: none only when there
+    /// were none. There may be more past the last.
+    ///
+    /// # Errors
+    ///
+    /// [`Unproved`] when the proof is not of that state, or does not show
+    /// every one up to the last.
+    pub fn mails(
+        &self,
+        root: Digest,
+        daemon: &DaemonName,
+        after: Option<OutcallId>,
+    ) -> Result<Vec<(OutcallId, Dispatch)>, Unproved> {
+        let _summary = self.state(root)?;
+        let Shows::Mails(shown, through) = &self.shows else {
+            return Err(Unproved::Content);
+        };
+        let labels = shown_labels((daemon, after), *through).ok_or(Unproved::Content)?;
+        let leaves = shown.leaves(self.roots.tree, bounds(&labels))?;
+        let mails = leaves
+            .iter()
+            .map(|(label, content)| read_mail(label, content).map_err(|_| Unproved::Content))
+            .collect::<Result<Vec<_>, _>>()?;
+        if through.is_some() && mails.is_empty() {
+            return Err(Unproved::Content);
+        }
+        Ok(mails)
+    }
+
     /// What the leaf of `label` holds, as `decode` reads it, if the proof
     /// shows it among others.
     fn each<T>(
@@ -999,7 +1046,9 @@ impl Proof {
     /// own: their count, `u32`, and the label of each, length prefixed, in
     /// order, with its witness and content as before; or `3` for the newest
     /// values of keys: their leaves written so, then the version the moments
-    /// start from with their witness and contents.
+    /// start from with their witness and contents; or `4` for mails: their
+    /// witness and contents, then `0`, or `1` and the version, `u64`, and
+    /// place, `u32`, of the last if there are more.
     ///
     /// # Errors
     ///
@@ -1032,6 +1081,11 @@ impl Proof {
                 put_each(out, each)?;
                 put_clock(out, clock)
             }
+            Shows::Mails(shown, through) => {
+                out.write_all(&[4])?;
+                shown.encode(out)?;
+                put_place(out, *through)
+            }
         }
     }
 
@@ -1056,6 +1110,7 @@ impl Proof {
             1 => Shows::Graph(Paged::decode(reader)?),
             2 => Shows::Each(read_each(reader)?),
             3 => Shows::Newest(read_each(reader)?, read_clock(reader)?),
+            4 => Shows::Mails(Shown::decode(reader)?, read_place(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self {
@@ -1063,6 +1118,28 @@ impl Proof {
             roots,
             shows,
         })
+    }
+}
+
+/// Writes `0`, or `1` and the version, `u64`, and place, `u32`, of `id`.
+fn put_place(out: &mut (impl Write + ?Sized), id: Option<OutcallId>) -> io::Result<()> {
+    let Some((at, index)) = id.map(OutcallId::parts) else {
+        return out.write_all(&[0]);
+    };
+    out.write_all(&[1])?;
+    out.write_all(&at.get().to_le_bytes())?;
+    out.write_all(&index.to_le_bytes())
+}
+
+/// Reads what [`put_place`] wrote.
+fn read_place(reader: &mut Reader<'_>) -> Result<Option<OutcallId>, DecodeError> {
+    match reader.read::<u8>()? {
+        0 => Ok(None),
+        1 => {
+            let at = Version::new(reader.read()?);
+            Ok(Some(OutcallId::new(at, reader.read()?)))
+        }
+        other => Err(DecodeError::Tag(other)),
     }
 }
 
@@ -1098,7 +1175,9 @@ impl Proof {
     fn paged(&self) -> &Paged {
         match &self.shows {
             Shows::Graph(paged) => paged,
-            Shows::Leaves { .. } | Shows::Each(_) | Shows::Newest(..) => panic!("no pages"),
+            Shows::Leaves { .. } | Shows::Each(_) | Shows::Newest(..) | Shows::Mails(..) => {
+                panic!("no pages")
+            }
         }
     }
 
@@ -1106,7 +1185,9 @@ impl Proof {
     fn leaves_mut(&mut self) -> (&mut Shown, &mut Option<Reading>) {
         match &mut self.shows {
             Shows::Leaves { shown, reading } => (shown, reading),
-            Shows::Graph(_) | Shows::Each(_) | Shows::Newest(..) => panic!("no leaves"),
+            Shows::Graph(_) | Shows::Each(_) | Shows::Newest(..) | Shows::Mails(..) => {
+                panic!("no leaves")
+            }
         }
     }
 
@@ -1140,6 +1221,9 @@ pub enum Claim {
     Sent(BTreeSet<OutcallId>),
     /// What these messages, from other shards, came to: those it was brought.
     Taken(BTreeSet<MessageId>),
+    /// The first mails that the apps of the shard sent this daemon past an
+    /// outcall, or of all, and await answers to.
+    Mails(DaemonName, Option<OutcallId>),
     /// What a read of a vertex finds in the graph, at the newest version.
     Graph(GraphRead),
 }
@@ -1203,6 +1287,15 @@ impl Certified {
     pub fn claims_taken(&self, id: MessageId) -> bool {
         let root = self.certificate.applied().root();
         matches!(self.proof.taken(root, id), Ok(Some(_)))
+    }
+
+    /// Whether it says that the shard has mails for `daemon` past `after`,
+    /// before anything checked its certificate.
+    #[must_use]
+    pub fn claims_mails(&self, daemon: &DaemonName, after: Option<OutcallId>) -> bool {
+        let root = self.certificate.applied().root();
+        let mails = self.proof.mails(root, daemon, after);
+        mails.is_ok_and(|mails| !mails.is_empty())
     }
 
     /// Writes the proof, then the certificate.
@@ -1321,6 +1414,19 @@ impl Vouched<'_> {
     /// As [`Proof::sent`].
     pub fn sent(&self, id: OutcallId) -> Result<Option<Call>, Unproved> {
         self.proof.sent(self.root, id)
+    }
+
+    /// The first mails to `daemon` past `after`, as [`Proof::mails`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::mails`].
+    pub fn mails(
+        &self,
+        daemon: &DaemonName,
+        after: Option<OutcallId>,
+    ) -> Result<Vec<(OutcallId, Dispatch)>, Unproved> {
+        self.proof.mails(self.root, daemon, after)
     }
 
     /// What message `id` came to on the shard, as [`Proof::taken`].

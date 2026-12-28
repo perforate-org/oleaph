@@ -10,15 +10,16 @@ use oleaph_field::{FieldError, Fields, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
-    Earlier, FieldedState, Forgotten, Gathered, History, KvStateOn, Medium, MessageId, Noted,
+    DaemonName, Earlier, FieldedState, Forgotten, Gathered, History, Medium, MessageId, Noted,
     Notes, OutcallId, PagedError, Past, TxnId, Version, Versions, Window,
 };
 
 use super::olders::{Lost, Olders};
+use super::outgoing::{Outgoing, mail_in};
 use super::{
-    Clock, Outline, Proof, Reading, Roots, Shown, Shows, Summary, clock_span, cut, import_label,
-    key_label, marked, message_content, moment_content, moment_label, page_label, sent_label,
-    standing_content, taken_label, txn_label, window_labels,
+    Clock, Outline, Proof, Reading, Roots, Shown, Shows, Summary, bounds, clock_span, cut,
+    import_label, key_label, marked, message_content, moment_content, moment_label, page_label,
+    sent_label, standing_content, taken_label, txn_label, window_labels,
 };
 use crate::order::IngressId;
 use crate::replica::imports::{ImportId, Imports};
@@ -237,8 +238,7 @@ pub(super) const RECENT: usize = 32;
 pub(crate) struct StateTree {
     tree: Tree,
     graph: GraphRoots,
-    /// The messages sent that have a leaf.
-    sent: BTreeSet<OutcallId>,
+    outgoing: Outgoing,
     /// The older versions of the keys of [`Known::Unread`].
     olders: Olders,
     /// The trees of the last heights, oldest first.
@@ -347,16 +347,13 @@ impl StateTree {
         for (id, content) in taken {
             set(&mut batch, &taken_label(id), Some(content));
         }
-        let mut sent = BTreeSet::new();
-        for (id, content) in messages(kv) {
-            set(&mut batch, &sent_label(id), Some(content));
-            let _new = sent.insert(id);
-        }
+        let mut outgoing = Outgoing::default();
+        outgoing.follow(kv, |label, content| set(&mut batch, &label, content));
         drop(batch);
         Self {
             tree,
             graph: GraphRoots::of(state.graph()),
-            sent,
+            outgoing,
             olders: Olders::default(),
             recent: VecDeque::new(),
         }
@@ -466,11 +463,8 @@ impl StateTree {
             return Ok(None);
         }
         let cut = cut(kv, &kept.summary, window, at)?;
-        let (start, end) = window_labels(window, cut.as_deref());
-        let range = (
-            start.as_ref().map(Vec::as_slice),
-            end.as_ref().map(Vec::as_slice),
-        );
+        let labels = window_labels(window, cut.as_deref());
+        let range = bounds(&labels);
         let mut pasts = Vec::new();
         let content = |label: &[u8]| {
             let gone = |key: &[u8]| self.lost_since(height, key);
@@ -592,6 +586,31 @@ impl StateTree {
         ids: &BTreeSet<OutcallId>,
     ) -> Result<Option<Proof>, PagedError> {
         self.prove_each_back(height, sent_leaves(kv, ids))
+    }
+
+    /// [`StateTree::prove_mails`] against the tree of `height`, one of the
+    /// last it kept: unless it no longer keeps that tree, or one of them was
+    /// answered since.
+    ///
+    /// # Errors
+    ///
+    /// When a key beside them cannot be read.
+    pub(crate) fn prove_mails_back(
+        &self,
+        height: Height,
+        kv: &FieldedState,
+        wanted: (&DaemonName, Option<OutcallId>),
+    ) -> Result<Option<Proof>, PagedError> {
+        let Some(kept) = self.kept(height) else {
+            return Ok(None);
+        };
+        let (labels, through) = self.outgoing.first(kv, wanted, kept.summary.version());
+        let shown = self.show_back(kept, bounds(&labels), |label| Ok(mail_in(kv, label)))?;
+        Ok(shown.map(|shown| Proof {
+            summary: kept.summary.clone(),
+            roots: kept.roots(),
+            shows: Shows::Mails(shown, through),
+        }))
     }
 
     /// [`StateTree::prove_taken`] against the tree of `height`, one of the
@@ -781,19 +800,7 @@ impl StateTree {
         for (id, content) in taken {
             set(taken_label(id), content);
         }
-        // What an app asked for never changes: it is there until answered.
-        let mut answered = mem::take(&mut self.sent);
-        for (id, sent) in kv.outbox() {
-            if answered.remove(&id) {
-                let _new = self.sent.insert(id);
-            } else if let Some(content) = message_content(sent) {
-                set(sent_label(id), Some(content));
-                let _new = self.sent.insert(id);
-            }
-        }
-        for id in answered {
-            set(sent_label(id), None);
-        }
+        self.outgoing.follow(kv, set);
         let pages = pages.into_iter();
         written.extend(pages.map(|page| (page_label(page), receipts.digest(page))));
         written.sort_unstable();
@@ -905,7 +912,7 @@ impl StateTree {
         at: Version,
     ) -> Result<Proof, PagedError> {
         let cut = cut(kv, &summary, window, at)?;
-        let (start, end) = window_labels(window, cut.as_deref());
+        let labels = window_labels(window, cut.as_deref());
         let mut pasts = Vec::new();
         let then = summary.version();
         let content = |label: &[u8]| {
@@ -915,10 +922,7 @@ impl StateTree {
                 content
             }))
         };
-        let range = (
-            start.as_ref().map(Vec::as_slice),
-            end.as_ref().map(Vec::as_slice),
-        );
+        let range = bounds(&labels);
         let shown = self.show(kv, range, content)?;
         Ok(Proof {
             summary,
@@ -999,6 +1003,23 @@ impl StateTree {
         ids: &BTreeSet<OutcallId>,
     ) -> Result<Proof, PagedError> {
         self.prove_each((summary, kv), sent_leaves(kv, ids))
+    }
+
+    /// A proof of the first mails that the apps of the shard sent a daemon
+    /// past one, or of all, which await what came of them.
+    pub(crate) fn prove_mails(
+        &self,
+        summary: Summary,
+        kv: &FieldedState,
+        wanted: (&DaemonName, Option<OutcallId>),
+    ) -> Result<Proof, PagedError> {
+        let (labels, through) = self.outgoing.first(kv, wanted, summary.version());
+        let shown = self.show(kv, bounds(&labels), |label| Ok(mail_in(kv, label)))?;
+        Ok(Proof {
+            summary,
+            roots: self.roots(),
+            shows: Shows::Mails(shown, through),
+        })
     }
 
     /// A proof of what messages `came` to, each as its leaf holds it.
@@ -1097,13 +1118,6 @@ impl<'f> Opening<'f> {
     fn shown(self, witness: Option<Witness>) -> Result<Option<Witness>, PagedError> {
         self.failed.map_or(Ok(witness), |error| Err(error.into()))
     }
-}
-
-/// The messages the apps of `kv` sent and await the replies to: the
-/// content of the leaf of each.
-fn messages<M: Medium>(kv: &KvStateOn<M>) -> impl Iterator<Item = (OutcallId, Vec<u8>)> {
-    kv.outbox()
-        .filter_map(|(id, sent)| Some((id, message_content(sent)?)))
 }
 
 /// The leaves of the messages of `ids` that apps of `kv` sent and await

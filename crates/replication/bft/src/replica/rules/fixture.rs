@@ -112,11 +112,16 @@ impl Interpret for Shop {
                 let method = oleaph_storage::Method::Get;
                 Recipient::Web(Request::new(method, "https://example.com/", 100))
             }
-            // To a daemon, for as many milliseconds as it is told.
+            // To a daemon, for as many milliseconds as it is told, with as
+            // many bytes.
             Some(b"mail") => {
-                let (daemon, millis) = text.split_once(' ').unwrap();
+                let mut words = text.split(' ');
+                let daemon = words.next().unwrap();
+                let millis = words.next().map_or(0, |millis| millis.parse().unwrap());
+                let body = words.next().map_or(0, |bytes| bytes.parse().unwrap());
                 let request = Request::new(oleaph_storage::Method::Get, "/", 100);
-                let life = Duration::from_millis(millis.parse().unwrap());
+                let request = request.with_body(vec![b'.'; body]);
+                let life = Duration::from_millis(millis);
                 Recipient::Daemon(Mail::new(daemon.parse().unwrap(), request).within(life))
             }
             Some(b"tells") => {

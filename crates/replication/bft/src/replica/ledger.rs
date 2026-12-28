@@ -1123,6 +1123,10 @@ impl Ledger {
                 self.tree
                     .prove_taken(self.summary(), self.state.kv(), came)?
             }
+            Claim::Mails(daemon, after) => {
+                let (kv, wanted) = (self.state.kv(), (daemon, *after));
+                self.tree.prove_mails(self.summary(), kv, wanted)?
+            }
             Claim::Graph(read) => self
                 .tree
                 .prove_graph(self.summary(), self.state.graph(), read),
@@ -1174,6 +1178,9 @@ impl Ledger {
             Claim::Taken(ids) => {
                 let came = self.came_to(ids);
                 self.tree.prove_taken_back(height, came)?
+            }
+            Claim::Mails(daemon, after) => {
+                self.tree.prove_mails_back(height, kv, (daemon, *after))?
             }
             Claim::Receipt(..) | Claim::Graph(_) => None,
         })
