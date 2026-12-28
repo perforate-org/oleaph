@@ -692,6 +692,37 @@ jobs:
     if: needs.changes.outputs.specs == 'true'
     uses: ./.github/workflows/quint-verify.yml
 
+  # When the merge queue drops a group and builds its pull requests again
+  # behind another, the runs of the old group go on, and hold runners that the
+  # new one waits for. The first run to get here cancels those whose branch the
+  # queue deleted. `all checks` does not wait for it.
+  dropped-groups:
+    name: cancel the runs of dropped merge groups
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # The runs first: the queue makes a group's branch before its run.
+          runs="$(for status in in_progress queued pending; do
+            gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=merge_group&status=$status&per_page=100" \
+              --jq '.workflow_runs[] | "\(.id) \(.head_branch)"'
+          done | sort -u)"
+          branches="$(gh api "repos/$REPO/git/matching-refs/heads/gh-readonly-queue" \
+            --jq '.[].ref | ltrimstr("refs/heads/")')"
+          while read -r run branch; do
+            if [ -n "$run" ] && ! grep -qxF "$branch" <<< "$branches"; then
+              echo "$branch is gone: cancel $run"
+              gh api -X POST "repos/$REPO/actions/runs/$run/cancel" || true
+            fi
+          done <<< "$runs"
+
   # The one check main requires: every job above passed or did not need to
   # run. The merge queue leaves some out, which the pull request passed.
   all:
