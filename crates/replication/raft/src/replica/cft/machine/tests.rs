@@ -153,6 +153,9 @@ fn the_keys_that_tell_of_words_are_looked_for_past_the_others() {
     let spans = Spans::from(&between);
     let handed = |state: &_| super::keys_in(state, &spans, Following::Words);
     assert_eq!(machine.read(handed).unwrap(), within);
+    let one = machine.read(|state: &_| super::words_in(state, &Span::FULL, 1).unwrap());
+    let begun = vec![0xFF, 0, 1, 0, 0, b'W'];
+    assert_eq!((one.keys, one.next), (Vec::new(), Some(begun)), "one look");
     for most in 1..9 {
         let (mut found, mut span) = (Vec::new(), Span::FULL);
         for _ in 0..20 {
