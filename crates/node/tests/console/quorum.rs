@@ -26,6 +26,10 @@ fn a_node_whose_quorum_is_gone_answers_its_console_and_quits() {
     let _status = gone.node.wait().unwrap();
     let written = left.ask("put a 2", 1);
     assert!(written.starts_with("error"), "no quorum: {written}");
+    // By now it knows no leader of the shard, nor of the meta shard. To wait
+    // out an election for each is longer than `ask` allows.
+    let written = left.ask("put a 3", 1);
+    assert!(written.starts_with("error"), "no quorum: {written}");
     assert!(left.ask("help", 1).starts_with("commands:"), "it answers");
     assert!(left.quit().is_empty(), "nothing more");
 }
