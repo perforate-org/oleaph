@@ -368,6 +368,30 @@ jobs:
           AEL_NO_DAEMON: "1"
         run: ael diff --base "$AEL_BASE" HEAD >> "$GITHUB_STEP_SUMMARY"
 
+  promises:
+    name: what the docs promise
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: duvet
+        run: echo "version=$(cat .duvet/version)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.duvet
+          key: duvet-${{ runner.os }}-${{ steps.duvet.outputs.version }}
+      - name: Install Duvet
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.duvet.outputs.version }}
+          # The lints are for this repository's code.
+          RUSTFLAGS: ""
+        run: cargo install --locked --root ~/.duvet "duvet@$VERSION"
+      - run: PATH="$HOME/.duvet/bin:$PATH" docs/check.sh
+
   kani:
     name: kani proofs
     if: github.event_name != 'merge_group'
@@ -747,6 +771,7 @@ jobs:
       - deslop
       - qlty
       - ael
+      - promises
       - kani
       - quint-parts
       - quint

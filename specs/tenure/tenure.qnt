@@ -330,6 +330,13 @@ module tenures {
   // Safety
   // ------------------------------------------------------------------
 
+  //= docs/bft.md#start-a-committee
+  //# A node makes a new vote key for each epoch of each shard and deletes the
+  //# last one, so that whoever breaks into it later cannot sign a false history
+  //# in the name of an earlier committee.
+  //= docs/bft.md#read-and-write
+  //# It starts from the first committee in the charter, and follows the changes
+  //# that each committee signed over to the next.
   /// Nobody is ever shown that an epoch ended with a change its committee
   /// did not make: neither one it consented to, nor (`Map()`) any other.
   val oneLine: bool = epochs.forall(e =>
@@ -359,6 +366,10 @@ module tenures {
   /// one is honest.
   val vouched: bool = trusting implies lost(client.epoch).size() <= F
 
+  //= docs/bft.md#start-a-committee
+  //# A node makes a new vote key for each epoch of each shard and deletes the
+  //# last one, so that whoever breaks into it later cannot sign a false history
+  //# in the name of an earlier committee.
   /// A quorum of an epoch, however long ago it ended, has an honest member
   /// whose key the thief does not have: whoever cannot tell whether a
   /// committee sits still, as another shard's ledger or a member that lags,
