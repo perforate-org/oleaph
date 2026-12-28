@@ -52,18 +52,22 @@ impl Spare {
         }
     }
 
-    /// Hands over the leaves of the subtree `twig`, if it has just those.
-    fn take(&mut self, twig: &Twig) -> Option<Spooled> {
-        let is_it = self.held.get(twig.first())?.0 == *twig;
-        let taken = is_it.then(|| self.held.remove(twig.first()));
-        taken.flatten().map(|(_, leaves)| leaves)
+    /// Hands over what makes the subtree `twig`, side by side, if it has all
+    /// of it.
+    fn take(&mut self, twig: &Twig) -> Option<Vec<(Twig, Spooled)>> {
+        let held: Vec<Twig> = self.within(twig).cloned().collect();
+        if Twig::root(&held) != Some(twig.hash()) {
+            return None;
+        }
+        let taken = held.iter().map(|held| self.held.remove(held.first()));
+        taken.collect()
     }
 
-    /// The hashes of what it has where `twig` lies.
-    fn tips(&self, twig: &Twig) -> impl Iterator<Item = Digest> + '_ {
+    /// What it has where `twig` lies, in order.
+    fn within(&self, twig: &Twig) -> impl Iterator<Item = &Twig> {
         let ends = (Bound::Included(twig.first()), Bound::Included(twig.last()));
-        let within = self.held.range::<[u8], _>(ends);
-        within.map(|(_, (held, _))| held.hash())
+        let held = self.held.range::<[u8], _>(ends);
+        held.map(|(_, (held, _))| held)
     }
 }
 
@@ -105,18 +109,20 @@ impl Keys {
     /// Has the subtree `twig` at `way` as `own` does, or as what it took
     /// before, or else wants it.
     fn want(&mut self, way: Path, twig: Twig, own: &impl Owns) {
-        let found = if own.holds(&twig) {
-            Found::Own(twig)
-        } else if let Some(leaves) = self.spare.take(&twig) {
-            Found::Taken(twig, leaves)
+        if own.holds(&twig) {
+            let _new = self.found.insert(way, Found::Own(twig));
+        } else if let Some(taken) = self.spare.take(&twig) {
+            let (twigs, leaves): (Vec<_>, Vec<_>) = taken.into_iter().unzip();
+            let ways = below(&twigs);
+            for ((part, held), on) in twigs.into_iter().zip(leaves).zip(&ways) {
+                let _new = self.found.insert(way.then(on), Found::Taken(part, held));
+            }
         } else {
-            let tips = own.tips(&twig).into_iter().chain(self.spare.tips(&twig));
-            let tips = Tips::of(tips);
+            let spare = self.spare.within(&twig).map(Twig::hash);
+            let tips = Tips::of(own.tips(&twig).into_iter().chain(spare));
             let hash = twig.hash();
             let _new = self.wanted.insert(way, Wanted { hash, tips });
-            return;
-        };
-        let _new = self.found.insert(way, found);
+        }
     }
 
     /// The ways to the subtrees to ask for, and what it has of each.
@@ -141,8 +147,7 @@ impl Keys {
             return false;
         }
         let _found = self.wanted.remove(way);
-        let ways = Twig::unfold(&twigs).map_or_else(|| vec![Path::TOP], |(_, ways)| ways);
-        for ((twig, leaves), below) in pieces.into_iter().zip(&ways) {
+        for ((twig, leaves), below) in pieces.into_iter().zip(&below(&twigs)) {
             let way = way.then(below);
             if let Some(leaves) = leaves {
                 let taken = Found::Taken(twig, self.spare.spool.keep(leaves));
@@ -185,6 +190,12 @@ impl Keys {
         self.spare.held.extend(taken);
         self.spare
     }
+}
+
+/// The way to each of `twigs`, side by side, from the top of the subtree they
+/// make.
+fn below(twigs: &[Twig]) -> Vec<Path> {
+    Twig::unfold(twigs).map_or_else(|| vec![Path::TOP], |(_, ways)| ways)
 }
 
 /// `portions` as small subtrees, side by side, each with its leaves if they
@@ -760,6 +771,13 @@ mod tests {
             })
             .sum();
         assert!((22..=22 * RUN).contains(&taken), "{taken}");
+        // For the same state again it need not ask for any key.
+        let mut same = taking(&last, Spare::default());
+        assert_eq!(take(&mut same, &later, &none), last.len());
+        let mut top = taking(&last, same.into_spare());
+        assert_eq!(top.asks(&[NodeId::new(1)]).len(), 1, "the top alone");
+        top.again();
+        assert_eq!(take(&mut top, &later, &none), 0);
         // One without any keys takes them all.
         let mut fresh = taking(&last, Spare::default());
         assert_eq!(take(&mut fresh, &later, &none), last.len());

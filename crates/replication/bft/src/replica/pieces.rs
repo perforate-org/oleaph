@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Path, Twig, cut};
-use oleaph_storage::{Fielded, PagedError, StateLeaves, Stock};
+use oleaph_storage::{PagedError, StateLeaves, Stock};
 
 use crate::checkpoint::{ChunkHash, Tips};
 use crate::wire::{put_count, read_count};
@@ -306,19 +306,29 @@ impl Larder {
             [twig] => twig,
             twigs => return Ok(Some(by_hash(twigs))),
         };
-        let leaves = self.stock.leaves(twig.first(), twig.last())?;
+        let leaves = self.stock.digests(twig.first(), twig.last())?;
         let (leaves, rest) = rest.follow(&leaves, |(label, _)| label);
         if !rest.is_done() || leaves.is_empty() {
             return Ok(None);
         }
-        let portions = portions(leaves, tips);
-        let sent = portions.iter().filter_map(|portion| match portion {
-            Portion::Twig(_) => None,
-            Portion::Leaves(whole) => Some(whole),
-        });
-        let sizes = sent.flatten().map(|(_, content)| content.len());
-        if leaves.len() > 1 && sizes.sum::<usize>() > LOAD {
-            return Ok(Some(by_hash(&singles(leaves))));
+        let each = singles(leaves);
+        let (mut portions, mut size) = (Vec::new(), 0_usize);
+        for (run, held) in runs(&each, tips) {
+            let Some((first, last)) = run.first().zip(run.last()) else {
+                continue;
+            };
+            if let Some(held) = held {
+                portions.push(Portion::Twig(held));
+                continue;
+            }
+            let own = self.stock.leaves(first.first(), last.last())?;
+            size = own.iter().fold(size, |size, (_, content)| {
+                size.saturating_add(content.len())
+            });
+            if each.len() > 1 && size > LOAD {
+                return Ok(Some(by_hash(&each)));
+            }
+            portions.push(Portion::Leaves(own));
         }
         Ok(Some(portions))
     }
@@ -330,27 +340,26 @@ fn by_hash(twigs: &[Twig]) -> Vec<Portion> {
     bundled.map(Portion::Twig).collect()
 }
 
-/// Each of `leaves` as a subtree.
-fn singles(leaves: &[(Vec<u8>, Vec<u8>)]) -> Vec<Twig> {
-    let each = leaves.chunks(1);
-    each.filter_map(|leaf| Twig::over(leaf, Fielded::named))
+/// Each of `leaves`, a label with the digest of its content, as a subtree.
+fn singles(leaves: &[(Vec<u8>, Digest)]) -> Vec<Twig> {
+    let each = leaves.iter();
+    each.filter_map(|(label, digest)| Twig::over(&[(label, digest.as_bytes())], |_| Some(*digest)))
         .collect()
 }
 
-/// The subtree over `leaves`, all of it, in as few portions as there can be
-/// where those that `tips` hold go by their hash.
-fn portions(leaves: &[(Vec<u8>, Vec<u8>)], tips: &Tips) -> Vec<Portion> {
-    let whole = || vec![Portion::Leaves(leaves.to_vec())];
+/// The subtree over `each`, all of its leaves, cut into as few as there can
+/// be where those that `tips` hold are apart: each of these comes with what
+/// it is.
+fn runs<'t>(each: &'t [Twig], tips: &Tips) -> Vec<(&'t [Twig], Option<Twig>)> {
     if tips.is_empty() {
-        return whole();
+        return vec![(each, None)];
     }
-    let each = singles(leaves);
     let over = |run: &[Twig]| Twig::bundle(run, 1).pop();
     // Not all of it, which the asker lacks, whatever its hash starts with.
     let is_held = |run: &[Twig]| {
         run.len() < each.len() && over(run).is_some_and(|twig| tips.hold(twig.hash()))
     };
-    let small = cut(&each, Twig::first, is_held).into_iter();
+    let small = cut(each, Twig::first, is_held).into_iter();
     let held: BTreeMap<&[u8], Twig> = small
         .filter(|run| is_held(run))
         .filter_map(|run| Some((run.first()?.first(), over(run)?)))
@@ -361,19 +370,12 @@ fn portions(leaves: &[(Vec<u8>, Vec<u8>)], tips: &Tips) -> Vec<Portion> {
         let mut inside = held.range::<[u8], _>((Bound::Included(from), Bound::Included(to)));
         inside.next().map(|(_, twig)| twig)
     };
-    let is_portion = |run: &[Twig]| {
+    let is_apart = |run: &[Twig]| {
         let ends = run.first().map(Twig::first).zip(run.last().map(Twig::last));
         within(run).is_none_or(|twig| Some((twig.first(), twig.last())) == ends)
     };
-    let mut rest = leaves;
-    let runs = cut(&each, Twig::first, is_portion).into_iter();
-    runs.filter_map(|run| {
-        let (own, after) = rest.split_at_checked(run.len())?;
-        rest = after;
-        let portion = within(run).cloned().map(Portion::Twig);
-        Some(portion.unwrap_or_else(|| Portion::Leaves(own.to_vec())))
-    })
-    .collect()
+    let runs = cut(each, Twig::first, is_apart).into_iter();
+    runs.map(|run| (run, within(run).cloned())).collect()
 }
 
 #[cfg(test)]

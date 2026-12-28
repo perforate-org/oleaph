@@ -134,7 +134,7 @@ impl Merging {
             plots: Vec::new(),
         };
         let mut changes = changes.into_iter().peekable();
-        let kept = Leaves::new(anew, Order::Ascending, Bound::Unbounded);
+        let kept = Leaves::new(anew, (Order::Ascending, Bound::Unbounded), Strip::leaves);
         for leaf in kept.chain(across.into_iter().map(Ok)) {
             let (key, content) = leaf?;
             while let Some((new, held)) = changes.next_if(|(changed, _)| *changed < key) {
