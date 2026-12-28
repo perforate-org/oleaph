@@ -1,0 +1,43 @@
+# What docs/app-data.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/app-data.md#what-an-app-keeps"
+quote = "Everything a call writes applies together, or not at all when it fails."
+
+[[spec]]
+target = "docs/app-data.md#what-an-app-keeps"
+quote = "both lay it out in the same bytes"
+
+[[spec]]
+target = "docs/app-data.md#map"
+quote = "A map is sorted by its keys, so it also gives its two ends and clears a part of itself"
+
+[[spec]]
+target = "docs/app-data.md#many-entries-at-once-in-javascript"
+quote = "`getMany` and `putMany` do in one step what `get` and `put` would do once for each entry."
+
+[[spec]]
+target = "docs/app-data.md#many-entries-at-once-in-javascript"
+quote = "For a thousand entries they take about half the time"
+
+[[todo]]
+target = "docs/app-data.md#many-entries-at-once-in-javascript"
+quote = "For a thousand entries they take about half the time"
+reason = "It was measured by hand, and no benchmark that runs again does."
+
+[[spec]]
+target = "docs/app-data.md#values-that-expire"
+quote = "After that time the key holds nothing"
+
+[[spec]]
+target = "docs/app-data.md#set"
+quote = "each post has a set of its own"
+
+[[spec]]
+target = "docs/app-data.md#a-type-of-your-own"
+quote = "Two types never share a key, whatever they are called."
+
+[[spec]]
+target = "docs/app-data.md#test-without-a-node"
+quote = "Its clock stands still until the test moves it"

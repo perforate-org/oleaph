@@ -187,6 +187,9 @@ mod tests {
         more.last().unwrap()
     }
 
+    //= docs/protection.md#memory-for-requests
+    //# **Who holds much leaves as much again.** Those from one address or
+    //# network hold at most half of what is left
     #[test]
     fn whoever_holds_much_leaves_as_much_again() {
         let store = Store::of(900);
@@ -211,6 +214,9 @@ mod tests {
         assert!(store.0.lock().taken.is_empty());
     }
 
+    //= docs/protection.md#memory-for-requests
+    //# Those from the same machine as the node, as behind a proxy, together
+    //# hold at most half of it all.
     #[test]
     fn this_machine_may_hold_half() {
         let store = Store::of(900);
@@ -231,6 +237,9 @@ mod tests {
         assert!(Load::from(None).hold(451).is_err());
     }
 
+    //= docs/protection.md#memory-for-requests
+    //# It may stop for 60 seconds, and what comes buys time at the pace of
+    //# 4 KiB a second.
     #[test]
     fn only_what_keeps_coming_is_waited_for() {
         let second = Duration::from_secs(1);

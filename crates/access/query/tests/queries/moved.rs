@@ -141,6 +141,8 @@ fn run(seed: u64) {
     });
 }
 
+//= docs/queries.md#where-to-ask-from
+//# Every query answers as of one moment, whichever shards hold what it reads.
 #[test]
 fn an_answer_is_of_one_moment_while_partitions_move() {
     for seed in 1..=4 {

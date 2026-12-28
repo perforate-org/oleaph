@@ -62,6 +62,9 @@ impl Taken {
 mod tests {
     use super::Network;
 
+    //= docs/protection.md#connections
+    //# An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of
+    //# those connections: 32 at least and 1,024 at most.
     #[test]
     fn those_of_one_network_are_from_one_place() {
         let network = |address: &str| Network::of(address.parse().unwrap());

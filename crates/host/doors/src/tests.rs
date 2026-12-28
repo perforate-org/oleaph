@@ -129,6 +129,10 @@ async fn a_visitor_that_stays_is_let_go() {
     );
 }
 
+//= docs/protection.md#memory-for-requests
+//# **A client that is refused while it is still sending** may go on for up
+//# to 30 seconds, of which the node keeps nothing, so that it gets to read
+//# the answer.
 #[tokio::test(start_paused = true)]
 async fn a_visitor_that_goes_on_and_on_is_let_go() {
     let door = door(&Room::of(9)).await;
@@ -174,6 +178,8 @@ async fn a_guest_is_of_the_network_whose_place_it_took() {
     assert_eq!(guest.network(), network);
 }
 
+//= docs/protection.md#connections
+//# **Clients that stand still are let go.**
 #[tokio::test(start_paused = true)]
 async fn a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up() {
     let door = door(&Room::of(9)).await;

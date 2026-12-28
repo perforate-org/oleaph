@@ -356,6 +356,8 @@ module snapshot {
   val passed: Set[int] =
     0.to(Latest).filter(at => Shards.forall(s => shards.get(s).clock > at))
 
+  //= docs/backup.md#backup-and-restore
+  //# you can start a new cluster as things were at any moment it covers
   /// A cluster restored to a moment every shard's clock went past holds
   /// the state of that order at the moment.
   val restores: bool = passed.forall(asked => {
