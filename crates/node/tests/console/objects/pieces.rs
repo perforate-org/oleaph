@@ -88,30 +88,24 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     // The replicas have the whole too when the put did not know the keepers
     // yet, or took long. Those that found nothing to do before look again in
     // an hour, or as they start.
-    let mut is_alone = false;
-    for _ in 0..5 {
-        for (id, count) in (1..).zip(spread(&dirs).into_iter().flatten()) {
-            match id {
-                _ if count == 1 => {}
-                1 => {
-                    assert!(first.quit().is_empty(), "nothing more");
-                    (first, addr) = answering(&node(1), &[&offer[..], &archived].concat());
-                }
-                _ => {
-                    assert!(others.remove(id - 2).quit().is_empty(), "nothing more");
-                    others.insert(id - 2, other(id));
-                }
+    for (id, count) in (1..).zip(spread(&dirs).into_iter().flatten()) {
+        match id {
+            _ if count == 1 => {}
+            1 => {
+                assert!(first.quit().is_empty(), "nothing more");
+                (first, addr) = answering(&node(1), &[&offer[..], &archived].concat());
+            }
+            _ => {
+                assert!(others.remove(id - 2).quit().is_empty(), "nothing more");
+                others.insert(id - 2, other(id));
             }
         }
-        // One that could not reach all the others, as they start too, looks
-        // again in 10 seconds. It has 15.
-        is_alone = first.rounds_within("follow", 150, |_| {
-            spread(&dirs).is_some_and(|counts| counts.iter().all(|count| *count == 1))
-        });
-        if is_alone {
-            break;
-        }
     }
+    // Once is enough: one that could not reach all the others, as they start
+    // too, looks again in 10 seconds.
+    let is_alone = first.rounds_until("follow", |_| {
+        spread(&dirs).is_some_and(|counts| counts.iter().all(|count| *count == 1))
+    });
     let kept: Vec<Vec<PathBuf>> = dirs.iter().map(|dir| files(&dir.join("chunks"))).collect();
     assert!(is_alone, "and no more: {kept:?}");
 
