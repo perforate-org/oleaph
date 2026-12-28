@@ -175,7 +175,7 @@ mod tests {
     use wasmtime_wasi::cli::IsTerminal as _;
     use wasmtime_wasi::p2::OutputStream as _;
 
-    use super::{AT_ONCE, AT_ONCE_THEN, FREELY, MOST_HELD, Printed, Printer, Stream};
+    use super::{MOST_HELD, Printed, Printer, Stream};
 
     fn said(lines: &Lines) -> Vec<(Level, String)> {
         let lines = lines.iter();
@@ -226,13 +226,14 @@ mod tests {
         assert_eq!(held.last(), Some(&b'y'));
     }
 
+    /// In numbers, since every replica must permit the same.
     #[test]
     fn a_call_that_prints_much_prints_in_small_pieces_from_then_on() {
         let printed = Printed::default();
         let (mut out, mut err) = (printed.on(Stream::Out), printed.on(Stream::Err));
-        write(&mut out, &"x".repeat(FREELY - 1));
-        assert_eq!(err.check_write().unwrap(), AT_ONCE);
+        write(&mut out, &"x".repeat((1 << 20) - 1));
+        assert_eq!(err.check_write().unwrap(), 65_536);
         write(&mut err, "y");
-        assert_eq!(out.check_write().unwrap(), AT_ONCE_THEN);
+        assert_eq!(out.check_write().unwrap(), 1_024);
     }
 }
