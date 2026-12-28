@@ -6,8 +6,7 @@ use oleaph_raft::Backup;
 use oleaph_shard::ShardId;
 use oleaph_storage::Digest;
 
-use super::apps::WEB_GUEST;
-use super::{Console, ask_for};
+use super::{Console, WEB_GUEST, ask_for};
 
 /// Whether the meta shard of `console`'s cluster has the body of `digest`, by
 /// a backup it writes in a new directory in `backups`.

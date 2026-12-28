@@ -45,7 +45,7 @@ const LEFT_END: &[u8] = b"left0";
 pub enum Archived {
     /// There is no archive.
     Nowhere,
-    /// Every shard's last image there was taken after this moment, by any
+    /// An image of every shard there was taken after this moment, by any
     /// node's clock; `None` when a shard has none yet.
     Since(Option<Deadline>),
 }

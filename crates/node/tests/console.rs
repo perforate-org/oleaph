@@ -20,8 +20,6 @@ mod browser;
 mod daemon;
 #[path = "console/apps/deploying.rs"]
 mod deploying;
-#[path = "console/apps/disuse.rs"]
-mod disuse;
 #[path = "console/doors/edge.rs"]
 mod edge;
 #[path = "../../search/follow/tests/postgres/server.rs"]

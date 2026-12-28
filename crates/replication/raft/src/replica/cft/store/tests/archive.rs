@@ -565,19 +565,24 @@ fn an_archive_tells_what_the_meta_shard_had_and_what_its_bases_are_after() {
         let archive = Archive::new(root.path().join("archive"));
         let posts = Posts::default();
         let stores = trailing(&root, &posts, &[1], 1 << 20);
-        let grounded = |shards: &[ShardId]| archive.grounded(shards.iter().copied()).unwrap();
+        let grounded = |shards: &[ShardId], minutes| {
+            let now = Deadline::from_millis(minutes * minute);
+            archive.grounded(shards.iter().copied(), now).unwrap()
+        };
         let both = [ShardId::META, ShardId::FIRST];
         at(100 * minute);
         stores[0].found([(id(1), peer(1))]).unwrap();
-        assert_eq!(grounded(&both), None, "nothing sent");
+        assert_eq!(grounded(&both, 900), None, "nothing sent");
         for (millis, value) in [(101, "one"), (105, "two"), (140, "three")] {
             at(millis * minute);
             put(&stores, ShardId::META, "a", value).await;
             let _bases = round(&stores, &archive, millis * minute + 1).await;
         }
         let since = Deadline::from_millis(91 * minute + 1);
-        assert_eq!(grounded(&both), Some(since));
-        assert_eq!(grounded(&[ShardId::FIRST, ShardId::new(9)]), None);
+        assert_eq!(grounded(&both, 900), Some(since));
+        assert_eq!(grounded(&both, 122), Some(since));
+        assert_eq!(grounded(&both, 121), None, "one goes back to before it yet");
+        assert_eq!(grounded(&[ShardId::FIRST, ShardId::new(9)], 900), None);
         for (minutes, expected) in [
             (80, None),
             (92, Some("one")),
