@@ -6,8 +6,8 @@ import { IconButton } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { about, clock } from "@/features/spaces";
-import { choose, leave, type Page, page, session, sidebarOpen, space, spaces, turnTo } from "@/features/state";
-import { Icon, type IconSource } from "@/lib/ui/icons";
+import { app, choose, has, leave, type Page, page, session, sidebarOpen, space, spaces, turnTo } from "@/features/state";
+import { ChevronRight, Icon, type IconSource } from "@/lib/ui/icons";
 import { colors } from "@/lib/ui/theme";
 import * as glyphs from "./icons";
 import { Mark, Small } from "./parts";
@@ -94,12 +94,20 @@ function Operator() {
 const PLACES: { readonly [page in Page]: { readonly title: string; readonly icon: IconSource } } = {
   overview: { title: "Overview", icon: glyphs.grid },
   committee: { title: "Committee", icon: glyphs.people },
+  apps: { title: "Apps", icon: glyphs.boxes },
+  link: { title: "Link repository", icon: glyphs.boxes },
   nodes: { title: "Nodes", icon: glyphs.server },
   shards: { title: "Shards", icon: glyphs.columns },
 };
 
+/** The page that another is reached from, if the sidebar does not have it. */
+const PARENTS: { readonly [page in Page]?: Page } = { link: "apps" };
+
+/** What the sidebar has of a space: some of it only of one kind. */
+const OF_SPACE = ["overview", "committee", "apps"] as const;
+
 function PlaceLink(props: { to: Page }) {
-  const shown = () => page() === props.to;
+  const shown = () => page() === props.to || PARENTS[page()] === props.to;
   const place = PLACES[props.to];
   return (
     <View
@@ -137,7 +145,7 @@ function SidebarBody() {
         <SpaceSwitch />
       </View>
       <Scroll class="min-h-0 flex-1">
-        <Places title="Space" of={space()?.assurance === "bft" ? ["overview", "committee"] : ["overview"]} />
+        <Places title="Space" of={OF_SPACE.filter((to) => has(space(), to))} />
         <Places title="Cluster" of={["nodes", "shards"]} />
       </Scroll>
       <View class="p-2">
@@ -164,9 +172,45 @@ function Teller() {
     return now.state === "in" && now.away !== null;
   };
   return (
-    <View class="ml-auto flex-row items-center gap-2">
+    <View class="ml-auto shrink-0 flex-row items-center gap-2">
       <Mark tone={away() ? "bad" : "ok"} />
       <Small>{told()}</Small>
+    </View>
+  );
+}
+
+/** A page above the one that is shown. A phone has room for the nearest only. */
+function Above(props: { children: string; onPress: () => void; class?: string }) {
+  return (
+    <View class={`min-w-0 flex-row items-center gap-1.5 ${props.class ?? ""}`}>
+      <View
+        role="link"
+        accessibilityLabel={`Back to ${props.children}`}
+        onPress={props.onPress}
+        class="min-w-0 rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <Text class="truncate text-[14px] leading-[20px] text-muted-foreground hover:text-foreground">{props.children}</Text>
+      </View>
+      <Icon icon={ChevronRight} size={14} tint={colors.mutedForeground} />
+    </View>
+  );
+}
+
+/** Where the page stands: those above it, and its own name. */
+function Path() {
+  const inside = () => page() === "link" || (page() === "apps" && app() !== null);
+  const name = () => (page() === "apps" ? app() : null) ?? PLACES[page()].title;
+  return (
+    <View web={{ element: "nav" }} accessibilityLabel="Path" class="min-w-0 flex-row items-center gap-1.5">
+      <If when={inside()}>
+        <Above onPress={() => turnTo("apps")} class={page() === "link" && app() !== null ? "max-md:hidden" : ""}>
+          Apps
+        </Above>
+      </If>
+      <If when={page() === "link" ? app() : null}>
+        {(linked) => <Above onPress={() => turnTo("apps", linked())}>{linked()}</Above>}
+      </If>
+      <Text class="truncate text-[14px] leading-[20px] font-medium text-foreground">{name()}</Text>
     </View>
   );
 }
@@ -177,7 +221,7 @@ function TopBar() {
       <View class="md:hidden">
         <IconButton accessibilityLabel="Open the menu" icon={glyphs.panel} onPress={() => sidebarOpen.set(true)} />
       </View>
-      <Text class="text-[14px] leading-[20px] font-medium text-foreground">{PLACES[page()].title}</Text>
+      <Path />
       <Teller />
     </View>
   );

@@ -1,6 +1,6 @@
 //! Spaces made from the console: the meta shard records the space
-//! and its first shard, and this node starts that shard on the meta
-//! shard's voters.
+//! and its first shard, and the nodes where the shard fits best start
+//! it.
 //!
 //! A Byzantine fault tolerant space is made by its committee's
 //! charter instead, which the node records in the meta shard with
@@ -15,10 +15,10 @@
 //! time, with [`Placing`].
 //!
 //! The meta shard takes the space's id and its first shard's id in
-//! one transaction, which also records the shard on the voters, so that
-//! clients route to it at once. This node then seeds its own replica of
-//! the shard with that membership; it campaigns, and the other voters
-//! receive the shard from it as it leads.
+//! one transaction, which also records the shard on its voters, so that
+//! clients route to it at once. The first of them then seeds its own
+//! replica of the shard with that membership; it campaigns, and the other
+//! voters receive the shard from it as it leads.
 //!
 //! The region's operator, whose node signs with its caller key, moves
 //! spans of a crash fault tolerant space's keys from the console, a
@@ -73,13 +73,15 @@ use oleaph_meta::{
     Flow, Flushing, Meta, MetaError, Moves, Noted, Operating, Ordered, Registry, Space, SpaceName,
     Stage, Unhanded, Unordered,
 };
-use oleaph_net::{Inbox, Quic, Replica, Store, Wall};
+use oleaph_net::{Founding, Inbox, Quic, Replica, Store, Wall};
 use oleaph_objects::{Following, Refused};
 use oleaph_raft::{Flush, NodeId, Peer, Protection};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Footprint, Restrata, Span, Spans};
 
 use oleaph_join::Anchors;
+
+use crate::chores::balance::homes::{self, Unchanged};
 
 /// Why a space was not made, or not started.
 #[derive(Debug, thiserror::Error)]
@@ -88,10 +90,6 @@ pub enum Uncreated {
     /// The node holds no replica of the meta shard to find its leader by.
     #[error("this node holds no replica of the meta shard")]
     NoMeta,
-    /// The node does not vote in the meta shard, so it would not be a
-    /// voter of the new shard either, and could not start it.
-    #[error("this node does not vote in the meta shard")]
-    NotVoter,
     /// A Byzantine fault tolerant space is made by its committee's
     /// charter, not from the console.
     #[error("a bft space is made by its committee's charter: `space <id> <name>`")]
@@ -106,18 +104,18 @@ pub enum Uncreated {
     #[error(transparent)]
     Meta(#[from] MetaError),
     /// The meta shard recorded the space, but its first shard did not
-    /// start on this node.
-    #[error("{shard} is recorded, but did not start: {error}")]
+    /// start yet: the leader of the meta shard has it started.
+    #[error("{shard} is recorded, but did not start yet: {error}")]
     Unstarted {
         /// The shard.
         shard: Shard,
         /// Why.
-        error: Box<oleaph_raft::Error>,
+        error: Box<Unchanged>,
     },
 }
 
 /// Makes a space called `name`, kept as `assurance` says, and starts
-/// its first shard on the meta shard's voters, this node among them.
+/// its first shard on the nodes where it fits best ([`homes::founders`]).
 /// Returns that shard.
 ///
 /// # Errors
@@ -132,18 +130,16 @@ pub async fn create(
     if assurance != Assurance::Cft {
         return Err(Uncreated::Chartered);
     }
-    let meta = inbox.replica(ShardId::META).ok_or(Uncreated::NoMeta)?;
-    let members = meta.members();
-    if !members.votes(inbox.id()) {
-        return Err(Uncreated::NotVoter);
-    }
-    let voters = voters(&meta);
+    let replica = inbox.replica(ShardId::META).ok_or(Uncreated::NoMeta)?;
+    let meta = Meta::new(&replica, ask);
+    let voters = homes::founders(&replica, &meta.registry().await?, ask).await;
     let replicas: BTreeSet<NodeId> = voters.keys().copied().collect();
     // The shard's seed is the first entry of its log.
     let creation = Creation::new(name.clone(), replicas, 0);
-    let shard = made(Meta::new(&meta, ask).create(creation).await?)?;
-    inbox
-        .found_shard(shard.clone(), voters)
+    let shard = made(meta.create(creation).await?)?;
+    let founding = Founding::new(shard.clone(), voters);
+    homes::found((inbox, ask), founding)
+        .await
         .map_err(|error| Uncreated::Unstarted {
             shard: shard.clone(),
             error: Box::new(error),
@@ -178,7 +174,7 @@ pub fn found_again(inbox: &Inbox, registry: &Registry, space: SpaceId) -> Result
             let founded = inbox.found_shard(shard.clone(), voters(&meta));
             founded.map_err(|error| Uncreated::Unstarted {
                 shard: shard.clone(),
-                error: Box::new(error),
+                error: Box::new(error.into()),
             })?;
         }
     }
@@ -271,10 +267,6 @@ pub enum Unnamed {
     #[error("there is no space {0}")]
     Unknown(SpaceName),
 }
-
-/// How often the node looks at the durabilities the meta shard records,
-/// and keeps its replicas so with [`keep`].
-pub const KEPT_EVERY: Duration = Duration::from_secs(5);
 
 /// Why the replicas were not kept as the records say.
 #[derive(Debug, thiserror::Error)]
@@ -461,7 +453,7 @@ async fn run(
 /// says.
 ///
 /// The node looks at the flushes its replica of the meta shard records
-/// every [`KEPT_EVERY`]: one that runs every so often is due once that
+/// every [`KEPT_EVERY`](crate::chores::KEPT_EVERY): one that runs every so often is due once that
 /// long passed since this node ran it last, and one that runs above a
 /// size once the shard where its span starts holds more. A round runs off
 /// the node's loop, as a client of the cluster, and the meta shard
