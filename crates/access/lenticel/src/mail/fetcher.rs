@@ -52,9 +52,6 @@ pub trait Senders: Send + Sync {
     ///
     /// When it may not have learned it, or cannot now.
     fn tell(&self, mailed: Mailed) -> impl Future<Output = Result<(), Error>> + Send;
-
-    /// Now, on the space's clock.
-    fn now(&self) -> Deadline;
 }
 
 /// Carries the mails of another space's apps to a daemon, beside its runner.
@@ -169,7 +166,7 @@ impl<S: Shards + Send + Sync, O: Senders> Fetcher<S, O> {
 
     /// Gives up the mails that waited too long.
     async fn expire(&self) -> Result<(), Error> {
-        let now = self.senders.now();
+        let now = self.mailbox.now();
         let is_late = |mail: &Brought| mail.until.has_passed(now);
         let late: Vec<_> = self
             .brought

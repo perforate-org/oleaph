@@ -10,14 +10,13 @@ use oleaph_lenticel::{Abroad, DaemonName, Senders};
 use oleaph_meta::{Assurance, SpaceName};
 use oleaph_net::{Endpoint, Quic, Wall};
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{Deadline, Dispatch, Mailed, OutcallId};
+use oleaph_storage::{Dispatch, Mailed, OutcallId};
 use tokio::io::AsyncWriteExt as _;
 use tokio::runtime::Handle;
 
 use crate::NodeError;
 use crate::args::platform::Askers;
 use crate::args::{Callee, Resident};
-use crate::client::look;
 
 /// How a runner reaches the cluster.
 pub(super) type Joined = Client<Quic, Wall>;
@@ -87,9 +86,9 @@ impl Elsewhere {
         })
     }
 
-    /// Follows where the spaces' shards are, for good.
-    pub(super) async fn follow(&self) {
-        look(&self.client, |_| {}).await;
+    /// The client that reaches them.
+    pub(super) const fn client(&self) -> &Arc<Joined> {
+        &self.client
     }
 }
 
@@ -114,9 +113,5 @@ impl Senders for Asking {
     async fn tell(&self, mailed: Mailed) -> Result<(), Error> {
         let direct = Direct::new(&*self.client);
         direct.hand_back(self.space, &mailed).await
-    }
-
-    fn now(&self) -> Deadline {
-        self.client.now()
     }
 }

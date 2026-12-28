@@ -8,7 +8,8 @@ use lenticel_http::{JobReply, JobRequest};
 use oleaph_client::{Direct, Error, Shards};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Answer, DaemonName, KeyValue, Line, MailId, Mailed, Op, Request, Response, Script, Unanswered,
+    Answer, DaemonName, Deadline, KeyValue, Line, MailId, Mailed, Op, Request, Response, Script,
+    Unanswered,
 };
 use serde::{Deserialize, Serialize};
 
@@ -184,6 +185,11 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
             space,
             names,
         }
+    }
+
+    /// Now, on the clock that says whether a mail waited too long.
+    pub(super) fn now(&self) -> Deadline {
+        S::now(&self.shards)
     }
 
     /// Which of `mails` are not here and never were.

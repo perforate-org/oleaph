@@ -117,14 +117,14 @@ impl Clerk {
         });
         // It goes on to say things, which are to go somewhere.
         let _reading = std::thread::spawn(move || said.for_each(drop));
-        (clerk, principal.expect("it says who it is"))
+        (clerk, principal.unwrap())
     }
 }
 
 /// An app asks a daemon, which asks an app of a BFT space in turn, once that
-/// space lets it in.
+/// space lets it in; and so does an app of the BFT space.
 #[test]
-fn a_daemon_answers_an_app_with_what_one_of_a_bft_space_says() {
+fn a_daemon_answers_apps_with_what_one_of_a_bft_space_says() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let ours = afar.path();
     let (mut console, addr, charter) = committee_of_one(dir.path(), (ours, ours));
@@ -136,14 +136,14 @@ fn a_daemon_answers_an_app_with_what_one_of_a_bft_space_says() {
     drop(ask_for(&mut console, &installing, 1, "ok"));
 
     let joining = ["--peer", &peer, "--charter", &charter];
-    let (_clerk, principal) = Clerk::start(ours, &joining, &["--serve"]);
+    let (_clerk, principal) = Clerk::start(ours, &joining, &["--serve-space", "ledger"]);
     assert!(ledger(&["daemons", &format!("clerk={principal}")]), "in");
-    let answered = |console: &mut Console, space: &str, body: &str| {
+    let answered = |node: &mut Console, space: &str, body: &str| {
         let target = |rest: &str| format!("/{space}/shop/{rest}");
         let mail = target(&format!("mail?key=k&arg=clerk&arg=/count&arg={body}"));
-        let _asked = http_until(console, (&addr, "POST", &mail), "HTTP/1.1 200 ");
+        let _asked = http_until(node, (&addr, "POST", &mail), "HTTP/1.1 200 ");
         let mut taken = String::new();
-        let _came = console.rounds_until("send", |_| {
+        let _came = node.rounds_until("send", |_| {
             let got = http(&addr, "POST", &target("take?key=k"), "");
             taken = got.rsplit("\r\n").next().unwrap().to_owned();
             !taken.is_empty()
@@ -151,6 +151,7 @@ fn a_daemon_answers_an_app_with_what_one_of_a_bft_space_says() {
         taken
     };
     assert_eq!(answered(&mut console, "default", "one"), "ctx 201 one 2");
-    assert_eq!(answered(&mut console, "default", "two"), "ctx 201 two 4");
+    assert_eq!(answered(&mut console, "ledger", "two"), "ctx 201 two 4");
+    assert_eq!(answered(&mut console, "ledger", "three"), "ctx 201 three 6");
     assert!(console.quit().is_empty(), "nothing more");
 }

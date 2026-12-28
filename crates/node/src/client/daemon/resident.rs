@@ -113,7 +113,8 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
         let _task = fetching.spawn(fetcher.run(plot.running()));
     }
     if let Some(elsewhere) = elsewhere {
-        let _task = fetching.spawn(async move { elsewhere.follow().await });
+        let there = Arc::clone(elsewhere.client());
+        let _task = fetching.spawn(async move { look(&there, |_| {}).await });
     }
     let mut ended = signal(SignalKind::terminate())?;
     let asked = async {

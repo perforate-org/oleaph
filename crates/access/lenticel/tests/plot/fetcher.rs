@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use lenticel_core::PlotStore as _;
-use oleaph_client::{Error, Shards as _};
+use oleaph_client::Error;
 use oleaph_codec::Reader;
 use oleaph_lenticel::{Fetcher, Round, Running, Senders};
 use oleaph_shard::ShardId;
-use oleaph_storage::{Abort, Command, Deadline, Dispatch, MAIL_LIFE, Mailed, OutcallId, Outcome};
+use oleaph_storage::{Abort, Command, Dispatch, MAIL_LIFE, Mailed, OutcallId, Outcome};
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::{advance, timeout};
 
@@ -92,10 +92,6 @@ impl Senders for Space {
         } else {
             Ok(())
         }
-    }
-
-    fn now(&self) -> Deadline {
-        self.shard.now()
     }
 }
 
@@ -211,7 +207,7 @@ fn a_mail_of_another_space_that_waits_too_long_is_given_up() {
     let fetching = Fetching::start(&home, Space::of(&office), runner.running());
     office.asks("a", "/one");
     fetching.brings(&mut runner);
-    office.cluster().pass(MAIL_LIFE + Duration::from_secs(1));
+    home.pass(MAIL_LIFE + Duration::from_secs(1));
     fetching.until(|| office.kept("a").as_deref() == Some("ctx Expired"));
     fetching.until(|| home.is_empty());
     assert_eq!(runner.next(), None);
