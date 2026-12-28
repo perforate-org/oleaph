@@ -158,7 +158,9 @@ mod tests {
 
     #[test]
     fn how_many_rows_changed_comes_without_them() {
-        let counted = [1, 1, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
+        let counted = [
+            1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF,
+        ];
         let Ok(Report::Done(answers)) = Report::decode(&counted) else {
             panic!("it is a report");
         };

@@ -4,6 +4,7 @@
 //! never skipped: a query is answered as it is written or not at all.
 
 mod change;
+mod drawing;
 mod expr;
 mod names;
 mod window;
@@ -15,7 +16,7 @@ use lara_graph::EdgeLabel;
 use leaph_gql::Value;
 use leaph_gql::ast;
 use leaph_gql::ast::SetOp;
-use leaph_gql::postgres::{Drawn, PostgresFunction};
+use leaph_gql::postgres::PostgresFunction;
 use leaph_gql::types::{EdgeDirection, LabelExpr};
 use leaph_gql_eval::postgres::eval_postgres_function;
 use leaph_gql_planner::PhysicalPlan;
@@ -25,11 +26,14 @@ use leaph_gql_planner::plan::{
     ProjectColumn, VarLenSpec, WcojEdge,
 };
 
+use self::drawing::Draws;
 use self::expr::Terms;
 pub(crate) use self::expr::{clause, preset};
 use self::names::Scope;
 use crate::catalog::layout::Layouts;
 use crate::catalog::name::Name;
+use crate::catalog::table::sequence::Sequence;
+use crate::catalog::table::sequence::Unsequenced;
 use crate::catalog::{Catalog, Named};
 use crate::plan::beside::beside;
 use crate::plan::early::early;
@@ -62,6 +66,10 @@ pub enum Refused {
     /// asked again once they are [learned](Catalog::learn).
     #[error("{} names are to be learned first", .0.len())]
     Unlearned(Vec<Named>),
+    /// It counts by a sequence that is not there, unless the catalog is an
+    /// old one.
+    #[error(transparent)]
+    NoSequence(Unsequenced),
 }
 
 impl Refused {
@@ -80,6 +88,8 @@ pub(crate) struct Lowered {
     pub layouts: Layouts,
     /// The labels of edges that it says, by their names.
     pub edges: Vec<(EdgeLabel, Name)>,
+    /// The sequences that it counts by.
+    pub sequences: BTreeSet<Sequence>,
     /// The names of it that the catalog has a number for.
     pub known: BTreeSet<Name>,
     /// Names the catalog has no number for. Nothing goes by them, unless
@@ -88,8 +98,14 @@ pub(crate) struct Lowered {
 }
 
 impl Lowered {
-    /// Whether the edges that it says go by the same numbers in `newer`.
+    /// Whether the edges that it says go by the same numbers in `newer`,
+    /// and it has the sequences that this counts by.
     pub(crate) fn holds_by(&self, newer: &Catalog) -> bool {
+        let is_there =
+            |sequence: &Sequence| newer.sequence_told(&sequence.name()) == Some(*sequence);
+        if !self.sequences.iter().all(is_there) {
+            return false;
+        }
         let mut edges = self.edges.iter();
         edges.all(|(label, name)| newer.edge_label(name) == Some(*label))
     }
@@ -130,6 +146,7 @@ pub(crate) fn lower(
     let mut lower = Lower {
         terms: Terms::new(catalog, parameters)?,
         purpose,
+        sequences: BTreeSet::new(),
     };
     let mut scope = Scope::default();
     let mut steps = beside(seek(lower.steps(plan.ops(), &mut scope)?, catalog));
@@ -141,6 +158,7 @@ pub(crate) fn lower(
         Purpose::Change(Ending::Silent | Ending::Counted) => Vec::new(),
         Purpose::Read | Purpose::Change(Ending::Result) => scope.visible(),
     };
+    let sequences = std::mem::take(&mut lower.sequences);
     let (known, unknown) = lower.terms.into_names();
     Ok(Lowered {
         plan: Plan {
@@ -159,6 +177,7 @@ pub(crate) fn lower(
             },
         },
         layouts: catalog.layouts(),
+        sequences,
         edges: known
             .iter()
             .filter_map(|name| Some((catalog.edge_label(name)?, name.clone())))
@@ -187,6 +206,7 @@ fn changes_within(step: &mut Step) -> bool {
 struct Lower<'q> {
     purpose: Purpose,
     terms: Terms<'q>,
+    sequences: BTreeSet<Sequence>,
 }
 
 /// The parts of the planner's two operators for a hop, but for what an
@@ -229,7 +249,12 @@ fn several(by: &[Expr], sets: &[GroupingSet]) -> Result<Sets, Refused> {
     })
 }
 
-impl Lower<'_> {
+impl<'q> Lower<'q> {
+    /// What lowers a call of a procedure that draws.
+    const fn draws(&mut self) -> Draws<'_, 'q> {
+        Draws::new(self.purpose, &mut self.terms, &mut self.sequences)
+    }
+
     /// The steps of `ops`, one after another, from a row of `scope`.
     fn steps(&mut self, ops: &[PlanOp], scope: &mut Scope) -> Result<Vec<Step>, Refused> {
         let began = scope.clone();
@@ -294,7 +319,7 @@ impl Lower<'_> {
                     steps.push(Step::Let(scope.bind(&binding.variable), value));
                 }
             }
-            PlanOp::CallProcedure { .. } => steps.extend(draws(op, scope)?),
+            PlanOp::CallProcedure { .. } => steps.extend(self.draws().steps(op, scope)?),
             PlanOp::For { .. } => steps.push(self.unnest(op, scope)?),
             PlanOp::DistinctEdges { edges } => {
                 let slots = edges.iter().filter_map(|name| scope.slot(name));
@@ -931,31 +956,6 @@ const fn along(direction: EdgeDirection) -> Along {
         EdgeDirection::LeftOrRight | EdgeDirection::AnyDirection => Along::Either,
         EdgeDirection::Undirected => Along::Neither,
     }
-}
-
-/// The steps that bind what the procedure called by `op` draws, if it is one that does.
-fn draws(op: &PlanOp, scope: &mut Scope) -> Result<Vec<Step>, Refused> {
-    let PlanOp::CallProcedure {
-        name,
-        args,
-        yield_columns: Some(columns),
-        ..
-    } = op
-    else {
-        return Err(refused(op));
-    };
-    let ([name], []) = (&**name, &**args) else {
-        return Err(refused(op));
-    };
-    let drawn = Drawn::named(name).ok_or_else(|| refused(op))?;
-    let steps = columns.iter().map(|column| {
-        if &*column.name != Drawn::VALUE {
-            return Err(Refused::Unbound(column.name.to_string()));
-        }
-        let variable = column.alias.as_ref().unwrap_or(&column.name);
-        Ok(Step::Draw(scope.bind(variable), drawn))
-    });
-    steps.collect()
 }
 
 /// The refusal of `op`.

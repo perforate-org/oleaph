@@ -12,7 +12,8 @@ use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
     BadName, Broken, Carrying, Catalog, Changes, Distance, Fault, Graph, Listing, Mark, Name,
-    Named, Newcomers, Numbers, Outline, Page, Paged, RecordOf, Settled, Stretch, Unkept,
+    Named, Newcomers, Numbers, Outline, Page, Paged, RecordOf, Resume, Sequence, Settled, Stretch,
+    Unkept,
 };
 use oleaph_graph::{Answer, Applied, Ask, Change, Found, GlobalVertexId, GraphRead, Incident};
 use oleaph_storage::{Abort, Access, Call, Calling, Unread, group, integer};
@@ -72,25 +73,53 @@ pub(super) fn learn(
     }))
 }
 
-/// Takes the next `count` numbers of `sequence`: the first of them.
+/// The sequence that is told from all others by `name`, the key that it is
+/// kept under, and what is kept there.
+fn counted(
+    session: &mut Calling<'_, '_>,
+    name: &[u8],
+) -> Result<(Sequence, Vec<u8>, i64), Unserved> {
+    let sequence = catalog(session)?.sequence_told(name);
+    let sequence = sequence.ok_or(Refusal::Missing)?;
+    let key = group::numbers(name);
+    let held = session.read_beside(std::slice::from_ref(&key))?;
+    let kept = match held.into_iter().flatten().next() {
+        Some(kept) => integer(&kept).ok_or(Refusal::Declined)?,
+        None => 0,
+    };
+    Ok((sequence, key, kept))
+}
+
+/// Takes the next `count` numbers of `sequence`: the last of them.
 pub(super) fn numbers(
     session: &mut Calling<'_, '_>,
     call: &Call,
     (sequence, count): (&[u8], u32),
 ) -> Served<i64> {
     told(writes(call).and_then(|()| {
-        if !catalog(session)?.has_sequence(sequence) {
-            return Err(Refusal::Missing.into());
+        let (sequence, key, kept) = counted(session, sequence)?;
+        let count = usize::try_from(count).map_err(|_too_many| Refusal::Crowded)?;
+        let next = sequence.after(kept, count).ok_or(Refusal::Full)?;
+        session.write_beside([(key, Some(next.to_string().into_bytes()))])?;
+        let last = sequence.given(next, 1).pop();
+        Ok(last.ok_or(Refusal::Declined)?)
+    }))
+}
+
+/// Has `sequence` go on from `number`, as `resume` says.
+pub(super) fn resume(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    (sequence, number, resume): (&[u8], i64, Resume),
+) -> Served<()> {
+    told(writes(call).and_then(|()| {
+        let (sequence, key, _) = counted(session, sequence)?;
+        if !sequence.admits(number) {
+            return Err(Refusal::Full.into());
         }
-        let key = group::numbers(sequence);
-        let held = session.read_beside(std::slice::from_ref(&key))?;
-        let taken = match held.into_iter().flatten().next() {
-            Some(taken) => integer(&taken).ok_or(Refusal::Declined)?,
-            None => 0,
-        };
-        let last = taken.checked_add(count.into()).ok_or(Refusal::Full)?;
-        session.write_beside([(key, Some(last.to_string().into_bytes()))])?;
-        Ok(taken.saturating_add(1))
+        let kept = sequence.kept(number, resume);
+        session.write_beside([(key, Some(kept.to_string().into_bytes()))])?;
+        Ok(())
     }))
 }
 

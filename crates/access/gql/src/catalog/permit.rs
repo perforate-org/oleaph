@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use leaph_gql::Value;
-use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
+use oleaph_codec::{DecodeError, Reader, put_count};
 
 use self::condition::{Kept, Proviso, Unconditional};
 use super::name::Name;
@@ -205,16 +205,16 @@ impl Allowed {
         for _ in 0..reader.read::<u32>()? {
             let of = match reader.read::<u8>()? {
                 0 => Selected::AllNodes,
-                1 => Selected::Nodes(name(reader)?),
+                1 => Selected::Nodes(Name::decode(reader)?),
                 2 => Selected::AllEdges,
-                3 => Selected::Edges(name(reader)?),
+                3 => Selected::Edges(Name::decode(reader)?),
                 other => return Err(DecodeError::Tag(other)),
             };
             let tag = reader.read::<u8>()?;
             let right = match tag {
                 0 | 3 => Right::See,
                 1 | 4 => Right::Read(Extent::All),
-                2 | 5 => Right::Read(Extent::Property(name(reader)?)),
+                2 | 5 => Right::Read(Extent::Property(Name::decode(reader)?)),
                 other => return Err(DecodeError::Tag(other)),
             };
             let mut permit = Permit::new(of, right);
@@ -245,16 +245,7 @@ impl FromIterator<Permit> for Allowed {
 
 fn put(out: &mut Vec<u8>, tag: u8, name: &Name) -> std::io::Result<()> {
     out.push(tag);
-    put_name(out, name)
-}
-
-fn put_name(out: &mut Vec<u8>, name: &Name) -> std::io::Result<()> {
-    put_bytes(out, name.as_str().as_bytes())
-}
-
-fn name(reader: &mut Reader<'_>) -> Result<Name, DecodeError> {
-    let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
-    Name::new(name).map_err(|_| DecodeError::Invalid)
+    name.encode(out)
 }
 
 #[cfg(test)]

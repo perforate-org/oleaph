@@ -66,7 +66,8 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   `jsonb_each`, `row_to_json` and those of `jsonpath` are there. Such a column cannot be
   `UNIQUE`. In GQL the type is `JSON`, and `n.doc.title` reads inside.
 - The common functions on numbers, texts, dates and arrays answer as PostgreSQL does, `random()`
-  among them. Missing are the `EEEE`, `RN` and `V` patterns of `to_char`.
+  among them. A row can be a value too: `SELECT p FROM person p`, `row_to_json(p)`,
+  `count(DISTINCT p)`.
 - Joins of all kinds, window functions with `ROWS`, `RANGE` and `GROUPS` frames, and the usual
   aggregates work. `stddev` and `variance` of integers return `double precision`, not `numeric`.
 - `psql`'s `\d`, and ORMs that read `pg_catalog` or `information_schema`, get answers.
@@ -82,6 +83,34 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - An interval does not tell a day from 24 hours. Adding whole days to a `timestamptz` keeps the
   time of day across a change to summer time, as `interval '1 day'` does in PostgreSQL.
 
+## Locks
+
+- `pg_advisory_lock`, `pg_try_advisory_lock`, their `_shared` and `_xact` forms and
+  `pg_advisory_unlock` hold across all nodes, so tools such as Flyway and golang-migrate may run
+  against any of them.
+- A connection whose node dies or is cut off loses its locks 20 seconds later at most. If it is
+  still there, it is ended with `57P01`, and a transaction that it began while it held a lock is
+  not committed.
+- `lock_timeout` bounds the wait. When connections wait for each other in a circle, one of them is
+  told `40P01`.
+- A statement takes a lock as a column of a query of one row: `SELECT pg_advisory_lock(7)`, not
+  `SELECT pg_advisory_lock(id) FROM job`.
+
+## COPY
+
+- `COPY … FROM STDIN` and `COPY … TO STDOUT` take a table, some of its columns or, to read, a query,
+  as `text`, `csv` or `binary`. `psql`'s `\copy`, psycopg's `copy` and asyncpg's
+  `copy_records_to_table` work.
+- All rows that a `COPY` brings are added, or none. The error for a bad row names its line and
+  column.
+- What a transaction writes to one shard is 64 MiB at most: about 500,000 rows of three short
+  columns, or 55,000 of 1 kB. More fails with `54000`: bring the rows by several `COPY`s.
+- `WHERE`, `HEADER`, `DELIMITER`, `NULL`, `QUOTE`, `ESCAPE` and the `FORCE_` options are there.
+  `ON_ERROR`, `DEFAULT` and encodings other than UTF-8 are not.
+- `src` and `dst` of an edge table are given as the primary keys of the rows at the ends.
+- Files on the server are not read or written.
+
 ## Not supported yet
 
-`COPY`, `LISTEN` and `DECLARE CURSOR`.
+`LISTEN` and `DECLARE CURSOR`. (`UNLISTEN` and `CLOSE ALL`, which connection pools send, are
+accepted and do nothing.)

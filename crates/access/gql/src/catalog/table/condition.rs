@@ -46,13 +46,13 @@ impl Condition {
 
     /// Appends `name | says`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        put_bytes(out, self.name.as_str().as_bytes())?;
+        self.name.encode(out)?;
         self.says.encode(out)
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let name = named(reader)?;
+        let name = Name::decode(reader)?;
         let says = Clause::decode(reader)?;
         Ok(Self { name, says })
     }
@@ -102,7 +102,7 @@ impl Clause {
         put_bytes(out, self.written.as_bytes())?;
         put_count(out, self.reads.len())?;
         for (name, property) in &self.reads {
-            put_bytes(out, name.as_str().as_bytes())?;
+            name.encode(out)?;
             out.extend_from_slice(&property.get().to_le_bytes());
         }
         Ok(())
@@ -113,7 +113,7 @@ impl Clause {
         let says = Source::decode(reader)?;
         let written = text(reader)?.to_owned();
         let reads = (0..reader.read::<u32>()?)
-            .map(|_| Ok((named(reader)?, PropertyId::new(reader.read()?))));
+            .map(|_| Ok((Name::decode(reader)?, PropertyId::new(reader.read()?))));
         Ok(Self {
             reads: reads.collect::<Result<_, DecodeError>>()?,
             says,
@@ -124,8 +124,4 @@ impl Clause {
 
 fn text<'b>(reader: &mut Reader<'b>) -> Result<&'b str, DecodeError> {
     std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)
-}
-
-fn named(reader: &mut Reader<'_>) -> Result<Name, DecodeError> {
-    Name::new(text(reader)?).map_err(|_| DecodeError::Invalid)
 }

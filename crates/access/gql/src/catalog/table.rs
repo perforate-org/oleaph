@@ -13,6 +13,7 @@ pub(crate) mod naming;
 pub(crate) mod preset;
 pub(crate) mod reference;
 pub(crate) mod rules;
+pub(crate) mod sequence;
 pub(crate) mod source;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,8 +28,9 @@ use oleaph_data::PropertyId;
 use self::alteration::Alteration;
 use self::condition::Condition;
 use self::key::{Key, Rank};
-use self::preset::{Filling, Giving, Mint, Preset, Sequence};
+use self::preset::{Filling, Giving, Mint, Preset};
 use self::reference::Reference;
+use self::sequence::{Owner, Separate, Sequence, Sequences};
 use self::source::Source;
 use super::by::By;
 use super::fixed::Fixed;
@@ -78,6 +80,9 @@ impl Rows {
             Self::Edges(label) => label.id(),
         }
     }
+
+    /// How many tags there are: this is that of nothing.
+    const TAGS: u8 = 2;
 
     const fn tag(self) -> u8 {
         match self {
@@ -223,6 +228,16 @@ impl Column {
         Self { preset, ..self }
     }
 
+    /// It, where what a row has that says nothing of it is what `change` makes of
+    /// that.
+    pub(crate) fn represet<E>(
+        self,
+        change: impl FnOnce(Preset) -> Result<Preset, E>,
+    ) -> Result<Self, E> {
+        let preset = self.preset.map(change).transpose()?;
+        Ok(Self { preset, ..self })
+    }
+
     /// What the values are kept under.
     #[must_use]
     pub const fn property(&self) -> PropertyId {
@@ -290,21 +305,27 @@ impl Column {
 
     /// What is made for a row of the table of `rows` that says nothing of it.
     pub(crate) fn mint(&self, rows: Rows) -> Option<Mint> {
-        if let Some(Preset::Uuid(uuids)) = self.preset {
-            Some(Mint::Uuid(uuids))
-        } else {
-            self.sequence(rows).map(Mint::Number)
+        match self.preset {
+            Some(Preset::Uuid(uuids)) => Some(Mint::Uuid(uuids)),
+            Some(Preset::Next(sequence)) => Some(Mint::Number(sequence)),
+            Some(Preset::Number { .. }) => self.sequence(rows).map(Mint::Number),
+            Some(Preset::Source(_)) | None => None,
         }
     }
 
-    /// What numbers the rows of the table of `rows`, if this does.
+    /// What numbers the rows of the table of `rows`, if this does by itself.
     #[must_use]
     pub const fn sequence(&self, rows: Rows) -> Option<Sequence> {
-        if let Some(Preset::Number { since, .. }) = self.preset {
-            Some(Sequence::new((rows, self.property), &self.kind, since))
+        if let Some(Preset::Number { steps, since, .. }) = self.preset {
+            Some(Sequence::new((rows, self.property), steps, since))
         } else {
             None
         }
+    }
+
+    /// Whether its rows get the numbers of `sequence`, which is there by itself.
+    fn counts_by(&self, sequence: Sequence) -> bool {
+        matches!(self.preset, Some(Preset::Next(of)) if of == sequence)
     }
 
     /// The whole number that it keeps where `value` is, if that is one.
@@ -811,6 +832,19 @@ pub enum Undeclared {
     /// The columns that are to be with the edges do not go there.
     #[error("{0}")]
     Unlaid(#[from] Unlaid),
+    /// There is a sequence of that name.
+    #[error("there is a sequence called {0}")]
+    SequenceExists(Name),
+    /// There is none.
+    #[error("there is no sequence called {0}")]
+    NoSequence(Name),
+    /// A column has the next number of the sequence as its default.
+    #[error("the default of a column needs the sequence {0}")]
+    Numbering(Name),
+    /// The sequence that a column is to have numbers of is gone, or the column
+    /// that is to own one.
+    #[error("a sequence or the column that it goes with is not there any more")]
+    Unnumbered,
     /// The program that numbers the label itself puts it on vertices and
     /// edges without a word to any table.
     #[error("the label {0} is one that a program numbered: no table can be made of it")]
@@ -864,6 +898,7 @@ pub(super) enum Step<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Tables {
     held: BTreeMap<Rows, Table>,
+    sequences: Sequences,
 }
 
 impl Tables {
@@ -876,6 +911,154 @@ impl Tables {
     /// Each table.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Rows, &Table)> {
         self.held.iter().map(|(rows, table)| (*rows, table))
+    }
+
+    /// The sequences that are there by themselves, with their names.
+    pub(super) fn separate(&self) -> impl Iterator<Item = (&Name, &Separate)> {
+        self.sequences.iter()
+    }
+
+    /// That of them which is called `name`.
+    pub(super) fn separate_named(&self, name: &Name) -> Option<(&Name, &Separate)> {
+        self.sequences.named(name)
+    }
+
+    /// The sequence that goes with the column for `property` of the table of
+    /// `rows`: its own, or one that belongs to it.
+    pub(super) fn sequence_of(&self, rows: Rows, property: PropertyId) -> Option<Sequence> {
+        let column = self.get(rows)?.column(property)?;
+        column.sequence(rows).or_else(|| {
+            let mut going = self.sequences.going_with(rows, Some(property));
+            going.next().map(|(_, separate)| separate.sequence())
+        })
+    }
+
+    /// Each that columns have, or that is there by itself.
+    pub(super) fn each_sequence(&self) -> impl Iterator<Item = Sequence> {
+        let owned = self.iter().flat_map(|(rows, table)| {
+            let columns = table.columns.iter();
+            columns.filter_map(move |column| column.sequence(rows))
+        });
+        owned.chain(
+            self.sequences
+                .iter()
+                .map(|(_, separate)| separate.sequence()),
+        )
+    }
+
+    /// These and `separate`, called `name`, of the catalog of `version`.
+    pub(super) fn counting(&self, name: &Name, separate: &Separate, version: u64) -> Self {
+        Self {
+            sequences: self.sequences.with(name, separate, version),
+            held: self.held.clone(),
+        }
+    }
+
+    /// These, where the sequence called `name` belongs to `owner`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoSequence`], and [`Undeclared::Unnumbered`] when that column
+    /// is not there to stay.
+    pub(super) fn owning(&self, name: &Name, owner: Option<Owner>) -> Result<Self, Undeclared> {
+        if !self.is_held(owner) {
+            return Err(Undeclared::Unnumbered);
+        }
+        Ok(Self {
+            sequences: self.sequences.owned(name, owner)?,
+            held: self.held.clone(),
+        })
+    }
+
+    /// These without the sequence called `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoSequence`], and [`Undeclared::Numbering`] when a column
+    /// has its next number as default.
+    pub(super) fn uncounting(&self, name: &Name) -> Result<Self, Undeclared> {
+        let found = self.sequences.named(name);
+        let (name, separate) = found.ok_or_else(|| Undeclared::NoSequence(name.clone()))?;
+        if self.is_counted_by(separate.sequence(), |_, _| true) {
+            return Err(Undeclared::Numbering(name.clone()));
+        }
+        Ok(Self {
+            sequences: self.sequences.without(name),
+            held: self.held.clone(),
+        })
+    }
+
+    /// These, where no column has the next number of the sequence called `name`
+    /// as default.
+    pub(super) fn unnumbered(&self, name: &Name) -> Self {
+        let mut plain = self.clone();
+        let Some((_, separate)) = self.sequences.named(name) else {
+            return plain;
+        };
+        let columns = plain.held.values_mut().flat_map(|table| &mut table.columns);
+        for column in columns.filter(|column| column.counts_by(separate.sequence())) {
+            column.preset = None;
+        }
+        plain
+    }
+
+    /// Whether the column `owner`, if it is one, is of a table that came to hold
+    /// and is to stay.
+    fn is_held(&self, owner: Option<Owner>) -> bool {
+        owner.is_none_or(|(rows, property)| {
+            let table = self.held.get(&rows);
+            let table = table.filter(|table| !table.is_begun() && !table.is_leaving());
+            table.is_some_and(|table| table.column(property).is_some())
+        })
+    }
+
+    /// Whether a column has the next number of `sequence` as default, one of
+    /// those that `counts` says of.
+    fn is_counted_by(&self, sequence: Sequence, counts: impl Fn(Rows, PropertyId) -> bool) -> bool {
+        self.iter().any(|(rows, table)| {
+            let mut columns = table.columns.iter();
+            columns.any(|column| column.counts_by(sequence) && counts(rows, column.property))
+        })
+    }
+
+    /// Nothing, unless a sequence that goes with `property` of the table of
+    /// `rows`, or with all of that without one, numbers a column that stays.
+    fn is_uncounted(&self, rows: Rows, property: Option<PropertyId>) -> Result<(), Undeclared> {
+        let stays = |of: Rows, column: PropertyId| {
+            of != rows || property.is_some_and(|property| property != column)
+        };
+        let mut going = self.sequences.going_with(rows, property);
+        let needed = going.find(|(_, one)| self.is_counted_by(one.sequence(), stays));
+        needed.map_or(Ok(()), |(name, _)| Err(Undeclared::Numbering(name.clone())))
+    }
+
+    /// The sequences, without those that go with `property` of the table of
+    /// `rows`, or with all of that without one.
+    fn sequences_without(&self, rows: Rows, property: Option<PropertyId>) -> Sequences {
+        let mut going = self.sequences.going_with(rows, property);
+        going
+            .try_fold(self.sequences.clone(), |left, (name, _)| {
+                Some(left.without(name))
+            })
+            .unwrap_or_default()
+    }
+
+    /// Nothing, if each of `columns` that has numbers of a sequence has them of
+    /// one that is there.
+    fn has_sequences<'c>(
+        &self,
+        columns: impl IntoIterator<Item = &'c Column>,
+    ) -> Result<(), Undeclared> {
+        let mut columns = columns.into_iter();
+        let is_there = |column: &Column| {
+            let Some(Preset::Next(sequence)) = column.preset else {
+                return true;
+            };
+            let found = self.sequences.found(sequence);
+            found.is_some_and(|separate| self.is_held(separate.owner()))
+        };
+        let are_there = columns.all(is_there);
+        are_there.then_some(()).ok_or(Undeclared::Unnumbered)
     }
 
     /// What vertices are to have with them, by the columns of their tables.
@@ -969,6 +1152,7 @@ impl Tables {
             Some(_) => Err(Undeclared::Exists(name.clone())),
             None => {
                 self.has_keys(rows, table, &table.references)?;
+                self.has_sequences(&table.columns)?;
                 Ok(self.having(rows, begun(since)))
             }
         }
@@ -1015,6 +1199,7 @@ impl Tables {
             return Err(Undeclared::KeyExists(taken.clone()));
         }
         let mut wider = held.clone();
+        self.has_sequences([column])?;
         wider.keys.extend_from_slice(keys);
         self.has_keys(rows, &wider, references)?;
         wider.references.extend_from_slice(references);
@@ -1039,6 +1224,7 @@ impl Tables {
             return Err(Undeclared::NoColumn(name.clone()));
         }
         self.is_unneeded(rows, |key| key.by().has(property))?;
+        self.is_uncounted(rows, Some(property))?;
         let mut narrower = held.clone();
         narrower
             .columns
@@ -1061,7 +1247,11 @@ impl Tables {
                 return Err(Undeclared::Busy(table.clone()));
             }
         };
-        Ok(self.having(rows, narrower))
+        let sequences = self.sequences_without(rows, Some(property));
+        Ok(Self {
+            sequences,
+            ..self.having(rows, narrower)
+        })
     }
 
     /// These with a column of the table of `rows` as `alteration` has it, which
@@ -1083,9 +1273,10 @@ impl Tables {
         let there = held.column(property);
         let there = there.ok_or_else(|| Undeclared::NoColumn(name.clone()))?;
         let is_begun = held.stage == Stage::Altered(property);
-        if there == after {
+        if *there == after.clone().begun(held.since) {
             return Ok(self.clone());
         }
+        self.has_sequences([after])?;
         if there != before || !(held.is_settled() || is_begun) {
             return Err(Undeclared::Busy(table.clone()));
         }
@@ -1110,7 +1301,7 @@ impl Tables {
         };
         let mut columns = altered.columns.iter_mut();
         if let Some(column) = columns.find(|column| column.property == property) {
-            column.clone_from(after);
+            *column = after.clone().begun(since);
         }
         for condition in &mut altered.conditions {
             let mut others = alteration.conditions().iter();
@@ -1208,7 +1399,7 @@ impl Tables {
             | Stage::Requiring => {
                 return Err(Undeclared::Busy(name.clone()));
             }
-            Stage::Settled => {}
+            Stage::Settled => self.is_uncounted(rows, None)?,
         }
         table.stage = Stage::Leaving;
         table.since = since;
@@ -1249,20 +1440,27 @@ impl Tables {
         }
         let mut fewer = self.clone();
         let _table = fewer.held.remove(&rows);
+        // Nobody gives a sequence to a table that never came to hold or is on
+        // its way out, nor counts by one of that.
+        fewer.sequences = self.sequences_without(rows, None);
         Ok(fewer)
     }
 
     fn having(&self, rows: Rows, table: Table) -> Self {
         let mut held = self.held.clone();
         let _before = held.insert(rows, table);
-        Self { held }
+        Self {
+            held,
+            sequences: self.sequences.clone(),
+        }
     }
 
-    /// Those of `rows` alone.
+    /// Those of `rows` alone, and no sequence that is there by itself.
     pub(crate) fn only(&self, rows: impl Fn(Rows) -> bool) -> Self {
         let held = self.iter().filter(|(of, _)| rows(*of));
         Self {
             held: held.map(|(of, table)| (of, table.clone())).collect(),
+            sequences: Sequences::default(),
         }
     }
 
@@ -1273,6 +1471,7 @@ impl Tables {
             held: held
                 .map(|(rows, table)| (rows, table.seen(rows, visible)))
                 .collect(),
+            sequences: self.sequences.seen(visible),
         }
     }
 
@@ -1296,7 +1495,7 @@ impl Tables {
     /// since u64 | openness u8 | orphan u8 | keys u32 (name | rank u8 | by)* |
     /// references u32 (reference)* | conditions u32 (condition)* |
     /// ends u32 (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
-    /// storage u8 | has_preset u8 (preset)?)*)*`, the rows ascending.
+    /// storage u8 | has_preset u8 (preset)?)*)* | sequences`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_count(out, self.held.len())?;
         for (rows, table) in self.iter() {
@@ -1304,7 +1503,7 @@ impl Tables {
             out.extend_from_slice(&rows.number().to_le_bytes());
             table.encode(out)?;
         }
-        Ok(())
+        self.sequences.encode(out)
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
@@ -1318,6 +1517,7 @@ impl Tables {
             }
             let _none = tables.held.insert(rows, Table::decode(reader)?);
         }
+        tables.sequences = Sequences::decode(reader)?;
         Ok(tables)
     }
 

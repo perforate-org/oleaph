@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use lara_graph::EdgeLabel;
-use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
+use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_graph::FIRST_NAMED;
 
 use super::Unnamed;
@@ -230,7 +230,7 @@ impl Numbers {
         put_count(out, self.by_number.len())?;
         for (number, name) in self.iter() {
             out.extend_from_slice(&number.to_le_bytes());
-            put_bytes(out, name.as_str().as_bytes())?;
+            name.encode(out)?;
         }
         Ok(())
     }
@@ -250,8 +250,7 @@ impl Numbers {
         }
         for _ in 0..reader.read::<u32>()? {
             let number = reader.read::<u16>()?;
-            let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
-            let name = Name::new(name).map_err(|_| DecodeError::Invalid)?;
+            let name = Name::decode(reader)?;
             // One that comes twice is refused below, as taken.
             let ascends = numbers
                 .by_number

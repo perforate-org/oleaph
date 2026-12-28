@@ -58,10 +58,9 @@ impl fmt::Debug for Accounts {
 impl Accounts {
     /// Those at `authority`.
     pub(crate) fn at(authority: Authority) -> io::Result<Self> {
-        let roots = authority.roots().iter().cloned();
-        let tls = oleaph_fetch::tls_trusting(roots).map_err(io::Error::other)?;
+        let tls = authority.vouching().clone().tls();
         let connector = HttpsConnectorBuilder::new()
-            .with_tls_config(tls)
+            .with_tls_config(tls.map_err(io::Error::other)?)
             .https_or_http()
             .enable_http1()
             .build();

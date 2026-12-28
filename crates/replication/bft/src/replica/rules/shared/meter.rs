@@ -20,7 +20,7 @@
 //! the same commands. A [`Meter`] judges the commands of one height in their
 //! order, and what they used is written once, at the height's end.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_shard::Ceiling;
@@ -100,22 +100,42 @@ impl Quota {
 
 /// By how much what each space holds grew in a height.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Grown(BTreeMap<Tenant, Growth>);
+pub(crate) struct Grown(BTreeMap<Tenant, Written>);
+
+/// What a height wrote of a space: by how much what it holds grew, and
+/// the keys, as often as it wrote them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Written {
+    growth: Growth,
+    keys: Vec<Vec<u8>>,
+}
 
 impl Grown {
-    fn add(&mut self, tenant: Tenant, more: Growth) {
-        let growth = self.0.entry(tenant).or_default();
-        *growth = growth.and(more);
+    fn add(&mut self, tenant: Tenant, more: Growth, keys: impl IntoIterator<Item = Vec<u8>>) {
+        let written = self.0.entry(tenant).or_default();
+        written.growth = written.growth.and(more);
+        written.keys.extend(keys);
     }
 
     /// By how much what all of them hold did.
     fn total(&self) -> Growth {
         let none = Growth::default();
-        self.0.values().fold(none, |all, one| all.and(*one))
+        self.0.values().fold(none, |all, one| all.and(one.growth))
     }
 
     fn of(&self, tenant: Tenant) -> Growth {
-        self.0.get(&tenant).copied().unwrap_or_default()
+        self.0
+            .get(&tenant)
+            .map(|written| written.growth)
+            .unwrap_or_default()
+    }
+
+    /// The keys of `tenant` it wrote, each once.
+    fn keys(&self, tenant: Tenant) -> BTreeSet<Vec<u8>> {
+        let written = self.0.get(&tenant);
+        written
+            .map(|written| written.keys.iter().cloned().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -124,13 +144,13 @@ impl Notes for Grown {
         if let Noted::Took(key, gone, put) = noted
             && let Some((tenant, _own)) = Tenant::split(key)
         {
-            self.add(tenant, Growth::new(put, gone));
+            self.add(tenant, Growth::new(put, gone), [key.to_vec()]);
         }
     }
 
     fn join(&mut self, later: Self) {
-        for (tenant, growth) in later.0 {
-            self.add(tenant, growth);
+        for (tenant, Written { growth, keys }) in later.0 {
+            self.add(tenant, growth, keys);
         }
     }
 }
@@ -297,8 +317,9 @@ impl Meter {
     }
 
     /// What records in `kv`, as the height's commands left it, what they
-    /// used and by how much what the spaces hold has `grown`: nothing of
-    /// a space erased since.
+    /// used and by how much what the spaces hold has `grown`, and of one
+    /// that leaves the shard what they wrote: nothing of a space erased
+    /// since.
     ///
     /// # Errors
     ///
@@ -323,7 +344,9 @@ impl Meter {
                     return Ok(batch);
                 };
                 let usage = tab.usage.grown(grown.of(tenant), self.second);
-                residence.having_used(usage, tab.account).put(tenant, batch)
+                let wrote = (grown.keys(tenant), self.quota.most);
+                let used = residence.having_used(usage, tab.account);
+                used.close((kv, tenant), wrote, batch)
             })
     }
 }
