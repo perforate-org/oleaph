@@ -22,6 +22,14 @@ target = "docs/bft.md#start-a-committee"
 quote = "A node makes a new vote key for each epoch of each shard and deletes the last one, so that whoever breaks into it later cannot sign a false history in the name of an earlier committee."
 
 [[spec]]
+target = "docs/bft.md#start-a-committee"
+quote = "A member that was away takes part again once a quorum of its committee has confirmed that it still decides."
+
+[[spec]]
+target = "docs/bft.md#start-a-committee"
+quote = "If the committee changed meanwhile, the member follows it to the new one first."
+
+[[spec]]
 target = "docs/bft.md#other-lines"
 quote = "A node that would keep its [archive](backup.md) longer than this does not start."
 

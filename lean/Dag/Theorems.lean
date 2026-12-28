@@ -68,6 +68,8 @@ the checks that nodes made there lapsed.
 namespace Shard
 variable {Node : Type} [DecidableEq Node] {H : Shard Node B} {S T : Course Node B}
 
+--= docs/bft.md#byzantine-fault-tolerant-spaces
+--# With `3f + 1` members, the data stays correct
 /-- What two nodes say was committed since the shard's start never differs: of
 what one committed by one time and another by that time or later, one list
 begins with the other, whatever epochs they are in. -/
