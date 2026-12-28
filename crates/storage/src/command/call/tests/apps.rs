@@ -24,7 +24,7 @@ pub(super) fn shop() -> AppName {
 }
 
 /// A call of the app `shop`, on the keys of the name `n`.
-fn of_shop() -> Call {
+pub(super) fn of_shop() -> Call {
     Call::app(
         shop(),
         b"p".to_vec(),
@@ -34,7 +34,7 @@ fn of_shop() -> Call {
 }
 
 /// The key of the name `name` in the area of `shop`.
-fn in_shop(name: &[u8]) -> Vec<u8> {
+pub(super) fn in_shop(name: &[u8]) -> Vec<u8> {
     [b"app/shop/".as_slice(), &group::key(name, b"")].concat()
 }
 
@@ -189,10 +189,10 @@ fn a_call_of_an_app_carries_who_made_it() {
 fn a_caller_that_is_no_principal_does_not_decode() {
     let mut out = Vec::new();
     of_shop().by(Caller::Shard).encode(&mut out).unwrap();
-    // The caller's tag comes before the proof's tag, the body's tag, the
-    // callee's tag, the procedure's name `p`, length prefixed, and the
+    // The caller's tag comes before the proof's tag, the person's tag, the
+    // body's tag, the callee's tag, the procedure's name `p`, length prefixed, and the
     // access's tag.
-    let at = out.len() - 1 - (1 + 1 + 1 + 4 + 1 + 1);
+    let at = out.len() - 1 - (1 + 1 + 1 + 1 + 4 + 1 + 1);
     assert_eq!(out.get(at), Some(&2), "the shard's tag");
     let mut unknown = out.clone();
     unknown[at] = 3;
@@ -216,8 +216,8 @@ fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     let mut out = vec![1];
     shop().encode(&mut out).unwrap();
     // No keys, no arguments, the version it runs, no shared prefixes, no delivery, no caller,
-    // no proof, no body, a script, which may write.
-    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // no proof, no person, no body, a script, which may write.
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(
         Call::decode(&mut Reader::new(&out)),
         Err(oleaph_codec::DecodeError::Invalid)

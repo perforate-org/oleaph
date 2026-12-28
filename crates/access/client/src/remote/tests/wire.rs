@@ -503,7 +503,8 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Reshaped),
-        any::<[u8; 20]>().prop_map(|digest| Reply::Editions(Editions::new(Digest::new(digest)))),
+        any::<[u8; 20]>()
+            .prop_map(|digest| Reply::Editions(Box::new(Editions::new(Digest::new(digest))))),
         (any::<[u8; 20]>(), faced())
             .prop_map(|(digest, faced)| Reply::Face(Digest::new(digest), faced)),
         proptest::option::of(prop_oneof![

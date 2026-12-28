@@ -24,8 +24,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
 use super::install::{
-    Allowance, AppName, Bodies, Caller, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown,
-    Sizes,
+    Allowance, AppName, Bodies, Caller, Edition, Editions, Exceeds, Fuel, Heap, Measure, Person,
+    Shown, Sizes,
 };
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
@@ -91,6 +91,9 @@ struct Beyond {
     cause: Option<Cause>,
     /// Who made it.
     caller: Caller,
+    /// Whom it is of, where the version it runs depends on that, if anyone
+    /// said.
+    person: Option<Person>,
     /// The request that proves who made it, for a shard that does not take
     /// the word of the node that made the call of it. Shared, as copies of
     /// a call are many and the keys and signatures in it are long.
@@ -176,8 +179,8 @@ impl Call {
 
     /// The digest of what the call runs where `installed` tells the
     /// versions of each app installed: a call of an app runs the version
-    /// installed, or the one it names of those kept beside that, and carries
-    /// no body.
+    /// installed, or the one that some get first if its person does, or the
+    /// one it names of those kept beside that, and carries no body.
     ///
     /// # Errors
     ///
@@ -192,7 +195,12 @@ impl Call {
             Target::Digest(digest) => Ok(*digest),
             Target::App(_) if self.body.is_some() => Err(Abort::Misdigested),
             Target::App(app) => installed(app)
-                .and_then(|editions| editions.shown(self.edition()))
+                .and_then(|editions| {
+                    self.edition().map_or_else(
+                        || Some(editions.given(|| self.person())),
+                        |edition| editions.named(edition),
+                    )
+                })
                 .ok_or(Abort::Uninstalled),
         }
     }
@@ -201,10 +209,12 @@ impl Call {
     /// the shard's own.
     #[must_use]
     pub fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
+        let person = sent.person();
         let (app, handler, prefixes, args) = outcalled.handing(sent);
         Self::app(app, handler, prefixes, args)
             .brought(Cause::Answer(outcalled.id()))
             .by(Caller::Shard)
+            .of_person(person)
     }
 
     /// The call of the HTTP handler of the app `app` with `incoming`,
@@ -299,6 +309,28 @@ impl Call {
             .map_or(Caller::Anonymous, |beyond| beyond.caller)
     }
 
+    /// The call of an app, of `person`, if anyone: it runs the version of the
+    /// app that they get. A call by digest is as it was.
+    #[must_use]
+    pub fn of_person(mut self, person: Option<Person>) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            self.beyond.get_or_insert_default().person = person;
+            self.trim();
+        }
+        self
+    }
+
+    /// Whom it is of: who it was said to be of, or the principal who made
+    /// it, or else whoever makes calls of the same keys.
+    #[must_use]
+    pub fn person(&self) -> Person {
+        let said = self.beyond.as_ref().and_then(|beyond| beyond.person);
+        said.unwrap_or_else(|| match self.caller() {
+            Caller::Principal(principal) => Person::named(principal.as_bytes()),
+            Caller::Anonymous | Caller::Shard => Person::named(&self.home()),
+        })
+    }
+
     /// The call, carrying `request`, which its caller signed and which asks
     /// for it.
     #[must_use]
@@ -375,7 +407,8 @@ impl Call {
         Some(
             Self::app(app, procedure, prefixes, args)
                 .delivering(delivery)
-                .by(Caller::Shard),
+                .by(Caller::Shard)
+                .of_person(sent.person()),
         )
     }
 
@@ -848,8 +881,9 @@ impl Call {
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
     /// call of an app `0`, or `1 | version` when it runs one that is not
     /// installed, `count u32 | shared prefix*`, what brought it as
-    /// [`Cause`] puts it, the caller as [`Caller`] puts it and the
-    /// request that proves them as [`SignedRequest`] puts it, then `0`,
+    /// [`Cause`] puts it, the caller as [`Caller`] puts it, the request
+    /// that proves them as [`SignedRequest`] puts it, and whom it is of as
+    /// [`Person::put`] does, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
     /// for a Wasm component's procedure, then `0`
@@ -890,6 +924,7 @@ impl Call {
             Cause::put(self.cause(), out);
             self.caller().put(out)?;
             SignedRequest::put(self.proof(), out)?;
+            Person::put(self.beyond.as_ref().and_then(|beyond| beyond.person), out);
         }
         match &self.body {
             None => out.push(WITHOUT_BODY),
@@ -947,6 +982,7 @@ impl Call {
                 cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
+                person: Person::read(reader)?,
             };
             (beyond != Beyond::default()).then(|| Box::new(beyond))
         } else {

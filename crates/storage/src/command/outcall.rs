@@ -28,7 +28,7 @@ pub(crate) mod signed;
 
 use self::message::{Delivery, Message};
 use crate::across::Deadline;
-use crate::command::install::AppName;
+use crate::command::install::{AppName, Person};
 use crate::error::{Error, Result};
 use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
@@ -723,7 +723,7 @@ impl Outcalled {
     /// is: of `sent`'s app, of the handler, on the prefixes `sent`
     /// declares, with the answer's arguments.
     pub(crate) fn handing(&self, sent: Sent) -> Handing {
-        let Sent { app, outcall } = sent;
+        let Sent { app, outcall, .. } = sent;
         outcall.handed(app, |context| self.answer.args(context))
     }
 
@@ -788,13 +788,33 @@ impl Outcalled {
 pub struct Sent {
     app: AppName,
     outcall: Outcall,
+    /// Whom the call that asked for it was of: so is the one that takes its
+    /// answer.
+    person: Option<Person>,
 }
 
 impl Sent {
     /// `outcall`, which `app` asked for.
     #[must_use]
     pub const fn new(app: AppName, outcall: Outcall) -> Self {
-        Self { app, outcall }
+        Self {
+            app,
+            outcall,
+            person: None,
+        }
+    }
+
+    /// It, asked for by a call of `person`.
+    pub(crate) fn of_person(self, person: Person) -> Self {
+        Self {
+            person: Some(person),
+            ..self
+        }
+    }
+
+    /// Whom the call that asked for it was of, if that is known.
+    pub(crate) const fn person(&self) -> Option<Person> {
+        self.person
     }
 
     /// It stamped as [`Outcall::stamped`] does.
@@ -825,18 +845,21 @@ impl Sent {
             .handed(self.app.clone(), |_| Vec::new())
     }
 
-    /// Appends the app, then the outcall.
+    /// Appends the app, whom it is of as [`Person::put`] does, then the
+    /// outcall.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.app.encode(out)?;
+        Person::put(self.person, out);
         self.outcall.encode(out)
     }
 
     /// Reads what [`Sent::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self::new(
-            AppName::decode(reader)?,
-            Outcall::decode(reader)?,
-        ))
+        Ok(Self {
+            app: AppName::decode(reader)?,
+            person: Person::read(reader)?,
+            outcall: Outcall::decode(reader)?,
+        })
     }
 }
 
