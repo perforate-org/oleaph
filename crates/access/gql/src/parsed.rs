@@ -4,6 +4,7 @@ pub(crate) mod defining;
 pub(crate) mod granting;
 pub(crate) mod indexing;
 mod kept;
+pub(crate) mod permitting;
 mod plans;
 mod returned;
 mod said;
@@ -25,9 +26,9 @@ use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 use leaph_sql::{Effect, Lock, Recall, Set, Shape, Source, SqlError, Verb};
 
 use self::defining::Defining;
-use self::granting::Granting;
 use self::indexing::IndexChange;
 use self::kept::Kept;
+use self::permitting::Permitting;
 use self::plans::Plans;
 use self::returned::Scales;
 use self::text::{Language, Text};
@@ -69,7 +70,7 @@ pub enum Unfit {
     /// It is no query: it says who sees what of the graph from now on, which
     /// is for one who may write to say, as of an [index](Self::Indexing).
     #[error("a text that grants or revokes goes by itself, from one who may write")]
-    Granting(Granting),
+    Granting(Permitting),
 }
 
 /// What is refused where a transaction is declared `READ ONLY`.
@@ -363,10 +364,14 @@ impl Body {
     /// `text`, which is SQL.
     fn sql(text: &str) -> Result<Self, Unfit> {
         let parsed = leaph_sql::Parsed::of(text)?;
-        if parsed.effect() == Effect::Defines {
-            return Err(Unfit::Defining(Defining::new(Box::new(parsed))));
+        let effect = parsed.effect();
+        if effect == Effect::Defines {
+            Err(Unfit::Defining(Defining::new(Box::new(parsed))))
+        } else if effect == Effect::Grants {
+            Err(Unfit::Granting(Permitting::sql(Box::new(parsed))))
+        } else {
+            Ok(Self::over_tables(parsed))
         }
-        Ok(Self::over_tables(parsed))
     }
 
     /// `parsed`, which has no plan yet.
@@ -417,7 +422,7 @@ impl Body {
             return Err(refuse(READ_ONLY).into());
         }
         if let Some(granting) = granting {
-            return Err(Unfit::Granting(granting));
+            return Err(Unfit::Granting(Permitting::gql(granting)));
         }
         let ending = ending(&block);
         let planned = if is_keyed(&block) {
