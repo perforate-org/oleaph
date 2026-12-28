@@ -463,6 +463,52 @@ fn fields_have_an_extent_and_go_when_removed() {
     assert_eq!(files().abs_diff(before), 2, "the two");
 }
 
+/// A merge may leave the last field the keys from one of its own on.
+#[test]
+fn a_merge_goes_up_to_a_key_within_the_last_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(dir.path(), Bounds::new(vec![1], Some(vec![9])));
+    let until = |of: &State, which: std::ops::Range<usize>, at: &[u8]| {
+        let bounds = of.fields.merging(which).until(at.to_vec()).bounds();
+        bounds.end().map(<[u8]>::to_vec)
+    };
+    for which in [0..0, 0..1] {
+        // Not at the first key they are of, before it, or at their end.
+        for beside in [[0], [1], [9], [10]] {
+            assert_eq!(until(&state, which.clone(), &beside), Some(vec![9]));
+        }
+        for within in [[2], [8]] {
+            assert_eq!(until(&state, which.clone(), &within), Some(within.to_vec()));
+        }
+        state.write([(vec![3], Some(vec![7]))].into());
+        let _merged = state.merge(0..0, BTreeMap::new());
+    }
+    let whole = state.fields.merging(0..1).until(vec![9]);
+    let _merged = state.merge_all(whole, BTreeMap::new());
+    assert_eq!(state.fields.ids().count(), 1, "it leaves nothing");
+}
+
+/// Fields move to another directory also once their files have no name in
+/// their own.
+#[test]
+fn fields_move_without_the_names_of_their_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(dir.path(), Bounds::ALL);
+    state.write(some(0..100, 1));
+    let _merged = state.merge(0..0, BTreeMap::new());
+    for is_named in [true, false] {
+        if !is_named {
+            let ids: Vec<FieldId> = state.fields.ids().collect();
+            let mut left = state.fields.clone();
+            left.clear();
+            left.remove(&ids).unwrap();
+        }
+        let other = tempfile::tempdir().unwrap();
+        let moved = state.fields.moved(other.path()).unwrap();
+        assert_eq!(held(&moved), state.model, "named: {is_named}");
+    }
+}
+
 /// Splitting fields writes nothing: both sides hold all they are of, but for
 /// a plot across the key, and both are of every key.
 #[test]
