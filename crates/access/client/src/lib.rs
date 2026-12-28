@@ -77,11 +77,12 @@ mod fixture {
     use oleaph_storage::group::{Slot, reserved};
     use oleaph_storage::{
         AppName, Body, Call, Calling, Deadline, Digest, End, Face, Interpret, Interpreted,
-        Language, Library, Outcall, Published, Readiness, Recipient, Said, Unread, WriteBatch,
+        Language, Level, Library, Lines, Outcall, Published, Readiness, Recipient, Said, Unread,
+        WriteBatch,
     };
 
     /// Runs a procedure by its name: `put` writes `1` to each key its
-    /// arguments name, and replies `ok`; `get` replies the value of the key its argument names,
+    /// arguments name, and replies `ok`; `cry` does the same and prints `sold`; `get` replies the value of the key its argument names,
     /// `@` and the moment it is told; `all` replies every value of the app;
     /// `copy` writes the value of the key its first argument names to each
     /// key the others name, and replies it; `given` replies what it is [`given`]; `node` adds a vertex and
@@ -105,8 +106,13 @@ mod fixture {
             call: &Call,
             session: &mut Calling<'_, '_>,
         ) -> Interpreted {
+            if call.procedure_name() == Some(b"cry") {
+                let mut lines = Lines::default();
+                lines.push(Level::Info, "sold");
+                session.ran(0, lines);
+            }
             match call.procedure_name() {
-                Some(b"put") => session.write(
+                Some(b"put" | b"cry") => session.write(
                     call.args()
                         .iter()
                         .fold(WriteBatch::new(), |batch, key| batch.put(key.clone(), "1")),
