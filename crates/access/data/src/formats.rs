@@ -339,6 +339,27 @@ mod tests {
     }
 
     #[test]
+    fn a_version_reads_what_another_does_and_shares_a_format_with_it() {
+        let says = |steps: &str| format!("map 6e {steps}\n").parse::<Formats>().unwrap();
+        let (two, three) = (says("1 2"), says("1 2 3"));
+        let (later, one_way) = (says("2 3"), says("1 2 3!"));
+        assert!(three.reads_all_of(&two));
+        assert!(three.reads_all_of(&three) && three.reads_all_of(&later));
+        assert!(!two.reads_all_of(&three), "it knows no third");
+        assert!(!later.reads_all_of(&three), "nor this one the first");
+
+        assert_eq!(three.shared_with(&two), Some(Format::new(2)));
+        assert_eq!(two.shared_with(&three), Some(Format::new(2)));
+        assert_eq!(later.shared_with(&one_way), Some(Format::new(3)));
+        assert_eq!(
+            two.shared_with(&one_way),
+            None,
+            "that writes the third alone"
+        );
+        assert_eq!(one_way.shared_with(&two), None);
+    }
+
+    #[test]
     fn a_value_is_in_the_last_format_of_its_map() {
         let formats = formats();
         let of = |key: &[u8], writing| formats.of_value(key, Format::new(writing)).map(Format::get);
