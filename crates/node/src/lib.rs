@@ -67,7 +67,7 @@ use crate::shown::overview::{Desk, Doors, Protocol, View};
 use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
-use oleaph_join::secret;
+use oleaph_join::secret::SecretFile;
 
 /// The folder of a node's own where its BFT replicas keep theirs.
 const REPLICAS: &str = "bft";
@@ -103,17 +103,20 @@ pub enum NodeError {
     Unsent(#[from] oleaph_publish::Unsent),
     /// The project's settings do not say how to deploy an app.
     #[error(transparent)]
-    Unsettled(#[from] args::installation::Unsettled),
+    Unsettled(#[from] args::project::Unsettled),
     /// No repository was linked to an app.
     #[error(transparent)]
     Unlinked(#[from] client::installing::linking::Unlinked),
     /// The jobs of a repository cannot be told how to deploy an app.
     #[error(transparent)]
     Pipeless(#[from] oleaph_link::Unlinked),
+    /// The checkout does not tell what a machine built.
+    #[error(transparent)]
+    Untraced(#[from] client::installing::checkout::Untraced),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
-         services give one in OLEAPH_TOKEN"
+         services give one in OLEAPH_TOKEN. A machine with a key of its own names it with --key"
     )]
     Passless,
     /// The meta shard was not reached, or failed.
@@ -242,7 +245,7 @@ pub enum NodeError {
 ///
 /// When the secret cannot be read or written.
 pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
-    let (secret, _) = secret::load_or_create(dir)?;
+    let (secret, _) = SecretFile::of_node(dir).load_or_create()?;
     Ok(secret.public_key(purpose))
 }
 
@@ -264,7 +267,7 @@ pub fn vote(dir: &Path, seating: Seating) -> io::Result<VerifyingKey> {
 ///
 /// When the secret cannot be read or written.
 pub fn operator_key(path: &Path) -> io::Result<DualKey> {
-    let (secret, _) = secret::operator(path)?;
+    let (secret, _) = SecretFile::of_operator(path).load_or_create()?;
     Ok(secret.public())
 }
 
@@ -276,18 +279,18 @@ pub fn operator_key(path: &Path) -> io::Result<DualKey> {
 ///
 /// When the secret cannot be read.
 pub fn operator_sign(path: &Path, statement: &[u8]) -> io::Result<String> {
-    let secret = secret::existing_operator(path)?;
+    let secret = SecretFile::of_operator(path).load()?;
     Ok(format!("signature {}", secret.sign(statement)))
 }
 
-/// The principal the node in `dir` signs BFT ingress as, creating its
+/// The principal of the key for `purpose` of the node in `dir`, creating its
 /// secret if there is none.
 ///
 /// # Errors
 ///
 /// When the secret cannot be read or written.
-pub fn caller(dir: &Path) -> io::Result<Principal> {
-    key(dir, KeyPurpose::Caller).map(|key| Principal::of(&key))
+pub fn principal(dir: &Path, purpose: KeyPurpose) -> io::Result<Principal> {
+    key(dir, purpose).map(|key| Principal::of(&key))
 }
 
 /// Tells the console the node is ready, and where it serves its
@@ -486,7 +489,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     if let Some(most) = settings.connections_each() {
         oleaph_doors::allow_each(most);
     }
-    let (secret, _) = secret::load_or_create(settings.dir())?;
+    let (secret, _) = SecretFile::of_node(settings.dir()).load_or_create()?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
         store,

@@ -2,16 +2,25 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use oleaph_crypto::Derived;
-use serde::Deserialize;
+use oleaph_crypto::{Algorithm, Derived, Principal, ResistantKey, Signature, SigningKey, to_hex};
+use serde::{Deserialize, Serialize};
 
 use crate::claims::told;
-use crate::{Issuer, Job, ServiceKey, Untold, job};
+use crate::word::{Ran, ran};
+use crate::{Issuer, Job, ServiceKey, Untold, Work, job};
 
 /// How long a token may be.
 const LONGEST: usize = 16 * 1024;
 /// How long the id a service gives a token may be.
 const LONGEST_ID: usize = 128;
+
+/// For how many seconds a token holds that a machine signs.
+const LIFE: u64 = 10 * 60;
+/// How many seconds a node's clock may be behind the machine's.
+const BEHIND: u64 = 60;
+/// For how many seconds a token may hold that a machine signed: a node keeps
+/// its id for as long.
+const LONGEST_LIFE: u64 = 60 * 60;
 
 /// What the hash of a token's name is keyed by.
 const CONTEXT: &str = "oleaph 2026-12 a job's token";
@@ -22,10 +31,58 @@ const CONTEXT: &str = "oleaph 2026-12 a job's token";
 pub struct Token {
     /// What is signed: the header and the claims, as they came.
     signed: String,
+    /// What it says it is signed with.
+    scheme: Scheme,
     /// The name of the key.
     key: String,
     claims: Vec<u8>,
     signature: Vec<u8>,
+}
+
+/// What a token is signed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scheme {
+    /// RS256, as services do.
+    Service,
+    /// This, as a machine does with a key of its own.
+    Own(Algorithm),
+}
+
+impl Scheme {
+    /// The one that a header calls `name`.
+    fn named(name: &str) -> Option<Self> {
+        if name == "RS256" {
+            return Some(Self::Service);
+        }
+        let known = Algorithm::ALL.into_iter().find(|it| it.name() == name);
+        known.map(Self::Own)
+    }
+}
+
+/// What a token says that a machine signed.
+#[derive(Serialize, Deserialize)]
+struct OwnClaims {
+    iss: String,
+    aud: String,
+    jti: String,
+    iat: u64,
+    nbf: u64,
+    exp: u64,
+    repository: String,
+    code: String,
+    commit: String,
+}
+
+impl OwnClaims {
+    /// The work that `claims` tell of, unless they do not say it or hold for
+    /// too long.
+    fn work(claims: &[u8]) -> Option<Work> {
+        let claims: Self = told(claims)?;
+        if claims.exp.saturating_sub(claims.nbf) > LONGEST_LIFE {
+            return None;
+        }
+        Work::new(claims.repository, ran(&claims.code)?, claims.commit).ok()
+    }
 }
 
 /// The text is no token.
@@ -38,8 +95,8 @@ pub enum Malformed {
     /// It is not three parts in base64url.
     #[error("not a signed JSON Web Token")]
     NoToken,
-    /// Its header does not name a key for RS256, or wants something heeded
-    /// that is not known here.
+    /// Its header does not name a key for RS256 or one that Oleaph makes, or
+    /// wants something heeded that is not known here.
     #[error("a token signed in a way that is not taken")]
     Scheme,
 }
@@ -87,16 +144,25 @@ struct Claims {
     exp: u64,
 }
 
-/// What a service says of a job, by a token its key signed.
+/// Who says what of whoever brings a token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Says {
+    /// A service, of its job.
+    Job(Issuer, Job),
+    /// A machine with a key of its own, of what it built.
+    Machine(Principal, Work),
+}
+
+/// What a service says of a job, or a machine of itself, by a token that its
+/// key signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vouched {
-    issuer: Issuer,
+    says: Says,
     id: String,
     audience: String,
     issued: u64,
     from: u64,
     until: u64,
-    job: Job,
 }
 
 /// The bytes of a part, which has one spelling.
@@ -111,7 +177,8 @@ impl Token {
     ///
     /// # Errors
     ///
-    /// When it is none, or not one signed with RS256.
+    /// When it is none, or signed in another way than services and machines
+    /// with keys of their own do.
     pub fn read(text: &str) -> Result<Self, Malformed> {
         if text.len() > LONGEST {
             return Err(Malformed::TooLong);
@@ -122,11 +189,10 @@ impl Token {
         let signature = decoded(signature)?;
         let header: Header =
             serde_json::from_slice(&decoded(header)?).map_err(|_other| Malformed::Scheme)?;
-        if header.alg != "RS256" || header.crit.is_some() {
-            return Err(Malformed::Scheme);
-        }
+        let scheme = Scheme::named(&header.alg).filter(|_| header.crit.is_none());
         Ok(Self {
             signed: signed.to_owned(),
+            scheme: scheme.ok_or(Malformed::Scheme)?,
             key: header.kid,
             claims,
             signature,
@@ -145,45 +211,113 @@ impl Token {
     ///
     /// When it did not, or the token says it in a way that is not taken.
     pub fn check(&self, issuer: &Issuer, key: &ServiceKey) -> Result<Vouched, Untrusted> {
-        if key.id() != self.key {
+        if self.scheme != Scheme::Service || key.id() != self.key {
             return Err(Untrusted::OtherKey);
         }
         if !key.signed(self.signed.as_bytes(), &self.signature) {
             return Err(Untrusted::Forged);
         }
+        self.told(issuer.url(), || {
+            Ok(Says::Job(issuer.clone(), job::told(issuer, &self.claims)?))
+        })
+    }
+
+    /// The text of one that the machine with the key `key` signs for the
+    /// audience `audience`, of what it built: with the id `id`, at `now`.
+    pub(crate) fn own(
+        key: &SigningKey,
+        work: &Work,
+        audience: String,
+        (id, now): ([u8; 16], u64),
+    ) -> String {
+        let principal = Principal::of(&key.verifying_key()).to_string();
+        let header = serde_json::json!({
+            "typ": "JWT", "alg": key.algorithm().name(), "kid": principal,
+        });
+        let claims = serde_json::json!(OwnClaims {
+            iss: principal,
+            aud: audience,
+            jti: to_hex(&id),
+            iat: now,
+            nbf: now.saturating_sub(BEHIND),
+            exp: now.saturating_add(LIFE),
+            repository: work.repository().to_owned(),
+            code: Ran::of(work.code()).to_string(),
+            commit: work.commit().to_owned(),
+        });
+        let [header, claims] = [header, claims].map(|it| URL_SAFE_NO_PAD.encode(it.to_string()));
+        let message = format!("{header}.{claims}");
+        let signature = key.sign(message.as_bytes());
+        format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature.as_bytes()))
+    }
+
+    /// What the machine whose key has the principal `principal` says of
+    /// itself, if that is `key` and signed this.
+    ///
+    /// # Errors
+    ///
+    /// When it did not, or the token says it in a way that is not taken.
+    pub fn check_own(
+        &self,
+        principal: &Principal,
+        key: &ResistantKey,
+    ) -> Result<Vouched, Untrusted> {
+        let key = key.key();
+        let own = self.scheme == Scheme::Own(key.algorithm());
+        if !own || !principal.is_of(key) || principal.to_string() != self.key {
+            return Err(Untrusted::OtherKey);
+        }
+        let signature = Signature::from_parts(key.algorithm(), &self.signature);
+        if !signature.is_some_and(|it| key.verify(self.signed.as_bytes(), &it)) {
+            return Err(Untrusted::Forged);
+        }
+        self.told(&self.key, || {
+            let work = OwnClaims::work(&self.claims).ok_or(Untrusted::Claims)?;
+            Ok(Says::Machine(*principal, work))
+        })
+    }
+
+    /// What it says, now that the key of `issuer` is known to have signed it.
+    fn told(
+        &self,
+        issuer: &str,
+        says: impl FnOnce() -> Result<Says, Untrusted>,
+    ) -> Result<Vouched, Untrusted> {
         let claims: Claims = told(&self.claims).ok_or(Untrusted::Claims)?;
-        if claims.iss != issuer.url() {
+        if claims.iss != issuer {
             return Err(Untrusted::OtherIssuer);
         }
         if claims.jti.is_empty() || claims.jti.len() > LONGEST_ID {
             return Err(Untrusted::Claims);
         }
         Ok(Vouched {
-            issuer: issuer.clone(),
+            says: says()?,
             id: claims.jti,
             audience: claims.aud,
             issued: claims.iat,
             from: claims.nbf,
             until: claims.exp,
-            job: job::told(issuer, &self.claims)?,
         })
     }
 }
 
 impl Vouched {
-    /// The service that says so.
-    #[must_use]
-    pub const fn issuer(&self) -> &Issuer {
-        &self.issuer
+    /// Who says what.
+    pub(crate) const fn says(&self) -> &Says {
+        &self.says
     }
 
     /// The hash of the token's issuer and of its id, which no other token
     /// has: whoever takes a token once knows it by this.
     #[must_use]
     pub fn fingerprint(&self) -> [u8; 32] {
-        // No URL of an issuer has a space, so neither runs into the other.
-        let parts = [self.issuer.url().as_bytes(), b" ", self.id.as_bytes()];
-        Derived::from_context(CONTEXT).hash(parts)
+        // No URL of an issuer is a principal and neither has a space, so
+        // nothing runs into the id.
+        let issuer = match &self.says {
+            Says::Job(issuer, _) => issuer.url().to_owned(),
+            Says::Machine(principal, _) => principal.to_string(),
+        };
+        Derived::from_context(CONTEXT).hash([issuer.as_bytes(), b" ", self.id.as_bytes()])
     }
 
     /// The token's id, which its issuer gives to no other.
@@ -222,9 +356,12 @@ impl Vouched {
         self.from <= now && now < self.until
     }
 
-    /// The job it is of.
+    /// The job it is of, if a service signed it for one.
     #[must_use]
-    pub const fn job(&self) -> &Job {
-        &self.job
+    pub const fn job(&self) -> Option<&Job> {
+        match &self.says {
+            Says::Job(_, job) => Some(job),
+            Says::Machine(..) => None,
+        }
     }
 }

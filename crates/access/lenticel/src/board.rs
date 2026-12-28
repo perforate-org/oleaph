@@ -6,10 +6,10 @@ use std::sync::Arc;
 use lenticel_core::{Board, BoardError, MOST_OFFERS, Offer};
 use oleaph_client::Shards;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Answer, Deadline, Ends, Lives, Op, Script, When};
+use oleaph_storage::{Answer, DaemonName, Deadline, Ends, Lives, Op, Script, When};
 use tokio::runtime::Handle;
 
-use crate::names::{DaemonName, Names};
+use crate::names::Names;
 use crate::reached::Reached;
 
 /// Where the runners of a daemon leave what its Plot missed, among all that
