@@ -69,6 +69,7 @@ impl Visible {
         let (nodes, edges) = making.both(allowed, |right| match right {
             Right::See => Share::There,
             Right::Read(extent) => Share::Has(extent),
+            Right::Select(extent) => Share::Both(extent),
             Right::Create(_) | Right::Update(_) | Right::Delete => Share::Nothing,
         });
         Self {
@@ -314,6 +315,23 @@ mod tests {
         let shows = ["x", "y"].map(|property| {
             let property = catalog.property(&name(property)).unwrap();
             visible.edge_shows(label, property)
+        });
+        assert_eq!(shows, [true, false]);
+    }
+
+    #[test]
+    fn what_is_selected_is_there_and_read() {
+        let named = |property| Named::Property(name(property));
+        let known = [Named::NodeLabel(name("A")), named("x"), named("y")];
+        let catalog = Catalog::default().learn(&known).unwrap();
+        let select = Right::Select(Extent::Property(name("x")));
+        let allowed = [Permit::new(Selected::Nodes(name("A")), select)];
+        let visible = catalog.visible(&allowed.into_iter().collect());
+        let label = catalog.node_label(&name("A")).unwrap();
+        assert!(visible.always_has_nodes(label));
+        let shows = ["x", "y"].map(|property| {
+            let property = catalog.property(&name(property)).unwrap();
+            visible.nodes_show(label, property)
         });
         assert_eq!(shows, [true, false]);
     }
