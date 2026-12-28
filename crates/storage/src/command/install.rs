@@ -21,6 +21,7 @@ use crate::error::{Error, Result};
 mod allowance;
 mod bodies;
 mod caller;
+mod config;
 mod curb;
 mod destinations;
 mod editions;
@@ -34,9 +35,10 @@ mod sizes;
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
 pub use caller::Caller;
+pub use config::{BadConfig, Config};
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
-pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown};
+pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
 pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
@@ -407,6 +409,13 @@ pub enum Install {
         /// What it may reach.
         grants: Grants,
     },
+    /// What the setup of the app is told from now on.
+    Config {
+        /// The app.
+        app: AppName,
+        /// What it is told.
+        config: Config,
+    },
     /// What curbs the app from now on, for what it spent beyond what its
     /// space lets it.
     Curb {
@@ -523,6 +532,15 @@ const TRIAL: u8 = 17;
 const SWITCH: u8 = 18;
 /// The tag of [`Install::Erasure`].
 const ERASURE: u8 = 19;
+/// The tag of [`Install::Config`].
+const CONFIG: u8 = 20;
+
+/// Appends `tag | name | body` for a version of `app` with its `body`.
+fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
+    out.push(tag);
+    app.encode(out)?;
+    put_bytes(out, body).map_err(Error::too_large)
+}
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
@@ -539,19 +557,16 @@ impl Install {
     /// bodies of requests and responses may be, `15 | name | versions` for
     /// an app whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
-    /// to try, or `18 | name | digest` for one to switch to, the name and the body length
-    /// prefixed.
+    /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
+    /// that goes with all its keys, or `20 | name | config` for what a setup
+    /// is told, the name, the body and the config length prefixed.
     ///
     /// # Errors
     ///
     /// [`Error::BatchTooLarge`] when the body is too long to prefix.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
-            Self::App { app, body } => {
-                out.push(APP);
-                app.encode(out)?;
-                put_bytes(out, body).map_err(Error::too_large)?;
-            }
+            Self::App { app, body } => put_body(out, APP, (app, body))?,
             Self::Removal(app) => {
                 out.push(REMOVAL);
                 app.encode(out)?;
@@ -593,6 +608,11 @@ impl Install {
                 app.encode(out)?;
                 grants.encode(out)?;
             }
+            Self::Config { app, config } => {
+                out.push(CONFIG);
+                app.encode(out)?;
+                config.encode(out)?;
+            }
             Self::Curb { app, curb } => {
                 out.push(CURB);
                 app.encode(out)?;
@@ -630,11 +650,7 @@ impl Install {
                 app.encode(out)?;
                 editions.encode(out);
             }
-            Self::Trial { app, body } => {
-                out.push(TRIAL);
-                app.encode(out)?;
-                put_bytes(out, body).map_err(Error::too_large)?;
-            }
+            Self::Trial { app, body } => put_body(out, TRIAL, (app, body))?,
             Self::Switch { app, digest } => {
                 out.push(SWITCH);
                 app.encode(out)?;
@@ -667,6 +683,10 @@ impl Install {
             GRANTS => Ok(Self::Grants {
                 app: AppName::decode(reader)?,
                 grants: Grants::decode(reader)?,
+            }),
+            CONFIG => Ok(Self::Config {
+                app: AppName::decode(reader)?,
+                config: Config::decode(reader)?,
             }),
             CURB => Ok(Self::Curb {
                 app: AppName::decode(reader)?,

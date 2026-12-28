@@ -1,0 +1,66 @@
+//! What the setup of an app is to the shard that applies its install: whether
+//! it is that shard's to run, and what came of it.
+//!
+//! The one that holds the app's first key runs it. What the setup writes, the
+//! key that says that it ran ([`group::setup_of`]) and that the app takes calls
+//! here are one write: a setup that fails leaves nothing. That key moves with
+//! the first of the app's own, so no shard runs the setup again, and it stays
+//! when the app is uninstalled, as they do. `specs/setup` checks this.
+
+use crate::command::install::{AppName, Install, Start};
+use crate::group;
+use crate::outcome::{Abort, Interpreted, Outcome};
+use crate::span::Spans;
+
+/// The most of why a setup failed that is told.
+const REASON: usize = 1024;
+
+/// Why a setup did not work whose call `ended` so, if it did not:
+/// [`Abort::Uninterpreted`] where the process runs no setup, and an abort that
+/// may pass as it is.
+pub(super) fn failed(ended: Outcome) -> Option<Abort> {
+    if let Outcome::Called {
+        reply: Interpreted::Failed(mut reason),
+        ..
+    } = ended
+    {
+        reason.truncate(REASON);
+        return Some(Abort::Unstarted(reason));
+    }
+    let Outcome::Aborted(abort) = ended else {
+        return None;
+    };
+    let is_told = matches!(
+        abort,
+        Abort::Uninterpreted | Abort::Locked { .. } | Abort::Held { .. } | Abort::Crowded
+    );
+    Some(if is_told {
+        abort
+    } else {
+        Abort::Unstarted(abort.to_string().into_bytes())
+    })
+}
+
+/// The app whose setup a shard of the keys `held`, or of every key, may have to
+/// run before what `install` says is so. One that the meta shard records as
+/// running was set up.
+pub(super) fn begun_by<'install>(
+    install: &'install Install,
+    held: Option<&Spans>,
+) -> Option<&'install AppName> {
+    let app = if let Install::App { app, .. } = install {
+        app
+    } else if let Install::Versions { app, editions } = install
+        && matches!(editions.start(), Start::Starting(_))
+    {
+        app
+    } else {
+        return None;
+    };
+    let is_held = held.is_none_or(|held| {
+        [group::setup_of(app.as_str()), app.area()]
+            .iter()
+            .all(|key| held.contains(key))
+    });
+    is_held.then_some(app)
+}

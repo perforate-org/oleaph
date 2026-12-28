@@ -207,6 +207,26 @@ impl Debut {
     }
 }
 
+/// How far an app that is installed came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "an app takes calls or it does not yet"
+)]
+pub enum Start {
+    /// It is set up, and takes calls.
+    Running,
+    /// Its setup has yet to run on the shard that holds its first key, and it
+    /// takes no call before: as the install of this number, which tells it
+    /// from those before and after.
+    Starting(u64),
+}
+
+/// The tag of [`Start::Running`].
+const RUNNING: u8 = 0;
+/// The tag of [`Start::Starting`].
+const STARTING: u8 = 1;
+
 /// The versions of an app that is installed, by the digests of their
 /// bodies.
 ///
@@ -216,6 +236,7 @@ impl Debut {
 /// the one before, never to the one that was wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editions {
+    start: Start,
     live: Digest,
     before: Vec<Digest>,
     tried: Vec<Digest>,
@@ -235,10 +256,23 @@ impl Editions {
     #[must_use]
     pub const fn new(live: Digest) -> Self {
         Self {
+            start: Start::Running,
             live,
             before: Vec::new(),
             tried: Vec::new(),
         }
+    }
+
+    /// The same of the app once it came as far as `start`.
+    #[must_use]
+    pub fn at(self, start: Start) -> Self {
+        Self { start, ..self }
+    }
+
+    /// How far the app came.
+    #[must_use]
+    pub const fn start(&self) -> Start {
+        self.start
     }
 
     /// The version the app runs.
@@ -326,9 +360,17 @@ impl Editions {
         self.before.truncate(Self::BEFORE);
     }
 
-    /// Appends `digest | count u8 | digest* | count u8 | digest*`: the one
-    /// it runs, those before and those tried.
+    /// Appends `0`, or `1 | number u64` of an app that is starting, and
+    /// `digest | count u8 | digest* | count u8 | digest*`: the one it runs,
+    /// those before and those tried.
     pub fn encode(&self, out: &mut Vec<u8>) {
+        match self.start {
+            Start::Running => out.push(RUNNING),
+            Start::Starting(number) => {
+                out.push(STARTING);
+                out.extend_from_slice(&number.to_le_bytes());
+            }
+        }
         self.live.encode(out);
         for kept in [&self.before, &self.tried] {
             // Each is a handful at most.
@@ -345,7 +387,13 @@ impl Editions {
     ///
     /// When it does not decode, or names more than are kept or one twice.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let start = match reader.read::<u8>()? {
+            RUNNING => Start::Running,
+            STARTING => Start::Starting(reader.read()?),
+            other => return Err(DecodeError::Tag(other)),
+        };
         let mut editions = Self::new(Digest::decode(reader)?);
+        editions.start = start;
         for _ in 0..few(reader, Self::BEFORE)? {
             let digest = editions.another(reader)?;
             editions.before.push(digest);
@@ -381,7 +429,7 @@ mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Debut, Edition, Editions, Shown};
+    use super::{Debut, Edition, Editions, Shown, Start};
     use crate::command::body::Digest;
 
     fn digest(byte: u8) -> Digest {
@@ -390,6 +438,7 @@ mod tests {
 
     fn of(live: u8, before: &[u8], tried: &[u8]) -> Editions {
         Editions {
+            start: Start::Running,
             live: digest(live),
             before: before.iter().copied().map(digest).collect(),
             tried: tried.iter().copied().map(digest).collect(),
@@ -481,6 +530,21 @@ mod tests {
         for bad in ["", "0123456789a", "0123456789abc", "0123456789g0"] {
             assert!(bad.parse::<Edition>().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_app_starts_as_one_install_until_it_is_set_up() {
+        let starting = Editions::new(digest(1)).at(Start::Starting(7));
+        assert_eq!(starting.start(), Start::Starting(7));
+        assert_ne!(starting, Editions::new(digest(1)).at(Start::Starting(8)));
+        let mut encoded = Vec::new();
+        starting.encode(&mut encoded);
+        let decoded = Editions::decode(&mut Reader::new(&encoded));
+        assert_eq!(decoded.as_ref(), Ok(&starting));
+        assert_eq!(starting.at(Start::Running), of(1, &[], &[]));
+        assert_eq!(of(1, &[], &[]).start(), Start::Running);
+        encoded[0] = 2;
+        assert!(Editions::decode(&mut Reader::new(&encoded)).is_err());
     }
 
     #[test]

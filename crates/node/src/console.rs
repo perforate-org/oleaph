@@ -33,6 +33,9 @@
 //! try <name> <app> <file>  keep the Wasm component <file> holds beside the version the app runs, to be tried: a node
 //!                          that serves apps at origins of their own shows it at `0<version>-<app>.<name>.<base>`,
 //!                          where it reads the app's keys and writes none. The last three are kept
+//! config <name> <app> <file>|none
+//!                          have the setup of the app told what <file> holds, as JSON, when it is installed for the
+//!                          first time: say it before `install`
 //! switch <name> <app> <version>
 //!                          have the app run a version of it that is kept, by the 12 digits `try` and `apps` tell
 //! rollback <name> <app>    have the app run the version it ran before; again, the one before that, of the last three.
@@ -395,7 +398,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \

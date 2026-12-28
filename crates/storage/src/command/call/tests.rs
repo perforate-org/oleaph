@@ -47,7 +47,9 @@ fn prepared(digest: Digest) -> bool {
 /// sets one too, whose handler declares the prefix, and `tell PREFIX` sends
 /// the app a message, whose reply goes to such a handler; `say TEXT`
 /// publishes on `room`, `node` adds a vertex to the partition 1, and `beside
-/// KEY` reads a key beside the graph.
+/// KEY` reads a key beside the graph. A line `setup LINE` is one of the setup
+/// of a body, and of nothing else: `config NAME`
+/// writes what the setup is told.
 struct Lines;
 
 /// The values of every key of the area of the app `call` asks, one after
@@ -93,6 +95,11 @@ impl Interpret for Lines {
     fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let mut reply = Vec::new();
         for line in body.bytes().split(|&byte| byte == b'\n') {
+            let line = match (line.strip_prefix(b"setup "), call.is_setup()) {
+                (Some(line), true) => line,
+                (None, false) => line,
+                (Some(_), false) | (None, true) => continue,
+            };
             if line == b"echo" {
                 call.keys()
                     .iter()
@@ -142,6 +149,12 @@ impl Interpret for Lines {
                     when: When::Always,
                     lives: Lives::AsBefore,
                 },
+                [b"config", name] => Op::Put {
+                    key: named(name),
+                    value: call.args().concat(),
+                    when: When::Always,
+                    lives: Lives::AsBefore,
+                },
                 [b"get", name] => Op::Get { key: named(name) },
                 // A key as it is, outside an app's area.
                 [b"put", key, value] => Op::Put {
@@ -164,6 +177,18 @@ impl Interpret for Lines {
             }
         }
         Interpreted::Replied(reply)
+    }
+
+    fn set_up(
+        &self,
+        body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Option<Interpreted> {
+        let mut lines = body.bytes().split(|&byte| byte == b'\n');
+        lines
+            .any(|line| line.starts_with(b"setup "))
+            .then(|| self.interpret(body, call, session))
     }
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
@@ -481,7 +506,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
 
     let declaring = call(&["a"], None);
     let mut held = living();
-    let mut keys = Declared::new(&declaring, &mut held);
+    let mut keys = Declared::new(&declaring, None, &mut held);
     let (first, past) = (group::prefix(b"a"), group::end(b"a"));
     let x = group::key(b"a", b"x");
     assert_eq!(
@@ -522,7 +547,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         (Unbounded, Excluded(past.as_slice())),
         (Included(below.as_slice()), Excluded(under.as_slice())),
     ] {
-        let mut outside = Declared::new(&declaring, &mut held);
+        let mut outside = Declared::new(&declaring, None, &mut held);
         assert!(
             outside.keys_between(start, end).is_err(),
             "{start:?}..{end:?}"
@@ -532,7 +557,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         assert!(outside.some_between(start, end, 0, 1).is_err());
         assert!(outside.into_parts().1.is_some(), "strayed");
     }
-    let mut past_it = Declared::new(&declaring, &mut held);
+    let mut past_it = Declared::new(&declaring, None, &mut held);
     assert!(
         past_it.held(&past).is_err(),
         "the first key past the name's"
@@ -800,6 +825,7 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 
 mod ahead;
 mod apps;
+mod setup;
 mod tried;
 mod web;
 
@@ -898,7 +924,7 @@ fn a_call_reads_stretches_that_it_does_not_declare() {
     assert_eq!(written, Ok(Outcome::Committed(Version::new(1))));
     let call = call(&["a"], None);
     let mut holding = &state;
-    let mut declared = Declared::new(&call, &mut holding);
+    let mut declared = Declared::new(&call, None, &mut holding);
     let span = Span::new("d", End::Before(b"f".to_vec())).unwrap();
     let entry = |key: &str, value: &str| (key.into(), value.into());
     let found = vec![entry("d", "1"), entry("e", "2")];

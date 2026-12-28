@@ -5,14 +5,14 @@ use futures_util::FutureExt as _;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Digest, Fuel, Grants, Install, WriteBatch, Writers};
+use oleaph_storage::{AppName, Digest, Fuel, Grants, Install, WriteBatch, Writers};
 
 use super::{BadControllers, Controllers};
 use crate::alone::Alone;
 use crate::registry::space_key;
 use crate::{
-    Answer, Ask, Assurance, Call, Controlling, Installing, MetaError, Outside, Space, SpaceName,
-    answer_client, control, controllers,
+    Answer, Ask, Assurance, Call, Controlling, Installing, MetaError, Outside, Progress, Space,
+    SpaceName, answer_client, control, controllers,
 };
 
 fn key(seed: u8) -> VerifyingKey {
@@ -286,4 +286,45 @@ fn only_a_controller_reads_the_parts_of_apps() {
     assert_eq!(reads(2, "default", digest), None, "no controller");
     assert_eq!(reads(1, "games", digest), None, "of another space");
     assert_eq!(reads(1, "ledger", digest), None, "a committee's");
+}
+
+#[test]
+fn only_a_controller_reads_how_far_a_first_install_is() {
+    let meta = controlled();
+    let app: AppName = "shop".parse().unwrap();
+    let reads = |by: u8, within: &str| {
+        let call = Call::Progress(name(within), app.clone());
+        let answer = answer_client(&meta, &call, &key(by)).now_or_never();
+        let Some(Some(Answer::Progress(found))) = answer else {
+            panic!("{answer:?}");
+        };
+        found
+    };
+    assert_eq!(reads(1, "default"), Progress::Absent);
+    let install = Install::App {
+        app: app.clone(),
+        body: b"a body".to_vec(),
+    };
+    let installed = crate::install(&meta, &name("default"), &install).now_or_never();
+    assert!(matches!(installed.unwrap(), Ok(Installing::Installed(_))));
+    assert_eq!(reads(1, "default"), Progress::Starting);
+    assert_eq!(reads(2, "default"), Progress::Absent, "no controller");
+    assert_eq!(reads(1, "nowhere"), Progress::Absent, "no such space");
+}
+
+#[test]
+fn a_controller_finds_the_leader_to_ask_how_far_an_install_is() {
+    let at = Peer::new(([127, 0, 0, 1], 7000).into(), key(9));
+    let asks = |nodes: Vec<Asked>| {
+        let nodes = Nodes((1..).map(NodeId::new).zip(nodes).collect());
+        let known = nodes.0.keys().map(|id| (*id, at.clone())).collect();
+        Outside::new(&known, &nodes)
+            .progress(name("default"), "shop".parse().unwrap())
+            .now_or_never()
+            .unwrap()
+    };
+    let leader = Asked::Leader(Box::new(controlled()));
+    let nodes = vec![Asked::Bystander, Asked::Follower(3), leader];
+    assert!(matches!(asks(nodes), Ok(Progress::Absent)));
+    assert!(matches!(asks(Vec::new()), Err(MetaError::NoLeader)));
 }

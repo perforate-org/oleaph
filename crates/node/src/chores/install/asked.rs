@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use oleaph_meta::{Day, Meta, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
-use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent};
+use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent, Start};
 
 use super::{enlisted, told};
 use crate::args::installation::publishing::Publishing;
@@ -96,13 +96,22 @@ pub(crate) async fn apps(meta: &Meta<'_, Replica, Quic>) -> String {
                         };
                         let before = shown("before", editions.before());
                         let tried = shown("tried", editions.tried());
+                        let starting = match editions.start() {
+                            Start::Running => "",
+                            Start::Starting(_) => " starting",
+                        };
                         format!(
-                            "{app} {}{before}{tried}{granted} burned {} stores {}{limited}{curbed}",
+                            "{app} {}{starting}{before}{tried}{granted} burned {} stores {}{limited}{curbed}",
                             editions.live().hex(),
                             used.fuel(),
                             used.stored()
                         )
                     })
+                    .chain(
+                        registry
+                            .failed(id)
+                            .map(|(app, reason)| format!("{app} not installed, its setup failed: {reason:?}")),
+                    )
                     .collect();
                 let may = registry.allowance(id);
                 std::iter::once(format!(

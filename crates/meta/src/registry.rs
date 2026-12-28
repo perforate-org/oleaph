@@ -2,19 +2,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::future::Future;
 use std::io;
 use std::ops::Bound;
 use std::time::SystemTime;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
+use oleaph_consensus::Transaction;
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{
-    Allowance, AppName, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
+    Allowance, AppName, Config, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
     Searchable, Spent, WriteBatch, Writers,
 };
 use oleaph_wal::{Protection, Signer};
 
+use crate::MetaError;
 use crate::Unread;
 use crate::apps::stand_ins::Leaving;
 use crate::apps::{Apps, Day, publications};
@@ -431,6 +434,17 @@ impl Registry {
         self.apps.grants(space)
     }
 
+    /// What the setup of each app of `space` is told that is told anything,
+    /// by name.
+    pub fn configs(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Config)> {
+        self.apps.configs(space)
+    }
+
+    /// Why each app of `space` is not installed whose setup failed, by name.
+    pub fn failed(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &str)> {
+        self.apps.failed(space)
+    }
+
     /// What each app of `space` that spent anything spent on all its
     /// shards together, as their leaders last reported, by name.
     pub fn spent(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, Spent)> {
@@ -702,6 +716,37 @@ impl Registry {
     }
 }
 
+/// How many times a transaction that another one overtook is run again.
+pub(crate) const ATTEMPTS: usize = 8;
+
+/// Runs `attempt` until it does not abort, [`ATTEMPTS`] times at most:
+/// an abort means another transaction overtook it, and a write a leader
+/// change lost never took effect, so running it again may succeed.
+pub(crate) async fn retried<T, F>(mut attempt: impl FnMut() -> F) -> crate::Result<T>
+where
+    F: Future<Output = crate::Result<T>>,
+{
+    for _ in 0..ATTEMPTS {
+        match attempt().await {
+            Err(MetaError::Consensus(error)) if error.may_run_again() => {}
+            outcome => return outcome,
+        }
+    }
+    Err(MetaError::Contended)
+}
+
+/// The space called `name`, as `txn` reads its record.
+pub(crate) fn recorded(
+    txn: &mut impl Transaction,
+    name: &SpaceName,
+) -> crate::Result<Option<Space>> {
+    if *name == SpaceName::default_name() {
+        return Ok(Some(Space::founding()));
+    }
+    let record = txn.get(&space_key(name))?;
+    Ok(record.map(|bytes| Space::decode(&bytes)).transpose()?)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -914,13 +959,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(82);
+            let at = listed.len().saturating_sub(90);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 78]);
+            listed.extend_from_slice(&[0; 86]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -993,14 +1038,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(78);
+            let at = listed.len().saturating_sub(86);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 74]);
+            listed.extend_from_slice(&[0; 82]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1077,14 +1122,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(74);
+            let at = listed.len().saturating_sub(82);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 70]);
+            listed.extend_from_slice(&[0; 78]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1216,7 +1261,7 @@ mod tests {
         // area or spent anything or stands in for another, no node serves
         // Redis clients, none runs a judge, and none keeps pieces, nor ever
         // did.
-        out.extend_from_slice(&[0; 82]);
+        out.extend_from_slice(&[0; 90]);
         out
     }
 

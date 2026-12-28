@@ -18,7 +18,7 @@
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
 //!         | 28 graph graph-refusal
 //!         | 29 unhanded unhanded | 30 crowded | 32 ungraphed
-//!         | 35 barred barred
+//!         | 35 barred barred | 37 starting | 38 unstarted bytes(reason)
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -105,6 +105,10 @@ const DELIVERED: u8 = 34;
 const BARRED: u8 = 35;
 /// The tag of [`Abort::Unheard`].
 const UNHEARD: u8 = 36;
+/// The tag of [`Abort::Starting`].
+const STARTING: u8 = 37;
+/// The tag of [`Abort::Unstarted`].
+const UNSTARTED: u8 = 38;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -530,6 +534,14 @@ pub enum Abort {
     /// fuel one height may: it ran nothing. Making it again may succeed.
     #[error("the shard ran as many calls as it may at once")]
     Crowded,
+    /// The app is installed, and its setup has yet to end: it takes no call.
+    /// Making it again soon may succeed.
+    #[error("the app is not set up yet: try again soon")]
+    Starting,
+    /// The setup of an app that was to be installed failed, for this reason:
+    /// it wrote nothing, and the app is not installed.
+    #[error("the app's setup failed: {}", String::from_utf8_lossy(.0))]
+    Unstarted(Vec<u8>),
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
     /// ([`GraphRefusal::Absent`]). Running it again fails the same way
@@ -630,6 +642,11 @@ impl Abort {
             }
             Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
+            Self::Starting => out.push(STARTING),
+            Self::Unstarted(reason) => {
+                out.push(UNSTARTED);
+                put_bytes(out, reason)?;
+            }
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
                 why.encode(out);
@@ -717,6 +734,8 @@ impl Abort {
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             CROWDED => Self::Crowded,
+            STARTING => Self::Starting,
+            UNSTARTED => Self::Unstarted(reader.bytes()?.to_vec()),
             UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
@@ -1120,6 +1139,8 @@ mod tests {
             Just(Abort::Full),
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
+            Just(Abort::Starting),
+            proptest::collection::vec(any::<u8>(), 0..9).prop_map(Abort::Unstarted),
             Just(Abort::Unrecalled),
             Just(Abort::Delivered),
             Just(Abort::Barred(Barred::Unallowed)),

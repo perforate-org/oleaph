@@ -973,13 +973,15 @@ fn an_apps_calls_count_the_fuel_they_burn() {
         body: GUEST.to_vec(),
     };
     let _installed = command(&mut state, 1, Command::Install(install));
-    let burned = |shard: &KvState| {
+    let whole = |shard: &KvState| {
         shard
             .usage()
             .find(|(app, _)| **app == shop)
             .map_or(0, |(_, spent)| spent.fuel())
     };
-    assert_eq!(burned(&state), 0, "nothing ran yet");
+    let setup = whole(&state);
+    assert!(setup > 0, "its setup ran");
+    let burned = |shard: &KvState| whole(shard).saturating_sub(setup);
     let echo = Call::app(
         shop.clone(),
         b"echo".to_vec(),
@@ -1075,6 +1077,7 @@ fn a_curbed_app_runs_only_what_its_curb_lets_it() {
 }
 
 mod objects;
+mod setup;
 mod web;
 
 #[test]

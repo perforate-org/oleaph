@@ -7,8 +7,9 @@ use proptest::prelude::*;
 use super::{Consignment, SENDS, module, part_key};
 use crate::alone::Alone;
 use crate::apps::controllers::Installer;
+use crate::apps::starting::tests::set_up;
 use crate::apps::{Apps, Installing};
-use crate::client::{deliver, install};
+use crate::remote::client::{deliver, install};
 use crate::space::{Space, SpaceName};
 use crate::{MetaError, Result};
 
@@ -195,6 +196,7 @@ fn a_version_to_try_is_recorded_beside_that_of_an_app_installed() {
     assert_eq!(delivered(&meta, &tried), unkept, "no app to try it of");
     let old = consignment(b"old", &[b"old"]);
     assert_eq!(delivered(&meta, &old), installed());
+    set_up(&meta, Space::founding().id());
     assert_eq!(delivered(&meta, &tried), installed());
     let read = meta.read(|state| Apps::read(state.kv(), Ok).unwrap());
     let apps = read.now_or_never().unwrap().unwrap();

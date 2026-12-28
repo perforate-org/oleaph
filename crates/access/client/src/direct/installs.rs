@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{AppName, Command, Debut, Editions, Install, Lacked, Outcome};
+use oleaph_storage::{Abort, AppName, Command, Debut, Editions, Install, Lacked, Outcome};
 
 use super::{Direct, pauses};
 use crate::remote::{Call, Reply};
@@ -48,7 +48,9 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     /// this client no controller, its members could not run the app or were
     /// not ready to in time, or `install` is of the limits or sizes
     /// only a meta shard judges by, and as [`Direct::write`](crate::Direct::write). The shards
-    /// told before the one that failed have installed it.
+    /// told before the one that failed have installed it: none has where an
+    /// app's setup failed, which is [`Error::Refused`] with
+    /// [`Abort::Unstarted`](oleaph_storage::Abort::Unstarted).
     pub async fn install(&self, space: SpaceId, install: &Install) -> Result<(), Error> {
         match self.shards.assurance(space) {
             Some(Assurance::Bft) => {}
@@ -67,15 +69,35 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             Install::Trial { app, body } => Some(((app, Debut::Trial), Shipment::of(body))),
             Install::Removal(_) | _ => None,
         };
+        // An app is set up as it is installed on the shard of its first key.
+        let area = match install {
+            Install::App { app, .. } => Some(app.area()),
+            Install::Removal(_) | _ => None,
+        };
         let mut told = BTreeSet::new();
+        let mut set_up = None;
         // A shard that split meanwhile may have done so before it was told:
         // the shards are learned until none is new.
-        while let Some(shard) = self.untold(space, &told).await {
+        loop {
+            let shards = self.listed(space).await;
+            let holder = area
+                .as_deref()
+                .and_then(|area| self.shards.locate(space, area));
+            // The others let the app take calls at once, so that shard goes
+            // first; and last, where the key went to another meanwhile.
+            let first = holder.filter(|_| holder != set_up);
+            let mut untold = shards.into_iter().filter(|shard| !told.contains(shard));
+            let Some(shard) = first.or_else(|| untold.next()) else {
+                break;
+            };
             match &mut shipment {
                 Some((version, shipment)) => self.ship(shard, *version, shipment).await?,
                 None => self.tell(shard, install).await?,
             }
             let _first = told.insert(shard);
+            if first.is_some() {
+                set_up = first;
+            }
         }
         if told.is_empty() {
             return Err(Error::Unmapped(space));
@@ -102,15 +124,11 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         }
     }
 
-    /// A shard of `space` that is not among `told`, as learned afresh.
-    async fn untold(&self, space: SpaceId, told: &BTreeSet<ShardId>) -> Option<ShardId> {
-        self.shards
-            .refresh()
-            .await
-            .iter()
-            .filter(|shard| shard.space() == space)
-            .map(Shard::id)
-            .find(|shard| !told.contains(shard))
+    /// The shards of `space`, as learned afresh.
+    async fn listed(&self, space: SpaceId) -> Vec<ShardId> {
+        let shards = self.shards.refresh().await;
+        let own = shards.iter().filter(|shard| shard.space() == space);
+        own.map(Shard::id).collect()
     }
 
     /// Has `shard` apply `install`, again when the client did not learn
@@ -145,13 +163,18 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     }
 
     /// What became of an attempt that `ended`, unless the client did not learn
-    /// it and there is a pause left, after which it is made again.
+    /// it, or what kept the shard from it passes, and there is a pause left,
+    /// after which it is made again.
     async fn learnt(
         &self,
         ended: Result<(), Error>,
         pauses: &mut Pauses,
     ) -> ControlFlow<Result<(), Error>> {
-        if !matches!(ended, Err(Error::Uncertain)) {
+        if !matches!(
+            ended,
+            Err(Error::Uncertain
+                | Error::Refused(Abort::Crowded | Abort::Locked { .. } | Abort::Held { .. }))
+        ) {
             return ControlFlow::Break(ended);
         }
         let Some(pause) = pauses.next() else {

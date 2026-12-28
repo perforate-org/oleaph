@@ -1602,7 +1602,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
         match abort {
             Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
-            Abort::Crowded => Ok(Error::Refused(abort)),
+            Abort::Crowded | Abort::Starting => Ok(Error::Refused(abort)),
             Abort::Locked { .. } | Abort::Held { .. } => {
                 clear(self.shards, shard, &abort).await;
                 Ok(Error::Refused(abort))
@@ -1943,7 +1943,7 @@ fn outrun(abort: Abort) -> Result<Error, Error> {
         | Abort::Held { .. }
         | Abort::RolledBack(_)
         | Abort::Fenced(_) => Ok(Error::Contended),
-        Abort::Crowded => Ok(Error::Refused(abort)),
+        Abort::Crowded | Abort::Starting => Ok(Error::Refused(abort)),
         Abort::Unlisted(_) | _ => Err(Error::Refused(abort)),
     }
 }

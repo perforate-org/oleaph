@@ -44,7 +44,7 @@
 //! `oleaph apps` changes what a space installs, `--space` or else
 //! `default`, as one of its controllers. The change is a line of the
 //! [console](crate::console)'s without the space, such as
-//! `install <app> <file>`, `try <app> <file>`, `rollback <app>`,
+//! `install <app> <file>`, `config <app> <file>`, `try <app> <file>`, `rollback <app>`,
 //! `uninstall <app>` or `writers apps`; `versions <app>` changes nothing, and
 //! tells which versions of an app the space keeps, a line each: `live`,
 //! `before` or `tried`, and the 12 digits that `switch` takes. `publishers`

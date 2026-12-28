@@ -65,7 +65,6 @@
 #[cfg(test)]
 mod alone;
 mod apps;
-mod client;
 #[cfg(feature = "bft")]
 pub mod global;
 mod moving;
@@ -79,11 +78,8 @@ pub use apps::controllers::{BadControllers, Controllers};
 pub use apps::publications::{Admission, Inadmissible, Publication, Published, Standing};
 pub use apps::publishers::{BadEnrolment, Enrolled, Enrolling, Enrolment, Publishers};
 pub use apps::stand_ins::{Leaving, stand_in, stands_for};
+pub use apps::starting::{Came, Progress, Started};
 pub use apps::{Day, Installing, Spending};
-pub use client::{
-    Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
-    controllers, create, enrol, install, keep, mix, protect, registry, report, seat, spend,
-};
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{
     Advance, Advanced, After, BadMedium, Cadence, Deletes, Destination, Flow, Flushed, Flushing,
@@ -96,6 +92,11 @@ pub use nodes::place::{BadLabel, BadPlace, Label, Place};
 pub use nodes::placement::{Placement, Reported};
 pub use oleaph_wal::Protection;
 pub use registry::Registry;
+pub use remote::client::{
+    Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
+    controllers, create, enrol, install, keep, mix, protect, registry, report, seat, spend,
+    started,
+};
 pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, Outside, answer, answer_client};
 pub use space::durability::{BadDurability, Durability, Period};
 pub use space::mix::Mix;
