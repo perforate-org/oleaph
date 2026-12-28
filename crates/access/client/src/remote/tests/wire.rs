@@ -494,6 +494,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         any::<u128>()
             .prop_map(|id| Reply::Refused(Abort::RolledBack(oleaph_storage::TxnId::new(id)))),
         Just(Reply::NoReplica),
+        Just(Reply::TooLarge),
         ".{0,8}".prop_map(Reply::Failed),
         status().prop_map(Reply::Status),
         proptest::collection::vec(status(), 0..4).prop_map(Reply::Statuses),

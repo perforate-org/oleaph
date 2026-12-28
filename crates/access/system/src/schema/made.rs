@@ -1,11 +1,10 @@
 //! How what a catalog declares becomes what `PostgreSQL` would keep.
 
-use lara_graph::NodeLabel;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Condition, Direction, End,
-    Filling as Given, Giving, Index as Indexed, IndexId, Key, Need, Nulls, Orphan, Phase, Rank,
-    Reference, Rows, Sharing, Table, Uuids,
+    Filling as Given, Giving, Index as Indexed, IndexId, Key, Name, Need, Nulls, Orphan, Phase,
+    Rank, Reference, Rows, Separate, Sequence as Counter, Sharing, Table, Uuids,
 };
 
 use super::Home;
@@ -47,13 +46,31 @@ pub(super) fn made(catalog: &Catalog) -> (Vec<Relation>, Vec<Constraint>) {
         constraints.extend(table.constraints());
         relations.extend(made);
     }
+    let separate = catalog.separate();
+    relations.extend(separate.filter_map(|(name, of)| counting(catalog, name, of)));
     (relations, constraints)
 }
 
+/// The sequence `separate` of `catalog`, called `name`.
+fn counting(catalog: &Catalog, name: &Name, separate: &Separate) -> Option<Relation> {
+    let sequence = separate.sequence();
+    let owner = separate.owner().and_then(|(rows, property)| {
+        let source = Source::of(catalog, rows)?;
+        let column = source.found(std::iter::once(property))?.pop()?;
+        Some(((source.id()?, column.number()), Tie::Loose))
+    });
+    let kind = Kind::of(separate.kind());
+    let shape = Shape::Sequence(Sequence::new(kind, sequence.steps(), owner));
+    let known = (
+        Oid::of_sequence(sequence.version()?)?,
+        name.as_str().to_owned(),
+    );
+    Some(Relation::new(known, Home::Public, Vec::new(), shape))
+}
+
 impl<'c> Source<'c> {
-    /// The table of the vertices that carry `label`.
-    fn of(catalog: &'c Catalog, label: NodeLabel) -> Option<Self> {
-        let rows = Rows::Nodes(label);
+    /// The table of `rows`.
+    fn of(catalog: &'c Catalog, rows: Rows) -> Option<Self> {
         let mut standing = catalog.standing();
         let (_, table) = standing.find(|(other, _)| *other == rows)?;
         Some(Self {
@@ -95,7 +112,8 @@ impl<'c> Source<'c> {
         let [(from, to)] = self.table.ends() else {
             return None;
         };
-        Some([Self::of(self.catalog, *from)?, Self::of(self.catalog, *to)?])
+        let of = |label| Self::of(self.catalog, Rows::Nodes(label));
+        Some([of(*from)?, of(*to)?])
     }
 
     /// The columns that tell its rows apart.
@@ -143,12 +161,16 @@ impl<'c> Source<'c> {
     ) -> Option<Filling> {
         let says = match given {
             Given::Written(expression) => said::default(expression, kind),
-            Given::Number(Giving::Refused) => return Some(Filling::Identity(Identity::Always)),
-            Given::Number(Giving::Identity) => return Some(Filling::Identity(Identity::Default)),
-            Given::Number(Giving::Free) => {
-                let sequence = quoted(&self.sequence(declared));
-                format!("nextval({}::regclass)", literal(&sequence))
+            Given::Number(giving) => {
+                let sequence = declared.sequence(self.rows)?;
+                let identity = match giving {
+                    Giving::Refused => Identity::Always,
+                    Giving::Identity => Identity::Default,
+                    Giving::Free => return self.counted(nth, sequence),
+                };
+                return Some(Filling::Identity(identity, sequence.steps()));
             }
+            Given::Next(sequence) => return self.counted(nth, sequence),
             Given::Uuid(Uuids::Random) => "gen_random_uuid()".to_owned(),
             Given::Uuid(Uuids::Timely) => "uuidv7()".to_owned(),
         };
@@ -156,9 +178,14 @@ impl<'c> Source<'c> {
         Some(Filling::Default(id, says))
     }
 
-    /// What the sequence is called that numbers `declared`.
-    fn sequence(&self, declared: &Declared) -> String {
-        format!("{}_{}_seq", self.name(), self.property(declared))
+    /// The next number of `sequence`, for the `nth` column.
+    fn counted(&self, nth: usize, sequence: Counter) -> Option<Filling> {
+        let name = quoted(&self.catalog.sequence_called(sequence)?);
+        let says = format!("nextval({}::regclass)", literal(&name));
+        Some(Filling::Default(
+            Oid::of(Sort::Filling, self.rows, nth)?,
+            says,
+        ))
     }
 
     /// The columns that say the ends of an edge: each has the key of a row of
@@ -238,22 +265,23 @@ impl<'c> Source<'c> {
         kept.map(|(id, _)| id)
     }
 
-    /// What numbers its rows.
+    /// The sequences that are its own.
     fn sequences(&self) -> impl Iterator<Item = Relation> {
         let columns = self.declared().enumerate();
         columns.filter_map(|(nth, (column, declared))| {
             let tie = match declared.filling()? {
                 Given::Number(Giving::Free) => Tie::Loose,
                 Given::Number(Giving::Refused | Giving::Identity) => Tie::Fast,
-                Given::Written(_) | Given::Uuid(_) => return None,
+                Given::Written(_) | Given::Uuid(_) | Given::Next(_) => return None,
             };
             let of = (self.id()?, column.number());
-            let sequence = Sequence::new(of, column.kind(), tie);
+            let own = declared.sequence(self.rows)?;
             let known = (
                 Oid::of(Sort::Sequence, self.rows, nth)?,
-                self.sequence(declared),
+                self.catalog.sequence_called(own)?,
             );
-            let shape = Shape::Sequence(sequence);
+            let shape = Sequence::new(column.kind(), own.steps(), Some((of, tie)));
+            let shape = Shape::Sequence(shape);
             Some(Relation::new(known, Home::Public, Vec::new(), shape))
         })
     }
@@ -289,7 +317,7 @@ impl<'c> Source<'c> {
 
     /// What `reference`, the `nth` that it has, has its rows name.
     fn reference(&self, (nth, reference): (usize, &Reference)) -> Option<Constraint> {
-        let other = Self::of(self.catalog, reference.to())?;
+        let other = Self::of(self.catalog, Rows::Nodes(reference.to()))?;
         let mut keys = other.table.keys().iter();
         let by = keys.find(|key| key.by().has_all_of(reference.key()))?;
         let places = reference.key().properties().map(|property| {

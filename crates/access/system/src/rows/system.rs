@@ -50,7 +50,7 @@ pub(super) fn rows(table: &str, schema: &Schema) -> Option<Sheet> {
                 Shape::Table(..) | Shape::View | Shape::Sequence(_) => None,
             })
             .collect(),
-        "pg_sequence" => sequences(schema, |id, sequence| sequence.row(id)),
+        "pg_sequence" => sequences(schema, |id, sequence| Some(sequence.row(id))),
         "pg_depend" => sequences(schema, |id, sequence| sequence.dependency(id, CLASSES)),
         "pg_constraint" => schema.constraints().iter().map(Constraint::row).collect(),
         "pg_type" => types(schema),
@@ -77,11 +77,11 @@ pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, (Compan
 /// What `row` makes of each sequence, by what it is known by.
 fn sequences<const COLUMNS: usize>(
     schema: &Schema,
-    row: impl Fn(Oid, &crate::schema::sequence::Sequence) -> [(&'static str, Value); COLUMNS],
+    row: impl Fn(Oid, &crate::schema::sequence::Sequence) -> Option<[(&'static str, Value); COLUMNS]>,
 ) -> Sheet {
     let relations = schema.declared().iter();
     let rows = relations.filter_map(|relation| match relation.shape() {
-        Shape::Sequence(sequence) => Some(row(relation.id(), sequence)),
+        Shape::Sequence(sequence) => row(relation.id(), sequence),
         Shape::Table(..) | Shape::View | Shape::Index(_) => None,
     });
     rows.collect()

@@ -21,7 +21,7 @@ use oleaph_storage::group;
 use super::live::{Live, every_partition};
 use super::{Greatest, Pass, Site};
 use crate::catalogs::{Error, kept};
-use crate::numbers::{Counts, Looked, Numbering};
+use crate::numbers::{Counts, Looked, Numbering, Onward, key};
 use crate::unanswered::{Broken, Unanswered};
 
 /// The catalog of a transaction that changes it.
@@ -32,7 +32,7 @@ pub(crate) struct Own {
     latest: Arc<Catalog>,
     /// The indexes that go once the transaction came to pass.
     ending: BTreeSet<IndexId>,
-    /// The columns that may be gone then, by where their numbers come from.
+    /// The sequences that may be gone then.
     dropped: Vec<Sequence>,
 }
 
@@ -101,14 +101,24 @@ impl Own {
         changes: &mut Changes,
     ) -> Result<(), Unanswered> {
         basis.rely(&group::catalog()).map_err(Broken::Unread)?;
+        // A sequence may begin anew, and nothing else change.
+        let kept = counts.kept(&self.latest);
+        let kept = kept.map(|(key, count)| (key, Some(count)));
+        changes.beside.extend(kept);
         if self.latest == self.base {
             return Ok(());
         }
         let bytes = self.latest.encode().map_err(Error::from)?;
         changes.beside.push((group::catalog(), Some(bytes)));
-        let counts = counts.kept(&self.latest);
-        let counts = counts.map(|(key, count)| (key, Some(count)));
-        changes.beside.extend(counts);
+        // One that is there by itself is where it is kept.
+        let new = self.latest.sequences_without(&self.base);
+        let new = new.filter(|sequence| sequence.is_kept() && !counts.has(*sequence));
+        let begun = |sequence| (key(sequence), Some(b"0".to_vec()));
+        changes.beside.extend(new.map(begun));
+        let gone = self.base.sequences_without(&self.latest);
+        let gone = gone.filter(Sequence::is_kept);
+        let gone = gone.map(|sequence| (key(sequence), None));
+        changes.beside.extend(gone);
         changes.mark = self.latest.mark();
         if self.latest.concerns(&self.base) {
             changes.marked.extend(every_partition());
@@ -127,7 +137,7 @@ impl Own {
         }
         let latest = self.latest;
         let mut dropped = self.dropped;
-        dropped.retain(|sequence| !latest.has_sequence(&sequence.name()));
+        dropped.retain(|sequence| latest.sequence_told(&sequence.name()).is_none());
         live.forget(dropped).await
     }
 
@@ -190,10 +200,12 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         let draft = Draft::resumed(&graph, written).by(own.latest());
         let concluded = Box::pin(draft.conclude()).await;
         let mut changes = concluded.map_err(|broken| own.told(broken))?;
-        own.beside(basis, &graph.into_counts(), &mut changes)?;
+        let counts = graph.counts();
+        own.beside(basis, &counts, &mut changes)?;
         // Whoever changes tables seldom asks again, and others may write to the
         // same partitions all the time.
         Box::pin(basis.insist(&changes, tries)).await?;
+        graph.leave(&counts);
         let latest = Arc::clone(&own.latest);
         // All of it came to pass. Indexes that are left half dropped are as
         // those of whoever stopped while dropping them.
@@ -304,8 +316,8 @@ impl<S: Shards> Site for Within<'_, '_, S> {
         Ok(())
     }
 
-    async fn pass(&mut self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
-        self.graph.pass(sequence, number).await
+    async fn go_on(&mut self, sequence: Sequence, onward: Onward) -> Result<(), Unanswered> {
+        self.graph.go_on(sequence, onward).await
     }
 
     async fn forget(&mut self, sequences: Vec<Sequence>) -> Result<(), Unanswered> {

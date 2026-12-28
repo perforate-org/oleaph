@@ -4,8 +4,6 @@ use std::error::Error;
 use std::future::{Future, ready};
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use leaph_gql::Value;
-use leaph_gql::postgres::Drawn;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Beside, edge_record_key};
@@ -15,8 +13,20 @@ use crate::catalog::bond::{Bond, Numbered, node_of};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::as_named;
-use crate::catalog::table::preset::{Sequence, Uuids};
-use crate::run::Broken;
+use crate::catalog::table::preset::Uuids;
+use crate::catalog::table::sequence::{Resume, Sequence};
+
+/// What a sequence was asked came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no other end")]
+pub enum Counted<T> {
+    /// It is done, and comes to this.
+    Done(T),
+    /// The sequence has fewer numbers left than were asked for.
+    Spent,
+    /// There is no such sequence any more.
+    Gone,
+}
 
 /// The place of a record, which keeps the properties of a vertex or an edge:
 /// a key beside a vertex.
@@ -211,14 +221,26 @@ pub trait Graph: Sync {
     fn paged(&self, pages: &[Page])
     -> impl Future<Output = Result<Vec<Paged>, Self::Error>> + Send;
 
-    /// The next `count` numbers of `sequence`, ascending, which nobody else
+    /// The next `count` numbers of `sequence`, in its order, which nobody else
     /// gets. One that nothing is written to keeps none, so any will do.
     fn numbers(
         &self,
-        _sequence: Sequence,
+        sequence: Sequence,
         count: usize,
-    ) -> impl Future<Output = Result<Vec<i64>, Self::Error>> + Send {
-        ready(Ok((1..).take(count).collect()))
+    ) -> impl Future<Output = Result<Counted<Vec<i64>>, Self::Error>> + Send {
+        let next = sequence.after(0, count);
+        let given = next.map(|next| Counted::Done(sequence.given(next, count)));
+        ready(Ok(given.unwrap_or(Counted::Spent)))
+    }
+
+    /// Has `sequence` go on with `number`, or after it, as `resume` says.
+    fn resume(
+        &self,
+        _sequence: Sequence,
+        _number: i64,
+        _resume: Resume,
+    ) -> impl Future<Output = Result<Counted<()>, Self::Error>> + Send {
+        ready(Ok(Counted::Done(())))
     }
 
     /// `count` new ones of `uuids`, which nobody else has; none from one that has nothing
@@ -232,63 +254,13 @@ pub trait Graph: Sync {
     }
 }
 
-/// `count` values of `drawn`, by what `graph` has that is random.
-pub(super) fn drawn<G: Graph>(
-    graph: &G,
-    drawn: Drawn,
-    count: usize,
-) -> Result<Vec<Value>, Broken<G::Error>> {
-    let uuids = match drawn {
-        Drawn::RandomUuid | Drawn::Random => Uuids::Random,
-        Drawn::TimelyUuid => Uuids::Timely,
-    };
-    let made = graph.uuids(uuids, count).map_err(Broken::Unread)?;
-    if made.len() != count {
-        return Err(Broken::Certain);
-    }
-    let made = made.into_iter();
-    Ok(match drawn {
-        Drawn::RandomUuid | Drawn::TimelyUuid => made.map(Value::Uuid).collect(),
-        Drawn::Random => made.map(|uuid| Value::Float64(fraction(uuid))).collect(),
-    })
-}
-
-/// A number from 0 up to 1, without 1, by the random bits of `uuid`.
-#[expect(
-    clippy::float_arithmetic,
-    reason = "a number from 1 up to 2 less 1 is not rounded"
-)]
-fn fraction(uuid: Uuid) -> f64 {
-    /// The digits of a number, without what tells its size.
-    const DIGITS: u64 = 0x000f_ffff_ffff_ffff;
-    let [_, _, _, _, _, _, _, _, last @ ..] = uuid.into_bytes();
-    // The last bits of a UUID of version 4 are random. These are of a number from 1 up to 2.
-    let digits = u64::from_be_bytes(last) & DIGITS;
-    f64::from_bits(1_f64.to_bits().wrapping_add(digits)) - 1.0
-}
-
 #[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeId as Number};
     use oleaph_data::{Beside, NodeId, edge_record_key};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-    use leaph_gql::value::uuid::Uuid;
-
-    use super::{RecordOf, fraction};
-
-    #[test]
-    fn a_fraction_is_of_the_random_bits_and_below_one() {
-        let of = |last: [u8; 7]| {
-            let mut bytes = [0xff; 16];
-            bytes[9..].copy_from_slice(&last);
-            fraction(Uuid::from_bytes(bytes)).to_bits()
-        };
-        assert_eq!(of([0xf0, 0, 0, 0, 0, 0, 0]), 0.0_f64.to_bits());
-        assert_eq!(of([0x08, 0, 0, 0, 0, 0, 0]), 0.5_f64.to_bits());
-        assert_eq!(of([0, 0, 0, 0, 0, 0, 1]), f64::EPSILON.to_bits());
-        assert_eq!(of([0xff; 7]), (1.0 - f64::EPSILON).to_bits());
-    }
+    use super::RecordOf;
 
     #[test]
     fn a_record_is_where_its_node_keeps_one() {

@@ -6,7 +6,6 @@ use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
-use super::{name, put_name};
 use crate::catalog::name::Name;
 
 /// The most edges that a [`Trail`] takes.
@@ -203,7 +202,7 @@ impl Test {
 
     /// Appends `property | comparison u8 | (0 | 1 count u32 value*)`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        put_name(out, &self.property)?;
+        self.property.encode(out)?;
         self.comparison.encode(out);
         match &self.with {
             With::Asker => out.push(0),
@@ -217,7 +216,7 @@ impl Test {
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let property = name(reader)?;
+        let property = Name::decode(reader)?;
         let comparison = Comparison::decode(reader)?;
         let with = match reader.read::<u8>()? {
             0 if comparison == Comparison::Equal => With::Asker,
@@ -323,9 +322,9 @@ impl Trail {
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_count(out, self.legs.len())?;
         for Leg { edge, heading, to } in &self.legs {
-            put_name(out, edge)?;
+            edge.encode(out)?;
             heading.encode(out);
-            put_name(out, to)?;
+            to.encode(out)?;
         }
         encode_tests(&self.last, out)
     }
@@ -334,9 +333,9 @@ impl Trail {
     fn decode(count: u32, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let legs = (0..count).map(|_| {
             Ok(Leg {
-                edge: name(reader)?,
+                edge: Name::decode(reader)?,
                 heading: Heading::decode(reader)?,
-                to: name(reader)?,
+                to: Name::decode(reader)?,
             })
         });
         let legs = legs.collect::<Result<_, DecodeError>>()?;
