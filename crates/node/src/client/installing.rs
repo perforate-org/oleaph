@@ -1,27 +1,33 @@
 //! Changing what a space installs, as one of its controllers or as a CI job.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::SystemTime;
 
 use oleaph_client::{Client, Controller, Shards as _};
 use oleaph_deploy::{
     Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
 };
+use oleaph_jobs::Right;
 use oleaph_join::resolve;
-use oleaph_meta::{Assurance, Outside, SpaceName};
+use oleaph_meta::{Assurance, Outside, SpaceName, stand_in};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
-use oleaph_publish::{Courier, Pass};
+use oleaph_publish::Pass;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
-use crate::args::installation::deploying::{Deploying, Doing, Job, Way};
+use crate::args::installation::deploying::{Deploying, Deployment, Way};
+use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::publishing::Publishing;
 use crate::args::installation::{Inquiry, Untold, listed, naming};
 use crate::args::{Installing, Joining};
-use crate::chores::install::{enlisted, told};
+use crate::chores::install::{Unrecorded, enlisted, recounted, told};
 use crate::space::KEPT_EVERY;
+
+/// The settings of a project, in the folder that a command is run in.
+const SETTINGS: &str = "oleaph.toml";
 
 /// A space whose cluster a controller joined.
 #[derive(Debug)]
@@ -76,6 +82,19 @@ impl<'a> Joined<'a> {
         Ok(enlisted(self.name, enrolled)?)
     }
 
+    /// Tells which versions `app` was given, when, and by whom.
+    async fn history(&self, app: AppName) -> Result<String, NodeError> {
+        if self.client.assurance(self.id) != Some(Assurance::Cft) {
+            return Err(Unrecorded::Untold(self.name.clone()).into());
+        }
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let told = Outside::new(&nodes, &ask)
+            .history(self.name.clone(), app.clone())
+            .await?;
+        let history = told.ok_or_else(|| Unrecorded::Uncontrolled(self.name.clone()))?;
+        Ok(recounted(&app, &history))
+    }
+
     /// Its buckets, which whoever joined writes as any key.
     const fn catalog(&self) -> Catalog<Keys<'_, Client<Quic, Wall>>> {
         // What a bucket lacks is sent: it has to tell of all it has now.
@@ -115,6 +134,7 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
             let kept = joined.editions(&app).await?;
             return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
         }
+        Inquiry::History(app) => return joined.history(app).await,
         Inquiry::Publishers(publishing) => return joined.enrol(publishing).await,
     };
     let kept = match installation.turns() {
@@ -129,17 +149,19 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
 ///
 /// # Errors
 ///
-/// Those of [`install`], when the folder is not one that a build left or its
+/// Those of [`install`], when the project's settings cannot be told or do not
+/// name the app that the command says no place for, when the folder is not one that a build left or its
 /// bucket does not take the files, and when a job has no token or the node
 /// refuses it.
-pub async fn deploy(deploying: &Deploying) -> Result<String, NodeError> {
-    let built = Built::open(deploying.folder())?;
-    let joining = match deploying.way() {
-        Way::Joining(joining) => joining,
-        Way::Job(job) => return put(job, &built, deploying).await,
+pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
+    let deployment = deploying.settle(Path::new(SETTINGS))?;
+    let (joining, debut) = match deployment.way() {
+        Way::Joining(joining, debut) => (joining, *debut),
+        Way::Job(job) => return ask(job, &deployment).await,
     };
+    let built = Built::open(deployment.folder())?;
+    let app = deployment.app();
     let joined = Joined::to(joining).await?;
-    let (app, debut) = (deploying.app(), deploying.debut());
     let before = joined.editions(app).await?;
     if before.is_none() && debut == Debut::Trial {
         return Err(Untold::Uninstalled(app.clone()).into());
@@ -154,17 +176,33 @@ pub async fn deploy(deploying: &Deploying) -> Result<String, NodeError> {
     Ok(said(&deployed, (app, debut), joined.name))
 }
 
-/// Puts `built` in place as `job` asks a node to, or tells the audience of
-/// the token that it needs for that.
-async fn put(job: &Job, built: &Built, deploying: &Deploying) -> Result<String, NodeError> {
-    let courier = Courier::new(job.node(), job.space(), job.publisher())?;
-    let (app, debut) = (deploying.app(), deploying.debut());
-    if job.doing() == Doing::Telling {
-        return Ok(courier.ask(built, app, debut).await?.audience());
+/// Does what `job` asks a node for, or tells the audience of the token that it
+/// needs for that.
+async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
+    let (courier, space) = job.courier()?;
+    let (app, right) = (deployment.app(), job.right());
+    let pass = || Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless);
+    if let Right::Closing(number) = right {
+        if job.doing() == Doing::Telling {
+            return Ok(courier.ask_to_close(number).audience());
+        }
+        courier.close(number, pass()?).await?;
+        return Ok(format!(
+            "ok: {space} removes {app}'s app for pull request {number}"
+        ));
     }
-    let pass = Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless)?;
-    let deployed = courier.put(built, (app, debut), pass).await?;
-    Ok(said(&deployed, (app, debut), job.space()))
+    let built = Built::open(deployment.folder())?;
+    if job.doing() == Doing::Telling {
+        return Ok(courier.ask(&built, app, right).await?.audience());
+    }
+    let deployed = courier.put(&built, (app, right), pass()?).await?;
+    let (app, debut) = match right {
+        Right::PullRequest(number) => (stand_in(app, number), Debut::Live),
+        Right::Candidate => (None, Debut::Trial),
+        Right::Live | Right::Closing(_) | _ => (None, Debut::Live),
+    };
+    let app = app.as_ref().unwrap_or_else(|| deployment.app());
+    Ok(said(&deployed, (app, debut), space))
 }
 
 /// What `deployed` did, for whoever asked for it.

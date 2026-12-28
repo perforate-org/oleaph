@@ -25,9 +25,10 @@
 //! tenants/shared/<shard>           a shard that takes some: how many
 //!                                  errands it was asked, how many
 //!                                  spaces it has, the minute until
-//!                                  which it is not relieved again, and
-//!                                  whether it is busy or full, or whose
-//!                                  alone it is
+//!                                  which it is not relieved again, how
+//!                                  much of its room is pledged, and
+//!                                  whether it is busy or full, is to be
+//!                                  empty, or whose alone it is
 //! tenants/standing/<shard>         where the shard stands
 //! tenants/pending/<number>         empty: the directory waits for a proof
 //!                                  of what a shard did about this one
@@ -49,10 +50,14 @@
 //! proofs carry on ([`standings`]): so whoever has the directory's charter
 //! finds the committee of any shard it places spaces on. A steward has it
 //! ask the committee of one of those for another shard ([`founding`]), which
-//! then takes all, or one space alone.
+//! then takes all, or one space alone, and is [removed](removing) once it holds
+//! none.
 
+mod door;
+pub mod emptying;
 pub mod founding;
 pub(crate) mod listing;
+pub mod removing;
 pub mod standings;
 
 use std::collections::BTreeSet;
@@ -68,6 +73,8 @@ use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Deadline, FieldedState, PagedError, Span, WriteBatch};
 
+use self::door::Door;
+pub use self::door::Taking;
 use self::founding::Purpose;
 use crate::SpaceName;
 use crate::nodes::standing::Standing;
@@ -96,6 +103,8 @@ const SUCCEED: u8 = 13;
 const FOUND: u8 = 14;
 const BEAR: u8 = 15;
 const START: u8 = 16;
+const REMOVE: u8 = 17;
+const EMPTY: u8 = 18;
 
 /// From which percent of what its spaces may hold on a shard none is
 /// opened there or moved there to relieve another: those on it are to have
@@ -108,9 +117,6 @@ const ROOMY: u8 = 80;
 /// From which percent of what its spaces may use past their shares in a
 /// minute a shard is busy.
 const BUSY: u8 = 80;
-
-/// Below which percent of that it is not any more.
-const CALM: u8 = 50;
 
 /// For how many minutes after the directory moved a space to relieve a
 /// shard it takes no word of what that one or the other carried: by then the
@@ -134,7 +140,8 @@ fn shard_of(key: &[u8], prefix: &[u8]) -> Result<ShardId, Unlistable> {
 #[non_exhaustive]
 pub enum Ask {
     /// To place spaces on this shard from now on: a steward's to ask. One
-    /// that was reserved is to hold none by then.
+    /// that was reserved is to hold none by then, and one that is to be
+    /// [empty](Ask::Empty) is so no longer.
     Share(ShardId),
     /// To open a space by this name, which is then the sender's.
     Open(SpaceName),
@@ -174,7 +181,8 @@ pub enum Ask {
     /// To move this space to this shard, on proofs of the [`Burden`] of
     /// this shard and of the one it is on, and of what that one keeps under
     /// [`Tenant::record`], if the one is about to be full and the other has
-    /// ample room for it: anyone's to ask.
+    /// ample room for it: anyone's to ask. One that is to be
+    /// [empty](Ask::Empty) need not be full.
     Unload(Tenant, ShardId),
     /// To have the committee of the first shard found the second, which no
     /// shard is yet, for this purpose, instead of any other it was asked for:
@@ -186,12 +194,20 @@ pub enum Ask {
     /// To place on the shard that was born beside this one whom it was asked
     /// for, on a proof that it runs: anyone's to ask.
     Start(ShardId),
+    /// To [remove](removing) this shard, which the directory had founded and which
+    /// holds no space: anyone's to ask of one that was a space's alone, and a
+    /// steward's of any other, also of one that is only asked for yet.
+    Remove(ShardId),
+    /// To place no space on this shard any more, and [move](emptying) those that
+    /// are there to others: a steward's to ask, of one that no space has to
+    /// itself.
+    Empty(ShardId),
 }
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
     /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload, 10 open for another,
-    /// 11 reserve, 12 stand, 13 succeed, 14 found, 15 bear or 16 start, then
+    /// 11 reserve, 12 stand, 13 succeed, 14 found, 15 bear, 16 start, 17 remove or 18 empty, then
     /// the shard's id, `u64`, the name with its length, or the number, `u64`, and of a move, a
     /// relief, an unloading or a reservation the id of the shard it is to, and of an opening for
     /// another who that is, with their length.
@@ -276,6 +292,14 @@ impl Ask {
                 out.push(START);
                 out.extend_from_slice(&beside.get().to_le_bytes());
             }
+            Self::Empty(shard) => {
+                out.push(EMPTY);
+                out.extend_from_slice(&shard.get().to_le_bytes());
+            }
+            Self::Remove(shard) => {
+                out.push(REMOVE);
+                out.extend_from_slice(&shard.get().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -324,6 +348,8 @@ impl Ask {
                 Ok(Self::Bear(beside, Box::new(Consented::decode(reader)?)))
             }
             START => Ok(Self::Start(ShardId::new(reader.read()?))),
+            EMPTY => Ok(Self::Empty(ShardId::new(reader.read()?))),
+            REMOVE => Ok(Self::Remove(ShardId::new(reader.read()?))),
             tag => Err(DecodeError::Tag(tag)),
         }
     }
@@ -527,88 +553,35 @@ impl Listed {
     }
 }
 
-/// Whether spaces open on a shard, in the order of where they had better.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum Door {
-    #[default]
-    Open,
-    /// It is busy: only while the others are, too.
-    Busy,
-    /// It is nearly full: none does.
-    Full,
-    /// It is this one's alone: none does.
-    Only(Tenant),
-}
-
-impl Door {
-    /// What it is of a shard that carries `burden`: it takes less for one to
-    /// stay busy or full than to become so, or it would be told of each write.
-    /// One's alone stays so, whatever it carries.
-    fn after(self, burden: Burden) -> Self {
-        let (full, busy) = match self {
-            Self::Only(_) => return self,
-            Self::Open => (FULL, BUSY),
-            Self::Busy => (FULL, CALM),
-            Self::Full => (ROOMY, BUSY),
-        };
-        if burden.is_filled(full) {
-            Self::Full
-        } else if burden.is_strained(busy) {
-            Self::Busy
-        } else {
-            Self::Open
-        }
-    }
-
-    /// The one it is alone for, if it is.
-    const fn only(self) -> Option<Tenant> {
-        match self {
-            Self::Only(tenant) => Some(tenant),
-            Self::Open | Self::Busy | Self::Full => None,
-        }
-    }
-
-    /// Writes 0 open, 1 busy, 2 full, or 3 and the number of the one it is
-    /// alone for, `u64`.
-    fn put(self, out: &mut Vec<u8>) {
-        match self {
-            Self::Open => out.push(0),
-            Self::Busy => out.push(1),
-            Self::Full => out.push(2),
-            Self::Only(tenant) => {
-                out.push(3);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-            }
-        }
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read::<u8>()? {
-            0 => Ok(Self::Open),
-            1 => Ok(Self::Busy),
-            2 => Ok(Self::Full),
-            3 => tenant(reader).map(Self::Only),
-            tag => Err(DecodeError::Tag(tag)),
-        }
-    }
-}
-
 /// A shard that takes spaces: how many errands it was asked, how many
 /// spaces it has, the last minute that says nothing of how busy it is
-/// with those, as one came or went, and whether it is busy or full, as it
-/// proved of the minute `weighed`, or whose alone it is.
+/// with those, as one came or went, how many bytes of its room are
+/// [pledged](emptying) by then, and whether it is busy or full, as it
+/// proved of the minute `weighed`, is to be empty, or whose alone it is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Load {
     asked: u64,
     held: u64,
     settles: u64,
+    pledged: u64,
     weighed: u64,
     door: Door,
 }
 
 impl Load {
+    /// How loaded `shard` is, if it takes spaces.
+    fn of(kv: &FieldedState, shard: ShardId) -> Result<Option<Self>, Unlistable> {
+        held(kv, &numbered(SHARED, shard.get()), Self::decode)
+    }
+
     fn to_bytes(self) -> Vec<u8> {
-        let counts = [self.asked, self.held, self.settles, self.weighed];
+        let counts = [
+            self.asked,
+            self.held,
+            self.settles,
+            self.pledged,
+            self.weighed,
+        ];
         let mut bytes = counts.map(u64::to_le_bytes).concat();
         self.door.put(&mut bytes);
         bytes
@@ -619,6 +592,7 @@ impl Load {
             asked: reader.read()?,
             held: reader.read()?,
             settles: reader.read()?,
+            pledged: reader.read()?,
             weighed: reader.read()?,
             door: Door::decode(reader)?,
         })
@@ -640,13 +614,44 @@ impl Load {
     const fn settling(self, minute: u64) -> Self {
         Self {
             settles: minute,
+            pledged: 0,
             ..self
         }
     }
 
+    /// Whose spaces the shard takes.
+    const fn taking(self) -> Taking {
+        self.door.taking()
+    }
+
+    /// The same, of a shard that carries `roomy`, once room on it is pledged
+    /// to a space that holds `bytes` on a shard that carries `giver`. `None`
+    /// when there is not ample room, or `roomy` may not tell of all that went
+    /// there before, or the shard does not take any space.
+    fn pledging(self, roomy: Burden, (bytes, giver): (u64, Burden)) -> Option<Self> {
+        let until = roomy.minute().saturating_add(SETTLES);
+        let before = if roomy.minute() > self.settles {
+            0
+        } else if self.pledged > 0 && until >= self.settles {
+            self.pledged
+        } else {
+            return None;
+        };
+        let pledged = before.saturating_add(bytes.max(1));
+        let is_ample = !roomy.with(pledged, giver).is_filled(ROOMY);
+        (is_ample && self.taking() == Taking::Any).then_some(Self {
+            settles: until,
+            pledged,
+            ..self
+        })
+    }
+
     /// The one the shard is reserved for, if it is.
     const fn only(self) -> Option<Tenant> {
-        self.door.only()
+        match self.taking() {
+            Taking::Only(tenant) => Some(tenant),
+            Taking::Any | Taking::Nothing => None,
+        }
     }
 
     /// The same, of a shard whose `door` that is.
@@ -722,6 +727,10 @@ pub enum Unlistable {
     /// A shard that is another space's alone.
     #[error("{0} is reserved for {1}")]
     Reserved(ShardId, Tenant),
+    /// A shard that is to be empty, to which a space is to move, or which is to
+    /// be emptied again.
+    #[error("{0} is being emptied")]
+    Shut(ShardId),
     /// A shard reserved for a space while it holds another, or is to.
     #[error("{0} holds other spaces")]
     Occupied(ShardId),
@@ -745,6 +754,19 @@ pub enum Unlistable {
     /// A shard of which nothing proves that it runs.
     #[error("no proof shows that {0} runs")]
     Unborn(ShardId),
+    /// A shard asked to be removed that the directory did not have founded.
+    #[error("{0} was not founded beside another")]
+    Unfounded(ShardId),
+    /// A shard asked to be removed before one that was founded beside it.
+    #[error("{1} was founded beside {0}, or is to be, and has to go first")]
+    Founder(ShardId, ShardId),
+    /// A shard asked to be removed while it holds spaces, or did not prove yet
+    /// that it erased them.
+    #[error("{0} holds spaces, or is yet to erase some")]
+    Inhabited(ShardId),
+    /// An id that a shard had which is no more.
+    #[error("{0} was removed, and its id is not used again")]
+    Removed(ShardId),
     /// A committee that the one before did not hand its shard on to.
     #[error("the committee before did not hand {0} on so: {1}")]
     Unsucceeded(ShardId, Rejection),
@@ -931,20 +953,14 @@ impl Tenants {
         numbered(ENTRIES, tenant.get())
     }
 
-    /// How loaded `shard` is, if it takes spaces.
-    fn load(kv: &FieldedState, shard: ShardId) -> Result<Option<Load>, Unlistable> {
-        held(kv, &numbered(SHARED, shard.get()), Load::decode)
-    }
-
-    /// The shards that take spaces, by their ids, each with the one it is
-    /// reserved for, if it is.
+    /// The shards that hold spaces, by their ids, each with whose it takes.
     ///
     /// # Errors
     ///
     /// When what `kv` holds of them does not read.
-    pub fn sharers(kv: &FieldedState) -> Result<Vec<(ShardId, Option<Tenant>)>, Unlistable> {
+    pub fn sharers(kv: &FieldedState) -> Result<Vec<(ShardId, Taking)>, Unlistable> {
         let loads = Self::loads(kv)?.into_iter();
-        Ok(loads.map(|(shard, load)| (shard, load.only())).collect())
+        Ok(loads.map(|(shard, load)| (shard, load.taking())).collect())
     }
 
     /// Between which of the shards of `burdens`, each with what it carries, an
@@ -1024,7 +1040,7 @@ impl Tenants {
     ///
     /// When what `kv` holds of the shard does not read.
     pub fn is_news(kv: &FieldedState, shard: ShardId, burden: Burden) -> Result<bool, Unlistable> {
-        let load = Self::load(kv, shard)?;
+        let load = Load::of(kv, shard)?;
         Ok(load.and_then(|load| load.carrying(burden)).is_some())
     }
 
@@ -1035,7 +1051,7 @@ impl Tenants {
     /// that had carried the least.
     fn emptiest(kv: &FieldedState) -> Result<(ShardId, Load), Unlistable> {
         let mut loads = Self::loads(kv)?;
-        loads.retain(|(_, load)| load.only().is_none());
+        loads.retain(|(_, load)| load.taking() == Taking::Any);
         let none = if loads.is_empty() {
             Unlistable::Homeless
         } else {
@@ -1056,7 +1072,7 @@ impl Tenants {
         proofs: &Proofs<'_>,
         shard: ShardId,
     ) -> Result<WriteBatch, Unlistable> {
-        let load = Self::load(kv, shard)?.ok_or(Unlistable::Unshared(shard))?;
+        let load = Load::of(kv, shard)?.ok_or(Unlistable::Unshared(shard))?;
         let load = Burden::shown(proofs, shard)
             .and_then(|burden| load.carrying(burden))
             .ok_or(Unlistable::Unweighed(shard))?;
@@ -1099,6 +1115,11 @@ impl Tenants {
                 .map_or(Unlistable::Unasked(beside), |wanted| {
                     Unlistable::Unborn(wanted.shard())
                 })),
+            Ask::Remove(shard) => self.remove(kv, sender, shard),
+            Ask::Empty(shard) => {
+                self.entrusted(sender)?;
+                emptying::empty(kv, shard)
+            }
             Ask::Learn(tenant) => Err(Unlistable::Unproved(tenant)),
             Ask::Relieve(from, to) => Err(Unlistable::Unstrained(from, to)),
             Ask::Lapse(tenant) => Err(Unlistable::Unended(tenant)),
@@ -1124,12 +1145,14 @@ impl Tenants {
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
         Self::placed(kv, shard)?;
-        let load = match Self::load(kv, shard)? {
+        let load = match Load::of(kv, shard)? {
             None => Load::default(),
-            Some(load) => match load.only() {
-                Some(_) if load.held == 0 => load.behind(Door::Open),
-                Some(tenant) => return Err(Unlistable::Reserved(shard, tenant)),
-                None => return Err(Unlistable::Shared(shard)),
+            Some(load) => match load.taking() {
+                Taking::Only(tenant) if load.held > 0 => {
+                    return Err(Unlistable::Reserved(shard, tenant));
+                }
+                Taking::Only(_) | Taking::Nothing => load.behind(Door::Open),
+                Taking::Any => return Err(Unlistable::Shared(shard)),
             },
         };
         Ok(WriteBatch::new().put(numbered(SHARED, shard.get()), load.to_bytes()))
@@ -1143,9 +1166,10 @@ impl Tenants {
         (shard, standing): (ShardId, &Standing),
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
-        if Self::load(kv, shard)?.is_some_and(|load| load.held > 0) {
+        if Load::of(kv, shard)?.is_some_and(|load| load.held > 0) {
             return Err(Unlistable::Standing(shard));
         }
+        removing::unused(kv, shard)?;
         standings::say(kv, shard, standing)
     }
 
@@ -1178,7 +1202,7 @@ impl Tenants {
     ) -> Result<WriteBatch, Unlistable> {
         let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
         entry.stays(tenant)?;
-        let load = Self::load(kv, to)?.unwrap_or_default();
+        let load = Load::of(kv, to)?.unwrap_or_default();
         let is_there = entry.shard == to;
         if load.held != u64::from(is_there) {
             return Err(Unlistable::Occupied(to));
@@ -1205,7 +1229,21 @@ impl Tenants {
             let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
             entry.stays(tenant)?;
         }
+        removing::unused(kv, shard)?;
         founding::ask(kv, (beside, shard), purpose)
+    }
+
+    /// Removes `shard`, at the word of `sender` unless it is for nobody.
+    fn remove(
+        &self,
+        kv: &FieldedState,
+        sender: Principal,
+        shard: ShardId,
+    ) -> Result<WriteBatch, Unlistable> {
+        if !removing::is_idle(kv, shard)? {
+            self.entrusted(sender)?;
+        }
+        removing::remove(kv, shard)
     }
 
     /// Places on the shard that was born beside `beside` whom it was asked for,
@@ -1221,7 +1259,7 @@ impl Tenants {
     ) -> Result<WriteBatch, Unlistable> {
         let wanted = founding::running(kv, proofs, beside)?;
         let shard = wanted.shard();
-        let placed = if Self::load(kv, shard)?.is_some() {
+        let placed = if Load::of(kv, shard)?.is_some() {
             WriteBatch::new()
         } else {
             match wanted.purpose() {
@@ -1322,9 +1360,11 @@ impl Tenants {
         if entry.shard == to {
             return Err(Unlistable::Settled(tenant, to));
         }
-        let taker = Self::load(kv, to)?.ok_or(Unlistable::Unshared(to))?;
-        if let Some(other) = taker.only().filter(|only| *only != tenant) {
-            return Err(Unlistable::Reserved(to, other));
+        let taker = Load::of(kv, to)?.ok_or(Unlistable::Unshared(to))?;
+        match taker.taking() {
+            Taking::Only(other) if other != tenant => return Err(Unlistable::Reserved(to, other)),
+            Taking::Nothing => return Err(Unlistable::Shut(to)),
+            Taking::Only(_) | Taking::Any => {}
         }
         let giver = Self::sharing(kv, entry.shard)?;
         Self::rehouse(kv, (tenant, entry), giver, (to, taker))
@@ -1393,6 +1433,11 @@ impl Tenants {
     ) -> Result<WriteBatch, Unlistable> {
         let unshown = || Unlistable::Unladen(tenant);
         let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
+        let left = Self::sharing(kv, entry.shard)?;
+        if left.taking() == Taking::Nothing {
+            let taker = emptying::taking(kv, proofs, (tenant, entry.shard, to))?;
+            return Self::rehouse(kv, (tenant, entry), left, (to, taker));
+        }
         let ((giver, burden), (taker, idler)) =
             Self::settled(kv, proofs, (entry.shard, to))?.ok_or_else(unshown)?;
         let stored = Residence::shown_holding(proofs, entry.shard, tenant).ok_or_else(unshown)?;
@@ -1405,20 +1450,20 @@ impl Tenants {
     /// What `proofs` show that the shards `from` and `to` carry, of about the
     /// same minute, after one that was moved from or to either settled; with
     /// each, how loaded it is, once one moves between them. `None` when they
-    /// do not show it, or when either is reserved for one space.
+    /// do not show it, or when either does not take any space.
     fn settled(
         kv: &FieldedState,
         proofs: &Proofs<'_>,
         (from, to): (ShardId, ShardId),
     ) -> Result<Option<(Carrying, Carrying)>, Unlistable> {
-        let giver = Self::load(kv, from)?.ok_or(Unlistable::Unshared(from))?;
-        let taker = Self::load(kv, to)?.ok_or(Unlistable::Unshared(to))?;
+        let giver = Load::of(kv, from)?.ok_or(Unlistable::Unshared(from))?;
+        let taker = Load::of(kv, to)?.ok_or(Unlistable::Unshared(to))?;
         let shown = Burden::shown(proofs, from).zip(Burden::shown(proofs, to));
         let are_of_now = |(burden, idler): &(Burden, Burden)| {
             let (minute, then) = (burden.minute(), idler.minute());
             minute.abs_diff(then) <= 1 && giver.settles < minute && taker.settles < then
         };
-        if giver.only().is_some() || taker.only().is_some() {
+        if [giver, taker].map(Load::taking) != [Taking::Any; 2] {
             return Ok(None);
         }
         Ok(shown.filter(are_of_now).map(|(burden, idler)| {
@@ -1433,7 +1478,7 @@ impl Tenants {
 
     /// How loaded `shard` is, which holds a space and so takes some.
     fn sharing(kv: &FieldedState, shard: ShardId) -> Result<Load, Unlistable> {
-        Self::load(kv, shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))
+        Load::of(kv, shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))
     }
 
     /// Notes what the directory [waits for](Listed::awaits) of `tenant`, if
@@ -1638,7 +1683,9 @@ impl Rules for Tenants {
             | Ask::Stand(..)
             | Ask::Succeed(..)
             | Ask::Found(..)
-            | Ask::Bear(..) => Err(Unlistable::Needless),
+            | Ask::Bear(..)
+            | Ask::Remove(_)
+            | Ask::Empty(_) => Err(Unlistable::Needless),
         }))
     }
 }

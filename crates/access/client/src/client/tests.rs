@@ -151,8 +151,8 @@ fn laid_with(
     out.extend_from_slice(&0_u32.to_le_bytes());
     // No space but the default has apps or lets a call use other than
     // the default, and none lets only apps write, lets an app call out, is indexed for
-    // search, grants an app keys outside its area, or records what an
-    // app spent.
+    // search, grants an app keys outside its area, records what an app spent,
+    // or shows a pull request.
     if let Some((app, digest, allowance)) = installed {
         let default = SpaceId::DEFAULT.get().to_le_bytes();
         out.extend_from_slice(&1_u32.to_le_bytes());
@@ -173,9 +173,9 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
-        out.extend_from_slice(&[0; 20]);
+        out.extend_from_slice(&[0; 24]);
     } else {
-        out.extend_from_slice(&[0; 44]);
+        out.extend_from_slice(&[0; 48]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
@@ -226,6 +226,10 @@ enum Node {
     /// on, in order.
     #[cfg(feature = "bft")]
     Applies,
+    /// It cannot be reached until it was asked this often. Once it is handed
+    /// an ingress then, it passes that on, and all settle it at version 5.
+    #[cfg(feature = "bft")]
+    Boots(u32),
     /// It answers a batch with one status too few, and tells each
     /// ingress settled at version 20 when asked after.
     #[cfg(feature = "bft")]
@@ -240,6 +244,34 @@ enum Node {
 }
 
 impl Node {
+    /// What `node` of `nodes` answers, asked `request`, if it
+    /// [boots](Self::Boots): how its committee changed it tells at all
+    /// times.
+    #[cfg(feature = "bft")]
+    fn boots(
+        nodes: &mut BTreeMap<NodeId, Self>,
+        node: NodeId,
+        request: &Request,
+    ) -> Option<io::Result<Reply>> {
+        let Some(Self::Boots(left)) = nodes.get_mut(&node) else {
+            return None;
+        };
+        if matches!(request, Request::Shard(_, Call::Successions(_))) {
+            return None;
+        }
+        if let Some(less) = left.checked_sub(1) {
+            *left = less;
+            return Some(Err(io::ErrorKind::NotConnected.into()));
+        }
+        if matches!(request, Request::Shard(_, Call::Submit(_))) {
+            let settles = Self::Settles(Outcome::Committed(Version::new(5)));
+            for each in nodes.values_mut() {
+                *each = settles.clone();
+            }
+        }
+        Some(Ok(Reply::Status(crate::Status::Pending)))
+    }
+
     /// A node that answers every request with `reply`.
     fn says(reply: Reply) -> Self {
         Self::Says(Box::new(reply))
@@ -331,6 +363,12 @@ impl Nodes {
 impl Reach for Nodes {
     async fn reach(&self, node: NodeId, _peer: &Peer, request: &Request) -> io::Result<Reply> {
         self.asked.lock().push((node, request.clone()));
+        #[cfg(feature = "bft")]
+        let booting = Node::boots(&mut self.behaviour.lock(), node, request);
+        #[cfg(feature = "bft")]
+        if let Some(answer) = booting {
+            return answer;
+        }
         let behaviour = self.behaviour.lock().get(&node).cloned();
         match (behaviour.unwrap_or(Node::Down), request) {
             (Node::Down, _) => Err(io::ErrorKind::NotConnected.into()),
@@ -367,6 +405,8 @@ impl Reach for Nodes {
             }
             #[cfg(feature = "bft")]
             (Node::Applies, _) => Ok(Reply::Status(crate::Status::Pending)),
+            #[cfg(feature = "bft")]
+            (Node::Boots(_), _) => Err(io::ErrorKind::NotConnected.into()),
             #[cfg(feature = "bft")]
             (Node::Short, Request::Shard(_, Call::Submit(_))) => {
                 Ok(Reply::Statuses(vec![crate::Status::Applied(
@@ -412,10 +452,17 @@ pub(super) struct Stopped {
     moved: Mutex<u64>,
     /// Waits longer than this last for good, if a test says so.
     longest: Mutex<Option<Duration>>,
+    /// How many waits ended in vain.
+    vain: Mutex<u32>,
 }
 
 #[cfg(feature = "bft")]
 impl Stopped {
+    /// How many times someone paused.
+    pub(super) fn paused(&self) -> u32 {
+        *self.pauses.lock()
+    }
+
     /// Moves the clock on by `length`.
     fn move_on(&self, length: Duration) {
         let mut moved = self.moved.lock();
@@ -424,6 +471,9 @@ impl Stopped {
             .unwrap();
     }
 }
+
+/// More waits than any test here makes in vain.
+const MOST_VAIN: u32 = 10_000;
 
 impl Time for Stopped {
     fn now(&self) -> Deadline {
@@ -447,6 +497,17 @@ impl Time for Stopped {
         let lasts = self.longest.lock().is_some_and(|longest| limit > longest);
         if done.is_none() && lasts {
             return Some(future.await);
+        }
+        if done.is_none() {
+            let vain = {
+                let mut vain = self.vain.lock();
+                *vain = vain.checked_add(1).unwrap();
+                *vain
+            };
+            // One who waits over and over fails its test instead of hanging it.
+            if vain > MOST_VAIN {
+                std::future::pending::<()>().await;
+            }
         }
         done
     }
@@ -1203,6 +1264,9 @@ fn a_client_reads_nothing_older_than_it_saw() {
     assert_eq!(agreed(&client, newest()), None, "all behind");
 }
 
+//= docs/bft.md#the-registry
+//# It checks each record it reads by one member's proof, or by `f + 1` members
+//# that agree.
 #[cfg(feature = "bft")]
 #[test]
 fn a_lying_member_is_outvoted() {
@@ -1243,7 +1307,7 @@ fn a_member_behind_or_down_is_replaced() {
 
 #[cfg(feature = "bft")]
 #[test]
-fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
+fn a_member_whose_answer_was_lost_is_asked_a_few_times_more() {
     let begun = Node::says(Reply::Begun {
         shard: ledger(),
         at: Version::new(4),
@@ -1264,8 +1328,8 @@ fn a_member_whose_answer_was_lost_is_asked_once_more_and_no_more() {
     calls.sort_unstable();
     assert_eq!(
         calls,
-        [1, 1, 2, 2, 3, 4],
-        "each lost answer asked again once"
+        [1, 1, 1, 1, 2, 2, 2, 2, 3, 4],
+        "each lost answer asked for again"
     );
 }
 
@@ -1351,6 +1415,9 @@ fn get_a() -> Call {
     }
 }
 
+//= docs/bft.md#the-registry
+//# It checks each record it reads by one member's proof, or by `f + 1` members
+//# that agree.
 #[cfg(feature = "bft")]
 #[test]
 fn one_member_s_proof_answers_a_read() {

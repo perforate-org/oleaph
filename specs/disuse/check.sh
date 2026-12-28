@@ -17,13 +17,15 @@ if runs mutants; then
   quint test "${backend[@]}" --max-samples "$scenario_samples" --main two "$spec"
 
   mutants=(
-    "the live version deleted|s/    body != runs,\n    Keys/    Keys/"
+    "the live version deleted|s/    not\(runs.contains\(body\)\),\n    Keys/    Keys/"
+    "one that some people get first deleted|s/    not\(runs.contains\(body\)\),\n    Keys/    not(runs.contains(body) and runs.size() == 1),\n    Keys/"
     "a report of the state, not of the image|s/stateAt\(shards.get\(s\), kept.start\)/stateAt(shards.get(s), kept.end)/"
     "a member that said nothing overlooked|s/if \(membersOf\(shards.get\(s\), seats\).subseteq\(alike.map\(r => r.node\)\)\)/if (alike != Set())/"
     "reports of different memberships counted together|s/r.seats == seats and r.stamp >= since/r.stamp >= since/"
     "a shard not heard of overlooked|s/Keys.subseteq\(covered\(left.get\(body\)\)\)/covered(left.get(body)) != Set()/"
     "a version logged late that the app left|s/if \(version.stamp > state.stamp\)/if (true)/"
-    "the stamp of the first time it was left|s/left' = left.set\(runs, stamp \+ 1\)/left' = left.setBy(runs, was => if (was == 0) stamp + 1 else was)/"
+    "the stamp of the first time it was left|s/known.set\(body, stamp \+ 1\)/known.setBy(body, was => if (was == 0) stamp + 1 else was)/"
+    "one that was stopped not noted as left|s/left' = runs.exclude\(now\)/left' = (if (runs.size() == 2) Set() else runs.exclude(now))/"
     "a body deleted from under another|s/    bodies.keys\(\).forall\(other => not\(bodies.get\(other\).contains\(body\)\)\),\n//"
     "a node that comes back with its old log|s/those => those.intersect\(after\)/those => after.filter(m => replicas.keys().contains((s, m)))/"
     "a node that goes on with its old log|s/    started.get\(s\).contains\(n\) or end < lastSeats\(shards.get\(s\)\),\n//"
@@ -40,12 +42,12 @@ if runs simulate; then
   quint run "${backend[@]}" --main two --step hurry --invariant safety \
     --max-samples "$samples" --max-steps "$steps" "$spec"
 
-  # Witnesses: each state worth checking is reached.
+  # Witnesses: each state worth checking is reached, but for those that a
+  # scenario reaches.
   witnesses=(
-    "neverDeleted 0x3183dc0cfe242"
-    "neverDeletedApart 0x60f25dbaa80f8"
-    "neverBack 0x1ae51b50e6ea09"
-    "neverStranded 0x16853de82ca3dd"
+    "neverDeleted 0xb3d302e26cd12"
+    "neverDeletedApart 0xe8a9a79c0280c"
+    "neverStranded 0x1d9ecff695eb95"
   )
   for witnessed in "${witnesses[@]}"; do
     read -r witness seed <<< "$witnessed"

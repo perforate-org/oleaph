@@ -10,13 +10,16 @@ use futures_util::future::join_all;
 use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
 use oleaph_graph::Vgp;
 use oleaph_meta::Assurance;
-use oleaph_query::{Answer, Broken, Queries, Statement, Text, Transaction, Unanswered, Value};
+use oleaph_query::{
+    Answer, Broken, Denial, Queries, Statement, Text, Transaction, Unanswered, Value,
+};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
-use oleaph_storage::{Deadline, TxnId};
+use oleaph_storage::{Deadline, Delivery, TxnId};
 use openraft_rt_sim::SimRuntime;
 
+use crate::granted::written;
 use crate::graph::{HERE, cluster};
 use crate::statements::crowd;
 
@@ -54,6 +57,7 @@ impl Way {
 struct Led<'cluster> {
     cluster: &'cluster Cluster,
     way: Way,
+    assurance: Option<Assurance>,
     /// How many calls the clients made.
     calls: AtomicUsize,
     /// The queries that were on their way for too long.
@@ -61,10 +65,11 @@ struct Led<'cluster> {
 }
 
 impl<'cluster> Led<'cluster> {
-    const fn new(cluster: &'cluster Cluster, way: Way) -> Self {
+    fn new(cluster: &'cluster Cluster, way: Way) -> Self {
         Self {
             cluster,
             way,
+            assurance: cluster.assurance(HERE),
             calls: AtomicUsize::new(0),
             late: Mutex::new(Vec::new()),
         }
@@ -98,8 +103,8 @@ impl Shards for Led<'_> {
         self.cluster.partitions(space)
     }
 
-    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
-        self.cluster.assurance(space)
+    fn assurance(&self, _: SpaceId) -> Option<Assurance> {
+        self.assurance
     }
 
     async fn refresh(&self) -> Vec<Shard> {
@@ -196,6 +201,51 @@ fn a_change_is_made_once_whatever_becomes_of_the_answer() {
             }
             assert_eq!(count(&cluster).await, made + 2, "{way:?}");
         }
+    });
+}
+
+#[test]
+fn what_is_signed_is_done_once_and_told_whatever_becomes_of_the_answer() {
+    SimRuntime::with_seed(88).block_on(async {
+        let cluster = cluster(88).await;
+        written::grant(&cluster).await;
+        let ada = written::someone(1);
+        let made = format!("INSERT (n:Note {{text: 'a', owner: '{ada}'}}) RETURN n");
+        let until = cluster.now().after(Duration::from_secs(600));
+        for (made_before, way) in (0..).zip(ALL) {
+            let led = Led::new(&cluster, way);
+            let delivery = Delivery::of(&[u8::try_from(made_before).unwrap()], until);
+            let theirs = Queries::new(&led).signed(ada, delivery);
+            let told = written::ask(&theirs, &made).await.unwrap();
+            assert_eq!(count(&cluster).await, made_before + 1, "{way:?}");
+            assert_eq!(written::ask(&theirs, &made).await.unwrap(), told, "{way:?}");
+            assert_eq!(count(&cluster).await, made_before + 1, "{way:?}");
+            let nobody = Queries::new(&led).by(None);
+            let refused = written::ask(&nobody, &made).await;
+            assert!(matches!(refused, Err(Unanswered::Broken(_))), "{refused:?}");
+            for queries in led.late.into_inner().unwrap() {
+                let _report = Queries::new(&cluster).run_sent(&queries).await;
+            }
+            assert_eq!(count(&cluster).await, made_before + 1, "{way:?}");
+        }
+    });
+}
+
+#[test]
+fn only_an_app_changes_what_a_committee_keeps_for_someone() {
+    SimRuntime::with_seed(89).block_on(async {
+        let cluster = cluster(89).await;
+        written::grant(&cluster).await;
+        let ada = written::someone(1);
+        let made = format!("INSERT (:Note {{text: 'a', owner: '{ada}'}})");
+        let mut led = Led::new(&cluster, Way::Clear);
+        for assurance in [Some(Assurance::Bft), None] {
+            led.assurance = assurance;
+            let refused = written::ask(&Queries::new(&led).by(Some(ada)), &made).await;
+            let is_denied = matches!(refused, Err(Unanswered::Denied(Denial::Unproved)));
+            assert!(is_denied, "{refused:?}");
+        }
+        assert_eq!(count(&cluster).await, 0);
     });
 }
 

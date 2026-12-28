@@ -25,6 +25,9 @@ pub enum Trigger {
     /// That of a pull request, or merge request, which nobody has taken yet.
     /// GitHub says which one, and GitLab does not.
     PullRequest(Option<u64>),
+    /// That of a pull request as it was merged into this branch, of which
+    /// GitHub does not say which one it was.
+    Merged(String),
 }
 
 /// Whether the service guards the branch or tag from most of those who may

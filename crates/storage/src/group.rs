@@ -68,6 +68,10 @@ const NUMBERS: &[u8] = b"numbers";
 /// As [`CATALOG`], of who sees what of the graph.
 const GRANTS: &[u8] = b"grants";
 
+/// What the key of a request that was done holds past its slot, before the id
+/// that it goes by.
+const DONE: &[u8] = b"done";
+
 /// What the keys that say who holds a lock begin with past their slot, which
 /// is that of the lock, and the ones that say that a holder is still there,
 /// each in its own slot.
@@ -365,6 +369,17 @@ pub fn grants() -> Vec<u8> {
     reserved(Slot::of(GRANTS), GRANTS)
 }
 
+/// The key a space keeps under what it answered to a request that it is
+/// not to do twice, which `id` tells from all others.
+///
+/// As little as
+/// [who sees what](grants) does it lie beside the graph: it tells what
+/// somebody else was told.
+#[must_use]
+pub fn done(id: &[u8]) -> Vec<u8> {
+    reserved(Slot::of(id), &[DONE, id].concat())
+}
+
 /// What the keys begin with under which a space keeps who holds `lock`,
 /// all of which lie on one shard. The names of locks are of one length.
 #[must_use]
@@ -410,12 +425,16 @@ pub fn is_beside_graph(key: &[u8]) -> bool {
         || is_numbers(key)
 }
 
-/// Whether `key` tells of a space's graph: it lies [beside
-/// it](is_beside_graph), or says [who sees what](grants) of it. What reads
+/// Whether `key` tells of a space's graph.
+///
+/// It lies [beside
+/// it](is_beside_graph), says [who sees what](grants) of it, or [what someone
+/// was answered](done). What reads
 /// keys for people who may not see all of the graph passes these by.
 #[must_use]
 pub fn tells_of_graph(key: &[u8]) -> bool {
-    key.first() == Some(&MARK) && (is_beside_graph(key) || key == grants())
+    let is_done = || matches!(key, [MARK, _, _, ZERO, OWN, rest @ ..] if rest.starts_with(DONE));
+    key.first() == Some(&MARK) && (is_beside_graph(key) || key == grants() || is_done())
 }
 
 /// Where the slot of `key` begins ([`Slot::start`]), the place before
@@ -562,6 +581,11 @@ mod tests {
         assert_ne!(grants, super::catalog());
         assert!(!super::is_beside_graph(&grants));
         assert!(super::tells_of_graph(&grants));
+        let done = super::done(&[7; 20]);
+        assert!(!super::is_beside_graph(&done));
+        assert!(super::tells_of_graph(&done));
+        assert_ne!(done, super::done(&[8; 20]));
+        assert_eq!(slot(&done), Some(Slot::of(&[7; 20])));
     }
 
     #[test]

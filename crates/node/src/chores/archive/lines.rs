@@ -5,6 +5,9 @@
 //! not ask the others for a past they may have lost, or changed. Two
 //! members that share an archive write the same heights twice, which does
 //! no harm.
+//!
+//! What they recorded of a shard that they deleted since goes on being trimmed,
+//! and goes itself once no moment is kept that the shard was there at.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,7 +24,7 @@ use tokio::task::JoinSet;
 
 use crate::charter::Committees;
 use crate::charter::chronicle::{Chronicle, Kept, Told};
-use crate::charter::lineage;
+use crate::charter::lineage::{self, Removed};
 use crate::chores::archive::TRIMMED;
 use crate::chores::archive::bodies::is_recent;
 
@@ -54,6 +57,17 @@ pub struct Lines {
     each: BTreeMap<ShardId, Line>,
     /// The height each shard was at when the last round began.
     seen: BTreeMap<ShardId, Height>,
+    /// The records of the shards that the node deleted.
+    past: BTreeMap<ShardId, Past>,
+}
+
+/// What a node last did about the record of a shard that it deleted.
+#[derive(Debug, Clone, Copy)]
+enum Past {
+    /// Removed what no moment kept needs, then.
+    Trimmed(SystemTime),
+    /// Removed all of it.
+    Erased,
 }
 
 /// How far the record of a shard goes.
@@ -92,6 +106,7 @@ impl Lines {
             kept,
             each: BTreeMap::new(),
             seen: BTreeMap::new(),
+            past: BTreeMap::new(),
         }
     }
 
@@ -140,7 +155,40 @@ impl Lines {
             });
             ended = ended.and(recorded);
         }
-        ended
+        let forgotten = self.forget(committees, (before, now));
+        ended.and(forgotten)
+    }
+
+    /// Removes what no moment from `before` on needs of the records of the shards
+    /// that the node deleted, once an hour, and then all, `now` on this node's
+    /// clock. One among `committees` is yet to go.
+    fn forget(
+        &mut self,
+        committees: &Committees,
+        (before, now): (SystemTime, SystemTime),
+    ) -> Result<(), Broken> {
+        for removed in Removed::all(&self.births)? {
+            let shard = removed.shard();
+            let trimmed = match self.past.get(&shard) {
+                Some(Past::Erased) => continue,
+                Some(Past::Trimmed(at)) => Some(*at),
+                None => None,
+            };
+            let is_over = removed.at() <= before;
+            if committees.contains_key(&shard) || !is_over && is_recent(trimmed, now, TRIMMED) {
+                continue;
+            }
+            let chronicle = Chronicle::of(self.archive.clone(), shard, removed.founded());
+            let past = if is_over {
+                chronicle.erase()?;
+                Past::Erased
+            } else {
+                let _trimmed = chronicle.trim(Time::of(before), now)?;
+                Past::Trimmed(now)
+            };
+            let _last = self.past.insert(shard, past);
+        }
+        Ok(())
     }
 
     /// The record of `shard`, whose replica here is `replica`.

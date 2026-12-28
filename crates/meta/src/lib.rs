@@ -75,13 +75,15 @@ mod remote;
 mod space;
 
 pub use apps::bodies::{Consignment, Module, module};
-pub use apps::controllers::{BadControllers, Controllers};
+pub use apps::controllers::{BadControllers, Controllers, Controlling};
+pub use apps::history::{Author, BadEntry, Change, Entry, History};
 pub use apps::publications::{Admission, Inadmissible, Publication, Published, Standing};
 pub use apps::publishers::{BadEnrolment, Enrolled, Enrolling, Enrolment, Publishers};
+pub use apps::stand_ins::{Leaving, stand_in, stands_for};
 pub use apps::{Day, Installing, Spending};
 pub use client::{
-    Controlling, Created, Keeping, Mixing, Protecting, allocate, announce, charter, control,
-    controllers, create, enrol, install, keep, mix, protect, registry, report, seat, spend,
+    Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, enrol,
+    install, keep, mix, protect, registry, report, seat, spend,
 };
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{
@@ -98,6 +100,7 @@ pub use registry::Registry;
 pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, Outside, answer, answer_client};
 pub use space::durability::{BadDurability, Durability, Period};
 pub use space::mix::Mix;
+pub use space::signing::Protecting;
 #[cfg(feature = "bft")]
 pub use space::tenants;
 pub use space::{Assurance, BadAssurance, BadName, Space, SpaceName};

@@ -29,11 +29,11 @@ use oleaph_shard::Epoch as SpanEpoch;
 use zeroize::Zeroizing;
 
 use crate::committee::{Domain, NextKey, Tenure};
-use crate::dag::{Config, Handover};
+use crate::dag::{Config, Handover, Nonce};
 use crate::view::Epoch;
 
 /// Fills bytes from a cryptographically secure source.
-type Source = Box<dyn FnMut(&mut [u8; VoteSecret::LEN]) -> io::Result<()> + Send>;
+type Source = Box<dyn FnMut(&mut [u8]) -> io::Result<()> + Send>;
 
 /// The keys of one member in one shard: the one it votes with in the epoch
 /// it sits in, and the one it is to vote with in the epoch after, once it
@@ -55,15 +55,15 @@ pub struct Keyring {
 
 impl Keyring {
     /// The keys in the file at `path`, which it creates when there is
-    /// none; new ones are drawn from `source`, which must be a
-    /// cryptographically secure one. No other may be open meanwhile.
+    /// none; new ones are drawn from `source`, which fills the bytes it is
+    /// given and must be a cryptographically secure one. No other may be open meanwhile.
     ///
     /// # Errors
     ///
     /// When the file cannot be made, read or written, or is open already.
     pub fn open(
         path: &Path,
-        source: impl FnMut(&mut [u8; VoteSecret::LEN]) -> io::Result<()> + Send + 'static,
+        source: impl FnMut(&mut [u8]) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
         let file = file(path)?;
         file.try_lock()?;
@@ -174,6 +174,17 @@ impl Keyring {
     /// written.
     pub fn upcoming(&mut self) -> io::Result<SigningKey> {
         self.vault.next(&mut self.source).map(self.hands)
+    }
+
+    /// What the member asks others with next: drawn at random.
+    ///
+    /// # Errors
+    ///
+    /// When there is no randomness to draw it from.
+    pub(super) fn nonce(&mut self) -> io::Result<Nonce> {
+        let mut bytes = [0; Nonce::LEN];
+        (self.source)(&mut bytes)?;
+        Ok(Nonce::new(bytes))
     }
 
     /// The key the member is to vote with in the shard that a split of the
@@ -426,7 +437,7 @@ impl Vault {
         if let Some(next) = &self.held.next {
             return Ok(next.signing_key());
         }
-        let drawn = VoteSecret::draw(source)?;
+        let drawn = VoteSecret::draw(|bytes| source(bytes))?;
         let key = drawn.signing_key();
         self.held.next = Some(drawn);
         self.write()?;
@@ -555,7 +566,7 @@ mod tests {
     fn open(path: &Path, from: u8) -> Keyring {
         let mut drawn = from;
         Keyring::open(path, move |bytes| {
-            *bytes = [drawn; 32];
+            bytes.fill(drawn);
             drawn = drawn.wrapping_add(1);
             Ok(())
         })
@@ -574,6 +585,10 @@ mod tests {
         ring.enter(Epoch::new(epoch), Some(&seat)).unwrap()
     }
 
+    //= docs/bft.md#start-a-committee
+    //# A node makes a new vote key for each epoch of each shard and deletes the
+    //# last one, so that whoever breaks into it later cannot sign a false
+    //# history in the name of an earlier committee.
     #[test]
     fn a_key_is_gone_once_its_epoch_is() {
         let dir = tempfile::tempdir().unwrap();

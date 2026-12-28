@@ -20,12 +20,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use futures_util::lock::Mutex as Turns;
 use futures_util::stream::FuturesUnordered;
-use oleaph_bft::{DRIFT, LIFETIME, LINGER, Onward, Presence, Succession, Time, Vouchers};
+use oleaph_bft::{
+    CHECKED_FOR, DRIFT, LIFETIME, LINGER, Onward, Presence, Succession, Time, Vouchers,
+};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::global::Standing;
 use oleaph_shard::ShardId;
@@ -34,12 +35,6 @@ use parking_lot::Mutex;
 use crate::proved::FRESHNESS;
 use crate::remote::{Call, Reply, Request};
 use crate::signed::STATUS_PAUSE;
-
-/// How long a client takes the word of `f + 1` members of a committee for
-/// the shard's state, once a quorum said that it sits still. What is
-/// assumed of a thief is that it does not come by the keys of `f + 1`
-/// members within as long of their leaving the epoch.
-const CHECKED_FOR: Duration = Duration::from_secs(600);
 
 // Until then a client signs its writes for that committee, so the shard must
 // take one for it until the last of them expired.
@@ -694,6 +689,9 @@ mod tests {
         client.call(GLOBAL, call).now_or_never()?
     }
 
+    //= docs/bft.md#read-and-write
+    //# It starts from the first committee in the charter, and follows the
+    //# changes that each committee signed over to the next.
     #[test]
     fn a_client_given_a_charter_follows_the_committee_on_when_it_no_longer_answers() {
         let first = charter().vouchers().domain();

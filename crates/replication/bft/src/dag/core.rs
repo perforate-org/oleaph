@@ -8,6 +8,8 @@
 //! to, and makes one block a round: after its own of the round before,
 //! when it holds a quorum's blocks of that round and the block of each of
 //! its leaders, or has waited for the leaders as long as its timer runs.
+//! While nothing it holds commits for long it waits as long as that in
+//! every round, for the committee to fall in step.
 //! What its blocks decide it gives out in order, each slot once.
 //!
 //! Its blocks carry the commands it is given, as many as travel with a
@@ -62,7 +64,7 @@ mod spread;
 mod waiting;
 mod witnesses;
 
-pub use self::closing::{Closing, Onward, Presence};
+pub use self::closing::{Closing, Nonce, Onward, Presence, Stay};
 pub use self::handover::Handover;
 pub use self::journal::{Journal, Kept};
 pub use self::propose::Proposer;
@@ -169,6 +171,16 @@ const LAGGING: u64 = 32;
 /// merely far away or slow for a moment is a few rounds behind.
 const SILENT: u64 = 8;
 
+/// How many rounds past the last leader block it committed a member goes
+/// before it takes the committee to be stuck, and [keeps step].
+///
+/// Members that hear each other in time commit a leader block two rounds
+/// on, and one whose votes split once a leader block three rounds on
+/// commits: a turn of the leaders' later at the most.
+///
+/// [keeps step]: Core::in_step
+const STUCK: u64 = 16;
+
 /// Whether a member keeps up with the rounds the others make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -266,6 +278,14 @@ impl Config {
         Some(Presence::sign(key, self.vouchers.domain(), now))
     }
 
+    /// The member's word, to one that asked with `nonce`, that it has not
+    /// gone on from its epoch, if it votes in it.
+    #[must_use]
+    pub fn stays(&self, nonce: Nonce) -> Option<Stay> {
+        let key = self.key.as_ref()?;
+        Some(Stay::sign(key, self.vouchers.domain(), nonce))
+    }
+
     /// The key it votes with, if it is the one the committee knows it by.
     #[must_use]
     pub const fn key(&self) -> Option<&SigningKey> {
@@ -291,9 +311,9 @@ impl Config {
     }
 
     /// The same member, in a committee whose members all lead every
-    /// round, as many as a round has ranks ([`Rank::COUNT`]): in turn,
-    /// a different one at the top each round. Each block of a leader
-    /// is then a leader block, and commits two rounds on.
+    /// round, as many as a round has ranks ([`Rank::COUNT`]): each in
+    /// turn at the top. Each block of a leader is then a leader block, and
+    /// commits two rounds on.
     #[must_use]
     pub fn led_by_all(mut self) -> Self {
         self.rota = Rota::of_all(self.vouchers.committee().members());
@@ -1078,17 +1098,14 @@ impl Core {
     /// The blocks `author` made in `round` that this member took in:
     /// more than one if the author made two of a round.
     pub fn made(&self, author: NodeId, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
-        self.blocks.iter().filter(move |(_, block)| {
-            block.header().author().eq(&author) && block.header().round().eq(&round)
-        })
+        self.of(round)
+            .filter(move |(_, block)| block.header().author().eq(&author))
     }
 
     /// The blocks of `round` that this member took in, whoever made
     /// them.
     pub fn of(&self, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
-        self.blocks
-            .iter()
-            .filter(move |(_, block)| block.header().round().eq(&round))
+        self.blocks.of(round)
     }
 
     /// The other members it was sent no block of in `round`.
@@ -1445,6 +1462,37 @@ impl Core {
         }
     }
 
+    /// Whether no leader block commits for too long: the last it committed
+    /// is of [`STUCK`] rounds before `round` or more. The slots since wait
+    /// to be decided, or each was skipped, which commits nothing either.
+    const fn stuck(&self, round: Round) -> bool {
+        self.dag.committed().get().saturating_add(STUCK) <= round.get()
+    }
+
+    /// Whether, stuck, it may go on past `round`: once its timer ran out,
+    /// whoever's blocks came before, or a quorum went on already.
+    ///
+    /// Then the members keep step. Each makes its block of a round about
+    /// when the others do, and none its next before the blocks of all that
+    /// follow the rules came, however late the slowest of them are: all of
+    /// them vote for a leader's block, all claim that they did, and every
+    /// leader's block reaches the votes of all. So the slots of three
+    /// leaders on end that follow the rules commit, and settle every slot
+    /// before them.
+    ///
+    /// Otherwise a member goes on once it holds a quorum's blocks and the
+    /// leaders'. Faulty members' may be among a quorum's, and those of
+    /// honest ones that are far away not: with them the votes for a slot
+    /// may stay short of deciding it, round after round, for ever.
+    fn in_step(&self, round: Round) -> Led {
+        let quorate = self.dag.quorate(self.config.tolerance());
+        if round == Round::FIRST || self.expired >= round || quorate > Some(round) {
+            Led::Yes
+        } else {
+            Led::No
+        }
+    }
+
     /// Whether it holds a block of `leader` of one of the two rounds
     /// before `round`.
     fn made_before(&self, round: Round, leader: NodeId) -> bool {
@@ -1561,7 +1609,12 @@ impl Core {
             let Some(before) = rules.round().before() else {
                 return;
             };
-            match self.led(before) {
+            let led = if self.stuck(before) {
+                self.in_step(before)
+            } else {
+                self.led(before)
+            };
+            match led {
                 Led::Yes => {}
                 Led::After(least) => {
                     let grace = self.spread.wait(before, self.now, least);

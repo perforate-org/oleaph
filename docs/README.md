@@ -3,6 +3,9 @@
 Start with the [quick start](../README.md#quick-start), then
 [Running a cluster](cluster.md), which explains spaces and clients.
 
+In a command, `…` stands for the options that you already start the node with. The
+[quick start](../README.md#quick-start) has a whole one.
+
 ## Use the database
 
 | Page | About |
@@ -42,5 +45,6 @@ Start with the [quick start](../README.md#quick-start), then
 | [Architecture](architecture.md) | consensus, transactions, guarantees, checks, and where the code is |
 | [Specifications](../specs/README.md) | models of the protocols, in Quint |
 | [Proofs](../verus/README.md) | what Verus proves |
+| [What backs the promises](promises.md) | which of these pages' promises are proved, checked or tested |
 | [Proof of the consensus](../lean/README.md) | what Lean proves of the `bft` consensus |
 | [Breaking real nodes](../outside/README.md) | tests from outside |

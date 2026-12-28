@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 
+use futures_util::FutureExt as _;
+use oleaph_meta::Leaving;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Debut, Destinations, Digest, Editions, Fuel, Heap, Install,
-    ReadFuel, Searchable, Writers,
+    Outcome, ReadFuel, Searchable, Version, Writers,
 };
 
-use super::{Shape, changes};
+use super::{ERASING, Shape, Step, Steps, asserted, changes, recounted};
 
 fn app(name: &str) -> AppName {
     name.parse().unwrap()
@@ -40,6 +42,79 @@ fn a_shard_that_has_what_the_records_say_changes_nothing() {
         ..with(&[("shop", b"shop 1"), ("cart", b"cart")])
     };
     assert_eq!(changes(shape.clone(), &shape, ready), []);
+}
+
+#[test]
+fn a_stand_in_that_is_no_more_goes_with_what_it_kept() {
+    let recorded = Shape {
+        leaving: BTreeMap::from([
+            (app("shop-pr-1"), Leaving::Erased),
+            (app("shop-pr-2"), Leaving::Erased),
+            (app("shop-pr-3"), Leaving::Removed),
+        ]),
+        ..with(&[("shop", b"shop 1")])
+    };
+    let installed = with(&[
+        ("old", b"old"),
+        ("shop", b"shop 1"),
+        ("shop-pr-1", b"shop 2"),
+        ("shop-pr-3", b"shop 2"),
+    ]);
+    assert_eq!(
+        changes(recorded, &installed, ready),
+        [
+            Install::Removal(app("old")),
+            Install::Erasure(app("shop-pr-1")),
+            Install::Removal(app("shop-pr-3")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_erased_that_the_leader_does_not_say_is_gone() {
+    let removes = || Install::Removal(app("old"));
+    let erases = || Install::Erasure(app("shop-pr-1"));
+    let both = || vec![removes(), erases()];
+    let says = |latest: Option<Vec<Install>>| async { latest };
+    assert_eq!(asserted(both(), says(Some(both()))).await, both());
+    assert_eq!(asserted(both(), says(Some(vec![]))).await, []);
+    assert_eq!(asserted(both(), says(None)).await, [removes()]);
+    // It is not asked where nothing is to be erased.
+    let never = std::future::pending();
+    let done = asserted(vec![removes()], never).now_or_never();
+    assert_eq!(done, Some(vec![removes()]));
+}
+
+#[test]
+fn an_app_is_erased_once_it_is_no_longer_installed() {
+    let (gone, shop) = (app("shop-pr-1"), app("shop"));
+    let erases = Install::Erasure(gone.clone());
+    let came = |done: Result<Outcome, ()>, change: &Install, there: &[AppName]| {
+        Step::of(&done, change, there.iter())
+    };
+    let done = || Ok(Outcome::Committed(Version::ZERO));
+    let both = [gone.clone(), shop.clone()];
+    assert_eq!(came(done(), &erases, &both), Step::Partial);
+    assert_eq!(came(done(), &erases, &[shop]), Step::Whole);
+    assert_eq!(came(done(), &Install::Removal(gone), &both), Step::Whole);
+    assert_eq!(came(Err(()), &erases, &both), Step::Refused);
+}
+
+#[test]
+fn a_change_is_proposed_until_it_is_whole() {
+    for (steps, applied) in [
+        (vec![Step::Whole], 1),
+        (vec![Step::Partial, Step::Partial, Step::Whole], 3),
+        (vec![Step::Partial, Step::Refused], 1),
+        (vec![Step::Refused], 0),
+        (vec![Step::Partial; ERASING], ERASING),
+    ] {
+        let mut counted = Steps::default();
+        let mut left = steps.iter();
+        let ended = left.find(|step| counted.after(**step).is_break());
+        assert!(ended.is_some(), "{steps:?}");
+        assert_eq!((counted.0, left.len()), (applied, 0), "{steps:?}");
+    }
 }
 
 #[test]
@@ -182,4 +257,17 @@ fn a_version_tried_goes_with_the_one_that_runs_and_holds_it_up_for_nothing() {
         asked.borrow().contains(&Digest::component(b"lost")),
         "though it begins to be made ready"
     );
+}
+
+#[test]
+fn a_history_is_told_in_lines_with_the_time_of_day() {
+    let shop = "shop".parse().unwrap();
+    let kept = "1798410840 live 3fa85f64a1b2 operator\n0 tried 0b9c2d7e44f1 operator\n";
+    assert_eq!(
+        recounted(&shop, &kept.parse().unwrap()),
+        "2026-12-27T22:34:00Z live 3fa85f64a1b2 operator\n\
+         1970-01-01T00:00:00Z tried 0b9c2d7e44f1 operator"
+    );
+    let none = recounted(&shop, &"".parse().unwrap());
+    assert_eq!(none, "ok: shop has no history");
 }

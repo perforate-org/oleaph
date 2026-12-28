@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canvas</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { display: grid; box-sizing: border-box; padding-bottom: 6px; grid-template-rows: auto 1fr 30px; gap: 12px; justify-items: center; background: #16181c; color: #e9eaec; font: 14px/1.4 system-ui, sans-serif; }
+  #tabs { display: flex; gap: 4px; padding: 3px; border-radius: 8px; background: #26292f; }
+  #tabs button { padding: 4px 12px; border: 0; border-radius: 6px; background: none; color: #aeb3bb; font: inherit; cursor: pointer; }
+  #tabs button[aria-selected="true"] { background: #454952; color: #fff; }
+  #tabs button:focus-visible { outline: 2px solid #fff; }
+  #frame { position: relative; min-height: 0; aspect-ratio: 1; max-width: 100%; }
+  canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; border-radius: 6px; cursor: crosshair; touch-action: none; }
+  .tools { display: flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; }
+  #palette { display: flex; gap: 6px; }
+  #palette button { width: 24px; height: 24px; padding: 0; border: 1px solid #4a4d55; border-radius: 6px; cursor: pointer; }
+  #palette button[aria-pressed="true"] { outline: 2px solid #fff; outline-offset: 2px; }
+  output { min-width: 12ch; margin-left: 12px; font-variant-numeric: tabular-nums; color: #aeb3bb; }
+  dl { display: flex; align-items: center; gap: 8px; margin: 0 12px; font-variant-numeric: tabular-nums; }
+  dt { display: flex; align-items: center; gap: 8px; }
+  dt::before { content: ""; width: 14px; height: 14px; border-radius: 4px; background: var(--hue); }
+  dd { margin: 0; color: #aeb3bb; }
+  [hidden] { display: none !important; }
+</style>
+<div id="tabs" role="tablist">
+  <button role="tab" aria-controls="frame" aria-selected="true" value="picture">Picture</button>
+  <button role="tab" aria-controls="frame" aria-selected="false" value="painters">Painters</button>
+</div>
+<div id="frame" role="tabpanel"><canvas aria-label="The picture"></canvas></div>
+<div class="tools" id="picture"><div id="palette"></div><output></output></div>
+<div class="tools" id="painters" hidden><dl id="you"><dt>You</dt><dd></dd></dl><dl id="pointed" hidden><dt></dt><dd></dd></dl></div>
+<script type="module">
+  import { hue, Picture, SIDE } from "./picture.js";
+  import { keep, recall, SessionKey, Signer } from "./signer.js";
+
+  const find = (what) => document.querySelector(what);
+  const canvas = find("canvas");
+  const said = find("output");
+  let color = 4;
+  const picture = new Picture(canvas, "./", () => {
+    find("#palette").replaceChildren(...picture.palette.map((shown, at) => {
+      const button = document.createElement("button");
+      button.style.background = shown;
+      button.ariaLabel = `Color ${at}`;
+      button.ariaPressed = String(at === color);
+      button.onclick = () => {
+        color = at;
+        for (const other of document.querySelectorAll("#palette button")) other.ariaPressed = String(other === button);
+      };
+      return button;
+    }));
+  });
+
+  /** Who paints here: a key that this browser keeps. */
+  const signing = (async () => {
+    const known = await recall("painter");
+    if (known !== undefined) return known;
+    const signer = Signer.of(await SessionKey.generate());
+    await keep("painter", signer);
+    return signer;
+  })();
+
+  /** Paints a cell, and says how long it took until the committee had decided it. */
+  async function paint(cell) {
+    const began = performance.now();
+    try {
+      const signer = await signing;
+      const answer = await signer.fetch("strokes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ cell, color }),
+      });
+      if (!answer.ok) throw new Error(await answer.text());
+      picture.paint(await answer.json());
+      said.value = `${Math.round(performance.now() - began)} ms`;
+    } catch {
+      said.value = "Not confirmed";
+    }
+  }
+
+  /** The cell under the pointer. */
+  const at = (event) => {
+    const box = canvas.getBoundingClientRect();
+    const place = (from, size) => Math.min(SIDE - 1, Math.max(0, Math.floor((from / size) * SIDE)));
+    return [place(event.clientX - box.left, box.width), place(event.clientY - box.top, box.height)];
+  };
+
+  let last;
+  const stroke = (event) => {
+    const [x, y] = at(event);
+    const [fromX, fromY] = last ?? [x, y];
+    const steps = Math.max(Math.abs(x - fromX), Math.abs(y - fromY));
+    for (let step = last === undefined ? 0 : 1; step <= steps; step += 1) {
+      const along = steps === 0 ? 0 : step / steps;
+      void paint(Math.round(fromY + (y - fromY) * along) * SIDE + Math.round(fromX + (x - fromX) * along));
+    }
+    last = [x, y];
+  };
+
+  /** Fills in one painter: their color, principal, and how many cells are theirs. */
+  function tell(where, painter, principal) {
+    const [term, value] = where.children;
+    where.style.setProperty("--hue", `rgb(${hue(painter)})`);
+    const cells = painter === 0 ? 0 : picture.cells(painter);
+    // The first letters tell painters apart, and the whole is there to read.
+    if (where.id === "pointed") term.textContent = principal.slice(0, 11);
+    where.title = principal;
+    value.textContent = `${cells} ${cells === 1 ? "cell" : "cells"}`;
+  }
+
+  /** Where the pointer is on the canvas, if it is, in the painters' tab. */
+  let pointed;
+  let layer = "picture";
+  async function look() {
+    if (layer !== "painters") return;
+    const signer = await signing;
+    tell(find("#you"), await picture.number(signer.principal).catch(() => 0), signer.principal);
+    const painter = pointed === undefined ? 0 : picture.painter(pointed);
+    const principal = painter === 0 ? undefined : await picture.name(painter).catch(() => undefined);
+    find("#pointed").hidden = principal === undefined || principal === signer.principal;
+    picture.single(principal === undefined ? undefined : painter);
+    if (!find("#pointed").hidden) tell(find("#pointed"), painter, principal);
+  }
+  // Others paint meanwhile.
+  setInterval(look, 250);
+
+  canvas.onpointerdown = (event) => {
+    if (layer !== "picture") return;
+    canvas.setPointerCapture(event.pointerId);
+    last = undefined;
+    stroke(event);
+    canvas.onpointermove = stroke;
+  };
+  canvas.onpointerup = canvas.onpointercancel = () => (canvas.onpointermove = null);
+  find("#frame").onpointermove = find("#frame").onpointerdown = (event) => {
+    const [x, y] = at(event);
+    pointed = y * SIDE + x;
+    void look();
+  };
+  find("#frame").onpointerleave = () => {
+    pointed = undefined;
+    void look();
+  };
+
+  for (const tab of document.querySelectorAll("#tabs button")) {
+    tab.onclick = () => {
+      layer = tab.value;
+      for (const other of document.querySelectorAll("#tabs button")) {
+        other.ariaSelected = String(other === tab);
+        find(`#${other.value}`).hidden = other !== tab;
+      }
+      picture.single(undefined);
+      picture.show(layer);
+      void look();
+    };
+  }
+</script>

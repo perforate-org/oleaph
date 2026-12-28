@@ -7,10 +7,9 @@ use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{CopyStatement, Lock, Recall, Session, Set, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Parsed, Shape, Unfit};
-use oleaph_query::{Text, Transaction, Unanswered, Value};
+use oleaph_query::{Queries, Text, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
-use super::block::Client;
 use super::copying::Copying;
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, precision};
@@ -119,7 +118,7 @@ impl Data {
 #[derive(Debug)]
 pub(super) enum Tables<'b, 'a, S> {
     /// A space, as far as the client sees it.
-    Of(&'b Client<'a, S>, SpaceId),
+    Of(&'b Queries<'a, S>, SpaceId),
     /// A transaction, which may have declared some itself.
     Within(&'b Transaction<'a, S>),
 }
@@ -210,15 +209,8 @@ impl Prepared {
         told: &[u32],
     ) -> Result<Self, Refusal> {
         let parsed = match Parsed::of(text.clone()) {
-            Err(Unfit::Defining(defining)) => {
-                return Ok(Self::bare(Statement::Data(Data {
-                    verb: defining.verb(),
-                    text,
-                    sets: Vec::new(),
-                    locks: Vec::new(),
-                    recalls: Vec::new(),
-                })));
-            }
+            Err(Unfit::Defining(defining)) => return Ok(Self::silent(defining.verb(), text)),
+            Err(Unfit::Granting(permitting)) => return Ok(Self::silent(permitting.verb(), text)),
             parsed => parsed?,
         };
         let shape = tables.shape(&parsed).await?;
@@ -261,6 +253,17 @@ impl Prepared {
             parameters: parameters.collect(),
             columns: columns.collect(),
         })
+    }
+
+    /// `text`, which does `verb` and takes and gives nothing.
+    const fn silent(verb: Verb, text: Text) -> Self {
+        Self::bare(Statement::Data(Data {
+            verb,
+            text,
+            sets: Vec::new(),
+            locks: Vec::new(),
+            recalls: Vec::new(),
+        }))
     }
 
     /// `statement`, which takes and gives nothing.

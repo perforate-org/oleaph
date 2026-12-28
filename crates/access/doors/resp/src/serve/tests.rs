@@ -12,52 +12,55 @@ use tokio::net::{TcpListener, TcpStream};
 use super::{run, serve};
 use crate::connection::Databases;
 use crate::connection::{After, Connection, Server};
+use crate::frame::Reader;
 use crate::keyspace::memory::Memory;
 
-/// What `arrived` gets on a new connection: the replies, how many bytes
-/// were taken, and whether the connection goes on.
-fn ran(arrived: &[u8]) -> (String, usize, After) {
+/// What each of `pieces` gets as it arrives on a new connection: the
+/// replies, and whether the connection goes on after the last.
+fn ran(pieces: &[&[u8]]) -> (Vec<String>, After) {
     let (memory, server) = (Memory::default(), Server::default());
     let mut connection = Connection::new(&memory, &server, 1);
-    let mut replies = Vec::new();
-    let (taken, after) = run(&mut connection, arrived, &mut replies)
-        .now_or_never()
-        .expect("ready");
-    (String::from_utf8(replies).expect("text"), taken, after)
+    let mut arrived = Reader::default();
+    let mut last = After::Open;
+    let replies = pieces.iter().map(|piece| {
+        let mut replies = Vec::new();
+        arrived.push(piece);
+        last = run(&mut connection, &mut arrived, &mut replies)
+            .now_or_never()
+            .expect("ready");
+        String::from_utf8(replies).expect("text")
+    });
+    (replies.collect(), last)
 }
 
 #[test]
 fn requests_run_in_order_and_empty_lines_are_skipped() {
     let arrived = b"SET k v\r\n\r\n*2\r\n$3\r\nGET\r\n$1\r\nk\r\nPING\r\n";
-    let (replies, taken, after) = ran(arrived);
-    assert_eq!(replies, "+OK\r\n$1\r\nv\r\n+PONG\r\n", "replies");
-    assert_eq!(taken, arrived.len(), "all taken");
+    let (replies, after) = ran(&[arrived]);
+    assert_eq!(replies, ["+OK\r\n$1\r\nv\r\n+PONG\r\n"], "replies");
     assert_eq!(after, After::Open, "open");
 }
 
 #[test]
 fn a_partial_request_waits_for_the_rest() {
-    let (replies, taken, after) = ran(b"PING\r\n*1\r\n$4\r\nPI");
-    assert_eq!(replies, "+PONG\r\n", "the whole one");
-    assert_eq!(taken, 6, "only it taken");
+    let (replies, after) = ran(&[b"PING\r\n*2\r\n$4\r\nPI", b"NG\r\n$1\r\na", b"\r\n"]);
+    let expected = ["+PONG\r\n", "", "$1\r\na\r\n"];
+    assert_eq!(replies, expected, "each once it is whole");
     assert_eq!(after, After::Open, "open");
 }
 
 #[test]
 fn quit_closes_before_what_follows() {
-    let (replies, taken, after) = ran(b"QUIT\r\nPING\r\n");
-    assert_eq!(replies, "+OK\r\n", "nothing after QUIT");
-    assert_eq!(taken, 6, "QUIT taken");
+    let (replies, after) = ran(&[b"QUIT\r\nPING\r\n"]);
+    assert_eq!(replies, ["+OK\r\n"], "nothing after QUIT");
     assert_eq!(after, After::Close, "closed");
 }
 
 #[test]
 fn a_malformed_request_is_refused_and_closes() {
-    let (replies, _, after) = ran(b"PING\r\n*x\r\n");
-    assert!(
-        replies.starts_with("+PONG\r\n-ERR Protocol error"),
-        "{replies:?}"
-    );
+    let (replies, after) = ran(&[b"PING\r\n*x\r\n"]);
+    let refused = "+PONG\r\n-ERR Protocol error: invalid multibulk length\r\n";
+    assert_eq!(replies, [refused]);
     assert_eq!(after, After::Close, "closed");
 }
 

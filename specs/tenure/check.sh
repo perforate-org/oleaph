@@ -27,6 +27,9 @@ if runs mutants; then
     "more than f keys carried over|s/      carried\(heirs\) <= F,\n//"
     "a client checks with f + 1|s/fresh\(client.epoch\).size\(\) >= Quorum/fresh(client.epoch).size() >= F + 1/"
     "a check good for good|s/ and clock <= client.checked \+ Window//"
+    "a member asks f + 1|s/staying\(at.get\(n\)\).size\(\) >= Quorum/staying(at.get(n)).size() >= F + 1/"
+    "what a member was told good for good|s/ and clock <= asked.get\(n\) \+ Window//"
+    "a member that closed the epoch does not say that it stayed|s/filter\(m => at.get\(m\) == epoch\)\)/filter(m => running(epoch).contains(m)))/"
   )
   check_mutants "$spec" n4c1 n4c0
 fi

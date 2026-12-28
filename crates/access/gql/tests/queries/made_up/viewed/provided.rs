@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use oleaph_gql::{
-    Allowed, Broken, Column, Fault, Granting, Need, Parsed, Permit, Rows, Sharing, Text, Unfit,
-    Value, View,
+    Allowed, Broken, Catalog, Column, Fault, Granting, Need, Parsed, Permission, Permit, Rows,
+    Sharing, Text, Unfit, Value, View,
 };
 
 use super::{edges, gql, nodes, read, read_all, see, sql, text};
@@ -12,7 +12,7 @@ use crate::graph::asked::Asked;
 use crate::graph::{Failed, Held, name};
 
 /// Ada bought two things, Bob one, and nobody the last.
-fn shop() -> Held {
+pub(super) fn shop() -> Held {
     let mut held = Held::new(&[], &[], &[]);
     let edits = [
         "INSERT (:Person {name: 'Ada', who: 'ada'}), (:Person {name: 'Bob', who: 'bob'})",
@@ -30,11 +30,17 @@ fn shop() -> Held {
 
 /// What `said` permits, each what is granted by a `GRANT` to one who goes by
 /// `who`.
-fn granted(said: &[&str], who: Option<&str>) -> Vec<Permit> {
+pub(super) fn granted(said: &[&str], who: Option<&str>) -> Vec<Permit> {
     let permits = said.iter().flat_map(|said| {
         let said = said.replacen(" ON ", " ON GRAPH CURRENT_GRAPH ", 1);
         match Parsed::gql(&format!("GRANT {said} TO PUBLIC")) {
-            Err(Unfit::Granting(Granting::Grant { permits, .. })) => permits,
+            Err(Unfit::Granting(permitting)) => {
+                let granting = Permission::of(&permitting, &Catalog::default()).unwrap();
+                let Some(Granting::Grant { permits, .. }) = granting.iter().next() else {
+                    panic!("{said}: {granting:?}");
+                };
+                permits.clone()
+            }
             other => panic!("{said}: {other:?}"),
         }
     });
@@ -45,7 +51,7 @@ fn granted(said: &[&str], who: Option<&str>) -> Vec<Permit> {
 }
 
 /// The numbers that `text` finds, in order.
-fn numbers(held: &Held, allowed: &[Permit], text: &str) -> Vec<i64> {
+pub(super) fn numbers(held: &Held, allowed: &[Permit], text: &str) -> Vec<i64> {
     let rows = gql(held, allowed, text).into_iter().flatten();
     let mut numbers: Vec<_> = rows
         .map(|value| {
