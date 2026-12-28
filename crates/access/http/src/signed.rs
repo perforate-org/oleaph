@@ -12,7 +12,7 @@ use hyper::http::request::Parts;
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_edge::{host, target_of};
-use oleaph_storage::{Call, Clock, Deadline, Face, Header, RequestHead, SignedRequest};
+use oleaph_storage::{Call, Clock, Deadline, Delivery, Face, Header, RequestHead, SignedRequest};
 use oleaph_web::{Unasked, called_by, proven};
 
 /// The header that holds the caller's chain.
@@ -220,6 +220,16 @@ impl Signing {
     /// Who signed the request.
     pub(crate) const fn sender(&self) -> &Principal {
         &self.sender
+    }
+
+    /// Who signed the request, and what tells it from all others.
+    ///
+    /// # Errors
+    ///
+    /// When a part of the request is too long to encode.
+    pub(crate) fn identity(&self) -> Result<(Principal, Delivery), Unasked> {
+        let identity = self.request.identity(&self.body);
+        identity.map_err(|_| Unasked::Malformed)
     }
 
     /// `call`, which the node made of the request to the space called

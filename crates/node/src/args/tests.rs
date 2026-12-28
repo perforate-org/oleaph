@@ -203,6 +203,12 @@ fn a_search_engine_runs_alone_on_this_machine() {
         panic!("parses");
     };
     assert_eq!(listens(&open), "0.0.0.0:80".parse().ok(), "to keys");
+    let filled = "search --dir d --sources /no/such/file";
+    let Ok(Invocation::Run(filled)) = parse(args(filled)) else {
+        panic!("parses");
+    };
+    let unread = filled.searches().unwrap().sources().unwrap_err();
+    assert!(unread.to_string().contains("/no/such/file"), "{unread}");
     for (line, wrong) in [
         ("search", UsageError::Missing("--dir")),
         ("search --dir", UsageError::Missing("--dir")),

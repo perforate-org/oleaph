@@ -30,6 +30,7 @@ or one a line (NDJSON), up to 32 MiB at a time.
 | `POST /indexes/<index>/search` | searches |
 | `POST /search` | searches several times at once |
 | `GET /keys`, `POST /keys`, `DELETE /keys/<id>` | lists, makes and ends keys |
+| `GET /sources` | tells how the indexes do that [follow a table](#from-postgresql) |
 | `GET /health` | answers if it runs |
 
 After `200`, searches find the documents already. After `202` they are stored, and found a little
@@ -67,6 +68,61 @@ curl http://127.0.0.1:7700/search \
   --data '{"searches": [{"index": "goods", "q": "shirt"}, {"index": "news", "q": "shirt", "limit": 3}]}'
 # {"results":[{"hits":[…],"total":31},{"hits":[…],"total":4}]}
 ```
+
+## From PostgreSQL
+
+An index can follow a table of a PostgreSQL database, version 14 or later. All rows are copied
+first, without a lock, and then every change, usually within a second. Write a file that says which
+table fills which index:
+
+```json
+{
+  "goods": {
+    "postgres": "postgres://search:secret@db.example/shop",
+    "table": "public.goods",
+    "columns": ["name", "price"],
+    "where": "NOT hidden"
+  }
+}
+```
+
+```sh
+oleaph search --dir data --sources sources.json
+# searching at http://127.0.0.1:7700
+# goods: copying
+# goods: following
+```
+
+Each row is a document: its columns are the fields, and its primary key is the `id` (a JSON array
+such as `["1","2"]` if the key has several columns). `columns` and `where` are optional. Either
+side may stop at any time. It goes on where it was, and the documents end up the same as the rows.
+A new column, or a change to this file, is copied by itself.
+
+The database has to have `wal_level = logical`, and the user the right to replicate and to own the
+table, so that a publication can be made for it:
+
+```sql
+CREATE ROLE search LOGIN REPLICATION PASSWORD 'secret';
+```
+
+A user that does not own the table can read through a publication that its owner made, named with
+`"publication": "…"` in the file, and needs only `SELECT` on the table. Except on the machine
+itself, the connection uses TLS; `?sslrootcert=ca.pem` after the address names a certificate
+authority of your own, and `?sslmode=disable` turns TLS off.
+
+`GET /sources` answers with the state of each index, the number of rows copied and changes taken,
+and `behind`, how many bytes of its log the database keeps for this. It never shows a password.
+
+- While `oleaph search` is stopped, the database keeps its log for it. Set `max_slot_wal_keep_size`
+  there to bound that; after a longer stop, everything is compared again.
+- To stop for good, take the index out of the file and start again. `GET /sources` then shows the
+  SQL that removes what was made in the database. The documents stay as they are until you remove
+  the index.
+- Nobody else can change the documents of such an index: the request is refused with `409`.
+- `where` should look only at the row itself, since a change elsewhere is not noticed.
+- Emptying or detaching a single partition is not noticed, as PostgreSQL does not tell of it.
+- Views and tables without a primary key cannot be followed. Generated columns, `bytea` and vectors
+  are left out, and so are rows that make no document, which `skipped` counts.
 
 ## Clients
 

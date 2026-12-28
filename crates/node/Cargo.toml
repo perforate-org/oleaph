@@ -55,6 +55,7 @@ oleaph-mcp.workspace = true
 oleaph-index.workspace = true
 oleaph-infer.workspace = true
 oleaph-judge.workspace = true
+oleaph-follow.workspace = true
 oleaph-route.workspace = true
 oleaph-seal.workspace = true
 oleaph-search.workspace = true

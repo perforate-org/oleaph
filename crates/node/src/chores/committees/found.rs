@@ -28,10 +28,17 @@ use crate::{Net, client};
 /// Has this node's replicas of the `shared` shards endorse the shards that
 /// their directories ask them for, `room` of them at most, with those endorsed
 /// before that did not start yet.
+///
+/// None that `is_gone`, which it had before: a
+/// directory that was taken back to an earlier time may ask for one again,
+/// which this node would not start.
 pub async fn attend(
     net: Net<'_>,
     committees: &Committees,
-    shared: &BTreeMap<ShardId, Keeps>,
+    (shared, is_gone): (
+        &BTreeMap<ShardId, Keeps>,
+        impl Fn(ShardId) -> bool + Send + Sync,
+    ),
     room: usize,
 ) {
     let mut left = room;
@@ -44,7 +51,8 @@ pub async fn attend(
         };
         let wanted = wanted(net, committees, (replica, rules.directory())).await;
         // A shard this node holds started, or is no new one.
-        let Some(wanted) = wanted.filter(|wanted| !committees.contains_key(&wanted.shard())) else {
+        let wanted = wanted.filter(|wanted| !committees.contains_key(&wanted.shard()));
+        let Some(wanted) = wanted.filter(|wanted| !is_gone(wanted.shard())) else {
             continue;
         };
         left = left.saturating_sub(1);

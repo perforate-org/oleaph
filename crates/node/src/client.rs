@@ -14,13 +14,12 @@ pub mod installing;
 pub mod keeping;
 mod names;
 pub mod publishing;
-pub mod standalone;
 pub mod tending;
 pub mod watch;
 
 pub(crate) use self::doors::Scheme;
 use self::doors::Sealed;
-pub use doors::{Doors, Sql};
+pub use doors::{Doors, Engine, Indexed, Sql};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -58,8 +57,8 @@ use oleaph_resp::{Cluster, Databases, OneSpace, Relay, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Candidate, Deadline, Digest, Edition, Face, Language, Person,
-    Published, Shown,
+    Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face,
+    Language, Person, Published, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -782,12 +781,16 @@ impl oleaph_http::Apps for Apps {
     async fn query(
         &self,
         space: SpaceId,
-        caller: Option<&Principal>,
+        signed: Option<(Principal, Delivery)>,
         query: oleaph_query::json::Request,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
-        Queries::knowing(&self.client, Arc::clone(&self.known))
-            .read_as(space, caller, query.text().clone(), query.parameters())
-            .await
+        let queries = Queries::knowing(&self.client, Arc::clone(&self.known));
+        let queries = match signed {
+            Some((caller, delivery)) => queries.signed(caller, delivery),
+            None => queries.by(None),
+        };
+        let asked = queries.ask(space, query.text().clone(), query.parameters());
+        asked.await
     }
 }
 

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use oleaph_storage::{
     AppName, Bodies, Destinations, Edition, Editions, Fuel, Grants, Heap, Install, Limits,
-    ReadFuel, Searchable, Sizes, Writers,
+    ReadFuel, Role, Searchable, Sizes, Writers,
 };
 
 use self::publishing::Publishing;
@@ -144,8 +144,8 @@ impl Installation {
             }
             Self::Rollback(app) => {
                 let kept = kept.ok_or_else(|| Untold::Uninstalled(app.clone()))?;
-                match kept.previous() {
-                    Some(digest) => Install::Switch { app, digest },
+                match kept.roles().find(|(role, _)| *role == Role::Before) {
+                    Some((_, digest)) => Install::Switch { app, digest },
                     None => return Err(Untold::Unprecedented(app)),
                 }
             }

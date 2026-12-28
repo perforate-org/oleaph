@@ -193,10 +193,11 @@ impl From<Unanswered> for Failure {
             Unanswered::Broken(ref broken) => broken.why(|_unread| Cause::Damaged).into(),
             Unanswered::Breach { ref why, .. } => Cause::from(why).into(),
             Unanswered::Unfit(ref unfit) => Cause::from(unfit).into(),
+            Unanswered::Denied(_) => Cause::Refused.into(),
             Unanswered::Missing(missing) => return missing.into(),
             Unanswered::Unheard => Code::ResultLost,
             Unanswered::Ungranted(Ungranted::Mistaken(_)) => Code::InvalidArgument,
-            Unanswered::Ungranted(_) | Unanswered::Alone | Unanswered::Undone | _ => Code::Internal,
+            Unanswered::Ungranted(_) | Unanswered::Undone | _ => Code::Internal,
         };
         Self::new(code, &unanswered)
     }

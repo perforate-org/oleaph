@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 use oleaph_graph::GlobalVertexId;
 
-use super::condition::{Comparison, Heading, Kept, Leg, Proviso, Test, Trail};
+use super::condition::{Comparison, Heading, Kept, Leg, Proviso, Test, Tip, Trail};
 use crate::catalog::layout::Layouts;
 use crate::catalog::numbers::Numbers;
 
@@ -239,11 +239,43 @@ fn there<T>(
     }
 }
 
+/// What has to be so of the vertex at an end of an edge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Holder {
+    /// A label that it carries.
+    pub label: NodeLabel,
+    /// What is true of it besides.
+    pub facts: Vec<Fact>,
+}
+
+impl Holder {
+    fn of(end: &Tip, [nodes, _, properties]: Names<'_>) -> Option<Self> {
+        Some(Self {
+            label: NodeLabel::new(nodes.number(&end.label)?),
+            facts: Fact::all(&end.tests, properties)?,
+        })
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.label.id().to_le_bytes());
+        Fact::encode_all(&self.facts, out)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            label: NodeLabel::new(reader.read()?),
+            facts: Fact::decode_all(reader)?,
+        })
+    }
+}
+
 /// What has to be so of a vertex or an edge for some permits to be of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rule {
     own: Vec<Fact>,
     lead: Option<Lead>,
+    /// Of the vertex that an edge leaves, and of the one that it enters.
+    ends: [Option<Holder>; 2],
 }
 
 impl Rule {
@@ -252,7 +284,13 @@ impl Rule {
     /// says who they are.
     pub(super) fn of(condition: &Proviso, names: Names<'_>) -> Option<Self> {
         let [_, _, properties] = names;
+        let end = |end: &Option<Tip>| {
+            let holder = end.as_ref().map(|end| Holder::of(end, names));
+            holder.map_or(Some(None), |holder| holder.map(Some))
+        };
+        let [from, to] = condition.ends();
         Some(Self {
+            ends: [end(from)?, end(to)?],
             own: Fact::all(condition.own(), properties)?,
             lead: match condition.trail() {
                 None => None,
@@ -271,6 +309,11 @@ impl Rule {
         self.lead.as_ref()
     }
 
+    /// What is so of the vertices that it, an edge, leaves and enters.
+    pub(crate) const fn ends(&self) -> &[Option<Holder>; 2] {
+        &self.ends
+    }
+
     /// It, where all the vertices to which the first edge may lead are `near`.
     fn approached(mut self, near: BTreeSet<GlobalVertexId>) -> Self {
         if let Some(lead) = &mut self.lead {
@@ -279,17 +322,26 @@ impl Rule {
         self
     }
 
-    /// Appends `facts | (0 | 1 lead)`.
+    /// Appends `facts | (0 | 1 lead) | (0 | 1 holder) (0 | 1 holder)`.
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         Fact::encode_all(&self.own, out)?;
         out.push(u8::from(self.lead.is_some()));
-        self.lead.iter().try_for_each(|lead| lead.encode(out))
+        self.lead.iter().try_for_each(|lead| lead.encode(out))?;
+        for end in &self.ends {
+            out.push(u8::from(end.is_some()));
+            end.iter().try_for_each(|end| end.encode(out))?;
+        }
+        Ok(())
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             own: Fact::decode_all(reader)?,
             lead: there(reader, Lead::decode)?,
+            ends: [
+                there(reader, Holder::decode)?,
+                there(reader, Holder::decode)?,
+            ],
         })
     }
 }
@@ -350,7 +402,7 @@ impl Rules {
     }
 
     /// Where the graph has properties, for whoever is to read them.
-    pub(super) fn laid(&self) -> Layouts {
+    pub(crate) fn laid(&self) -> Layouts {
         self.layouts.clone()
     }
 
@@ -372,5 +424,47 @@ impl Rules {
         }
         let layouts = Layouts::decode_marked(reader)?;
         Ok(Self { each, layouts })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use oleaph_codec::Reader;
+
+    use super::super::condition::{Comparison, Proviso, Test, Tip};
+    use super::Rule;
+    use crate::catalog::name::Name;
+    use crate::catalog::numbers::{Kind, Numbers};
+
+    fn name(text: &str) -> Name {
+        Name::new(text).unwrap()
+    }
+
+    #[test]
+    fn what_is_so_of_the_ends_of_an_edge_comes_back_as_it_was() {
+        let learned = |kind, names: &[&str]| {
+            let mut numbers = Numbers::new(kind);
+            for one in names {
+                let _is_new = numbers.learn(&name(one)).unwrap();
+            }
+            numbers
+        };
+        let nodes = learned(Kind::NodeLabel, &["a", "b"]);
+        let edges = learned(Kind::EdgeLabel, &[]);
+        let properties = learned(Kind::Property, &["x"]);
+        let test = || Test::new(name("x"), Comparison::Less, &Value::Int64(3)).unwrap();
+        let tip = |label, tests| Tip {
+            label: name(label),
+            tests,
+        };
+        let ends = [Some(tip("a", Vec::new())), Some(tip("b", vec![test()]))];
+        let condition = Proviso::between(vec![test()], ends).unwrap();
+        let rule = Rule::of(&condition, [&nodes, &edges, &properties]).unwrap();
+        let mut bytes = Vec::new();
+        rule.encode(&mut bytes).unwrap();
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(Rule::decode(&mut reader), Ok(rule));
+        assert_eq!(reader.finish(), Ok(()));
     }
 }

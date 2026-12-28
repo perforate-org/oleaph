@@ -6,13 +6,15 @@
 /// (`Reshaping::Found`), the directory says where the new shard stands
 /// (`Ask::Bear`), the members start it as their replicas of the old shard
 /// learn that, and the directory places spaces there on a proof that it
-/// runs (`Ask::Start`).
+/// runs (`Ask::Start`). Once no space is there any more, the directory may
+/// remove it (`Ask::Remove`), and the members delete theirs on a proof that it
+/// did.
 ///
 /// The code is `oleaph_meta::tenants::founding` for the directory,
 /// `oleaph_bft::Founding` and `Consent::founding` for what the members sign,
 /// `Listings` (`oleaph_bft`, `replica/listing.rs`) for how a replica of the old
 /// shard hands on what the directory says was born beside it, and
-/// `chores::found` and `charter::lineage` for the nodes.
+/// `chores::found`, `chores::remove` and `charter::lineage` for the nodes.
 ///
 /// The model is at the level of the protocol:
 ///
@@ -20,7 +22,10 @@
 ///   once asked may be proved for ever: a node may read an ask that another
 ///   followed since. What it says of births is read in order, as the replicas of
 ///   a shard follow it by its versions (`specs/registry`), each as late as it
-///   likes.
+///   likes, and again from any earlier point: one that starts again replays what
+///   its journal holds.
+/// - A node deletes a shard at once. In the code it notes first that the shard is
+///   gone, so that one that stops midway goes on where it was.
 /// - Signatures are unforgeable. A faulty node signs any founding.
 /// - A member posts a key for the new shard through the blocks of the old one,
 ///   under the tenure `Founder(round)`: one key to a round. The heirs are the
@@ -82,8 +87,10 @@ module founding {
   /// The shards it says were born, by their ids, and in the order it said so.
   var stands: int -> Founding
   var births: List[Founding]
-  /// The shards it places spaces on, of those.
+  /// The shards that hold spaces, or are to, of those.
   var placed: Set[int]
+  /// The shards it removed, whose ids are never used again.
+  var removed: Set[int]
   /// The keys posted: by whom, beside which shard and in which round.
   var posted: Set[{ node: str, beside: int, round: int }]
   /// What each correct node signed.
@@ -92,14 +99,17 @@ module founding {
   var followed: (str, int) -> int
   /// The shards each correct node started, and with whom.
   var runs: Set[{ node: str, founding: Founding }]
+  /// The shards each correct node noted that it deleted.
+  var deleted: Set[(str, int)]
 
   // ------------------------------------------------------------------
   // Helpers
   // ------------------------------------------------------------------
 
-  /// Whether `node` holds a shard `id` by now.
+  /// Whether `node` holds a shard `id` by now, or did.
   def holds(node: str, id: int): bool = or {
     Foreign.get(node).contains(id),
+    deleted.contains((node, id)),
     runs.exists(r => r.node == node and r.founding.shard == id),
   }
 
@@ -139,12 +149,14 @@ module founding {
     all {
       rounds < MostRounds,
       not(stands.keys().union(Shards).contains(id)),
+      not(removed.contains(id)),
       waits.keys().forall(b => b != beside implies waits.get(b).asked.shard != id),
       rounds' = rounds + 1,
       waits' = waits.put(beside, { asked: asked, stage: "wanted" }),
       asks' = asks.union(Set(asked)),
       stands' = stands, births' = births, placed' = placed, posted' = posted,
       consented' = consented, followed' = followed, runs' = runs,
+      removed' = removed, deleted' = deleted,
     }
 
   /// It learns that the committee consented to `f`, and says where the new
@@ -160,6 +172,7 @@ module founding {
     births' = births.append(f),
     rounds' = rounds, asks' = asks, placed' = placed, posted' = posted,
     consented' = consented, followed' = followed, runs' = runs,
+    removed' = removed, deleted' = deleted,
   }
 
   /// It learns that the shard born beside `beside` runs, and places spaces
@@ -175,6 +188,38 @@ module founding {
     waits' = waits.keys().exclude(Set(beside)).mapBy(b => waits.get(b)),
     rounds' = rounds, asks' = asks, stands' = stands, births' = births, posted' = posted,
     consented' = consented, followed' = followed, runs' = runs,
+    removed' = removed, deleted' = deleted,
+  }
+
+  /// The last space of the shard `id` moved away or was erased, and the
+  /// directory has the proof that nothing of it is left there.
+  action vacate(id: int): bool = all {
+    placed.contains(id),
+    placed' = placed.exclude(Set(id)),
+    waits' = waits, rounds' = rounds, asks' = asks, stands' = stands, births' = births,
+    posted' = posted, consented' = consented, followed' = followed, runs' = runs,
+    removed' = removed, deleted' = deleted,
+  }
+
+  /// It removes the shard `id`, which holds no space: one that waits for a
+  /// proof that it runs waits no longer.
+  action remove(id: int): bool = all {
+    stands.keys().contains(id),
+    not(placed.contains(id)),
+    stands' = stands.keys().exclude(Set(id)).mapBy(s => stands.get(s)),
+    waits' = waits.keys().filter(b => waits.get(b).asked.shard != id).mapBy(b => waits.get(b)),
+    removed' = removed.union(Set(id)),
+    rounds' = rounds, asks' = asks, births' = births, placed' = placed, posted' = posted,
+    consented' = consented, followed' = followed, runs' = runs, deleted' = deleted,
+  }
+
+  /// It stops asking for the shard `id`, which was not born yet.
+  action forget(id: int): bool = all {
+    waits.keys().exists(b => waits.get(b).asked.shard == id and waits.get(b).stage == "wanted"),
+    waits' = waits.keys().filter(b => waits.get(b).asked.shard != id).mapBy(b => waits.get(b)),
+    rounds' = rounds, asks' = asks, stands' = stands, births' = births, placed' = placed,
+    posted' = posted, consented' = consented, followed' = followed, runs' = runs,
+    removed' = removed, deleted' = deleted,
   }
 
   // ------------------------------------------------------------------
@@ -196,6 +241,7 @@ module founding {
     posted' = posted.union(Set({ node: node, beside: asked.beside, round: asked.round })),
     waits' = waits, rounds' = rounds, asks' = asks, stands' = stands, births' = births,
     placed' = placed, consented' = consented, followed' = followed, runs' = runs,
+    removed' = removed, deleted' = deleted,
   }
 
   /// `node`, a correct one, consents to `f`. It may have to another of the same
@@ -208,6 +254,7 @@ module founding {
     consented' = consented.union(Set((node, f))),
     waits' = waits, rounds' = rounds, asks' = asks, stands' = stands, births' = births,
     placed' = placed, posted' = posted, followed' = followed, runs' = runs,
+    removed' = removed, deleted' = deleted,
   }
 
   /// The replica of `beside` on `node`, a correct one, reads the next birth
@@ -226,7 +273,30 @@ module founding {
       followed' = followed.set((node, beside), read + 1),
       waits' = waits, rounds' = rounds, asks' = asks, stands' = stands, births' = births,
       placed' = placed, posted' = posted, consented' = consented,
+      removed' = removed, deleted' = deleted,
     }
+
+  /// `node`, a correct one, starts again, and its replica of `beside` reads
+  /// from `read` on once more.
+  action replay(node: str, beside: int, read: int): bool = all {
+    read < followed.get((node, beside)),
+    followed' = followed.set((node, beside), read),
+    waits' = waits, rounds' = rounds, asks' = asks, stands' = stands, births' = births,
+    placed' = placed, posted' = posted, consented' = consented, runs' = runs,
+    removed' = removed, deleted' = deleted,
+  }
+
+  /// `node`, a correct one, deletes the shard `id`, which it started for the
+  /// directory, on a proof that the directory removed it.
+  action delete(node: str, id: int): bool = all {
+    runs.exists(r => r.node == node and r.founding.shard == id),
+    removed.contains(id),
+    runs' = runs.filter(r => not(r.node == node and r.founding.shard == id)),
+    deleted' = deleted.union(Set((node, id))),
+    waits' = waits, rounds' = rounds, asks' = asks, stands' = stands, births' = births,
+    placed' = placed, posted' = posted, consented' = consented, followed' = followed,
+    removed' = removed,
+  }
 
   // ------------------------------------------------------------------
   // Runs
@@ -243,6 +313,8 @@ module founding {
     consented' = Set(),
     followed' = Shards.map(s => Seats.get(s).intersect(Correct).map(n => (n, s))).flatten().mapBy(_ => 0),
     runs' = Set(),
+    removed' = Set(),
+    deleted' = Set(),
   }
 
   /// The foundings that may be signed or brought: of what was asked for, with
@@ -250,7 +322,8 @@ module founding {
   def posters(asked: Asked): Set[str] =
     posted.filter(k => k.beside == asked.beside and k.round == asked.round).map(k => k.node)
 
-  action step: bool = any {
+  /// What brings a new shard about.
+  action founds: bool = any {
     nondet beside = Shards.oneOf()
     nondet id = Ids.oneOf()
     ask(beside, id),
@@ -275,16 +348,35 @@ module founding {
     follow(replica._1, replica._2),
   }
 
+  /// What takes one away again.
+  action removes: bool =
+    nondet node = Correct.oneOf()
+    nondet id = Ids.oneOf()
+    any { vacate(id), remove(id), delete(node, id) }
+
+  /// What has the others begin anew.
+  action undoes: bool =
+    nondet replica = followed.keys().oneOf()
+    nondet id = Ids.oneOf()
+    any { forget(id), replay(replica._1, replica._2, 0) }
+
+  /// Mostly the first, or no shard would come to run.
+  action step: bool =
+    nondet one = 1.to(50).oneOf()
+    if (one == 1) undoes else if (one <= 3) removes else founds
+
   // ------------------------------------------------------------------
   // Safety
   // ------------------------------------------------------------------
 
-  /// All that hold a new shard hold the one the directory tells of, with the
-  /// same members under the same keys: no two histories share its id.
-  val oneFirst: bool = runs.forall(r => and {
-    stands.keys().contains(r.founding.shard),
-    stands.get(r.founding.shard) == r.founding,
-  })
+  /// All that hold a new shard hold the one the directory ever told of under
+  /// that id, with the same members under the same keys: no two histories share
+  /// it, not even one after the other.
+  val oneFirst: bool = and {
+    runs.forall(r => births.indices().exists(i => births[i] == r.founding)),
+    births.indices().forall(i => births.indices().forall(j =>
+      births[i].shard == births[j].shard implies i == j)),
+  }
 
   /// A node runs no two shards of one id, from wherever they came.
   val apart: bool = runs.forall(r => and {
@@ -325,11 +417,28 @@ module founding {
     isRunning(stands.get(id)),
   })
 
-  val safety: bool = oneFirst and apart and keyedOnce and wished and awaited and runningFirst
+  /// A shard is removed only while no space is there, and none goes there after.
+  val emptyLast: bool = and {
+    removed.intersect(placed) == Set(),
+    removed.intersect(stands.keys()) == Set(),
+    waits.keys().forall(b => not(removed.contains(waits.get(b).asked.shard))),
+  }
+
+  /// A node deletes only what the directory removed, and never starts it again,
+  /// whatever it replays.
+  val goneForGood: bool = deleted.forall(d => and {
+    removed.contains(d._2),
+    not(runs.exists(r => r.node == d._1 and r.founding.shard == d._2)),
+  })
+
+  val safety: bool = and {
+    oneFirst, apart, keyedOnce, wished, awaited, runningFirst, emptyLast, goneForGood,
+  }
 
   /// Witnesses: that these fail shows that the runs reach what they deny.
   val nonePlaced: bool = placed == Set()
   val noneRefounded: bool = births.length() < 2
+  val noneDeleted: bool = deleted == Set()
 }
 
 /// Four nodes, one of them faulty, that hold two shards. Node `d` was let found
@@ -459,6 +568,67 @@ module n4 {
         assert(safety),
         follow("d", 1),
       })
+
+  /// A shard that runs and holds spaces.
+  run placedTest =
+    bornTest.then(follow("a", 1)).then(follow("c", 1)).then(start(1))
+
+  /// Once its last space left, it is removed, and its members delete it: also
+  /// one that comes late, after it started a shard that is no more.
+  run removedTest =
+    placedTest
+      .then(vacate(3))
+      .then(remove(3))
+      .then(delete("a", 3))
+      .then(all { assert(safety), assert(runs.map(r => r.node) == Set("c")), follow("d", 1) })
+      .then(all { assert(safety), delete("d", 3) })
+      .then(delete("c", 3))
+      .then(all { assert(safety), assert(runs == Set()), ask(1, 5) })
+
+  /// None is while a space is there.
+  run heldTest = placedTest.then(remove(3)).fail()
+
+  /// Nor does a node delete one that the directory did not remove.
+  run keptTest = placedTest.then(vacate(3)).then(delete("a", 3)).fail()
+
+  /// One that deleted it does not start it again as it replays its birth.
+  run replayedTest =
+    placedTest
+      .then(vacate(3))
+      .then(remove(3))
+      .then(delete("a", 3))
+      .then(replay("a", 1, 0))
+      .then(follow("a", 1))
+      .then(all { assert(safety), assert(runs.map(r => r.node) == Set("c")), follow("d", 1) })
+
+  /// Its id is not asked for again.
+  run neverAgainTest = placedTest.then(vacate(3)).then(remove(3)).then(ask(1, 3)).fail()
+
+  /// One that never came to run is removed too, and is waited for no longer.
+  run stuckTest =
+    bornTest
+      .then(remove(3))
+      .then(all { assert(waits.keys() == Set()), assert(safety), follow("a", 1) })
+      .then(follow("c", 1))
+      .then(start(1))
+      .fail()
+
+  /// One that was not born yet is only forgotten: what was consented to of it
+  /// founds nothing, and its id is as good as before.
+  run forgottenTest =
+    init
+      .then(ask(1, 3))
+      .then(agreed(asking(1, 1, 3)))
+      .then(forget(3))
+      .then(bear(First))
+      .fail()
+  run forgottenAgainTest =
+    init
+      .then(ask(1, 3))
+      .then(forget(3))
+      .then(ask(2, 3))
+      .then(all { assert(safety), post("a", asking(2, 2, 3)) })
+  run unbornTest = init.then(ask(1, 3)).then(remove(3)).fail()
 }
 
 /// All let theirs found shards, and node `c` holds shard 4 of another network,

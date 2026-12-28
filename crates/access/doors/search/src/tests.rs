@@ -12,7 +12,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::searching::DEFAULT_LIMIT;
 use super::{
-    Access, Document, Found, Grant, Hit, Id, IndexName, Kept, KeyId, Query, Server, Shelf, Unserved,
+    Access, Document, Found, Grant, Hit, Id, IndexName, Kept, KeyId, Query, Server, Shelf, Sourced,
+    Unserved,
 };
 
 mod keys;
@@ -55,6 +56,7 @@ impl Shelf for Memory {
             ("busy", Unserved::Unavailable),
             ("unsure", Unserved::Uncertain),
             ("broken", Unserved::Failed("no disk".to_owned())),
+            ("copied", Unserved::Sourced(index.clone())),
         ];
         for (name, unserved) in failing {
             if index.as_str() == name {
@@ -89,6 +91,11 @@ impl Shelf for Memory {
         dropped
             .map(drop)
             .ok_or_else(|| Unserved::NoIndex(index.clone()))
+    }
+
+    async fn sources(&self) -> Result<Vec<Sourced>, Unserved> {
+        let told = json!({"state": "following"}).as_object().unwrap().clone();
+        Ok(vec![Sourced::new(&"copied".parse().unwrap(), told)])
     }
 
     async fn search(&self, index: &IndexName, query: Query) -> Result<Found, Unserved> {
@@ -475,7 +482,12 @@ async fn what_is_indexed_later_is_accepted() {
 #[tokio::test]
 async fn what_the_database_cannot_do_is_told() {
     let served = Served::new().await;
-    for (index, status) in [("busy", 503), ("unsure", 504), ("broken", 500)] {
+    for (index, status) in [
+        ("busy", 503),
+        ("unsure", 504),
+        ("broken", 500),
+        ("copied", 409),
+    ] {
         let put = format!("POST /indexes/{index}/documents");
         assert_eq!(
             served.refused(&put, r#"{"id": 1}"#).await.0,
@@ -483,6 +495,14 @@ async fn what_the_database_cannot_do_is_told() {
             "{index}"
         );
     }
+}
+
+#[tokio::test]
+async fn what_is_told_of_sources_is_shown() {
+    let served = Served::new().await;
+    let sources = json!({"sources": [{"index": "copied", "state": "following"}]});
+    assert_eq!(served.ask("GET /sources", "").await, (200, sources));
+    assert_eq!(served.refused("POST /sources", "").await.0, 405);
 }
 
 /// Asks each of `cases`, a request and its body, and expects its status and

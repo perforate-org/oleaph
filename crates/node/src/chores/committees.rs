@@ -8,6 +8,7 @@ pub mod follow;
 pub mod found;
 mod pledge;
 mod record;
+pub mod remove;
 
 use std::collections::BTreeSet;
 
