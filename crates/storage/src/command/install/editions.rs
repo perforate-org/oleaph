@@ -11,7 +11,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::AppName;
+use super::{AppName, Release, Writing};
 use crate::command::body::Digest;
 
 /// The bytes of a version's digest that name it.
@@ -234,9 +234,12 @@ const STARTING: u8 = 1;
 /// last first, and [`Editions::TRIED`] others, the last to come first.
 /// One it went back from is among the others: going back again goes on to
 /// the one before, never to the one that was wrong.
+///
+/// With them goes the format that whichever runs writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editions {
     start: Start,
+    writing: Writing,
     live: Digest,
     before: Vec<Digest>,
     tried: Vec<Digest>,
@@ -257,6 +260,7 @@ impl Editions {
     pub const fn new(live: Digest) -> Self {
         Self {
             start: Start::Running,
+            writing: Writing::FIRST,
             live,
             before: Vec::new(),
             tried: Vec::new(),
@@ -273,6 +277,26 @@ impl Editions {
     #[must_use]
     pub const fn start(&self) -> Start {
         self.start
+    }
+
+    /// The same, which write their data as `writing` says.
+    #[must_use]
+    pub fn writes(self, writing: Writing) -> Self {
+        Self { writing, ..self }
+    }
+
+    /// The format that the app writes its data in, and since when.
+    #[must_use]
+    pub const fn writing(&self) -> Writing {
+        self.writing
+    }
+
+    /// The version of the app that a call which names `edition`, or none,
+    /// runs.
+    #[must_use]
+    pub fn release(&self, edition: Option<Edition>) -> Option<Release> {
+        let digest = self.shown(edition)?;
+        Some(Release::new(digest, self.writing.format()))
     }
 
     /// The version the app runs.
@@ -337,6 +361,7 @@ impl Editions {
             tried.append(&mut self.tried);
             self.tried = tried;
             self.tried.truncate(Self::TRIED);
+            self.writing = self.writing.stamped();
             return true;
         }
         let kept = self.all().any(|kept| kept == digest);
@@ -355,14 +380,15 @@ impl Editions {
         for kept in [&mut self.before, &mut self.tried] {
             kept.retain(|other| *other != digest);
         }
+        self.writing = self.writing.stamped();
         let left = std::mem::replace(&mut self.live, digest);
         self.before.insert(0, left);
         self.before.truncate(Self::BEFORE);
     }
 
-    /// Appends `0`, or `1 | number u64` of an app that is starting, and
-    /// `digest | count u8 | digest* | count u8 | digest*`: the one it runs,
-    /// those before and those tried.
+    /// Appends `0`, or `1 | number u64` of an app that is starting, what
+    /// [`Writing::encode`] writes, and `digest | count u8 | digest* |
+    /// count u8 | digest*`: the one it runs, those before and those tried.
     pub fn encode(&self, out: &mut Vec<u8>) {
         match self.start {
             Start::Running => out.push(RUNNING),
@@ -371,6 +397,7 @@ impl Editions {
                 out.extend_from_slice(&number.to_le_bytes());
             }
         }
+        self.writing.encode(out);
         self.live.encode(out);
         for kept in [&self.before, &self.tried] {
             // Each is a handful at most.
@@ -392,8 +419,9 @@ impl Editions {
             STARTING => Start::Starting(reader.read()?),
             other => return Err(DecodeError::Tag(other)),
         };
-        let mut editions = Self::new(Digest::decode(reader)?);
-        editions.start = start;
+        let writing = Writing::decode(reader)?;
+        let live = Self::new(Digest::decode(reader)?);
+        let mut editions = live.at(start).writes(writing);
         for _ in 0..few(reader, Self::BEFORE)? {
             let digest = editions.another(reader)?;
             editions.before.push(digest);

@@ -17,36 +17,43 @@
 
 use std::borrow::Cow;
 use std::ops::Bound;
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::body::{Access, Card, Digest};
-use super::install::{
-    Allowance, AppName, Bodies, Caller, Config, Edition, Editions, Exceeds, Fuel, Heap, Measure,
-    Shown, Sizes,
-};
+use oleaph_data::Format;
+
+use super::body::{Access, Digest};
+use super::install::{AppName, Caller, Config, Edition, Editions, Release, Shown};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::inbound::Incoming;
-use super::outcall::journal::{self, Noting};
+use super::outcall::journal;
 use super::outcall::keeping::given_by;
 use super::outcall::message::{Delivery, Took};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::graphing::{Graphing, Graphless};
-use super::script::library::Library;
 use super::script::{Entries, Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
-use crate::command::script::seek::Searched;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Reach, Span, Spans, Window};
+
+mod body;
+mod language;
+
+pub use body::{Awaited, Body, Kept};
+use language::interpreter;
+pub use language::{
+    Calling, Face, Interpret, Language, Readiness, Unadmitted, Uncatalogued, Unregistered, admit,
+    catalog, face, formats, interpret_with, prepare, readiness, register,
+};
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -179,19 +186,38 @@ impl Call {
     /// app: no other makes one, and none decodes.
     #[must_use]
     pub(crate) fn setup(app: AppName, config: &Config) -> Self {
-        let args = vec![config.bytes().to_vec()];
+        Self::own(app, Duty::Setup, vec![config.bytes().to_vec()])
+    }
+
+    /// The call that has the app `app` write `entries`, some keys of its area
+    /// and their values, in the format that it writes now, as
+    /// [`Call::setup`] makes one.
+    #[must_use]
+    pub(crate) fn rewriting(app: AppName, entries: Vec<(Vec<u8>, Vec<u8>)>) -> Self {
+        let args = entries.into_iter().flat_map(|(key, value)| [key, value]);
+        Self::own(app, Duty::Rewriting, args.collect())
+    }
+
+    /// The call of what the change to `format` does once for the app `app`,
+    /// as [`Call::setup`] makes one.
+    #[must_use]
+    pub(crate) fn change(app: AppName, format: Format) -> Self {
+        Self::own(app, Duty::Change, vec![format.to_string().into_bytes()])
+    }
+
+    /// The call of what `duty` says of the app `app`.
+    fn own(app: AppName, duty: Duty, args: Vec<Vec<u8>>) -> Self {
         let mut call = Self {
-            callee: Callee::Setup,
+            callee: Callee::Own(duty),
             ..Self::of(Target::App(app), Vec::new(), args)
         };
         call.reach = call.reached();
         call.by(Caller::Shard)
     }
 
-    /// The digest of what the call runs where `installed` tells the
-    /// versions of each app installed: a call of an app runs the version
-    /// installed, or the one it names of those kept beside that, and carries
-    /// no body.
+    /// What the call runs where `installed` tells the versions of each app
+    /// installed: a call of an app runs the version installed, or the one it
+    /// names of those kept beside that, and carries no body.
     ///
     /// # Errors
     ///
@@ -201,12 +227,12 @@ impl Call {
     pub(crate) fn installed<'kept>(
         &self,
         installed: impl FnOnce(&AppName) -> Option<&'kept Editions>,
-    ) -> Result<Digest, Abort> {
+    ) -> Result<Release, Abort> {
         match &self.target {
-            Target::Digest(digest) => Ok(*digest),
+            Target::Digest(digest) => Ok((*digest).into()),
             Target::App(_) if self.body.is_some() => Err(Abort::Misdigested),
             Target::App(app) => installed(app)
-                .and_then(|editions| editions.shown(self.edition()))
+                .and_then(|editions| editions.release(self.edition()))
                 .ok_or(Abort::Uninstalled),
         }
     }
@@ -333,10 +359,34 @@ impl Call {
             .and_then(|beyond| beyond.proof.as_deref())
     }
 
-    /// Whether it sets up the app it calls.
+    /// What the shard has the app it calls do for itself, if it is a call of
+    /// the shard's own.
     #[must_use]
-    pub const fn is_setup(&self) -> bool {
-        matches!(self.callee, Callee::Setup)
+    pub const fn duty(&self) -> Option<Duty> {
+        match self.callee {
+            Callee::Own(duty) => Some(duty),
+            Callee::Script | Callee::Function(_) | Callee::Wasm(_) | Callee::Web => None,
+        }
+    }
+
+    /// The change that it is the once of, if it is one's.
+    pub(crate) fn changes_to(&self) -> Option<Format> {
+        let number = self
+            .args
+            .first()
+            .filter(|_| self.duty() == Some(Duty::Change));
+        let number = std::str::from_utf8(number?).ok()?;
+        number.parse().map(Format::new).ok()
+    }
+
+    /// The keys whose values it is given to write in another format, if it
+    /// [is to](Duty::Rewriting).
+    pub(crate) fn rewrites(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
+        let area = self.area().filter(|_| self.duty() == Some(Duty::Rewriting));
+        area.into_iter().flat_map(|area| {
+            let keys = self.args.iter().step_by(2);
+            keys.map(move |key| [area.as_slice(), key].concat())
+        })
     }
 
     /// The request it hands an app's HTTP handler, if it calls one.
@@ -531,7 +581,7 @@ impl Call {
     pub fn function_name(&self) -> Option<&[u8]> {
         match &self.callee {
             Callee::Function(name) => Some(name),
-            Callee::Script | Callee::Wasm(_) | Callee::Web | Callee::Setup => None,
+            Callee::Script | Callee::Wasm(_) | Callee::Web | Callee::Own(_) => None,
         }
     }
 
@@ -540,7 +590,7 @@ impl Call {
     pub fn procedure_name(&self) -> Option<&[u8]> {
         match &self.callee {
             Callee::Wasm(name) => Some(name),
-            Callee::Script | Callee::Function(_) | Callee::Web | Callee::Setup => None,
+            Callee::Script | Callee::Function(_) | Callee::Web | Callee::Own(_) => None,
         }
     }
 
@@ -561,16 +611,21 @@ impl Call {
     /// Whether its body lies beside the shard's keys rather than among
     /// them: a Wasm component's does.
     pub(crate) const fn is_beside(&self) -> bool {
-        matches!(self.callee, Callee::Wasm(_) | Callee::Web | Callee::Setup)
+        matches!(self.callee, Callee::Wasm(_) | Callee::Web | Callee::Own(_))
     }
 
     /// A key of the shard that runs it: its body's, or for a Wasm
     /// procedure, the first it may touch, or the first of all when it may
-    /// touch none. For an app's HTTP handler and its setup it is the first of
-    /// the app's area, whatever keys outside it each shard opens to them.
+    /// touch none. For an app's HTTP handler and what a shard has an app do
+    /// it is the first of the app's area, whatever keys outside it each shard
+    /// opens to them, but for the call that rewrites values: the first of
+    /// theirs.
     #[must_use]
     pub fn home(&self) -> Vec<u8> {
-        if let (true, Some(app)) = (self.is_web() || self.is_setup(), self.app_name()) {
+        if let Some(first) = self.rewrites().next() {
+            first
+        } else if let (true, Some(app)) = (self.is_web() || self.duty().is_some(), self.app_name())
+        {
             app.area()
         } else if self.is_beside() {
             self.reach
@@ -686,9 +741,14 @@ impl Call {
 
     /// What it reads, so that a transaction that holds its keys holds it
     /// back: every key of each name or prefix it declares, and a script's
-    /// body.
+    /// body. A call that the shard has an app make declares every key of the
+    /// app, and is held back by those that it [did](Ran::add_reads) read.
     pub(crate) fn reads(&self) -> ReadSet {
         let mut reads = ReadSet::default();
+        if self.duty().is_some() {
+            self.rewrites().for_each(|key| reads.add_key(&key));
+            return reads;
+        }
         if !self.is_beside() {
             reads.add_key(&self.body_key());
         }
@@ -778,7 +838,7 @@ impl Call {
         let Some(language) = interpreter(self.callee.language()) else {
             return Ok(Err(Abort::Uninterpreted));
         };
-        let Some(digest) = self.digest().or(kept.digest) else {
+        let Some(digest) = self.digest().or(kept.digest()) else {
             return Ok(Err(Abort::Uninstalled));
         };
         let beside = self.is_beside();
@@ -801,11 +861,11 @@ impl Call {
                 None => return Ok(Err(Abort::Unscripted)),
             },
         };
-        let here = self.is_setup().then(|| graph.keys().cloned()).flatten();
+        let here = self.duty().and_then(|_| graph.keys().cloned());
         let mut declared = Declared::new(self, here.clone(), holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = kept.open(Session::new(now, keys), graph, self.access);
-        let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
+        let running = kept.body_of(digest, &script);
         let (interpreted, effect) = match self.callee {
             Callee::Web => {
                 let visited = self.visited((language, running), (now, digest), kept, &mut session);
@@ -815,15 +875,15 @@ impl Call {
                 let interpreted = language.interpret(running, self, &mut session);
                 (interpreted, Effect::Applied)
             }
-            Callee::Setup => {
-                let done = language.set_up(running, self, &mut session);
+            Callee::Own(duty) => {
+                let done = language.own(duty, running, self, &mut session);
                 let none = || Interpreted::Replied(Vec::new());
                 (done.unwrap_or_else(none), Effect::Applied)
             }
         };
         let burned = session.burned();
         let (batch, mut asked, mut by_graph, stopped) = session.into_parts();
-        let (failed, strayed) = declared.into_parts();
+        let (failed, strayed, mut read) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
         }
@@ -846,6 +906,7 @@ impl Call {
                 WriteBatch::new()
             }
         };
+        read.add(&by_graph.into_read());
         let mut keeps = None;
         match (self.body(), beside) {
             (Some(body), true) => keeps = Some(body.into()),
@@ -859,7 +920,7 @@ impl Call {
             stopped: strayed.or(undeclared).map(astray).or(stopped),
             asked,
             burned,
-            beside: by_graph.into_read(),
+            read,
         }))
     }
 
@@ -941,7 +1002,7 @@ impl Call {
                 put_bytes(out, name).map_err(Error::too_large)?;
             }
             Callee::Web => out.push(WEB),
-            Callee::Setup => out.push(SETUP),
+            Callee::Own(_) => out.push(OWN),
         }
         out.push(match self.access {
             Access::Write => WRITE,
@@ -1007,7 +1068,7 @@ impl Call {
             Callee::Wasm(_) => true,
             Callee::Web => by_app,
             Callee::Script | Callee::Function(_) => !by_app,
-            Callee::Setup => false,
+            Callee::Own(_) => false,
         };
         let is_beside = beyond
             .as_ref()
@@ -1036,8 +1097,9 @@ pub struct Ran {
     stopped: Option<Abort>,
     asked: Asked,
     burned: u64,
-    /// What it read of the keys that lie beside the graph.
-    beside: ReadSet,
+    /// What it read of the keys that lie beside the graph, and all that a call
+    /// which the shard has an app make read.
+    read: ReadSet,
 }
 
 impl Ran {
@@ -1047,10 +1109,11 @@ impl Ran {
         self.burned
     }
 
-    /// Adds to `reads`, those of its call, what it read beside the graph: a
-    /// transaction that holds any of it holds the call back.
+    /// Adds to `reads`, those of its call, what it read beside the graph or
+    /// is only known to have read since it ran: a transaction that holds any
+    /// of it holds the call back.
     pub(crate) fn add_reads(&self, reads: &mut ReadSet) {
-        reads.add(&self.beside);
+        reads.add(&self.read);
     }
 
     /// What it writes, unless it stopped.
@@ -1093,8 +1156,8 @@ const SCRIPT: u8 = 0;
 const FUNCTION: u8 = 1;
 const WASM: u8 = 2;
 const WEB: u8 = 3;
-/// The tag of a call that sets an app up, which a shard makes and none reads.
-const SETUP: u8 = 4;
+/// The tag of a call that a shard has an app make, which none reads.
+const OWN: u8 = 4;
 const WRITE: u8 = 0;
 const READ: u8 = 1;
 
@@ -1114,9 +1177,23 @@ pub enum Callee {
     /// request ([`Incoming`]), and it replies with the response
     /// ([`Response`](super::outcall::Response)).
     Web,
-    /// The setup of the body, an app's Wasm component, if it has one: the
-    /// call's one argument is what the setup is told ([`Config`]).
+    /// What the shard has the body, an app's Wasm component, do.
+    Own(Duty),
+}
+
+/// What a shard has an app do for the app's own data: no one else calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Duty {
+    /// Its setup, if it has one: the call's one argument is what that is told
+    /// ([`Config`]).
     Setup,
+    /// Write some values in the format that the app writes now: the arguments
+    /// are their keys within the app's area and the values, by turns.
+    Rewriting,
+    /// What a change of the format does once: the one argument is the number
+    /// of the change.
+    Change,
 }
 
 impl Callee {
@@ -1125,200 +1202,9 @@ impl Callee {
     pub const fn language(&self) -> Language {
         match self {
             Self::Script | Self::Function(_) => Language::Lua,
-            Self::Wasm(_) | Self::Web | Self::Setup => Language::Wasm,
+            Self::Wasm(_) | Self::Web | Self::Own(_) => Language::Wasm,
         }
     }
-}
-
-/// The language of a call's body: each has its own [`Interpret`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Language {
-    /// Lua scripts and libraries, as Redis runs them.
-    Lua,
-    /// Wasm components, the procedures of applications.
-    Wasm,
-}
-
-/// The body of a script or component a call runs, with its digest, and
-/// what it may use as it runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Body<'body> {
-    digest: Digest,
-    bytes: &'body [u8],
-    allowance: Allowance,
-    awaited: Awaited,
-}
-
-/// Who waits for a call to end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Awaited {
-    /// Its shard, which applies nothing meanwhile.
-    ByShard,
-    /// Its caller alone: it runs on a copy of the shard's state, or away from
-    /// its shards.
-    ByCaller,
-}
-
-impl<'body> Body<'body> {
-    /// The body `bytes`, of `digest`, run within `allowance`.
-    #[must_use]
-    pub const fn new(digest: Digest, bytes: &'body [u8], allowance: Allowance) -> Self {
-        Self {
-            digest,
-            bytes,
-            allowance,
-            awaited: Awaited::ByShard,
-        }
-    }
-
-    /// The same, `awaited` so.
-    #[must_use]
-    pub const fn awaited_so(self, awaited: Awaited) -> Self {
-        Self { awaited, ..self }
-    }
-
-    /// Who waits for its call to end.
-    #[must_use]
-    pub const fn awaited(&self) -> Awaited {
-        self.awaited
-    }
-
-    /// How many instructions it may run: one that runs out fails.
-    #[must_use]
-    pub const fn fuel(&self) -> Fuel {
-        self.allowance.fuel()
-    }
-
-    /// How much memory it may hold: one that asks for more is refused it.
-    #[must_use]
-    pub const fn heap(&self) -> Heap {
-        self.allowance.heap()
-    }
-
-    /// How large the bodies of its requests and responses may be.
-    #[must_use]
-    pub const fn bodies(&self) -> Bodies {
-        self.allowance.bodies()
-    }
-
-    /// Its digest.
-    #[must_use]
-    pub const fn digest(&self) -> Digest {
-        self.digest
-    }
-
-    /// Its bytes.
-    #[must_use]
-    pub const fn bytes(&self) -> &'body [u8] {
-        self.bytes
-    }
-}
-
-/// What a node runs scripts of another language with.
-pub trait Interpret: Send + Sync {
-    /// Runs `body`, the script `call` names, on `session`, at the moment
-    /// the session runs at: what it replies, in the form its gateway
-    /// reads. Every replica runs it on the same keys at the same moment,
-    /// so it must come to the same: it reads no clock, file or random
-    /// source but the session and the call.
-    fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted;
-
-    /// Reads `code` as a library, as `FUNCTION LOAD` does: its name and
-    /// the functions it registers, or the error that refuses it.
-    ///
-    /// # Errors
-    ///
-    /// When `code` is no library: what it says, its code first.
-    fn register(&self, code: &[u8]) -> Result<Library, String>;
-
-    /// The cards of the procedures `body` holds, by which a question may
-    /// be answered: none unless it names some.
-    ///
-    /// # Errors
-    ///
-    /// When `body` holds no procedures of the language, or they could not
-    /// say: what went wrong.
-    fn catalog(&self, _body: Body<'_>) -> Result<Vec<Card>, String> {
-        Ok(Vec::new())
-    }
-
-    /// Runs the HTTP handler of `body`, which `call` names, with
-    /// `incoming` on `session`, as [`Interpret::interpret`] runs a
-    /// procedure: the response it gives, or why it gave none, which the
-    /// call replies as it failed. A language with no handlers gives none.
-    /// Nothing that it wrote or asked for applies unless it gave a
-    /// response, and one that is no server error.
-    ///
-    /// # Errors
-    ///
-    /// When the handler gave no response: what went wrong.
-    fn visit(
-        &self,
-        _body: Body<'_>,
-        _call: &Call,
-        _incoming: Incoming,
-        _session: &mut Calling<'_, '_>,
-    ) -> Result<Response, Vec<u8>> {
-        Err(b"ERR the language has no HTTP handlers".to_vec())
-    }
-
-    /// Runs the setup of `body`, which `call` tells of its space, on
-    /// `session`, as [`Interpret::interpret`] runs a procedure: `None` when it
-    /// has none, as for every body of a language with no apps.
-    fn set_up(
-        &self,
-        _body: Body<'_>,
-        _call: &Call,
-        _session: &mut Calling<'_, '_>,
-    ) -> Option<Interpreted> {
-        None
-    }
-
-    /// Whether the modules `body` holds are within `sizes`, and it is of
-    /// the language, read before an app of it is installed: so unless
-    /// the language says.
-    ///
-    /// # Errors
-    ///
-    /// [`Unadmitted::Exceeds`] or [`Unadmitted::Unfit`]: why it may not
-    /// be installed.
-    fn admit(&self, _body: &[u8], _sizes: &Sizes) -> Result<(), Unadmitted> {
-        Ok(())
-    }
-
-    /// Starts to make `body`, of `digest`, ready to run, apart from the
-    /// caller, unless it is: how ready it is. A call of it waits on no
-    /// more than what is left. Ready at once unless the language says.
-    ///
-    /// It must not change what any call of `body` comes to, only when.
-    fn prepare(&self, _digest: Digest, _body: Arc<[u8]>) -> Readiness {
-        Readiness::Ready
-    }
-
-    /// How ready the body of `digest` is, starting nothing, or `None` when
-    /// it was never to be prepared here, as far as it knows. Ready unless
-    /// the language says.
-    fn readiness(&self, _digest: Digest) -> Option<Readiness> {
-        Some(Readiness::Ready)
-    }
-
-    /// How `body` meets the web: by its procedures, unless it exports an
-    /// HTTP handler. A language with no handlers meets it by procedures.
-    fn face(&self, _body: Body<'_>) -> Face {
-        Face::Procedures
-    }
-}
-
-/// How an app meets the web, at `/<space>/<app>/`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Face {
-    /// A request names one of its procedures: `/<space>/<app>/<procedure>`.
-    Procedures,
-    /// Its HTTP handler answers every request under the app's path.
-    Handler,
 }
 
 /// What becomes of what a call wrote and asked for once it replied.
@@ -1357,225 +1243,17 @@ fn replied(visited: Result<Response, Vec<u8>>) -> (Interpreted, Effect) {
     (reply, Effect::of(status))
 }
 
-/// The session a script runs on.
-pub type Calling<'session, 'held> = Session<'held, dyn Holding<Error = Unread> + Send + 'session>;
-
-/// The interpreter of each language of this process, once one is given.
-static LUA: OnceLock<Arc<dyn Interpret>> = OnceLock::new();
-static WASM_INTERPRETER: OnceLock<Arc<dyn Interpret>> = OnceLock::new();
-
-/// Runs calls of `language` with `interpreter` from now on.
-///
-/// It runs them in every state of this process: one interpreter of each
-/// language for the process, as every replica of a shard must run a
-/// call alike. A process given none for a language aborts every call of
-/// it ([`Abort::Uninterpreted`](crate::Abort::Uninterpreted)).
-///
-/// # Errors
-///
-/// `interpreter` back when the process has one of `language` already.
-pub fn interpret_with(
-    language: Language,
-    interpreter: Arc<dyn Interpret>,
-) -> Result<(), Arc<dyn Interpret>> {
-    interpreters(language).set(interpreter)
-}
-
-/// Where the interpreter of `language` is kept.
-const fn interpreters(language: Language) -> &'static OnceLock<Arc<dyn Interpret>> {
-    match language {
-        Language::Lua => &LUA,
-        Language::Wasm => &WASM_INTERPRETER,
-    }
-}
-
-/// Reads `code` as a Lua library with the process's interpreter: its
-/// name and the functions it registers.
-///
-/// # Errors
-///
-/// When the process has no Lua interpreter, or `code` is no library.
-pub fn register(code: &[u8]) -> Result<Library, Unregistered> {
-    interpreter(Language::Lua)
-        .ok_or(Unregistered::Uninterpreted)?
-        .register(code)
-        .map_err(Unregistered::Refused)
-}
-
-/// The cards of the procedures `body`, of `language`, holds, as the
-/// process's interpreter of the language reads them.
-///
-/// # Errors
-///
-/// When the process has no interpreter of `language`, or it could not
-/// read the cards.
-pub fn catalog(language: Language, body: Body<'_>) -> Result<Vec<Card>, Uncatalogued> {
-    interpreter(language)
-        .ok_or(Uncatalogued::Uninterpreted)?
-        .catalog(body)
-        .map_err(Uncatalogued::Unread)
-}
-
-/// How ready an app's body is to run in this process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Readiness {
-    /// Its calls run at once.
-    Ready,
-    /// It is being made ready: a call of it now waits until it is.
-    Preparing,
-    /// It cannot run: every call of it fails.
-    Unfit,
-}
-
-/// Has the process prepare `body`, of `digest`: how ready it is.
-///
-/// The process's interpreter of apps' components prepares it, as
-/// [`Interpret::prepare`] says. A process with no such interpreter runs
-/// no app, so has nothing to prepare.
-#[must_use = "a body not ready may be left for later"]
-pub fn prepare(digest: Digest, body: Arc<[u8]>) -> Readiness {
-    interpreter(Language::Wasm).map_or(Readiness::Ready, |interpreter| {
-        interpreter.prepare(digest, body)
-    })
-}
-
-/// How ready the app's body of `digest` is to run in this process, or
-/// `None` when it was not told to [`prepare`] it, as
-/// [`Interpret::readiness`] says. A process that runs no app has nothing
-/// to prepare.
-#[must_use]
-pub fn readiness(digest: Digest) -> Option<Readiness> {
-    interpreter(Language::Wasm).map_or(Some(Readiness::Ready), |interpreter| {
-        interpreter.readiness(digest)
-    })
-}
-
-/// How `body`, of `language`, meets the web, as the process's
-/// interpreter of the language reads it: by its procedures when the
-/// process has no interpreter of `language`.
-#[must_use]
-pub fn face(language: Language, body: Body<'_>) -> Face {
-    interpreter(language).map_or(Face::Procedures, |interpreter| interpreter.face(body))
-}
-
-/// Whether `body`, of `language`, may be installed as an app's in a
-/// space whose sizes are `sizes`.
-///
-/// It may be no larger than they let a body be, and its modules must be
-/// within them as the process's interpreter of the language reads them.
-///
-/// # Errors
-///
-/// As [`Unadmitted`] says.
-pub fn admit(language: Language, body: &[u8], sizes: &Sizes) -> Result<(), Unadmitted> {
-    let length = u64::try_from(body.len()).unwrap_or(u64::MAX);
-    sizes.admit(Measure::Body(length))?;
-    interpreter(language)
-        .ok_or(Unadmitted::Uninterpreted)?
-        .admit(body, sizes)
-}
-
-/// Why a body may not be installed as an app's.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unadmitted {
-    /// It, or a module it holds, is larger than its space lets it be.
-    #[error(transparent)]
-    Exceeds(#[from] Exceeds),
-    /// The process has no interpreter of its language.
-    #[error("the process runs no procedures of the language")]
-    Uninterpreted,
-    /// It is not of its language, or breaks a rule of it, as this says.
-    #[error("{0}")]
-    Unfit(String),
-}
-
-/// The tag of [`Unadmitted::Exceeds`].
-const EXCEEDS: u8 = 0;
-/// The tag of [`Unadmitted::Uninterpreted`].
-const UNINTERPRETED: u8 = 1;
-/// The tag of [`Unadmitted::Unfit`].
-const UNFIT: u8 = 2;
-
-impl Unadmitted {
-    /// Appends `0 | exceeds`, `1`, or `2 | says` with what it says length
-    /// prefixed.
-    ///
-    /// # Errors
-    ///
-    /// When what it says is too long to prefix.
-    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        match self {
-            Self::Exceeds(exceeds) => {
-                out.push(EXCEEDS);
-                exceeds.encode(out);
-            }
-            Self::Uninterpreted => out.push(UNINTERPRETED),
-            Self::Unfit(says) => {
-                out.push(UNFIT);
-                put_bytes(out, says.as_bytes()).map_err(Error::too_large)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Reads what [`Unadmitted::encode`] wrote off the front of `reader`.
-    ///
-    /// # Errors
-    ///
-    /// When it does not decode.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read::<u8>()? {
-            EXCEEDS => Ok(Self::Exceeds(Exceeds::decode(reader)?)),
-            UNINTERPRETED => Ok(Self::Uninterpreted),
-            UNFIT => {
-                let says =
-                    std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
-                Ok(Self::Unfit(says.to_owned()))
-            }
-            other => Err(DecodeError::Tag(other)),
-        }
-    }
-}
-
-/// Why the cards of a body could not be read.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Uncatalogued {
-    /// The process has no interpreter of its language.
-    #[error("the process runs no procedures of the language")]
-    Uninterpreted,
-    /// The interpreter could not read them, and said this.
-    #[error("{0}")]
-    Unread(String),
-}
-
-/// Why code could not be read as a library.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unregistered {
-    /// The process has no interpreter.
-    #[error("the process runs no scripts")]
-    Uninterpreted,
-    /// The interpreter refused it, and said this.
-    #[error("{0}")]
-    Refused(String),
-}
-
-/// The interpreter of `language` of this process, if it has one.
-fn interpreter(language: Language) -> Option<&'static dyn Interpret> {
-    interpreters(language).get().map(AsRef::as_ref)
-}
-
 /// The keys a call may touch, of a holding: a read of any other fails
 /// ([`Unread::Undeclared`]), as does a read the holding fails, whose error
 /// it keeps.
 struct Declared<'call, 'held, H: Holding> {
     call: &'call Call,
-    /// The keys that are here, for a call that may declare others: a setup,
-    /// which runs though its app's area goes on to another shard.
+    /// The keys that are here, for a call that may declare others: one that
+    /// the shard has an app make, which runs though the app's area goes on to
+    /// another shard.
     here: Option<Spans>,
+    /// What such a call read.
+    read: Option<ReadSet>,
     holding: &'held mut H,
     failed: Option<H::Error>,
     /// The first key it read that it does not declare, or where the
@@ -1584,24 +1262,30 @@ struct Declared<'call, 'held, H: Holding> {
 }
 
 impl<'call, 'held, H: Holding> Declared<'call, 'held, H> {
-    const fn new(call: &'call Call, here: Option<Spans>, holding: &'held mut H) -> Self {
+    fn new(call: &'call Call, here: Option<Spans>, holding: &'held mut H) -> Self {
         Self {
             call,
             here,
+            read: call.duty().map(|_| ReadSet::default()),
             holding,
             failed: None,
             strayed: None,
         }
     }
 
-    /// The error a read failed with, if one did, and the first key a
-    /// read strayed to, if one did.
-    fn into_parts(self) -> (Option<H::Error>, Option<Vec<u8>>) {
-        (self.failed, self.strayed)
+    /// The error a read failed with, if one did, the first key a read
+    /// strayed to, if one did, and what a call that a shard has an app make
+    /// read.
+    fn into_parts(self) -> (Option<H::Error>, Option<Vec<u8>>, ReadSet) {
+        (self.failed, self.strayed, self.read.unwrap_or_default())
     }
 
-    /// Whether the call may touch the keys from `start` to `end`.
-    fn may_between(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
+    /// Whether the call may touch the keys from `start` to `end`, which it is
+    /// about to read.
+    fn may_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
+        if let Some(read) = &mut self.read {
+            read.add_range(KeyRange::new(start, end));
+        }
         let are_here = self.here.as_ref().is_none_or(|here| here.holds(start, end));
         are_here && self.call.declares_between(start, end)
     }
@@ -1629,6 +1313,9 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
     fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, Unread> {
         if !is_here(self.here.as_ref(), key) || !self.call.declares(key) {
             return self.stray(Bound::Included(key));
+        }
+        if let Some(read) = &mut self.read {
+            read.add_key(key);
         }
         let read = self.holding.held(key);
         self.kept(read)
@@ -1693,188 +1380,10 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         self.kept(read)
     }
 }
+
 /// Whether `key` is among the keys that are `here`, if only some are.
 fn is_here(here: Option<&Spans>, key: &[u8]) -> bool {
     here.is_none_or(|here| here.contains(key))
-}
-
-/// What a shard keeps that a call runs with: the body of the version
-/// it runs, if the shard has it, and what it may use.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Kept {
-    body: Option<Arc<[u8]>>,
-    allowance: Allowance,
-    /// The digest of the version of the app a call of an app runs.
-    digest: Option<Digest>,
-    /// What it may do in the graph, if anything.
-    graph: Option<Access>,
-    awaited: Awaited,
-    /// Where what an app's HTTP handler answers is noted, if anywhere.
-    noting: Option<Noting>,
-    /// The index of the shard to search.
-    index: Searched,
-}
-
-impl Kept {
-    /// What the call may do in the graph, if anything.
-    pub(crate) const fn granted(&self) -> Option<Access> {
-        self.graph
-    }
-
-    /// Whether a call comes to the same with `other`: of a body both hold,
-    /// that is looked at by where it lies, as it may be megabytes.
-    pub(crate) fn is(&self, other: &Self) -> bool {
-        let same_body = match (&self.body, &other.body) {
-            (Some(one), Some(another)) => Arc::ptr_eq(one, another),
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
-        };
-        let rest = |kept: &Self| (kept.allowance, kept.digest, kept.graph, kept.awaited);
-        same_body && rest(self) == rest(other) && self.index == other.index
-    }
-
-    /// `body`, run within `allowance`.
-    #[must_use]
-    pub const fn new(body: Option<Arc<[u8]>>, allowance: Allowance) -> Self {
-        Self {
-            body,
-            allowance,
-            digest: None,
-            graph: None,
-            awaited: Awaited::ByShard,
-            noting: None,
-            index: Searched::NONE,
-        }
-    }
-
-    /// The same, for a call that may reach the graph as `access` says.
-    ///
-    /// Whoever runs a call of an app away from its shards does not hold the
-    /// app's grants, and lets it do all: each shard judges what it did
-    /// before it prepares its part.
-    #[must_use]
-    pub fn reaching(self, access: Option<Access>) -> Self {
-        Self {
-            graph: access,
-            ..self
-        }
-    }
-
-    /// What a call of an app runs with: `body`, the version of the app
-    /// of `digest` installed, if it is to be had, run within `allowance`. A
-    /// transaction across shards runs a call ahead with the body this
-    /// process keeps or fetches ([`module`](crate::module)).
-    #[must_use]
-    pub const fn installed(body: Option<Arc<[u8]>>, allowance: Allowance, digest: Digest) -> Self {
-        Self {
-            body,
-            allowance,
-            digest: Some(digest),
-            graph: None,
-            awaited: Awaited::ByShard,
-            noting: None,
-            index: Searched::NONE,
-        }
-    }
-
-    /// The same, for a call of an app whose answers are noted by `noting`.
-    #[must_use]
-    pub(crate) fn noted(self, noting: Noting) -> Self {
-        Self {
-            noting: Some(noting),
-            ..self
-        }
-    }
-
-    /// Notes, where the app's answers are noted, that its handler answered
-    /// `asked` within `took` as `answered` says: with what, and having
-    /// printed what.
-    fn note(
-        &self,
-        asked: journal::Asked<'_>,
-        took: Duration,
-        answered: (&mut Result<Response, Vec<u8>>, &str),
-    ) {
-        if let Some(noting) = &self.noting {
-            noting.note(asked, took, answered);
-        }
-    }
-
-    /// The same, for a call that its caller alone waits for.
-    #[must_use]
-    pub fn aside(self) -> Self {
-        Self {
-            awaited: Awaited::ByCaller,
-            ..self
-        }
-    }
-
-    /// The same, for a call of `access` that its caller alone waits for and
-    /// that goes through no log when it only reads: it may then burn
-    /// [`Allowance::read_fuel`].
-    #[must_use]
-    pub fn answering(self, access: Access) -> Self {
-        let allowance = match access {
-            Access::Read => self.allowance.burning(self.allowance.read_fuel().fuel()),
-            Access::Write => self.allowance,
-        };
-        Self { allowance, ..self }.aside()
-    }
-
-    /// The same, for a call that its caller alone waits for: one that only
-    /// reads may search `index`, which this node keeps of the shard.
-    #[must_use]
-    pub fn searching(self, index: Searched) -> Self {
-        Self { index, ..self }
-    }
-
-    /// `session`, with all that a call of `access` may reach beside its keys.
-    /// One that only reads changes nothing in `graph`, whatever the app may
-    /// do there. One that may write searches no index: it runs again as the
-    /// shard applies it, where there is none.
-    fn open<'held, H: Holding + ?Sized>(
-        &'held self,
-        session: Session<'held, H>,
-        graph: &'held mut (dyn Graphing + Send + 'held),
-        access: Access,
-    ) -> Session<'held, H> {
-        let (granted, index) = match access {
-            Access::Read => (self.graph.map(|_granted| Access::Read), &self.index),
-            Access::Write => (self.graph, &Searched::NONE),
-        };
-        session.beside(graph, granted, index)
-    }
-
-    /// The body that a call which carries none runs.
-    fn script(&self) -> Result<&[u8], Abort> {
-        self.body().ok_or(Abort::Unscripted)
-    }
-
-    /// What a call of an app runs, if it is one's and its body is kept.
-    #[must_use]
-    pub fn running(&self) -> Option<Body<'_>> {
-        let body = Body::new(self.digest?, self.body()?, self.allowance);
-        Some(body.awaited_so(self.awaited))
-    }
-
-    /// The body, if kept.
-    #[must_use]
-    pub fn body(&self) -> Option<&[u8]> {
-        self.body.as_deref()
-    }
-
-    /// The digest of the version of the app a call of an app runs, if it
-    /// is one's.
-    #[must_use]
-    pub const fn digest(&self) -> Option<Digest> {
-        self.digest
-    }
-
-    /// What the call may use.
-    #[must_use]
-    pub const fn allowance(&self) -> Allowance {
-        self.allowance
-    }
 }
 
 #[cfg(test)]

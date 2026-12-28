@@ -20,7 +20,7 @@ use crate::command::script::Graphing;
 use crate::command::script::asked::Published;
 use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Scout, holds_just};
-use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Whole};
+use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::group;
 use crate::lifetime::{Lifetime, Stored};
@@ -672,6 +672,10 @@ impl<M: Keys> KvStateOn<M> {
         let version = at.version();
         if let Some(handing) = committed.part().hands() {
             noted(Noted::Handed(handing.span()));
+            match handing.way() {
+                Way::Give => self.procedures.gave(handing.span()),
+                Way::Take => self.procedures.took(handing.span()),
+            }
             let note = |id| noted(Noted::Txn(id));
             let passed = (committed.id(), version);
             self.transit
@@ -740,7 +744,7 @@ impl<M: Keys> KvStateOn<M> {
         if let Some(by) = prepare.part().writer()
             && let Err(abort) = self.procedures.written_by(
                 by.app(),
-                by.digest(),
+                by.release(),
                 (prepare.transaction().writes(), drawn),
             )
         {

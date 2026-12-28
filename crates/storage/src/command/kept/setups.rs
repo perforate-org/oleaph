@@ -8,6 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 
 use crate::command::call::Call;
 use crate::command::install::{AppName, Config, Editions, Install};
+use crate::command::kept::rewriting::Rewriting;
 
 /// What the setup of each app is told, for the apps told any.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,17 +21,29 @@ pub(crate) struct Begun {
     app: AppName,
     /// The versions of the app before.
     before: Option<Editions>,
+    /// How far the shard was with the app's values before.
+    rewriting: Option<Rewriting>,
 }
 
 impl Begun {
-    /// The install of `app`, which had the versions `before`.
-    pub(super) const fn new(app: AppName, before: Option<Editions>) -> Self {
-        Self { app, before }
+    /// The install of `app`, which had the versions `before`, with the shard
+    /// as far with its values as `rewriting` says.
+    pub(super) const fn new(
+        app: AppName,
+        before: Option<Editions>,
+        rewriting: Option<Rewriting>,
+    ) -> Self {
+        Self {
+            app,
+            before,
+            rewriting,
+        }
     }
 
-    /// The app installed, and the versions it had before.
-    pub(super) fn into_parts(self) -> (AppName, Option<Editions>) {
-        (self.app, self.before)
+    /// The app installed, and the versions it had before and how far the
+    /// shard was with its values.
+    pub(super) fn into_parts(self) -> (AppName, Option<Editions>, Option<Rewriting>) {
+        (self.app, self.before, self.rewriting)
     }
 }
 

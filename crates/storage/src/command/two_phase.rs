@@ -81,8 +81,7 @@ use oleaph_cow::{Id, Lasting, Lasts};
 use oleaph_graph::EdgeIntents;
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
-use crate::command::body::Digest;
-use crate::command::install::AppName;
+use crate::command::install::{AppName, Release};
 use crate::command::kept::leaving::Leaving;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::Delivery;
@@ -426,14 +425,14 @@ impl Part {
         self.transaction.fits(held) && holds_reached(held, &self.edges) && hands && leaves
     }
 
-    /// The part as a call of `app`, at the version of `digest`, wrote it:
-    /// it may write the app's area and what its grants open, which the
-    /// shard checks, with the version the app runs there.
+    /// The part as a call of `app`, of the version `release`, wrote it: it
+    /// may write the app's area and what its grants open, which the shard
+    /// checks, with the version the app runs there and the format it writes.
     #[must_use]
-    pub fn by(self, app: AppName, digest: Digest) -> Self {
+    pub fn by(self, app: AppName, release: impl Into<Release>) -> Self {
         self.written_by(Author {
             app,
-            digest,
+            release: release.into(),
             claim: None,
             left: Leaving::default(),
         })
@@ -442,10 +441,10 @@ impl Part {
     /// The part as [`Part::by`] says, as a shard found it running the call
     /// on what `claim` says.
     #[must_use]
-    pub(crate) fn claimed(self, app: AppName, digest: Digest, claim: ClaimDigest) -> Self {
+    pub(crate) fn claimed(self, app: AppName, release: Release, claim: ClaimDigest) -> Self {
         self.written_by(Author {
             app,
-            digest,
+            release,
             claim: Some(claim),
             left: Leaving::default(),
         })
@@ -523,7 +522,7 @@ impl Part {
 
     /// Appends `space u32 | transaction | by | edges | handing`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
-    /// a 1, the app's name length prefixed and its digest, or a 2, the same
+    /// a 1, the app's name length prefixed and its release, or a 2, the same
     /// and the digest of the claim the shard found it from, each followed
     /// by what it leaves, as [`Leaving::encode`] writes it,
     /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
@@ -535,13 +534,13 @@ impl Part {
             None => out.push(0),
             Some(Author {
                 app,
-                digest,
+                release,
                 claim,
                 left,
             }) => {
                 out.push(if claim.is_some() { 2 } else { 1 });
                 app.encode(out)?;
-                digest.encode(out);
+                release.encode(out);
                 if let Some(ClaimDigest(claim)) = claim {
                     out.extend_from_slice(claim);
                 }
@@ -565,13 +564,13 @@ impl Part {
             0 => part,
             1 => {
                 let app = AppName::decode(reader)?;
-                part.by(app, Digest::decode(reader)?)
+                part.by(app, Release::decode(reader)?)
                     .leaving(Leaving::decode(reader)?)
             }
             2 => {
                 let app = AppName::decode(reader)?;
-                let digest = Digest::decode(reader)?;
-                part.claimed(app, digest, ClaimDigest(reader.read()?))
+                let release = Release::decode(reader)?;
+                part.claimed(app, release, ClaimDigest(reader.read()?))
                     .leaving(Leaving::decode(reader)?)
             }
             _ => return Err(DecodeError::Invalid),
@@ -589,7 +588,7 @@ impl Part {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
     app: AppName,
-    digest: Digest,
+    release: Release,
     claim: Option<ClaimDigest>,
     left: Leaving,
 }
@@ -603,8 +602,8 @@ impl Author {
 
     /// The version of it that ran.
     #[must_use]
-    pub const fn digest(&self) -> Digest {
-        self.digest
+    pub const fn release(&self) -> Release {
+        self.release
     }
 
     /// What its call leaves on the shard besides what the part writes.

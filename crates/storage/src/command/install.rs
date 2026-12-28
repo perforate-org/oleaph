@@ -31,6 +31,7 @@ mod parts;
 mod searchable;
 mod settings;
 mod sizes;
+mod writing;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
@@ -45,6 +46,7 @@ pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
+pub use writing::{Release, Writing};
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
@@ -490,6 +492,10 @@ pub enum Install {
         /// The digest of its body.
         digest: Digest,
     },
+    /// Some values of the app that are not in the format it writes now are
+    /// written in that one, as the app's own code does it, a few for each
+    /// command that says so: a shard with none left takes no notice.
+    Rewriting(AppName),
 }
 
 /// The tag of [`Install::App`].
@@ -534,6 +540,8 @@ const SWITCH: u8 = 18;
 const ERASURE: u8 = 19;
 /// The tag of [`Install::Config`].
 const CONFIG: u8 = 20;
+/// The tag of [`Install::Rewriting`].
+const REWRITING: u8 = 21;
 
 /// Appends `tag | name | body` for a version of `app` with its `body`.
 fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
@@ -558,8 +566,9 @@ impl Install {
     /// an app whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
     /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
-    /// that goes with all its keys, or `20 | name | config` for what a setup
-    /// is told, the name, the body and the config length prefixed.
+    /// that goes with all its keys, `20 | name | config` for what a setup
+    /// is told, or `21 | name` for one whose values are to be in the format
+    /// it writes now, the name, the body and the config length prefixed.
     ///
     /// # Errors
     ///
@@ -656,6 +665,10 @@ impl Install {
                 app.encode(out)?;
                 digest.encode(out);
             }
+            Self::Rewriting(app) => {
+                out.push(REWRITING);
+                app.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -716,6 +729,7 @@ impl Install {
                 app: AppName::decode(reader)?,
                 digest: Digest::decode(reader)?,
             }),
+            REWRITING => Ok(Self::Rewriting(AppName::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }

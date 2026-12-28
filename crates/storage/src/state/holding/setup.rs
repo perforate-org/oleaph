@@ -7,6 +7,8 @@
 //! the first of the app's own, so no shard runs the setup again, and it stays
 //! when the app is uninstalled, as they do. `specs/setup` checks this.
 
+use oleaph_data::Format;
+
 use crate::command::install::{AppName, Install, Start};
 use crate::group;
 use crate::outcome::{Abort, Interpreted, Outcome};
@@ -15,7 +17,20 @@ use crate::span::Spans;
 /// The most of why a setup failed that is told.
 const REASON: usize = 1024;
 
-/// Why a setup did not work whose call `ended` so, if it did not:
+/// What the key that says that a setup ran holds, once every change up to
+/// `format` did what it does once: a setup does all that those of before would
+/// have.
+pub(super) fn mark(format: Format) -> Vec<u8> {
+    format.to_string().into_bytes()
+}
+
+/// The format that [`mark`] made `mark` of.
+pub(super) fn ran(mark: &[u8]) -> Option<Format> {
+    let number = std::str::from_utf8(mark).ok()?;
+    number.parse().map(Format::new).ok()
+}
+
+/// Why a setup, or another thing that the shard has an app do, did not work whose call `ended` so, if it did not:
 /// [`Abort::Uninterpreted`] where the process runs no setup, and an abort that
 /// may pass as it is.
 pub(super) fn failed(ended: Outcome) -> Option<Abort> {
@@ -32,7 +47,11 @@ pub(super) fn failed(ended: Outcome) -> Option<Abort> {
     };
     let is_told = matches!(
         abort,
-        Abort::Uninterpreted | Abort::Locked { .. } | Abort::Held { .. } | Abort::Crowded
+        Abort::Uninterpreted
+            | Abort::Locked { .. }
+            | Abort::Held { .. }
+            | Abort::Crowded
+            | Abort::Exhausted
     );
     Some(if is_told {
         abort
