@@ -58,6 +58,9 @@ uv run --project ../../crates/access/python python keys_and_values.py
 
 ## More
 
+[`canvas`](canvas/README.md) is a larger one: a picture that everyone paints at once, on four nodes
+that you stop, or have lie, meanwhile.
+
 The READMEs of the clients say what else they do:
 [TypeScript](../crates/access/napi/README.md),
 [Python](../crates/access/python/README.md). An app that runs inside the
