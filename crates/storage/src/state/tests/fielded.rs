@@ -16,8 +16,8 @@ use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
 use crate::span::{End, Limit, Span, Window};
 use crate::state::medium::{
-    Fielded, Gathered, Gathering, Gathers as _, Housing as _, Mend, Shelf, Shelving, StateLeaves,
-    Stock,
+    Altered, Fielded, Gathered, Gathering, Gathers as _, Housing as _, Mend, Mending, Shelf,
+    Shelving, StateLeaves, Stock,
 };
 use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
@@ -646,6 +646,7 @@ proptest! {
         behind in 0..20_u32,
         cuts in proptest::collection::btree_set(any::<u8>(), 0..6),
         home in prop_oneof![Just(Home::Memory), Just(Home::Fields)],
+        bulk in prop_oneof![Just(0), Just(200), Just(u64::MAX)],
     ) {
         let dir = tempfile::tempdir().unwrap();
         let mut pair = Pair::new((home == Home::Fields).then_some(dir.path()), 3);
@@ -686,16 +687,54 @@ proptest! {
             });
         }
         let newest = pair.memory.version();
-        let changed = old.keys.mend(&parts, newest).unwrap();
+        let mut mending = Mending::new(old.keys, newest).of_at_most(bulk);
+        for part in parts {
+            mending.take(part).unwrap();
+            mending.relieve().unwrap();
+            let left = mending.keys().changed().bytes();
+            prop_assert!(home == Home::Memory || left <= bulk, "{} bytes left", left);
+        }
+        let (keys, altered) = mending.finish().unwrap();
         let mut head = Vec::new();
         pair.memory.encode_head(&mut head).unwrap();
-        let mended = KvStateOn::reopen(&mut Reader::new(&head), old.keys).unwrap();
+        let mended = KvStateOn::reopen(&mut Reader::new(&head), keys).unwrap();
         assert_same(&mended, &pair.memory);
         for key in (0..=u8::MAX).map(|byte| vec![byte]) {
             let same = old_memory.versions(&key).sure() == pair.memory.versions(&key).sure();
-            prop_assert!(same || changed.contains(&key), "{:?} changed", key);
+            let is_told = match &altered {
+                Altered::Keys(keys) => keys.contains(&key),
+                Altered::Many => home == Home::Fields && bulk < u64::MAX,
+            };
+            prop_assert!(same || is_told, "{:?} changed", key);
         }
     }
+}
+
+#[test]
+fn the_keys_of_a_state_are_mended_in_order() {
+    let mut pair = Pair::new(None, 3);
+    pair.apply(1, put(0..4, 1));
+    let all = leaves_of(&pair.memory, (b"k\0", b"k\xff"));
+    let mending = || Mending::new(Fielded::default(), Version::new(1));
+    let label = |at: usize| all[at].0.clone();
+    let one = |at: usize| Mend::Are(vec![all[at].clone()]);
+    let after = |first: Mend, second: Mend| {
+        let mut mending = mending();
+        mending.take(first).unwrap();
+        mending.take(second).is_ok()
+    };
+    assert!(after(one(0), one(1)));
+    assert!(!after(one(1), one(1)), "again");
+    assert!(!after(one(1), one(0)), "back");
+    let stay = |first: usize, last: usize| Mend::Stay(label(first), label(last));
+    assert!(after(stay(0, 2), one(3)));
+    assert!(!after(stay(0, 3), one(3)), "within");
+    assert!(!after(one(1), stay(1, 2)), "from it on");
+    let mut backwards = all.clone();
+    backwards.swap(1, 2);
+    assert!(mending().take(Mend::Are(backwards)).is_err());
+    assert!(mending().take(stay(2, 1)).is_err(), "ends before it starts");
+    assert!(mending().take(Mend::Are(all)).is_ok());
 }
 
 /// How many keys each layer of `shelf` holds.

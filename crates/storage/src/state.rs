@@ -34,11 +34,11 @@ use self::clock::{Clock, Stamped};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Forgotten, Freezing,
-    Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes, Layering,
-    Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged, PagedCheckpoint, PagedError,
-    PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata,
-    StrataRange, Stratified, Sure, Swept, Unshown, Written,
+    Altered, AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Forgotten,
+    Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes,
+    Layering, Medium, Memory, MemoryRange, Mend, Mending, Merged, Merging, Older, Paged,
+    PagedCheckpoint, PagedError, PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving,
+    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Unshown, Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::parcel::Export;

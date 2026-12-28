@@ -16,7 +16,7 @@ pub use self::housing::Housing;
 use self::label::{NAMING, key_of, keys, label, labels};
 use self::layers::Layers;
 pub use self::layers::{Shelf, Shelved, Shelving};
-pub use self::mending::Mend;
+pub use self::mending::{Altered, Mend, Mending};
 pub use self::range::FieldedRange;
 pub use self::stock::{StateLeaves, Stock};
 use self::tallies::{Crowded, Cutting, Tallies, Tally};
@@ -179,28 +179,10 @@ impl Fielded {
         self
     }
 
-    /// Makes its keys what `parts` say, no version newer than `newest`, and
-    /// gives those that changed or went.
-    ///
-    /// # Errors
-    ///
-    /// When a content does not decode, and then nothing changed, or a key
-    /// cannot be read.
-    pub fn mend(&mut self, parts: &[Mend], newest: Version) -> Result<Vec<Vec<u8>>, PagedError> {
-        let changes = mending::changes(parts, newest, |start, end| {
-            let held = self.range(start, end, newest);
-            held.map(|record| Ok(record?.0.into_owned())).collect()
-        })?;
-        let mut keys = Vec::with_capacity(changes.len());
-        for (key, versions) in changes {
-            if versions.is_some() {
-                self.set(&key, newest, versions)?;
-            } else {
-                let _gone = self.sweep_key(&key, newest, |_| true, |_, _| (Swept::Gone, ()))?;
-            }
-            keys.push(key);
-        }
-        Ok(keys)
+    /// As [`Gathers::gathering`], of about `most` bytes.
+    fn gathering_of(&self, most: u64) -> Option<Gathering> {
+        let kept = self.kept.as_ref().filter(|kept| kept.dir == Dir::Own)?;
+        Gathering::most(&kept.fields, &self.changed.0, most)
     }
 
     /// The fields: what the keys held but for those that changed since.
@@ -402,8 +384,7 @@ impl Gathers for Fielded {
     }
 
     fn gathering(&self) -> Option<Gathering> {
-        let kept = self.kept.as_ref().filter(|kept| kept.dir == Dir::Own)?;
-        Gathering::most(&kept.fields, &self.changed.0, kept.taking)
+        self.gathering_of(self.kept.as_ref()?.taking)
     }
 
     fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {

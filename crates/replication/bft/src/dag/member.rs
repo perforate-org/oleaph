@@ -473,7 +473,7 @@ impl Member {
             turn: 0,
             asked: Asked::default(),
             due: due.into_iter().collect(),
-            transfer: Transfer::default(),
+            transfer: Transfer::new(dir.join(STATES)),
             now: Time::ZERO,
             retired,
             handover,
@@ -1677,7 +1677,7 @@ impl Member {
         self.stash.only(&self.others);
         self.reach = Reach::default();
         self.waits = Waits::default();
-        self.transfer = Transfer::default();
+        self.transfer = self.transfer.afresh();
         self.pinned = Applied::NONE;
         self.turn = 0;
         self.asked = Asked::default();

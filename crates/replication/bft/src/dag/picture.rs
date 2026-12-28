@@ -3,12 +3,12 @@
 
 use std::io::{self, Write};
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::{Digest, Twig};
-use oleaph_storage::{Fielded, Mend, StateLeaves};
+use oleaph_storage::Fielded;
 
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
-use crate::replica::{Haul, Larder, States};
+use crate::replica::{Haul, Larder, Load, Spool, States, read_leaves, write_leaves};
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
@@ -78,10 +78,11 @@ impl Inventory {
     ) -> io::Result<Haul> {
         let chunks = self.manifest.chunks().iter().map(&mut part);
         let framed = Framed::frame(&chunks.collect::<io::Result<Vec<_>>>()?)?;
+        let mut spool = Spool::default();
         let keys = self.keys.iter().map(|name| {
             let leaves = read_leaves(&part(name)?);
             let leaves = leaves.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
-            leaves.map(Mend::Are)
+            Ok(Load::Taken(spool.keep(leaves?)))
         });
         let keys = keys.collect::<io::Result<_>>()?;
         Ok(Haul::new(framed, self.manifest.keys(), keys))
@@ -166,28 +167,4 @@ impl Picture {
         let held = Twig::over(&leaves, Fielded::named).is_some_and(|twig| twig.hash() == hash);
         held.then(|| write_leaves(&leaves).ok()).flatten()
     }
-}
-
-/// `leaves` as a part of a state holds them: each its label, then its
-/// content, after their count, `u32`.
-fn write_leaves(leaves: &StateLeaves) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    put_count(&mut out, leaves.len())?;
-    for (label, content) in leaves {
-        put_bytes(&mut out, label)?;
-        put_bytes(&mut out, content)?;
-    }
-    Ok(out)
-}
-
-/// What [`write_leaves`] wrote.
-fn read_leaves(bytes: &[u8]) -> Result<StateLeaves, DecodeError> {
-    let mut reader = Reader::new(bytes);
-    let leaves = (0..read_count(&mut reader)?).map(|_| {
-        let label = reader.bytes()?.to_vec();
-        Ok((label, reader.bytes()?.to_vec()))
-    });
-    let leaves = leaves.collect::<Result<_, _>>()?;
-    reader.finish()?;
-    Ok(leaves)
 }

@@ -16,8 +16,8 @@ pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
 pub(super) use self::due::{Due, Forgetting};
 pub use self::earlier::Earlier;
 pub use self::fielded::{
-    Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Shelf, Shelved, Shelving,
-    StateLeaves, Stock,
+    Altered, Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Mending, Shelf,
+    Shelved, Shelving, StateLeaves, Stock,
 };
 pub use self::history::History;
 pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};

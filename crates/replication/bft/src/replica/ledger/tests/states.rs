@@ -6,13 +6,13 @@ mod taken {
 
     use oleaph_codec::Reader;
     use oleaph_shard::ShardState;
-    use oleaph_storage::{Command, Fielded, Mend, WriteBatch};
+    use oleaph_storage::{Command, Fielded, Gathers as _, Mend, WriteBatch};
 
     use crate::checkpoint::{Height, Interval, Milestone};
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, vouchers};
     use crate::replica::states::{decode, start};
-    use crate::replica::{Haul, Ledger, Outline};
+    use crate::replica::{Allowance, Haul, KeysIn, Ledger, Load, Outline, Slack, Spooled};
 
     /// The command that writes `key`, as a block orders it.
     fn write(key: &str) -> Vec<u8> {
@@ -82,7 +82,7 @@ mod taken {
     /// takes.
     fn differing(whole: &Ledger, behind: &Ledger) -> (Haul, usize) {
         let all = whole.encoded();
-        let [Mend::Are(leaves)] = all.parts() else {
+        let Some(Ok(Mend::Are(leaves))) = all.parts().next() else {
             panic!("it holds keys");
         };
         let mut taken = 0_usize;
@@ -90,14 +90,14 @@ mod taken {
         let parts = twigs.iter().map(|twig| {
             let (first, last) = (twig.first().to_vec(), twig.last().to_vec());
             if behind.holds(twig) {
-                return Mend::Stay(first, last);
+                return Load::Own(twig.clone());
             }
             let within = leaves
                 .iter()
                 .filter(|(key, _)| (&first..=&last).contains(&key));
             let within: Vec<_> = within.cloned().collect();
             taken = taken.saturating_add(within.len());
-            Mend::Are(within)
+            Load::Taken(Spooled::Here(within))
         });
         let parts = parts.collect();
         (Haul::new(all.framed().to_vec(), all.keys(), parts), taken)
@@ -139,7 +139,56 @@ mod taken {
             assert_eq!(snapshot.milestone(), state);
             assert_eq!(moved.attested(), moved.afresh(), "the tree");
             assert_eq!(moved.state().kv(), whole.state().kv(), "the keys");
-            assert_eq!(moved.encoded(), whole.encoded());
+            let same = whole.encoded();
+            assert_eq!(moved.encoded().framed(), same.framed());
+            assert_eq!(moved.encoded().keys(), same.keys());
+        }
+    }
+
+    #[test]
+    fn a_state_larger_than_a_ledger_may_hold_is_in_files_as_it_moves_on() {
+        // Keys of 512 KiB each, 20 MiB of them.
+        let write = |ledger: &mut Ledger, keys: std::ops::Range<u8>, value: u8| {
+            for key in keys {
+                let batch = WriteBatch::new().put([key], vec![value; 512 << 10]);
+                let command = Command::Kv(batch).encode().unwrap();
+                let order = order(&ingress(1, key, command.payload().to_vec()));
+                let _settled = ledger.apply(&Tick::untimed(vec![order]), &vouchers());
+            }
+        };
+        let mut whole = Ledger::new(ShardState::default());
+        write(&mut whole, 0..41, 1);
+        let places: [(fn(Ledger) -> Ledger, _); 3] = [
+            (|ledger| ledger, false),
+            (
+                |ledger| ledger.within(Allowance::new(1 << 20).share()),
+                true,
+            ),
+            (
+                |ledger| ledger.keeping_in(KeysIn::Files(Slack::DEFAULT)),
+                true,
+            ),
+        ];
+        for (place, in_files) in places {
+            let dir = tempfile::tempdir().unwrap();
+            let behind = Ledger::new(ShardState::default()).housed(dir.path());
+            let mut behind = place(behind.unwrap());
+            write(&mut behind, 0..1, 2);
+            let (haul, _) = differing(&whole, &behind);
+            let state = Milestone::new(whole.height(), haul.manifest().unwrap().root());
+            let before = (behind.attested(), behind.state().kv().clone());
+            let mut loads = haul.loads().to_vec();
+            let _last = loads.pop();
+            let lacking = Haul::new(haul.framed().to_vec(), haul.keys(), loads);
+            assert!(behind.leap(state, &lacking).is_err(), "without a key");
+            assert_eq!((behind.attested(), behind.state().kv().clone()), before);
+            let _kept = behind.leap(state, &haul).unwrap();
+            assert_eq!(behind.attested(), behind.afresh(), "the tree");
+            assert_eq!(behind.state().kv(), whole.state().kv(), "the keys");
+            assert_eq!(behind.state().waiting() < 41, in_files);
+            // It goes on from there.
+            write(&mut behind, 3..4, 4);
+            assert_eq!(behind.attested(), behind.afresh(), "and after");
         }
     }
 
