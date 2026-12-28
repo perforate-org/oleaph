@@ -14,7 +14,6 @@
 mod files;
 mod room;
 
-use std::fmt;
 use std::io;
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
@@ -101,14 +100,8 @@ impl Door {
 }
 
 /// How long a client has taken nothing of what waits to be sent to it.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Stall(Option<Pin<Box<Sleep>>>);
-
-impl fmt::Debug for Stall {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Stall").field(&self.0.is_some()).finish()
-    }
-}
 
 impl Stall {
     /// What came of sending, `sent`, unless it has waited too long.
