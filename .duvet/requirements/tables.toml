@@ -34,6 +34,10 @@ target = "docs/tables.md#what-a-table-checks"
 quote = "`DROP COLUMN` removes the declaration, and the values stay as properties."
 
 [[spec]]
+target = "docs/tables.md#what-a-table-checks"
+quote = "`DROP TABLE team, person` drops all of them or none, whatever they need of each other."
+
+[[spec]]
 target = "docs/tables.md#keys-and-references"
 quote = "Rows with a NULL among those columns may repeat."
 
@@ -80,3 +84,55 @@ quote = "Each reads the data as it was before the whole statement, and learns of
 [[spec]]
 target = "docs/tables.md#ids"
 quote = "It cannot be changed, and no column can be named `_id`."
+
+[[spec]]
+target = "docs/tables.md#enumerated-types"
+quote = "they compare and sort in the order that the type says"
+
+[[spec]]
+target = "docs/tables.md#enumerated-types"
+quote = "`RENAME VALUE` writes the rows that have the label anew, and is refused while a condition or a view says the label"
+
+[[spec]]
+target = "docs/tables.md#enumerated-types"
+quote = "A type that a condition or a view names keeps its name."
+
+[[spec]]
+target = "docs/tables.md#enumerated-types"
+quote = "A row with a label that the other lacks has it refused."
+
+[[spec]]
+target = "docs/tables.md#enumerated-types"
+quote = "A type with columns of it cannot be dropped, unless the statement says `CASCADE`, which drops the columns."
+
+[[spec]]
+target = "docs/tables.md#enumerated-types"
+quote = "PostgreSQL's clients are told that the values are texts."
+
+[[spec]]
+target = "docs/tables.md#views"
+quote = "SQL reads its query in its place, together with what the statement asks"
+
+[[spec]]
+target = "docs/tables.md#views"
+quote = "Rows cannot be changed through a view."
+
+[[spec]]
+target = "docs/tables.md#views"
+quote = "Columns that its tables get later are not in it, not even where it says `SELECT *`."
+
+[[spec]]
+target = "docs/tables.md#views"
+quote = "What it reads cannot be dropped, nor change its type, unless the statement says `CASCADE`, which drops the view."
+
+[[spec]]
+target = "docs/tables.md#views"
+quote = "To whoever may not see one of the tables or columns that it reads, the view itself is not there."
+
+[[spec]]
+target = "docs/tables.md#views"
+quote = "`CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them."
+
+[[spec]]
+target = "docs/tables.md#comments"
+quote = "show it to those who may see what it is on"
