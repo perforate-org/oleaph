@@ -3,6 +3,12 @@
 '$schema' = "https://awslabs.github.io/duvet/config/v0.4.0.json"
 
 [[specification]]
+source = "docs/app-data.md"
+
+[[specification]]
+source = "docs/install.md"
+
+[[specification]]
 source = "docs/apps.md"
 
 [[specification]]

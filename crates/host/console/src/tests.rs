@@ -458,6 +458,8 @@ async fn links(
     (status, String::from_utf8(told.to_vec()).unwrap())
 }
 
+//= docs/browser.md#who-can-sign-in
+//# An operator can link a repository to any app
 #[tokio::test]
 async fn an_operator_links_a_repository_and_nobody_else() {
     let dir = tempfile::tempdir().unwrap();

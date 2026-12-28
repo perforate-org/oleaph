@@ -364,6 +364,9 @@ fn a_range_reads_the_first_entries_from_either_end() {
     assert_eq!(list(3, "/list?reverse"), (200, "cat bob".to_owned()));
 }
 
+//= docs/app-data.md#map
+//# A map is sorted by its keys, so it also gives its two ends and clears a
+//# part of itself
 #[test]
 fn a_map_gives_its_ends_and_deletes_a_range() {
     let mut state = installed();
@@ -373,6 +376,9 @@ fn a_map_gives_its_ends_and_deletes_a_range() {
     assert_eq!(post(4, "/ends"), (200, ends.to_owned()));
 }
 
+//= docs/app-data.md#many-entries-at-once-in-javascript
+//# `getMany` and `putMany` do in one step what `get` and `put` would do once
+//# for each entry.
 #[test]
 fn many_entries_are_put_and_got_at_once() {
     let mut state = installed();
@@ -384,6 +390,8 @@ fn many_entries_are_put_and_got_at_once() {
     assert_eq!(expired, said(r#"["undefined","2"]"#));
 }
 
+//= docs/app-data.md#set
+//# each post has a set of its own
 #[test]
 fn a_set_and_a_cell_are_apart_for_each_key() {
     let mut state = installed();
@@ -404,6 +412,8 @@ fn a_set_and_a_cell_are_apart_for_each_key() {
     assert_eq!(ask(7, Method::Delete, bob), said("[false]"));
 }
 
+//= docs/app-data.md#values-that-expire
+//# After that time the key holds nothing
 #[test]
 fn a_value_put_to_expire_lives_until_then() {
     let mut state = installed();
