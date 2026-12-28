@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use lenticel_core::PlotError;
 use oleaph_storage::Deadline;
 
-use crate::owned::number;
+use crate::value::number;
 
 /// When the first runner of a daemon claimed its Plot, shared with all that
 /// name its turns.

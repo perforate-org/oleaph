@@ -4,11 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::join_all;
 use oleaph_client::{Error, Shards};
-use oleaph_storage::{
-    Call, Deadline, Fetched, MailId, OutcallId, Outcalled, Posted, Response, Sent, Unanswered,
-};
+use oleaph_storage::{Call, Deadline, MailId, OutcallId, Outcalled, Posted, Sent};
 
-use crate::mailbox::{Letter, OleaphMailbox};
+use super::mailbox::{Letter, OleaphMailbox};
 
 /// How many mails one write brings to the mailbox at most.
 const MOST_LETTERS: usize = 256;
@@ -244,7 +242,7 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
         let telling = front.into_iter().zip(ends).filter_map(|((id, mail), end)| {
             let came = end?;
             let sent = self.outbox.awaited(id)?;
-            let outcalled = Outcalled::new(id, within(&sent, came));
+            let outcalled = Outcalled::new(id, sent.outcall().mail()?.told(came));
             let telling = self.outbox.tell(sent, outcalled);
             Some(async move { (telling.await == Told::Settled).then_some((id, mail)) })
         });
@@ -267,15 +265,4 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
         self.told.clear();
         Ok(())
     }
-}
-
-/// `came` of the mail `sent`, if its app takes a body so long.
-fn within(sent: &Sent, came: Fetched) -> Fetched {
-    let limit = sent.outcall().mail().map(|mail| mail.request().limit());
-    let limit = limit.and_then(|limit| usize::try_from(limit).ok());
-    let (status, headers, body) = came?.into_parts();
-    if limit.is_some_and(|limit| body.len() > limit) {
-        return Err(Unanswered::TooLarge);
-    }
-    Ok(Response::new(status, headers, body))
 }
