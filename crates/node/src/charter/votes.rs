@@ -70,6 +70,31 @@ impl Votes {
         ring.upcoming().map(|key| key.verifying_key())
     }
 
+    /// Forgets the keys the node voted with in `shard`, for good, and those it
+    /// drew for the shards that were to come of it. No replica of it is to
+    /// run.
+    ///
+    /// # Errors
+    ///
+    /// When the files cannot be removed.
+    pub fn forget(&self, shard: ShardId) -> io::Result<()> {
+        let name = shard.get().to_string();
+        let own = self.dir.join(&name);
+        let of_it = |path: &PathBuf| path.file_stem().is_some_and(|stem| *stem == *name);
+        let drawn = match self.spares() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            drawn => drawn?,
+        };
+        let files = drawn.into_iter().filter(of_it).chain([own]);
+        for file in files {
+            match fs::remove_file(file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                Ok(()) | Err(_) => {}
+            }
+        }
+        Ok(())
+    }
+
     /// The keys in the file `name`.
     fn ring(&self, name: &str) -> io::Result<Keyring> {
         Keyring::open(&self.dir.join(name), |bytes| {
@@ -183,6 +208,37 @@ mod tests {
             drop(ring);
             assert_ne!(votes.next(seating).unwrap(), key, "another: {seating:?}");
         }
+    }
+
+    #[test]
+    fn the_keys_of_a_shard_are_forgotten_with_those_drawn_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let votes = Votes::new(dir.path());
+        let gone = ShardId::new(40);
+        votes.forget(gone).unwrap();
+        let mut heirs = Vec::new();
+        for shard in [gone, ShardId::new(41), ShardId::new(4)] {
+            let mut ring = votes.of(shard).unwrap();
+            let heir = ring.heir(SpanEpoch::new(3)).unwrap().verifying_key();
+            drop(ring);
+            let own = votes.next(Seating::Charter(shard)).unwrap();
+            heirs.push((shard, heir, own));
+        }
+        votes.forget(gone).unwrap();
+        votes.forget(gone).unwrap();
+        let mut left = Vec::new();
+        for (shard, heir, own) in heirs {
+            let is_own = votes.next(Seating::Charter(shard)).unwrap() == own;
+            let mut child = votes.of(ShardId::new(50)).unwrap();
+            let seated = child.enter(Epoch::FIRST, Some(&heir)).unwrap();
+            left.push((shard.get(), is_own, seated.is_some()));
+        }
+        assert_eq!(
+            left,
+            [(40, false, false), (41, true, true), (4, true, true)]
+        );
+        std::fs::create_dir_all(dir.path().join("votes/42")).unwrap();
+        assert!(votes.forget(ShardId::new(42)).is_err(), "no file");
     }
 
     #[test]

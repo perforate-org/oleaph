@@ -51,8 +51,13 @@ fn consignment(body: &[u8], sent: &[&[u8]]) -> Consignment {
 
 /// That of the shop's `body`, as `debut` says, with the parts `sent`.
 pub(crate) fn of_shop(body: &[u8], debut: Debut, sent: &[&[u8]]) -> Consignment {
+    of_app("shop", body, debut, sent)
+}
+
+/// That of the `body` of `app`.
+pub(crate) fn of_app(app: &str, body: &[u8], debut: Debut, sent: &[&[u8]]) -> Consignment {
     Consignment {
-        app: "shop".parse().unwrap(),
+        app: app.parse().unwrap(),
         debut,
         manifest: Manifest::of(body).0,
         parts: sent.iter().map(|part| Packed::new(part)).collect(),
@@ -62,7 +67,7 @@ pub(crate) fn of_shop(body: &[u8], debut: Debut, sent: &[&[u8]]) -> Consignment 
 /// What delivering `sent` to `meta` came to.
 fn delivered(meta: &Alone, sent: &Consignment) -> Installing {
     let name = SpaceName::default_name();
-    let ended = deliver(meta, &name, sent, Installer::Operator).now_or_never();
+    let ended = deliver(meta, &name, sent, (Installer::Operator, 0)).now_or_never();
     ended.unwrap().unwrap()
 }
 

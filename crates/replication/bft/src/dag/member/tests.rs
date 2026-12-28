@@ -217,7 +217,25 @@ impl Table {
         for seat in 0..4 {
             table.tell(seat, Told::Start);
         }
+        table.check();
         table
+    }
+
+    /// Has the members ask one another whether they went on, and answer:
+    /// nothing else that is on its way arrives.
+    fn check(&mut self) {
+        for seat in 0..self.members.len() {
+            let mut done = Done::default();
+            self.members[seat].inquire(&mut done).unwrap();
+            self.took(seat, &done);
+        }
+        for member in &mut self.members {
+            member.staying.beat();
+        }
+        while let Some(at) = self.flights.iter().position(|(_, _, sent)| checks(sent)) {
+            let (from, to, message) = self.flights.remove(at).unwrap();
+            self.hand(from, to, message);
+        }
     }
 
     fn now(&mut self) -> Time {
@@ -324,10 +342,12 @@ impl Table {
         self.succeeded.push(None);
         self.settled.push(Vec::new());
         self.tell(4, Told::Start);
+        self.check();
     }
 
     /// Has each member say what it holds.
     fn say(&mut self) {
+        self.check();
         for seat in 0..self.members.len() {
             let from = self.members[seat].node();
             let said = self.members[seat].says().into_iter();
@@ -358,6 +378,7 @@ impl Table {
         let member = open(&self.dirs[seat], node, kept(ledger), self.shape);
         self.members[seat] = seated(member, self.when);
         self.tell(seat, Told::Start);
+        self.check();
     }
 
     fn submit(&mut self, seat: usize, bytes: Vec<u8>) {
@@ -383,6 +404,11 @@ impl Table {
         let ran = settled.flat_map(Settling::ran);
         ran.map(|ran| ran.settled().clone()).collect()
     }
+}
+
+/// Whether `message` is of the check that the committee decides still.
+pub(super) const fn checks(message: &Message) -> bool {
+    matches!(message, Message::Asks(..) | Message::Stays(_))
 }
 
 fn applied(settled: &[Settled]) -> usize {
@@ -1356,8 +1382,10 @@ fn a_member_that_closed_its_epoch_makes_no_block_until_a_quorum_did() {
     let now = table.now();
     let beat = table.members[0].beat(now).unwrap();
     // It asks who else closed the epoch, and for no block.
+    let said = beat.sends().iter().filter(|(_, message)| !checks(message));
+    let said: Vec<_> = said.cloned().collect();
     let sits = |node| (NodeId::new(node), Message::Sits(Epoch::FIRST));
-    assert_eq!(beat.sends(), [sits(2), sits(3), sits(4)]);
+    assert_eq!(said, [sits(2), sits(3), sits(4)]);
     let after: Vec<Round> = table.members.iter().map(|one| one.core.round()).collect();
     assert_eq!(after, rounds, "no block more");
     // The word of one other is not a quorum's.

@@ -9,6 +9,7 @@ mod settings;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
@@ -110,7 +111,10 @@ impl<'a, S: Shards> Connection<'a, S> {
     /// comes of it.
     pub(crate) async fn heed(&mut self, messages: Vec<Message>, replies: &mut Replies) -> After {
         for group in groups(messages) {
-            if self.group(group, replies).await == After::Close {
+            // What it waits for is of a type too deep for one of all groups.
+            let done: Pin<Box<dyn Future<Output = After> + Send + '_>> =
+                Box::pin(self.group(group, replies));
+            if done.await == After::Close {
                 return After::Close;
             }
         }
@@ -425,7 +429,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 Ok(Some(then))
             }
             Way::In(insert) => {
-                self.block.may(Verb::Insert)?;
+                self.block.may(Verb::Insert).await?;
                 let arriving = Arriving::new((copying, insert), (company, then))?;
                 arriving.begin(replies);
                 self.arriving = Some(Box::new(arriving));

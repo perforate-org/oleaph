@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use futures_util::future::{BoxFuture, try_join, try_join_all};
+use futures_util::future::{BoxFuture, try_join_all, try_join3};
 use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_data::PropertyId;
@@ -14,18 +14,19 @@ use oleaph_graph::GlobalVertexId;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::index::{Carriers, Indexes};
 use crate::catalog::permit::condition::{Comparison, Heading, Kept};
-use crate::catalog::permit::rule::{Fact, Lead, Rule, RuleId, Way};
-use crate::catalog::permit::visible::Visible;
+use crate::catalog::permit::rule::{Fact, Lead, Rule, RuleId, Rules, Way};
 use crate::plan::expr::{Expr, Function, Labels, Property};
 use crate::plan::{Along, Hop, Landing, Lookup, Reach, Slot, Step, Taken};
 use crate::row::Row;
 use crate::row::element::{Element, Owner};
+use crate::run::facts::Facts;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
 
 /// The vertex or edge that a rule is asked of, the vertex its first edge leads
-/// to, and the one its second does.
+/// to, and the one its second does. Of an edge, these are the one that it
+/// leaves and the one that it enters.
 const START: Slot = Slot::FIRST;
 const NEXT: Slot = START.next();
 const LAST: Slot = NEXT.next();
@@ -34,7 +35,7 @@ const LAST: Slot = NEXT.next();
 const FEW: usize = 1 << 10;
 
 /// What some rules are asked of, or hold of.
-pub(super) type Held = BTreeMap<RuleId, BTreeSet<Owner>>;
+pub(crate) type Held = BTreeMap<RuleId, BTreeSet<Owner>>;
 
 /// That `fact` is so of what is in `slot`.
 fn is_so(fact: &Fact, slot: Slot) -> Expr {
@@ -84,16 +85,41 @@ fn vertices(rows: &[Row], slot: Slot) -> BTreeSet<GlobalVertexId> {
     vertices.collect()
 }
 
-/// A graph as it is, and what is `visible` of it, by the rules of that.
+/// A row for each of `asked` that is an edge, with its ends.
+fn between(asked: &BTreeSet<Owner>) -> Vec<Row> {
+    let node = |vertex| Element::Node(vertex).into_value();
+    let rows = asked.iter().filter_map(|owner| match owner {
+        Owner::Node(_) => None,
+        Owner::Edge(edge) => Some(Row::of([
+            (START, Element::from(*owner).into_value()),
+            (NEXT, node(edge.from())),
+            (LAST, node(edge.to())),
+        ])),
+    });
+    rows.collect()
+}
+
+/// A graph as it is, and some rules.
 #[derive(Debug)]
-pub(super) struct Judge<'j, G> {
+pub(crate) struct Judge<'j, G> {
     graph: &'j G,
-    visible: &'j Visible,
+    /// What is known of it and was changed since, if anything was.
+    facts: Option<&'j Facts>,
+    rules: &'j Rules,
 }
 
 impl<'j, G: Graph> Judge<'j, G> {
-    pub(super) const fn new(graph: &'j G, visible: &'j Visible) -> Self {
-        Self { graph, visible }
+    /// That of `graph`, of which `facts` are known, by the rules `of` what
+    /// depends on them.
+    pub(crate) fn new(
+        (graph, facts): (&'j G, Option<&'j Facts>),
+        of: &'j impl AsRef<Rules>,
+    ) -> Self {
+        Self {
+            graph,
+            facts,
+            rules: of.as_ref(),
+        }
     }
 
     /// What `rows` come to after `steps`. It is boxed, for whoever reads what is
@@ -105,8 +131,11 @@ impl<'j, G: Graph> Judge<'j, G> {
         rows: Vec<Row>,
     ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
         Box::pin(async move {
-            let layouts = self.visible.laid();
-            let mut run = Run::new(self.graph, layouts.clone());
+            let layouts = self.rules.laid();
+            let mut run = self.facts.map_or_else(
+                || Run::new(self.graph, layouts.clone()),
+                |facts| Run::resumed(self.graph, facts.clone()),
+            );
             let rows = run.steps(steps, rows).await?;
             // Edges may go by another number, which the rules do not know of.
             if run.mark().is_some_and(|mark| layouts.are_older(mark)) {
@@ -116,20 +145,17 @@ impl<'j, G: Graph> Judge<'j, G> {
         })
     }
 
-    /// Of which of those that each rule is `asked` of it holds. It is boxed as
-    /// [`Self::after`] is.
-    pub(super) fn held(&self, asked: Held) -> BoxFuture<'_, Result<Held, Broken<G::Error>>> {
-        Box::pin(async move {
-            let asked = asked.into_iter().filter(|(_, of)| !of.is_empty());
-            let each = asked.map(|(id, of)| async move {
-                let held = match self.visible.rule(id) {
-                    Some(rule) => self.holds(rule, of).await?,
-                    None => BTreeSet::new(),
-                };
-                Ok::<_, Broken<G::Error>>((id, held))
-            });
-            Ok(try_join_all(each).await?.into_iter().collect())
-        })
+    /// Of which of those that each rule is `asked` of it holds.
+    pub(crate) fn held(&self, asked: Held) -> BoxFuture<'_, Result<Held, Broken<G::Error>>> {
+        let asked = asked.into_iter().filter(|(_, of)| !of.is_empty());
+        let each = asked.map(move |(id, of)| async move {
+            let held = match self.rules.get(id) {
+                Some(rule) => self.holds(rule, of).await?,
+                None => BTreeSet::new(),
+            };
+            Ok::<_, Broken<G::Error>>((id, held))
+        });
+        Box::pin(async move { Ok(try_join_all(each).await?.into_iter().collect()) })
     }
 
     /// Those of `asked` of which `rule` holds.
@@ -156,12 +182,26 @@ impl<'j, G: Graph> Judge<'j, G> {
             };
             self.leads(way, start()).await.map(Some)
         };
-        let both = <[_; 2]>::from(try_join(own, lead).await?);
+        let ends = async {
+            if rule.ends().iter().all(Option::is_none) {
+                return Ok(None);
+            }
+            let ends = rule.ends().iter().zip([NEXT, LAST]);
+            let ends = ends.filter_map(|(end, slot)| Some((end.as_ref()?, slot)));
+            let so = ends.flat_map(|(end, slot)| {
+                let facts = are_so(&end.facts, slot);
+                std::iter::once(carries(end.label, slot)).chain(facts)
+            });
+            self.after(&[Step::Filter(so.collect())], between(&asked))
+                .await
+                .map(Some)
+        };
+        let all = <[_; 3]>::from(try_join3(own, lead, ends).await?);
         let owners = |rows: Vec<Row>| -> BTreeSet<_> {
             let starts = rows.iter().flat_map(|row| row.held(START).elements());
             starts.filter_map(Element::owner).collect()
         };
-        let held = both.into_iter().flatten().map(owners);
+        let held = all.into_iter().flatten().map(owners);
         Ok(held.fold(asked, |held, more| &held & &more))
     }
 
@@ -193,7 +233,7 @@ impl<'j, G: Graph> Judge<'j, G> {
         &self,
         indexes: &Indexes,
     ) -> Result<Vec<(RuleId, BTreeSet<GlobalVertexId>)>, Broken<G::Error>> {
-        let each = self.visible.each_rule().filter_map(|(id, rule)| {
+        let each = self.rules.iter().filter_map(|(id, rule)| {
             let lead = rule.lead().filter(|lead| lead.near().is_none())?;
             let look = Look::of(indexes, lead.last_way().to, lead.last())?;
             Some(async move {
@@ -232,7 +272,7 @@ impl<'j, G: Graph> Judge<'j, G> {
         rules: &BTreeSet<RuleId>,
     ) -> Result<Option<BTreeSet<GlobalVertexId>>, Broken<G::Error>> {
         let ways = rules.iter().map(|id| {
-            let rule = self.visible.rule(*id)?;
+            let rule = self.rules.get(*id)?;
             let look = indexes.and_then(|indexes| Look::of(indexes, label, rule.own()));
             look.or_else(|| Look::back(rule.lead()?))
         });
