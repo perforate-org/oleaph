@@ -93,6 +93,26 @@ impl Place {
         }
     }
 
+    /// Puts each of `entries`, telling nothing of what they held.
+    pub(crate) fn put_all<'held>(
+        self,
+        entries: impl IntoIterator<Item = (Vec<u8>, &'held [u8])>,
+    ) -> Answered<()> {
+        let mut packed = Vec::new();
+        for (key, value) in entries {
+            for part in [&key, value] {
+                // Wasm's memory holds no more than `u32` counts.
+                let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
+                packed.extend_from_slice(&len.to_le_bytes());
+                packed.extend_from_slice(part);
+            }
+        }
+        match self {
+            Self::Own => keys::put_packed(&packed, None),
+            Self::Shared => shared::put_packed(&packed, None),
+        }
+    }
+
     pub(crate) fn put_expiring(
         self,
         key: &[u8],

@@ -375,6 +375,18 @@ fn a_set_and_a_cell_are_apart_for_each_key() {
 }
 
 #[test]
+fn a_volume_is_read_and_written_at_any_byte() {
+    let mut state = installed();
+    let mut post =
+        |version, path, body| visit(&mut state, (version, 1_000), (Method::Post, path, body));
+    let wrote = post(2, "/volume/4093/4095", "abcdef");
+    assert_eq!(wrote, (200, "cdef\0\0".to_owned()));
+    assert_eq!(post(3, "/volume/0/4094", "xy"), (200, "bc".to_owned()));
+    let (_, said) = post(4, "/volume/8190/0", "xyz");
+    assert!(said.starts_with("RangeError: 3 bytes from 8190"), "{said}");
+}
+
+#[test]
 fn a_value_put_to_expire_lives_until_then() {
     let mut state = installed();
     let mut post = |at, body| visit(&mut state, at, (Method::Post, "/lend", body));

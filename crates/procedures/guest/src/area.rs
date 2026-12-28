@@ -3,5 +3,6 @@
 
 #[cfg(any(test, feature = "testing"))]
 pub(crate) mod memory;
+pub(crate) mod pages;
 pub(crate) mod place;
 pub(crate) mod search;

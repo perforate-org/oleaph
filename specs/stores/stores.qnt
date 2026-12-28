@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
 
 /// The checkpoints of a shard's stores on disk: its keys, and beside them the
-/// stores that have files of their own, the graph and the pages of volumes.
+/// stores that have files of their own: the graph, and another that may come.
 ///
 /// A command changes several of them at once. Each has its own files and
 /// its own list of them (`CURRENT`), which is replaced in one durable step, so
@@ -341,12 +341,12 @@ module stores {
 }
 
 module two {
-  import stores(Beside = Set("graph", "volumes"), Commands = 4, Losses = 2).*
+  import stores(Beside = Set("graph", "other"), Commands = 4, Losses = 2).*
 
   /// A checkpoint of one command to both stores, staged in the graph.
   run half =
     init
-      .then(change(Set("graph", "volumes")))
+      .then(change(Set("graph", "other")))
       .then(freeze)
       .then(written)
       .then(list("graph"))
@@ -371,7 +371,7 @@ module two {
   /// So it does while all but the keys did.
   run aCheckpointTheKeysDoNotNameIsTakenBackTest =
     half
-      .then(list("volumes"))
+      .then(list("other"))
       .expect(safety)
       .then(lose)
       .expect(back(0))
@@ -379,10 +379,10 @@ module two {
   /// Once the keys name it, it counts, settled or not.
   run aNamedCheckpointCountsTest =
     half
-      .then(list("volumes"))
+      .then(list("other"))
       .then(name)
       .expect(safety)
-      .then(settle("volumes"))
+      .then(settle("other"))
       .expect(safety)
       .then(trim)
       .then(lose)
@@ -397,11 +397,11 @@ module two {
   /// What changes while the files are written is of the next checkpoint.
   run whatChangesMeanwhileIsNotInItTest =
     init
-      .then(change(Set("graph", "volumes")))
+      .then(change(Set("graph", "other")))
       .then(freeze)
-      .then(change(Set("volumes")))
+      .then(change(Set("other")))
       .then(written)
-      .then(list("volumes"))
+      .then(list("other"))
       .then(list("graph"))
       .then(name)
       .then(lose)
@@ -426,15 +426,15 @@ module two {
 
   /// The log keeps what the keys' checkpoint does not hold.
   run theLogKeepsWhatIsNotCheckpointedTest =
-    half.then(list("volumes")).then(trim).fail()
+    half.then(list("other")).then(trim).fail()
 
   /// Two checkpoints, one after the other, and power that goes in the second.
   run theSecondIsTakenBackToTheFirstTest =
     half
-      .then(list("volumes"))
+      .then(list("other"))
       .then(name)
       .then(settle("graph"))
-      .then(settle("volumes"))
+      .then(settle("other"))
       .then(change(Set("graph")))
       .then(freeze)
       .then(written)

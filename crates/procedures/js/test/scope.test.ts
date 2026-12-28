@@ -26,6 +26,7 @@ test("a scope lies as the Rust SDK lays it out", () => {
   assert.deepEqual(one("game").inPlot(t.u8, 7).prefix, one.over(game.inPlot(t.u8, 7)).prefix);
   assert.deepEqual(game.set("s", t.u8).prefix, bytes("\xfe\x01game\0\x01\x01s\0\x01\x11"));
   assert.deepEqual(game.cell("c", t.u8).prefix, bytes("\xfe\x01game\0\x01\x01c\0\x01\x12"));
+  assert.deepEqual(game.volume("v").prefix, bytes("\xfe\x01game\0\x01\x01v\0\x01\x13"));
   assert.deepEqual(game.inPlot(t.u8, 7).prefix, bytes("\xff\x07\0\x01\xfe\x01game\0\x01"));
 });
 

@@ -6,6 +6,7 @@
 import { type KeyType, t, TypedMap, type ValueType } from "@oleaph/data";
 import { TypedCell } from "./cell.ts";
 import { TypedSet } from "./set.ts";
+import { Volume } from "./volume.ts";
 
 /** The first byte of every scope, which no text has. */
 const SCOPE = 0xfe;
@@ -14,7 +15,7 @@ const SCOPE = 0xfe;
 const Step = { name: 1, text: 2, integer: 3, bytes: 4, kind: 5 } as const;
 
 /** What a structure is, of those the SDK has: the byte its keys follow. */
-export const Standard = { map: 0x10, set: 0x11, cell: 0x12 } as const;
+export const Standard = { map: 0x10, set: 0x11, cell: 0x12, volume: 0x13 } as const;
 
 /** What a scope may be split by: text, integers and bytes. */
 export type ScopeKey = string | number | bigint | Uint8Array;
@@ -96,6 +97,11 @@ export class Scope implements Of<Scope> {
   /** The cell `name` of the scope. */
   cell<V>(name: string, type: ValueType<V>): TypedCell<V> {
     return new TypedCell(this.scope(name), type);
+  }
+
+  /** The volume `name` of the scope. */
+  volume(name: string): Volume {
+    return new Volume(this.scope(name));
   }
 
   /** @internal The keys of the structure `standard` over the scope. */

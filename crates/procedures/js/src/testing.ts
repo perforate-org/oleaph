@@ -19,8 +19,8 @@
  * });
  * ```
  *
- * It holds keys and values, so maps, sets, cells and what is made of them
- * work. Each write applies at once, also where a call then fails. The graph,
+ * It holds keys and values, so maps, sets, cells, volumes and what is made of
+ * them work. Each write applies at once, also where a call then fails. The graph,
  * search, files and what an app sends are not there, and throw.
  */
 
@@ -29,6 +29,7 @@ import type * as keysHost from "oleaph:db/keys@0.1.0";
 import { registerHooks } from "node:module";
 import { t } from "@oleaph/data";
 import { Reader, Writer } from "@oleaph/data/wire";
+import { forget } from "./pages.ts";
 
 /** What a key holds, and the moment that ends, if it does. */
 interface Held {
@@ -155,6 +156,7 @@ class TestDb {
   clear(): void {
     this.#own.clear();
     this.#shared.clear();
+    forget();
     this.#now = 0n;
   }
 

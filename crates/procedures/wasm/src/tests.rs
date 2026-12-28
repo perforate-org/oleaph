@@ -195,6 +195,28 @@ fn a_cell_holds_one_value_for_each_key() {
 }
 
 #[test]
+fn a_volume_is_read_and_written_at_any_byte() {
+    let mut state = KvState::default();
+    let mut version = 0;
+    let mut volume = |args: &[&str]| {
+        version += 1;
+        told(&mut state, (version, 0), call("volume", &[""], args))
+    };
+    assert_eq!(volume(&["4093", "abcdef", "4095"]), "cdef\0\0");
+    assert_eq!(
+        volume(&["0", "xy", "4094"]),
+        "bc",
+        "what a call before wrote"
+    );
+    assert_eq!(volume(&["8190", "xyz", "0"]), "refused: out of bounds");
+    assert_eq!(
+        volume(&["0", "xyz", "4094"]),
+        "bcd",
+        "nothing of it is kept"
+    );
+}
+
+#[test]
 fn a_map_gives_its_ends_and_removes_a_range() {
     let ends = |args: &[&str]| told(&mut KvState::default(), (1, 0), call("ends", &[""], args));
     assert_eq!(ends(&["c", "a", "e", "b", "d"]), "a e true 2 1");

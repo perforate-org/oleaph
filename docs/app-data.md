@@ -8,6 +8,7 @@ name and the types of what it holds, and reads and writes it like a collection o
 | [`Map`](#map) | values by key, in key order | users by id |
 | [`Set`](#set) | things, each once and in order | who liked a post |
 | [`Cell`](#cell) | one value | settings, or a counter |
+| [`Volume`](#volume) | bytes you lay out yourself | the file of a library |
 | [your own](#a-type-of-your-own) | what you build of these | a ranking |
 | [graph](queries.md) | nodes, edges and their properties | who follows whom |
 
@@ -123,6 +124,46 @@ views.of(&page).add(update, 1)?;
 Each `set` writes the whole value, so keep it small, 64 KiB at most as a guide. Put a long list in
 a map, one entry for each item.
 
+## Volume
+
+Most apps need no volume. It is for a data structure that maps do not make well, or for a library
+that keeps its data in a file. It works like the memory of a Wasm module: pages of 4 KiB, zeros at
+first, read and written at any byte.
+
+```ts
+const text = defineVolume("text");
+
+if (text.size === 0) text.grow(1); // in pages
+text.write(100, new TextEncoder().encode("hello"));
+text.read(100, 5);
+```
+
+```rust
+let text = Volume::named("text");
+
+if text.size(update)? == 0 {
+    text.grow(update, 1)?;
+}
+text.write(update, 100, b"hello")?;
+let mut hello = [0; 5];
+text.read(update, 100, &mut hello)?;
+```
+
+| JavaScript | Rust | Does |
+| --- | --- | --- |
+| `size` | `size` | how many pages there are |
+| `grow(pages)` | `grow` | adds pages of zeros at the end, and returns how many there were |
+| `read(offset, length)` | `read` | reads bytes, across pages too |
+| `write(offset, bytes)` | `write` | writes bytes, across pages too |
+| `dropBefore(page)` | `drop_before` | frees the pages before one; the others keep their places |
+
+A read or a write past the end fails: `RangeError`, or `Error::OutOfBounds` in Rust.
+
+- A page is read from the database once in a call, so reading it again costs little.
+- The database keeps a page up to its last byte that is not zero. A page of zeros takes no space.
+- A volume may be larger than one shard. What a call must do on one shard goes in one plot:
+  `text.inPlot(…)`, `in_plot` in Rust.
+
 ## A type of your own
 
 When two maps must always change together, make them one type. This ranking keeps the score of each
@@ -152,8 +193,8 @@ In Rust, implement [`Structure`](../crates/procedures/guest/src/kept/scope.rs), 
 has the same example.
 
 `scope` is a place of its own for the type's data. Two types never share a key, whatever they are
-called. `scope.set` and `scope.cell` declare the other parts, and `t.empty` is the value of a map
-whose keys say it all.
+called. `scope.set`, `scope.cell` and `scope.volume` declare the other parts, and `t.empty` is the
+value of a map whose keys say it all.
 
 The first argument, `"ranking"`, is part of where the data lies. Change it when the parts come to
 mean something else, and the new type starts empty.
@@ -197,5 +238,5 @@ fn one_likes_a_post_once() {
 }
 ```
 
-It holds maps, sets, cells and your own types. The graph, search, files and what an app sends need
-a node.
+It holds maps, sets, cells, volumes and your own types. The graph, search, files and what an app
+sends need a node.
