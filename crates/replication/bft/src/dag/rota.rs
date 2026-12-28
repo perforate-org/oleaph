@@ -216,16 +216,19 @@ mod tests {
                 let slot = crate::dag::Slot::new(crate::dag::Round::new(round), Rank::TOP);
                 rota.leader(slot).unwrap().get()
             };
-            // Whichever as many members as may be faulty are.
-            for faulty in (0_u64..1 << leading).filter(|set| u64::from(set.count_ones()) == faults)
-            {
+            // Whether of the turns of three rounds from `round` on one has
+            // honest leaders alone, with the members of `faulty` faulty.
+            let led = |faulty: u64, from: u64| {
                 let honest = |round: u64| faulty >> (top(round) - 1) & 1 == 0;
-                for from in 1..=3 * leading {
-                    let mut window = from..from + 3 * (faults + 1);
-                    let led = window.any(|round| (round..round + 3).all(honest));
-                    assert!(led, "{faulty:b} of {leading} from round {from} on");
-                }
-            }
+                let mut window = from..from + 3 * (faults + 1);
+                window.any(|round| (round..round + 3).all(honest))
+            };
+            // Whichever as many members as may be faulty are.
+            let unled = (0_u64..1 << leading)
+                .filter(|set| u64::from(set.count_ones()) == faults)
+                .flat_map(|set| (1..=3 * leading).map(move |round| (set, round)))
+                .find(|&(set, round)| !led(set, round));
+            assert_eq!(unled, None, "of {leading}, the faulty and the round");
         }
     }
 

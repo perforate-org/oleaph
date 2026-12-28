@@ -1465,7 +1465,7 @@ impl Core {
     /// Whether no leader block commits for too long: the last it committed
     /// is of [`STUCK`] rounds before `round` or more. The slots since wait
     /// to be decided, or each was skipped, which commits nothing either.
-    fn stuck(&self, round: Round) -> bool {
+    const fn stuck(&self, round: Round) -> bool {
         self.dag.committed().get().saturating_add(STUCK) <= round.get()
     }
 

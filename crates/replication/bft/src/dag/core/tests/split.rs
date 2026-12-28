@@ -54,7 +54,7 @@ fn a_member_that_decides_no_slot_for_long_waits_until_its_timer_runs_out() {
     };
     let blocks: Vec<&Block> = split.made.iter().collect();
     let held = receive(two, &blocks);
-    assert_eq!(held.timer().map(|wait| wait.round()), Some(last));
+    assert_eq!(held.timer().map(Wait::round), Some(last));
     for core in [one, three, four] {
         assert_eq!(two.round(), last, "no quorum went on yet");
         let _soon = receive(core, &blocks[1..]);
@@ -87,25 +87,53 @@ fn members_that_skip_every_slot_for_long_wait_until_their_timer_runs_out() {
                 .into_iter()
                 .partition(|block| block.header().author() == leader);
             for told in [&soon, &late] {
-                for core in &mut cores {
-                    let mut steps: Vec<Step> =
-                        told.iter().map(|one| receive(core, &[one])).collect();
-                    steps.push(core.handle(Event::Expired(round)));
-                    for step in steps {
-                        made.extend(step.made().to_vec());
-                        skipped += step.decided().len();
-                        assert!(step.committed().is_empty(), "no slot commits");
-                    }
-                }
+                let heard = |core: &mut Core| waited(core, told, round);
+                let steps: Vec<Step> = cores.iter_mut().flat_map(heard).collect();
+                assert!(
+                    steps.iter().all(|step| step.committed().is_empty()),
+                    "no slot commits"
+                );
+                made.extend(steps.iter().flat_map(Step::made).cloned());
+                skipped += slots(&steps);
             }
             assert_eq!(made.len(), 4, "each made its block after {round:?}");
         }
-        assert!(skipped >= usize::try_from(rounds - 4).unwrap() * 4, "{skipped} are skipped");
-        let mut told = made.iter().map(|one| receive(&mut cores[1], &[one]));
-        told.any(|step| !step.made().is_empty())
+        assert!(
+            skipped >= usize::try_from(rounds - 4).unwrap() * 4,
+            "{skipped} are skipped"
+        );
+        let steps = in_turn(&mut cores[1], &made);
+        steps.iter().any(|step| !step.made().is_empty())
     };
     assert!(goes_on(15), "it holds the leader's block");
-    assert!(!goes_on(16), "but it waits, once none committed for 16 rounds");
+    assert!(
+        !goes_on(16),
+        "but it waits, once none committed for 16 rounds"
+    );
+}
+
+/// What `core` does as each of `blocks` comes to it, one after another.
+fn in_turn<'a>(core: &mut Core, blocks: impl IntoIterator<Item = &'a Block>) -> Vec<Step> {
+    blocks
+        .into_iter()
+        .map(|block| receive(core, &[block]))
+        .collect()
+}
+
+/// The same, and then its timer for `round` runs out.
+fn waited<'a>(
+    core: &mut Core,
+    blocks: impl IntoIterator<Item = &'a Block>,
+    round: Round,
+) -> Vec<Step> {
+    let mut steps = in_turn(core, blocks);
+    steps.push(core.handle(Event::Expired(round)));
+    steps
+}
+
+/// How many slots `steps` decide.
+fn slots(steps: &[Step]) -> usize {
+    steps.iter().map(|step| step.decided().len()).sum()
 }
 
 /// Four members, which hear the blocks of the first late but for the
@@ -141,22 +169,20 @@ impl Split {
             let (late, soon): (Vec<Block>, Vec<Block>) = last
                 .into_iter()
                 .partition(|block| block.header().author() == NodeId::new(1));
+            // What member 2 did.
+            let mut seen = Vec::new();
             for core in &mut self.cores {
                 let near = core.node() == NodeId::new(2);
                 let told = soon.iter().chain(late.iter().filter(|_| near));
-                let told: Vec<&Block> = told.collect();
-                let mut steps: Vec<Step> = told.iter().map(|one| receive(core, &[one])).collect();
-                if near {
-                    self.waited.extend(steps.last().and_then(Step::timer));
-                }
-                steps.push(core.handle(Event::Expired(round)));
-                for step in steps {
-                    self.made.extend(step.made().to_vec());
-                    if near {
-                        self.decided += step.decided().len();
-                    }
-                }
+                let steps = waited(core, told, round);
+                self.made.extend(steps.iter().flat_map(Step::made).cloned());
+                seen.extend(steps.into_iter().filter(|_| near));
             }
+            let [heard @ .., _expired] = &seen[..] else {
+                panic!("member 2 hears of each round");
+            };
+            self.waited.extend(heard.last().and_then(Step::timer));
+            self.decided = self.decided.strict_add(slots(&seen));
             // They come in the end.
             for core in &mut self.cores {
                 let step = receive(core, &late.iter().collect::<Vec<_>>());

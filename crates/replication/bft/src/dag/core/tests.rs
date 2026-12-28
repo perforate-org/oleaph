@@ -742,8 +742,8 @@ fn a_member_asks_for_every_block_it_lacks_that_a_new_one_refers_to() {
     let first = made(&network, 1, 1);
     let third = made(&network, 1, 3);
     let of_another = |cited: &&Cited| cited.round().get() == 2 && cited.author().get() != 1;
-    let swept = third.cited().iter().find(of_another).unwrap();
-    let second = made(&network, swept.author().get(), 2);
+    let of_second = third.cited().iter().find(of_another).unwrap();
+    let second = made(&network, of_second.author().get(), 2);
     let lacked = |block: &Block, held: &[&Block]| -> BTreeSet<Cited> {
         block
             .cited()
@@ -1541,9 +1541,9 @@ fn a_block_waits_for_its_authors_last_until_a_later_leader_block_is_committed() 
     assert!(new.block(early.header().id()).is_none());
     // It starts again with the blocks it took in, that one too: it
     // finds the leader blocks committed again first.
-    let own = new.made(new.node(), new.round());
-    let own = own.filter_map(|(id, _)| new.block(id).cloned());
-    let kept = held.iter().cloned().chain([again.clone()]).chain(own);
+    let last = new.made(new.node(), new.round());
+    let last = last.filter_map(|(id, _)| new.block(id).cloned());
+    let kept = held.iter().cloned().chain([again.clone()]).chain(last);
     let back = Core::recover(shallow(1), kept, []);
     assert!(back.block(again.header().id()).is_some());
     assert_eq!(back.round(), new.round());
@@ -1792,7 +1792,7 @@ fn a_member_that_let_old_blocks_go_starts_again_where_its_node_holds_the_state()
         // Two commands may share a height.
         assert!((6..=8).contains(&run.len()), "seed {seed}: {run:?}");
         assert!(run.iter().copied().eq((1..).take(run.len())), "{run:?}");
-        assert_eq!(again.ran.last().map(|run| run[0]), Some(8), "seed {seed}");
+        assert_eq!(again.ran.last().map(|ran| ran[0]), Some(8), "seed {seed}");
     }
 }
 
