@@ -76,6 +76,16 @@ with `--bft`. Give it those of other `bft` spaces with `--charter <file>`. If th
 will split, also give the charter of the [registry](#the-registry), whose committee proves where
 the parts went.
 
+A node that is no member signs what its clients write with its own key, and hands it to `f + 1`
+members, so that no single one can change it or make up the answer. If the charter has `writer`
+lines, list there what `oleaph key <dir> --caller` prints for that node. When a member stops, the
+writes it held go to another once they take much longer than usual, some 0.1 to 0.4 seconds, and
+do not fail.
+
+A member that starts again first catches up with the others, which takes some seconds under load.
+Until then it counts as one that failed: of four members, stop the next only once it caught up. Its
+`--metrics` page says `oleaph_committee_member_behind{shard="<id>"} 0` from then on.
+
 ## Change the committee
 
 1. A member runs `renew <shard>` in the console. Each member posts its next vote key, and the
