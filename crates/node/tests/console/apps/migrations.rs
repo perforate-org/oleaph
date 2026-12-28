@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use oleaph_data::Map;
 
-use super::apps::{GUEST, committee_of_one, edition_of, http, http_until, on_ledger};
-use super::{Console, ask_for};
+use super::{GUEST, committee_of_one, edition_of, http, http_until, on_ledger};
+use crate::{Console, ask_for};
 
 /// The guest with its `from`, wherever that is, as `to`, of the same length: a
 /// version of it that differs in this alone.

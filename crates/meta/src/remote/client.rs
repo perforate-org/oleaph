@@ -866,8 +866,9 @@ mod tests {
     use std::future::ready;
 
     use futures_util::FutureExt as _;
-    use oleaph_consensus::{NodeId, Replicated as _};
-    use oleaph_storage::{Abort, Digest, Install, TxnId};
+    use oleaph_consensus::{NodeId, Peer, Replicated as _};
+    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_storage::{Abort, Deadline, Digest, Install, TxnId};
 
     use super::{Reported, announce, install, registry, retried, seat};
     use crate::alone::Alone;
@@ -876,7 +877,33 @@ mod tests {
     use crate::keepers::{Keeper, Layouts, Room};
     use crate::registry::ATTEMPTS;
     use crate::space::{Space, SpaceName};
-    use crate::{Announcement, MetaError, Result};
+    use crate::{Absence, Announcement, Away, MetaError, Result};
+
+    #[test]
+    fn a_silent_node_is_away_until_it_is_back() {
+        let meta = Alone::empty();
+        let say = |said| announce(&meta, &said).now_or_never().unwrap().unwrap();
+        let node = NodeId::new(4);
+        let since = Deadline::from_millis(7);
+        let key = SigningKey::from_seed(Algorithm::Ed25519, [4; 32]).verifying_key();
+        let peer = Peer::new(([10, 0, 0, 4], 7000).into(), key);
+        let silence = Absence::new(node, peer.clone(), Away::Silent(since));
+        let draining = Absence::new(node, peer, Away::Draining);
+        assert_eq!(say(Announcement::Away(silence.clone())), Reported::Recorded);
+        assert_eq!(
+            say(Announcement::Away(silence.clone())),
+            Reported::Stale,
+            "again"
+        );
+        let drained = draining.clone();
+        assert_eq!(say(Announcement::Away(draining)), Reported::Recorded);
+        let read = || registry(&meta).now_or_never().unwrap().unwrap();
+        assert_eq!(read().draining(), [node].into());
+        assert!(read().away().eq([&silence, &drained]), "both");
+        assert_eq!(say(Announcement::Back(silence)), Reported::Recorded);
+        assert!(read().away().eq([&drained]), "it answers");
+        assert_eq!(read().draining(), [node].into(), "still");
+    }
 
     #[test]
     fn a_keeper_is_recorded_and_seated_until_it_is_none() {

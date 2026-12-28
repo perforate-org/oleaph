@@ -1,8 +1,9 @@
 # The console in a browser
 
 A node can show its operators what it sees of the cluster: which nodes answer, who leads each
-shard, how far behind the replicas are, and the committees. The page only shows for now. Commands
-are still typed into [the node's console](cluster.md#the-console).
+shard, how far behind the replicas are, the committees, and the apps. It can also
+[link a repository](#link-a-repository) to an app. Other commands are still typed into
+[the node's console](cluster.md#the-console).
 
 ## Open it
 
@@ -37,6 +38,9 @@ it, so there is no password. Signing out has the browser forget the key.
 - **Overview**: whether a space runs, how busy this node is with it, and how programs connect to it.
 - **Committee**: for a BFT space, its members, whether each responds, and how many votes each gave
   in this epoch. How many of them may fail stands above.
+- **Apps**: for a CFT space, its apps. Each has the version that is live, those kept to try or to go
+  back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history: what was
+  published, when, by whom, and from which commit.
 - **Nodes**: every node, the shards it holds and leads, how many entries it lacks, and how full its
   disk is.
 - **Shards**: which keys each shard holds, on which nodes, who leads it, and how busy and large it is.
@@ -45,6 +49,17 @@ The node you opened asks the others how they fare every ten seconds. One that do
 three seconds is shown as "No response", with what it said last and when. A shard may stop when too
 many of its nodes do: "Can still lose" says how many more it bears. A node of another cluster that
 sits on a committee with this one is only asked whether it runs.
+
+## Link a repository
+
+**Link repository**, on the page **Apps** or on that of an app, does what
+[`oleaph link`](apps.md#link-a-repository) does, without a checkout. Fill in the repository's URL, the
+app's name, and the URL at which CI jobs reach the cluster over HTTPS. A field that is left empty
+shows what is taken instead. The page then shows the files to add to the repository. Once they are
+pushed, each push to the branch puts a version, and each pull request an app of its own.
+
+A private repository needs an access token that may read it. The node asks the repository's service
+with it and does not keep it.
 
 ## What it shows of the past
 
@@ -60,6 +75,7 @@ directory, and removes it after a day. A minute in which the node did not run st
   key. Remove the file to shut the browser out at once.
 - An operator reads the state of the whole cluster, but no data that it
   keeps, except the keys at which shards divide.
+- An operator can link a repository to any app, and so decides whose code runs as that app.
 
 Each node has its own operators and asks nobody else about them. The page therefore opens on any
 node that runs, even when the others are gone. It shows when it last heard from each of them.

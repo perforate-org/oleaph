@@ -6,7 +6,7 @@ use std::ops::Bound;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Format, Formats};
 
 use crate::across::Deadline;
@@ -1014,6 +1014,19 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
             return self.stray(start);
         }
         let read = self.holding.count_between(start, end);
+        self.kept(read)
+    }
+
+    fn first_between(
+        &mut self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, Unread> {
+        if !self.may_between(start, end) {
+            return self.stray(start);
+        }
+        let read = self.holding.first_between(order, (start, end), take);
         self.kept(read)
     }
 

@@ -5,11 +5,18 @@ use std::io::{Read as _, Write as _};
 
 use oleaph_storage::{Digest, Edition};
 
-use super::migrations::unchanged;
 use super::{
     ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
     split_ledger,
 };
+
+#[path = "apps/deploying.rs"]
+mod deploying;
+#[path = "apps/migrations.rs"]
+mod migrations;
+
+pub(super) use self::deploying::{answers, built};
+use self::migrations::unchanged;
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.

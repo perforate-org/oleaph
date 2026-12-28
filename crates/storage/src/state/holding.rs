@@ -11,13 +11,14 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use oleaph_codec::Order;
 use oleaph_data::Format;
 use oleaph_graph::Touched;
 
 use self::rewriting::Turn;
 use self::setup::Mark;
 pub use self::trial::{Trials, Tried};
-use super::medium::is_ordered;
+use super::medium::leading;
 use super::standing::{Fate, Lock, Sought};
 use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
@@ -38,7 +39,7 @@ use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::two_phase::Part;
-use crate::command::txn::{KvOp, WriteBatch};
+use crate::command::txn::{KeyRange, KvOp, WriteBatch, is_ordered};
 use crate::group;
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
@@ -103,15 +104,21 @@ impl<M: Keys> Holding for &KvStateOn<M> {
         let Some(from) = after(self, start, end, skip)? else {
             return Ok(Vec::new());
         };
-        self.histories(from.as_ref().map(Vec::as_slice), end)
-            .filter(|record| {
-                record
-                    .as_ref()
-                    .map_or(true, |(_, history)| history.at(self.version).is_some())
-            })
-            .take(usize::try_from(take).unwrap_or(usize::MAX))
-            .map(|record| record.map(|(key, _)| key.into_owned()))
-            .collect()
+        self.first_between(
+            Order::Ascending,
+            (from.as_ref().map(Vec::as_slice), end),
+            take,
+        )
+    }
+
+    fn first_between(
+        &mut self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        let range = KeyRange::new(start, end);
+        leading(&self.keys, (order, range, take), self.version)
     }
 }
 
@@ -155,10 +162,20 @@ impl<M: Keys> Holding for View<'_, M> {
         let Some(from) = after(self, start, end, skip)? else {
             return Ok(Vec::new());
         };
-        self.stored_range(from.as_ref().map(Vec::as_slice), end)
-            .take(usize::try_from(take).unwrap_or(usize::MAX))
-            .map(|record| record.map(|(key, _)| key.into_owned()))
-            .collect()
+        self.first_between(
+            Order::Ascending,
+            (from.as_ref().map(Vec::as_slice), end),
+            take,
+        )
+    }
+
+    fn first_between(
+        &mut self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        self.first_stored(order, (start, end), take)
     }
 }
 

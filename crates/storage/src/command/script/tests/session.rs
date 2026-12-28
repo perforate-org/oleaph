@@ -106,6 +106,23 @@ fn entries_are_the_keys_living_now_as_the_session_left_them() {
 }
 
 #[test]
+fn the_first_keys_are_those_the_session_left() {
+    let mut held = living();
+    let mut session = Session::new(Deadline::from_millis(7), &mut held);
+    let removed = Op::Take { key: b"a".to_vec() };
+    assert!(ran(&mut session, &removed).is_ok());
+    assert!(ran(&mut session, &set("bb", "2")).is_ok());
+    let within = (Bound::Unbounded, Bound::Included(b"bb".as_slice()));
+    let mut first = |order| {
+        let first: Result<_, Infallible> = session.first(order, within, 1);
+        let Ok(first) = first;
+        first
+    };
+    assert_eq!(first(Order::Ascending), [b"b"], "past the one taken");
+    assert_eq!(first(Order::Descending), [b"bb"], "the one written");
+}
+
+#[test]
 fn a_run_of_ops_that_fails_undoes_its_own_writes_and_no_others() {
     let mut held = living();
     let mut session = Session::new(Deadline::ZERO, &mut held);

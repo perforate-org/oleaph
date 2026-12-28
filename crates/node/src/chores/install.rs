@@ -47,7 +47,7 @@ use oleaph_storage::{
 };
 
 use crate::args::archival::moment::Moment;
-use crate::space::KEPT_EVERY;
+use crate::chores::KEPT_EVERY;
 
 /// The meta shard recorded nothing to install in a space.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -164,6 +164,18 @@ pub fn naming(install: &Install, done: &str) -> String {
         return done.to_owned();
     };
     format!("{done}: version {} of {app}", Edition::of(digest))
+}
+
+/// The versions of an app that `kept` says are, a line each, the one it runs
+/// first: `live`, `before` or `tried`, and the version.
+#[must_use]
+pub fn listed(kept: &Editions) -> String {
+    let line = |stage: &str, digest: Digest| format!("{stage} {}", Edition::of(digest));
+    std::iter::once(line("live", kept.live()))
+        .chain(kept.before().iter().map(|digest| line("before", *digest)))
+        .chain(kept.tried().iter().map(|digest| line("tried", *digest)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The changes of the versions of `app` as whoever asked is told.

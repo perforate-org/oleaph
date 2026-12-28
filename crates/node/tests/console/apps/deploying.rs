@@ -8,16 +8,16 @@ use std::process::Command;
 
 use sha2::{Digest as _, Sha256};
 
-use super::apps::{
+use super::migrations::unchanged;
+use super::{
     GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger, peer_of,
 };
-use super::migrations::unchanged;
-use super::objects::{SECRET, keeping, s3};
-use super::{Console, OLEAPH, ask_for, key_of, once};
+use crate::objects::{SECRET, keeping, s3};
+use crate::{Console, OLEAPH, ask_for, key_of, once};
 
 /// Waits, through rounds of the node's `chore`, until the app under the path
 /// `site.1` at `site.0` answers the path `asked.0` with `asked.1`.
-pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
+pub(crate) fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
     let target = format!("{}/{}", site.1, asked.0);
     let mut shown = String::new();
     let answered = console.rounds_until(chore, |_| {
@@ -30,7 +30,7 @@ pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), as
 /// Leaves in `folder` what a build would: the app in the file `app`, and a
 /// script of 4,000 lines which starts with `first`, for the bucket `pages`:
 /// the script's name.
-pub(super) fn built(folder: &Path, app: &str, first: &str) -> String {
+pub(crate) fn built(folder: &Path, app: &str, first: &str) -> String {
     let mut script = format!("{first}\n");
     for line in 0..4000_u32 {
         writeln!(

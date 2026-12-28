@@ -175,16 +175,7 @@ pub(crate) fn entries(
         return Ok(Err(Refusal::Undeclared));
     }
     let most = u64::from(within.limit);
-    let mut keys = match order {
-        Order::Ascending => session.keys(start, end, 0, most)?,
-        Order::Descending => {
-            let before = session.count(start, end)?.saturating_sub(most);
-            session.keys(start, end, before, most)?
-        }
-    };
-    if order == Order::Descending {
-        keys.reverse();
-    }
+    let keys = session.first(order, (start, end), most)?;
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
         if let Some(value) = session.value(&key)? {
