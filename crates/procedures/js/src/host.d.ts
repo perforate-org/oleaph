@@ -163,5 +163,6 @@ declare module "oleaph:db/outcalls@0.1.0" {
   }
   export function send(request: Request): void;
   export function sendMessage(message: Message): void;
+  export function callDaemon(daemon: string, request: Request): void;
   export function schedule(timer: Timer): void;
 }

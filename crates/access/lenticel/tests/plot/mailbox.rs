@@ -51,7 +51,18 @@ fn letter(id: MailId) -> Letter {
     Letter::new(id, b"home".to_vec(), &request)
 }
 
-impl Cluster {
+/// What the tests do with the mailboxes of a cluster.
+trait Mailed {
+    fn mailbox(&self, daemon: &str) -> OleaphMailbox<OneShard>;
+
+    /// Brings `mails` to the daemon `bot`.
+    fn bring(&self, mails: &[MailId]);
+
+    /// What came of the mail `id` to `bot`.
+    fn came_of(&self, id: MailId) -> Option<Result<Response, Unanswered>>;
+}
+
+impl Mailed for Cluster {
     fn mailbox(&self, daemon: &str) -> OleaphMailbox<OneShard> {
         let daemon: DaemonName = daemon.parse().unwrap();
         OleaphMailbox::new(Arc::clone(&self.shard), SpaceId::DEFAULT, &daemon)
@@ -71,14 +82,14 @@ impl Cluster {
 }
 
 /// A runner of the daemon.
-struct Runner {
+pub(super) struct Runner {
     plot: OleaphPlot<OneShard>,
     generation: Generation,
     position: InputPos,
 }
 
 impl Runner {
-    fn new(cluster: &Cluster) -> Self {
+    pub(super) fn new(cluster: &Cluster) -> Self {
         let mut plot = cluster.plot("bot");
         let claimed = plot.claim().unwrap();
         Self {
@@ -88,11 +99,11 @@ impl Runner {
         }
     }
 
-    fn next(&mut self) -> Option<Job> {
+    pub(super) fn next(&mut self) -> Option<Job> {
         self.plot.next_job(self.generation).unwrap()
     }
 
-    fn begin(&mut self) -> Job {
+    pub(super) fn begin(&mut self) -> Job {
         let job = self.next().unwrap();
         let trigger = TurnTrigger::Job(job.id().clone());
         let opened = self.plot.open_turn(self.generation, self.position, trigger);
@@ -101,7 +112,7 @@ impl Runner {
     }
 
     /// Ends the turn that is at `job`, whose program stored that it ran.
-    fn end(&mut self, job: &Job, end: &JobEnd) -> Result<(), PlotError> {
+    pub(super) fn end(&mut self, job: &Job, end: &JobEnd) -> Result<(), PlotError> {
         let next = InputPos::new(self.position.get().saturating_add(1));
         let advance = CursorAdvance::try_new(self.position, next)?;
         let turn = TurnId::after(self.position).map_err(|_| PlotError::GenerationOverflow)?;
@@ -122,7 +133,7 @@ fn reply(body: &[u8]) -> JobEnd {
 }
 
 /// Which request `job` is.
-fn path(job: &Job) -> JobRequest {
+pub(super) fn path(job: &Job) -> JobRequest {
     JobRequest::decode(job.payload()).unwrap()
 }
 

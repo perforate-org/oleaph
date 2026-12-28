@@ -171,6 +171,16 @@ impl Mail {
         &self.request
     }
 
+    /// How many bytes its request takes: [`LARGEST`] at most, or a host
+    /// does not send it.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        let headers = self.request.headers().iter();
+        let headers = headers.map(|(name, value)| name.len().saturating_add(value.len()));
+        let ends = [self.request.url().len(), self.request.body().len()];
+        headers.chain(ends).fold(0, usize::saturating_add)
+    }
+
     /// How its shard keeps it, if one does.
     #[must_use]
     pub const fn posted(&self) -> Option<Posted> {

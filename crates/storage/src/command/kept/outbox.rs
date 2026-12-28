@@ -53,7 +53,7 @@ impl Load {
     fn of(outcall: &Outcall) -> Self {
         outcall.mail().map_or_else(Self::default, |mail| Self {
             mails: 1,
-            bytes: mail.request().body().len(),
+            bytes: mail.size(),
         })
     }
 
@@ -156,13 +156,13 @@ impl Outbox {
     /// Whether the first key of the handler of any is in `span`.
     pub(crate) fn is_from(&self, span: &Span) -> bool {
         let mut awaited = self.awaited.iter();
-        awaited.any(|(_, sent)| span.contains(&home(sent)))
+        awaited.any(|(_, sent)| span.contains(&Call::awaited_at(sent)))
     }
 
     /// What the half of a split from `at` on keeps, which this one then does
     /// not: the outcalls whose handlers' first keys lie there.
     pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
-        let leaves = |_, sent: &Sent| home(sent).as_slice() >= at;
+        let leaves = |_, sent: &Sent| Call::awaited_at(sent).as_slice() >= at;
         let moved: Sharing<_, _> = self.awaited.take(leaves).into_iter().collect();
         let load = load(&moved);
         self.load = self.load.without(load);
@@ -247,11 +247,6 @@ impl Outbox {
             load,
         })
     }
-}
-
-/// The first key of the handler that takes the answer to `sent`.
-fn home(sent: &Sent) -> Vec<u8> {
-    Call::handling(sent).home()
 }
 
 /// How much of `awaited` is mails.

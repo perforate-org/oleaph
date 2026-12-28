@@ -19,7 +19,7 @@ import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
 import { hosted } from "./build.ts";
 import { asking } from "./refused.ts";
 import type { Said } from "./socket.ts";
-import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
+import { type DaemonRequest, handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
 export { forCaller, gql, GraphError, sql } from "./gql.ts";
 export * as graph from "./graph.ts";
@@ -175,6 +175,34 @@ export function callOut(request: Request): void {
       headers: request.headers ?? [],
       body: request.body ?? new Uint8Array(),
       limit: request.limit,
+    }),
+  );
+}
+
+/** The most bytes a daemon's program may answer, unless the request says less. */
+const LARGEST_ANSWER = 1 << 20;
+
+/**
+ * Asks `request` of the program of `daemon` once the call applies:
+ *
+ * ```ts
+ * db.callDaemon("support-bot", { method: "post", path: "/digest", body, handler: "digested" });
+ * ```
+ *
+ * The program gets it as an HTTP request, also when it runs only later, up to
+ * four days, and its response goes to the handler (see `answer`). What it
+ * stores in the space as it handles the request, it stores once, however often
+ * it starts over.
+ */
+export function callDaemon(daemon: string, request: DaemonRequest): void {
+  asking(() =>
+    outcalls.callDaemon(daemon, {
+      ...handled(request),
+      method: request.method ?? "get",
+      url: request.path,
+      headers: request.headers ?? [],
+      body: request.body ?? new Uint8Array(),
+      limit: request.limit ?? LARGEST_ANSWER,
     }),
   );
 }

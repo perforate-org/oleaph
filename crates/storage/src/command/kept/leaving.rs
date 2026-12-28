@@ -81,7 +81,8 @@ impl Leaving {
     /// call, whatever it does there.
     pub fn homes(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
         let home = self.stays_home().then(|| self.home.clone());
-        home.into_iter().chain(self.sent.iter().map(handled_at))
+        home.into_iter()
+            .chain(self.sent.iter().map(Call::awaited_at))
     }
 
     /// What of it a shard that holds `held` keeps.
@@ -94,7 +95,7 @@ impl Leaving {
         };
         let sent = self.sent.iter().cloned();
         here.sent = sent
-            .filter(|sent| held.contains(&handled_at(sent)))
+            .filter(|sent| held.contains(&Call::awaited_at(sent)))
             .collect();
         here
     }
@@ -123,7 +124,7 @@ impl Leaving {
     /// handler's first key.
     pub(super) fn into_parts(self) -> (Option<Once>, Vec<Published>, Vec<Homed>) {
         let sent = self.sent.into_iter();
-        let sent = sent.map(|sent| (handled_at(&sent), sent));
+        let sent = sent.map(|sent| (Call::awaited_at(&sent), sent));
         (self.ran, self.published, sent.collect())
     }
 
@@ -170,11 +171,6 @@ impl Leaving {
     }
 }
 
-/// The first key of the handler that takes the answer to `sent`.
-fn handled_at(sent: &Sent) -> Vec<u8> {
-    Call::handling(sent).home()
-}
-
 /// Whether a call of `app` that asked for `asked` leaves each outcall on the
 /// shard that holds `keys`, its handler's first among them, if it runs on
 /// one: a call that does not runs again
@@ -182,7 +178,7 @@ fn handled_at(sent: &Sent) -> Vec<u8> {
 pub(crate) fn stays(app: &AppName, asked: &Asked, keys: Option<&Spans>) -> bool {
     let holds = |key: Vec<u8>| keys.is_none_or(|keys| keys.contains(&key));
     let mut sent = asked.outcalls().iter();
-    sent.all(|outcall| holds(handled_at(&Sent::new(app.clone(), outcall.clone()))))
+    sent.all(|outcall| holds(Call::awaited_at(&Sent::new(app.clone(), outcall.clone()))))
 }
 
 /// Appends `count u32`.

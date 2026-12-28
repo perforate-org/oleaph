@@ -34,6 +34,7 @@ use proptest::prelude::*;
 use tokio::runtime::Runtime;
 
 mod apps;
+mod courier;
 mod mailbox;
 mod redis;
 
