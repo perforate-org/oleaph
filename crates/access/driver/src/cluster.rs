@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use oleaph_crypto::KeyPurpose;
-use oleaph_join::{Entry, peer, resolve, secret};
+use oleaph_join::secret::SecretFile;
+use oleaph_join::{Entry, peer, resolve};
 use oleaph_meta::SpaceName;
 
 use crate::failure::{Code, Failure};
@@ -16,7 +17,8 @@ use crate::space::Space;
 ///
 /// When the secret can be neither read nor made.
 pub fn client_key(dir: &Path) -> Result<String, Failure> {
-    secret::load_or_create(dir)
+    SecretFile::of_node(dir)
+        .load_or_create()
         .map(|(secret, _)| secret.public_key(KeyPurpose::Transport).to_string())
         .map_err(|error| Failure::new(Code::Io, &error))
 }

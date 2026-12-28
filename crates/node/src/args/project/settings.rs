@@ -12,7 +12,7 @@ use oleaph_rollout::Plan;
 use oleaph_storage::AppName;
 use serde::{Deserialize, Deserializer, de};
 
-use crate::args::installation::job::{Doing, Job, Origin};
+use crate::args::project::job::{Doing, Job, Origin};
 
 /// The settings could not be told from the file.
 #[derive(Debug, thiserror::Error)]
@@ -186,7 +186,7 @@ mod tests {
     use oleaph_storage::AppName;
 
     use super::{Settings, Unsettled};
-    use crate::args::installation::job::{Doing, Job};
+    use crate::args::project::job::{Doing, Job};
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
 
