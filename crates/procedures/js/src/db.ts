@@ -12,12 +12,12 @@ import * as callerHost from "oleaph:db/caller@0.1.0";
 import * as channelsHost from "oleaph:db/channels@0.1.0";
 import * as clockHost from "oleaph:db/clock@0.1.0";
 import * as outcallsHost from "oleaph:db/outcalls@0.1.0";
-import * as formatsHost from "oleaph:db/formats@0.1.0";
 import * as keysHost from "oleaph:db/keys@0.1.0";
 import * as sharedHost from "oleaph:db/shared@0.1.0";
 
 import { type RangeOptions, readLimit, type TypedMap, type ValueLayout } from "@oleaph/data";
 import { hosted } from "./build.ts";
+import { writing } from "./data.ts";
 import { isChanged, keptOf } from "./formats.ts";
 import { asking, Refused } from "./refused.ts";
 import type { Said } from "./socket.ts";
@@ -32,7 +32,6 @@ export { type Hit, search, type SearchOptions } from "./search.ts";
 const callers = hosted(callerHost);
 const channels = hosted(channelsHost);
 const clock = hosted(clockHost);
-const formats = hosted(formatsHost);
 const outcalls = hosted(outcallsHost);
 const own = hosted(keysHost);
 const granted = hosted(sharedHost);
@@ -57,15 +56,6 @@ export function shared<K, V>(map: TypedMap<K, V>): Shared<K, V> {
 /** A map in the app's area, or one the space grants it. */
 export type Placed<K, V> = TypedMap<K, V> | Shared<K, V>;
 
-/** The format the app is to write: each call has an instance of its own. */
-let writing: number | undefined;
-
-/** The number of the format that the app is to write. */
-function asked(): number {
-  writing ??= asking(() => formats.writing()) ?? Infinity;
-  return writing;
-}
-
 /** Where a map lies, and how it keeps its values there. */
 function place<K, V>(placed: Placed<K, V>): [TypedMap<K, V>, typeof own, ValueLayout<V>] {
   if (placed instanceof Shared) {
@@ -73,7 +63,7 @@ function place<K, V>(placed: Placed<K, V>): [TypedMap<K, V>, typeof own, ValueLa
     // values say no format.
     return [placed.map, granted, placed.map.value];
   }
-  return [placed, own, keptOf(placed, asked)];
+  return [placed, own, keptOf(placed, writing)];
 }
 
 /** Who made a call. */

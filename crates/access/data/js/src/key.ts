@@ -45,6 +45,11 @@ export class Reader {
     return before;
   }
 
+  /** The bytes that are left. */
+  rest(): Uint8Array {
+    return this.#bytes.subarray(this.#at);
+  }
+
   /** Whether every byte was read. */
   get done(): boolean {
     return this.#at === this.#bytes.length;
@@ -112,7 +117,7 @@ function putUnended(bytes: Uint8Array, out: Writer): void {
 }
 
 /** Reads what {@link putEscaped} laid out: a view of the key, unless it holds a zero. */
-function readEscaped(reader: Reader): Uint8Array {
+export function readEscaped(reader: Reader): Uint8Array {
   let read: Writer | undefined;
   for (;;) {
     const run = reader.until(ZERO);

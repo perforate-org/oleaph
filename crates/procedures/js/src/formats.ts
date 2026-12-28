@@ -24,12 +24,10 @@
  * the change that made it: see `oleaph-data`'s `Format`.
  */
 
-import { DecodeError, type JsonValue, mark, split, type TypedMap, type ValueLayout, type ValueType } from "@oleaph/data";
-
-import { type Setup, setUpBy } from "./setup.ts";
+import { DecodeError, mark, split, type TypedMap, type ValueLayout, type ValueType } from "@oleaph/data";
 
 /** The format from before every change. */
-const FIRST = 1;
+export const FIRST = 1;
 
 /** How a change makes a value of the format from before a new one. */
 export type Changes<Before, After> = {
@@ -44,99 +42,40 @@ export type Changes<Before, After> = {
   from?: ValueType<Before>;
 };
 
-/** One of an app's migrations: a change of the values of a map. */
-export class Change {
-  readonly name: string;
-  readonly map: TypedMap<never, unknown>;
-  readonly how: Changes<unknown, unknown> | undefined;
-
-  constructor(map: TypedMap<never, unknown>, how: Changes<unknown, unknown> | undefined) {
-    this.name = nameOf(map);
-    this.map = map;
-    this.how = how;
-  }
-}
-
-/** Gives the values of `map` another format. */
-export function change<K, V, Before, After = V>(map: TypedMap<K, V>, how: Changes<Before, After>): Change {
-  return new Change(map as TypedMap<never, unknown>, how as Changes<unknown, unknown>);
-}
-
-/**
- * What is left of a {@link change} of `map` once no value from before it is:
- * how to read those can go, and the number stays.
- */
-export function settled<K, V>(map: TypedMap<K, V>): Change {
-  return new Change(map as TypedMap<never, unknown>, undefined);
-}
-
-/** What an app says of its data. */
-export type Data<Config = JsonValue | undefined> = {
-  /**
-   * Runs once, as the app is installed in a space for the first time and
-   * before it takes a call: writes the values that it starts with, say.
-   */
-  setup?: Setup<Config>;
-  /** The changes of its format, numbered from 2 on without a gap. */
-  migrations?: Readonly<Record<number, Change>>;
+/** A change of the values of a map, and the format that it made. */
+export type Step = {
+  readonly format: number;
+  readonly layout: ValueLayout<unknown>;
+  /** What became of the values: the same ones, or, where nothing from before is left, no one knows. */
+  readonly how: Changes<unknown, unknown> | "same" | "settled";
 };
-
-/** A change, and the format that it made. */
-type Numbered = { format: number; layout: ValueLayout<unknown>; how: Changes<unknown, unknown> | undefined };
 
 /** The changes of each map that has any, by its name, the first one first. */
 const changed = new Map<string, Changed<unknown>>();
-
-/** Whether the app said what its data is. */
-let defined = false;
 
 function nameOf<K, V>(map: TypedMap<K, V>): string {
   return String.fromCharCode(...map.name);
 }
 
-/**
- * Says what the app's data is. Do so once, while the app loads, where every
- * call finds it.
- */
-export function defineData<Config = JsonValue | undefined>({ setup, migrations = {} }: Data<Config>): void {
-  if (defined) {
-    throw new Error("defineData: the app's data is defined already");
-  }
-  const each = Object.entries(migrations).map(([number, change]) => [Number(number), change] as const);
-  const byMap = new Map<string, Numbered[]>();
-  for (const [at, [format, { name, map, how }]] of each.sort(([left], [right]) => left - right).entries()) {
-    if (format !== FIRST + 1 + at) {
-      throw new Error(`defineData: there is no migration ${FIRST + 1 + at}: they are numbered from 2 on, and each stays`);
-    }
-    if (name === "") {
-      throw new Error("defineData: the map of every key has no format to change");
-    }
-    const steps = byMap.get(name) ?? [];
-    steps.push({ format, layout: map.value, how });
-    byMap.set(name, steps);
-  }
-  for (const [name, steps] of byMap) {
-    changed.set(name, new Changed(steps));
-  }
-  if (setup !== undefined) {
-    setUpBy(setup);
-  }
-  defined = true;
+/** Keeps the values of `map` in the formats that `steps` made, the first one first. */
+export function stepsOf(map: TypedMap<never, unknown>, steps: Step[]): void {
+  changed.set(nameOf(map), new Changed(steps));
 }
 
 /** The values of a map that changed. */
 class Changed<V> {
-  readonly #steps: Numbered[];
+  readonly #steps: Step[];
 
-  constructor(steps: Numbered[]) {
+  constructor(steps: Step[]) {
     this.#steps = steps;
   }
 
   /** How the values lie that the step `at` made, or none for -1. */
   #layout(at: number): ValueLayout<unknown> {
-    // The step after knows what it changes; the newest are of the map's type.
-    const from = this.#steps[at + 1]?.how?.from;
-    return from?.value ?? (this.#steps.at(-1) as Numbered).layout;
+    // The change after knows what it changes; the newest are of the map's type.
+    const next = this.#steps.slice(at + 1).find(({ how }) => how !== "same")?.how;
+    const from = typeof next === "object" ? next.from : undefined;
+    return from?.value ?? (this.#steps.at(-1) as Step).layout;
   }
 
   /** Which step made what is written as the app writes `format`: -1 for none. */
@@ -148,18 +87,21 @@ class Changed<V> {
     const [format, bytes] = split(kept);
     const at = this.#at(format);
     const steps = this.#steps.slice(at + 1);
-    if (format !== (this.#steps[at]?.format ?? FIRST) || steps.some(({ how }) => how === undefined)) {
+    if (format !== (this.#steps[at]?.format ?? FIRST) || steps.some(({ how }) => how === "settled")) {
       throw new DecodeError(`the map does not know format ${format}`);
     }
-    const value = steps.reduce((value, { how }) => how?.up(value), this.#layout(at).fromBytes(bytes));
-    return value as V;
+    const newer = (value: unknown, { how }: Step) => (typeof how === "object" ? how.up(value) : value);
+    return steps.reduce(newer, this.#layout(at).fromBytes(bytes)) as V;
   }
 
   /** The bytes that keep `value` while the app writes `writing`. */
   toBytes(value: V, writing: number): Uint8Array {
     const at = this.#at(writing);
     const older = this.#steps.slice(at + 1).reduceRight((value: unknown, { how }) => {
-      if (how?.down === undefined) {
+      if (how === "same") {
+        return value;
+      }
+      if (how === "settled" || how.down === undefined) {
         throw new Error(`a change since format ${writing} has no way back`);
       }
       return how.down(value);

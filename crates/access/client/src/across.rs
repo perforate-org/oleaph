@@ -56,7 +56,7 @@ use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue,
     KvOp, Leaving, Lifetime, Limit, Lock, Missing, Outcome, Outline, Part as Piece, PartDigest,
-    Prepare, Primary, Scout, Span, TxnId, Version, Whole, Window, WriteBatch, run_apart,
+    Prepare, Primary, Release, Scout, Span, TxnId, Version, Whole, Window, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
@@ -434,13 +434,13 @@ enum Waits {
     ForNone,
 }
 
-/// The app, at the version of its digest, whose call ran ahead in a
+/// The app, at the version that it ran, whose call ran ahead in a
 /// transaction: each shard checks the parts against the app's area and
 /// grants, and the version it has installed.
 #[derive(Debug)]
 struct Author {
     app: AppName,
-    digest: Digest,
+    release: Release,
     /// What the call leaves on its shards besides its writes.
     left: Leaving,
 }
@@ -449,7 +449,7 @@ impl Author {
     /// `piece`, which the call wrote on `shard`.
     fn sign(&self, piece: Piece, shard: &Shard) -> Piece {
         piece
-            .by(self.app.clone(), self.digest)
+            .by(self.app.clone(), self.release)
             .leaving(self.left.within(shard.keys()))
     }
 }
@@ -747,8 +747,8 @@ impl<S: Shards> Across<'_, S> {
             for home in left.homes() {
                 let _part = self.part(space, &home).await?;
             }
-            if let (Some(app), Some(digest)) = (call.app_name().cloned(), kept.digest()) {
-                self.by = Some(Box::new(Author { app, digest, left }));
+            if let (Some(app), Some(release)) = (call.app_name().cloned(), kept.release()) {
+                self.by = Some(Box::new(Author { app, release, left }));
             }
             return Ok(Ok(reply));
         }

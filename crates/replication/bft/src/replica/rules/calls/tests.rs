@@ -109,7 +109,8 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
 /// having read nothing.
 fn ahead(call: Call) -> Command {
     let made = (SpaceId::DEFAULT, call);
-    let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
+    let release = Digest::component(b"asks").into();
+    let ran = (release, Deadline::from_millis(1));
     let shards = vec![(Span::FULL.into(), Version::new(1))];
     let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
     let primary = Primary::new(SpaceId::DEFAULT, "app/shop/n");

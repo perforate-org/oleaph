@@ -187,7 +187,7 @@ impl Migrations {
 
     /// The same, and `run`, which the change `number` does once for the space:
     /// on the shard that keeps the first of the app's keys, and before the
-    /// changes of a later number.
+    /// changes of a later number there.
     #[must_use]
     pub fn once(mut self, number: u32, run: Run) -> Self {
         self.once.push((Format::new(number), run));

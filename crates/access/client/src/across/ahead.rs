@@ -6,7 +6,7 @@ use futures_util::future::join;
 use oleaph_meta::Assurance;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout,
+    Abort, Access, Ahead, Claim, Command, Deadline, Interpreted, Kept, Primary, Release, Scout,
     Settling, Spans, Version,
 };
 
@@ -67,12 +67,12 @@ pub(crate) async fn run<S: Shards>(
         Err(abort) => return Ok(Err(abort)),
     };
     let written = rehearsal.written().to_vec();
-    let (digest, reply, read) = rehearsal.into_parts();
+    let (release, reply, read) = rehearsal.into_parts();
     let ending = claim(
         coordinator,
         touched,
         (space, call.clone()),
-        (digest, now),
+        (release, now),
         (read, written),
     )
     .await;
@@ -166,7 +166,7 @@ async fn claim<S: Shards>(
     coordinator: Coordinator<'_, S>,
     touched: Vec<Touched>,
     call: (SpaceId, oleaph_storage::Call),
-    ran: (Digest, Deadline),
+    ran: (Release, Deadline),
     (read, written): (Scout, Vec<Vec<u8>>),
 ) -> Ending {
     let space = call.0;
