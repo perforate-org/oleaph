@@ -21,7 +21,7 @@ use super::facts::Facts;
 use super::graph::Graph;
 use super::{Broken, within_bounds};
 use crate::catalog::index::entry::{Shelf, Sought, Stretch};
-use crate::plan::{Hop, Lookup, Slot, Taken};
+use crate::plan::{Hop, Lookup, Slot, Taken, Untold};
 use crate::row::Row;
 use crate::row::element::Element;
 
@@ -158,22 +158,27 @@ impl<T> Told<T> {
 
 /// A row with a vertex in `slot` for each that `lookup` finds for one of
 /// `rows`, and maybe others with `label`.
+/// What becomes of a row that no index tells of is for `untold` to say.
 pub(super) async fn lookup<G: Graph>(
     known: &mut Known<'_, G>,
     (slot, label): (Slot, NodeLabel),
-    lookup: &Lookup,
+    (lookup, untold): (&Lookup, Untold),
     rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let index = &lookup.index;
     let read = |facts: &Facts, entries: &Entries| facts.told(label, index.vertices(entries));
     let told = Told::of(known, lookup, rows, read).await?;
-    let all = if told.each().any(|some| some.is_none()) {
+    let all = if untold == Untold::Everywhere && told.each().any(|some| some.is_none()) {
         vertices(known, Some(label)).await?
     } else {
         Vec::new()
     };
     let mut found = Vec::new();
     for (row, some) in rows.iter().zip(told.each()) {
+        if untold == Untold::Later && some.is_none_or(|some| some.len() > 1) {
+            found.push(row.clone());
+            continue;
+        }
         let some = some.unwrap_or(&all).iter();
         found.extend(some.map(|vertex| row.with([(slot, Element::Node(*vertex))])));
         found = within_bounds(found)?;

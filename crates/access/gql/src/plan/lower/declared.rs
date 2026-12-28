@@ -56,7 +56,8 @@ impl Carrying<'_> {
             if conditions.is_empty() {
                 return None;
             }
-        } else if let Step::Scan(slot, Listed::With(label)) | Step::Lookup(slot, label, _) = &step {
+        } else if let Step::Scan(slot, Listed::With(label)) | Step::Lookup(slot, label, ..) = &step
+        {
             let _is_new = self.carries(*slot, *label);
         } else if let Step::Hop(hop) | Step::Along(hop, _) | Step::Near(hop, _) = &step {
             self.hop(hop);

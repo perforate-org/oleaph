@@ -159,6 +159,14 @@ impl Landing {
             Self::Meet(_) => None,
         }
     }
+
+    /// The place, if something is there.
+    pub(crate) const fn met(self) -> Option<Slot> {
+        match self {
+            Self::Meet(slot) => Some(slot),
+            Self::Fill(_) => None,
+        }
+    }
 }
 
 /// Which way a hop takes edges.
@@ -260,6 +268,10 @@ pub(crate) struct Hop {
     /// The edges that later hops want between the vertex it comes to and
     /// others. It may leave out one that has them not.
     pub closing: Vec<Closing>,
+    /// Where the rows may have the vertex that it is to come to, of all that it
+    /// leads to: no other is kept later. One that has nothing there may be led
+    /// anywhere.
+    pub toward: Option<Slot>,
 }
 
 /// An edge that a hop wants between two vertices, as one of them has it.
@@ -378,6 +390,16 @@ pub(crate) struct Aside {
     pub columns: Vec<(String, Slot)>,
 }
 
+/// What becomes of a row where an index does not tell what it is to find.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Untold {
+    /// It looks at all that there is.
+    Everywhere,
+    /// It goes on without. So does one that is told of several, of which there
+    /// is only one: the others were written to by the same transaction.
+    Later,
+}
+
 /// What becomes of the list that a row holds once there is a row for each of
 /// its entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,7 +439,7 @@ pub(crate) enum Step {
     Seek(Slot, Expr),
     /// A row for each vertex with a label that an index tells of, for each
     /// row.
-    Lookup(Slot, NodeLabel, Lookup),
+    Lookup(Slot, NodeLabel, Lookup, Untold),
     /// A row for each place a hop leads.
     Hop(Hop),
     /// As [`Self::Scan`], where no later step reads which vertex it is: a row
@@ -633,7 +655,7 @@ impl Step {
         match self {
             Self::Filter(all) => all.iter_mut().collect(),
             Self::Seek(_, value) | Self::Let(_, value) => vec![value],
-            Self::Lookup(_, _, lookup)
+            Self::Lookup(_, _, lookup, _)
             | Self::Along(_, lookup)
             | Self::Near(_, lookup)
             | Self::Page(_, lookup, _) => {
@@ -746,7 +768,7 @@ impl Step {
             | Self::Near(hop, _)
             | Self::Page(hop, ..) => {
                 let mut places = vec![hop.from, landed(hop.to)];
-                places.extend(hop.edge.map(landed));
+                places.extend(hop.edge.map(landed).into_iter().chain(hop.toward));
                 if let Reach::Many(walks) = &hop.reach {
                     places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
                 }
