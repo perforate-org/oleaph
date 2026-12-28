@@ -275,6 +275,7 @@ fn failed_key(space: SpaceId, app: &AppName) -> Vec<u8> {
 pub(crate) mod tests {
     use futures_util::FutureExt as _;
     use oleaph_codec::{DecodeError, Reader};
+    use oleaph_consensus::Transaction as _;
     use oleaph_shard::SpaceId;
     use oleaph_storage::{AppName, Config, Install, KvState, Manifest, Start};
     use proptest::prelude::*;
