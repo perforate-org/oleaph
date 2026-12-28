@@ -102,7 +102,7 @@ impl Relation {
         owner: Oid,
         indexes: Company,
         (ties, checks): (Company, i16),
-    ) -> [(&'static str, Value); 30] {
+    ) -> [(&'static str, Value); 29] {
         let (kind, method, replica) = match &self.shape {
             Shape::Table(..) if self.home == Home::Public => ('r', Method::Heap.oid(), 'd'),
             Shape::Table(..) => ('r', Method::Heap.oid(), 'n'),
@@ -139,7 +139,6 @@ impl Relation {
             ("relhasrules", (self.shape == Shape::View).cell()),
             ("relhastriggers", ties.cell()),
             ("relhassubclass", false.cell()),
-            ("relrowsecurity", false.cell()),
             ("relforcerowsecurity", false.cell()),
             ("relispopulated", true.cell()),
             ("relreplident", replica.cell()),

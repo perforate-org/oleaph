@@ -1693,11 +1693,14 @@ fn an_app_on_a_bft_space_hands_messages_and_answers_on_after_a_split() {
     let keeps = (dir.path(), client_dir.path());
     let (mut console, addr, [registry, file]) = registered_committee(keeps);
     let ours = ("apps", client_dir.path(), registry.as_str());
-    for app in ["cart", "shop"] {
+    // Each app has a key more, which says that it was set up.
+    for (app, keys) in [("cart", ["k"].as_slice()), ("shop", &["k", "m"])] {
         assert_eq!(on_ledger(ours, &["install", app, GUEST]), took(app, GUEST));
-        let target = format!("/ledger/{app}/set-get?key=k&arg=v");
-        let set = http(&addr, "POST", &target, "");
-        assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+        for key in keys {
+            let target = format!("/ledger/{app}/set-get?key={key}&arg=v");
+            let set = http(&addr, "POST", &target, "");
+            assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+        }
     }
     split_ledger(&mut console, dir.path(), (&file, "app/shop/k"));
 

@@ -1,0 +1,29 @@
+# Protect a node from crowds and attacks
+
+A node bounds what those who connect to it can take, so that some of them cannot keep the others
+out. These are the limits, and what to set up around them.
+
+## Connections
+
+Redis, PostgreSQL, HTTP, HTTPS, S3, search and console clients connect over TCP. The node takes as
+many of them at once as three quarters of the files it may have open (`ulimit -n`).
+
+- **One address has a share.** An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of
+  those connections: 32 at least and 1,024 at most. One more is closed at once. Change it with
+  `--connections-each <n>`.
+- **A proxy on the same machine has no such limit,** nor has any other connection from there. For a
+  proxy or a NAT on another machine, raise it: all who come through count as one address.
+- **Every port keeps some connections for its own clients**, 64 at most, so a crowd at the HTTPS port
+  leaves room at the console's.
+- **Clients that stand still are let go.** A client has 60 seconds to send the head of a request over
+  HTTPS and 180 over plain HTTP, 60 seconds for each next piece of a request over Redis, and as long
+  to take some of what it is sent. One that is gone without a word is noticed in some three minutes.
+
+## Around the node
+
+- Do not open the Redis port to the internet: it has no passwords and no encryption. Clients that
+  come over a network should reach it by a private one.
+- Keep the console on a private address.
+- An attack that fills the line itself has to be stopped before it reaches the node. Put a service
+  that absorbs such attacks in front of public web ports, and give the traffic between nodes an
+  address of its own that is not published.

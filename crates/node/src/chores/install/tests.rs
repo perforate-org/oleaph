@@ -4,11 +4,11 @@ use futures_util::FutureExt as _;
 use oleaph_meta::{Came, Leaving, Started};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Abort, Allowance, AppName, Bodies, Config, Debut, Destinations, Digest, Editions, Fuel, Heap,
-    Install, Outcome, ReadFuel, Searchable, Start, Version, Writers,
+    Abort, Allowance, AppName, Bodies, Config, Debut, Destinations, Digest, Edition, Editions,
+    Fuel, Heap, Install, Outcome, ReadFuel, Searchable, Start, Version, Writers,
 };
 
-use super::{ERASING, Mark, Shape, Step, Steps, asserted, changes, failure, recounted};
+use super::{ERASING, Mark, Shape, Step, Steps, asserted, changes, failure, naming, recounted};
 
 fn app(name: &str) -> AppName {
     name.parse().unwrap()
@@ -376,4 +376,20 @@ fn a_history_is_told_in_lines_with_the_time_of_day() {
     );
     let none = recounted(&shop, &"".parse().unwrap());
     assert_eq!(none, "ok: shop has no history");
+}
+
+#[test]
+fn whoever_installs_a_version_is_told_which() {
+    let digest = Digest::component(b"a");
+    let switch = Install::Switch {
+        app: app("shop"),
+        digest,
+    };
+    let version = Edition::of(digest);
+    assert_eq!(
+        naming(&switch, "ok"),
+        format!("ok: version {version} of shop")
+    );
+    let removal = Install::Removal(app("shop"));
+    assert_eq!(naming(&removal, "ok"), "ok");
 }

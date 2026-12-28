@@ -943,18 +943,18 @@ impl<R: Reach, T: Time> Client<R, T> {
         }
     }
 
-    /// Finds the Byzantine fault tolerant space of `held`, a shard
+    /// Finds the Byzantine fault tolerant space `space`, of a shard
     /// that no longer holds what this client asked of it, again by the
     /// name this client found it by, so that it routes by the shards that
     /// keep it now; whether it found it again.
     #[cfg(feature = "bft")]
-    async fn found_again(&self, held: &Shard) -> bool {
+    async fn found_again(&self, space: SpaceId) -> bool {
         let name = self
             .known
             .lock()
             .spaces
             .iter()
-            .find(|(_, known)| known.id() == held.space() && known.assurance() == Assurance::Bft)
+            .find(|(_, known)| known.id() == space && known.assurance() == Assurance::Bft)
             .map(|(name, _)| name.clone());
         match name {
             Some(name) => self.learn_named(&name).await.is_some(),
@@ -1602,7 +1602,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.provers.lock().saw(shard, &reply);
         #[cfg(feature = "bft")]
         if let Reply::Misrouted(held) = &reply
-            && self.found_again(held).await
+            && self.found_again(held.space()).await
         {
             return Some(reply);
         }
@@ -1806,6 +1806,19 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     async fn refresh(&self) -> Vec<Shard> {
         let _learned: bool = self.learn().await;
         self.shards()
+    }
+
+    async fn refresh_of(&self, space: SpaceId) -> Vec<Shard> {
+        #[cfg(feature = "bft")]
+        let found = self.found_again(space).await;
+        #[cfg(not(feature = "bft"))]
+        let found = false;
+        if !found {
+            let _learned: bool = self.learn().await;
+        }
+        let mut shards = self.shards();
+        shards.retain(|shard| shard.space() == space);
+        shards
     }
 
     /// A reply that the shard does not hold the key makes the client
