@@ -1881,6 +1881,7 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
 mod owed;
 mod pledges;
 mod renew;
+mod rollouts;
 mod sharing;
 mod split;
 mod stolen;
