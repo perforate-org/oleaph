@@ -1041,6 +1041,11 @@ fn a_bft_shard_is_rewound_against_its_charter() {
         (Path::new("c"), Path::new("d"))
     );
     assert_eq!(rewinding.at(), "1970-01-01T00:00Z".parse().unwrap());
+    assert_eq!(rewinding.shard(), None, "the charter's");
+    let Ok(Invocation::Rewind(beside)) = parse(args(&format!("{line} --shard 93"))) else {
+        panic!("parses");
+    };
+    assert_eq!(beside.shard(), Some(ShardId::new(93)));
     let bucket = "rewind https://h/b/c --archive-keys k --charter c --at 1970-01-01T00:00Z --to d";
     let Ok(Invocation::Rewind(keyed)) = parse(args(bucket)) else {
         panic!("parses");
