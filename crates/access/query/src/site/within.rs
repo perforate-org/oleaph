@@ -21,7 +21,7 @@ use oleaph_storage::group;
 use super::live::{Live, every_partition};
 use super::{Greatest, Pass, Site};
 use crate::catalogs::{Error, kept};
-use crate::numbers::{Counts, Looked, Numbering, key};
+use crate::numbers::{Counts, Looked, Numbering, Onward, key};
 use crate::unanswered::{Broken, Unanswered};
 
 /// The catalog of a transaction that changes it.
@@ -316,13 +316,8 @@ impl<S: Shards> Site for Within<'_, '_, S> {
         Ok(())
     }
 
-    async fn pass(&mut self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
-        self.graph.pass(sequence, number).await
-    }
-
-    async fn restart(&mut self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
-        self.graph.restart(sequence, number);
-        Ok(())
+    async fn go_on(&mut self, sequence: Sequence, onward: Onward) -> Result<(), Unanswered> {
+        self.graph.go_on(sequence, onward).await
     }
 
     async fn forget(&mut self, sequences: Vec<Sequence>) -> Result<(), Unanswered> {
