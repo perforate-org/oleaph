@@ -31,7 +31,7 @@
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
 //! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
-//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] -- <program> [<argument>]...
+//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] [--app <app>]... -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -149,6 +149,9 @@
 //! a Redis server at `<addr>`, port 0 standing for any free one, and its URL
 //! in `REDIS_URL`. What it writes as it handles an event is stored once,
 //! however often it starts over.
+//! `--app` lets the program call an app of the same space, by requests to
+//! `http://<app>.oleaph.internal/`. What it changes there as it handles an
+//! event is changed once, however often it starts over.
 //!
 //! `--charter` names the [charter](oleaph_charter) of a BFT space, or
 //! of the global registry. A client believes a BFT space's committee
@@ -380,7 +383,7 @@
 //! taken back alone, and `--shard` takes back one that was founded beside it,
 //! which has no charter, instead.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -397,7 +400,7 @@ use oleaph_meta::keepers::Keeper;
 use oleaph_raft::Rate;
 use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Reading, ShardId};
-use oleaph_storage::{End, Keeping, Medium, Span};
+use oleaph_storage::{AppName, End, Keeping, Medium, Span};
 
 use crate::args::archival::moment::Moment;
 use crate::args::archival::recovery::{Making, Recovering};
@@ -778,6 +781,7 @@ pub struct Resident {
     daemon: DaemonName,
     platform: Platform,
     redis: Option<SocketAddr>,
+    apps: BTreeSet<AppName>,
     program: String,
     args: Vec<String>,
 }
@@ -806,6 +810,12 @@ impl Resident {
     #[must_use]
     pub const fn redis(&self) -> Option<SocketAddr> {
         self.redis
+    }
+
+    /// The apps of its space that the program calls, each at a host of its
+    /// own.
+    pub fn apps(&self) -> impl Iterator<Item = &AppName> {
+        self.apps.iter()
     }
 
     /// The program, and its arguments.
@@ -1659,6 +1669,7 @@ fn daemon(mut args: impl Iterator<Item = String>) -> Result<Resident, UsageError
     let mut joins = Joins::default();
     let mut given = platform::Given::default();
     let mut redis = None;
+    let mut apps = BTreeSet::new();
     while let Some(arg) = args.next() {
         if joins.take(&arg, &mut args)? == Taken::Taken
             || given.take(&arg, &mut args)? == Taken::Taken
@@ -1671,6 +1682,10 @@ fn daemon(mut args: impl Iterator<Item = String>) -> Result<Resident, UsageError
                 let addr = value("--redis")?;
                 redis = Some(read("--redis", &addr, |addr| addr.parse().ok())?);
             }
+            "--app" => {
+                let app = value("--app")?;
+                let _new = apps.insert(read("--app", &app, |app| app.parse().ok())?);
+            }
             "--" => break,
             _ => return Err(UsageError::Option(arg)),
         }
@@ -1680,6 +1695,7 @@ fn daemon(mut args: impl Iterator<Item = String>) -> Result<Resident, UsageError
         daemon,
         platform: given.platform()?,
         redis,
+        apps,
         program: args.next().ok_or(UsageError::Missing("--"))?,
         args: args.collect(),
     })
