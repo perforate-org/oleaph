@@ -8,7 +8,7 @@
 //! to, and makes one block a round: after its own of the round before,
 //! when it holds a quorum's blocks of that round and the block of each of
 //! its leaders, or has waited for the leaders as long as its timer runs.
-//! While its slots stay undecided for long it waits as long as that in
+//! While nothing it holds commits for long it waits as long as that in
 //! every round, for the committee to fall in step.
 //! What its blocks decide it gives out in order, each slot once.
 //!
