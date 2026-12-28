@@ -133,12 +133,13 @@ mod tests {
         Step::Filter(vec![Expr::Bound(slot(at))])
     }
 
-    /// A hop from `from` to `to`, by an edge that nothing reads.
+    /// A hop from `from` to `to`, by an edge in the place after the ninth
+    /// from there.
     fn hop(from: usize, to: usize, reach: Reach) -> Step {
         Step::Hop(Hop {
             from: slot(from),
             to: Landing::Fill(slot(to)),
-            edge: Some(Landing::Fill(slot(20))),
+            edge: Some(Landing::Fill(slot(to.saturating_add(10)))),
             along: Along::Out,
             taken: Taken::Of(EdgeLabel::new(3)),
             reach,

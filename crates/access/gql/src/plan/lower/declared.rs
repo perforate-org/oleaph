@@ -132,11 +132,20 @@ impl Carrying<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use lara_graph::NodeLabel;
 
     use super::declared;
     use crate::catalog::Catalog;
+    use crate::catalog::index::{End, Phase, Sharing};
+    use crate::catalog::name::Name;
+    use crate::catalog::table::Rows;
+    use crate::catalog::table::rows::told::Told;
+    use crate::catalog::table::tests::done;
+    use crate::parsed::Parsed;
     use crate::plan::expr::{Expr, Labels};
+    use crate::plan::lower::Purpose;
     use crate::plan::{Listed, Slot, Step};
 
     #[test]
@@ -155,5 +164,38 @@ mod tests {
         let other = [&scan, &Step::Filter(vec![labeled(2)])];
         assert_eq!(left(vec![labeled(1), labeled(2)]), format!("{other:?}"));
         assert_eq!(left(vec![labeled(2), labeled(2)]), format!("{other:?}"));
+    }
+
+    #[test]
+    fn a_plan_says_what_it_goes_by_of_the_tables() {
+        let people = "CREATE TABLE person (id INT PRIMARY KEY)";
+        let (catalog, rows) = done(&Catalog::default(), people);
+        let key = catalog.table(rows).unwrap().primary().unwrap().clone();
+        let of = (rows.carriers(), key.by().clone());
+        let (catalog, id) = catalog.index(key.name(), of, Sharing::One).unwrap();
+        let catalog = catalog.advance(id, Phase::Ready).unwrap();
+        let knows = "CREATE EDGE TABLE knows (FROM person TO person)";
+        let (catalog, edges) = done(&catalog, knows);
+        let (Rows::Nodes(person), Rows::Edges(knows)) = (rows, edges) else {
+            panic!("vertices, and edges between them");
+        };
+        let id = catalog.property(&Name::new("id").unwrap()).unwrap();
+        let ends = [End::From, End::To].map(|end| Told::Carried(knows, end, person));
+        for (text, told) in [
+            (
+                "MATCH (p:person) RETURN COUNT(DISTINCT p.id) AS n",
+                vec![Told::Apart(person, id)],
+            ),
+            (
+                "MATCH (a:person)-[:knows]->(b:person) RETURN b.id",
+                ends.to_vec(),
+            ),
+            ("MATCH (p:person) RETURN p.id", vec![]),
+        ] {
+            let parsed = Parsed::gql(text).unwrap();
+            let lowered = parsed.answered(Purpose::Read, &catalog, &BTreeMap::new());
+            let (lowered, _) = lowered.unwrap();
+            assert_eq!(lowered.told, told.into_iter().collect(), "{text}");
+        }
     }
 }

@@ -15,8 +15,9 @@ fn a_table_says_nothing_of_the_moments_before_it() {
     over(405, async |cluster| {
         let asked = Asked(cluster);
         let queries = Queries::new(cluster);
-        // An edge that no table would have, and two with one key.
-        let first = "INSERT (a:person {no: 1})-[:knows]->(:dog {no: 2}), \
+        // An edge that no table would have, to one that nobody can add up, and
+        // two with one key.
+        let first = "INSERT (a:person {no: 1})-[:knows]->(:dog {no: 'two'}), \
                      (a)-[:knows]->(:person {no: 3}), (a)-[:knows]->(:person {no: 3})";
         asked.writes(first).await;
         let then = Snapshot::now(cluster, HERE).moment();

@@ -188,6 +188,7 @@ mod tests {
             let (len, room) = (row.bytes.len(), row.bytes.capacity());
             assert!(room <= len + (len >> 3), "{room} for {len}");
         }
+        assert!(!row.is_empty() && Packed::new().is_empty());
     }
 
     /// A change to a row of byte strings.
