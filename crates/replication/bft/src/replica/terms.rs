@@ -22,6 +22,11 @@
 //! charter names, and one that names none has its apps controlled by no
 //! one.
 //!
+//! Terms of a directory of spaces name the shards that go on in place of its
+//! others, each the [`Heir`] of one that its operators took back to a moment of
+//! its archive: the one that is gone proves nothing of that, so that a quorum of
+//! the directory's own committee says it.
+//!
 //! Terms may follow a registry instead (`Setting::Follow`): from then
 //! on, the peers, spaces and feeds are what the registry lists for
 //! the shard, at the latest version its proofs show
@@ -63,6 +68,7 @@ const FOLLOW: u8 = 4;
 const FEED: u8 = 5;
 const CONTROL: u8 = 6;
 const RELINQUISH: u8 = 7;
+const REPLACE: u8 = 8;
 
 const UNFOLLOWED: u8 = 0;
 const FOLLOWING: u8 = 1;
@@ -194,6 +200,48 @@ enum Proving {
     Proven,
 }
 
+/// A shard that goes on in place of another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heir {
+    shard: ShardId,
+    domain: Domain,
+}
+
+impl Heir {
+    /// The shard `shard`, whose committee signs in `domain`, which names it.
+    /// Whoever says that it is one checked what state it started from.
+    #[must_use]
+    pub const fn new(shard: ShardId, domain: Domain) -> Self {
+        Self { shard, domain }
+    }
+
+    /// The shard.
+    #[must_use]
+    pub const fn shard(self) -> ShardId {
+        self.shard
+    }
+
+    /// The domain its committee signs in.
+    #[must_use]
+    pub const fn domain(self) -> Domain {
+        self.domain
+    }
+
+    /// Writes the shard's id, `u64`, and the domain.
+    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.shard.get().to_le_bytes())?;
+        out.write_all(self.domain.as_bytes())
+    }
+
+    /// Reads what [`Heir::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            shard: ShardId::new(reader.read()?),
+            domain: Domain::new(reader.read()?),
+        })
+    }
+}
+
 /// What a shard decides its parts of transactions across shards on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Terms {
@@ -206,6 +254,8 @@ pub struct Terms {
     feeds: Feeds,
     controllers: BTreeSet<Principal>,
     conveyance: Option<Conveyance>,
+    /// The shard that goes on in place of each that is gone.
+    heirs: BTreeMap<ShardId, Heir>,
 }
 
 /// The registry a shard's terms follow, and the version of it they hold.
@@ -238,7 +288,20 @@ impl Terms {
             feeds: Feeds::none(),
             controllers: BTreeSet::new(),
             conveyance: None,
+            heirs: BTreeMap::new(),
         }
+    }
+
+    /// The shard that goes on in place of `shard`, if one does.
+    #[must_use]
+    pub fn heir(&self, shard: ShardId) -> Option<Heir> {
+        self.heirs.get(&shard).copied()
+    }
+
+    /// Each shard that another goes on in place of, with that one, in id
+    /// order.
+    pub fn heirs(&self) -> impl Iterator<Item = (ShardId, Heir)> {
+        self.heirs.iter().map(|(shard, heir)| (*shard, *heir))
     }
 
     /// Whether `sender` controls the shard's apps: whether it may change
@@ -383,6 +446,9 @@ impl Terms {
             Setting::Relinquish(controller) => {
                 let _held = self.controllers.remove(&controller);
             }
+            Setting::Replace(shard, heir) => {
+                let _before = self.heirs.insert(shard, heir);
+            }
         }
     }
 
@@ -423,12 +489,14 @@ impl Terms {
 
     /// Writes `serial u64 | proving u8 | peers | mixed u32 | space
     /// u32* | following u8 [registry u64 | version u64] | feeds | count u32 |
-    /// controller* | conveying u8 [conveyance]`: proving
+    /// controller* | conveying u8 [conveyance] | count u32 | (shard u64 |
+    /// heir)*`: proving
     /// 0 on word, 1 proven; peers as [`Peers`] encodes them; the
     /// spaces in order; following 0 none, 1 the registry and its
     /// version; the feeds as [`Feeds`] encodes them; each controller, in
     /// order, as [`put_principal`] writes it; conveying 0 nothing, 1 the
-    /// [`Conveyance`].
+    /// [`Conveyance`]; the shards others go on in place of, in id order, each
+    /// with its [`Heir`].
     ///
     /// # Errors
     ///
@@ -458,12 +526,17 @@ impl Terms {
             .iter()
             .try_for_each(|controller| put_principal(out, *controller))?;
         match &self.conveyance {
-            None => out.write_all(&[SETTLED]),
+            None => out.write_all(&[SETTLED])?,
             Some(conveyance) => {
                 out.write_all(&[CONVEYING])?;
-                conveyance.encode(out)
+                conveyance.encode(out)?;
             }
         }
+        put_count(out, self.heirs.len())?;
+        self.heirs.iter().try_for_each(|(shard, heir)| {
+            out.write_all(&shard.get().to_le_bytes())?;
+            heir.encode(out)
+        })
     }
 
     /// Reads what [`Terms::encode`] wrote.
@@ -505,6 +578,17 @@ impl Terms {
             CONVEYING => Some(Conveyance::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
+        let mut heirs = BTreeMap::new();
+        for _ in 0..read_count(reader)? {
+            let shard = ShardId::new(reader.read()?);
+            if heirs
+                .last_key_value()
+                .is_some_and(|(last, _): (&ShardId, _)| *last >= shard)
+            {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = heirs.insert(shard, Heir::decode(reader)?);
+        }
         Ok(Self {
             serial,
             proving,
@@ -514,15 +598,18 @@ impl Terms {
             feeds,
             controllers,
             conveyance,
+            heirs,
         })
     }
 }
 
 /// Shows the serial, how the shard decides, whom it believes and takes
 /// the word of, the registry it follows, who feeds it, who controls its
-/// apps, and what it hands over or takes: `2: proven, peer s41 of sp8, mix
+/// apps, what it hands over or takes, and which shards go on in place of
+/// others: `2: proven, peer s41 of sp8, mix
 /// sp0, follow s0 at 7, feed <operator> from sp3 into <span>, controller
-/// <principal>, convey <span> from s41 at e0 to s42 at e1 until <moment>`.
+/// <principal>, convey <span> from s41 at e0 to s42 at e1 until <moment>,
+/// replace s91 by s94 of <domain>`.
 impl fmt::Display for Terms {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let proving = match self.proving {
@@ -554,7 +641,10 @@ impl fmt::Display for Terms {
             .try_for_each(|controller| write!(f, ", controller {controller}"))?;
         self.conveyance
             .iter()
-            .try_for_each(|conveyance| write!(f, ", convey {conveyance}"))
+            .try_for_each(|conveyance| write!(f, ", convey {conveyance}"))?;
+        self.heirs().try_for_each(|(shard, heir)| {
+            write!(f, ", replace {shard} by {} of {}", heir.shard, heir.domain)
+        })
     }
 }
 
@@ -614,13 +704,18 @@ pub enum Setting {
     /// does, what is installed stays as it is, until the committee names a
     /// controller.
     Relinquish(Principal),
+    /// Have the spaces that share this shard, which the shard keeps a
+    /// directory of, led to its [`Heir`], in place of any other: it started as
+    /// this one was at some moment.
+    Replace(ShardId, Heir),
 }
 
 impl Setting {
     /// Writes a tag, then what it sets: 1 prove; 2 peer, the shard's id
     /// `u64`, its space `u32` and its vouchers; 3 mix, the space
     /// `u32`; 4 follow, the registry's id `u64`; 5 feed, the [`Feed`]; 6
-    /// control and 7 relinquish, the principal.
+    /// control and 7 relinquish, the principal; 8 replace, the shard's id
+    /// `u64` and its [`Heir`].
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Self::Prove => out.write_all(&[PROVE]),
@@ -650,6 +745,11 @@ impl Setting {
                 out.write_all(&[RELINQUISH])?;
                 put_principal(out, *controller)
             }
+            Self::Replace(shard, heir) => {
+                out.write_all(&[REPLACE])?;
+                out.write_all(&shard.get().to_le_bytes())?;
+                heir.encode(out)
+            }
         }
     }
 
@@ -667,6 +767,10 @@ impl Setting {
             FEED => Ok(Self::Feed(Feed::decode(reader)?)),
             CONTROL => Ok(Self::Control(read_principal(reader)?)),
             RELINQUISH => Ok(Self::Relinquish(read_principal(reader)?)),
+            REPLACE => {
+                let shard = ShardId::new(reader.read()?);
+                Ok(Self::Replace(shard, Heir::decode(reader)?))
+            }
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -799,7 +903,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        Amendment, AmendmentCertificate, Following, Granted, Peers, Proving, Setting, Taking, Terms,
+        Amendment, AmendmentCertificate, Following, Granted, Heir, Peers, Proving, Setting, Taking,
+        Terms,
     };
     use crate::committee::{Domain, Vouchers};
     use crate::fixture::{DOMAIN, Tick, committee, key, vouchers};
@@ -1006,9 +1111,9 @@ mod tests {
         let bytes = encoded(&terms);
         assert_eq!(decoded(&bytes), Ok(terms), "round trip");
         // The spaces, then one byte, following none, four each, no
-        // feeds and no controllers, and one, no conveyance.
-        let mixed_at = bytes.len().checked_sub(18).unwrap();
-        let mixed_end = bytes.len().checked_sub(10).unwrap();
+        // feeds and no controllers, one, no conveyance, and four, no heirs.
+        let mixed_at = bytes.len().checked_sub(22).unwrap();
+        let mixed_end = bytes.len().checked_sub(14).unwrap();
         let mut swapped = bytes.clone();
         swapped[mixed_at..mixed_end].copy_from_slice(&[2, 0, 0, 0, 1, 0, 0, 0]);
         assert_eq!(decoded(&swapped), Err(DecodeError::Invalid), "spaces");
@@ -1023,13 +1128,14 @@ mod tests {
         out_of_order[at] = 3;
         assert_eq!(decoded(&out_of_order), Err(DecodeError::Invalid), "peers");
         let mut following = encoded(&Terms::first());
-        let flag = following.len().checked_sub(10).unwrap();
+        let flag = following.len().checked_sub(14).unwrap();
         following[flag] = 2;
         assert_eq!(decoded(&following), Err(DecodeError::Tag(2)), "following");
         let one = encoded(&Terms::first().with(Setting::Control(operator())));
-        // The count of controllers, then one byte, no conveyance.
-        let start = encoded(&Terms::first()).len().checked_sub(5).unwrap();
-        let (named, end) = (&one[start + 4..one.len() - 1], &one[one.len() - 1..]);
+        // The count of controllers, then one byte, no conveyance, and four, no
+        // heirs.
+        let start = encoded(&Terms::first()).len().checked_sub(9).unwrap();
+        let (named, end) = one[start + 4..].split_at(one.len() - start - 9);
         let doubled = [&one[..start], &[2, 0, 0, 0], named, named, end].concat();
         assert_eq!(
             decoded(&doubled),
@@ -1037,7 +1143,8 @@ mod tests {
             "a controller twice"
         );
         let mut conveying = encoded(&Terms::first());
-        *conveying.last_mut().unwrap() = 2;
+        let conveys = conveying.len().checked_sub(5).unwrap();
+        conveying[conveys] = 2;
         assert_eq!(decoded(&conveying), Err(DecodeError::Tag(2)), "conveying");
     }
 
@@ -1096,6 +1203,7 @@ mod tests {
             Setting::Feed(feed),
             Setting::Control(operator()),
             Setting::Relinquish(operator()),
+            Setting::Replace(ShardId::new(5), Heir::new(ShardId::new(6), DOMAIN)),
         ];
         for setting in settings {
             let certificate = signed(&Amendment::new(5, setting), DOMAIN, &[1]);
@@ -1106,6 +1214,32 @@ mod tests {
             assert_eq!(decoded, Ok(certificate));
             assert_eq!(reader.finish(), Ok(()));
         }
+    }
+
+    #[test]
+    fn terms_name_the_last_heir_of_each_shard() {
+        let [first, second] = [5, 6].map(|id| Heir::new(ShardId::new(id), DOMAIN));
+        let replaced = |shard, heir| Setting::Replace(ShardId::new(shard), heir);
+        let terms = Terms::first()
+            .with(replaced(3, first))
+            .with(replaced(4, first))
+            .with(replaced(3, second));
+        assert_eq!(terms.heir(ShardId::new(3)), Some(second));
+        assert_eq!(terms.heir(ShardId::new(5)), None);
+        let all = [(ShardId::new(3), second), (ShardId::new(4), first)];
+        assert_eq!(terms.heirs().collect::<Vec<_>>(), all);
+        let shown =
+            format!("0: on word, replace s3 by s6 of {DOMAIN}, replace s4 by s5 of {DOMAIN}");
+        assert_eq!(terms.to_string(), shown);
+
+        // They are held in the order of their ids, each once.
+        let mut bytes = encoded(&terms);
+        let one_held = 8 + 8 + 32;
+        let before = bytes.len() - 2 * one_held;
+        let (_, heirs) = bytes.split_at_mut(before);
+        let (one, other) = heirs.split_at_mut(one_held);
+        one.swap_with_slice(other);
+        assert_eq!(decoded(&bytes), Err(DecodeError::Invalid));
     }
 
     #[test]
@@ -1219,6 +1353,7 @@ mod tests {
             following in proptest::option::of((any::<u64>(), any::<u64>())),
             fed in proptest::option::of(any::<u32>()),
             controllers in proptest::collection::btree_set(1_u64..9, 0..4),
+            heirs in proptest::collection::btree_map(any::<u64>(), any::<(u64, [u8; 32])>(), 0..4),
         ) {
             let mut terms = mixed
                 .into_iter()
@@ -1233,6 +1368,10 @@ mod tests {
             }
             terms = controllers.into_iter().fold(terms, |terms, seed| {
                 terms.with(Setting::Control(Principal::of(&key(seed).verifying_key())))
+            });
+            terms = heirs.into_iter().fold(terms, |terms, (shard, (heir, domain))| {
+                let heir = Heir::new(ShardId::new(heir), Domain::new(domain));
+                terms.with(Setting::Replace(ShardId::new(shard), heir))
             });
             terms.serial = serial;
             terms.following = following.map(|(registry, version)| Following {
