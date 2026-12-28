@@ -95,6 +95,22 @@ space can be read but not written. If a move is cut short, run it again, or the 
 finish it. In the console, `tenant 90 move 3 92` does the same for the space with number 3 in
 `tenants 90`.
 
+### Empty a shard
+
+To take a shared shard out of use, or to make changes to its nodes, a steward can have its spaces
+moved away:
+
+```text
+tenant 90 empty 91
+```
+
+- No new space goes to shard 91 after that. The directory's nodes move those that are there to the
+  other shared shards, many at a time, but fill none of these to 80% or more. A space that finds no
+  room stays where it is until there is some, so share another shard first if they are full.
+- The spaces can be used as during any other move.
+- `tenants 90` lists what is still on shard 91.
+- To undo it, run `tenant 90 share 91`. The spaces that moved stay where they are.
+
 ### Give a space a shard of its own
 
 A space that has grown large can have a whole shard to itself. The steward reserves a shard that
@@ -134,7 +150,8 @@ keys:
 - **One that a single space had to itself** goes by itself within a minute or so after the space
   moved away or was erased.
 - **One that spaces share** goes when a steward runs `tenant 90 remove 94` in the console. It has to
-  hold no space by then, and no shard that was started `like` it may be left.
+  hold no space by then, so [empty it](#empty-a-shard) first. No shard that was started `like` it may
+  be left.
 - **One that did not start yet**, because too few nodes agreed, is given up with the same command.
 
 The id of a removed shard cannot be used again. If the nodes keep an archive, what it recorded of the

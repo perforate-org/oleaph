@@ -6,12 +6,14 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use lara_graph::NodeLabel;
+use oleaph_codec::Order;
 use oleaph_graph::{Answer as GraphAnswer, Change, Finding, GlobalVertexId, GraphRead, Place};
 
 use super::asked::{Asked, Published};
 use super::beside::Beside;
 use super::graphing::{Bounded, Graphing};
-use super::holding::{Entries, Holding, Overlay, Unread};
+use super::holding::{Entries, Holding, Unread};
+use super::overlay::Overlay;
 use super::seek::{Hit, Searched, Seek};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
@@ -339,6 +341,21 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.keys.some(&KeyRange::new(start, end), skip, take)
     }
 
+    /// The first `take` keys between two bounds, in `order`, that hold a
+    /// value now, as [`Session::count`] counts them.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    pub fn first(
+        &mut self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, H::Error> {
+        self.keys.first_in(order, &KeyRange::new(start, end), take)
+    }
+
     /// The keys between `start` and `end` that live now, in order, with
     /// their values: as the operations run so far left them.
     ///
@@ -392,6 +409,16 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.asked.publish(published);
     }
 
+    /// What the session moved so far, as the instructions that would take
+    /// about as long: a byte of a value it read or wrote counts as one, and a
+    /// key it came to in a range as a hundred. An interpreter that meters what
+    /// it runs counts this in, as its own instructions do not show it. It is
+    /// the same wherever the session runs on the same keys.
+    #[must_use]
+    pub const fn toll(&self) -> u64 {
+        self.keys.toll()
+    }
+
     /// Counts `fuel` burned by the interpreter that runs the session.
     pub const fn burn(&mut self, fuel: u64) {
         self.burned = self.burned.saturating_add(fuel);
@@ -409,10 +436,11 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         &self.printed
     }
 
-    /// The fuel the interpreter that runs the session burned so far.
+    /// The fuel the session burned so far: what the interpreter that runs it
+    /// did, and its [`toll`](Session::toll).
     #[must_use]
     pub const fn burned(&self) -> u64 {
-        self.burned
+        self.burned.saturating_add(self.toll())
     }
 
     /// What the operations run so far leave: the call cannot go on if it

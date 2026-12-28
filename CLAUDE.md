@@ -32,16 +32,19 @@ cargo mutants --workspace                # mutation testing
 specs/check.sh                           # Quint specs (quint, Java 17+)
 verus/check.sh                           # Verus proofs (verus/README.md)
 lean/check.sh                            # Lean proofs of the consensus (lean/README.md)
+docs/check.sh                            # what backs the promises of docs/ (docs/promises.md)
 ```
 
 - Before every push, commit and run `.github/before-push.sh` in the
-  background: formatting, `ael`, `deslop-please`, clippy, and the changed
-  packages' tests and mutants. Fix what it finds, then push; a mutant it
-  leaves may go only where another package's test catches it. It takes
-  some twenty minutes the first time on a machine and less after, as it
-  tests only the mutants that are new or were left: run it from the first
-  commit on, not once at the end. CI still decides. It needs `cargo install
-  --locked cargo-mutants cargo-nextest deslop-please`, and `ael` as below.
+  background: formatting, `ael`, `deslop-please`, unused dependencies,
+  clippy, `cargo doc`, and the changed packages' tests and mutants. Fix what
+  it finds, then push; a mutant it leaves may go only where another package's
+  test catches it. It takes some twenty minutes the first time on a machine
+  and less after, as it tests only the mutants that are new or were left: run
+  it from the first commit on, not once at the end. CI still decides. It needs
+  `cargo install --locked cargo-mutants cargo-nextest deslop-please
+  cargo-machete@0.9.1` (a later `cargo-machete` does not build with the pinned
+  toolchain), and `ael` as below.
 - Errors flagged by `deslop-please` must be fixed from first principles, not by
   mechanical moves that hide them. `module-cycle` and `tangle`: which module
   belongs at which layer? `field-leak` and `shallow-module`: why do these fields
@@ -62,6 +65,18 @@ lean/check.sh                            # Lean proofs of the consensus (lean/RE
 `README.md` says what Oleaph is and how to try it, and stays short. How to use
 and operate each part is in `docs/`, a page for each task, in plain English.
 A change that users see changes its page in the same pull request.
+
+`docs/promises.md` lists what the pages promise, and the proof, model or test
+that backs each promise, so far for `docs/bft.md` only. `.duvet/requirements/`
+holds the promises in the words of the page, and what backs one quotes it in a
+comment right above itself (`//=` and `//#`, in Lean `--=` and `--#`).
+
+- A new promise on a listed page goes into `.duvet/requirements/`. If nothing
+  backs it, it goes under `todo` too, with a reason.
+- `docs/check.sh` fails when a quoted sentence changes, and when a theorem,
+  invariant or test that quotes one does. Read the two side by side. If the
+  promise still holds, run `docs/check.sh --update`, and say so in the pull
+  request. If it does not, change the page.
 
 ## Design decisions in `.ael/` (trial)
 

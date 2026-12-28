@@ -1,0 +1,22 @@
+# What the pages in docs/ promise, and what backs each promise: see
+# docs/check.sh. The promises are listed in .duvet/requirements/.
+'$schema' = "https://awslabs.github.io/duvet/config/v0.4.0.json"
+
+[[specification]]
+source = "docs/bft.md"
+
+[[source]]
+pattern = "crates/**/*.rs"
+type = "test"
+
+[[source]]
+pattern = "specs/*/*.qnt"
+type = "test"
+
+[[source]]
+pattern = "lean/Dag/*.lean"
+type = "test"
+comment-style = { meta = "--=", content = "--#" }
+
+[report.html]
+enabled = false

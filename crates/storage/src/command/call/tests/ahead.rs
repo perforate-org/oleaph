@@ -204,9 +204,10 @@ fn a_shard_counts_the_fuel_the_call_burned_on_it() {
         },
     );
     assert_eq!(outcome, Ok(prepared()));
-    assert_eq!((burned, named), (vec![7], vec![ID]));
+    // The 7 it says, and what it moved: two keys, and six bytes.
+    assert_eq!((burned, named), (vec![213], vec![ID]));
     let spent: Vec<u64> = states[0].usage().map(|(_, spent)| spent.fuel()).collect();
-    assert_eq!(spent, [7]);
+    assert_eq!(spent, [213]);
 }
 
 /// A lie about a shard's own keys: it refuses it.
