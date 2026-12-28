@@ -5,7 +5,7 @@ use std::io;
 use std::path::PathBuf;
 
 use oleaph_storage::{
-    AppName, Bodies, Destinations, Digest, Edition, Editions, Fuel, Grants, Heap, Install, Limits,
+    AppName, Bodies, Destinations, Edition, Editions, Fuel, Grants, Heap, Install, Limits,
     ReadFuel, Searchable, Sizes, Writers,
 };
 
@@ -14,8 +14,9 @@ pub use self::settings::Unsettled;
 
 pub mod deploying;
 pub mod job;
+pub mod linking;
 pub mod publishing;
-mod settings;
+pub(crate) mod settings;
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]
@@ -196,32 +197,6 @@ fn body_in(file: PathBuf) -> Result<Vec<u8>, Untold> {
     std::fs::read(&file).map_err(|error| Untold::Unread { file, error })
 }
 
-/// `done`, which says that `install` was, with the version of the app it
-/// brings or switches to, for whoever asked for it to know.
-#[must_use]
-pub fn naming(install: &Install, done: &str) -> String {
-    let (app, digest) = if let Install::App { app, body } | Install::Trial { app, body } = install {
-        (app, Digest::component(body))
-    } else if let Install::Switch { app, digest } = install {
-        (app, *digest)
-    } else {
-        return done.to_owned();
-    };
-    format!("{done}: version {} of {app}", Edition::of(digest))
-}
-
-/// The versions of an app that `kept` says are, a line each, the one it runs
-/// first: `live`, `before` or `tried`, and the version.
-#[must_use]
-pub fn listed(kept: &Editions) -> String {
-    let line = |stage: &str, digest: Digest| format!("{stage} {}", Edition::of(digest));
-    std::iter::once(line("live", kept.live()))
-        .chain(kept.before().iter().map(|digest| line("before", *digest)))
-        .chain(kept.tried().iter().map(|digest| line("tried", *digest)))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// The limits `words` name: none for `none`.
 fn limited(words: &[&str]) -> Option<Limits> {
     match words {
@@ -250,7 +225,7 @@ fn granted(words: &[&str]) -> Option<Grants> {
 mod tests {
     use oleaph_storage::{Debut, Digest, Edition, Editions, Install};
 
-    use super::{Inquiry, Installation, Publishing, listed, naming};
+    use super::{Inquiry, Installation, Publishing};
 
     /// What `line` asks for.
     fn asked(line: &str) -> Option<Inquiry> {
@@ -328,17 +303,5 @@ mod tests {
             why("rollback shop", Some(&first)),
             "no version of shop from before the one it runs is kept"
         );
-    }
-
-    #[test]
-    fn the_versions_kept_are_listed_and_the_one_installed_is_named() {
-        let [a, b, c] = [b"a", b"b", b"c"].map(|body| edition(body));
-        assert_eq!(listed(&kept()), format!("live {b}\nbefore {a}\ntried {c}"));
-        assert_eq!(
-            naming(&switch(b"a"), "ok"),
-            format!("ok: version {a} of shop")
-        );
-        let removal = Install::Removal("shop".parse().unwrap());
-        assert_eq!(naming(&removal, "ok"), "ok");
     }
 }

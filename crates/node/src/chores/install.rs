@@ -25,14 +25,15 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{
-    Day, Enrolled, Entry, History, Installing, Leaving, Meta, Registry, SpaceName, module,
+    Day, Enrolled, Entry, History, Installing, Leaving, Meta, Publishers, Registry, SpaceName,
+    module,
 };
 use oleaph_net::{Inbox, Quic, Replica};
 use oleaph_raft::Deadline;
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Allowance, AppName, Command, Curb, Destinations, Digest, Editions, Grants, Install, Outcome,
-    Readiness, Searchable, Unadmitted, Writers,
+    Allowance, AppName, Command, Curb, Destinations, Digest, Edition, Editions, Grants, Install,
+    Outcome, Readiness, Searchable, Unadmitted, Writers,
 };
 
 use crate::args::archival::moment::Moment;
@@ -106,28 +107,57 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
     }
 }
 
-/// The publishers of the space `name` as whoever asked is told, a line each:
-/// the number, the app and the publisher.
+/// The publishers that the space `name` has, by what the meta shard did with
+/// them.
 ///
 /// # Errors
 ///
 /// When the meta shard changed and told nothing, as [`Unrecorded`] says.
-pub fn enlisted(name: &SpaceName, enrolled: Enrolled) -> Result<String, Unrecorded> {
+pub fn enlisted(name: &SpaceName, enrolled: Enrolled) -> Result<Publishers, Unrecorded> {
     let name = name.clone();
     match enrolled {
-        Enrolled::Enrolled(_, publishers) => {
-            let lines = publishers.to_string();
-            Ok(match lines.trim_end() {
-                "" => format!("ok: {name} has no publishers"),
-                lines => lines.to_owned(),
-            })
-        }
+        Enrolled::Enrolled(_, publishers) => Ok(publishers),
         Enrolled::Taken(_) => Err(Unrecorded::Taken),
         Enrolled::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Enrolled::Unrecorded(_) => Err(Unrecorded::Unpublished(name)),
         Enrolled::Unknown(unknown) => Err(Unrecorded::Unknown(unknown)),
         other => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
+}
+
+/// `publishers` of the space `name` as whoever asked is told, a line each: the
+/// number, the app and the publisher.
+fn publishers_told(name: &SpaceName, publishers: &Publishers) -> String {
+    match publishers.to_string().trim_end() {
+        "" => format!("ok: {name} has no publishers"),
+        lines => lines.to_owned(),
+    }
+}
+
+/// `done`, which says that `install` was, with the version of the app it
+/// brings or switches to, for whoever asked for it to know.
+#[must_use]
+pub fn naming(install: &Install, done: &str) -> String {
+    let (app, digest) = if let Install::App { app, body } | Install::Trial { app, body } = install {
+        (app, Digest::component(body))
+    } else if let Install::Switch { app, digest } = install {
+        (app, *digest)
+    } else {
+        return done.to_owned();
+    };
+    format!("{done}: version {} of {app}", Edition::of(digest))
+}
+
+/// The versions of an app that `kept` says are, a line each, the one it runs
+/// first: `live`, `before` or `tried`, and the version.
+#[must_use]
+pub fn listed(kept: &Editions) -> String {
+    let line = |stage: &str, digest: Digest| format!("{stage} {}", Edition::of(digest));
+    std::iter::once(line("live", kept.live()))
+        .chain(kept.before().iter().map(|digest| line("before", *digest)))
+        .chain(kept.tried().iter().map(|digest| line("tried", *digest)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The changes of the versions of `app` as whoever asked is told.

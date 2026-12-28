@@ -44,8 +44,8 @@ use crate::plan::change::Merge;
 use crate::plan::expr::{Expr, Fold, Order};
 use crate::plan::ranked::first_of;
 use crate::plan::{
-    Around, Aside, Beside, Branch, Fixpoint, Leading, Listed, Repeats, Sets, Slot, Step, Unmatched,
-    Unnested,
+    Around, Aside, Beside, Branch, Fixpoint, Hop, Leading, Listed, Lookup, Repeats, Sets, Slot,
+    Step, Unmatched, Unnested,
 };
 use crate::row::Row;
 use crate::row::element::Element;
@@ -281,18 +281,14 @@ impl<'run, G: Graph> Run<'run, G> {
         };
         match step {
             Step::Scan(slot, listed) => self.scan(*slot, *listed, &rows).await,
+            Step::Census(listed, times) => self.census(*times, *listed, &rows).await,
             Step::Seek(slot, id) => self.seek(*slot, id, rows.into_owned()).await,
             Step::Lookup(slot, label, lookup) => {
                 lookup::lookup(&mut self.known, (*slot, *label), lookup, &rows).await
             }
-            Step::Along(hop, lookup) => {
-                let (mut found, others) =
-                    lookup::along(&mut self.known, hop, lookup, &rows).await?;
-                let others = self.scan(hop.from, Listed::Every, &others).await?;
-                found.extend(walk::hop(&mut self.known, hop, &others).await?);
-                Ok(found)
-            }
+            Step::Along(hop, lookup) => self.along(hop, lookup, &rows).await,
             Step::Hop(hop) => walk::hop(&mut self.known, hop, &rows).await,
+            Step::Tally(hop, times) => walk::tally(&mut self.known, (hop, *times), &rows).await,
             Step::Near(hop, lookup) => near::near(&mut self.known, hop, lookup, &rows).await,
             Step::Page(hop, lookup, paging) => {
                 paged::paged(&mut self.known, hop, (lookup, paging), &rows).await
@@ -622,15 +618,10 @@ impl<'run, G: Graph> Run<'run, G> {
         listed: Listed,
         rows: &[Row],
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let label = match listed {
-            Listed::Every => None,
-            Listed::With(label) => Some(label),
-            Listed::None => return Ok(Vec::new()),
-        };
-        if rows.is_empty() {
+        if rows.is_empty() || listed == Listed::None {
             return Ok(Vec::new());
         }
-        let vertices = lookup::vertices(&mut self.known, label).await?;
+        let vertices = lookup::vertices(&mut self.known, listed.label()).await?;
         let mut found = Vec::new();
         for row in rows {
             let vertices = vertices.iter();
@@ -638,6 +629,38 @@ impl<'run, G: Graph> Run<'run, G> {
             found = within_bounds(found)?;
         }
         Ok(found)
+    }
+
+    /// A row for each place that `hop` leads by an edge that `lookup` finds, or
+    /// by any where an index does not tell.
+    async fn along(
+        &mut self,
+        hop: &Hop,
+        lookup: &Lookup,
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let (mut found, others) = lookup::along(&mut self.known, hop, lookup, rows).await?;
+        let others = self.scan(hop.from, Listed::Every, &others).await?;
+        found.extend(walk::hop(&mut self.known, hop, &others).await?);
+        Ok(found)
+    }
+
+    /// `rows`, each of which stands for as many more as there are vertices
+    /// `listed`, with how many that is in `times`.
+    async fn census(
+        &mut self,
+        times: Slot,
+        listed: Listed,
+        rows: &[Row],
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        if rows.is_empty() || listed == Listed::None {
+            return Ok(Vec::new());
+        }
+        let count = lookup::count(&mut self.known, listed.label()).await?;
+        Ok(group::multiplied(
+            times,
+            rows.iter().map(|row| (row, count)),
+        ))
     }
 
     /// Those of `rows` for which there is a vertex of the id `id`, with it.

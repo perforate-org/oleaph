@@ -1264,6 +1264,9 @@ fn a_client_reads_nothing_older_than_it_saw() {
     assert_eq!(agreed(&client, newest()), None, "all behind");
 }
 
+//= docs/bft.md#the-registry
+//# It checks each record it reads by one member's proof, or by `f + 1` members
+//# that agree.
 #[cfg(feature = "bft")]
 #[test]
 fn a_lying_member_is_outvoted() {
@@ -1412,6 +1415,9 @@ fn get_a() -> Call {
     }
 }
 
+//= docs/bft.md#the-registry
+//# It checks each record it reads by one member's proof, or by `f + 1` members
+//# that agree.
 #[cfg(feature = "bft")]
 #[test]
 fn one_member_s_proof_answers_a_read() {

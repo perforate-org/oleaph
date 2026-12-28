@@ -10,7 +10,8 @@ use oleaph_deploy::{
 };
 use oleaph_jobs::Right;
 use oleaph_join::resolve;
-use oleaph_meta::{Assurance, Outside, SpaceName, stand_in};
+use oleaph_link::Roll;
+use oleaph_meta::{Assurance, Enrolling, Outside, Publishers, SpaceName, stand_in};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
 use oleaph_publish::Pass;
@@ -20,18 +21,20 @@ use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
 use crate::NodeError;
 use crate::args::installation::deploying::{Deploying, Deployment, Way};
 use crate::args::installation::job::{Doing, Job};
-use crate::args::installation::publishing::Publishing;
-use crate::args::installation::{Inquiry, Untold, listed, naming};
+use crate::args::installation::{Inquiry, Untold};
 use crate::args::{Installing, Joining};
 use crate::chores::KEPT_EVERY;
-use crate::chores::install::{Unrecorded, enlisted, recounted, told};
+use crate::chores::install::asked::publishers;
+use crate::chores::install::{Unrecorded, enlisted, listed, naming, recounted, told};
+
+pub mod linking;
 
 /// The settings of a project, in the folder that a command is run in.
-const SETTINGS: &str = "oleaph.toml";
+pub(crate) const SETTINGS: &str = "oleaph.toml";
 
 /// A space whose cluster a controller joined.
 #[derive(Debug)]
-struct Joined<'a> {
+pub(super) struct Joined<'a> {
     /// It is what the client asks by, and closes once dropped.
     endpoint: oleaph_net::Endpoint,
     client: Client<Quic, Wall>,
@@ -40,7 +43,7 @@ struct Joined<'a> {
 }
 
 impl<'a> Joined<'a> {
-    async fn to(joining: &'a Joining) -> Result<Self, NodeError> {
+    pub(super) async fn to(joining: &'a Joining) -> Result<Self, NodeError> {
         let (endpoint, client) = joining.entry().join().await?;
         let name = joining.space();
         let id = resolve(&client, name).await?;
@@ -71,15 +74,6 @@ impl<'a> Joined<'a> {
             .install(self.id, &install)
             .await?;
         Ok(format!("ok: {}'s shards installed it{named}", self.name))
-    }
-
-    /// Does with its publishers what `publishing` says, and tells of it.
-    async fn enrol(&self, publishing: Publishing) -> Result<String, NodeError> {
-        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
-        let enrolled = Outside::new(&nodes, &ask)
-            .enrol(self.name.clone(), publishing.numbered()?)
-            .await?;
-        Ok(enlisted(self.name, enrolled)?)
     }
 
     /// Tells which versions `app` was given, when, and by whom.
@@ -116,6 +110,17 @@ impl<'a> Joined<'a> {
     }
 }
 
+impl Roll for Joined<'_> {
+    type Error = NodeError;
+
+    async fn enrol(&self, enrolling: Enrolling) -> Result<Publishers, NodeError> {
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let ask = Outside::new(&nodes, &ask);
+        let enrolled = ask.enrol(self.name.clone(), enrolling).await?;
+        Ok(enlisted(self.name, enrolled)?)
+    }
+}
+
 /// Has a space install what `installing` names, as one of its
 /// controllers, and says so.
 ///
@@ -135,7 +140,9 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
             return Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?));
         }
         Inquiry::History(app) => return joined.history(app).await,
-        Inquiry::Publishers(publishing) => return joined.enrol(publishing).await,
+        Inquiry::Publishers(publishing) => {
+            return publishers(&joined, joined.name, publishing).await;
+        }
     };
     let kept = match installation.turns() {
         Some(app) => joined.editions(app).await?,
