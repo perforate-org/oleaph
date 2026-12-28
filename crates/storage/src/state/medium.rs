@@ -26,6 +26,7 @@ pub use self::strata::{
     AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
 };
 use super::{Footprint, Version, Versions};
+use crate::command::txn::{KeyRange, is_ordered};
 
 mod checkpoints;
 mod due;
@@ -143,6 +144,22 @@ pub trait Keys: Sync {
         nth_holding_of_all(self, start, index, newest)
     }
 
+    /// The first, in `order`, of its keys between `start` and `end` that
+    /// hold a value at `newest`, as [`Keys::holding`] counts them. It walks
+    /// them unless the medium keeps a tally.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read a key.
+    fn first_holding(
+        &self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        newest: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, Self::Error> {
+        first_holding_of_all(self, order, (start, end), newest)
+    }
+
     /// Where it keeps its keys.
     fn keeping(&self) -> Keeping {
         Keeping::InMemory
@@ -164,6 +181,89 @@ pub trait Keys: Sync {
     ///
     /// When it cannot read a key.
     fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error>;
+}
+
+/// How many keys in a row that hold nothing a walk passes before it asks for
+/// the next that does: a medium with a tally finds it at once, for about what
+/// this many steps cost.
+const EMPTY: u8 = 16;
+
+/// The first `take` of `keys` in `range`, in `order`, that hold a value at
+/// `newest`, as [`Keys::holding`] counts them. Keys that hold nothing, as
+/// those removed do until they are forgotten, cost it little however many
+/// lie together, if the medium keeps a tally.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+pub(super) fn leading<K: Keys + ?Sized>(
+    keys: &K,
+    (order, range, take): (Order, KeyRange, u64),
+    newest: Version,
+) -> Result<Vec<Vec<u8>>, K::Error> {
+    let most = usize::try_from(take).unwrap_or(usize::MAX);
+    let mut found = Vec::new();
+    let mut rest = Some(range);
+    while let Some(left) = rest {
+        rest = until_empty(keys, (order, &left, most), newest, &mut found)?;
+    }
+    Ok(found)
+}
+
+/// Adds the keys that [`leading`] finds to `found`, until it holds `most` or
+/// comes to many in a row that hold nothing. What is left of `range` is then
+/// from the next key that holds something on, if there is one.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+fn until_empty<K: Keys + ?Sized>(
+    keys: &K,
+    (order, range, most): (Order, &KeyRange, usize),
+    newest: Version,
+    found: &mut Vec<Vec<u8>>,
+) -> Result<Option<KeyRange>, K::Error> {
+    let mut empty = 0..EMPTY;
+    let mut records = keys.walk(order, (range.start(), range.end()), newest);
+    while found.len() < most
+        && let Some(record) = records.next()
+    {
+        let (key, versions) = record?;
+        if versions.at(newest).is_some() {
+            found.push(key.into_owned());
+            empty = 0..EMPTY;
+        } else if empty.next().is_none() {
+            let rest = range.onward(order, Bound::Excluded(&key));
+            let next = keys.first_holding(order, (rest.start(), rest.end()), newest)?;
+            // Never back, whatever the medium says: the walk comes to an end.
+            let next = next.filter(|next| rest.contains(next));
+            return Ok(next.map(|next| rest.onward(order, Bound::Included(&next))));
+        }
+    }
+    Ok(None)
+}
+
+/// The key [`Keys::first_holding`] finds, by the tally that `keys` keeps.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+fn first_tallied<'k, K: Keys + ?Sized>(
+    keys: &'k K,
+    order: Order,
+    (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+    newest: Version,
+) -> Result<Option<Cow<'k, [u8]>>, K::Error> {
+    let before = match order {
+        Order::Ascending => Some(0),
+        Order::Descending => keys.holding(start, end, newest)?.checked_sub(1),
+    };
+    let Some(before) = before else {
+        return Ok(None);
+    };
+    let found = keys.nth_holding(start, before, newest)?;
+    // Within the end as a range from just past the key would be.
+    Ok(found.filter(|key| is_ordered(Bound::Excluded(key), end)))
 }
 
 /// How many of `keys` between two bounds hold a value at `newest`, as
@@ -211,6 +311,27 @@ fn nth_holding_of_all<'k, K: Keys + ?Sized>(
     Ok(None)
 }
 
+/// The first of `keys` between two bounds, in `order`, that holds a value at
+/// `newest`, as [`Keys::first_holding`] says, found by walking them.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+fn first_holding_of_all<'k, K: Keys + ?Sized>(
+    keys: &'k K,
+    order: Order,
+    bounds: (Bound<&[u8]>, Bound<&[u8]>),
+    newest: Version,
+) -> Result<Option<Cow<'k, [u8]>>, K::Error> {
+    for record in keys.walk(order, bounds, newest) {
+        let (key, versions) = record?;
+        if versions.at(newest).is_some() {
+            return Ok(Some(key));
+        }
+    }
+    Ok(None)
+}
+
 /// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, found
 /// by walking them: for a medium that keeps no tally of its parts.
 ///
@@ -231,19 +352,6 @@ pub(super) fn reaching_of_all<K: Keys + ?Sized>(
         }
     }
     Ok(None)
-}
-
-/// Whether `BTreeMap::range` accepts the bounds: it panics when start is
-/// after end, or when both exclude the same key.
-pub(super) fn is_ordered(start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
-    match (start, end) {
-        (Bound::Excluded(start), Bound::Excluded(end)) => start < end,
-        (
-            Bound::Included(start) | Bound::Excluded(start),
-            Bound::Included(end) | Bound::Excluded(end),
-        ) => start <= end,
-        (Bound::Unbounded, _) | (_, Bound::Unbounded) => true,
-    }
 }
 
 /// A key counts as one if its newest version is a value, and takes the
@@ -508,6 +616,15 @@ impl Keys for Memory {
         _: Version,
     ) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
         Ok(self.0.nth(start, index).map(Cow::Borrowed))
+    }
+
+    fn first_holding(
+        &self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        newest: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
+        first_tallied(self, order, (start, end), newest)
     }
 
     /// The tally of its tree: what it holds of a key is no newer than

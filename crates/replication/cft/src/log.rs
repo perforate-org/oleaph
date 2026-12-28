@@ -293,6 +293,59 @@ impl Dropped {
     }
 }
 
+/// When the changes of members a log names left a node out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Absences {
+    presence: Presence,
+    back: Index,
+}
+
+/// Whether the last change of members includes a node.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Presence {
+    /// It does not, and none before does either.
+    #[default]
+    Never,
+    Member,
+    /// It does not: the change at the index left the node out.
+    Gone(Index),
+}
+
+impl Absences {
+    /// These, and the change at `at`, which includes the node or not.
+    fn after(self, at: Index, members: &Members, node: oleaph_consensus::NodeId) -> Self {
+        match (self.presence, members.includes(node)) {
+            (Presence::Gone(back), true) => Self {
+                presence: Presence::Member,
+                back,
+            },
+            (Presence::Never | Presence::Member, true) => Self {
+                presence: Presence::Member,
+                ..self
+            },
+            (Presence::Member, false) => Self {
+                presence: Presence::Gone(at),
+                ..self
+            },
+            (Presence::Never | Presence::Gone(_), false) => self,
+        }
+    }
+
+    /// The change that left the node out, if it is out now.
+    pub(crate) const fn gone(self) -> Option<Index> {
+        match self.presence {
+            Presence::Gone(at) => Some(at),
+            Presence::Never | Presence::Member => None,
+        }
+    }
+
+    /// The last change that left it out before another brought it back; zero
+    /// if none did.
+    pub(crate) const fn back(self) -> Index {
+        self.back
+    }
+}
+
 /// What [`Log::merge`] changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Merged {
@@ -412,6 +465,23 @@ impl Log {
                 .filter(|(at, _)| *at <= upto)
                 .map(|(at, members)| (*at, members))
         })
+    }
+
+    /// When the changes of members up to `upto`, and the last its base
+    /// holds, left `node` out.
+    pub(crate) fn absences(&self, node: oleaph_consensus::NodeId, upto: Index) -> Absences {
+        let start = self.start();
+        let base = self.change.iter().map(|(at, members)| (*at, members));
+        let held = self.entries.get(..upto.since(start));
+        let held = held.unwrap_or(&self.entries).iter().enumerate();
+        let changes = held.filter_map(|(at, entry)| match entry.payload() {
+            Payload::Change(members) => Some((start.plus(at.checked_add(1)?)?, members)),
+            Payload::Blank | Payload::Command(_) | Payload::Fast(_) | Payload::Drop(_) => None,
+        });
+        base.chain(changes)
+            .fold(Absences::default(), |was, (at, members)| {
+                was.after(at, members, node)
+            })
     }
 
     /// Appends `entry` and returns its index.
