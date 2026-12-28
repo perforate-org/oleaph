@@ -193,7 +193,7 @@ fn the_system_tells_of_labels() {
             "COMMENT ON TYPE mood IS 'how one is'",
             "CREATE TABLE felt (id INT PRIMARY KEY, m mood NOT NULL)",
             "CREATE VIEW moods AS SELECT m, id FROM person",
-            "CREATE VIEW told AS SELECT 'ok'::mood AS m, ARRAY[m] AS ms, ARRAY[id] AS ids, \
+            "CREATE VIEW told AS SELECT m, ARRAY[m] AS ms, ARRAY[id] AS ids, \
              ARRAY[to_jsonb(id)] AS js FROM felt",
         ] {
             asked.does(statement).await;
