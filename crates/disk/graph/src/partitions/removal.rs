@@ -2,8 +2,9 @@
 //! every edge at it, each at both its ends.
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use oleaph_codec::{DecodeError, Reader};
 
-use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::id::{Ends, GlobalVertexId, Step, Vgp};
 use crate::intent::EdgeIntent;
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
@@ -50,6 +51,25 @@ impl Side {
         let [leaves, enters] = intent.holds();
         let from = leaves.then_some(from);
         from.into_iter().chain(enters.then_some(to))
+    }
+
+    /// Appends it: how it goes, its other end, and what it carries if it
+    /// does.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) {
+        Step::new(self.label, self.direction).encode(out);
+        out.extend_from_slice(&self.other.to_bits().to_le_bytes());
+        if let Some(value) = self.value {
+            value.encode(out);
+        }
+    }
+
+    /// Reads all that is left of `reader` as [`Self::encode`] wrote it.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let step = Step::decode(reader)?;
+        let other = GlobalVertexId::decode(reader)?;
+        let side = Self::new(step.label(), step.direction(), other);
+        // It is the last, and is left out where it carries nothing.
+        Ok(side.carrying(EdgeValue::decode(reader).ok()))
     }
 
     /// Whether the edge is of `label` and goes in `direction`.

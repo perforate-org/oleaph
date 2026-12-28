@@ -12,12 +12,15 @@
 //! It is no part of the state replicas agree on: a replica that starts
 //! from a snapshot knows nothing older than it.
 
+mod done;
+mod kept;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::RangeInclusive;
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
-use oleaph_cow::{Id, Sharing};
 
+pub(in crate::partitions) use self::done::Done;
+use self::kept::Kept;
 use crate::change::Change;
 use crate::found::Fans;
 use crate::found::{Finding, Found};
@@ -31,8 +34,9 @@ use crate::refusal::{Failure, Refusal};
 use crate::value::{AnyProperty, PropertyValue};
 
 /// How many things done the past of a graph holds at most: an edge added or
-/// removed is one at each of its ends, and each takes some hundred bytes.
-const MOST_KEPT: usize = 1 << 20;
+/// removed is one at each of its ends. They take some 40 MiB then, about as
+/// much as a state in memory keeps of values that were written over.
+const MOST_KEPT: u64 = 3 << 17;
 
 /// The changes a graph went through since a version, to read it as it
 /// was: see the module docs.
@@ -43,124 +47,8 @@ const MOST_KEPT: usize = 1 << 20;
 pub struct Past {
     /// It holds every change past this version.
     since: u64,
-    /// What was done at each vertex, oldest first, with the version.
-    done: Sharing<Place, (u64, Done)>,
-    /// The vertex of each of those, by their turns, with the version.
-    order: Sharing<Turn, (u64, GlobalVertexId)>,
-    /// The turn of the next thing done: those it holds have the ones right
-    /// before it.
-    next: Turn,
-}
-
-/// The place in the order of all things done.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Turn(u64);
-
-impl Id for Turn {
-    fn key(&self) -> impl AsRef<[u8]> {
-        self.0.to_be_bytes()
-    }
-
-    fn of(key: &[u8]) -> Option<Self> {
-        Some(Self(u64::from_be_bytes(key.try_into().ok()?)))
-    }
-}
-
-/// Where a thing done is kept: with the others of its vertex, by its turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Place {
-    vertex: GlobalVertexId,
-    turn: Turn,
-}
-
-impl Place {
-    /// Those of all that was done at `vertices`.
-    const fn at(vertices: &RangeInclusive<GlobalVertexId>) -> RangeInclusive<Self> {
-        let first = Self {
-            vertex: *vertices.start(),
-            turn: Turn(0),
-        };
-        let last = Self {
-            vertex: *vertices.end(),
-            turn: Turn(u64::MAX),
-        };
-        first..=last
-    }
-}
-
-impl Id for Place {
-    fn key(&self) -> impl AsRef<[u8]> {
-        let vertex = self.vertex.to_bits().to_be_bytes();
-        let mut key = [0; 16];
-        for (at, byte) in key
-            .iter_mut()
-            .zip(vertex.into_iter().chain(self.turn.0.to_be_bytes()))
-        {
-            *at = byte;
-        }
-        key
-    }
-
-    fn of(key: &[u8]) -> Option<Self> {
-        let (vertex, turn) = key.split_first_chunk()?;
-        Some(Self {
-            vertex: GlobalVertexId::from_bits(u64::from_be_bytes(*vertex))?,
-            turn: Turn::of(turn)?,
-        })
-    }
-}
-
-/// What a change did at a vertex.
-#[derive(Debug, Clone, Copy)]
-pub(in crate::partitions) enum Done {
-    /// It added the vertex.
-    Vertex,
-    /// It added an edge of the vertex.
-    Added(Side),
-    /// It removed one.
-    Removed(Side),
-    /// It gave or took away the vertex's value of a property.
-    Valued {
-        property: u16,
-        /// What the vertex had before.
-        was: Option<PropertyValue>,
-    },
-    /// It gave the vertex a label it did not have.
-    Labeled(NodeLabel),
-    /// It took away one it had.
-    Unlabeled(NodeLabel),
-    /// It removed the vertex, after all it had.
-    Gone,
-}
-
-impl Done {
-    /// The edge it added, if it did.
-    const fn added(&self) -> Option<&Side> {
-        if let Self::Added(side) = self {
-            Some(side)
-        } else {
-            None
-        }
-    }
-
-    /// The edge it removed, if it did.
-    const fn removed(&self) -> Option<&Side> {
-        if let Self::Removed(side) = self {
-            Some(side)
-        } else {
-            None
-        }
-    }
-
-    /// The property whose value it changed, if that is what it did, and what
-    /// the vertex had under it before.
-    const fn valued(&self) -> Option<(u16, Option<PropertyValue>)> {
-        if let Self::Valued { property, was } = self {
-            Some((*property, *was))
-        } else {
-            None
-        }
-    }
+    /// What was done since, at which vertex and by which version.
+    kept: Kept,
 }
 
 impl Past {
@@ -170,9 +58,7 @@ impl Past {
     pub fn since(version: u64) -> Self {
         Self {
             since: version,
-            done: Sharing::default(),
-            order: Sharing::default(),
-            next: Turn(0),
+            kept: Kept::default(),
         }
     }
 
@@ -213,7 +99,7 @@ impl Past {
             _ => None,
         };
         if let Some((vertex, done)) = done {
-            self.push(version, vertex, done);
+            self.kept.push(version, vertex, &done);
         }
         if let Some(intent) = change.intent() {
             self.note_edge(version, &intent, effect);
@@ -234,7 +120,7 @@ impl Past {
                 },
                 Lost::Vertex => Done::Gone,
             };
-            self.push(version, *vertex, done);
+            self.kept.push(version, *vertex, &done);
         }
     }
 
@@ -247,21 +133,8 @@ impl Past {
             _ => return,
         };
         for (vertex, side) in Side::of(intent, value) {
-            self.push(version, vertex, done(side));
+            self.kept.push(version, vertex, &done(side));
         }
-    }
-
-    fn push(&mut self, version: u64, vertex: GlobalVertexId, done: Done) {
-        let turn = self.next;
-        self.next = Turn(turn.0.saturating_add(1));
-        let _new = self.done.insert(&Place { vertex, turn }, (version, done));
-        let _newest = self.order.insert(&turn, (version, vertex));
-    }
-
-    /// The turn of the oldest thing done that it holds, or the next.
-    fn first_turn(&self) -> u64 {
-        let held = u64::try_from(self.order.len()).unwrap_or(u64::MAX);
-        self.next.0.saturating_sub(held)
     }
 
     /// Forgets how the graph was before `horizon`, and more, a whole version
@@ -272,23 +145,10 @@ impl Past {
     }
 
     /// As [`Self::forget`], keeping no more than `most`.
-    fn forget_past(&mut self, horizon: u64, most: usize) {
-        let most = u64::try_from(most).unwrap_or(u64::MAX);
-        let newest = self.next.0.checked_sub(1);
-        let beyond = newest.and_then(|newest| newest.checked_sub(most));
-        let beyond = beyond.and_then(|turn| self.order.get(&Turn(turn)));
-        let horizon = beyond.map_or(horizon, |(version, _)| horizon.max(*version));
+    fn forget_past(&mut self, horizon: u64, most: u64) {
+        let horizon = horizon.max(self.kept.beyond(most).unwrap_or_default());
         self.since = self.since.max(horizon);
-        for turn in (self.first_turn()..self.next.0).map(Turn) {
-            let Some((version, vertex)) = self.order.get(&turn).copied() else {
-                break;
-            };
-            if version > horizon {
-                break;
-            }
-            let _oldest = self.order.remove(&turn);
-            let _done = self.done.remove(&Place { vertex, turn });
-        }
+        self.kept.forget(horizon);
     }
 
     /// Splits off the past of the partitions from `at` on, which the
@@ -297,19 +157,13 @@ impl Past {
     pub fn split_off(&mut self, at: Vgp) -> Self {
         let mut left = Self::since(self.since);
         let mut right = left.clone();
-        for (turn, (version, vertex)) in self.order.iter() {
+        for ((version, vertex), done) in self.kept.all() {
             let half = if vertex.vgp() >= at {
                 &mut right
             } else {
                 &mut left
             };
-            let place = Place {
-                vertex: *vertex,
-                turn,
-            };
-            if let Some((_, done)) = self.done.get(&place) {
-                half.push(*version, *vertex, *done);
-            }
+            half.kept.push(version, vertex, &done);
         }
         *self = left;
         right
@@ -341,9 +195,7 @@ impl Past {
 
     /// Whether nothing was done past the version `until`.
     fn is_over_by(&self, until: u64) -> bool {
-        let newest = self.next.0.checked_sub(1);
-        let newest = newest.and_then(|turn| self.order.get(&Turn(turn)));
-        newest.is_none_or(|(version, _)| *version <= until)
+        self.kept.newest().is_none_or(|version| version <= until)
     }
 
     /// Where the edges of `label` lead in `direction` from each of `vertices`,
@@ -454,9 +306,9 @@ impl Past {
         };
         let unseen = self.unseen(vertex, sees)?;
         // One gone since has nothing now, and all it had to undo.
-        let gone = matches!(unseen.clone().next_back(), Some(Done::Gone));
+        let gone = matches!(unseen.last(), Some(Done::Gone));
         let mut found = if gone { Found::nothing(read) } else { now? };
-        undone(read, &mut found, unseen);
+        undone(read, &mut found, unseen.iter());
         Ok(found)
     }
 
@@ -514,10 +366,7 @@ impl Past {
     ) -> BTreeMap<GlobalVertexId, Standing> {
         let within = roster.vertices();
         let mut differs = BTreeMap::new();
-        for turn in (self.first_turn()..self.next.0).rev().map(Turn) {
-            let Some(&(version, vertex)) = self.order.get(&turn) else {
-                break;
-            };
+        for (turn, (version, vertex)) in self.kept.latest() {
             if version <= until {
                 break;
             }
@@ -526,8 +375,8 @@ impl Past {
             }
             // The first that tells says what the vertex was before it,
             // whatever came after: it is met last.
-            let done = self.done.get(&Place { vertex, turn });
-            if let Some(standing) = done.and_then(|(_, done)| stood(done, roster.label())) {
+            let done = self.kept.done(vertex, turn);
+            if let Some(standing) = done.and_then(|done| stood(&done, roster.label())) {
                 let _later = differs.insert(vertex, standing);
             }
         }
@@ -544,19 +393,17 @@ impl Past {
         &self,
         vertex: GlobalVertexId,
         sees: impl Fn(u64) -> bool,
-    ) -> Result<impl DoubleEndedIterator<Item = &Done> + Clone, Refusal> {
-        let since = self.done.range(&Place::at(&(vertex..=vertex)));
-        let unseen: Vec<&Done> = since
-            .filter(|(_, (version, _))| !sees(*version))
-            .map(|(_, (_, done))| done)
-            .collect();
+    ) -> Result<Vec<Done>, Refusal> {
+        let since = self.kept.at(vertex);
+        let unseen = since.filter(|(version, _)| !sees(*version));
+        let unseen: Vec<Done> = unseen.map(|(_, done)| done).collect();
         if matches!(unseen.first(), Some(Done::Vertex)) {
             return Err(Refusal::Failed {
                 vgp: vertex.vgp(),
                 failure: Failure::Missing,
             });
         }
-        Ok(unseen.into_iter())
+        Ok(unseen)
     }
 }
 
@@ -740,20 +587,39 @@ mod tests {
             }
         }
         past.forget_past(0, 20);
-        assert_eq!((past.first(), past.order.len()), (0, 20), "as many as fit");
+        assert_eq!(
+            (past.first(), past.kept.all().count()),
+            (0, 20),
+            "as many as fit"
+        );
         past.forget_past(0, 19);
-        assert_eq!((past.first(), past.order.len()), (1, 16), "one too many");
+        assert_eq!(
+            (past.first(), past.kept.all().count()),
+            (1, 16),
+            "one too many"
+        );
         past.forget_past(0, 12);
-        assert_eq!((past.first(), past.order.len()), (2, 12), "up to the most");
+        assert_eq!(
+            (past.first(), past.kept.all().count()),
+            (2, 12),
+            "up to the most"
+        );
         past.forget_past(4, 12);
         assert_eq!(
-            (past.first(), past.order.len()),
+            (past.first(), past.kept.all().count()),
             (4, 4),
             "behind the horizon"
         );
         past.forget_past(4, 3);
-        assert_eq!((past.first(), past.order.len()), (5, 0), "even the newest");
-        assert!(past.done.is_empty() && past.reaches(5), "as it is now");
+        assert_eq!(
+            (past.first(), past.kept.all().count()),
+            (5, 0),
+            "even the newest"
+        );
+        assert!(
+            past.kept.newest().is_none() && past.reaches(5),
+            "as it is now"
+        );
         past.forget_past(5, 0);
         assert_eq!(past.first(), 5, "nothing more");
     }
