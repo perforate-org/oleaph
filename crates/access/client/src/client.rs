@@ -45,7 +45,8 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request, Takes, Unheard};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
+use crate::shards::reach::{Reach, Unheard, mapped};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
@@ -567,27 +568,10 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Asks one of `peers` after another where the shards are and which
     /// spaces there are, until one answers, or why none did.
     async fn learn_from(&self, peers: BTreeMap<NodeId, Peer>) -> Result<(), Unheard> {
-        let mut unheard = Unheard::Silent;
-        for (id, peer) in peers {
-            let answer = self
-                .time
-                .within(CALL_TIMEOUT, self.reach.reach(id, &peer, &Request::Map))
-                .await;
-            match answer {
-                Some(Ok(Reply::Map {
-                    registry,
-                    peers: all,
-                })) => {
-                    self.adopt(*registry, all);
-                    return Ok(());
-                }
-                Some(Err(error)) if unheard == Unheard::Silent => {
-                    unheard = Unheard::telling(id, peer, &error);
-                }
-                Some(Ok(_) | Err(_)) | None => {}
-            }
-        }
-        Err(unheard)
+        let asked = mapped((&self.reach, &self.time), peers, CALL_TIMEOUT);
+        let (registry, all) = asked.await?;
+        self.adopt(registry, all);
+        Ok(())
     }
 
     /// The client, finding spaces by name in `shard`, the global meta

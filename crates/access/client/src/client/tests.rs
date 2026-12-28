@@ -23,7 +23,8 @@ use super::Unresolved;
 use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, RUN_TIMEOUT, Time, once, whole};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, Mismatch, Query, Reach, Reply, Request, Unheard};
+use crate::remote::{Call, Query, Reply, Request};
+use crate::shards::reach::{Mismatch, Reach, Unheard};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 

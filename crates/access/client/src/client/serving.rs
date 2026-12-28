@@ -17,7 +17,8 @@ use super::carry::{Carries, Lands};
 use super::hand::{Budget, Hands};
 use super::tenant::{At, Home, Lodges, UNALLOWED, Unresolved};
 use super::{Client, Missed, Time};
-use crate::remote::{Call, Reach, Reply, Request};
+use crate::remote::{Call, Reply, Request};
+use crate::shards::reach::Reach;
 use crate::signed::Signer;
 
 impl<R: Reach, T: Time> Lands for Client<R, T> {
