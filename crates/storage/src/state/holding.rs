@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use oleaph_crypto::Principal;
 use oleaph_graph::Touched;
 
 use super::medium::is_ordered;
@@ -613,6 +614,20 @@ impl<M: Medium> KvStateOn<M> {
     #[must_use]
     pub fn posted(&self, id: MailId) -> Option<(OutcallId, &Mail)> {
         self.procedures.posted(id)
+    }
+
+    /// Whom a daemon signs as that `mail` is for, if the space lets it in.
+    #[must_use]
+    pub fn addressee(&self, mail: &Mail) -> Option<Principal> {
+        mail.addressee(self.outsiders())
+    }
+
+    /// The outcall `id`, if it is a mail, as it is shown to its daemon: a
+    /// [`Dispatch`](crate::Dispatch) as it encodes.
+    #[must_use]
+    pub fn dispatched(&self, id: OutcallId) -> Option<Vec<u8>> {
+        let sent = self.awaited(id)?;
+        sent.outcall().mail()?.shown(Call::awaited_at(sent))
     }
 
     /// `mailed`, for the outcall that awaits it.

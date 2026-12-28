@@ -20,10 +20,10 @@ use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
 use super::Unresolved;
-use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, RUN_TIMEOUT, Time, once, whole};
+use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, Time, once, whole};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, Query, Reply, Request};
+use crate::remote::{Call, Query, RUN_TIMEOUT, Reply, Request};
 use crate::shards::reach::{Mismatch, Reach, Unheard};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
@@ -426,9 +426,10 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (Node::Stalls, _) => Ok(Reply::Status(crate::Status::Pending)),
             #[cfg(feature = "bft")]
-            (Node::Proves(proof), Request::Shard(_, Call::Certified(_) | Call::Txn(..))) => {
-                Ok(Reply::Certified(proof))
-            }
+            (
+                Node::Proves(proof),
+                Request::Shard(_, Call::Certified(_) | Call::Txn(..) | Call::Mails(..)),
+            ) => Ok(Reply::Certified(proof)),
             #[cfg(feature = "bft")]
             (Node::Proves(_), Request::Shard(_, Call::Begin)) => Ok(Reply::Begun {
                 shard: ledger(),
@@ -1485,6 +1486,49 @@ fn no_proof_is_asked_of_a_member_that_went_away() {
     client.time.move_on(Duration::from_secs(3));
     assert_eq!(agreed(&client, get_a()), three, "with all of them away");
     assert_eq!(client.reach.calls(), [2, 4, 4], "as if none were");
+}
+
+/// What one member keeps to itself, another tells: the client asks as many
+/// at once as hold one that is honest.
+#[cfg(feature = "bft")]
+#[test]
+fn mails_are_shown_by_one_member_whatever_another_says() {
+    use crate::proved::fixture::{ATTESTED, certified, encoded, ledger_after};
+    use oleaph_storage::{DaemonName, Install, OutcallId};
+    let sent = [
+        Command::Install(Install::App {
+            app: crate::fixture::shop(),
+            body: b"procedures".to_vec(),
+        }),
+        Command::Call(crate::fixture::call("mail", &["bot"])),
+    ];
+    let bot: DaemonName = "bot".parse().unwrap();
+    let claim = oleaph_bft::Claim::Mails(bot.clone(), None);
+    let shows = |kept| Node::Proves(encoded(&certified(&kept, &claim, ATTESTED)));
+    let (none, one) = (ledger_after(ledger(), None), ledger_after(ledger(), sent));
+    let client = committee(&[
+        (1, shows(none)),
+        (2, shows(one.clone())),
+        (3, shows(one)),
+        (4, Node::says(Reply::Uncertified)),
+    ]);
+    let mails = |after| {
+        let shard = ledger().id();
+        let mails = client.mails(shard, &bot, after).now_or_never().unwrap();
+        let ids: Vec<OutcallId> = mails.into_iter().map(|(id, _)| id).collect();
+        (ids, client.reach.calls())
+    };
+    let id = OutcallId::new(Version::new(5), 0);
+    assert_eq!(
+        mails(None),
+        (vec![id], vec![1, 2]),
+        "whatever the first says"
+    );
+    assert_eq!(mails(None), (vec![id], vec![1, 2, 2]), "others in turn");
+    let (past, _) = mails(Some(id));
+    assert_eq!(past, [], "a proof of other mails");
+    client.reach.behaviour.lock().clear();
+    assert_eq!(mails(None).0, []);
 }
 
 /// The reply a client passes on is the proof itself, once it shows the

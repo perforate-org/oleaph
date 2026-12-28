@@ -118,6 +118,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         | Call::Txn(..)
         | Call::Deliver(..)
         | Call::Listed(..)
+        | Call::Mails(..)
         | Call::Successions(_)
         | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())

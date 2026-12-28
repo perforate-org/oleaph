@@ -39,6 +39,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use futures_channel::oneshot;
+use futures_util::future::{Either, select};
 use oleaph_bft::SignedBatch;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
@@ -47,6 +48,7 @@ use parking_lot::Mutex;
 
 use self::pace::{Gather, Landed, Pace, Settled};
 use crate::remote::Reply;
+use crate::shards::time::Time;
 
 /// How many batches for one shard are on their way before the next waits
 /// for more writes, gathered [`Gather::Much`].
@@ -63,7 +65,7 @@ const ENOUGH: usize = 64;
 
 /// How long a write gathered [`Gather::Much`] waits for others while fewer
 /// than [`SOME`] batches are on their way.
-pub(crate) const PATIENCE: Duration = Duration::from_millis(4);
+const PATIENCE: Duration = Duration::from_millis(4);
 
 /// How many batches for one shard are on their way at once, at most.
 pub(crate) const FLYING: usize = 128;
@@ -233,7 +235,7 @@ pub(crate) enum Joined {
     /// the signing it holds.
     Lead(Vec<u8>, Lead),
     /// The first to wait for the next batch: it waits for its turn, and
-    /// says so ([`Batching::waited`]) once it waited for [`PATIENCE`].
+    /// with no more than some patience ([`Batching::patient`]).
     First(oneshot::Receiver<Turn>, Taken),
     /// Others wait before it: it waits for its turn.
     Wait(oneshot::Receiver<Turn>),
@@ -270,10 +272,29 @@ impl Batching {
         }
     }
 
+    /// Waits for the `turn` of the first write to wait for `shard` since
+    /// `taken`, and has those waiting go with it once it waited for
+    /// [`PATIENCE`].
+    pub(crate) async fn patient(
+        &self,
+        time: &impl Time,
+        shard: ShardId,
+        (turn, taken): (oneshot::Receiver<Turn>, Taken),
+    ) -> Option<Turn> {
+        let paused = std::pin::pin!(time.pause(PATIENCE));
+        match select(turn, paused).await {
+            Either::Left((turn, _paused)) => turn.ok(),
+            Either::Right(((), turn)) => {
+                self.waited(shard, taken);
+                turn.await.ok()
+            }
+        }
+    }
+
     /// Notes that the first write to wait for `shard` since `taken` waited
     /// for [`PATIENCE`]: those waiting with it go once [`SOME`] batches
     /// are not on their way, unless they went meanwhile.
-    pub(crate) fn waited(&self, shard: ShardId, taken: Taken) {
+    fn waited(&self, shard: ShardId, taken: Taken) {
         let mut shards = self.shards.lock();
         if let Some(queue) = shards.get_mut(&shard).filter(|queue| queue.taken == taken) {
             queue.wait = Wait::Long;

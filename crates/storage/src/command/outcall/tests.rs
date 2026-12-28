@@ -4,7 +4,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_cow::Id as _;
 use proptest::prelude::*;
 
-use super::mail::{Dispatch, Line, Mail, MailId, Mailed, Posted};
+use super::mail::{Dispatch, Mail, MailId, Mailed, Posted};
 use super::message::Message;
 use super::{
     Fetched, Method, Outcall, OutcallId, Outcalled, Recipient, Request, Response, Sent, Unanswered,
@@ -65,16 +65,13 @@ fn messages() -> impl Strategy<Value = Recipient> {
 }
 
 fn mails() -> impl Strategy<Value = Recipient> {
-    let posted = (any::<[u8; 16]>(), any::<u64>(), any::<u64>());
+    let posted = (mail_ids(), any::<u64>());
     let stage = prop_oneof![any::<u64>().prop_map(Err), posted.prop_map(Ok::<_, u64>),];
     ("[a-z]{1,8}", requests(), stage).prop_map(|(daemon, request, stage)| {
         let mail = Mail::new(daemon.parse().unwrap(), request);
         Recipient::Daemon(match stage {
             Err(life) => mail.within(Duration::from_nanos(life)),
-            Ok((line, number, now)) => {
-                let id = MailId::new(Line::new(line), number);
-                mail.with(Posted::new(id, Deadline::from_millis(now)))
-            }
+            Ok((id, now)) => mail.with(Posted::new(id, Deadline::from_millis(now))),
         })
     })
 }
@@ -111,8 +108,7 @@ fn fetched() -> impl Strategy<Value = Fetched> {
 }
 
 fn mail_ids() -> impl Strategy<Value = MailId> {
-    (any::<[u8; 16]>(), any::<u64>())
-        .prop_map(|(line, number)| MailId::new(Line::new(line), number))
+    prop::array::uniform24(any::<u8>()).prop_map(MailId::from)
 }
 
 fn outcalleds() -> impl Strategy<Value = Outcalled> {
@@ -163,13 +159,12 @@ proptest! {
         (home, request) in (bytes(), requests()),
     ) {
         let posted = Posted::new(id, Deadline::from_millis(until));
-        let mail = Mail::new("bot".parse().unwrap(), request);
-        prop_assert_eq!(mail.dispatch(home.clone()), None, "no shard keeps it");
-        let shown = mail.with(posted).dispatch(home).unwrap();
-        let mut out = Vec::new();
-        shown.encode(&mut out).unwrap();
-        let mut reader = Reader::new(&out);
-        prop_assert_eq!(Dispatch::decode(&mut reader), Ok(shown));
+        let mail = Mail::new("bot".parse().unwrap(), request.clone());
+        prop_assert_eq!(mail.shown(home.clone()), None, "no shard keeps it");
+        let shown = mail.with(posted).shown(home.clone()).unwrap();
+        let mut reader = Reader::new(&shown);
+        let dispatch = Dispatch::decode(&mut reader).unwrap();
+        prop_assert_eq!(dispatch.into_parts(), (posted, home, request));
         prop_assert!(reader.finish().is_ok());
     }
 
@@ -349,10 +344,13 @@ fn an_app_is_told_no_body_longer_than_it_takes() {
     let request = Request::new(Method::Get, "/", 3);
     let mail = Mail::new("bot".parse().unwrap(), request);
     let answer = |body: &[u8]| Ok(Response::new(200, Vec::new(), body.to_vec()));
-    assert_eq!(mail.told(answer(b"abc")), answer(b"abc"));
-    assert_eq!(mail.told(answer(b"abcd")), Err(Unanswered::TooLarge));
-    assert_eq!(
-        mail.told(Err(Unanswered::Expired)),
-        Err(Unanswered::Expired)
-    );
+    let id = OutcallId::new(Version::new(7), 0);
+    for (came, told) in [
+        (answer(b"abc"), answer(b"abc")),
+        (answer(b"abcd"), Err(Unanswered::TooLarge)),
+        (Err(Unanswered::Expired), Err(Unanswered::Expired)),
+    ] {
+        let mailed = Mailed::new(MailId::from([1; MailId::LEN]), Vec::new(), came);
+        assert_eq!(mailed.outcalled(id, &mail), Outcalled::new(id, told));
+    }
 }

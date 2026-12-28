@@ -1536,7 +1536,7 @@ pub(crate) async fn listed(
     net: Net<'_>,
     committees: &Committees,
     shard: ShardId,
-    takes: impl Fn(&Listed) -> bool,
+    takes: impl Fn(&Listed) -> bool + Send + Sync,
 ) -> Option<Listed> {
     let terms = committees.get(&shard)?.terms();
     let (registry, _version) = terms.following()?;

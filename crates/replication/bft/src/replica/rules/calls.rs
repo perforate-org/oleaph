@@ -103,7 +103,7 @@ pub(super) fn mailed(
     let (_, mail) = kv
         .posted(mailed.id())
         .ok_or_else(|| Disallowed::unawaited("no app awaits what came of the mail"))?;
-    if kv.outsiders().principal(mail.daemon()) == Some(sender) {
+    if kv.addressee(mail) == Some(sender) {
         Ok(Command::Mailed(mailed))
     } else {
         Err(Disallowed::new(NOT_LET_IN))

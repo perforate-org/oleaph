@@ -152,15 +152,12 @@ fn gone(names: &Names, (id, place): (&[u8], u64)) -> Vec<Op> {
 
 /// The bytes that name `id` as a job.
 fn named(id: MailId) -> Vec<u8> {
-    let number = id.number().to_be_bytes();
-    [id.line().bytes().as_slice(), &number].concat()
+    <[u8; MailId::LEN]>::from(id).into()
 }
 
 /// The mail that `bytes` name as a job.
 fn mail(bytes: &[u8]) -> Option<MailId> {
-    let (line, number) = bytes.split_first_chunk()?;
-    let number = u64::from_be_bytes(number.try_into().ok()?);
-    Some(MailId::new(Line::new(*line), number))
+    <[u8; MailId::LEN]>::try_from(bytes).ok().map(MailId::from)
 }
 
 impl<S: Shards + Send + Sync> OleaphMailbox<S> {

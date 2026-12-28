@@ -90,7 +90,7 @@ pub(super) fn due(
 /// Until when the members wait for what came of `mail`, if `kv` lets the
 /// daemon in that it is for: one that is not cannot say.
 fn given_up(kv: &FieldedState, mail: &Mail) -> Option<Deadline> {
-    let _principal = kv.outsiders().principal(mail.daemon())?;
+    let _principal = kv.addressee(mail)?;
     Some(mail.posted()?.until().after(RETURNS))
 }
 

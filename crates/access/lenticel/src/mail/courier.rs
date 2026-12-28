@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::join_all;
 use oleaph_client::{Error, Shards};
-use oleaph_storage::{Call, Deadline, MailId, OutcallId, Outcalled, Posted, Sent};
+use oleaph_storage::{Call, Deadline, MailId, Mailed, OutcallId, Outcalled, Posted, Sent};
 
 use super::mailbox::{Letter, OleaphMailbox};
 
@@ -242,7 +242,8 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
         let telling = front.into_iter().zip(ends).filter_map(|((id, mail), end)| {
             let came = end?;
             let sent = self.outbox.awaited(id)?;
-            let outcalled = Outcalled::new(id, sent.outcall().mail()?.told(came));
+            let mailed = Mailed::new(mail, Call::awaited_at(&sent), came);
+            let outcalled = mailed.outcalled(id, sent.outcall().mail()?);
             let telling = self.outbox.tell(sent, outcalled);
             Some(async move { (telling.await == Told::Settled).then_some((id, mail)) })
         });

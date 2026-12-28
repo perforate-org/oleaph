@@ -7,7 +7,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
-    Call, DaemonName, Dispatch, FieldedState, KvStateOn, Mail, Medium, OutcallId, Sent, Version,
+    DaemonName, Dispatch, FieldedState, KvStateOn, Mail, Medium, OutcallId, Sent, Version,
 };
 
 use super::{Labels, message_content, sent_label};
@@ -59,7 +59,7 @@ impl Outgoing {
         for (id, sent) in kv.outbox() {
             if let Some(leaf) = answered.remove(&id) {
                 let _none = self.leaves.insert(id, leaf);
-            } else if let Some((leaf, content)) = new(sent) {
+            } else if let Some((leaf, content)) = new(kv, id, sent) {
                 sets(self.know(id, leaf), Some(content));
             }
         }
@@ -105,29 +105,19 @@ impl Outgoing {
     }
 }
 
-/// The leaf of `sent`, which has none yet, and its content: none for what no
-/// other shard and no daemon is to know of.
-fn new(sent: &Sent) -> Option<(Leaf, Vec<u8>)> {
+/// The leaf of `sent`, which `kv` has as `id` and which has none yet, and its
+/// content: none for what no other shard and no daemon is to know of.
+fn new<M: Medium>(kv: &KvStateOn<M>, id: OutcallId, sent: &Sent) -> Option<(Leaf, Vec<u8>)> {
     if let Some(mail) = sent.outcall().mail() {
-        return Some((Leaf::Mail(mail.daemon().clone()), mail_content(sent)?));
+        return Some((Leaf::Mail(mail.daemon().clone()), kv.dispatched(id)?));
     }
     message_content(sent).map(|content| (Leaf::Message, content))
-}
-
-/// The content of the leaf of a mail.
-fn mail_content(sent: &Sent) -> Option<Vec<u8>> {
-    let home = Call::awaited_at(sent);
-    let mut content = Vec::new();
-    let dispatch = sent.outcall().mail()?.dispatch(home)?;
-    // A mail that did not encode could not have been sent.
-    dispatch.encode(&mut content).ok()?;
-    Some(content)
 }
 
 /// What the leaf labelled `label`, a mail's, holds, if `kv` awaits an answer
 /// to it still.
 pub(super) fn mail_in(kv: &FieldedState, label: &[u8]) -> Option<Vec<u8>> {
-    mail_content(kv.awaited(mail_of(label)?)?)
+    kv.dispatched(mail_of(label)?)
 }
 
 /// What the labels of all mails to `daemon` start with, but for the last byte,

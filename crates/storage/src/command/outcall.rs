@@ -29,10 +29,10 @@ pub(crate) mod mail;
 pub(crate) mod message;
 pub(crate) mod signed;
 
-use self::mail::{Mail, Posted};
+use self::mail::{Mail, MailId};
 use self::message::{Delivery, Message};
 use crate::across::Deadline;
-use crate::command::install::AppName;
+use crate::command::install::{AppName, DaemonName};
 use crate::error::{Error, Result};
 use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
@@ -330,16 +330,17 @@ impl Outcall {
         }
     }
 
-    /// It kept as `number` says of a mail, if it is one.
-    fn numbered(self, number: impl FnOnce(&Mail) -> Posted) -> Self {
+    /// It numbered as [`Mail::numbered`] does, if it is a mail.
+    fn numbered<'l>(
+        self,
+        asked: (&[u8], (Version, u32), Deadline),
+        last: impl FnOnce(&DaemonName) -> &'l mut Option<MailId>,
+    ) -> Self {
         match self.to {
-            Recipient::Daemon(mail) => {
-                let posted = number(&mail);
-                Self {
-                    to: Recipient::Daemon(mail.with(posted)),
-                    ..self
-                }
-            }
+            Recipient::Daemon(mail) => Self {
+                to: Recipient::Daemon(mail.numbered(asked, last)),
+                ..self
+            },
             Recipient::Web(_) | Recipient::App(_) | Recipient::Later(_) => self,
         }
     }
@@ -875,10 +876,16 @@ impl Sent {
         }
     }
 
-    /// It kept as `number` says of a mail, if it is one.
-    pub(crate) fn numbered(self, number: impl FnOnce(&Mail) -> Posted) -> Self {
+    /// It numbered after the `last` mail to its daemon, if it is a mail, as
+    /// a call `asked` for it whose first key it says, applied at a place and
+    /// on a clock: `last` is that mail from then on.
+    pub(crate) fn numbered<'l>(
+        self,
+        asked: (&[u8], (Version, u32), Deadline),
+        last: impl FnOnce(&DaemonName) -> &'l mut Option<MailId>,
+    ) -> Self {
         Self {
-            outcall: self.outcall.numbered(number),
+            outcall: self.outcall.numbered(asked, last),
             ..self
         }
     }

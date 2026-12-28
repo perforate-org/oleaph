@@ -56,9 +56,9 @@ use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prepare, Readiness, Shown, Span, Stage,
-    TxnId, Unsettled, Version, Window, WriteBatch,
+    Abort, Access, AppName, Command, DaemonName, Deadline, Digest, Editions, End, Fate, Hit,
+    KeyValue, Lock, MAX_PARTS, MessageId, OutcallId, Outcome, Parcel, ParcelDigest, Prepare,
+    Readiness, Shown, Span, Stage, TxnId, Unsettled, Version, Window, WriteBatch,
 };
 
 mod answering;
@@ -141,6 +141,7 @@ const RUN: u8 = 38;
 const FATE: u8 = 39;
 const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
+const MAILS: u8 = 43;
 pub(in crate::remote) const LOCKED: u8 = 40;
 
 const MAPPED: u8 = 1;
@@ -275,6 +276,21 @@ pub(crate) enum Takes {
     Long,
 }
 
+/// How long a client waits for a call that takes long: twice what the most fuel a space
+/// lets a read burn takes on a machine that runs it four at a time.
+pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl Takes {
+    /// How long to wait for a call that takes so long, where one that takes
+    /// moments is waited for `moments`.
+    pub(crate) const fn waited(self, moments: Duration) -> Duration {
+        match self {
+            Self::Moments => moments,
+            Self::Long => RUN_TIMEOUT,
+        }
+    }
+}
+
 /// A call on a replica of one shard, which its leader answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -406,6 +422,11 @@ pub enum Call {
     /// The committee is to have said so at this moment or later: a member
     /// of one that rests, as no one writes to its shard, has it say so anew.
     Listed(Vec<Window>, Deadline),
+    /// The first mails that the apps of a Byzantine fault tolerant shard sent
+    /// a daemon past an outcall, or of all, and await answers to: a
+    /// [`Reply::Certified`] of them. The member waits a moment for one to
+    /// come.
+    Mails(DaemonName, Option<OutcallId>),
     /// How each epoch after the one named succeeded the one before, as a
     /// member of a Byzantine fault tolerant shard knows: a
     /// [`Reply::Successions`]. A client that believes the committee of
@@ -816,6 +837,7 @@ impl Call {
             | Self::Deliver(..)
             | Self::Grounded(..)
             | Self::Listed(..)
+            | Self::Mails(..)
             | Self::Successions(_)
             | Self::Reshaped { .. }
             | Self::Parcel { .. }
@@ -934,6 +956,7 @@ impl Call {
             }
             Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
             Self::Listed(windows, since) => put_listed(out, windows, *since)?,
+            Self::Mails(daemon, after) => put_mails(out, daemon, *after)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
@@ -991,6 +1014,7 @@ impl Call {
             | Self::Certified(_)
             | Self::Grounded(..)
             | Self::Listed(..)
+            | Self::Mails(..)
             | Self::Successions(_)
             | Self::Reshaped
             | Self::Parcel { .. }
@@ -1075,6 +1099,7 @@ impl Call {
             }
             GROUNDED => read_grounded(reader),
             LIST => read_listed(reader),
+            MAILS => read_mails(reader),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
                 at: Version::new(reader.read()?),
@@ -1512,6 +1537,34 @@ fn read_listed(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
         windows.push(Window::decode(reader)?);
     }
     Ok(Call::Listed(windows, since))
+}
+
+/// Appends [`Call::Mails`] for `daemon` past `after`.
+fn put_mails(out: &mut Vec<u8>, daemon: &DaemonName, after: Option<OutcallId>) -> io::Result<()> {
+    put_tagged(out, MAILS, daemon.to_string().as_bytes())?;
+    let Some((at, index)) = after.map(OutcallId::parts) else {
+        out.push(NONE);
+        return Ok(());
+    };
+    out.push(SOME);
+    out.extend_from_slice(&at.get().to_le_bytes());
+    out.extend_from_slice(&index.to_le_bytes());
+    Ok(())
+}
+
+/// A [`Call::Mails`], after its tag.
+fn read_mails(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
+    let daemon = procedure::utf8(reader)?;
+    let daemon = daemon.parse().map_err(|_| DecodeError::Invalid)?;
+    let after = match reader.read::<u8>()? {
+        NONE => None,
+        SOME => {
+            let at = Version::new(reader.read()?);
+            Some(OutcallId::new(at, reader.read()?))
+        }
+        other => return Err(DecodeError::Tag(other)),
+    };
+    Ok(Call::Mails(daemon, after))
 }
 
 /// Writes a [`Call::Watch`] of `ingresses`, tagged.

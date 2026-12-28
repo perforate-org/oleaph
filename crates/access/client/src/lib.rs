@@ -77,7 +77,8 @@ mod fixture {
     use oleaph_storage::group::{Slot, reserved};
     use oleaph_storage::{
         AppName, Body, Call, Calling, Deadline, Digest, End, Face, Interpret, Interpreted,
-        Language, Library, Outcall, Published, Readiness, Recipient, Said, Unread, WriteBatch,
+        Language, Library, Mail, Method, Outcall, Published, Readiness, Recipient, Request, Said,
+        Unread, WriteBatch,
     };
 
     /// Runs a procedure by its name: `put` writes `1` to each key its
@@ -93,7 +94,7 @@ mod fixture {
     /// that the vertex its argument names leads to; `shelve` replies every
     /// vertex with what the key beside it holds; `later` sets a timer for each
     /// of its arguments, whose handler declares the prefix it is, and replies
-    /// `ok`; `both` sets one
+    /// `ok`; `mail` sends the daemon its argument names a mail; `both` sets one
     /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
     /// declares, and replies `ok`; and `say` publishes, and replies `ok`.
     struct Shop;
@@ -144,6 +145,12 @@ mod fixture {
                 Some(b"both") => {
                     let timer = Outcall::to(Recipient::Later(Deadline::ZERO), b"rang");
                     session.call_out(timer.with_prefixes(call.args().to_vec()));
+                }
+                Some(b"mail") => {
+                    let daemon = call.args().first().cloned().unwrap_or_default();
+                    let daemon = String::from_utf8(daemon).unwrap().parse().unwrap();
+                    let mail = Mail::new(daemon, Request::new(Method::Get, "/", 100));
+                    session.call_out(Outcall::to(Recipient::Daemon(mail), b"rang"));
                 }
                 Some(b"rang") => {
                     let area = call.area().unwrap_or_default();

@@ -133,6 +133,14 @@ fn deliver() -> impl Strategy<Value = Call> {
     })
 }
 
+fn mails() -> impl Strategy<Value = Call> {
+    let place = proptest::option::of(any::<(u64, u32)>());
+    ("[a-z0-9._-]{1,20}", place).prop_map(|(daemon, after)| {
+        let id = |(at, index)| oleaph_storage::OutcallId::new(Version::new(at), index);
+        Call::Mails(daemon.parse().unwrap(), after.map(id))
+    })
+}
+
 fn txn() -> impl Strategy<Value = Call> {
     let progress = prop_oneof![
         Just(Progress::Prepared),
@@ -238,11 +246,12 @@ fn window() -> impl Strategy<Value = Window> {
     })
 }
 
-/// A call for proofs of as many windows as it may name.
+/// A call for proofs of as many windows as it may name, or of mails.
 fn listing() -> impl Strategy<Value = Call> {
-    (0..=super::super::MAX_WINDOWS, any::<u64>()).prop_map(|(count, since)| {
+    let windows = (0..=super::super::MAX_WINDOWS, any::<u64>()).prop_map(|(count, since)| {
         Call::Listed(vec![Span::FULL.into(); count], Deadline::from_millis(since))
-    })
+    });
+    prop_oneof![windows, mails()]
 }
 
 fn watching() -> impl Strategy<Value = Call> {

@@ -11,7 +11,7 @@ use lenticel_core::{
 use lenticel_http::{JobReply, JobRequest};
 use oleaph_lenticel::{DaemonName, Letter, OleaphMailbox, OleaphPlot};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Line, MailId, Method, Request, Response, Unanswered};
+use oleaph_storage::{MailId, Method, Request, Response, Unanswered};
 use proptest::prelude::*;
 
 use super::{Cluster, OneShard};
@@ -39,8 +39,10 @@ fn never_again(mut calls: Vec<JobCall>) -> Vec<JobCall> {
 }
 
 /// The mail of `number` in the line of these bytes.
-const fn mail(line: u8, number: u64) -> MailId {
-    MailId::new(Line::new([line; 16]), number)
+fn mail(line: u8, number: u64) -> MailId {
+    let mut bytes = [line; MailId::LEN];
+    bytes[16..].copy_from_slice(&number.to_be_bytes());
+    MailId::from(bytes)
 }
 
 /// The mail `id`, which asks for what its number says.

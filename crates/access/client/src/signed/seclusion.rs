@@ -41,6 +41,7 @@ impl Tells {
             // member work or sign for whoever asks.
             Call::Txn(..)
             | Call::Deliver(..)
+            | Call::Mails(..)
             | Call::Grounded(..)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)

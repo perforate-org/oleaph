@@ -16,10 +16,11 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cow::Id;
+use oleaph_crypto::Principal;
 
 use super::{Fetched, OutcallId, Outcalled, Request, Unanswered, put_fetched, read_fetched};
 use crate::across::Deadline;
-use crate::command::install::DaemonName;
+use crate::command::install::{DaemonName, Daemons};
 use crate::error::{Error, Result};
 use crate::version::Version;
 
@@ -38,7 +39,7 @@ impl Line {
     /// The line whose first mail is the `index`th outcall of the call whose
     /// first key is `home`, applied at `at` on the shard's clock `now`: no
     /// other call has the same.
-    pub(crate) fn from(home: &[u8], (at, index): (Version, u32), now: Deadline) -> Self {
+    fn from(home: &[u8], (at, index): (Version, u32), now: Deadline) -> Self {
         let mut named = at.get().to_le_bytes().to_vec();
         named.extend_from_slice(&index.to_le_bytes());
         named.extend_from_slice(&now.nanos().to_le_bytes());
@@ -46,12 +47,6 @@ impl Line {
         let hash = blake3::derive_key(LINE, &named);
         let half = hash.first_chunk().copied();
         Self(half.unwrap_or_default())
-    }
-
-    /// The line of these bytes.
-    #[must_use]
-    pub const fn new(bytes: [u8; 16]) -> Self {
-        Self(bytes)
     }
 
     /// Its bytes.
@@ -69,6 +64,9 @@ pub struct MailId {
 }
 
 impl MailId {
+    /// How many bytes it takes.
+    pub const LEN: usize = 24;
+
     /// The mail that has `number` in `line`, whose first has 1.
     #[must_use]
     pub const fn new(line: Line, number: u64) -> Self {
@@ -88,7 +86,7 @@ impl MailId {
     }
 
     /// The mail after it in its line.
-    pub(crate) const fn next(self) -> Self {
+    const fn next(self) -> Self {
         Self::new(self.line, self.number.saturating_add(1))
     }
 
@@ -106,17 +104,32 @@ impl MailId {
 
 impl Id for MailId {
     fn key(&self) -> impl AsRef<[u8]> {
-        let mut key = [0; 24];
-        let (line, number) = key.split_at_mut(16);
-        line.copy_from_slice(&self.line.0);
-        number.copy_from_slice(&self.number.to_be_bytes());
-        key
+        <[u8; Self::LEN]>::from(*self)
     }
 
     fn of(key: &[u8]) -> Option<Self> {
-        let (line, number) = key.split_first_chunk()?;
-        let number = u64::from_be_bytes(number.try_into().ok()?);
-        Some(Self::new(Line(*line), number))
+        <[u8; Self::LEN]>::try_from(key).ok().map(Self::from)
+    }
+}
+
+/// Its bytes, in whose order the mails of a line are.
+impl From<MailId> for [u8; MailId::LEN] {
+    fn from(id: MailId) -> Self {
+        let mut bytes = [0; MailId::LEN];
+        let (line, number) = bytes.split_at_mut(16);
+        line.copy_from_slice(&id.line.0);
+        number.copy_from_slice(&id.number.to_be_bytes());
+        bytes
+    }
+}
+
+impl From<[u8; Self::LEN]> for MailId {
+    fn from(bytes: [u8; Self::LEN]) -> Self {
+        let (mut line, mut number) = ([0; 16], [0; 8]);
+        let (front, back) = bytes.split_at(16);
+        line.copy_from_slice(front);
+        number.copy_from_slice(back);
+        Self::new(Line(line), u64::from_be_bytes(number))
     }
 }
 
@@ -139,7 +152,7 @@ pub struct Posted {
 
 impl Posted {
     /// The mail `id`, which waits `until` then.
-    pub(crate) const fn new(id: MailId, until: Deadline) -> Self {
+    pub(super) const fn new(id: MailId, until: Deadline) -> Self {
         Self { id, until }
     }
 
@@ -194,6 +207,11 @@ impl Mail {
         }
     }
 
+    /// Whom the daemon that it is for signs as, if `daemons` lets it in.
+    pub(crate) fn addressee(&self, daemons: &Daemons) -> Option<Principal> {
+        daemons.principal(&self.daemon)
+    }
+
     /// The daemon whose program answers it.
     #[must_use]
     pub const fn daemon(&self) -> &DaemonName {
@@ -222,7 +240,7 @@ impl Mail {
     ///
     /// The reason that `came` gives, and [`Unanswered::TooLarge`] for a body
     /// that is too long.
-    pub fn told(&self, came: Fetched) -> Fetched {
+    fn told(&self, came: Fetched) -> Fetched {
         came.and_then(|response| {
             if self.request.takes(&response) {
                 Ok(response)
@@ -232,15 +250,19 @@ impl Mail {
         })
     }
 
-    /// It as its shard shows it to whom it is for, once one keeps it. The
-    /// first key of what is told of it is `home`.
-    #[must_use]
-    pub fn dispatch(&self, home: Vec<u8>) -> Option<Dispatch> {
-        Some(Dispatch {
+    /// It as its shard shows it to whom it is for, once one keeps it: a
+    /// [`Dispatch`] as it encodes. The shard of `home` is told what came of
+    /// it.
+    pub(crate) fn shown(&self, home: Vec<u8>) -> Option<Vec<u8>> {
+        let dispatch = Dispatch {
             posted: self.posted()?,
             home,
             request: self.request.clone(),
-        })
+        };
+        let mut shown = Vec::new();
+        // A mail that did not encode could not have been sent.
+        dispatch.encode(&mut shown).ok()?;
+        Some(shown)
     }
 
     /// How its shard keeps it, if one does.
@@ -252,16 +274,27 @@ impl Mail {
         }
     }
 
-    /// Until when it waits if a shard takes it in `now`.
-    pub(crate) fn until(&self, now: Deadline) -> Deadline {
-        match self.stage {
+    /// It as a shard keeps it from `now` on: numbered after the `last` one
+    /// to its daemon, which it is from then on. The first begins a
+    /// [`Line`], named by the call that asked for it.
+    pub(super) fn numbered<'l>(
+        self,
+        (home, at, now): (&[u8], (Version, u32), Deadline),
+        last: impl FnOnce(&DaemonName) -> &'l mut Option<MailId>,
+    ) -> Self {
+        let last = last(&self.daemon);
+        let first = || MailId::new(Line::from(home, at, now), 1);
+        let id = last.map_or_else(first, MailId::next);
+        *last = Some(id);
+        let until = match self.stage {
             Stage::Written(life) => now.after(life),
             Stage::Posted(posted) => posted.until,
-        }
+        };
+        self.with(Posted::new(id, until))
     }
 
     /// It kept as `posted` says.
-    pub(crate) fn with(self, posted: Posted) -> Self {
+    pub(super) fn with(self, posted: Posted) -> Self {
         Self {
             stage: Stage::Posted(posted),
             ..self
@@ -312,22 +345,11 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
-    /// Which mail it is, and until when it waits.
+    /// Which mail it is and until when it waits, the key whose shard is told
+    /// what came of it, and what it asks.
     #[must_use]
-    pub const fn posted(&self) -> Posted {
-        self.posted
-    }
-
-    /// The key whose shard is told what came of it.
-    #[must_use]
-    pub fn home(&self) -> &[u8] {
-        &self.home
-    }
-
-    /// What it asks.
-    #[must_use]
-    pub const fn request(&self) -> &Request {
-        &self.request
+    pub fn into_parts(self) -> (Posted, Vec<u8>, Request) {
+        (self.posted, self.home, self.request)
     }
 
     /// Appends `line [16] | number u64 | until u64 | home | request`, the
@@ -336,7 +358,7 @@ impl Dispatch {
     /// # Errors
     ///
     /// When a part is longer than its prefix counts.
-    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.posted.id.encode(out);
         self.posted.until.encode(out);
         put_bytes(out, &self.home).map_err(Error::too_large)?;
@@ -389,7 +411,8 @@ impl Mailed {
         &self.home
     }
 
-    /// The same, for `mail`, which its shard awaits as `id`.
+    /// The same, for `mail`, which its shard awaits as `id`: an answer that
+    /// is larger than it takes is none.
     #[must_use]
     pub fn outcalled(self, id: OutcallId, mail: &Mail) -> Outcalled {
         Outcalled::new(id, mail.told(self.came))

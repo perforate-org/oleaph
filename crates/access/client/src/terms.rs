@@ -19,6 +19,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         }
         Call::Txn(id, _) => Claim::Txn(*id),
         Call::Deliver(ids, _) => Claim::Taken(ids.clone()),
+        Call::Mails(daemon, after) => Claim::Mails(daemon.clone(), *after),
         Call::LatestGraph(read) => Claim::Graph(*read),
         Call::Latest(keys) => Claim::Newest(keys.iter().cloned().collect()),
         Call::LatestRange(_)

@@ -80,9 +80,10 @@ fn a_proof_shows_every_mail_of_one_daemon_past_one_and_no_other_s() {
     let proof = ledger.prove(&claim("bot", None)).unwrap();
     let read_out = proof.mails(ledger.attested(), &bot, None).unwrap();
     let (_, last) = read_out.last().unwrap();
-    assert_eq!(last.posted().id(), number(&ledger, at(5)));
-    assert_eq!(last.request().body(), [b'.'; 7]);
-    assert_eq!(last.home(), b"app/shop/");
+    let (posted, home, request) = last.clone().into_parts();
+    assert_eq!(posted.id(), number(&ledger, at(5)));
+    assert_eq!(request.body(), [b'.'; 7]);
+    assert_eq!(home, b"app/shop/");
     for other in [claim("bot-2", None), claim("bot", Some(at(3)))] {
         assert!(read(&ledger, &proof, &other).is_err(), "{other:?}");
     }
