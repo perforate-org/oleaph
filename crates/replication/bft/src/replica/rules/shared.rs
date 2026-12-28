@@ -554,6 +554,9 @@ mod tests {
         }
     }
 
+    //= docs/shared-shards.md#set-it-up
+    //# Such a guest can read the directory, and open, read and write a space
+    //# of its own, and nothing else.
     #[test]
     fn a_guest_reads_the_spaces_it_writes_to_alone() {
         let kv = shard();
@@ -711,6 +714,8 @@ mod tests {
         assert_eq!((held(SHOP), held(GAME)), (true, false), "applied");
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# Only that principal can tell the shard what was paid.
     #[test]
     fn a_ledger_takes_what_was_paid_from_the_cashier_alone() {
         let caller = Principal::of(&caller().verifying_key());

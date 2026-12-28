@@ -380,6 +380,8 @@ mod tests {
         assert_eq!(next.at(60, 3).minute(), 2, "a clock that goes back");
     }
 
+    //= docs/shared-shards.md#where-spaces-go
+    //# by half at 95%, and to nothing at 100%
     #[test]
     fn what_each_may_hold_shrinks_with_the_last_tenth() {
         let part = |held| {

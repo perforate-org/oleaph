@@ -175,9 +175,13 @@ module leaves {
     }
   }
 
+  //= docs/shared-shards.md#where-spaces-go
+  //# The owner can go on writing.
   /// One shard at most takes writes.
   val oneTakes: bool = taker.isThere implies giver.stage == "given"
 
+  //= docs/shared-shards.md#where-spaces-go
+  //# The owner can go on writing.
   /// Each write that was taken is there, wherever the space is by then.
   val nothingLost: bool =
     if (taker.isThere) taker.held == latest else giver.held == latest
@@ -191,6 +195,9 @@ module leaves {
   /// The trail does not grow for ever.
   val bounded: bool = giver.trail.length() <= Most + 2
 
+  //= docs/shared-shards.md#where-spaces-go
+  //# Only while the last changes are brought, usually for less than a second,
+  //# the space can be read but not written.
   /// When the giver lets go on the taker's word, few changes are left to
   /// bring.
   val soon: bool = lacked <= Near

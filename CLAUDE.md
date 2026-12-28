@@ -65,7 +65,7 @@ and operate each part is in `docs/`, a page for each task, in plain English.
 A change that users see changes its page in the same pull request.
 
 `docs/promises.md` lists what the pages promise, and the proof, model or test
-that backs each promise, so far for `docs/bft.md` only. `.duvet/requirements/`
+that backs each promise, for the pages that it lists. `.duvet/requirements/`
 holds the promises in the words of the page, and what backs one quotes it in a
 comment right above itself (`//=` and `//#`, in Lean `--=` and `--#`).
 

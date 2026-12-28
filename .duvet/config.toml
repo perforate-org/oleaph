@@ -3,7 +3,19 @@
 '$schema' = "https://awslabs.github.io/duvet/config/v0.4.0.json"
 
 [[specification]]
+source = "docs/architecture.md"
+
+[[specification]]
+source = "docs/backup.md"
+
+[[specification]]
 source = "docs/bft.md"
+
+[[specification]]
+source = "docs/cluster.md"
+
+[[specification]]
+source = "docs/shared-shards.md"
 
 [[source]]
 pattern = "crates/**/*.rs"

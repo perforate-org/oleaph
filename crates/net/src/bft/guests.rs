@@ -384,15 +384,20 @@ mod tests {
     use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
     use tokio::time::timeout;
 
-    use super::{Guests, KNOCKS_UNSHOWN, LONGEST, Place, ROOM, ROOM_EACH, Room, SEATS_EACH};
+    use super::{Guests, KNOCKS_UNSHOWN, LONGEST, Place, Room};
     use crate::roster::{Roster, Strangers};
     use crate::tls::Identity;
     use crate::{Endpoint, Store};
+
+    /// What docs/shared-shards.md says that the guests from one place hold.
+    const ROOM_EACH: usize = 64 << 20;
 
     fn guests(most: u32) -> Arc<Guests> {
         Arc::new(Guests::new(NonZeroU32::new(most).unwrap()))
     }
 
+    //= docs/shared-shards.md#set-it-up
+    //# One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB.
     #[test]
     fn those_of_one_network_are_from_one_place() {
         let place = |address: &str| Place::of(address.parse().unwrap());
@@ -402,6 +407,11 @@ mod tests {
         assert_ne!(place("2001:db8:0:1::1"), place("2001:db8:0:2::1"));
     }
 
+    //= docs/shared-shards.md#set-it-up
+    //# They then accept up to `<n>` connections from clients whose keys they
+    //# do not know.
+    //= docs/shared-shards.md#set-it-up
+    //# One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB.
     #[test]
     fn so_many_are_taken_and_so_many_from_one_place() {
         let few = guests(2);
@@ -415,9 +425,9 @@ mod tests {
         assert_eq!(few.seats.available_permits(), 2, "all left");
 
         let many = guests(1000);
-        let seated: Vec<_> = (0..=SEATS_EACH).map(|_| many.visit(one)).collect();
+        let seated: Vec<_> = (0..=32).map(|_| many.visit(one)).collect();
         let left_out = seated.iter().position(Option::is_none);
-        assert_eq!(left_out, Some(SEATS_EACH), "too many from there");
+        assert_eq!(left_out, Some(32), "too many from there");
         assert!(many.visit(other).is_some(), "but from elsewhere");
         drop(seated);
     }
@@ -443,10 +453,12 @@ mod tests {
         guests.visit(from.into())?.room_now(bytes)
     }
 
+    //= docs/shared-shards.md#set-it-up
+    //# All guests together get at most 512 MiB of memory
     #[test]
     fn what_guests_hold_is_bounded_together() {
         let guests = guests(100);
-        let places = ROOM.div_euclid(ROOM_EACH);
+        let places = 8;
         let held: Vec<_> = (0..places)
             .map(|last| holding(&guests, last, ROOM_EACH))
             .collect();
@@ -456,6 +468,16 @@ mod tests {
         assert!(holding(&guests, places, LONGEST).is_some(), "given back");
     }
 
+    //= docs/shared-shards.md#set-it-up
+    //# and half of the cores
+    #[test]
+    fn guests_are_worked_for_on_half_of_the_cores() {
+        let cores = std::thread::available_parallelism().unwrap().get();
+        assert_eq!(guests(1).turns.available_permits(), cores.div_ceil(2));
+    }
+
+    //= docs/shared-shards.md#set-it-up
+    //# One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB.
     #[tokio::test]
     async fn what_those_of_one_place_hold_is_bounded() {
         let guests = guests(100);
@@ -476,7 +498,7 @@ mod tests {
         drop(whole);
         let left = [&guests.room, &visit.lot.room].map(|room| room.available_permits());
         drop(visit);
-        assert_eq!(left, [ROOM, ROOM_EACH], "all given back");
+        assert_eq!(left, [512 << 20, ROOM_EACH], "all given back");
     }
 
     #[tokio::test]

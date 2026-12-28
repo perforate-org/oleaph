@@ -1,0 +1,198 @@
+# What docs/shared-shards.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "`steward <principal>`: who may add shards to it"
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "The directory then also records the committee of shard 91 and its addresses, and follows it when it changes."
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "clients need only the directory's charter"
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "The shared shards learn each other's committees from the directory too"
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "correct it with `tenant 90 stand 91` before the shard holds a space"
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "Once it holds one, not even the steward can replace its committee."
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "They then accept up to `<n>` connections from clients whose keys they do not know."
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "Such a guest can read the directory, and open, read and write a space of its own, and nothing else."
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "All guests together get at most 512 MiB of memory"
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "and half of the cores"
+
+[[spec]]
+target = "docs/shared-shards.md#set-it-up"
+quote = "One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB."
+
+[[spec]]
+target = "docs/shared-shards.md#use-a-space"
+quote = "Only that key reads, writes and erases it."
+
+[[spec]]
+target = "docs/shared-shards.md#use-a-space"
+quote = "`erase` deletes everything in it for good."
+
+[[spec]]
+target = "docs/shared-shards.md#use-a-space"
+quote = "It counts as stored until the members delete it, and that deletion is free."
+
+[[spec]]
+target = "docs/shared-shards.md#limits"
+quote = "A write costs one unit, and one more for each KiB."
+
+[[spec]]
+target = "docs/shared-shards.md#limits"
+quote = "Every space may use 100 units a second, and beyond that what is left of 1,000 units a second that all share."
+
+[[spec]]
+target = "docs/shared-shards.md#limits"
+quote = "the write is refused, and works again the next second"
+
+[[spec]]
+target = "docs/shared-shards.md#limits"
+quote = "one busy space does not hold up the others"
+
+[[spec]]
+target = "docs/shared-shards.md#limits"
+quote = "A full space can still read and delete."
+
+[[spec]]
+target = "docs/shared-shards.md#where-spaces-go"
+quote = "New spaces go to the shard that has the fewest, among those filled to less than 85%."
+
+[[spec]]
+target = "docs/shared-shards.md#where-spaces-go"
+quote = "When 80% of the shared units were used over a minute, the space that used the most of them moves to the shard with the most to spare"
+
+[[spec]]
+target = "docs/shared-shards.md#where-spaces-go"
+quote = "the smallest that brings the shard below 80%, if the other shard stays below 80% too"
+
+[[spec]]
+target = "docs/shared-shards.md#where-spaces-go"
+quote = "by half at 95%, and to nothing at 100%"
+
+[[spec]]
+target = "docs/shared-shards.md#where-spaces-go"
+quote = "Writes stop for the largest spaces first."
+
+[[spec]]
+target = "docs/shared-shards.md#where-spaces-go"
+quote = "A steward can move one at any time"
+
+[[spec]]
+target = "docs/shared-shards.md#where-spaces-go"
+quote = "Data, owner and usage stay the same, and clients find the new place without a change."
+
+[[spec]]
+target = "docs/shared-shards.md#where-spaces-go"
+quote = "The owner can go on writing."
+
+[[spec]]
+target = "docs/shared-shards.md#where-spaces-go"
+quote = "Only while the last changes are brought, usually for less than a second, the space can be read but not written."
+
+[[spec]]
+target = "docs/shared-shards.md#empty-a-shard"
+quote = "No new space goes to shard 91 after that."
+
+[[spec]]
+target = "docs/shared-shards.md#empty-a-shard"
+quote = "The directory's nodes move those that are there to the other shared shards, many at a time, but fill none of these to 80% or more."
+
+[[spec]]
+target = "docs/shared-shards.md#give-a-space-a-shard-of-its-own"
+quote = "After that no other space can be opened on shard 93 or moved to it, and the nodes do not move this one away by themselves."
+
+[[spec]]
+target = "docs/shared-shards.md#give-a-space-a-shard-of-its-own"
+quote = "Choose an id that no shard has."
+
+[[spec]]
+target = "docs/shared-shards.md#give-a-space-a-shard-of-its-own"
+quote = "a node agrees only if it was started with `--founding <n>`, and to at most `<n>` shards"
+
+[[spec]]
+target = "docs/shared-shards.md#give-a-space-a-shard-of-its-own"
+quote = "goes by itself within a minute or so after the space moved away or was erased"
+
+[[spec]]
+target = "docs/shared-shards.md#give-a-space-a-shard-of-its-own"
+quote = "It has to hold no space by then"
+
+[[spec]]
+target = "docs/shared-shards.md#give-a-space-a-shard-of-its-own"
+quote = "No shard that was started `like` it may be left."
+
+[[spec]]
+target = "docs/shared-shards.md#give-a-space-a-shard-of-its-own"
+quote = "is given up with the same command"
+
+[[spec]]
+target = "docs/shared-shards.md#give-a-space-a-shard-of-its-own"
+quote = "The id of a removed shard cannot be used again."
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "Only that principal can tell the shard what was paid."
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "telling it twice does not count twice"
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "When what is left covers only `<days>` more of storing what is there, writes are refused."
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "A space that never paid cannot be written."
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "Each space counts as 2 KiB even when empty."
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "A space that stopped paying stays, unless the line ends with one more number"
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "that many days after the balance reached zero, the nodes delete it"
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "`balance` shows how long is left."
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "Paying for what is stored stops the deletion, until it has begun."
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "only that principal opens spaces"
+
+[[spec]]
+target = "docs/shared-shards.md#charge-for-it"
+quote = "It can neither write nor erase it afterwards."

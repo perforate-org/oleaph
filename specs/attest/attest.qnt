@@ -274,6 +274,8 @@ module attest {
   //= docs/bft.md#the-registry
   //# It checks each record it reads by one member's proof, or by `f + 1`
   //# members that agree.
+  //= docs/architecture.md#consensus
+  //# a client can check an answer against `f + 1` signatures
   /// Every certificate a client can check names the shard's state at its
   /// height, and one of its signers is correct: the time it says is no
   /// later than when a correct member's state was at that height.

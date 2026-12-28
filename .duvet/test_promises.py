@@ -3,13 +3,19 @@
 import contextlib
 import io
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 import promises
 
-CONFIG = (Path(__file__).parent / "config.toml").read_text()
+# As in this repository, but the tree has one page only.
+CONFIG = re.sub(
+    r'\[\[specification\]\]\nsource = "docs/(?!bft\.md").*"\n\n',
+    "",
+    (Path(__file__).parent / "config.toml").read_text(),
+)
 
 TREE = {
     ".duvet/config.toml": CONFIG,
@@ -58,6 +64,10 @@ mod tests {
     //= docs/bft.md#keys
     //# A key is for one epoch.
     #[test]
+    #[expect(
+        lint,
+        reason = "said over several lines"
+    )]
     fn a_key_is_used_once() {
         // Said again.
         assert!(true);

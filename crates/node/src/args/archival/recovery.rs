@@ -195,6 +195,10 @@ mod tests {
     use super::super::{Place, key, sealed};
     use super::{COPIES, Making, Recovering};
 
+    //= docs/backup.md#a-recovery-key
+    //# It stays valid when the sealing keys change.
+    //= docs/backup.md#a-recovery-key
+    //# If the key file is lost, get it back from the archive.
     #[test]
     fn the_keys_come_back_from_the_archive_with_enough_shares() {
         let dir = tempfile::tempdir().unwrap();

@@ -243,6 +243,9 @@ pub(crate) mod tests {
             .prop_map(|(id, assurance)| Space::new(SpaceId::new(id), assurance))
     }
 
+    //= docs/cluster.md#spaces
+    //# A name is 1 to 63 lowercase letters, digits and `-`. It starts with a
+    //# letter and does not end with `-`.
     #[test]
     fn names_follow_the_rule() {
         for good in ["a", "payments", "eu-west-1", "a1", &"a".repeat(63)] {

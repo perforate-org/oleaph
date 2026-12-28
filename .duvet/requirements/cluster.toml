@@ -1,0 +1,89 @@
+# What docs/cluster.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/cluster.md#start-three-nodes"
+quote = "`oleaph key` makes the secret, or reads the one that is there, and prints the public key"
+
+[[spec]]
+target = "docs/cluster.md#the-console"
+quote = "Nodes also split shards on their own, once they grow too large (`--split-above`)"
+
+[[spec]]
+target = "docs/cluster.md#the-console"
+quote = "or too busy (`--split-busier`)"
+
+[[spec]]
+target = "docs/cluster.md#add-and-remove-nodes"
+quote = "`promote` answers `cannot vote yet` until the node has caught up."
+
+[[spec]]
+target = "docs/cluster.md#spaces"
+quote = "The same key, such as `user/1`, is different data in another space."
+
+[[spec]]
+target = "docs/cluster.md#spaces"
+quote = "A shard keeps working while a majority of them run"
+
+[[spec]]
+target = "docs/cluster.md#spaces"
+quote = "the data stays correct even if fewer than a third of them fail or lie"
+
+[[spec]]
+target = "docs/cluster.md#spaces"
+quote = "A name is 1 to 63 lowercase letters, digits and `-`. It starts with a letter and does not end with `-`."
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "A `cft` space syncs every write to the disks of a majority before it answers."
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "a power loss of a majority in between loses it"
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "the leader's log holds it"
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "as safe as `sync`"
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "a write that only sets or removes keys, which no other touched for a while, takes one round trip"
+
+[[spec]]
+target = "docs/cluster.md#transactions-across-spaces"
+quote = "One transaction may span spaces of the same kind freely."
+
+[[spec]]
+target = "docs/cluster.md#transactions-across-spaces"
+quote = "To span a `cft` and a `bft` space, an operator allows that pair first, with `mix <name> <name>`."
+
+[[spec]]
+target = "docs/cluster.md#transactions-across-spaces"
+quote = "Such a transaction is decided on the `cft` side, so it is only as safe as that side"
+
+[[spec]]
+target = "docs/cluster.md#clients"
+quote = "A trusted client can read everything the node holds, but cannot take part in consensus."
+
+[[spec]]
+target = "docs/cluster.md#clients"
+quote = "runs the operations it is given (`get <key>`, `put <key> <value>`, `del <key>`) as one transaction, across shards if need be"
+
+[[spec]]
+target = "docs/cluster.md#clients"
+quote = "`committed at <version>` means that the writes are final"
+
+[[spec]]
+target = "docs/cluster.md#clients"
+quote = "What was decided about a transaction across shards is forgotten ten minutes after its deadline."
+
+# Not backed yet.
+
+[[todo]]
+target = "docs/cluster.md#clients"
+quote = "What was decided about a transaction across shards is forgotten ten minutes after its deadline."
+reason = "Tests forget decisions some time after their deadline, and none checks that a node waits ten minutes."

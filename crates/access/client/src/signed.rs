@@ -767,6 +767,8 @@ mod tests {
         )
     }
 
+    //= docs/architecture.md#consensus
+    //# a write signed for one cluster applies in no other
     #[test]
     fn a_signed_write_speaks_for_its_key_in_its_shard_alone() {
         let shard = Shard::whole(SpaceId::new(2), ShardId::new(5));

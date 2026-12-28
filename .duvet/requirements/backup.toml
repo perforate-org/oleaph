@@ -1,0 +1,89 @@
+# What docs/backup.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/backup.md#backup-and-restore"
+quote = "A node with `--archive` sends what was committed to an archive every ten seconds, or sooner under many writes."
+
+[[spec]]
+target = "docs/backup.md#backup-and-restore"
+quote = "you can start a new cluster as things were at any moment it covers"
+
+[[spec]]
+target = "docs/backup.md#backup-and-restore"
+quote = "It goes back seven days, or as many as `--archive-days <n>` says."
+
+[[spec]]
+target = "docs/backup.md#backup-and-restore"
+quote = "Older files are removed every hour."
+
+[[spec]]
+target = "docs/backup.md#seal-the-archive"
+quote = "Whoever keeps the archive cannot read it, and changes show when it is checked or restored."
+
+[[spec]]
+target = "docs/backup.md#seal-the-archive"
+quote = "**Without the key file the archive cannot be restored, ever.**"
+
+[[spec]]
+target = "docs/backup.md#seal-the-archive"
+quote = "An archive that was started without a seal cannot be sealed later."
+
+[[spec]]
+target = "docs/backup.md#a-recovery-key"
+quote = "Nodes add copies of the sealing keys to the archive that only the recovery key opens."
+
+[[spec]]
+target = "docs/backup.md#a-recovery-key"
+quote = "It stays valid when the sealing keys change."
+
+[[spec]]
+target = "docs/backup.md#a-recovery-key"
+quote = "With --split 2/3 it comes in three files, of which any two will do."
+
+[[spec]]
+target = "docs/backup.md#a-recovery-key"
+quote = "If the key file is lost, get it back from the archive."
+
+[[spec]]
+target = "docs/backup.md#a-recovery-key"
+quote = "a typing mistake is found"
+
+[[spec]]
+target = "docs/backup.md#change-the-sealing-key"
+quote = "It adds a new key at the end."
+
+[[spec]]
+target = "docs/backup.md#change-the-sealing-key"
+quote = "which seals the older files with the new key"
+
+[[spec]]
+target = "docs/backup.md#watch-the-archive"
+quote = "The database keeps running when the archive fails."
+
+[[spec]]
+target = "docs/backup.md#watch-the-archive"
+quote = "it stands still when rounds fail or hang"
+
+[[spec]]
+target = "docs/backup.md#restore-a-bft-space"
+quote = "A restore starts a new space."
+
+[[spec]]
+target = "docs/backup.md#restore-a-bft-space"
+quote = "It is checked against the old charter, so nobody has to trust another member."
+
+[[spec]]
+target = "docs/backup.md#restore-a-bft-space"
+quote = "It should be the same for all."
+
+[[spec]]
+target = "docs/backup.md#restore-a-bft-space"
+quote = "If the space had split and one member's archive does not cover all of it, pass the archives of several."
+
+# Not backed yet.
+
+[[todo]]
+target = "docs/backup.md#restore-a-bft-space"
+quote = "If the space had split and one member's archive does not cover all of it, pass the archives of several."
+reason = "A test starts a space that had split again from one archive that covers all of it, and none from the archives of several."

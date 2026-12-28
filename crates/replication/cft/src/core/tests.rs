@@ -738,6 +738,9 @@ fn a_leader_no_quorum_hears_from_steps_down() {
     assert_eq!(core.leader(), None, "and it knows no leader");
 }
 
+//= docs/architecture.md#consensus
+//# The leader sends an entry while its own disk still writes it, and commits
+//# once a majority of the disks hold it.
 #[test]
 fn the_leader_sends_before_its_disk_holds_the_entry() {
     let cluster = elected();
@@ -754,6 +757,9 @@ fn the_leader_sends_before_its_disk_holds_the_entry() {
     );
 }
 
+//= docs/architecture.md#consensus
+//# The leader sends an entry while its own disk still writes it, and commits
+//# once a majority of the disks hold it.
 #[test]
 fn the_leader_commits_with_two_follower_disks_before_its_own() {
     let mut cluster = elected();

@@ -171,6 +171,8 @@ fn run(seed: u64) -> Vec<Told> {
     })
 }
 
+//= docs/cluster.md#durability
+//# as safe as `sync`
 #[test]
 fn a_write_on_the_fast_path_that_was_done_stays() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &REGRESSIONS).unwrap();
@@ -198,6 +200,12 @@ async fn timed(cluster: &Cluster, space: SpaceId) -> Duration {
     (SimInstant::now() - start) / u32::try_from(TIMED).unwrap()
 }
 
+//= docs/architecture.md#consensus
+//# a superquorum of the voters records a write as the leader appends it, and
+//# the client has its answer after one round trip
+//= docs/cluster.md#durability
+//# a write that only sets or removes keys, which no other touched for a while,
+//# takes one round trip
 #[test]
 #[expect(
     clippy::print_stderr,

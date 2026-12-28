@@ -1780,6 +1780,9 @@ mod tests {
         assert!(shown.is_ok(), "{shown:?}");
     }
 
+    //= docs/shared-shards.md#where-spaces-go
+    //# New spaces go to the shard that has the fewest, among those filled to
+    //# less than 85%.
     #[test]
     fn a_space_opens_where_the_fewest_are() {
         let mut kv = directory();
@@ -1808,6 +1811,8 @@ mod tests {
         assert_eq!(Tenants::errand(&kv, WEST, 1).unwrap(), None, "no more");
     }
 
+    //= docs/shared-shards.md#use-a-space
+    //# Only that key reads, writes and erases it.
     #[test]
     fn only_its_owner_erases_a_space_and_once() {
         let mut kv = directory();
@@ -1839,6 +1844,8 @@ mod tests {
         assert_eq!(Tenants::listed(&kv, SECOND).unwrap(), None, "none opened");
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# It can neither write nor erase it afterwards.
     #[test]
     fn a_space_opened_for_another_is_theirs() {
         let mut kv = directory();
@@ -1856,6 +1863,8 @@ mod tests {
         refused(&mut kv, "bob", &open_for("shop", "bob"), "is taken");
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# only that principal opens spaces
     #[test]
     fn only_openers_open_where_there_are_some() {
         let mut kv = directory();
@@ -1893,6 +1902,8 @@ mod tests {
         assert_eq!(numbers(erasing), [2]);
     }
 
+    //= docs/shared-shards.md#set-it-up
+    //# `steward <principal>`: who may add shards to it
     #[test]
     fn a_steward_alone_says_which_shards_are_shared() {
         let mut kv = FieldedState::default();

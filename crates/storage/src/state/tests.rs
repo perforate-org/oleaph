@@ -223,6 +223,8 @@ fn a_transaction_commits_when_nothing_it_read_changed() {
     );
 }
 
+//= docs/architecture.md#transactions
+//# it checks whether anything read was written since, and commits or aborts
 #[test]
 fn a_transaction_aborts_when_a_key_it_read_changed() {
     let mut state = state();
@@ -248,6 +250,8 @@ fn a_transaction_aborts_when_a_key_it_read_changed() {
     assert_eq!(state, before, "nothing written, version unchanged");
 }
 
+//= docs/architecture.md#transactions
+//# it checks whether anything read was written since, and commits or aborts
 #[test]
 fn a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned() {
     let mut state = state();
