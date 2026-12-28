@@ -40,13 +40,13 @@ pub(crate) fn get(
     session.value(&key).map(Ok)
 }
 
-/// Sets `key` to `value`, lasting: the value it held.
+/// Sets `key` to `value`, which lives until it `ends`: the value it held.
 pub(crate) fn put(
     session: &mut Calling<'_, '_>,
     call: &Call,
     naming: Naming,
     key: &[u8],
-    value: Vec<u8>,
+    (value, ends): (Vec<u8>, Ends),
 ) -> Served<Option<Vec<u8>>> {
     let Some(area) = Area::of(call, naming) else {
         return Ok(Err(Refusal::Undeclared));
@@ -55,7 +55,7 @@ pub(crate) fn put(
         key: area.rooted(key),
         value,
         when: When::Always,
-        lives: Lives::Ending(Ends::Never),
+        lives: Lives::Ending(ends),
     };
     run(session, call, &op).map(|ran| ran.map(held))
 }
