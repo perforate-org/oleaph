@@ -37,8 +37,7 @@ use crate::connection::Channel;
 pub(crate) const UNREAD: VarInt = VarInt::from_u32(1 << 19);
 
 /// How many bytes of answers the node holds on a connection to it until its
-/// peer says they came:
-/// QUIC's usual.
+/// peer says they came: QUIC's usual.
 pub(crate) const UNHEARD: u64 = 10_000_000;
 
 /// How many requests of one connection are under way at once.
