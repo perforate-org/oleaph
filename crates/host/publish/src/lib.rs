@@ -80,14 +80,16 @@ mod files;
 mod keys;
 
 use std::future::Future;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::Full;
 use hyper::body::{Body, Bytes};
 use hyper::header::AUTHORIZATION;
 use hyper::http::request::Parts;
 use hyper::{Method, Request, Response, StatusCode};
 use oleaph_crypto::{InvalidResistantKey, ResistantKey, from_hex, to_hex};
+use oleaph_doors::Load;
+use oleaph_edge::Arriving;
 use oleaph_jobs::{Ask, Contents, PublisherId, Right, Token, Unvouched};
 use oleaph_meta::{Admission, Consignment, MetaError, Publication, Published, SpaceName, Standing};
 use oleaph_objects::{Catalog, Store};
@@ -109,9 +111,6 @@ const KEY: &str = "oleaph-key";
 /// The most bytes a request may bring: [`oleaph_storage::Sizes::MOST`] lets
 /// no app have as many.
 const LONGEST: usize = 128 << 20;
-
-/// How long a body may stop coming.
-const PATIENCE: Duration = Duration::from_secs(60);
 
 /// The records of the publishers, as the meta shard keeps them.
 pub trait Ledger: Send + Sync + 'static {
@@ -157,9 +156,9 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
     }
 
     /// The response to `request`, whose path begins with [`PATH`].
-    pub async fn answer<B>(&self, request: Request<B>) -> Response<Full<Bytes>>
+    pub async fn answer<B>(&self, request: Request<Arriving<B>>) -> Response<Full<Bytes>>
     where
-        B: Body<Data = Bytes, Error: Into<Box<dyn std::error::Error + Send + Sync>>> + Send + Unpin,
+        B: Body<Data = Bytes, Error: Send> + Send + Unpin,
     {
         let (parts, body) = request.into_parts();
         self.answered(&parts, body)
@@ -168,9 +167,9 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
             .into_response()
     }
 
-    async fn answered<B>(&self, parts: &Parts, body: B) -> Result<Answer, Answer>
+    async fn answered<B>(&self, parts: &Parts, body: Arriving<B>) -> Result<Answer, Answer>
     where
-        B: Body<Data = Bytes, Error: Into<Box<dyn std::error::Error + Send + Sync>>> + Send + Unpin,
+        B: Body<Data = Bytes, Error: Send> + Send + Unpin,
     {
         let (space, id, asked) = addressed(parts).ok_or_else(Answer::elsewhere)??;
         let standing = self.ledger.standing(space.clone(), id).await;
@@ -208,7 +207,8 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
         let publication = if wish.debut().is_none() {
             admission.closes()
         } else {
-            let consignment = Consignment::from_bytes(&whole(body).await?).map_err(|_| {
+            let (body, _load) = whole(body).await?;
+            let consignment = Consignment::from_bytes(&body).map_err(|_| {
                 Answer::why(StatusCode::BAD_REQUEST, "the body is no version of an app")
             })?;
             admission.brings(consignment)
@@ -349,36 +349,14 @@ impl Wish {
     }
 }
 
-/// The bytes of `body`, or the answer to one that is too long or stops
-/// coming.
-async fn whole<B>(body: B) -> Result<Vec<u8>, Answer>
+/// The bytes of `body`, and what counts them for as long as they are held, or
+/// the answer to one that is too long or stops coming.
+async fn whole<B>(body: Arriving<B>) -> Result<(Vec<u8>, Load), Answer>
 where
-    B: Body<Data = Bytes, Error: Into<Box<dyn std::error::Error + Send + Sync>>> + Unpin,
+    B: Body<Data = Bytes> + Unpin,
 {
-    let mut body = Limited::new(body, LONGEST);
-    let mut whole = Vec::new();
-    loop {
-        let more = tokio::time::timeout(PATIENCE, body.frame()).await;
-        let more =
-            more.map_err(|_| Answer::why(StatusCode::REQUEST_TIMEOUT, "the body stopped coming"))?;
-        match more {
-            None => return Ok(whole),
-            Some(Ok(frame)) => {
-                // Trailers say nothing here.
-                if let Ok(bytes) = frame.into_data() {
-                    whole.extend_from_slice(&bytes);
-                }
-            }
-            Some(Err(error)) if error.is::<http_body_util::LengthLimitError>() => {
-                let why = "the body is longer than any version of an app";
-                return Err(Answer::why(StatusCode::PAYLOAD_TOO_LARGE, why));
-            }
-            Some(Err(_)) => {
-                let why = "the body broke off";
-                return Err(Answer::why(StatusCode::BAD_REQUEST, why));
-            }
-        }
-    }
+    let whole = body.whole(LONGEST).await;
+    whole.map_err(|unread| Answer::why(unread.status(), unread))
 }
 
 #[cfg(test)]

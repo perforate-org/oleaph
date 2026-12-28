@@ -150,6 +150,7 @@ impl Shards for Two {
             | Call::Fate(_)
             | Call::Locked(_)
             | Call::Search(_)
+            | Call::Words(_)
             | Call::Route(_)
             | Call::Procedures
             | Call::Query(_)
@@ -715,6 +716,7 @@ impl Shards for Spaces {
             | Call::Fate(_)
             | Call::Locked(_)
             | Call::Search(_)
+            | Call::Words(_)
             | Call::Route(_)
             | Call::Procedures
             | Call::Query(_)
@@ -763,6 +765,8 @@ fn primary_of(shards: &Spaces) -> Primary {
     shards.decided.lock().first().unwrap().2.clone()
 }
 
+//= docs/cluster.md#transactions-across-spaces
+//# One transaction may span spaces of the same kind freely.
 #[test]
 fn spaces_alike_mix_freely() {
     let shards = Spaces::default();
@@ -780,6 +784,9 @@ fn spaces_alike_mix_freely() {
     assert_eq!(primary_of(&shards), primary, "the first write");
 }
 
+//= docs/cluster.md#transactions-across-spaces
+//# To span a `cft` and a `bft` space, an operator allows that pair first, with
+//# `mix <name> <name>`.
 #[test]
 fn assurances_mix_only_with_leave() {
     let shards = Spaces::default();
@@ -813,6 +820,9 @@ fn assurances_mix_only_with_leave() {
     assert!(shards.decided.lock().is_empty(), "nothing told");
 }
 
+//= docs/cluster.md#transactions-across-spaces
+//# Such a transaction is decided on the `cft` side, so it is only as safe as
+//# that side
 #[test]
 fn a_mixed_transaction_is_decided_on_the_cft_side() {
     let shards = Spaces::default();

@@ -13,6 +13,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph apps` | installs and changes [apps](apps.md#install-an-app) from another machine |
 | `oleaph deploy` | puts [an app and its files](apps.md#deploy-a-site) in place |
 | `oleaph link <app>` | has [the CI jobs of a repository](apps.md#link-a-repository) deploy an app from then on |
+| `oleaph radicle <app>` | puts what [a Radicle node's CI broker](apps.md#publish-from-radicle) tells of in place |
 | `oleaph daemon` | runs [a program that stays up](daemons.md) |
 | `oleaph redis` | serves a space to [Redis clients](redis.md) from outside the nodes |
 | `oleaph pass <dir> <database>` | signs a password for [PostgreSQL clients](postgresql.md#say-who-may-connect) |
@@ -61,6 +62,7 @@ An option marked “repeat” may be given several times.
 | `--client <key>` | a client that may read everything the node holds (repeat) |
 | `--guests <n>` | how many connections it takes from clients it does not know ([Sharing a shard](shared-shards.md)) |
 | `--connections-each <n>` | how many connections over TCP it takes from one address ([Protection](protection.md#connections)) |
+| `--unanswered <MiB>` | how much memory it uses for what clients sent over TCP and it has not answered (512; [Protection](protection.md#memory-for-requests)) |
 | `--redis <addr>` | serves [Redis clients](redis.md). `--redis-db <n>=<name>` adds a space (repeat) |
 | `--redis-cluster <addr>` | serves them as one node of a Redis Cluster, instead of `--redis` |
 | `--postgres <addr>` | serves [PostgreSQL clients](postgresql.md) |
