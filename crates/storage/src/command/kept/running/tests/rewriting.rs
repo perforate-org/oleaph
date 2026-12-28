@@ -575,3 +575,14 @@ fn a_rewriting_tells_which_values_it_was_given() {
     let change = Call::change(shop(), Format::FIRST);
     assert!(!change.is_to_rewrite(&key(b"a")));
 }
+
+#[test]
+fn an_app_that_is_removed_has_nothing_left_to_rewrite() {
+    let mut state = holding(&[("n1", b"a")]);
+    let new = runs(NEW, switched(2, 2));
+    assert_eq!(install(&mut state, 3, new), committed(3));
+    assert!(awaits(&state, "n1"));
+    let removed = install(&mut state, 4, Install::Removal(shop()));
+    assert_eq!(removed, committed(4));
+    assert_eq!(left(&state), None);
+}
