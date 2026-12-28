@@ -1,10 +1,17 @@
 //! Vertices that rows have in one place.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use oleaph_data::PropertyId;
 use oleaph_graph::GlobalVertexId;
 
-use super::alike::Alike;
+use super::alike::{Alike, Spread, picked};
+use crate::row::Held;
+use crate::run::Broken;
+use crate::run::eval::known::Known;
+use crate::run::facts::together;
+use crate::run::graph::Graph;
 
 /// A vertex each.
 #[derive(Debug, Clone)]
@@ -36,6 +43,53 @@ impl Nodes {
         &self.each
     }
 
+    /// That of the row at `row`.
+    pub(super) fn of(&self, row: usize) -> Option<GlobalVertexId> {
+        self.each.get(row).copied()
+    }
+
+    /// Those of the rows at `rows`, in the order of these.
+    pub(super) fn at(&self, rows: &[u32]) -> Self {
+        picked(&self.each, rows).into()
+    }
+
+    /// The rows, by which vertex they have.
+    pub(super) fn alike(&self) -> Alike {
+        Alike::by::<_, Spread>(self.each.iter())
+    }
+
+    /// How many vertices the rows of each of the `groups` groups have: `rows`
+    /// are the rows, with the groups that they are in.
+    pub(super) fn counted(
+        &self,
+        rows: impl Iterator<Item = (usize, usize)>,
+        groups: usize,
+    ) -> Vec<u64> {
+        let mut seen = HashSet::<_, Spread>::default();
+        let mut counts = vec![0_u64; groups];
+        for (row, group) in rows {
+            let node = self.each.get(row);
+            let is_new = node.is_some_and(|node| seen.insert((group, *node)));
+            if let Some(count) = counts.get_mut(group).filter(|_| is_new) {
+                *count = count.saturating_add(1);
+            }
+        }
+        counts
+    }
+
+    /// What that of each row has under each of `properties`.
+    pub(super) async fn has<G: Graph>(
+        &self,
+        known: &mut Known<'_, G>,
+        properties: &[PropertyId],
+    ) -> Result<Vec<Vec<Held>>, Broken<G::Error>> {
+        let distinct = self.distinct();
+        let (graph, facts) = known.parts_mut();
+        let values = together::of_vertices((graph, facts), &distinct.vertices, properties);
+        let values = values.await?.into_iter();
+        Ok(values.map(|values| distinct.spread(values)).collect())
+    }
+
     /// Them, each once.
     pub(super) fn distinct(&self) -> &Distinct {
         self.distinct.get_or_init(|| Distinct::of(&self.each))
@@ -50,7 +104,7 @@ impl Nodes {
 /// Vertices, each once and ascending, and which of them each row has.
 #[derive(Debug, Clone)]
 pub(super) struct Distinct {
-    pub vertices: Vec<GlobalVertexId>,
+    vertices: Vec<GlobalVertexId>,
     /// `None` where each row has the one in its own place.
     of: Option<Of>,
 }
@@ -73,7 +127,7 @@ impl Distinct {
                 of: None,
             };
         }
-        let alike = Alike::nodes(nodes);
+        let alike = Alike::by::<_, Spread>(nodes.iter());
         let firsts = (0_u32..).zip(&alike.firsts).filter_map(|(group, first)| {
             let vertex = nodes.get(usize::try_from(*first).ok()?)?;
             Some((*vertex, group, *first))
@@ -83,13 +137,13 @@ impl Distinct {
         let mut places = vec![0_u32; sorted.len()];
         for (place, (_, group, _)) in (0..).zip(&sorted) {
             let there = usize::try_from(*group).ok();
-            if let Some(there) = there.and_then(|group| places.get_mut(group)) {
+            if let Some(there) = there.and_then(|there| places.get_mut(there)) {
                 *there = place;
             }
         }
         let place = |group: u32| {
-            let place = usize::try_from(group).ok();
-            place.and_then(|group| places.get(group)).copied()
+            let there = usize::try_from(group).ok();
+            there.and_then(|there| places.get(there)).copied()
         };
         let rows = alike.groups.into_iter();
         Self {
@@ -101,16 +155,28 @@ impl Distinct {
         }
     }
 
+    /// Them.
+    pub(super) fn vertices(&self) -> &[GlobalVertexId] {
+        &self.vertices
+    }
+
+    /// How many they are.
+    pub(super) const fn len(&self) -> usize {
+        self.vertices.len()
+    }
+
+    /// Them, one for each row.
+    pub(super) fn nodes(&self) -> Nodes {
+        self.vertices.clone().into()
+    }
+
     /// The place of the vertex that the row at `row` has.
     pub(super) fn place(&self, row: usize) -> usize {
-        match &self.of {
-            None => row,
-            Some(of) => {
-                let place = of.rows.get(row);
-                let place = place.and_then(|place| usize::try_from(*place).ok());
-                place.unwrap_or(usize::MAX)
-            }
-        }
+        self.of.as_ref().map_or(row, |of| {
+            let place = of.rows.get(row);
+            let place = place.and_then(|place| usize::try_from(*place).ok());
+            place.unwrap_or(usize::MAX)
+        })
     }
 
     /// The first row that has each of the vertices; `None` where each row has

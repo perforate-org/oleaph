@@ -49,9 +49,8 @@ impl<E: Error> From<Unread<E>> for Blind<E> {
     fn from(unread: Unread<E>) -> Self {
         match unread {
             Unread::Unsettled(unsettled) => Self::Unsettled(unsettled),
-            Unread::Unlike => Self::Unfit(unread.to_string()),
             Unread::Medium(error) => Self::Medium(error),
-            Unread::TooMuch => Self::Unfit(unread.to_string()),
+            Unread::Unlike | Unread::TooMuch => Self::Unfit(unread.to_string()),
         }
     }
 }
@@ -107,6 +106,11 @@ impl<'a> Sights<'a> {
             way: None,
             seen: Vec::new(),
         }
+    }
+
+    /// Notes that the look it was at sees this.
+    fn see(&mut self, sight: Sight) {
+        self.seen.push(sight);
     }
 
     /// Looks on in `part`.
@@ -226,11 +230,11 @@ async fn answer<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> 
         });
         let posed = match turn.await.map_err(failed).and_then(settled) {
             Ok(Seen::Some) => continue,
-            Ok(Seen::All(sights)) => return Reply::AsOf(sights),
+            Ok(Seen::All(all)) => return Reply::AsOf(all),
             Ok(Seen::Long(posed)) => posed,
             Err(reply) => return reply,
         };
-        let turn = replica.read_apart(move |state| {
+        let apart = replica.read_apart(move |state| {
             let state = state.pledged(pledged);
             told(
                 state,
@@ -238,8 +242,8 @@ async fn answer<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> 
                 query::long(&Part::new(state, moment), &posed),
             )
         });
-        match turn.await.map_err(failed).and_then(settled) {
-            Ok(sight) => sights.seen.push(sight),
+        match apart.await.map_err(failed).and_then(settled) {
+            Ok(sight) => sights.see(sight),
             Err(reply) => return reply,
         }
     }

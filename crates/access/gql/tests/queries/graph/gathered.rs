@@ -8,7 +8,7 @@ use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
     Apart, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page, Paged, Parsed, Parted,
-    Query, Question, RecordOf, Stretch, Told, Uuid, Uuids,
+    Posed, Query, Question, RecordOf, Stretch, Told, Uuid, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 
@@ -21,9 +21,9 @@ const FEW: usize = 12;
 struct All<'h>(&'h Held);
 
 /// What reading a [`Held`] came to, which never fails.
-fn sure<T>(read: impl Future<Output = Result<T, Infallible>>) -> Result<T, Apart<Infallible>> {
+fn sure<T>(read: impl Future<Output = Result<T, Infallible>>) -> T {
     let Ok(read) = read.now_or_never().unwrap();
-    Ok(read)
+    read
 }
 
 impl Graph for All<'_> {
@@ -35,29 +35,29 @@ impl Graph for All<'_> {
         &self,
         asks: &[A],
     ) -> Result<Vec<Result<A::Found, Refusal>>, Apart<Infallible>> {
-        sure(self.0.read(asks))
+        Ok(sure(self.0.read(asks)))
     }
 
     async fn records(
         &self,
         records: &[RecordOf],
     ) -> Result<Vec<Option<Vec<u8>>>, Apart<Infallible>> {
-        sure(self.0.records(records))
+        Ok(sure(self.0.records(records)))
     }
 
     async fn vertices(
         &self,
         label: Option<NodeLabel>,
     ) -> Result<Vec<GlobalVertexId>, Apart<Infallible>> {
-        sure(self.0.vertices(label))
+        Ok(sure(self.0.vertices(label)))
     }
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Apart<Infallible>> {
-        sure(self.0.listing(stretches))
+        Ok(sure(self.0.listing(stretches)))
     }
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Apart<Infallible>> {
-        sure(self.0.paged(pages))
+        Ok(sure(self.0.paged(pages)))
     }
 }
 
@@ -108,6 +108,14 @@ impl Graph for Gathered<'_> {
     }
 }
 
+/// `question` as it comes over the wire.
+fn received(question: &Question) -> Question {
+    let sent = question.encode().unwrap();
+    let received = Question::decode(&sent).unwrap();
+    assert_eq!(&received, question, "it comes as it was sent");
+    received
+}
+
 impl Parted for Gathered<'_> {
     async fn carry(&self, fragment: Fragment) -> Result<Carried, Infallible> {
         self.held.carry(fragment).await
@@ -115,19 +123,18 @@ impl Parted for Gathered<'_> {
 
     /// Answers over the wire, with little effort if that is enough.
     async fn answer(&self, question: Question) -> Result<Option<Carried>, Infallible> {
-        let sent = question.encode().unwrap();
-        let received = Question::decode(&sent).unwrap();
-        assert_eq!(received, question);
-        let posed = received.posed().unwrap();
-        for effort in [Effort::rows(FEW), Effort::ANY] {
-            let Ok(told) = posed.answer(&All(self.held), effort).await;
-            if let Told::Answered(carried) = told {
-                let told = Carried::decode(&carried.encode().unwrap()).unwrap();
-                return Ok(Some(told));
-            }
+        let posed = Posed::new(received(&question)).unwrap();
+        let mut told = posed.answer(&All(self.held), Effort::rows(FEW)).await;
+        if matches!(told, Ok(Told::TooMuch)) {
             let _before = self.strained.fetch_add(1, Ordering::Relaxed);
+            told = posed.answer(&All(self.held), Effort::ANY).await;
         }
-        panic!("any effort is not too much");
+        let Ok(told) = told;
+        let Told::Answered(carried) = told else {
+            return Ok(None);
+        };
+        let sent = carried.encode().unwrap();
+        Ok(Some(Carried::decode(&sent).unwrap()))
     }
 }
 

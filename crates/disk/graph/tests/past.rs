@@ -114,12 +114,14 @@ impl Shard {
             .fans(&self.graph, vertices, (label, direction), seen);
         let along = (label, direction);
         let degrees = self.past.degrees(&self.graph, vertices, along, seen);
-        let lengths = |fans: &Fans| {
-            fans.each()
+        let lengths = |found: &Fans| {
+            found
+                .each()
                 .map(|others| u32::try_from(others.len()).unwrap())
                 .collect()
         };
-        assert_eq!(degrees, fans.as_ref().map(lengths).map_err(Clone::clone));
+        let wanted = fans.as_ref().map(lengths).map_err(Clone::clone);
+        assert_eq!(degrees, wanted, "as many as there are others");
         let carry = self.past.carry(&self.graph, vertices, carried, seen);
         (fans, carry)
     }
@@ -456,8 +458,8 @@ fn op() -> impl Strategy<Value = Op> {
 
 /// The last version up to which `sees` holds of all.
 fn up_to(sees: &impl Fn(u64) -> bool) -> u64 {
-    let seen = (1..1000).take_while(|version| sees(*version));
-    seen.last().unwrap_or_default()
+    let made = (1..1000).take_while(|version| sees(*version));
+    made.last().unwrap_or_default()
 }
 
 fn pick(vertices: &[GlobalVertexId], index: usize) -> Option<GlobalVertexId> {
@@ -521,7 +523,7 @@ proptest! {
         };
         prop_assert!(shard.past.reaches(forgotten) && right.past.reaches(forgotten));
         for (version, found, has) in &was {
-            for (shard, is_right) in [(&shard, false), (&right, true)] {
+            for (half, is_right) in [(&shard, false), (&right, true)] {
                 if *version < forgotten {
                     continue;
                 }
@@ -530,15 +532,15 @@ proptest! {
                 for (label, direction) in [(0, Direction::Outgoing), (2, Direction::Incoming)] {
                     let label = EdgeLabel::new(label);
                     let (fans, carry) =
-                        shard.all_at(*version, &here, (label, direction), NodeLabel::new(1));
+                        half.all_at(*version, &here, (label, direction), NodeLabel::new(1));
                     let alone = here.iter().map(|vertex| {
                         let read = Neighbors::new(*vertex, label, direction);
-                        let mut found = found.iter().filter(|(of, ..)| *of == read);
-                        found.next().unwrap().1.clone()
+                        let mut of_it = found.iter().filter(|(of, ..)| *of == read);
+                        of_it.next().unwrap().1.clone()
                     });
                     let alone: Result<Vec<_>, _> = alone.collect();
-                    let together = fans.map(|fans| {
-                        fans.each().map(|others| sorted(Ok(others.to_vec())).unwrap()).collect()
+                    let together = fans.map(|all| {
+                        all.each().map(|others| sorted(Ok(others.to_vec())).unwrap()).collect()
                     });
                     prop_assert_eq!(together, alone);
                     let labels = has.iter().filter(|(vertex, _)| here.contains(vertex));

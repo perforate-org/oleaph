@@ -16,10 +16,14 @@
 //!
 //! [`Partitions::numbers`]: crate::Partitions::numbers
 
+pub(crate) mod answer;
+pub(crate) mod past;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::{NodeId, NodeLabel};
 
+use self::answer::Answer;
 use crate::ask::{Ask as _, Incident};
 use crate::change::Change;
 use crate::change::intents::EdgeIntents;
@@ -27,10 +31,9 @@ use crate::change::own::What;
 use crate::found::{Finding, Found, TooMany};
 use crate::id::{Ends, GlobalVertexId, Vgp};
 use crate::intent::{Carried, EdgeIntent, Pick};
+use crate::partitions::apart::past::{Done, undone};
 use crate::partitions::contents::kept_as;
 use crate::partitions::gathered::Gathered;
-use crate::partitions::reads::answer::Answer;
-use crate::partitions::reads::past::{Done, undone};
 use crate::partitions::removal::Side;
 use crate::partitions::{Applied, GHOST, Labeled, Removed};
 use crate::read::{GraphRead, Roster};
@@ -533,9 +536,9 @@ mod tests {
     use crate::change::place::Place;
     use crate::found::{Finding, Found};
     use crate::id::{Ends, GlobalVertexId, Vgp};
+    use crate::partitions::apart::answer::Answer;
     use crate::partitions::draft::Draft;
     use crate::partitions::gathered::Gathered;
-    use crate::partitions::reads::answer::Answer;
     use crate::partitions::{Applied, Partitions, Removed};
     use crate::read::{GraphRead, Neighbors, Roster};
     use crate::refusal::{Failure, Refusal};

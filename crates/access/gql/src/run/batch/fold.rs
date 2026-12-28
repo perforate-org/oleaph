@@ -1,6 +1,5 @@
 //! What is made of each group of the rows of a batch.
 
-use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -8,9 +7,10 @@ use leaph_gql::Value;
 use leaph_gql::ast::AggregateFunc;
 use leaph_gql_eval::aggregate::{Accumulator, Operands};
 
-use super::alike::{Alike, Likeness, Spread};
+use super::alike::Alike;
 use super::column::{Batch, Column};
-use super::values::{Told, places_of};
+use super::likeness::{Likeness, with_integers};
+use super::values::{Told, columns_of, places_of};
 use super::{Once, Times, counted};
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::{Repeats, Slot};
@@ -83,21 +83,10 @@ impl Grouped<'_> {
             }
             (AggregateFunc::Count, Repeats::Dropped) if let Some(Column::Nodes(nodes)) = column => {
                 if groups == 1 && self.counts.is_none() {
-                    let there = Alike::nodes(nodes.each()).firsts.len();
+                    let there = nodes.alike().firsts.len();
                     return numbers(vec![u64::try_from(there).unwrap_or(u64::MAX)]);
                 }
-                let mut seen = HashSet::<_, Spread>::default();
-                let mut counts = vec![0_u64; groups];
-                for (row, group) in self.each() {
-                    let is_new = nodes
-                        .each()
-                        .get(row)
-                        .is_some_and(|node| seen.insert((group, *node)));
-                    if let Some(count) = counts.get_mut(group).filter(|_| is_new) {
-                        *count = count.saturating_add(1);
-                    }
-                }
-                numbers(counts)
+                numbers(nodes.counted(self.each(), groups))
             }
             _ => self.accumulated(fold, column, groups),
         }
@@ -112,30 +101,27 @@ impl Grouped<'_> {
     ) -> Result<Vec<Value>, Fault> {
         let none = (0..groups).map(|_| accumulator(fold));
         let mut folded: Vec<Accumulator> = none.collect::<Result<_, _>>()?;
+        let mut add = |row: usize, group: usize, times: u64| {
+            let value = column.map_or(Held::NOTHING, |column| column.held(row));
+            let value = Value::from(value);
+            function::known(std::slice::from_ref(&value))?;
+            if let Some(folded) = folded.get_mut(group) {
+                let times = NonZeroU64::new(times).unwrap_or(NonZeroU64::MIN);
+                folded.update_times(&Given(value), times)?;
+            }
+            Ok::<_, Fault>(())
+        };
         // Integers alike are as good as one so many times.
         let alike = column.filter(|_| self.counts.is_none());
-        if let Some((alike, of)) = alike.and_then(|column| self.alike.with_integers(column)) {
-            let times = counted(&alike, self.times, of.len(), |_| true);
-            let rows = alike.firsts.iter().zip(&of).zip(times);
-            for ((row, group), times) in rows {
-                let row = usize::try_from(*row).unwrap_or(usize::MAX);
-                let value = column.map_or(Held::NOTHING, |column| column.held(row));
-                let group = usize::try_from(*group).ok();
-                if let Some(folded) = group.and_then(|group| folded.get_mut(group)) {
-                    let times = NonZeroU64::new(times).unwrap_or(NonZeroU64::MIN);
-                    folded.update_times(&Given(value.into_value()), times)?;
-                }
+        if let Some((alike, of)) = alike.and_then(|held| with_integers(self.alike, held)) {
+            let stood = counted(&alike, self.times, of.len(), |_| true);
+            for ((row, group), times) in alike.firsts.iter().zip(&of).zip(stood) {
+                let at = |place: u32| usize::try_from(place).unwrap_or(usize::MAX);
+                add(at(*row), at(*group), times)?;
             }
-            let values = folded.into_iter().map(Accumulator::finish);
-            return Ok(values.collect::<Result<_, _>>()?);
-        }
-        for (row, group) in self.each() {
-            let value = column.map_or(Held::NOTHING, |column| column.held(row));
-            let value = value.into_value();
-            function::known(std::slice::from_ref(&value))?;
-            let times = NonZeroU64::new(self.times.at(row)).unwrap_or(NonZeroU64::MIN);
-            if let Some(folded) = folded.get_mut(group) {
-                folded.update_times(&Given(value), times)?;
+        } else {
+            for (row, group) in self.each() {
+                add(row, group, self.times.at(row))?;
             }
         }
         let values = folded.into_iter().map(Accumulator::finish);
@@ -177,11 +163,11 @@ pub(super) async fn fold<G: Graph>(
     let once = (!is_counting).then(|| Once::reading(rows, &read)).flatten();
     let once = once.map(|once| once.counted(&Times::of(rows, times), (times, rows.len())));
     let rows = once.as_ref().unwrap_or(rows);
-    let Some(keys) = run.columns(rows, by).await? else {
+    let Some(keys) = columns_of(&mut run.known, rows, by).await? else {
         return Ok(None);
     };
-    let alike = Alike::of(&keys, rows.len(), Likeness::Equal);
-    let Some(operands) = run.columns(rows, operands).await? else {
+    let alike = Likeness::Equal.alike(&keys, rows.len());
+    let Some(operands) = columns_of(&mut run.known, rows, operands).await? else {
         return Ok(None);
     };
     let mut operands = operands.into_iter();

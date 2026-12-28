@@ -13,7 +13,7 @@ use leaph_gql::ast::AggregateFunc;
 
 use crate::catalog::Catalog;
 use crate::catalog::index::End;
-use crate::catalog::table::told::Told;
+use crate::catalog::table::told::{Said, Told};
 use crate::plan::expr::{Expr, Fold, Labels};
 use crate::plan::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 
@@ -27,7 +27,7 @@ pub(super) struct Declared {
 /// Those within others stay as they are.
 pub(super) fn declared(steps: Vec<Step>, catalog: &Catalog) -> Declared {
     let mut seen = Carrying {
-        catalog,
+        said: Said(catalog),
         labels: BTreeMap::new(),
         told: BTreeSet::new(),
     };
@@ -41,7 +41,7 @@ pub(super) fn declared(steps: Vec<Step>, catalog: &Catalog) -> Declared {
 
 /// What rows are known to have on their way.
 struct Carrying<'c> {
-    catalog: &'c Catalog,
+    said: Said<'c>,
     /// The labels that the vertices in places of the rows carry.
     labels: BTreeMap<Slot, BTreeSet<NodeLabel>>,
     /// What a step may go by.
@@ -101,7 +101,7 @@ impl Carrying<'_> {
             Along::Either | Along::Neither => return,
         };
         for (slot, end) in [from, to] {
-            if let Some(carried) = self.catalog.label_at(*label, end) {
+            if let Some(carried) = self.said.label_at(*label, end) {
                 let _is_new = self.carries(slot, carried);
                 self.told.extend([Told::Carried(*label, end, carried)]);
             }
@@ -120,7 +120,7 @@ impl Carrying<'_> {
             return;
         };
         let labels = self.labels.get(slot).into_iter().flatten();
-        let mut labels = labels.filter(|label| self.catalog.tells_apart(**label, property));
+        let mut labels = labels.filter(|label| self.said.tells_apart(**label, property));
         let Some(label) = labels.next().copied() else {
             return;
         };

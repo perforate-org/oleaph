@@ -116,7 +116,7 @@ impl<'s, M: Keys> Part<'s, M> {
 
     /// Where the edges under `label` lead in `direction` from each of
     /// `vertices`; `None` when one of them is not read.
-    pub(super) fn fans(
+    pub(super) fn fans_of(
         &self,
         vertices: &[GlobalVertexId],
         along: (EdgeLabel, Direction),
@@ -126,7 +126,7 @@ impl<'s, M: Keys> Part<'s, M> {
 
     /// How many edges under `label` go in `direction` from each of `vertices`;
     /// `None` when one of them is not read.
-    pub(super) fn degrees(
+    pub(super) fn degrees_of(
         &self,
         vertices: &[GlobalVertexId],
         along: (EdgeLabel, Direction),
@@ -135,7 +135,7 @@ impl<'s, M: Keys> Part<'s, M> {
     }
 
     /// Whether each of `vertices` was there and carried `label`.
-    pub(super) fn labeled(
+    pub(super) fn carry(
         &self,
         vertices: &[GlobalVertexId],
         label: NodeLabel,
@@ -144,7 +144,7 @@ impl<'s, M: Keys> Part<'s, M> {
     }
 
     /// Has `see` see what each of `records` held, with its place among them.
-    pub(super) fn see_records(
+    pub(super) fn see_each(
         &self,
         records: &[RecordOf],
         see: impl FnMut(usize, Option<&[u8]>),

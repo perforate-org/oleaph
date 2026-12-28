@@ -95,7 +95,6 @@ impl Packed {
     }
 
     /// Them all, in order: each starts where the one before it ended.
-    #[must_use]
     pub fn iter(&self) -> impl Iterator<Item = &[u8]> + Clone {
         self.ends.iter().scan(0, |start, end| {
             let end = usize::try_from(*end).ok()?;

@@ -43,7 +43,7 @@ impl Led {
 /// A row for each place that `hop` leads each of `rows` to, which goes on with
 /// what `kept`, as many rows, holds.
 pub(super) async fn hop<G: Graph>(
-    run: &mut Run<'_, G>,
+    run: &Run<'_, G>,
     hop: &Hop,
     (rows, kept): (&Batch, &Batch),
 ) -> Result<Option<Batch>, G::Error> {
@@ -78,7 +78,7 @@ async fn fanned<G: Graph>(
     };
     let distinct = from.distinct();
     let graph = run.graph();
-    let sides = Sides::of(graph, &distinct.vertices, (label, hop.along)).await?;
+    let sides = Sides::of(graph, distinct.vertices(), (label, hop.along)).await?;
     let Some(sides) = sides else {
         return Ok(None);
     };
@@ -118,8 +118,11 @@ async fn by_edges<G: Graph>(
     let mut taken = Vec::new();
     for ((number, row), vertex) in (0_u32..).zip(0..).zip(from) {
         for edge in edges.get(vertex).into_iter().flatten() {
-            let (from, to) = (edge.from(), edge.to());
-            let end = if from == *vertex { to } else { from };
+            let end = if edge.from() == *vertex {
+                edge.to()
+            } else {
+                edge.from()
+            };
             if closed.has(row, end) {
                 led.rows.push(number);
                 led.others.push(end);
@@ -144,15 +147,13 @@ async fn across<G: Graph>(
     let Taken::Of(label) = hop.taken else {
         return Ok(None);
     };
-    let ends = |from, to| match hop.along {
-        Along::Out => Some(Ends::new(from, label, to)),
-        Along::In => Some(Ends::new(to, label, from)),
+    let ends = |one, other| match hop.along {
+        Along::Out => Some(Ends::new(one, label, other)),
+        Along::In => Some(Ends::new(other, label, one)),
         Along::Either | Along::Neither => None,
     };
-    let aims: Option<Vec<_>> = { from.iter().zip(to) }
-        .map(|(from, to)| ends(*from, *to))
-        .collect();
-    let Some(aims) = aims else {
+    let aims = from.iter().zip(to).map(|(from, to)| ends(*from, *to));
+    let Some(aims) = aims.collect::<Option<Vec<_>>>() else {
         return Ok(None);
     };
     let (graph, facts) = run.known.parts();
@@ -163,10 +164,10 @@ async fn across<G: Graph>(
     let mut rows = Vec::new();
     let mut others = Vec::new();
     let mut taken = Vec::new();
-    for ((row, aim), to) in (0_u32..).zip(&aims).zip(to) {
+    for ((row, aim), end) in (0_u32..).zip(&aims).zip(to) {
         for edge in edges.get(aim).into_iter().flatten() {
             rows.push(row);
-            others.push(*to);
+            others.push(*end);
             taken.push(*edge);
         }
         if !is_within_bounds(rows.len()) {
@@ -183,7 +184,7 @@ async fn across<G: Graph>(
 /// Those of `rows` that `hop` leads anywhere, with how many times as many rows
 /// each stands for in `times`.
 pub(super) async fn tally<G: Graph>(
-    run: &mut Run<'_, G>,
+    run: &Run<'_, G>,
     (hop, times): (&Hop, Slot),
     rows: &Batch,
 ) -> Result<Option<Batch>, G::Error> {
@@ -194,7 +195,7 @@ pub(super) async fn tally<G: Graph>(
         return Ok(None);
     };
     let distinct = from.distinct();
-    let degrees = degrees(graph, &distinct.vertices, (*label, hop.along)).await?;
+    let degrees = degrees(graph, distinct.vertices(), (*label, hop.along)).await?;
     let Some(degrees) = degrees else {
         return Ok(None);
     };

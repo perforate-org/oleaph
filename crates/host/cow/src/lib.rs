@@ -272,6 +272,19 @@ impl<V: Pack> CowMap<V> {
         }
     }
 
+    /// Has `see` see the value of each of `keys`, with its place among them.
+    /// Of keys that ascend it looks at each node once, however many of them
+    /// lie there.
+    pub fn each<'a>(&'a self, keys: &Packed, mut see: impl FnMut(usize, Option<Lent<'a, V>>)) {
+        if keys.iter().is_sorted() {
+            each::below(&self.root, (keys, 0..keys.len()), &mut see);
+        } else {
+            for (place, key) in keys.iter().enumerate() {
+                see(place, self.get(key));
+            }
+        }
+    }
+
     /// Changes the value of `key` by `change`, starting from the default
     /// value if it holds none.
     pub fn update(&mut self, key: &[u8], change: impl FnOnce(&mut V))

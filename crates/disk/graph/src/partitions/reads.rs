@@ -1,22 +1,18 @@
 //! A read of a vertex, from its partition's graph: what a replica runs on
 //! its own pages, and a client on those it is shown.
 
-pub(crate) mod answer;
-pub(crate) mod fans;
-pub(crate) mod past;
-
 use std::ops::ControlFlow;
 
 use lara_graph::low_level::{LowLevel, NodeState};
 use lara_graph::memory::{Memory, PAGE_SIZE};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel};
 
-use self::fans::Fans;
 use super::contents::Columns;
 use super::edges::Joined;
 use super::ghosts::View;
 use super::removal::Side;
 use super::{Error, GHOST, contents, edges, is_vertex, neighbors_in};
+use crate::found::Fans;
 use crate::found::{Finding, Found};
 use crate::id::{Ends, GlobalVertexId, Vgp, number};
 use crate::read::Roster;

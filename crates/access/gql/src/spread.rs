@@ -4,6 +4,7 @@
 
 pub(crate) mod apart;
 pub(crate) mod asked;
+pub(crate) mod carried;
 mod details;
 pub(crate) mod fragment;
 pub(crate) mod list;
@@ -28,7 +29,8 @@ use crate::run::group::wanted::{Kept, Wanted};
 use crate::run::{Broken, Run, Within, within_bounds};
 use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
-use crate::spread::fragment::{Carried, Fragment, Placed, Standing, advance};
+use crate::spread::carried::{Carried, Placed, Standing};
+use crate::spread::fragment::{Fragment, advance};
 use crate::spread::list::Place;
 use crate::spread::question::Question;
 use crate::spread::viewed::Viewed;
@@ -339,7 +341,7 @@ impl<G: Parted> Trip<'_, G> {
 fn heard<G: Graph>(run: &mut Run<'_, G>, carried: &mut Carried) -> Result<(), Broken<G::Error>> {
     run.known().meet(carried.indexes());
     let (labels, records) = carried.take_details().into_parts();
-    Ok(run.known().hear(labels, records)?)
+    run.known().hear(labels, records)
 }
 
 /// Those of `rows` that owe nothing, or a vertex that is there.

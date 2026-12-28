@@ -218,6 +218,11 @@ impl Catalog {
         &self.indexes
     }
 
+    /// Each of them, those that nobody asked for too.
+    fn every_index(&self) -> impl Iterator<Item = &Index> {
+        self.indexes.iter().map(|(_, index)| index)
+    }
+
     /// The one of which `stretch` is, if there is one.
     pub(crate) fn index_at(&self, stretch: &Stretch) -> Option<&Index> {
         self.indexes.of(stretch)

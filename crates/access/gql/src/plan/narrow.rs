@@ -19,6 +19,7 @@ use super::expr::{Expr, Fold};
 use super::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 use crate::catalog::Catalog;
 use crate::catalog::index::End;
+use crate::catalog::table::told::Said;
 
 /// `steps`, with a [`Step::Alike`] before each that makes many rows of one
 /// where rows may be alike by then, if what looks at all of them in the end
@@ -161,7 +162,7 @@ fn backwards(hop: &Hop, (from, label): (Slot, NodeLabel), catalog: &Catalog) -> 
     };
     let is_within = [End::From, End::To]
         .into_iter()
-        .all(|end| catalog.label_at(*edges, end) == Some(label));
+        .all(|end| Said(catalog).label_at(*edges, end) == Some(label));
     (is_within && hop.from == from).then(|| Hop {
         from: to,
         to: Landing::Fill(from),

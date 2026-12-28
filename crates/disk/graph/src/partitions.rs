@@ -25,6 +25,7 @@ mod table;
 
 use crate::change::Change;
 use crate::change::intents::EdgeIntents;
+use crate::found::Fans;
 use crate::found::Finding;
 use crate::id::{Ends, GlobalVertexId, Vgp};
 use crate::intent::{Act, Carried, EdgeIntent, Pick, Unfit};
@@ -32,7 +33,6 @@ use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::edges::Joined;
 use crate::partitions::ghosts::{Ghosts, View};
 use crate::partitions::memory::SharedMemory;
-use crate::partitions::reads::fans::Fans;
 use crate::partitions::reads::{Ghost, Unread};
 use crate::partitions::removal::{Lost, Side, Vanished};
 use crate::partitions::room::Endings;
@@ -951,6 +951,7 @@ impl<M: Memory + Clone> Partitions<M> {
     }
 
     /// Whether `vertex` is there and carries `label`, if one is asked for.
+    #[must_use]
     pub fn carries(&self, vertex: GlobalVertexId, label: Option<NodeLabel>) -> bool {
         self.node_labels(vertex)
             .is_ok_and(|labels| label.is_none_or(|label| labels.contains(&label)))

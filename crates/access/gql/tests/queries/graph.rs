@@ -606,11 +606,11 @@ impl Held {
         let answered = answered.now_or_never().unwrap();
         let sure = viewed.sure();
         let all = Gathered::new(self);
-        let viewed = Viewed::new(&view, &all);
-        let together = async { query.spread(&viewed).await?.answer(view.catalog()).await };
+        let seen = Viewed::new(&view, &all);
+        let together = async { query.spread(&seen).await?.answer(view.catalog()).await };
         let together = self.uncounted(|| together.now_or_never().unwrap());
-        assert_eq!(viewed.sure().is_ok(), sure.is_ok());
-        sure?;
+        // What one shard is not sure of, neither are two.
+        sure.and_then(|()| seen.sure())?;
         alike(&query, &answered, &together);
         named(answered?)
     }
@@ -647,9 +647,9 @@ impl Held {
             &self.sides,
             &self.ends,
         ];
-        let before = counts.map(|count| count.load(Ordering::Relaxed));
+        let were = counts.map(|count| count.load(Ordering::Relaxed));
         let done = work();
-        for (count, before) in counts.into_iter().zip(before) {
+        for (count, before) in counts.into_iter().zip(were) {
             count.store(before, Ordering::Relaxed);
         }
         done
@@ -658,11 +658,11 @@ impl Held {
     /// The answer to `query`, made by two shards: one that holds all makes the
     /// same.
     fn asked_apart(&self, query: &Query) -> Result<Answer, Failed> {
-        let answered = async { query.spread(self).await?.answer(&self.catalog).await };
-        let apart = answered.now_or_never().unwrap();
+        let apart = async { query.spread(self).await?.answer(&self.catalog).await };
+        let apart = apart.now_or_never().unwrap();
         let all = Gathered::new(self);
-        let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
-        let together = self.uncounted(|| answered.now_or_never().unwrap());
+        let together = async { query.spread(&all).await?.answer(&self.catalog).await };
+        let together = self.uncounted(|| together.now_or_never().unwrap());
         if self.turns > 0 {
             alike(query, &apart, &together);
         }
@@ -679,10 +679,10 @@ fn alike(
 ) {
     let rows = |answered: &Result<Answered, Broken<Infallible>>| match answered {
         Ok(Answered::Named(answer) | Answered::Numbered(answer)) => {
-            let rows = answer.rows().iter().map(|row| format!("{row:?}"));
-            let mut rows: Vec<_> = rows.collect();
-            rows.sort();
-            Ok(rows)
+            let shown = answer.rows().iter().map(|row| format!("{row:?}"));
+            let mut shown: Vec<_> = shown.collect();
+            shown.sort();
+            Ok(shown)
         }
         Err(broken) => Err(broken.to_string()),
     };
@@ -690,7 +690,8 @@ fn alike(
     // Which rows are the first may be told by no order.
     let is_cut = ["LIMIT", "OFFSET", "FETCH"];
     if is_cut.iter().any(|cut| format!("{query:?}").contains(cut)) {
-        assert_eq!(one.map(|rows| rows.len()), other.map(|rows| rows.len()));
+        let many = |shown: Result<Vec<_>, _>| shown.map(|all| all.len());
+        assert_eq!(many(one), many(other), "{query:?}");
     } else {
         assert_eq!(one, other, "{query:?}");
     }

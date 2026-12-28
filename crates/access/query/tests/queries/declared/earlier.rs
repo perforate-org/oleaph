@@ -37,9 +37,9 @@ fn a_table_says_nothing_of_the_moments_before_it() {
             ("sum(b.no)", 6, 4),
         ] {
             let text = format!("MATCH (:person)-[:knows]->(b:person) RETURN {returned}");
-            let (given, asked) = (BTreeMap::new(), || Text::gql(text.clone()));
-            let earlier = queries.read_at((HERE, then), asked(), &given).await;
-            let now = queries.read(HERE, asked(), &given).await;
+            let (given, query) = (BTreeMap::new(), || Text::gql(text.clone()));
+            let earlier = queries.read_at((HERE, then), query(), &given).await;
+            let now = queries.read(HERE, query(), &given).await;
             for (told, wanted) in [(earlier, was), (now, is)] {
                 let told = told.unwrap();
                 let number = told.rows()[0][0].as_i128();

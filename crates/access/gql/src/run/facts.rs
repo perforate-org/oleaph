@@ -6,7 +6,7 @@ pub(crate) mod changed;
 pub(crate) mod deeds;
 pub(crate) mod glimpse;
 pub(crate) mod held;
-mod together;
+pub(super) mod together;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;

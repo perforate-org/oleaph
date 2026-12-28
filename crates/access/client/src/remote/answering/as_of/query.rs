@@ -40,7 +40,7 @@ pub(super) fn begin<M: Keys>(part: &Part<'_, M>, bytes: &[u8]) -> Result<Begun, 
     if !part.holds_graph() {
         return Err(Blind::Elsewhere);
     }
-    let posed = question.posed().map_err(|error| unfit(&error))?;
+    let posed = Posed::new(question).map_err(|error| unfit(&error))?;
     Ok(match answer(part, &posed, Some(MOST_AT_ONCE))? {
         Told::Answered(carried) => Begun::Answered(sight(&carried)?),
         Told::TooMuch => Begun::Long(Arc::new(posed)),
@@ -88,6 +88,9 @@ fn answer<M: Keys>(
     }
 }
 
+/// An entry of an index.
+type Entry = (Vec<u8>, Vec<u8>);
+
 /// All of a space's graph, in one shard.
 struct Whole<'p, 's, M> {
     part: &'p Part<'s, M>,
@@ -97,7 +100,7 @@ struct Whole<'p, 's, M> {
 
 impl<M: Keys> Whole<'_, '_, M> {
     /// The entries of the indexes in `stretch`.
-    fn entries(&self, stretch: &Stretch) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Unread<M::Error>> {
+    fn entries(&self, stretch: &Stretch) -> Result<Vec<Entry>, Unread<M::Error>> {
         let most = u64::try_from(self.most).unwrap_or(u64::MAX);
         let one_more = most.saturating_add(1);
         let entries = self.part.within(stretch, Order::Ascending, one_more)?;
@@ -136,7 +139,7 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
         label: EdgeLabel,
         direction: Direction,
     ) -> Result<Option<Fans>, Self::Error> {
-        Ok(self.part.fans(vertices, (label, direction))?)
+        Ok(self.part.fans_of(vertices, (label, direction))?)
     }
 
     async fn degrees(
@@ -145,7 +148,7 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
         label: EdgeLabel,
         direction: Direction,
     ) -> Result<Option<Vec<u32>>, Self::Error> {
-        Ok(self.part.degrees(vertices, (label, direction))?)
+        Ok(self.part.degrees_of(vertices, (label, direction))?)
     }
 
     async fn labeled(
@@ -153,7 +156,7 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
         vertices: &[GlobalVertexId],
         label: NodeLabel,
     ) -> Result<Option<Vec<bool>>, Self::Error> {
-        Ok(Some(self.part.labeled(vertices, label)?))
+        Ok(Some(self.part.carry(vertices, label)?))
     }
 
     async fn see_records(
@@ -161,7 +164,7 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
         records: &[RecordOf],
         see: impl FnMut(usize, Option<&[u8]>) + Send,
     ) -> Result<(), Self::Error> {
-        Ok(self.part.see_records(records, see)?)
+        Ok(self.part.see_each(records, see)?)
     }
 
     async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {

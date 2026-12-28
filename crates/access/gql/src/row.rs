@@ -35,14 +35,6 @@ impl Held {
         }
     }
 
-    /// The value it is, for good.
-    pub(crate) fn into_value(self) -> Value {
-        match self {
-            Self::Element(element) => element.into_value(),
-            Self::Value(value) => value,
-        }
-    }
-
     /// The parts of the graph that it is or lists.
     pub(crate) fn elements(&self) -> impl Iterator<Item = &Element> {
         let entries = match self {
@@ -89,6 +81,25 @@ impl From<Value> for Held {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Row(Vec<Held>);
 
+impl From<Held> for Value {
+    fn from(held: Held) -> Self {
+        match held {
+            Held::Element(element) => element.into_value(),
+            Held::Value(value) => value,
+        }
+    }
+}
+
+/// What each of its places holds, in order.
+impl IntoIterator for Row {
+    type Item = Held;
+    type IntoIter = std::vec::IntoIter<Held>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
 impl Row {
     /// A row of `values` and nothing else.
     pub(crate) fn of<T: Into<Held>>(values: impl IntoIterator<Item = (Slot, T)>) -> Self {
@@ -105,16 +116,6 @@ impl Row {
         let places = successors(Some(Slot::FIRST), |place| Some(place.next()));
         let held = places.zip(&self.0);
         held.filter(|(_, held)| **held != Held::NOTHING)
-    }
-
-    /// How many places it has, those at its end among them that hold nothing.
-    pub(crate) const fn width(&self) -> usize {
-        self.0.len()
-    }
-
-    /// What each of its places holds, in order.
-    pub(crate) fn into_held(self) -> impl Iterator<Item = Held> {
-        self.0.into_iter()
     }
 
     /// Puts `value` in `slot`.

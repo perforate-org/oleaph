@@ -66,22 +66,22 @@ async fn neighbors<G: Graph>(
     taken: (EdgeLabel, Along),
 ) -> Result<Option<Vec<Option<Vec<GlobalVertexId>>>>, G::Error> {
     let distinct = nodes.distinct();
-    let mut most = vec![0_usize; distinct.vertices.len()];
+    let mut most = vec![0_usize; distinct.len()];
     for row in 0..nodes.each().len() {
-        if let Some(most) = most.get_mut(distinct.place(row)) {
-            *most = most.saturating_add(places(row).saturating_mul(MOST_FOR_EACH));
+        if let Some(sum) = most.get_mut(distinct.place(row)) {
+            *sum = sum.saturating_add(places(row).saturating_mul(MOST_FOR_EACH));
         }
     }
-    let Some(degrees) = degrees(graph, &distinct.vertices, taken).await? else {
+    let Some(degrees) = degrees(graph, distinct.vertices(), taken).await? else {
         return Ok(None);
     };
-    let is_few =
-        |(degree, most): (u64, usize)| usize::try_from(degree).is_ok_and(|all| all <= most);
-    let are_few: Vec<_> = degrees.into_iter().zip(most).map(is_few).collect();
-    let few = distinct.vertices.iter().zip(&are_few);
-    let few: Vec<_> = few
-        .filter_map(|(vertex, is_few)| is_few.then_some(*vertex))
-        .collect();
+    let are_few = degrees.into_iter().zip(most);
+    let are_few =
+        are_few.map(|(degree, worth)| usize::try_from(degree).is_ok_and(|all| all <= worth));
+    let are_few: Vec<_> = are_few.collect();
+    let few = distinct.vertices().iter().zip(&are_few);
+    let few = few.filter(|(_, is_few)| **is_few);
+    let few: Vec<_> = few.map(|(vertex, _)| *vertex).collect();
     let Some(sides) = Sides::of(graph, &few, taken).await? else {
         return Ok(None);
     };
@@ -91,8 +91,6 @@ async fn neighbors<G: Graph>(
         ends
     });
     let each = are_few.into_iter();
-    Ok(Some(
-        each.map(|is_few| if is_few { read.next() } else { None })
-            .collect(),
-    ))
+    let each = each.map(|is_read| if is_read { read.next() } else { None });
+    Ok(Some(each.collect()))
 }

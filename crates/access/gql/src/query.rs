@@ -101,13 +101,12 @@ impl Query {
         let plan = &self.lowered.plan;
         let mut run = Run::new(graph, self.lowered.layouts.clone());
         let spread = Spread::new(graph, &self.asked);
-        let rows = match spread.found(&mut run).await? {
-            Some(rows) => rows,
-            None => {
-                let began = vec![Row::default()];
-                let steps = spread.steps(&mut run, Place::default(), &plan.steps, began);
-                steps.await?
-            }
+        let rows = if let Some(rows) = spread.found(&mut run).await? {
+            rows
+        } else {
+            let began = vec![Row::default()];
+            let steps = spread.steps(&mut run, Place::default(), &plan.steps, began);
+            steps.await?
         };
         Ok(Found {
             run,

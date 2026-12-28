@@ -11,6 +11,7 @@ mod closing;
 mod column;
 mod fold;
 mod hop;
+mod likeness;
 mod nodes;
 mod sides;
 mod values;
@@ -23,10 +24,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use futures_util::future::BoxFuture;
 use leaph_gql::Value;
 
-use self::alike::{Alike, Likeness};
+use self::alike::Alike;
 use self::column::{Batch, Beside, Column};
+use self::likeness::Likeness;
 use self::nodes::Distinct;
-use self::values::{Told, fits, or_apart, places_of};
+use self::values::{Told, columns_of, fits, or_apart, places_of};
 use super::eval::function;
 use super::graph::Graph;
 use super::group::wanted;
@@ -35,7 +37,7 @@ use crate::plan::expr::{Expr, Order};
 use crate::plan::narrow::live_after;
 use crate::plan::ranked::first_of;
 use crate::plan::{Listed, Reach, Repeats, Slot, Step};
-use crate::row::Row;
+use crate::row::{Held, Row};
 
 /// How much a query may take: how many rows its steps take and make, all
 /// counted together.
@@ -82,7 +84,7 @@ impl<G: Graph> Within<G> for Inner<'_> {
         steps: &'a [Step],
         began: Vec<Row>,
     ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
-        run.batched(steps, began, self.0)
+        batched(run, steps, began, self.0)
     }
 }
 
@@ -91,40 +93,43 @@ fn bounded(rows: Batch) -> Option<Batch> {
     is_within_bounds(rows.len()).then_some(rows)
 }
 
-impl<G: Graph> Run<'_, G> {
-    /// What the rows `began` come to after `steps`, of a graph that nothing
-    /// changes, for no more than `effort`.
-    pub(crate) fn batched<'a>(
-        &'a mut self,
-        steps: &'a [Step],
-        began: Vec<Row>,
-        effort: &'a Effort,
-    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
-        Box::pin(async move {
-            let mut rows = Batch::of(began.clone());
-            let mut ahead = steps;
-            while let [step, after @ ..] = ahead {
-                effort.spend(rows.len())?;
-                let made = self.taken(ahead, &rows).await.map_err(Broken::Unread)?;
-                rows = if let Some(made) = made.and_then(bounded) {
-                    made
-                } else if effort.allows(step) {
-                    let rows = rows.into_rows().into();
-                    let made = self.step(ahead, rows, &began, &Inner(effort)).await?;
-                    Batch::of(super::within_bounds(made)?)
-                } else {
-                    return Err(Broken::TooMuch);
-                };
-                effort.spend(rows.len())?;
-                ahead = after;
-            }
-            Ok(rows.into_rows())
-        })
-    }
+/// What the rows `began` come to after `steps` that `run` takes, of a graph that
+/// nothing changes, for no more than `effort`.
+pub(crate) fn batched<'a, G: Graph>(
+    run: &'a mut Run<'_, G>,
+    steps: &'a [Step],
+    began: Vec<Row>,
+    effort: &'a Effort,
+) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
+    Box::pin(async move {
+        let mut rows = Batch::of(began.clone());
+        let mut ahead = steps;
+        while let [step, after @ ..] = ahead {
+            effort.spend(rows.len())?;
+            let made = Taking(run).step(ahead, &rows).await;
+            rows = if let Some(made) = made.map_err(Broken::Unread)?.and_then(bounded) {
+                made
+            } else if effort.allows(step) {
+                let rows = rows.into_rows().into();
+                let one_by_one = run.step(ahead, rows, &began, &Inner(effort)).await?;
+                Batch::of(super::within_bounds(one_by_one)?)
+            } else {
+                return Err(Broken::TooMuch);
+            };
+            effort.spend(rows.len())?;
+            ahead = after;
+        }
+        Ok(rows.into_rows())
+    })
+}
 
+/// A query that takes steps with the rows column by column.
+struct Taking<'b, 'run, G>(&'b mut Run<'run, G>);
+
+impl<G: Graph> Taking<'_, '_, G> {
     /// What `rows` come to after the first of `ahead`, the steps that are
     /// left; `None` when that is for the rows one by one.
-    async fn taken(&mut self, ahead: &[Step], rows: &Batch) -> Result<Option<Batch>, G::Error> {
+    async fn step(&mut self, ahead: &[Step], rows: &Batch) -> Result<Option<Batch>, G::Error> {
         let [step, after @ ..] = ahead else {
             return Ok(None);
         };
@@ -134,12 +139,12 @@ impl<G: Graph> Run<'_, G> {
                 // Many rows are not to carry what no step reads.
                 let live = (rows.len() > MANY).then(|| live_after(after)).flatten();
                 let kept = live.map(|live| rows.with_only(&live));
-                hop::hop(self, hop, (rows, kept.as_ref().unwrap_or(rows))).await
+                hop::hop(self.0, hop, (rows, kept.as_ref().unwrap_or(rows))).await
             }
-            Step::Tally(hop, times) => hop::tally(self, (hop, *times), rows).await,
+            Step::Tally(hop, times) => hop::tally(self.0, (hop, *times), rows).await,
             Step::Filter(conditions) => self.filtered(conditions, rows).await,
             Step::Let(slot, value) => {
-                let columns = self.columns(rows, [value]).await?;
+                let columns = columns_of(&mut self.0.known, rows, [value]).await?;
                 Ok(columns.map(|columns| {
                     let mut rows = rows.clone();
                     rows.set(*slot, columns.into_iter().next().flatten());
@@ -151,25 +156,44 @@ impl<G: Graph> Run<'_, G> {
                 sets: None,
                 folds,
                 times,
-            } => fold::fold(self, (by, folds, *times), rows).await,
+            } => fold::fold(self.0, (by, folds, *times), rows).await,
             Step::Alike { of, times } => Ok(Some(alike(of, *times, rows))),
             Step::Project(columns, repeats) => self.projected(columns, *repeats, rows).await,
             Step::Sort(keys) => self.sorted(keys, first_of(after), rows).await,
             Step::Slice { skip, most } => {
-                let numbers = [
-                    self.number(skip.as_ref()).await,
-                    self.number(most.as_ref()).await,
-                ];
-                let [skip, most] = numbers.map(or_apart);
-                let (Some(skip), Some(most)) = (skip?, most?) else {
+                let first = or_apart(self.0.number(skip.as_ref()).await)?;
+                let many = or_apart(self.0.number(most.as_ref()).await)?;
+                let (Some(first), Some(many)) = (first, many) else {
                     return Ok(None);
                 };
                 let places = (0_u32..).take(rows.len());
-                let places = places.skip(skip.unwrap_or(0));
-                let places: Vec<_> = places.take(most.unwrap_or(usize::MAX)).collect();
+                let places = places.skip(first.unwrap_or(0));
+                let places: Vec<_> = places.take(many.unwrap_or(usize::MAX)).collect();
                 Ok(Some(rows.at(&places)))
             }
-            _ => Ok(None),
+            Step::Seek(..)
+            | Step::Lookup(..)
+            | Step::Hop(_)
+            | Step::Census(..)
+            | Step::Along(..)
+            | Step::Near(..)
+            | Step::Page(..)
+            | Step::Leading(_)
+            | Step::Unnest { .. }
+            | Step::DistinctEdges(_)
+            | Step::Optional(_)
+            | Step::Pair { .. }
+            | Step::Each { .. }
+            | Step::Beside(_)
+            | Step::Fixpoint(_)
+            | Step::Aside(_)
+            | Step::Current
+            | Step::Fold { .. }
+            | Step::Window(_)
+            | Step::Combine { .. }
+            | Step::Draw(..)
+            | Step::Change(_)
+            | Step::Merge(..) => Ok(None),
         }
     }
 
@@ -183,7 +207,7 @@ impl<G: Graph> Run<'_, G> {
         if rows.len() != 1 || listed == Listed::None {
             return Ok(None);
         }
-        let listed = lookup::vertices(&mut self.known, listed.label()).await;
+        let listed = lookup::vertices(&mut self.0.known, listed.label()).await;
         Ok(or_apart(listed)?.map(|vertices| {
             let mut rows = rows.at(&vec![0; vertices.len()]);
             rows.put(slot, Column::Nodes(vertices.into()));
@@ -201,7 +225,7 @@ impl<G: Graph> Run<'_, G> {
         for condition in conditions {
             // A condition of one vertex is worked out once for each there is.
             let once = Once::reading(&rows, &places_of([condition]));
-            let few = once.as_ref().map_or(&rows, |once| &once.rows);
+            let few = Once::few(once.as_ref(), &rows);
             let Some(mut are_so) = self.holding(condition, few).await? else {
                 return Ok(None);
             };
@@ -221,12 +245,12 @@ impl<G: Graph> Run<'_, G> {
     ) -> Result<Option<Vec<bool>>, G::Error> {
         if let Expr::Labeled(of, labels) = condition
             && let Expr::Bound(slot) = **of
-            && let Some(fit) = fits(&self.known, rows, slot, labels).await?
+            && let Some(fit) = fits(&self.0.known, rows, slot, labels).await?
         {
             return Ok(Some(fit));
         }
-        let told = Told::of(&mut self.known, rows, [condition]).await?;
-        Ok(told.and_then(|told| told.holds(self.known.facts())))
+        let told = Told::of(&mut self.0.known, rows, [condition]).await?;
+        Ok(told.and_then(|told| told.holds(self.0.known.facts())))
     }
 
     /// Rows of `columns` alone, for `rows`.
@@ -242,17 +266,20 @@ impl<G: Graph> Run<'_, G> {
             Repeats::Dropped => Once::reading(rows, &places_of(values.clone())),
             Repeats::Kept => None,
         };
-        let rows = once.as_ref().map_or(rows, |once| &once.rows);
-        let Some(values) = self.columns(rows, values).await? else {
+        let rows = Once::few(once.as_ref(), rows);
+        let Some(values) = columns_of(&mut self.0.known, rows, values).await? else {
             return Ok(None);
         };
         let first = (repeats == Repeats::Dropped)
-            .then(|| Alike::of(&values, rows.len(), Likeness::Equal).firsts);
-        let mut rows = Batch::empty(rows.len());
+            .then(|| Likeness::Equal.alike(&values, rows.len()).firsts);
+        let mut made = Batch::empty(rows.len());
         for ((slot, _), column) in columns.iter().zip(values) {
-            rows.set(*slot, column);
+            made.set(*slot, column);
         }
-        Ok(Some(first.map_or(rows.clone(), |first| rows.at(&first))))
+        Ok(Some(match first {
+            Some(first) => made.at(&first),
+            None => made,
+        }))
     }
 
     /// `rows` in the order of `keys`, as [`Self::sort`] says.
@@ -263,14 +290,14 @@ impl<G: Graph> Run<'_, G> {
         rows: &Batch,
     ) -> Result<Option<Batch>, G::Error> {
         let values = keys.iter().map(|(key, _)| key);
-        let Some(values) = self.columns(rows, values).await? else {
+        let Some(values) = columns_of(&mut self.0.known, rows, values).await? else {
             return Ok(None);
         };
         let mut keyed = Vec::with_capacity(rows.len());
         for (place, row) in (0_u32..).zip(0..rows.len()) {
-            let held = values.iter().map(|column| match column {
-                Some(column) => column.held(row).into_value(),
-                None => Value::Null,
+            let held = values.iter().map(|column| {
+                let held = column.as_ref().map(|column| column.held(row));
+                Value::from(held.unwrap_or(Held::NOTHING))
             });
             let held: Vec<_> = held.collect();
             if function::known(&held).is_err() {
@@ -288,7 +315,7 @@ impl<G: Graph> Run<'_, G> {
 /// that; in `times`, how many each stands for.
 fn alike(of: &[Slot], times: Option<Slot>, rows: &Batch) -> Batch {
     let columns: Vec<_> = of.iter().map(|slot| rows.column(*slot).cloned()).collect();
-    let alike = Alike::of(&columns, rows.len(), Likeness::Same);
+    let alike = Likeness::Same.alike(&columns, rows.len());
     let mut made = Batch::empty(alike.firsts.len());
     for (slot, column) in of.iter().zip(&columns) {
         let column = column.as_ref();
@@ -334,6 +361,12 @@ impl<'r> Once<'r> {
         Self::of(rows, rows.base(read)?)
     }
 
+    /// The rows to work something out for instead of `rows`, if there is `once`
+    /// of these.
+    fn few<'b>(once: Option<&'b Self>, rows: &'b Batch) -> &'b Batch {
+        once.map_or(rows, |once| &once.rows)
+    }
+
     /// Which of them each of the rows is.
     const fn distinct(&self) -> &'r Distinct {
         self.distinct
@@ -373,8 +406,8 @@ impl Times {
         let times = match self.0.as_deref() {
             Some(Column::Counts(counts)) => counts.get(place).copied(),
             Some(Column::Mixed(held)) => held.get(place).and_then(|held| match held {
-                crate::row::Held::Value(Value::Uint64(times)) => Some(*times),
-                _ => None,
+                Held::Value(Value::Uint64(times)) => Some(*times),
+                Held::Value(_) | Held::Element(_) => None,
             }),
             Some(Column::Nodes(_) | Column::Edges(_) | Column::Beside(_)) | None => None,
         };
@@ -388,9 +421,9 @@ fn counted(alike: &Alike, times: &Times, groups: usize, count: impl Fn(usize) ->
     let mut counts = vec![0_u64; groups];
     for (place, group) in alike.groups.iter().enumerate() {
         let count = if count(place) { times.at(place) } else { 0 };
-        let held = usize::try_from(*group).ok();
-        if let Some(held) = held.and_then(|group| counts.get_mut(group)) {
-            *held = held.saturating_add(count);
+        let there = usize::try_from(*group).ok();
+        if let Some(sum) = there.and_then(|there| counts.get_mut(there)) {
+            *sum = sum.saturating_add(count);
         }
     }
     counts

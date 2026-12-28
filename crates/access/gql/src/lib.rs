@@ -93,6 +93,7 @@ pub use run::fault::Fault;
 pub use run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
 pub use spread::Parted;
 pub use spread::apart::Apart;
-pub use spread::fragment::{Carried, Fragment, Going, Stage};
+pub use spread::carried::Carried;
+pub use spread::fragment::{Fragment, Going, Stage};
 pub use spread::question::{Posed, Question, Told};
 pub use spread::viewed::{View, Viewed};
