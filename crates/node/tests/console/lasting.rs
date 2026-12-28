@@ -3,7 +3,7 @@
 
 use super::archive::{archived, archived_until, chartered, past, rewound};
 use super::objects::{SECRET, answering, keeping, s3, sealing, seated};
-use super::{Console, SLOW_ROUNDS, ask_for, once};
+use super::{Console, ask_for, once};
 
 /// Where an archive is, where it is copied to, and where it comes back.
 struct Lasting {
@@ -110,7 +110,7 @@ fn a_cluster_comes_back_from_copies_of_its_archive() {
         assert_eq!(first.ask("after archive", 1), "ok: archive ran");
     }
     assert!(
-        first.rounds_within("archive", SLOW_ROUNDS, |_| {
+        first.rounds_until("archive", |_| {
             let (copied, shown) = lasting.copy(&ours);
             said = shown;
             copied

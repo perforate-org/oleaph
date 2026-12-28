@@ -9,10 +9,7 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
 
 use super::archive::{archived, archived_until, chartered, past, rewound};
-use super::{
-    ANSWER_TIMEOUT, Console, SLOW_ROUNDS, amend, ask_for, http_get, key_of, metrics_at,
-    principal_of,
-};
+use super::{ANSWER_TIMEOUT, Console, amend, ask_for, http_get, key_of, metrics_at, principal_of};
 
 #[path = "objects/kept.rs"]
 mod kept;
@@ -231,7 +228,7 @@ fn a_node_tells_of_the_chunks_no_node_has() {
     let metrics = metrics_at(&again);
     let mut page = String::new();
     assert!(
-        again.rounds_within("follow", SLOW_ROUNDS, |_| {
+        again.rounds_until("follow", |_| {
             page = http_get(&metrics, "/metrics");
             page.contains("oleaph_chunks_lacking 1\n")
         }),
@@ -288,7 +285,7 @@ fn nodes_that_offer_room_are_seated_once_there_are_enough() {
         let _added = ask_for(&mut first, &add, 1, "ok");
     }
     let mut shown = Vec::new();
-    let is_seated = first.rounds_within("beat", 40, |first| {
+    let is_seated = first.rounds_until("beat check", |first| {
         shown = vec![first.ask("rooms", 1)];
         // Another answer says where the list of the keepers ends.
         shown.push(first.ask("dismiss 9", 1));
@@ -398,7 +395,7 @@ fn a_bucket_holds_the_archive_of_another_cluster_and_its_objects() {
     }
     let mut shown = String::new();
     assert!(
-        first.rounds_within("archive", SLOW_ROUNDS, |_| {
+        first.rounds_until("archive", |_| {
             shown = archived(&[&[archive.as_str()], &opened_by[..]].concat());
             shown.contains(" to ")
         }),
