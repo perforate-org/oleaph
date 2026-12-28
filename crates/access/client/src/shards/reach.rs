@@ -11,6 +11,14 @@ use oleaph_meta::Registry;
 use crate::remote::{Reply, Request};
 use crate::shards::time::Time;
 
+/// How many times more the nodes are asked where the shards are while none
+/// answers: those of a cluster that just started have no leader to ask for a
+/// moment.
+const AGAIN: u32 = 20;
+
+/// How long until they are asked again.
+const PAUSE: Duration = Duration::from_millis(250);
+
 /// Sends a [`Request`] to a node and reads its [`Reply`]: the transport's
 /// side of a client.
 pub trait Reach: Sync {
@@ -110,4 +118,29 @@ pub(crate) async fn mapped(
         }
     }
     Err(unheard)
+}
+
+/// As [`mapped`], asking up to [`AGAIN`] times more, [`PAUSE`] apart, while
+/// none answers.
+pub(crate) async fn mapped_patiently(
+    (reach, time): (&impl Reach, &impl Time),
+    peers: BTreeMap<NodeId, Peer>,
+    patience: Duration,
+) -> Result<(Registry, BTreeMap<NodeId, Peer>), Unheard> {
+    let first = mapped((reach, time), peers.clone(), patience).await;
+    if !matches!(first, Err(Unheard::Silent)) {
+        return first;
+    }
+    let again = async {
+        for _ in 0..AGAIN {
+            time.pause(PAUSE).await;
+            let told = mapped((reach, time), peers.clone(), patience).await;
+            if !matches!(told, Err(Unheard::Silent)) {
+                return told;
+            }
+        }
+        Err(Unheard::Silent)
+    };
+    let told = time.within(PAUSE.saturating_mul(AGAIN), again).await;
+    told.unwrap_or(Err(Unheard::Silent))
 }

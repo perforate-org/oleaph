@@ -46,7 +46,7 @@ use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
-use crate::shards::reach::{Reach, Unheard, mapped};
+use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
@@ -102,14 +102,6 @@ const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 /// How long a client waits for one member of a committee before it asks
 /// another in its place.
 const ASK_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// How many times more a client that enters asks the nodes where the shards
-/// are while none answers, [`ENTRY_PAUSE`] apart: one that just started has
-/// no leader to ask for a moment.
-const ENTRY_TRIES: u32 = 20;
-
-/// How long a client that enters waits before it asks the nodes again.
-const ENTRY_PAUSE: Duration = Duration::from_millis(250);
 
 /// How many times a client asks a committee whether it sits still before
 /// it gives up on a call, [`STATUS_PAUSE`] apart.
@@ -599,20 +591,10 @@ impl<R: Reach, T: Time> Client<R, T> {
     ///
     /// As [`Client::try_learn`].
     pub async fn learn_patiently(&self) -> Result<(), Unheard> {
-        let mut told = self.try_learn().await;
-        let again = async {
-            for _ in 0..ENTRY_TRIES {
-                if told != Err(Unheard::Silent) {
-                    break;
-                }
-                self.time.pause(ENTRY_PAUSE).await;
-                told = self.try_learn().await;
-            }
-            told
-        };
-        let most = ENTRY_PAUSE.saturating_mul(ENTRY_TRIES);
-        let entered = self.time.within(most, again).await;
-        entered.unwrap_or(Err(Unheard::Silent))
+        let reached = (&self.reach, &self.time);
+        let (registry, all) = mapped_patiently(reached, self.peers(), CALL_TIMEOUT).await?;
+        self.adopt(registry, all);
+        Ok(())
     }
 
     /// Asks one of `peers` after another where the shards are and which

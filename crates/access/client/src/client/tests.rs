@@ -725,8 +725,7 @@ fn a_client_that_enters_asks_again_while_no_node_answers() {
         (told, client.reach.asked.lock().len())
     };
     assert_eq!(entered(Node::Leads), (Ok(()), 1), "at once");
-    let (told, asked) = entered(Node::Down);
-    assert_eq!((told, asked), (Err(Unheard::Silent), 21), "for a while");
+    assert_eq!(entered(Node::Down), (Err(Unheard::Silent), 21), "a while");
     let (told, asked) = entered(Node::Turns(Mismatch::Release));
     assert!(matches!(told, Err(Unheard::Mismatched { .. })), "{told:?}");
     assert_eq!(asked, 1, "it never will");
