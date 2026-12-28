@@ -90,6 +90,6 @@ mod tests {
 
     #[test]
     fn nobody_is_asked_where_there_is_no_node() {
-        assert_eq!(Turns::default().next([].into_iter(), None), None);
+        assert_eq!(Turns::default().next(std::iter::empty(), None), None);
     }
 }
