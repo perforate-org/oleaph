@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 . ../common.sh
 spec=registry.qnt
 # Each takes minutes: CI gives it a job of its own (specs/parts.sh).
-own_jobs="mutants simulate"
+own_jobs="mutants simulate verify"
 
 if runs mutants; then
   step "typecheck"
