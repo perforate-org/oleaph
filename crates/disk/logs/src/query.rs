@@ -286,10 +286,11 @@ pub(crate) fn find(dir: &Path, owner: &Owner, query: &Query) -> io::Result<Found
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::Cursor;
     use std::path::Path;
 
     use super::{BadCondition, Condition, Query, find};
-    use crate::block::Filling;
+    use crate::block::{Filling, blocks};
     use crate::entry::tests::said;
     use crate::files::Shelves;
     use crate::{Entry, Level, Limits, Lines, Moment, Outcome, Owner, RequestId, Trigger, Work};
@@ -330,6 +331,25 @@ mod tests {
 
     fn between(since: u64, until: u64) -> Query {
         Query::last(100).between(Moment::from_millis(since), Moment::from_millis(until))
+    }
+
+    #[test]
+    fn only_blocks_that_may_hold_what_is_asked_for_are_read() {
+        let mut filling = Filling::default();
+        filling.push(&said(20, &[(Level::Warn, "a")])).unwrap();
+        filling.push(&said(30, &[])).unwrap();
+        let sealed = filling.sealed(0, Moment::from_millis(0)).unwrap();
+        let found = blocks(&mut Cursor::new(sealed)).unwrap();
+        let summary = found.first().unwrap().summary();
+        let may = |query: Query| query.may_be_in(summary);
+        for (since, until) in [(0, 20), (30, 99), (21, 29), (0, 99)] {
+            assert!(may(between(since, until)));
+        }
+        for (since, until) in [(0, 19), (31, 99)] {
+            assert!(!may(between(since, until)));
+        }
+        assert!(may(Query::last(1).from_level(Level::Warn)));
+        assert!(!may(Query::last(1).from_level(Level::Error)));
     }
 
     #[test]
@@ -382,6 +402,54 @@ mod tests {
         assert_eq!(millis(dir.path(), &Query::last(5)), [0; 0]);
         write(dir.path(), &[&[said(1, &[])]], 0);
         fs::write(owner().folder(dir.path()).join("0-7"), "torn").unwrap();
+        assert_eq!(millis(dir.path(), &Query::last(5)), [1]);
+    }
+
+    #[test]
+    fn what_was_lost_is_told_of_the_time_that_was_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |millis| said(millis, &[]);
+        write(dir.path(), &[&[at(3)]], 5);
+        write(dir.path(), &[&[at(7)], &[at(7)]], 1);
+        let found = find(dir.path(), &owner(), &Query::last(1)).unwrap();
+        assert_eq!(found.dropped(), 2, "one before each call of the moment 7");
+    }
+
+    /// Makes the file `name` a link that leads to `target`.
+    #[cfg(unix)]
+    fn link(dir: &Path, name: &str, target: &str) {
+        let folder = owner().folder(dir);
+        std::os::unix::fs::symlink(target, folder.join(name)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_file_is_opened_without_need() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = [5 * HOUR, 5 * HOUR + 2, 6 * HOUR].map(|at| said(at, &[]));
+        write(dir.path(), &[&of[..2]], 0);
+        // Another process, which began while the first still wrote.
+        write(dir.path(), &[&[said(5 * HOUR + 1, &[])], &of[2..]], 0);
+        // A file that cannot be opened.
+        link(dir.path(), "4-0", "4-0");
+        let asked = |query: &Query| find(dir.path(), &owner(), query);
+        assert!(asked(&Query::last(9)).is_err(), "all are read");
+        assert_eq!(
+            millis(dir.path(), &Query::last(2)),
+            [5 * HOUR + 2, 6 * HOUR]
+        );
+        let since = between(5 * HOUR, u64::MAX);
+        assert_eq!(asked(&since).unwrap().entries().len(), 4);
+        let until = between(6 * HOUR, 6 * HOUR);
+        assert_eq!(asked(&until).unwrap().entries().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_is_gone_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &[&[said(1, &[])]], 0);
+        link(dir.path(), "0-9", "gone");
         assert_eq!(millis(dir.path(), &Query::last(5)), [1]);
     }
 
