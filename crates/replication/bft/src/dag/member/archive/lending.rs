@@ -6,6 +6,10 @@
 //! and would never have all of one. So a state that someone takes stays until
 //! it did, also once the member settled on another: the files its keys are in
 //! are open, whatever became of their names.
+//!
+//! The blocks after it stay too, for a while: the one that has it goes on
+//! with those. Were they gone, it would need the next state, and the blocks
+//! after that would be gone in turn once it had that.
 
 use std::time::Duration;
 
@@ -24,6 +28,11 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// overwrote.
 const TERM: u32 = 64;
 
+/// For how many of them it keeps the blocks after the one it lends. One that
+/// takes longer has a state so old by then that the next, of which it lacks
+/// little, comes sooner than the blocks between.
+const SPAN: u32 = 8;
+
 /// A state the member settled on once, which others take.
 #[derive(Debug)]
 struct Lent {
@@ -39,6 +48,11 @@ impl Lent {
     fn is_taken(&self, now: Time) -> bool {
         self.since < TERM && now <= self.asked.after(PATIENCE)
     }
+
+    /// Whether whoever takes it may go on with the blocks after it.
+    const fn is_recent(&self) -> bool {
+        self.since < SPAN
+    }
 }
 
 /// The states a member hands over: the one it settled on, and one before that
@@ -49,6 +63,9 @@ pub(in crate::dag::member) struct Lending {
     /// When someone asked for a part of that last.
     asked: Option<Time>,
     lent: Option<Lent>,
+    /// The last state saved, the blocks before which stay for whoever takes
+    /// an earlier one.
+    saved: Option<Height>,
 }
 
 impl Lending {
@@ -87,6 +104,16 @@ impl Lending {
     /// Lets go of a state that nobody takes any more, at `now`.
     pub(in crate::dag::member) fn look(&mut self, now: Time) {
         let _done = self.lent.take_if(|lent| !lent.is_taken(now));
+    }
+
+    /// The member saved the state at `height`, if it did: returns up to which
+    /// the blocks may go now, if any may that it did not say of before.
+    pub(in crate::dag::member) fn passes(&mut self, height: Option<Height>) -> Option<Height> {
+        self.saved = height.or(self.saved);
+        if self.lent.as_ref().is_some_and(Lent::is_recent) {
+            return None;
+        }
+        self.saved.take()
     }
 
     /// `part` of the state kept at `height`, for one that asks for it at
