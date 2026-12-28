@@ -959,7 +959,7 @@ fn opened_on_a_seed(records: &[Record<'_>]) -> (Recovered, Planted) {
     journal.write(records.iter().copied()).unwrap();
     journal.sync().unwrap();
     drop(journal);
-    let ((after, recovered), planted) = founded(open(), &machine).unwrap();
+    let ((after, recovered), planted) = founded(open().unwrap(), &machine).unwrap();
     drop(after);
     let (_, kept) = open().unwrap();
     assert_eq!(kept, recovered, "it is in the journal");

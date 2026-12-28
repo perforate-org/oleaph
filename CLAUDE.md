@@ -31,6 +31,7 @@ cargo kani --workspace                   # formal proofs (#[cfg(kani)] modules)
 cargo mutants --workspace                # mutation testing
 specs/check.sh                           # Quint specs (quint, Java 17+)
 verus/check.sh                           # Verus proofs (verus/README.md)
+lean/check.sh                            # Lean proofs of the consensus (lean/README.md)
 ```
 
 - Before every push, commit and run `.github/before-push.sh` in the
@@ -53,7 +54,8 @@ verus/check.sh                           # Verus proofs (verus/README.md)
   nothing else (`verus/README.md`).
 - Protocols (consensus, cross-shard commit) get a Quint spec in `specs/`
   that names the code it models; a change to the protocol changes the spec
-  in the same pull request.
+  in the same pull request. A change to the rules of `specs/dag` changes
+  `lean/Dag/Protocol.lean` too, and its proofs.
 
 ## Documentation
 

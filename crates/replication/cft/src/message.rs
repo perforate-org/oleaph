@@ -16,6 +16,8 @@ const PRE_VOTE: u8 = 5;
 const PRE_VOTED: u8 = 6;
 const UNHEARD: u8 = 7;
 const HANDOVER: u8 = 8;
+const INQUIRY: u8 = 9;
+const DISMISS: u8 = 10;
 
 /// The most writes a replica tells the leader of in one
 /// [`Message::Unheard`].
@@ -158,6 +160,23 @@ pub enum Message {
         /// The leader's term.
         term: Term,
     },
+    /// A replica asks whether the members still name it: one that a
+    /// change left out may never hear of the change.
+    Inquiry {
+        /// The replica's term.
+        term: Term,
+        /// Its incarnation.
+        incarnation: Incarnation,
+    },
+    /// The leader tells a replica that its committed members leave out
+    /// that it may drop its log.
+    Dismiss {
+        /// The leader's term.
+        term: Term,
+        /// The incarnation the replica starts as it drops its log: what an
+        /// earlier one acknowledged counts for nothing from now on.
+        incarnation: Incarnation,
+    },
 }
 
 impl Message {
@@ -172,7 +191,9 @@ impl Message {
             | Self::Ack { term, .. }
             | Self::Unheard { term, .. }
             | Self::Snapshot { term, .. }
-            | Self::Handover { term } => *term,
+            | Self::Handover { term }
+            | Self::Inquiry { term, .. }
+            | Self::Dismiss { term, .. } => *term,
             Self::Append(append) => append.term,
         }
     }
@@ -271,6 +292,14 @@ impl Message {
                 out.push(HANDOVER);
                 put_u64s(out, [term.get()]);
             }
+            Self::Inquiry { term, incarnation } => {
+                out.push(INQUIRY);
+                put_u64s(out, [term.get(), incarnation.get()]);
+            }
+            Self::Dismiss { term, incarnation } => {
+                out.push(DISMISS);
+                put_u64s(out, [term.get(), incarnation.get()]);
+            }
         }
         Ok(())
     }
@@ -359,22 +388,23 @@ impl Message {
                     incarnation: Incarnation::new(reader.read()?),
                 }
             }
-            UNHEARD => {
-                let count = reader.read::<u32>()?;
-                if usize::try_from(count).map_or(true, |count| count > MOST_UNHEARD) {
-                    return Err(DecodeError::Invalid);
-                }
-                let mut writes = Vec::new();
-                for _ in 0..count {
-                    writes.push(FastId::new(reader.read()?, reader.read()?));
-                }
-                Self::Unheard { term, writes }
-            }
+            UNHEARD => Self::Unheard {
+                term,
+                writes: unheard(&mut reader)?,
+            },
             SNAPSHOT => Self::Snapshot {
                 term,
                 base: Base::decode(&mut reader)?,
             },
             HANDOVER => Self::Handover { term },
+            INQUIRY => Self::Inquiry {
+                term,
+                incarnation: Incarnation::new(reader.read()?),
+            },
+            DISMISS => Self::Dismiss {
+                term,
+                incarnation: Incarnation::new(reader.read()?),
+            },
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -497,6 +527,17 @@ fn verdict(reader: &mut Reader<'_>) -> Result<Verdict, DecodeError> {
         FORGOT => Ok(Verdict::Forgot),
         other => Err(DecodeError::Tag(other)),
     }
+}
+
+/// The writes a witness tells of, no more than it may.
+fn unheard(reader: &mut Reader<'_>) -> Result<Vec<FastId>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    if usize::try_from(count).map_or(true, |count| count > MOST_UNHEARD) {
+        return Err(DecodeError::Invalid);
+    }
+    (0..count)
+        .map(|_| Ok(FastId::new(reader.read()?, reader.read()?)))
+        .collect()
 }
 
 fn position(reader: &mut Reader<'_>) -> Result<Position, DecodeError> {

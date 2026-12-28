@@ -36,7 +36,11 @@ impl Space {
         W: Future<Output = Answer> + Send + 'static,
     {
         let (here, joined) = (self.id, self.link.joined());
-        async move { work(here, joined?).await }
+        async move {
+            let joined = joined?;
+            let came = work(here, Arc::clone(&joined)).await;
+            joined.explained(came).await
+        }
     }
 
     /// The value `key` holds, or nothing.
@@ -133,8 +137,9 @@ impl Space {
     pub fn look(&self, key: &[u8]) -> impl Future<Output = Result<Look, Failure>> + Send + use<> {
         let (space, key, joined) = (self.clone(), Raw::new(key), self.link.joined());
         async move {
-            let map = frame::whole(space.id);
-            let (held, watched) = joined?.db().look(&map, &key).await?;
+            let (map, joined) = (frame::whole(space.id), joined?);
+            let looked = joined.db().look(&map, &key).await;
+            let (held, watched) = joined.explained(looked.map_err(Failure::from)).await?;
             Ok(Look {
                 space,
                 held,

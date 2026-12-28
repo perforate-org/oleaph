@@ -31,6 +31,10 @@ refuse them even from a tag.
 
 ## Each release
 
-1. Raise the version in `Cargo.toml` and merge.
+1. Raise the version in `Cargo.toml` and merge. Nodes and clients talk only
+   when both are `0.1.x`, say, or the same trial, as `ALPN` in
+   `../net/src/tls.rs` has it. Raise the last number alone only if nothing
+   that they say to one another changed: the clients of the last release still
+   pass their tests on the new node.
 2. Push the tag `clients-v<version>` and approve both environments.
 3. Approve the staged packages on npm, `@oleaph/client` last.

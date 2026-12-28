@@ -88,6 +88,7 @@ Not guaranteed:
 | Breaking real nodes ([`outside`](../outside/README.md)) | the `oleaph` binary under kills, pauses, cut networks and lying members, judged by Porcupine and a port of Elle |
 | Models in Quint ([`specs`](../specs)) | consensus, transactions across shards, membership and more, by simulation and model checking; some traces are replayed against the code |
 | Proofs in Verus ([`verus`](../verus/README.md)) and Kani | small functions, such as counting quorums, for all inputs or for bounded ones |
+| Proof in Lean ([`lean`](../lean/README.md)) | that the honest members of a `bft` shard never disagree, for committees of every size and runs of every length |
 | Property tests and mutation tests | codecs and the database against a model; every pull request is tested with mutated code |
 
 None of this proves that the whole system is correct. The history checks do not cover real-time
