@@ -124,6 +124,9 @@ fn a_type_keeps_what_is_said_of_it_by_another_name() {
     assert!(all.any(|told| told == (&feeling, "a type")));
 }
 
+//= docs/tables.md#views
+//# To whoever may not see one of the tables or columns that it reads, the
+//# view itself is not there.
 #[test]
 fn views_and_types_are_told_to_whoever_sees_what_they_are_of() {
     let mut asked = there();

@@ -1,0 +1,137 @@
+# What docs/cluster.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/cluster.md#start-three-nodes"
+quote = "`oleaph key` makes the secret, or reads the one that is there, and prints the public key"
+
+[[spec]]
+target = "docs/cluster.md#the-console"
+quote = "Nodes also split shards on their own, once they grow too large (`--split-above`)"
+
+[[spec]]
+target = "docs/cluster.md#the-console"
+quote = "or too busy (`--split-busier`)"
+
+[[spec]]
+target = "docs/cluster.md#add-and-remove-nodes"
+quote = "`cannot vote yet` until the node has caught up."
+
+[[spec]]
+target = "docs/cluster.md#add-and-remove-nodes"
+quote = "Once three do, the node takes in `s0` alone, and shards move to it on their own."
+
+[[spec]]
+target = "docs/cluster.md#add-and-remove-nodes"
+quote = "The other nodes take its replicas over first, so every shard keeps three replicas throughout."
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "Once it has not answered for 30 minutes, the other nodes copy its shards from the replicas that are left."
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "If the node comes back later, it drops the replicas it no longer owns"
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "While more than a third do not answer, nothing is copied"
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "Replicas move from the fullest nodes to those with the most room."
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "No replica moves to a node whose disk is more than 80 % full"
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "If a shard needs a new replica and no node has room, `oleaph_shards_without_room` on the `--metrics` page of the node that leads `s0` is above zero"
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "Replicas of a shard are spread over as many `--place`s as there are."
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "In a cluster of more than 12 nodes, each shares shards with about ten others."
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "Three of them vote, or five in a cluster of five nodes or more."
+
+[[spec]]
+target = "docs/cluster.md#where-replicas-are"
+quote = "A replica is copied before the one it replaces goes, and both change places in one step, so a shard never counts on fewer votes than before."
+
+[[spec]]
+target = "docs/cluster.md#spaces"
+quote = "The same key, such as `user/1`, is different data in another space."
+
+[[spec]]
+target = "docs/cluster.md#spaces"
+quote = "A shard keeps working while a majority of them run"
+
+[[spec]]
+target = "docs/cluster.md#spaces"
+quote = "the data stays correct even if fewer than a third of them fail or lie"
+
+[[spec]]
+target = "docs/cluster.md#spaces"
+quote = "A name is 1 to 63 lowercase letters, digits and `-`. It starts with a letter and does not end with `-`."
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "A `cft` space syncs every write to the disks of a majority before it answers."
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "a power loss of a majority in between loses it"
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "the leader's log holds it"
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "as safe as `sync`"
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "a write that only sets or removes keys, which no other touched for a while, takes one round trip"
+
+[[spec]]
+target = "docs/cluster.md#transactions-across-spaces"
+quote = "One transaction may span spaces of the same kind freely."
+
+[[spec]]
+target = "docs/cluster.md#transactions-across-spaces"
+quote = "To span a `cft` and a `bft` space, an operator allows that pair first, with `mix <name> <name>`."
+
+[[spec]]
+target = "docs/cluster.md#transactions-across-spaces"
+quote = "Such a transaction is decided on the `cft` side, so it is only as safe as that side"
+
+[[spec]]
+target = "docs/cluster.md#clients"
+quote = "A trusted client can read everything the node holds, but cannot take part in consensus."
+
+[[spec]]
+target = "docs/cluster.md#clients"
+quote = "runs the operations it is given (`get <key>`, `put <key> <value>`, `del <key>`) as one transaction, across shards if need be"
+
+[[spec]]
+target = "docs/cluster.md#clients"
+quote = "`committed at <version>` means that the writes are final"
+
+[[spec]]
+target = "docs/cluster.md#clients"
+quote = "What was decided about a transaction across shards is forgotten ten minutes after its deadline."
+
+# Not backed yet.
+
+[[todo]]
+target = "docs/cluster.md#clients"
+quote = "What was decided about a transaction across shards is forgotten ten minutes after its deadline."
+reason = "Tests forget decisions some time after their deadline, and none checks that a node waits ten minutes."
