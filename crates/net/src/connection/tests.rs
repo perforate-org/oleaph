@@ -168,7 +168,7 @@ async fn a_client_is_told_that_a_key_is_wrong() {
 }
 
 /// A node of the release `alpn` names, which answers whoever asks what no
-/// client can read.
+/// client can read, and reads nothing itself.
 fn foreign(alpn: &[u8], store: &Store) -> oleaph_raft::Peer {
     let known = vec![secret(9).public_key(KeyPurpose::Transport)];
     let strangers = Strangers::TurnedAway;
@@ -180,7 +180,9 @@ fn foreign(alpn: &[u8], store: &Store) -> oleaph_raft::Peer {
         .unwrap();
     tls.alpn_protocols = vec![alpn.to_vec()];
     let crypto = QuicServerConfig::try_from(tls).unwrap();
-    let config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    let own = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(1), BTreeMap::new()).unwrap();
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    let _kept = config.transport_config(own.transport().transport);
     let endpoint = quinn::Endpoint::server(config, LOOPBACK.parse().unwrap()).unwrap();
     let addr = endpoint.local_addr().unwrap();
     drop(tokio::spawn(async move {
@@ -205,6 +207,25 @@ async fn a_client_is_told_that_a_node_is_of_another_release() {
     assert_eq!(turned(&unread).await, (release, sent), "by its answer");
     drop(server);
     store.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whole_burst_goes_out_before_its_peer_read_any_of_it() {
+    let (store, server, _peer, _dir) = alone();
+    let peer = foreign(ALPN, &store);
+    let known = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let mut link = known.transport().connect(NodeId::new(1), &peer);
+    let connection = link.connection().await.unwrap();
+    let sent = async {
+        let mut burst = connection.open_uni().await.unwrap();
+        burst.write_all(&vec![0; 16 << 20]).await.unwrap();
+        burst.finish().unwrap();
+        burst.stopped().await.unwrap()
+    };
+    let came = tokio::time::timeout(Duration::from_secs(20), sent).await;
+    drop(server);
+    store.shutdown().unwrap();
+    assert_eq!(came, Ok(None), "all of it came");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
