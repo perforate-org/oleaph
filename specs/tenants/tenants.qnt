@@ -789,6 +789,9 @@ module tenancies {
     tenant.left == Share - paid.get(number),
   }
 
+  //= docs/shared-shards.md#where-spaces-go
+  //# Data, owner and usage stay the same, and clients find the new place
+  //# without a change.
   /// One place holds a space, from when it is opened until it is
   /// erased, and none after; and nothing of it is lost on the way.
   val kept: bool = directory.keys().forall(n =>
@@ -800,6 +803,8 @@ module tenancies {
       underWay(n).forall(serial => entire(n, copies.get(serial).tenant)),
     })
 
+  //= docs/shared-shards.md#use-a-space
+  //# Only that key reads, writes and erases it.
   /// No write applied but one its owner signed for the space, and none
   /// twice.
   val asOwnersAsked: bool = and {
@@ -809,6 +814,8 @@ module tenancies {
     taken.indices().map(i => taken[i].id).size() == taken.length(),
   }
 
+  //= docs/shared-shards.md#use-a-space
+  //# `erase` deletes everything in it for good.
   /// Nothing is left of a space the directory calls gone, on any
   /// shard.
   val gone: bool = directory.keys().forall(n => directory.get(n).stage == "gone" implies
@@ -828,23 +835,33 @@ module tenancies {
       h.expected.keys().intersect(h.given.keys()) == Set(),
     })
 
+  //= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+  //# After that no other space can be opened on shard 93 or moved to it, and
+  //# the nodes do not move this one away by themselves.
   /// A shard that is reserved holds no other space, and expects none.
   val alone: bool = reserved.keys().forall(s =>
     val h = shards.get(s)
     h.tenants.keys().union(h.expected.keys()).subseteq(Set(reserved.get(s))))
 
+  //= docs/shared-shards.md#limits
+  //# one busy space does not hold up the others
   /// The writes past the shares never take more than there is for all.
   val within: bool = shards.keys().forall(s => and {
     shards.get(s).spare >= 0,
     shards.get(s).tenants.keys().forall(n => shards.get(s).tenants.get(n).left >= 0),
   })
 
+  //= docs/shared-shards.md#charge-for-it
+  //# telling it twice does not count twice
   /// What was paid for a space is what the cashier said last, wherever it
   /// went since.
   val credited: bool = shards.keys().forall(s =>
     val tenants = shards.get(s).tenants
     tenants.keys().forall(n => tenants.get(n).paid == took(n)))
 
+  //= docs/shared-shards.md#charge-for-it
+  //# When what is left covers only `<days>` more of storing what is there,
+  //# writes are refused.
   /// One that nobody writes to nor pays for any more is paid for until
   /// `Keep` ticks after its last write.
   val lasting: bool = shards.keys().forall(s =>
@@ -857,6 +874,8 @@ module tenancies {
   pure def fair(t: Tenant): bool =
     t.standing == "ended" implies and { owes(t), t.waited >= Grace, t.broke >= Grace }
 
+  //= docs/shared-shards.md#charge-for-it
+  //# that many days after the balance reached zero, the nodes delete it
   /// None ends but one that owed for as long since its shard wrote that down;
   /// and what ended does not come back.
   val warned: bool = and {
@@ -876,6 +895,9 @@ module tenancies {
       over.ended.exists(e => e.number == n),
     })
 
+  //= docs/shared-shards.md#where-spaces-go
+  //# Data, owner and usage stay the same, and clients find the new place
+  //# without a change.
   /// Where the directory sends a space's clients holds it, once the
   /// shard ran its errands.
   val found: bool = directory.keys().forall(n =>

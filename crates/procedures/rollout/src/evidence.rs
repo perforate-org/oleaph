@@ -182,6 +182,8 @@ mod tests {
         assert_eq!(Evidence::of(&Failing::new(1)), Evidence::NONE);
     }
 
+    //= docs/apps.md#in-the-shadow
+    //# Once requests of 3 people do, the new version is taken back.
     #[test]
     fn three_in_the_shadow_stop_one() {
         let shadowed = |new, old| Evidence::NONE.and(Share::NOBODY, (new, old));
@@ -192,6 +194,9 @@ mod tests {
         assert!(later.is_enough(), "what was seen stays so");
     }
 
+    //= docs/apps.md#when-it-stops-by-itself
+    //# When only the new one fails, this takes 3 people at 5%, 6 at 25% and
+    //# 12 at 50%.
     #[test]
     fn one_that_alone_fails_is_stopped_after_a_few() {
         assert_eq!(["5%", "25%", "50%"].map(stopped_after), [3, 6, 12]);
@@ -209,6 +214,9 @@ mod tests {
         }
     }
 
+    //= docs/apps.md#when-it-stops-by-itself
+    //# Two versions that are alike are confused once in 1,000 rollouts at
+    //# most.
     #[test]
     fn two_that_are_alike_are_hardly_ever_told_apart() {
         let stopped = stops(1.0, &["5%", "25%", "50%"], 300, 4_000);

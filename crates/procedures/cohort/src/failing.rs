@@ -207,6 +207,9 @@ mod tests {
             .collect()
     }
 
+    //= docs/apps.md#when-it-stops-by-itself
+    //# Each is counted once, so a single broken device does not stop a
+    //# version.
     #[test]
     fn each_is_counted_once_and_by_the_version_they_got() {
         let half = cohort(1, "50%");

@@ -1,6 +1,6 @@
 //! A cluster of more nodes than hold each shard: it fills the shards of a
 //! node that is lost up again, empties one that is drained, and answers for
-//! all its shards from any of its nodes.
+//! all its shards from any of its nodes. A node splits a shard on its own, too.
 
 use std::net::UdpSocket;
 use std::path::PathBuf;
@@ -77,6 +77,17 @@ fn until_on(console: &mut Console, count: usize, nodes: &str) {
     assert!(settles, "never{nodes}: {shards}");
 }
 
+//= docs/cluster.md#add-and-remove-nodes
+//# Once three do, the node takes in `s0` alone, and shards move to it on
+//# their own.
+//= docs/cluster.md#add-and-remove-nodes
+//# The other nodes take its replicas over first, so every shard keeps three
+//# replicas throughout.
+//= docs/cluster.md#where-replicas-are
+//# Once it has not answered for 30 minutes, the other nodes copy its shards
+//# from the replicas that are left.
+//= docs/cluster.md#where-replicas-are
+//# If the node comes back later, it drops the replicas it no longer owns
 #[test]
 fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
     let nodes = Nodes::new(4);
@@ -165,4 +176,45 @@ fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
     }
     // It is of no cluster any more.
     second.node.kill().unwrap();
+}
+
+//= docs/cluster.md#the-console
+//# Nodes also split shards on their own, once they grow too large
+//# (`--split-above`)
+#[test]
+fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--split-above",
+            "512",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let value = "v".repeat(100);
+    for key in ["a", "b", "c", "d", "e", "f"] {
+        drop(ask_for(
+            &mut console,
+            &format!("put {key} {value}"),
+            1,
+            "ok at",
+        ));
+    }
+    // Six keys of about 120 bytes: the node splits at the middle, d, on its
+    // next check, and the halves are under the ceiling.
+    let mut shards = String::new();
+    assert!(
+        console.rounds_until("check", |console| {
+            shards = console.ask("shards", 1);
+            shards.starts_with("s1 [, d) at e1 in sp0")
+        }),
+        "never split: {shards}"
+    );
+    assert_eq!(console.read(1), "s2 [d, ..) at e1 in sp0 on n1", "{shards}");
+    assert!(console.quit().is_empty(), "nothing more");
 }
