@@ -10,7 +10,7 @@ of a space register jobs as publishers of an app, each with a right:
 | --- | --- |
 | `pr` | put versions of a separate app for a pull request, which has data of its own, or close it |
 | `candidate` | put a version next to the live one, for a controller to make live |
-| `live` | make a version live, or put a candidate |
+| `live` | make a version live, for everybody at once or for [some people first](../rollout/README.md), or put a candidate |
 
 `crates/crypto/jobs` reads the tokens and says which jobs may publish an app. For `cft` spaces the
 meta shard takes them (`crates/meta/src/apps/publications.rs`). The ledger of a `bft` shard does not
@@ -28,6 +28,10 @@ yet: for it, the design comes before the code. The model is [`publish.qnt`](publ
   comes after the change it named.
 - **A change by hand needs a controller's signature**, also for one exact change. This covers making
   a candidate live and going back to an earlier version.
+
+- **A version for some people first counts as a change when it begins, and when it is stopped.** So
+  a late push does not bring back what was stopped. It does not count when everybody has it: a push
+  made in the meantime knew of it.
 
 ## What it checks
 

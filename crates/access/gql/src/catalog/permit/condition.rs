@@ -39,6 +39,30 @@ impl Comparison {
         Self::AtLeast,
     ];
 
+    /// What is so where this is not, of what can be compared.
+    pub(crate) const fn opposite(self) -> Self {
+        match self {
+            Self::Equal => Self::Unequal,
+            Self::Unequal => Self::Equal,
+            Self::Less => Self::AtLeast,
+            Self::AtMost => Self::More,
+            Self::More => Self::AtMost,
+            Self::AtLeast => Self::Less,
+        }
+    }
+
+    /// The same of the two the other way round.
+    pub(crate) const fn turned(self) -> Self {
+        match self {
+            Self::Equal => Self::Equal,
+            Self::Unequal => Self::Unequal,
+            Self::Less => Self::More,
+            Self::AtMost => Self::AtLeast,
+            Self::More => Self::Less,
+            Self::AtLeast => Self::AtMost,
+        }
+    }
+
     /// The operator that says so.
     pub(crate) const fn op(self) -> CmpOp {
         match self {
@@ -48,6 +72,19 @@ impl Comparison {
             Self::AtMost => CmpOp::Le,
             Self::More => CmpOp::Gt,
             Self::AtLeast => CmpOp::Ge,
+        }
+    }
+
+    /// That operator, as both languages write it.
+    #[must_use]
+    pub const fn sign(self) -> &'static str {
+        match self {
+            Self::Equal => "=",
+            Self::Unequal => "<>",
+            Self::Less => "<",
+            Self::AtMost => "<=",
+            Self::More => ">",
+            Self::AtLeast => ">=",
         }
     }
 
@@ -164,11 +201,24 @@ impl Test {
         comparison: Comparison,
         value: &Value,
     ) -> Result<Self, Unconditional> {
-        let kept = Kept::of(value).ok_or(Unconditional::Unkept)?;
+        Self::any(property, comparison, std::slice::from_ref(value))
+    }
+
+    /// That what is under `property` compares so with one of `values`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unconditional::Unkept`].
+    pub(crate) fn any(
+        property: Name,
+        comparison: Comparison,
+        values: &[Value],
+    ) -> Result<Self, Unconditional> {
+        let kept = values.iter().map(Kept::of).collect::<Option<_>>();
         Ok(Self {
             property,
             comparison,
-            with: With::Any(vec![kept]),
+            with: With::Any(kept.ok_or(Unconditional::Unkept)?),
         })
     }
 
@@ -180,6 +230,28 @@ impl Test {
             property,
             comparison: Comparison::Equal,
             with: With::Asker,
+        }
+    }
+
+    /// What it is true of.
+    #[must_use]
+    pub const fn property(&self) -> &Name {
+        &self.property
+    }
+
+    /// How that is to compare.
+    #[must_use]
+    pub const fn comparison(&self) -> Comparison {
+        self.comparison
+    }
+
+    /// The values with one of which it is to compare so; `None` for whoever
+    /// asks.
+    #[must_use]
+    pub fn values(&self) -> Option<Vec<Value>> {
+        match &self.with {
+            With::Asker => None,
+            With::Any(any) => Some(any.iter().map(Kept::value).collect()),
         }
     }
 
@@ -309,12 +381,14 @@ impl Trail {
     }
 
     /// The edges.
-    pub(super) fn legs(&self) -> &[Leg] {
+    #[must_use]
+    pub fn legs(&self) -> &[Leg] {
         &self.legs
     }
 
     /// What is true of where they lead.
-    pub(super) fn last(&self) -> &[Test] {
+    #[must_use]
+    pub fn last(&self) -> &[Test] {
         &self.last
     }
 
@@ -408,7 +482,8 @@ impl Proviso {
     }
 
     /// What is to be so of the vertices that an edge leaves and enters.
-    pub(super) const fn ends(&self) -> &[Option<Tip>; 2] {
+    #[must_use]
+    pub const fn ends(&self) -> &[Option<Tip>; 2] {
         &self.ends
     }
 
@@ -418,12 +493,14 @@ impl Proviso {
     }
 
     /// What is to be true of itself.
-    pub(super) fn own(&self) -> &[Test] {
+    #[must_use]
+    pub fn own(&self) -> &[Test] {
         &self.own
     }
 
     /// Where its edges are to lead.
-    pub(super) const fn trail(&self) -> Option<&Trail> {
+    #[must_use]
+    pub const fn trail(&self) -> Option<&Trail> {
         self.trail.as_ref()
     }
 
@@ -572,6 +649,17 @@ pub(super) mod tests {
         ];
         assert_eq!(ops.map(Comparison::from), Comparison::ALL);
         assert_eq!(Comparison::ALL.map(Comparison::op), ops);
+        let signs = ["=", "<>", "<", "<=", ">", ">="];
+        assert_eq!(Comparison::ALL.map(Comparison::sign), signs);
+    }
+
+    #[test]
+    fn a_test_tells_with_which_values() {
+        let name = || Name::new("a").unwrap();
+        assert_eq!(Test::asker(name()).values(), None);
+        let two = [1, 2].map(Value::Int64);
+        let any = Test::any(name(), Comparison::Equal, &two).unwrap();
+        assert_eq!(any.values(), Some(two.to_vec()));
     }
 
     #[test]

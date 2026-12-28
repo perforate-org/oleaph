@@ -185,6 +185,7 @@ impl Pass {
             | Asked::Put(..)
             | Asked::Get(..)
             | Asked::Remove(..)
+            | Asked::Sources
             | Asked::Keys
             | Asked::Make(_)
             | Asked::Forget(_) => Ok(asked),

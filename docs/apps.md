@@ -118,7 +118,8 @@ Nothing in the file is secret. `--to`, `--publisher`, `--space` and `--from` say
 command line, and `--preview` works as it does with a key.
 
 In GitHub Actions the job needs the permission `id-token: write`. Give it to a job of its own, which
-runs nothing from the repository or its packages, so that none of them can ask for a token:
+runs nothing from the repository or its packages, so that none of them can ask for a token. It
+installs `oleaph` before it checks the repository out, whose settings cargo would read:
 
 ```yaml
 on:
@@ -130,9 +131,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: npm ci && npx astro build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: built
           path: dist/oleaph
@@ -143,12 +144,12 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
         with:
           name: built
           path: dist/oleaph
-      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
       - run: oleaph deploy shop
 ```
 
@@ -177,6 +178,46 @@ deploy:
 
 A GitLab of your own works like gitlab.com. If its certificate is from an authority of your own too,
 start the nodes with `--http-publish-ca <pem>`, a file with that authority's certificate.
+
+### See who published what
+
+`history <space> <app>` at the console, or `oleaph apps history <app>` as a controller, tells which
+versions a `cft` space's app was given, the newest first:
+
+```text
+2026-12-27T22:34:00Z live 3fa85f64a1b2 publisher 8d5e… github https://token.actions.githubusercontent.com 1296269 octocat/shop branch:main 6dcb09b5… 1296 583231
+2026-12-26T09:12:41Z switched 0b9c2d7e44f1 operator
+```
+
+Each line says when, whether the version was put live, put to be `tried` or `switched` to, which one
+it is, and who did it. For a job that is the number of its publisher, then the service, the
+repository's number and name, the branch, tag or pull request, the commit, and the numbers of the run
+and of the account that started it. The last 100 are kept, until the app is uninstalled.
+
+### Link a repository
+
+`oleaph link` does all of the above from a checkout, for the operator or a controller of the space:
+
+```sh
+oleaph link shop --to https://db.example --dir <dir> --charter <charter>
+```
+
+It asks GitHub or the GitLab which numbers the repository of the remote `origin` has, adds a
+publisher for its main branch and one for its pull requests, and writes `oleaph.toml` and the
+service's file. Look them over, and commit them.
+
+| Option | What it says | Unless given |
+| --- | --- | --- |
+| `--repository <url>` | which repository, at github.com or a GitLab | `origin` |
+| `--branch <name>` | whose versions go to the app | the main branch |
+| `--candidate` | those versions are kept to try until a controller switches to them | they go live |
+| `--bucket <name>` | where the files of the versions go | they have none |
+| `--build <command>` | what leaves the app in `dist/oleaph` | `npm ci && npm run build` |
+| `--ca <pem>` | the authority of a GitLab's certificate, if it is your own | |
+
+For a private repository, `GITHUB_TOKEN` or `GITLAB_TOKEN` holds a token that may read it, and
+`GITLAB_HOST` names your GitLab: the token goes to no other. It is only used to ask for the numbers.
+No file is written over, and a publisher that is there already is not added again.
 
 ### Show a pull request
 
@@ -211,8 +252,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
       - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - uses: actions/checkout@v6
       - run: oleaph deploy shop --pr ${{ github.event.number }} --close
 ```
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The checks of dag.qnt, the BFT consensus on an uncertified DAG. Run
-# through specs/check.sh, which runs every spec's checks.
+# The checks of dag.qnt, the BFT consensus on an uncertified DAG, and of
+# pace.qnt, that its members decide every slot in the end. Run through
+# specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
@@ -17,6 +18,8 @@ trace_steps="${QUINT_TRACE_STEPS:-$steps}"
 scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
 # The instances whose scenarios hold of the protocol.
 instances=(n4f1 n4f1v n4f1p0 n4f1k2 n4f1d n4f1w n4f0 n4f0g n4f0p n4f1g n6f1 n7f2 n9f2)
+# Those of pace.qnt.
+paced=(four three seven)
 
 if runs mutants; then
   step "typecheck"
@@ -85,6 +88,20 @@ if runs mutants; then
     "a floor one round deeper|s/p\.round > b\.round - Depth/p.round >= b.round - Depth/"
   )
   check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2 n4f1d n4f1w n4f0g n4f0p n4f1g
+
+  step "typecheck of pace.qnt"
+  quint typecheck pace.qnt
+  for main in four three; do
+    step "scenarios of $main"
+    quint test "${backend[@]}" --max-samples "$scenario_samples" --main "$main" pace.qnt
+  done
+  # A mutant of pace.qnt reads dag.qnt beside it.
+  cp "$spec" "$scratch/"
+  mutants=(
+    "a new first leader each round|s/Turn: int = 3/Turn: int = 1/"
+    "goes on without the slowest member|s/every\.union\(held\.get\(v\)\)\),/every.union(held.get(v)).filter(b => b.author != \"n4\" or b.round + 3 < round)),/"
+  )
+  check_mutants pace.qnt four three
 fi
 
 # A run of the simulations takes most of an hour on a CI runner's four
@@ -95,6 +112,24 @@ if runs simulate; then
   # specs, and there are a dozen instances: a tenth as many runs of each.
   samples=$((samples / 10))
   simulate "$spec" "${instances[@]}"
+
+  # A run of pace.qnt ends once its rounds are made, in some sixty steps
+  # for four members and more for seven. It takes seconds, most of which
+  # go to deciding the slots.
+  paces() {
+    step "simulation of $1: soon"
+    quint run "${backend[@]}" --main "$1" --init start --step advance --invariant soon \
+      --max-samples "$(((samples + 3) / 4))" --max-steps 200 pace.qnt
+  }
+  kept=()
+  for position in "${!paced[@]}"; do
+    if mine "$position"; then
+      kept+=("${paced[position]}")
+    fi
+  done
+  if [ "${#kept[@]}" -gt 0 ]; then
+    side_by_side paces "${kept[@]}"
+  fi
 
   # Witnesses: random runs reach the ways of deciding a slot that a few
   # hundred of them seldom miss. The scenarios reach the others: a slot

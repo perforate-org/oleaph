@@ -21,7 +21,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`raft`](raft/README.md) | Do the replicas of a `cft` shard agree on one log, and never lose a committed write? |
 | [`curp`](curp/README.md) | Can a `cft` write be complete after one round trip, before the log commits it? |
 | [`early`](early/README.md) | When may a leader answer a write before a majority has it? |
-| [`dag`](dag/README.md) | Do the honest members of a `bft` shard agree, though some members lie? |
+| [`dag`](dag/README.md) | Do the honest members of a `bft` shard agree, though some members lie, and do they always go on to decide? |
 | [`attest`](attest/README.md) | When can a client believe what one `bft` member says about the shard's state? |
 | [`tenure`](tenure/README.md) | Can keys stolen from an old `bft` committee be used to rewrite history? |
 | [`settle`](settle/README.md) | Can a `bft` member that fell behind always get what it is missing? |
@@ -67,8 +67,11 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`ahead`](ahead/README.md) | Does an app's call across `bft` shards run once, even if its coordinator lies? |
 | [`messages`](messages/README.md) | Is a message between apps handled at most once? |
 | [`letters`](letters/README.md) | Is that still true between `bft` shards, when whoever carries the message lies? |
+| [`calls`](calls/README.md) | Does an app run each call of a daemon once, when the daemon's machine may stop at any moment? |
+| [`mailbox`](mailbox/README.md) | Is what an app asks of a daemon done once, in order, and never lost? |
 | [`publish`](publish/README.md) | Can a CI job put a new version of an app without keeping a key? |
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
+| [`rollout`](rollout/README.md) | Can a new version go to some people first, and be stopped, while nodes know different things? |
 | [`disuse`](disuse/README.md) | When can the body of an old version of an app be deleted? |
 | [`setup`](setup/README.md) | Does the setup of an app run exactly once, before anything else of the app? |
 | [`shapes`](shapes/README.md) | Can an app change the format of its data while it runs, with a way back? |
