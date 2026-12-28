@@ -238,6 +238,8 @@ fn a_transaction_commits_when_nothing_it_read_changed() {
     );
 }
 
+//= docs/architecture.md#transactions
+//# it checks whether anything read was written since, and commits or aborts
 #[test]
 fn a_transaction_aborts_when_a_key_it_read_changed() {
     let mut state = state();
@@ -263,6 +265,8 @@ fn a_transaction_aborts_when_a_key_it_read_changed() {
     assert_eq!(state, before, "nothing written, version unchanged");
 }
 
+//= docs/architecture.md#transactions
+//# it checks whether anything read was written since, and commits or aborts
 #[test]
 fn a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned() {
     let mut state = state();
@@ -554,9 +558,9 @@ fn malformed_states_are_rejected() {
         // Requests hold 2 MiB, responses 4.
         out.extend_from_slice(&[2, 0, 4, 0]);
         // No destinations an app may call, not searchable, no outcalls
-        // awaited, no grants, no messages taken, nothing spent, and no app
-        // curbed.
-        out.extend_from_slice(&[0; 25]);
+        // awaited, no grants, no messages taken, no daemon heard of,
+        // nothing spent, and no app curbed.
+        out.extend_from_slice(&[0; 29]);
         // No span on its way in, nothing left of one, and none that came.
         out.extend_from_slice(&[0; 13]);
         KvState::decode(&mut Reader::new(&out))

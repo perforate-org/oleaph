@@ -93,6 +93,9 @@ fn held(filing: Filing) -> BTreeMap<String, Holds> {
         .collect()
 }
 
+//= docs/copies.md#copy-the-whole-database
+//# The keeper can copy the archive too: all keys, graphs and buckets of the
+//# cluster
 #[tokio::test]
 async fn an_archive_comes_back_from_its_places_alone() {
     let mut world = World::new();
@@ -154,6 +157,8 @@ async fn an_archive_comes_back_from_its_places_alone() {
     assert_eq!(files("then"), [["a"], ["b"], ["1"]]);
 }
 
+//= docs/copies.md#copy-the-whole-database
+//# If the archive is too damaged for a complete copy, none is made
 #[tokio::test]
 async fn a_file_that_is_gone_or_damaged_fails_the_copy() {
     let mut world = World::new();
@@ -197,6 +202,8 @@ async fn what_is_put_off_is_said_of_each_place_that_is_due() {
     assert_eq!(paid.len(), 1);
 }
 
+//= docs/copies.md#copy-the-whole-database
+//# `oleaph bring` fails if any file is missing.
 #[tokio::test]
 async fn an_archive_comes_back_as_far_as_places_hold_it() {
     let mut world = World::new();

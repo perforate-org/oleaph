@@ -285,6 +285,8 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
+    //= docs/queries.md#permissions
+    //# What someone may not see is answered as if it did not exist
     #[test]
     fn what_is_hidden_is_as_if_it_were_gone(
         drawing in drawings(),
@@ -322,6 +324,9 @@ fn people() -> Vec<Permit> {
     vec![see(nodes("Person")), read(nodes("Person"), "name")]
 }
 
+//= docs/queries.md#permissions
+//# A node is seen by anyone who may see one of its labels, and shows only
+//# those labels.
 #[test]
 fn a_vertex_shows_only_the_labels_that_are_seen() {
     let held = office();
@@ -423,6 +428,8 @@ fn a_row_goes_as_far_on_a_shard_as_for_one_who_sees_all() {
     }
 }
 
+//= docs/queries.md#permissions
+//# An edge is seen when its label and both of its ends are.
 #[test]
 fn an_edge_is_seen_with_both_of_its_ends() {
     let held = office();

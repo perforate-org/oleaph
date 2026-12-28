@@ -368,6 +368,9 @@ mod tests {
         assert_eq!(objects_moment(at).millis(), millis);
     }
 
+    //= docs/copies.md#copy-to-filecoin
+    //# When the deposit runs out within 60 days, the keeper says so every
+    //# round.
     #[test]
     fn an_operator_is_told_in_time_to_pay() {
         let now = SystemTime::UNIX_EPOCH + NOW;
@@ -430,6 +433,9 @@ mod tests {
         }
     }
 
+    //= docs/copies.md#copy-to-filecoin
+    //# When the deposit runs out within 60 days, the keeper says so every
+    //# round.
     #[tokio::test]
     async fn a_round_tells_of_a_place_that_is_not_paid_for() {
         let dir = tempfile::tempdir().unwrap();

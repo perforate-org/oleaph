@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use oleaph_jobs::Right;
 use oleaph_storage::{AppName, Debut};
 
-use crate::args::installation::job::{Doing, Job};
-use crate::args::installation::settings::{Settings, Unsettled};
+use crate::args::project::job::{Doing, Job};
+use crate::args::project::keyed::{self, Keyed};
+use crate::args::project::settings::{Settings, Unsettled};
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
 /// Where a build leaves an app and its files, unless told.
@@ -39,6 +40,7 @@ pub struct Deploying {
     told: Told,
     app: AppName,
     folder: Option<PathBuf>,
+    machine: Option<Keyed>,
 }
 
 /// An app that is to be put in place with its files, from the folder that a
@@ -48,9 +50,21 @@ pub struct Deployment {
     way: Way,
     app: AppName,
     folder: PathBuf,
+    machine: Option<Keyed>,
 }
 
 impl Deploying {
+    /// `machine` putting `app` where the project's settings say, to do what
+    /// `right` says.
+    pub(super) const fn by(machine: Keyed, app: AppName, right: Right) -> Self {
+        Self {
+            told: Told::Job(Doing::Putting, right),
+            app,
+            folder: None,
+            machine: Some(machine),
+        }
+    }
+
     /// Reads the arguments after `deploy`.
     pub(in crate::args) fn parse(
         mut args: impl Iterator<Item = String>,
@@ -61,8 +75,9 @@ impl Deploying {
         let (mut node, mut publisher, mut doing) = (None, None, None);
         let (mut debut, mut folder) = (None, None);
         let (mut pull, mut close) = (None, None);
+        let mut machine = keyed::Told::default();
         while let Some(arg) = args.next() {
-            if joins.take(&arg, &mut args)? == Taken::Taken {
+            if joins.take(&arg, &mut args)? == Taken::Taken || machine.take(&arg, &mut args)? {
                 continue;
             }
             match arg.as_str() {
@@ -96,12 +111,20 @@ impl Deploying {
             (None, None, Some(Debut::Trial)) => Right::Candidate,
             (None, None, Some(Debut::Live) | None) => Right::Live,
         };
+        let machine = machine.machine()?;
+        if machine.is_some() && doing.is_some() {
+            return Err(UsageError::Both(keyed::KEY, "--audience"));
+        }
         let told = match (node, publisher) {
             (None, None) => match (joins.named(), doing, pull) {
                 (None, doing, _) => Told::Job(doing.unwrap_or(Doing::Putting), right),
                 (Some(_), None, None) => {
                     let debut = debut.unwrap_or(Debut::Live);
-                    Told::Way(Way::Joining(joins.joining()?, debut))
+                    let joining = joins.joining()?;
+                    if machine.is_some() {
+                        return Err(UsageError::Both(keyed::KEY, "--dir"));
+                    }
+                    Told::Way(Way::Joining(joining, debut))
                 }
                 (Some(_), Some(_), _) => {
                     return Err(UsageError::Without("--audience", "--publisher"));
@@ -118,7 +141,12 @@ impl Deploying {
                 Told::Way(Way::Job(Job::new(node, (space, publisher), asked)))
             }
         };
-        Ok(Self { told, app, folder })
+        Ok(Self {
+            told,
+            app,
+            folder,
+            machine,
+        })
     }
 
     /// With what the project's settings in `file` say of the app, where the
@@ -143,6 +171,7 @@ impl Deploying {
             way,
             app: self.app,
             folder: from.unwrap_or_else(|| PathBuf::from(BUILT)),
+            machine: self.machine,
         })
     }
 }
@@ -158,6 +187,12 @@ impl Deployment {
     #[must_use]
     pub const fn app(&self) -> &AppName {
         &self.app
+    }
+
+    /// The machine that puts it there with a key of its own, if one does.
+    #[must_use]
+    pub const fn machine(&self) -> Option<&Keyed> {
+        self.machine.as_ref()
     }
 
     /// Where the build left it.

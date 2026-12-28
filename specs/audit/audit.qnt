@@ -208,6 +208,9 @@ module audit {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/storage.md#audits
+  //# A piece that could not be shown twice, a day or more apart, counts as
+  //# failing.
   /// A node that mends what it lacks does not fail for it, however late in a
   /// round it is asked: it fails only when it lacks the part once more just
   /// then.

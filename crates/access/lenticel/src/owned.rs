@@ -216,7 +216,7 @@ impl Found {
     fn take(&mut self, part: Part, key: Vec<u8>, value: &[u8]) -> Result<(), PlotError> {
         match part {
             // The claim checked the format, and the lease is no part of the state.
-            Part::Single(Single::Format | Single::Lease) => {}
+            Part::Single(Single::Format | Single::Lease | Single::Birth) => {}
             Part::Single(Single::Generation) => {
                 self.generation = Generation::from_raw(number(value)?);
             }
@@ -269,7 +269,13 @@ fn decoded<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, PlotError> {
     postcard::from_bytes(bytes).map_err(|error| damaged(&error.to_string()))
 }
 
-fn number(digits: &[u8]) -> Result<u64, PlotError> {
+/// The number that `digits` spell, as the Plot keeps those that a script adds to
+/// or that others read.
+///
+/// # Errors
+///
+/// When they spell none.
+pub(crate) fn number(digits: &[u8]) -> Result<u64, PlotError> {
     std::str::from_utf8(digits)
         .ok()
         .and_then(|digits| digits.parse().ok())

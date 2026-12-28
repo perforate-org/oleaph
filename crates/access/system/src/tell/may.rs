@@ -56,7 +56,9 @@ pub(super) fn may(
                 counted.is_some_and(|(id, name)| holders(id).any(|holder| holder.may_count(name)));
             return Ok(is_open && privileges.any(|one| one.eq_ignore_ascii_case("USAGE")));
         }
-        Shape::View | Shape::Index(_) => return Ok(true),
+        // It is read as its reader may, whoever made it, and never written.
+        Shape::View(_) => return Ok(privileges.any(|one| one.eq_ignore_ascii_case("SELECT"))),
+        Shape::Index(_) => return Ok(true),
     }
     let part = match column {
         [] => Some(Part::Whole),

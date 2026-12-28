@@ -1,15 +1,18 @@
 //! Changing what a space installs, as one of its controllers or as a CI job.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
 use oleaph_client::{Client, Controller, Shards as _};
+use oleaph_crypto::KeyPurpose;
 use oleaph_deploy::{
     Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
 };
-use oleaph_jobs::Right;
+use oleaph_jobs::{Machine, Right, Work};
 use oleaph_join::resolve;
+use oleaph_join::secret::SecretFile;
 use oleaph_link::Roll;
 use oleaph_meta::{Assurance, Enrolling, Outside, Publishers, SpaceName, stand_in};
 use oleaph_net::{Quic, Wall};
@@ -19,15 +22,20 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
-use crate::args::installation::deploying::{Deploying, Deployment, Way};
-use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::{Inquiry, Untold};
+use crate::args::project::deploying::{Deploying, Deployment, Way};
+use crate::args::project::job::{Doing, Job};
+use crate::args::project::keyed::Checkout;
 use crate::args::{Installing, Joining};
 use crate::chores::KEPT_EVERY;
 use crate::chores::install::asked::publishers;
 use crate::chores::install::{Unrecorded, enlisted, listed, naming, recounted, told};
 
+use checkout::Untraced;
+
+pub mod checkout;
 pub mod linking;
+pub mod radicle;
 
 /// The settings of a project, in the folder that a command is run in.
 pub(crate) const SETTINGS: &str = "oleaph.toml";
@@ -161,10 +169,17 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
 /// bucket does not take the files, and when a job has no token or the node
 /// refuses it.
 pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
-    let deployment = deploying.settle(Path::new(SETTINGS))?;
+    put(&deploying.settle(Path::new(SETTINGS))?, &checkout::Here).await
+}
+
+/// Does what `deployment` says with what was built of `code`.
+async fn put<C>(deployment: &Deployment, code: &C) -> Result<String, NodeError>
+where
+    C: Checkout<Error = Untraced> + Sync,
+{
     let (joining, debut) = match deployment.way() {
         Way::Joining(joining, debut) => (joining, *debut),
-        Way::Job(job) => return ask(job, &deployment).await,
+        Way::Job(job) => return ask(job, deployment, code).await,
     };
     let built = Built::open(deployment.folder())?;
     let app = deployment.app();
@@ -185,10 +200,19 @@ pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
 
 /// Does what `job` asks a node for, or tells the audience of the token that it
 /// needs for that.
-async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
+async fn ask<C>(job: &Job, deployment: &Deployment, code: &C) -> Result<String, NodeError>
+where
+    C: Checkout<Error = Untraced> + Sync,
+{
     let (courier, space) = job.courier()?;
     let (app, right) = (deployment.app(), job.right());
-    let pass = || Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless);
+    let given = || Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless);
+    let machine = deployment.machine();
+    let pass = || {
+        machine.map_or_else(given, |machine| {
+            signing(machine.dir(), machine.work(right, code)?)
+        })
+    };
     if let Right::Closing(number) = right {
         if job.doing() == Doing::Telling {
             return Ok(courier.ask_to_close(number).audience());
@@ -210,6 +234,15 @@ async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
     };
     let app = app.as_ref().unwrap_or_else(|| deployment.app());
     Ok(said(&deployed, (app, debut), space))
+}
+
+/// How the machine with its key in `dir` comes by the tokens that it brings for
+/// what it built, `work`: it signs them itself.
+fn signing(dir: &Path, work: Work) -> Result<Pass, NodeError> {
+    let secret = SecretFile::of_node(dir).load()?;
+    let key = secret.signing_key(KeyPurpose::Publishing);
+    let signs = Machine::new(key, work).map_err(io::Error::other)?;
+    Ok(Pass::Machine(Box::new(signs)))
 }
 
 /// What `deployed` did, for whoever asked for it.
