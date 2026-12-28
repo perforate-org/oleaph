@@ -317,7 +317,8 @@ mod tests {
     use super::{Anchor, CHECKED_FOR, Checks, Following, Led};
     use crate::client::tests::placed;
     use crate::proved::FRESHNESS;
-    use crate::remote::{Call, Reach, Reply, Request};
+    use crate::remote::{Call, Reply, Request};
+    use crate::shards::reach::Reach;
     use crate::{Client, Shards as _, Time};
 
     /// The global meta shard of the tests.

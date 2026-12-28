@@ -29,7 +29,8 @@ use parking_lot::Mutex;
 
 use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Unopened};
 use crate::proved::fixture::{self, ATTESTED, certified, certified_by, encoded, vouchers};
-use crate::remote::{Call, Reach, Reply, Request};
+use crate::remote::{Call, Reply, Request};
+use crate::shards::reach::Reach;
 use crate::signed::{Admitted, Signer, admitted};
 use crate::terms::{claim, status, told};
 use crate::{Client, Coordinator, Direct, Error, Shards as _, Time, Transacted};

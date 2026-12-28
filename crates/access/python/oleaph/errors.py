@@ -50,6 +50,18 @@ class UnavailableError(OleaphError):
     code = "unavailable"
 
 
+class IncompatibleReleaseError(OleaphError):
+    """The client and the nodes are of releases that do not talk to one another."""
+
+    code = "incompatible-release"
+
+
+class UnauthenticatedError(OleaphError):
+    """A node does not know the client's key, or holds another than was given for it."""
+
+    code = "unauthenticated"
+
+
 class SpaceNotFoundError(OleaphError):
     """The cluster has no such space."""
 

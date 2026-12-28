@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io;
 
-use oleaph_client::Error as ClientError;
+use oleaph_client::{Error as ClientError, Mismatch, Unheard};
 use oleaph_codec::DecodeError;
 use oleaph_join::Error as JoinError;
 use oleaph_query::{
@@ -49,6 +49,12 @@ codes! {
     Io = "io",
     /// No node, or no leader of the shard, answered in time.
     Unavailable = "unavailable",
+    /// The client and the nodes are of releases that do not talk to one
+    /// another.
+    IncompatibleRelease = "incompatible-release",
+    /// A node does not know the client's key, or holds another than the
+    /// address given for it says.
+    Unauthenticated = "unauthenticated",
     /// The cluster has no such space.
     SpaceNotFound = "space-not-found",
     /// The space is Byzantine fault tolerant, and no charter given
@@ -107,6 +113,11 @@ impl Failure {
             code,
             message: why.to_string(),
         }
+    }
+
+    /// Whether no node, or no leader of the shard, answered.
+    pub(crate) const fn is_unanswered(&self) -> bool {
+        matches!(self.code, Code::Unavailable)
     }
 
     /// Its kind, as every language spells it.
@@ -227,7 +238,11 @@ impl From<JoinError> for Failure {
     fn from(error: JoinError) -> Self {
         let code = match &error {
             JoinError::Io(_) | JoinError::Net(_) => Code::Io,
-            JoinError::Unreached => Code::Unavailable,
+            JoinError::Unreached(Unheard::Mismatched { why, .. }) => match why {
+                Mismatch::Release => Code::IncompatibleRelease,
+                Mismatch::Stranger | Mismatch::Impostor | _ => Code::Unauthenticated,
+            },
+            JoinError::Unreached(_) => Code::Unavailable,
             JoinError::NoSpace(_) => Code::SpaceNotFound,
             JoinError::Unanchored(_) => Code::MissingCharter,
             JoinError::Charter(_) | JoinError::Aimless(_) | _ => Code::InvalidArgument,
@@ -266,8 +281,9 @@ impl From<io::Error> for Failure {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_client::Error as ClientError;
+    use oleaph_client::{Error as ClientError, Mismatch, Unheard};
     use oleaph_codec::DecodeError;
+    use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_data::PropertyId;
     use oleaph_graph::{Refusal, Vgp};
     use oleaph_join::Error as JoinError;
@@ -437,11 +453,30 @@ mod tests {
         ClientError::Refused(Abort::Failed(held))
     }
 
+    fn mismatched(why: Mismatch) -> JoinError {
+        let (node, peer) = oleaph_join::peer(&format!(
+            "3=127.0.0.1:7001,{}",
+            NodeSecret::from_seed([1; 32]).public_key(KeyPurpose::Transport)
+        ))
+        .unwrap();
+        Unheard::Mismatched { node, peer, why }.into()
+    }
+
+    #[test]
+    fn a_node_that_a_client_cannot_talk_to_is_named() {
+        let said = Failure::from(mismatched(Mismatch::Stranger)).message;
+        let expected = "node 3 at 127.0.0.1:7001 does not let this client's key in";
+        assert_eq!(said, expected);
+    }
+
     #[test]
     fn what_joining_says_names_its_kind() {
         for (error, code) in [
             (JoinError::Io(std::io::Error::other("why")), Code::Io),
-            (JoinError::Unreached, Code::Unavailable),
+            (JoinError::Unreached(Unheard::Silent), Code::Unavailable),
+            (mismatched(Mismatch::Release), Code::IncompatibleRelease),
+            (mismatched(Mismatch::Stranger), Code::Unauthenticated),
+            (mismatched(Mismatch::Impostor), Code::Unauthenticated),
             (
                 JoinError::NoSpace("a".parse().unwrap()),
                 Code::SpaceNotFound,

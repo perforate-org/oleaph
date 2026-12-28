@@ -20,11 +20,13 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_client::{Reach, Reply, Request};
+use oleaph_client::{Mismatch, Reach, Reply, Request};
 use oleaph_meta::{Answer, Ask, Call};
 use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Said, Transport};
 use parking_lot::Mutex;
+use quinn::TransportErrorCode;
 use quinn::crypto::rustls::QuicClientConfig;
+use rustls::AlertDescription;
 use tokio::time::{Instant, timeout};
 
 use crate::frame::{self, MAX_MESSAGE};
@@ -128,23 +130,69 @@ fn resting(since: Option<Duration>) -> bool {
     since.is_some_and(|since| since < REDIAL)
 }
 
+/// What `error` says keeps this end and the peer from talking, if it is that:
+/// the TLS alert that ended the handshake, and which end sent it.
+fn mismatch(error: &quinn::ConnectionError) -> Option<Mismatch> {
+    let ended = |code, alert: AlertDescription| code == TransportErrorCode::crypto(alert.into());
+    match error {
+        quinn::ConnectionError::ConnectionClosed(closed) => {
+            if ended(closed.error_code, AlertDescription::NoApplicationProtocol) {
+                return Some(Mismatch::Release);
+            }
+            ended(closed.error_code, AlertDescription::AccessDenied).then_some(Mismatch::Stranger)
+        }
+        quinn::ConnectionError::TransportError(error) => {
+            ended(error.code, AlertDescription::AccessDenied).then_some(Mismatch::Impostor)
+        }
+        quinn::ConnectionError::VersionMismatch
+        | quinn::ConnectionError::ApplicationClosed(_)
+        | quinn::ConnectionError::Reset
+        | quinn::ConnectionError::TimedOut
+        | quinn::ConnectionError::LocallyClosed
+        | quinn::ConnectionError::CidsExhausted => None,
+    }
+}
+
 /// `error` of a connection, as what a link failed with: of the kind
 /// [`io::ErrorKind::TimedOut`] if nothing came from the peer for as long as
-/// a connection waits, as from one that is down.
+/// a connection waits, as from one that is down, and a [`Mismatch`] if the
+/// two do not talk.
 fn lost(error: quinn::ConnectionError) -> io::Error {
+    if let Some(mismatch) = mismatch(&error) {
+        return io::Error::new(io::ErrorKind::ConnectionRefused, mismatch);
+    }
     if error == quinn::ConnectionError::TimedOut {
         return io::Error::from(error);
     }
     io::Error::other(error)
 }
 
-/// `error` of a stream a link posts on, as what the link failed with
+/// `error` of a stream a link writes to, as what the link failed with
 /// ([`lost`]).
 fn cut(error: quinn::WriteError) -> io::Error {
     if let quinn::WriteError::ConnectionLost(error) = error {
         return lost(error);
     }
     io::Error::other(error)
+}
+
+/// `error` of a stream a link reads an answer from, as what the link failed
+/// with ([`lost`]).
+fn unread(error: quinn::ReadToEndError) -> io::Error {
+    if let quinn::ReadToEndError::Read(quinn::ReadError::ConnectionLost(error)) = error {
+        return lost(error);
+    }
+    io::Error::other(error)
+}
+
+/// `error` of a request that the peer did not get, as [`Reach::reach`] says
+/// so.
+fn unsent(error: io::Error) -> io::Error {
+    let kind = io::ErrorKind::NotConnected;
+    Mismatch::of(&error).map_or_else(
+        || io::Error::new(kind, error),
+        |mismatch| io::Error::new(kind, mismatch),
+    )
 }
 
 /// Opens [`QuicLink`]s from one endpoint.
@@ -409,15 +457,11 @@ impl QuicLink {
     /// Sends `request` on `channel` on a new stream and reads the answer.
     async fn exchange(&mut self, channel: Channel, request: &[u8]) -> io::Result<Vec<u8>> {
         let connection = self.connection().await?;
-        let (mut send, mut recv) = connection.open_bi().await.map_err(io::Error::other)?;
-        send.write_all(&[channel.tag()])
-            .await
-            .map_err(io::Error::other)?;
-        send.write_all(request).await.map_err(io::Error::other)?;
+        let (mut send, mut recv) = connection.open_bi().await.map_err(lost)?;
+        send.write_all(&[channel.tag()]).await.map_err(cut)?;
+        send.write_all(request).await.map_err(cut)?;
         send.finish().map_err(io::Error::other)?;
-        recv.read_to_end(MAX_MESSAGE)
-            .await
-            .map_err(io::Error::other)
+        recv.read_to_end(MAX_MESSAGE).await.map_err(unread)
     }
 
     /// Sends a client's `request` and reads the answer, saying whom the
@@ -576,21 +620,25 @@ impl Reach for Quic {
             Request::Map | Request::Shard(..) | _ => ASK_TIMEOUT,
         };
         let request = request.encode()?;
-        let mut link = self
-            .opened(node, peer)
-            .await
-            .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error))?;
+        let mut link = self.opened(node, peer).await.map_err(unsent)?;
         let reply = timeout(patience, link.requested(&request))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
-            .and_then(|reply| reply);
+            .and_then(|reply| reply)
+            // A peer that turns the client down does so before it reads.
+            .map_err(|error| match Mismatch::of(&error) {
+                Some(_) => unsent(error),
+                None => error,
+            });
         let outcome = if reply.is_ok() {
             Outcome::Answered
         } else {
             Outcome::Failed
         };
         self.kept(node, peer, link, outcome);
-        Reply::decode(&reply?).map_err(io::Error::other)
+        // Builds between two releases share a name, not always what they say.
+        Reply::decode(&reply?)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, Mismatch::Release))
     }
 }
 
