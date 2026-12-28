@@ -38,13 +38,13 @@ client=$("$oleaph" key client | tr -d '\r')
 
 # Runs the node, with more options if any, until `stop`.
 start() {
-  rm -f enough
+  rm -f enough log
   { until [ -e enough ]; do sleep 0.2; done; echo quit; } |
     "$oleaph" run --id 1 --dir node --listen $listen --client "$client" \
       --http $http --http-gql default "$@" > log 2>&1 &
   node=$!
   for _ in {1..150}; do
-    if grep -q ready log; then return; fi
+    if grep -qs ready log; then return; fi
     sleep 0.2
   done
   echo "the node is not up after 30 seconds:" >&2

@@ -103,6 +103,14 @@ const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 /// another in its place.
 const ASK_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How many times more a client that enters asks the nodes where the shards
+/// are while none answers, [`ENTRY_PAUSE`] apart: one that just started has
+/// no leader to ask for a moment.
+const ENTRY_TRIES: u32 = 20;
+
+/// How long a client that enters waits before it asks the nodes again.
+const ENTRY_PAUSE: Duration = Duration::from_millis(250);
+
 /// How many times a client asks a committee whether it sits still before
 /// it gives up on a call, [`STATUS_PAUSE`] apart.
 #[cfg(feature = "bft")]
@@ -581,6 +589,30 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// client, of the first such; otherwise [`Unheard::Silent`].
     pub async fn try_learn(&self) -> Result<(), Unheard> {
         self.learn_from(self.peers()).await
+    }
+
+    /// As [`Client::try_learn`], asking the nodes again for some seconds
+    /// while none answers, as those of a cluster that just started do not at
+    /// once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::try_learn`].
+    pub async fn learn_patiently(&self) -> Result<(), Unheard> {
+        let mut told = self.try_learn().await;
+        let again = async {
+            for _ in 0..ENTRY_TRIES {
+                if told != Err(Unheard::Silent) {
+                    break;
+                }
+                self.time.pause(ENTRY_PAUSE).await;
+                told = self.try_learn().await;
+            }
+            told
+        };
+        let most = ENTRY_PAUSE.saturating_mul(ENTRY_TRIES);
+        let entered = self.time.within(most, again).await;
+        entered.unwrap_or(Err(Unheard::Silent))
     }
 
     /// Asks one of `peers` after another where the shards are and which
