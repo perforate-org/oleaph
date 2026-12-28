@@ -206,6 +206,54 @@ What the [history](#see-who-published-what) says of the repository, the branch a
 machine's word. It reads them from the checkout that it runs in, or takes them from `--repository
 <name>` and `--branch <name>`.
 
+### Publish from Radicle
+
+A Radicle node that runs the [CI broker](https://radicle-ci.liw.fi/) can publish an app each time its
+repository changes. `oleaph radicle` is an adapter for the broker. It has another adapter do the
+build, and puts what that leaves in place with a [key of its own](#publish-from-a-machine-of-your-own),
+which needs a publisher with the right `live`, and one with `pr` to show patches.
+
+The broker takes a program without arguments, so write one that has them:
+
+```sh
+#!/bin/sh
+exec oleaph radicle shop --key /var/lib/oleaph/key --settings /etc/oleaph/shop.toml \
+  -- radicle-ci-ambient
+```
+
+```yaml
+# The broker's configuration
+adapters:
+  shop:
+    command: /usr/local/bin/publish-shop
+triggers:
+  - adapter: shop
+    filters:
+      - !DefaultBranch
+      - !PatchCreated
+      - !PatchUpdated
+```
+
+`shop.toml` says the same as a repository's [`oleaph.toml`](#let-a-ci-service-publish-an-app), with
+`from` the folder where the build's result is on this machine. It is not read from the repository, as
+anybody can propose a patch to that.
+
+- **Have the build run where it cannot read the key.** It is code that others wrote.
+  `radicle-ci-ambient` runs it in a virtual machine, and its `rsync` action brings the result out.
+- The result has to be replaced by each build, and the broker must not run two at a time.
+- The app gets what the delegates of the repository agree that its default branch is at. Anybody can
+  push a branch of that name to the node: such a push is built if the broker's filters let it, but
+  not deployed.
+- A patch is shown as a [pull request](#show-a-pull-request) is, with a number that the first 13
+  digits of its id make. Whose patches are built is for the broker's filters to say, such as
+  `AnyDelegate`.
+
+| Option | What it says | Unless given |
+| --- | --- | --- |
+| `--branch <name>` | whose commits go to the app | the repository's default branch |
+| `--preview` | they are kept to try until a controller switches to them | they go live |
+| `--storage <dir>` | where the Radicle node keeps its repositories | `$RAD_HOME/storage` or `~/.radicle/storage` |
+
 ### See who published what
 
 `history <space> <app>` at the console, or `oleaph apps history <app>` as a controller, tells which
