@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 use super::{Header, Response};
 use crate::across::Deadline;
 use crate::command::body::Digest;
-use crate::command::install::{AppName, Edition};
+use crate::command::install::{AppName, Candidate, Edition, Failing, Person};
 
 /// The header by which an app's HTTP handler names the kind of page it
 /// answers with, as `/items/[id]`: the shard's journal counts pages by it,
@@ -58,6 +58,7 @@ impl Journal {
         Noting {
             journal: self.clone(),
             app: app.clone(),
+            compared: None,
         }
     }
 
@@ -78,6 +79,15 @@ impl Journal {
 pub(crate) struct Noting {
     journal: Journal,
     app: AppName,
+    compared: Option<Compared>,
+}
+
+/// Whose request it is that either of two versions answers, by who it is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Compared {
+    /// The one that some people get before everybody does.
+    candidate: Candidate,
+    person: Person,
 }
 
 /// A request that an app's HTTP handler was given.
@@ -101,6 +111,15 @@ impl<'call> Asked<'call> {
 }
 
 impl Noting {
+    /// The same, where `person` gets `candidate` or the version that it is
+    /// to replace: whom either fails is counted, to compare the two.
+    pub(crate) fn comparing(self, candidate: Candidate, person: Person) -> Self {
+        Self {
+            compared: Some(Compared { candidate, person }),
+            ..self
+        }
+    }
+
     /// Notes that the app answered `asked` within `took` with `visited`, the
     /// response or why there is none, having printed `printed`. Takes off
     /// the response what is for the journal alone.
@@ -116,13 +135,13 @@ impl Noting {
             Err(reason) => Some(String::from_utf8_lossy(reason).into_owned()),
         };
         let why = failed.map(|reason| joined(printed, &reason));
+        let failure = why.map(|why| (why, self.compared));
         let app = self.app.clone();
-        self.journal
-            .0
-            .lock()
-            .entry(app)
-            .or_default()
-            .note(asked, (route.as_deref(), took), why);
+        self.journal.0.lock().entry(app).or_default().note(
+            asked,
+            (route.as_deref(), took),
+            failure,
+        );
     }
 }
 
@@ -165,20 +184,27 @@ struct Diary {
     failed: u64,
     faults: BTreeMap<Kind, Fault>,
     pages: BTreeMap<String, Arc<Histogram>>,
+    failing: Option<Failing>,
 }
 
 impl Diary {
     /// Counts the answer to `asked`, a page of `route` that took `took`, or
-    /// the failure for which `why` is the reason.
+    /// the failure for which there is a reason, and whose it is.
     fn note(
         &mut self,
         asked: Asked<'_>,
         (route, took): (Option<&str>, Duration),
-        why: Option<String>,
+        failure: Option<(String, Option<Compared>)>,
     ) {
         self.page(route).record(took);
-        if let Some(why) = why {
-            self.fail(asked, why);
+        let Some((why, compared)) = failure else {
+            return;
+        };
+        self.fail(asked, why);
+        if let Some(Compared { candidate, person }) = compared {
+            self.failing
+                .get_or_insert_with(|| Failing::new(candidate.turn()))
+                .count(&candidate, person);
         }
     }
 
@@ -230,6 +256,7 @@ impl Diary {
             failed: self.failed,
             faults,
             pages: pages.collect(),
+            failing: self.failing.clone(),
         }
     }
 }
@@ -285,6 +312,7 @@ pub struct Told {
     failed: u64,
     faults: Vec<Fault>,
     pages: Vec<Page>,
+    failing: Option<Failing>,
 }
 
 impl Told {
@@ -304,6 +332,12 @@ impl Told {
     #[must_use]
     pub fn pages(&self) -> &[Page] {
         &self.pages
+    }
+
+    /// Whom it failed in the last rollout that failed anyone here.
+    #[must_use]
+    pub const fn failing(&self) -> Option<&Failing> {
+        self.failing.as_ref()
     }
 }
 
