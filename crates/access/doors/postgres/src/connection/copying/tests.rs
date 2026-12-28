@@ -307,3 +307,14 @@ fn as_many_rows_are_added_at_once_as_one_statement_takes() {
     assert_eq!(loads(&[MOST_BYTES - 2, 1, 1]), [3, 0]);
     assert_eq!(loads(&[MOST_BYTES, MOST_BYTES + 1, 1]), [1, 1, 1]);
 }
+
+#[test]
+fn a_value_that_is_told_of_fits_a_line() {
+    for of in ["a", "é"] {
+        for all in ["", of, &of.repeat(100)] {
+            assert_eq!(shortened(all.as_bytes()), all);
+        }
+        let short = format!("{}...", of.repeat(100));
+        assert_eq!(shortened(of.repeat(101).as_bytes()), short);
+    }
+}

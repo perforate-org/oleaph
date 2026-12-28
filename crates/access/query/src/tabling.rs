@@ -19,6 +19,7 @@ use oleaph_gql::{
 
 use crate::catalogs::Error;
 use crate::indexing::Indexing;
+use crate::numbers::Onward;
 use crate::site::{Pass, Site};
 use crate::unanswered::{Broken, Unanswered};
 
@@ -187,7 +188,7 @@ impl<L: Site> Tabling<L> {
                 if !sequence.admits(*number) {
                     return Err(Broken::Fault(Fault::Beyond(*sequence, *number)).into());
                 }
-                self.site().restart(*sequence, *number).await
+                self.site().go_on(*sequence, Onward::With(*number)).await
             }
             TableChange::Uncount(name, _, otherwise) => {
                 let before = self.read().await?;
@@ -441,7 +442,7 @@ impl<L: Site> Tabling<L> {
         // not as declared.
         let greatest = self.site().each(rows, catalog, Pass::Look).await?;
         for (sequence, number) in greatest {
-            self.site().pass(sequence, number).await?;
+            self.site().go_on(sequence, Onward::Past(number)).await?;
         }
         for key in keys {
             let by = (rows.carriers(), key.by());
