@@ -241,6 +241,9 @@ mod tests {
         assert_eq!(both, Measure::new(11, 22, 33));
     }
 
+    //= docs/browser.md#what-it-shows-of-the-past
+    //# Each node writes down its own, in `console/history` in its directory,
+    //# and removes it after a day.
     #[test]
     fn a_day_is_kept_and_no_more() {
         let dir = tempfile::tempdir().unwrap();

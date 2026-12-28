@@ -338,6 +338,9 @@ mod tests {
         assert!(draws.iter().any(|draw| *draw > u64::from(u32::MAX)));
     }
 
+    //= docs/storage.md#audits
+    //# A piece that could not be shown twice, a day or more apart, counts as
+    //# failing.
     #[test]
     fn a_node_fails_once_it_had_a_day() {
         let first = SystemTime::UNIX_EPOCH + PATIENCE;

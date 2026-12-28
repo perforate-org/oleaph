@@ -1290,6 +1290,8 @@ mod tests {
         }
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# `balance` shows how long is left.
     #[test]
     fn a_balance_says_when_what_nobody_pays_for_is_erased() {
         let cashier = oleaph_crypto::Principal::from_bytes(b"cat").unwrap();
