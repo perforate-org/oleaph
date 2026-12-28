@@ -39,7 +39,8 @@ pub(super) fn below<'a, V: Pack>(
         if let Some(child) = branch.children.get(at) {
             below(child, (keys, within.start..end), see);
         }
-        within.start = end;
+        // The first of them, at least, was below that child.
+        within.start = end.max(within.start.saturating_add(1));
     }
 }
 

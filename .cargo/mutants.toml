@@ -347,6 +347,8 @@ exclude_re = [
     # Nothing is told of the columns of tables where only their keys are asked
     # for: Vec::new() and vec![] are the same empty list.
     "replace <impl PropertySchema for Keyed<'_>>::(node|edge)_property_types",
+    # Nor is a fold that comes in no order asked for keys to put it in one.
+    "replace <impl Operands for Given>::sort_keys",
     # A TCP stream holds nothing back to flush, and always takes several
     # slices at once: what a client's connection passes on of the two is
     # what these answer.

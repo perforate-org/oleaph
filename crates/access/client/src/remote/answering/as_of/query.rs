@@ -197,10 +197,10 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
 mod tests {
     use futures_util::FutureExt as _;
     use lara_graph::{Direction, EdgeLabel, NodeLabel};
-    use oleaph_gql::{Apart, Graph as _, RecordOf, Stretch};
+    use oleaph_gql::{Apart, Graph as _, Page, RecordOf, Stretch};
     use oleaph_graph::{Answer, Applied as Changed, Change, Ends, GlobalVertexId, Vgp};
     use oleaph_shard::{Applied, ShardState};
-    use oleaph_storage::{Command, Deadline, Outcome, Sure as _, Version, WriteBatch};
+    use oleaph_storage::{Command, Deadline, Order, Outcome, Sure as _, Version, WriteBatch};
 
     use super::super::part::{Part, Unread};
     use super::Whole;
@@ -257,6 +257,11 @@ mod tests {
         let degrees = whole.degrees(&vertices, LEADS, Direction::Outgoing);
         let degrees = degrees.now_or_never().unwrap();
         assert_eq!(degrees.unwrap(), Some(vec![2, 0, 0]));
+        let fans = whole.fans(&vertices, LEADS, Direction::Outgoing);
+        let fans = fans.now_or_never().unwrap().unwrap().unwrap();
+        let [_, second, last] = vertices;
+        assert_eq!(fans.each().map(<[_]>::len).collect::<Vec<_>>(), [2, 0, 0]);
+        assert_eq!(fans.others(), [second, last]);
         let records = whole
             .records(&vertices.map(RecordOf::vertex))
             .now_or_never();
@@ -277,6 +282,19 @@ mod tests {
             listing.map(|listing| listing.entries)
         };
         let entry = |key: &str, value: &str| (key.into(), value.into());
+        let page = Page {
+            partition: Vgp::new(7),
+            stretch: stretch.clone(),
+            order: Order::Descending,
+            most: 1,
+        };
+        let whole = Whole {
+            part: &part,
+            most: 9,
+        };
+        let paged = whole.paged(&[page]).now_or_never().unwrap().unwrap();
+        let entries = paged.into_iter().map(|paged| paged.entries);
+        assert_eq!(entries.collect::<Vec<_>>(), [[entry("b", "2")]]);
         assert_eq!(listing(2).unwrap(), [[entry("a", "1"), entry("b", "2")]]);
         let more = listing(1);
         let is_too_much = matches!(more, Err(Apart::Unread(Unread::TooMuch)));
