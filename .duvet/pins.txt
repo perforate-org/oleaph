@@ -15,10 +15,12 @@ dc3853577002c591 crates/meta/tests/global/renewing.rs the_same_committee_goes_on
 c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it
 94b346c53271880d crates/replication/bft/src/committee.rs a_change_lets_no_more_seats_keep_their_key_than_may_be_faulty
 59f6f8e66a733503 crates/replication/bft/src/dag/member/keyring.rs a_key_is_gone_once_its_epoch_is
+f5ae09eda9ea6146 crates/replication/bft/src/dag/member/tests/change.rs a_change_that_a_member_far_away_must_consent_to_completes
 1737cbf20e5ce1a6 crates/replication/bft/src/dag/member/tests/settle.rs a_member_takes_the_blocks_it_was_sent_once_its_committee_says_it_stayed
 d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_that_lags_takes_no_block_once_its_committee_went_on
 14078837ec1a281a crates/replication/bft/src/replica/ledger/tests.rs only_a_writer_writes_and_a_forgery_leaves_no_trace
 7ce6fdf484f50f60 lean/Dag/Theorems.lean agreement
+dc3345e7dcab38a7 lean/Dag/Theorems.lean changes_complete
 b05423c92caa2365 lean/Dag/Theorems.lean commits_never_end
 9018f80dea832ee4 lean/Dag/Theorems.lean every_slot_is_decided
 9c44afc56a66c2b2 lean/Dag/Theorems.lean one_ledger

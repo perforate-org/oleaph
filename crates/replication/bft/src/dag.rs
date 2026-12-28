@@ -62,7 +62,7 @@ pub use crate::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use crate::vertex::attest::Certificate;
 pub use crate::vertex::{
     Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Given, HEADER_LEN,
-    Lane, Laned, Lean, NoParcel, Origin, Parcel, Payload, Section, TooLong, Unsound, Vertex,
+    Lane, Laned, Lean, NoParcel, Origin, Parcel, Payload, Post, Section, TooLong, Unsound, Vertex,
 };
 use crate::view::Rank;
 
@@ -458,13 +458,25 @@ impl Dag {
     /// wait.
     #[must_use]
     pub fn room(&self, header: &Header) -> u64 {
+        self.room_within(header, self.quota)
+    }
+
+    /// The same, for commands that leave room for what the block's author
+    /// has to offer as well ([`Quota::sparing`]).
+    #[must_use]
+    pub(super) fn spare_room(&self, header: &Header) -> u64 {
+        self.room_within(header, self.quota.sparing())
+    }
+
+    /// The same, were its author's commands to wait within `quota`.
+    fn room_within(&self, header: &Header, quota: Quota) -> u64 {
         let before = header.round().before();
         let rooted = header
             .cited()
             .any(|to| to.author() == header.author() && Some(to.round()) == before);
         // A block its author starts again with carries none.
         rooted
-            .then(|| self.tally(header).room(self.quota))
+            .then(|| self.tally(header).room(quota))
             .flatten()
             .unwrap_or(0)
     }

@@ -33,6 +33,20 @@ impl Quota {
     pub const fn new(blocks: u64, bytes: u64) -> Self {
         Self { blocks, bytes }
     }
+
+    /// Three quarters of it: what a member's commands take while it has
+    /// something to offer until a height holds it, which goes with one
+    /// block in four of those that may wait.
+    #[expect(
+        clippy::integer_division,
+        reason = "a quarter, rounded down, is given up"
+    )]
+    pub(super) const fn sparing(self) -> Self {
+        Self {
+            blocks: self.blocks.saturating_sub(self.blocks / 4),
+            bytes: self.bytes.saturating_sub(self.bytes / 4),
+        }
+    }
 }
 
 impl Default for Quota {

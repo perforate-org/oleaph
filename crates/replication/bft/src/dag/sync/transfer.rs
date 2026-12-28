@@ -375,6 +375,7 @@ impl Transfer {
             | Message::Sits(_)
             | Message::Asks(..)
             | Message::Stays(_)
+            | Message::Post(_)
             | Message::Succeeded(_)
             | Message::Awaits => {}
         }

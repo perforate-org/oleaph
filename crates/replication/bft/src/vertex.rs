@@ -27,6 +27,8 @@ pub(crate) use self::lanes::{Lanes, Load};
 pub use self::lean::Lean;
 pub use self::parcel::{Given, NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};
+pub use self::posts::Post;
+pub(crate) use self::posts::Posts;
 use crate::committee::{Committee, Domain};
 use crate::header::{BlockId, Cited, Claim, Header, Round};
 use crate::rejection::Rejection;
@@ -40,6 +42,7 @@ mod lean;
 mod packed;
 mod parcel;
 mod payload;
+mod posts;
 
 /// How long a block's name or a hash is.
 const HASH_LEN: usize = 32;

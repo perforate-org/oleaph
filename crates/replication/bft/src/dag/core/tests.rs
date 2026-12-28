@@ -1991,6 +1991,7 @@ fn brisk(node: u64, brief: u64, linger: u64) -> Config {
 }
 
 mod foreseen;
+mod offers;
 mod pace;
 mod parcels;
 mod resting;

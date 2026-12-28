@@ -75,19 +75,8 @@ theorem Held.commit_le {made : B → Prop} {m : Member B} (H : Held C made m) {n
 
 /-! ## The run -/
 
-theorem Moves.good {S T : State K B} (h : Moves C faulty S T) (G : Good C faulty S) :
-    Good C faulty T := by
-  cases h with
-  | rest => exact G
-  | step h => exact h.good G
-  | over v w _ behind =>
-    refine G.set v ((G.held v).leap (G.held w) ((G.held v).last_le (G.held w) ?_))
-    rcases (G.held v).alike G.world (G.held w) with p | p
-    · exact p
-    · exact (p.eq_of_length_le behind) ▸ List.prefix_refl _
-
-theorem Moves.made {S T : State K B} (h : Moves C faulty S T) {b : B} (hb : S.made b) :
-    T.made b := by
+theorem Moves.made {i : Nat} {T : State K B} (h : Moves C faulty S i T) {b : B}
+    (hb : (S i).made b) : T.made b := by
   cases h with
   | rest => exact hb
   | step h => cases h with
@@ -95,13 +84,22 @@ theorem Moves.made {S T : State K B} (h : Moves C faulty S T) {b : B} (hb : S.ma
     | act => exact hb
   | over => exact hb
 
+/-- What a member takes over, it could have decided itself. -/
+theorem Moves.leaps {i j : Nat} (G : Good C faulty (S i)) {v w : Fin K.n}
+    (H : Held C (S i).made ((S j).members w))
+    (behind : ((S i).members v).decided.length ≤ ((S j).members w).decided.length) :
+    ((S i).members v).decided <+: ((S j).members w).decided := by
+  rcases (G.held v).alike G.world H with p | p
+  · exact p
+  · exact (p.eq_of_length_le behind) ▸ List.prefix_refl _
+
 /-- What a member decided stands. -/
-theorem Moves.longer {S T : State K B} (h : Moves C faulty S T) (v : Fin K.n) :
-    (S.members v).decided.length ≤ (T.members v).decided.length := by
+theorem Moves.longer {i : Nat} {T : State K B} (h : Moves C faulty S i T) (v : Fin K.n) :
+    ((S i).members v).decided.length ≤ (T.members v).decided.length := by
   cases h with
   | rest => exact Nat.le_refl _
-  | step h => exact ((Steps.refl S).step h |>.grows v).1.length_le
-  | over w w' _ behind =>
+  | step h => exact ((Steps.refl (S i)).step h |>.grows v).1.length_le
+  | over w w' _ j _ behind =>
     simp only [State.set]
     split
     · next e => subst e; exact behind
@@ -111,15 +109,26 @@ namespace Unfolds
 variable (U : Unfolds C faulty S clock)
 include U
 
-theorem good (i : Nat) : Good C faulty (S i) := by
-  induction i with
-  | zero => obtain ⟨_, start⟩ := U.start; exact start.good U.few
-  | succ i ih => exact (U.moves i).good ih
-
 theorem made {i j : Nat} (h : i ≤ j) {b : B} (hb : (S i).made b) : (S j).made b := by
   induction h with
   | refl => exact hb
   | step _ ih => exact (U.moves _).made ih
+
+theorem good (i : Nat) : Good C faulty (S i) := by
+  induction i using Nat.strongRecOn with
+  | ind i ih =>
+  cases i with
+  | zero => obtain ⟨_, start⟩ := U.start; exact start.good U.few
+  | succ i =>
+    have G := ih i (Nat.lt_succ_self i)
+    have move := U.moves i
+    generalize S (i + 1) = N at move ⊢
+    cases move with
+    | rest => exact G
+    | step h => exact h.good G
+    | over v w _ j past behind =>
+      have H := ((ih j (by omega)).held w).mono fun _ => U.made past
+      exact G.set v ((G.held v).leap H ((G.held v).last_le H (Moves.leaps G H behind)))
 
 theorem longer {i j : Nat} (h : i ≤ j) (v : Fin K.n) :
     ((S i).members v).decided.length ≤ ((S j).members v).decided.length := by
@@ -223,22 +232,25 @@ honest member. -/
 theorem left (i : Nat) : ∀ v, faulty v = false → ((S i).members v).last = 0 ∨
     ∃ w h r, faulty w = false ∧ ((S i).members v).last ≤ r ∧
       Quorate C ((S h).members w).dag r := by
-  induction i with
+  induction i using Nat.strongRecOn with
+  | ind i all =>
+  cases i with
   | zero =>
     obtain ⟨_, start⟩ := U.start
     intro v _
     left; rw [start.members]
-  | succ i ih =>
+  | succ i =>
+    have ih := all i (Nat.lt_succ_self i)
     have move := U.moves i
     have G := U.good i
     generalize S (i + 1) = N at move ⊢
     cases move with
     | rest => exact ih
-    | over v w honest _ =>
+    | over v w honest j past _ =>
       intro u hu
       simp only [State.set]
       split
-      · exact ih w honest
+      · exact all j (by omega) w honest
       · exact ih u hu
     | step h => cases h with
       | make => exact ih
@@ -641,17 +653,18 @@ theorem absurd' : False := by
 end Stuck
 
 /-- What makes a member decide a slot that no honest one had. -/
-theorem Moves.decided {S T : State K B} (h : Moves C faulty S T) {l : Nat}
-    (none' : ∀ v, faulty v = false → (S.members v).decided.length ≤ l) {v : Fin K.n}
-    (hv : faulty v = false) (more : l < (T.members v).decided.length) :
-    (S.members v).decided.length = l ∧ ∃ k, decided C (S.members v).dag l k ≠ .undecided := by
-  have low := none' v hv
+theorem Moves.decided {i : Nat} {T : State K B} (h : Moves C faulty S i T) {l : Nat}
+    (none' : ∀ j, j ≤ i → ∀ v, faulty v = false → ((S j).members v).decided.length ≤ l)
+    {v : Fin K.n} (hv : faulty v = false) (more : l < (T.members v).decided.length) :
+    ((S i).members v).decided.length = l ∧
+      ∃ k, decided C ((S i).members v).dag l k ≠ .undecided := by
+  have low := none' i (Nat.le_refl i) v hv
   cases h with
   | rest => omega
-  | over u w honest _ =>
+  | over u w honest j past _ =>
     simp only [State.set] at more
     split at more
-    · have := none' w honest; simp only at more; omega
+    · have := none' j past w honest; simp only at more; omega
     · omega
   | step h => cases h with
     | make => simp only at more; omega
@@ -664,87 +677,134 @@ theorem Moves.decided {S T : State K B} (h : Moves C faulty S T) {l : Nat}
         | take | drop => simp only at more; omega
         | skip k next =>
           simp only [List.length_append, List.length_singleton] at more
-          have e : (S.members v).decided.length = l := by omega
+          have e : ((S i).members v).decided.length = l := by omega
           exact ⟨e, k, by rw [← e, next]; simp⟩
         | commit k b next =>
           simp only [List.length_append, List.length_singleton] at more
-          have e : (S.members v).decided.length = l := by omega
+          have e : ((S i).members v).decided.length = l := by omega
           exact ⟨e, k, by rw [← e, next]; simp⟩
       · omega
 
+/-- Of what two honest members decided, at any two moments, one list begins
+with the other. -/
+theorem Unfolds.alike (U : Unfolds C faulty S clock) (i j : Nat) (v w : Fin K.n) :
+    ((S i).members v).decided <+: ((S j).members w).decided ∨
+      ((S j).members w).decided <+: ((S i).members v).decided := by
+  have G := U.good (max i j)
+  exact (((U.good i).held v).mono fun _ => U.made (Nat.le_max_left i j)).alike G.world
+    (((U.good j).held w).mono fun _ => U.made (Nat.le_max_right i j))
+
 /-- What a member committed last is of no later round than what it does
 later. -/
-theorem Moves.last_le {S T : State K B} (h : Moves C faulty S T) (G : Good C faulty S)
-    (v : Fin K.n) : (S.members v).last ≤ (T.members v).last := by
-  have G' := h.good G
-  refine ((G.held v).mono fun _ => h.made).last_le (G'.held v) ?_
-  cases h with
-  | rest => exact List.prefix_refl _
-  | step h => exact ((Steps.refl S).step h |>.grows v).1
-  | over w w' _ behind =>
-    simp only [State.set]
-    split
-    · next e =>
-      subst e
-      rcases (G.held v).alike G.world (G.held w') with p | p
-      · exact p
-      · exact (p.eq_of_length_le behind) ▸ List.prefix_refl _
-    · exact List.prefix_refl _
-
 theorem Unfolds.last_le (U : Unfolds C faulty S clock) {i j : Nat} (h : i ≤ j) (v : Fin K.n) :
     ((S i).members v).last ≤ ((S j).members v).last := by
-  induction h with
-  | refl => exact Nat.le_refl _
-  | step _ ih => exact Nat.le_trans ih ((U.moves _).last_le (U.good _) v)
+  refine (((U.good i).held v).mono fun _ => U.made h).last_le ((U.good j).held v) ?_
+  rcases U.alike i j v v with p | p
+  · exact p
+  · exact (p.eq_of_length_le (U.longer h v)) ▸ List.prefix_refl _
 
-/-- What one honest member decides, all do. -/
-theorem Lively.follow (L : Lively C faulty S clock T) (l : Nat) :
+/-- The first honest member to decide a slot does so by the blocks it holds, as
+one that decided all the slots before. -/
+theorem Unfolds.first (U : Unfolds C faulty S clock) {l : Nat} :
     ∀ i w, faulty w = false → l < ((S i).members w).decided.length →
-      ∀ v, faulty v = false → ∃ j, l < ((S j).members v).decided.length := by
-  have U := L.unfolds
+      ∃ i' w', i' < i ∧ faulty w' = false ∧ ((S i').members w').decided.length = l ∧
+        ∃ k, decided C ((S i').members w').dag l k ≠ .undecided := by
+  intro i
+  induction i with
+  | zero =>
+    obtain ⟨_, start⟩ := U.start
+    intro w _ more
+    rw [start.members] at more
+    exact absurd more (Nat.not_lt_zero _)
+  | succ i ih =>
+    intro w hw more
+    by_cases h : ∃ v, faulty v = false ∧ l < ((S i).members v).decided.length
+    · obtain ⟨v, hv, h⟩ := h
+      obtain ⟨i', w', hi, rest⟩ := ih v hv h
+      exact ⟨i', w', by omega, rest⟩
+    · obtain ⟨len, k, next⟩ := (U.moves i).decided
+        (fun j hj v hv => Nat.le_trans (U.longer hj v)
+          (Nat.le_of_not_lt fun m => h ⟨v, hv, m⟩)) hw more
+      exact ⟨i, w, by omega, hw, len, k, next⟩
+
+/-- What one honest member decides, all do, but those for which it is `over`:
+if the others get the blocks they lack, and decide what those decide. -/
+theorem Unfolds.follow (U : Unfolds C faulty S clock) {over : Fin K.n → Nat → Prop}
+    (delivers : ∀ i b w, faulty w = false → b ∈ ((S i).members w).dag →
+      ∀ j, max T.calm (clock i) + T.delivery ≤ clock j → ∀ v, faulty v = false →
+        b ∈ ((S j).members v).dag ∨ C.round b < ((S j).members v).last ∨ over v j)
+    (decides : ∀ i v k, faulty v = false →
+      decided C ((S i).members v).dag ((S i).members v).decided.length k ≠ .undecided →
+      ∃ j, ((S i).members v).decided.length < ((S j).members v).decided.length ∨ over v j)
+    (l : Nat) :
+    ∀ i w, faulty w = false → l < ((S i).members w).decided.length →
+      ∀ v, faulty v = false → ∃ j, l < ((S j).members v).decided.length ∨ over v j := by
   induction l using Nat.strongRecOn with
   | ind l ih =>
   intro i w hw more v hv
   apply Classical.byContradiction
   intro no
   have low : ∀ i, ((S i).members v).decided.length ≤ l := fun i =>
-    Nat.le_of_not_lt fun h => no ⟨i, h⟩
+    Nat.le_of_not_lt fun h => no ⟨i, .inl h⟩
+  have on : ∀ i, ¬ over v i := fun i h => no ⟨i, .inr h⟩
   have come : ∃ i₀, l ≤ ((S i₀).members v).decided.length := by
     cases l with
     | zero => exact ⟨0, Nat.zero_le _⟩
-    | succ l => exact ih l (Nat.lt_succ_self l) i w hw (by omega) v hv
+    | succ l =>
+      obtain ⟨j, h⟩ := ih l (Nat.lt_succ_self l) i w hw (by omega) v hv
+      exact ⟨j, h.resolve_right (on j)⟩
   obtain ⟨i₀, come⟩ := come
   -- The first of them to decide it has blocks that this one gets too.
-  have none' : ∀ i w, faulty w = false → ((S i).members w).decided.length ≤ l := by
-    intro i
-    induction i with
-    | zero =>
-      obtain ⟨_, start⟩ := U.start
-      intro w _
-      rw [start.members]
-      exact Nat.zero_le _
-    | succ i none' =>
-      intro w hw
-      apply Classical.byContradiction
-      intro more
-      obtain ⟨len, k, next⟩ := (U.moves i).decided none' hw (by omega)
-      obtain ⟨j, hj, time⟩ := U.past (max i i₀) (max T.calm (clock i) + T.delivery)
-      have G := U.good j
-      have := U.longer (show i₀ ≤ j by omega) v
-      have same : ((S j).members v).decided.length = l := Nat.le_antisymm (low j) (by omega)
-      have V := ((U.good i).held w).view.mono fun b hb => U.made (show i ≤ j by omega) hb
-      have V' := (G.held v).view
-      have ahead := (G.held v).ahead
-      rw [len] at V
-      rw [same] at V' ahead
-      have := decided_stays G.world V V' (fun x hx hr =>
-        (L.delivers i x (.inr ⟨w, hw, hx⟩) j time v hv).resolve_right (by omega))
-        (Nat.le_refl _) next
-      obtain ⟨h, past⟩ := (L.diligent v hv).decides j k (by rw [same]; exact this)
-      have := low h
-      omega
-  have := none' i w hw
-  omega
+  obtain ⟨i, w, _, hw, len, k, next⟩ := U.first i w hw more
+  obtain ⟨j, hj, time⟩ := U.past (max i i₀) (max T.calm (clock i) + T.delivery)
+  have G := U.good j
+  have := U.longer (show i₀ ≤ j by omega) v
+  have same : ((S j).members v).decided.length = l := Nat.le_antisymm (low j) (by omega)
+  have V := ((U.good i).held w).view.mono fun b hb => U.made (show i ≤ j by omega) hb
+  have V' := (G.held v).view
+  have ahead := (G.held v).ahead
+  rw [len] at V
+  rw [same] at V' ahead
+  have := decided_stays G.world V V' (fun x hx hr => by
+      rcases delivers i x w hw hx j time v hv with h | h | h
+      · exact h
+      · omega
+      · exact absurd h (on j))
+    (Nat.le_refl _) next
+  obtain ⟨h, past⟩ := decides j v k hv (by rw [same]; exact this)
+  have := low h
+  exact past.elim (by omega) (on h)
+
+/-- What one honest member decides, all do. -/
+theorem Lively.follow (L : Lively C faulty S clock T) (l : Nat) (i : Nat) (w : Fin K.n)
+    (hw : faulty w = false) (more : l < ((S i).members w).decided.length) (v : Fin K.n)
+    (hv : faulty v = false) : ∃ j, l < ((S j).members v).decided.length := by
+  obtain ⟨j, h⟩ := L.unfolds.follow (T := T) (over := fun _ _ => False)
+    (fun i b w hw hb j time v hv => (L.delivers i b (.inr ⟨w, hw, hb⟩) j time v hv).imp_right .inl)
+    (fun i v k hv h => (L.diligent v hv).decides i k h |>.imp fun _ => .inl) l i w hw more v hv
+  exact ⟨j, h.resolve_right id⟩
+
+/-- From some moment on each honest member committed all that one of them did
+by another. -/
+theorem Lively.catches_up (L : Lively C faulty S clock T) (i : Nat) {w : Fin K.n}
+    (hw : faulty w = false) : ∃ i', ∀ j, i' ≤ j → ∀ v, faulty v = false →
+      ((S i).members w).subdags <+: ((S j).members v).subdags := by
+  have U := L.unfolds
+  refine in_the_end fun v hv => ?_
+  have long : ∃ i', ∀ j, i' ≤ j →
+      ((S i).members w).decided.length ≤ ((S j).members v).decided.length := by
+    cases e : ((S i).members w).decided.length with
+    | zero => exact ⟨0, fun _ _ => Nat.zero_le _⟩
+    | succ l =>
+      obtain ⟨j, h⟩ := L.follow l i w hw (by omega) v hv
+      exact ⟨j, fun j' hj => Nat.le_trans h (U.longer hj v)⟩
+  obtain ⟨i', long⟩ := long
+  refine ⟨i', fun j hj => ?_⟩
+  rw [((U.good i).held w).subdags, ((U.good j).held v).subdags]
+  refine subdagsOf_prefix ?_
+  rcases U.alike i j w v with h | h
+  · exact h
+  · exact (h.eq_of_length_le (long j hj)) ▸ List.prefix_refl _
 
 /-- Each honest member commits leader blocks of later rounds than any. -/
 theorem Lively.commits (L : Lively C faulty S clock T) (r : Nat) :

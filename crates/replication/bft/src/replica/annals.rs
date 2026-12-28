@@ -4,18 +4,22 @@
 //!
 //! A member endorses a change through the commands themselves, with an
 //! [`Order::Endorse`], so that no one has to carry the signatures from
-//! member to member: every member keeps each member's latest endorsement,
-//! and once a quorum endorse one change, offers the change with their
+//! member to member: every member keeps the last few changes each member
+//! endorsed, and once a quorum endorsed one, offers the change with their
 //! signatures as an [`Order::Change`], which ends the epoch. Every replica
 //! that ran the same commands, or took the same checkpoint, gathered the
 //! same endorsements, so each offers the same bytes.
+//!
+//! A member that endorses another change does not take back the one before:
+//! whoever has its signature can show it still. Were only its latest to
+//! count, a faulty member could post an old one of its again whenever it
+//! endorses anew, and the committee would never be of one mind.
 //!
 //! A split or a handover, an [`Order::Reshape`], the committee does not
 //! make itself: the registry does, once a member registers it with the
 //! signatures of a quorum, which the annals gather as they gather a
 //! change's. So does the directory of shards that many spaces share with
-//! a founding. A member's endorsements of each kind stand apart, so that one
-//! of a split does not take back one of a handover.
+//! a founding. A member's endorsements of each kind stand apart.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -29,55 +33,104 @@ use crate::committee::{
     Change, ChangeCertificate, Committee, Domain, Endorsement, NextKey, Signatures, Tenure,
 };
 use crate::order::Order;
-use crate::order::{Consented, Conveyance, Division, Founding, Reshaping};
+use crate::order::{Consented, Conveyance, Division, Founding, Place, Reshaping, Word};
 use crate::view::Epoch;
 use crate::wire::{put_count, read_count};
 
+/// How many things of a kind a member's endorsements are kept of, the last,
+/// besides one for each member that may be faulty.
+///
+/// One that follows the rules endorses one after another only as the
+/// registry changes, or as more members post their next keys: each faulty
+/// one may post its own late, and have the members endorse anew by it.
+const KEPT: usize = 8;
+
+/// How many different things of a kind the annals keep a member of
+/// `committee` to have endorsed.
+const fn kept(committee: &Committee) -> usize {
+    KEPT.saturating_add(committee.faults())
+}
+
 /// What the commands of an epoch record beyond the shard's state: each
-/// member's latest endorsement of a change to the committee, of a split of
+/// member's last endorsements of a change to the committee, of a split of
 /// the shard's span, and of a handover of its keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Annals {
-    /// Each member's latest endorsement, of the change it endorses.
+    /// The changes the members endorsed.
     endorsed: Latest<Change>,
-    /// Each member's latest endorsement, of the split it endorses.
+    /// The splits the members endorsed.
     divided: Latest<Division>,
-    /// Each member's latest endorsement, of the handover it endorses.
+    /// The handovers the members endorsed.
     conveyed: Latest<Conveyance>,
-    /// Each member's latest endorsement, of the founding it endorses.
+    /// The foundings the members endorsed.
     founded: Latest<Founding>,
     /// Each member's first key for the epoch after, for the shard a split
     /// makes, of the last epoch of the span it posted one for, and for a
     /// shard to found, of the last round it posted one for.
-    next: BTreeMap<(NodeId, Posted), NextKey>,
+    next: BTreeMap<Place, NextKey>,
 }
 
-/// Each member's latest endorsement, of what it endorses.
-type Latest<T> = BTreeMap<NodeId, (T, Endorsement)>;
+/// What each member endorsed last, as many different things as are [`kept`]
+/// at most, the latest at the end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Latest<T>(BTreeMap<NodeId, Vec<(T, Endorsement)>>);
 
-/// Which of a member's keys for another tenure one is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Posted {
-    Next,
-    Heir,
-    Founder,
+impl<T> Default for Latest<T> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
 }
 
-/// Whose key `next` is, and which.
-const fn place(next: &NextKey) -> (NodeId, Posted) {
-    let posted = match next.tenure() {
-        Tenure::Next => Posted::Next,
-        Tenure::Heir(_) => Posted::Heir,
-        Tenure::Founder(_) => Posted::Founder,
-    };
-    (next.member(), posted)
+impl<T: Clone + PartialEq> Latest<T> {
+    /// Records that its signer endorsed `thing` with `endorsement`: nothing
+    /// new if it did before. Of its signer's, the last `most` stay.
+    fn note(&mut self, thing: &T, endorsement: &Endorsement, most: usize) {
+        let signer = endorsement.signer();
+        if self.holds(signer, thing) {
+            return;
+        }
+        let theirs = self.0.entry(signer).or_default();
+        theirs.push((thing.clone(), endorsement.clone()));
+        if theirs.len() > most {
+            let _oldest = theirs.remove(0);
+        }
+    }
+
+    /// Whether `member` endorsed `thing`.
+    fn holds(&self, member: NodeId, thing: &T) -> bool {
+        self.0
+            .get(&member)
+            .is_some_and(|theirs| theirs.iter().any(|(endorsed, _)| endorsed == thing))
+    }
+}
+
+impl<T> Latest<T> {
+    /// Each endorsement with what it is of, in the order of their signers,
+    /// and of each those first that it made first.
+    fn all(&self) -> impl Iterator<Item = &(T, Endorsement)> {
+        self.0.values().flatten()
+    }
 }
 
 impl Annals {
-    /// Records the endorsement `command` holds, if it is one a member
-    /// of `committee` signed in `domain`, of a change that starts the
-    /// epoch after `epoch`, of a split, or of a handover, in place of the member's last
-    /// of its kind.
+    /// Whether `order` is a member's of `committee`, signed in `domain`, that
+    /// the annals gather: an endorsement of a change that starts the epoch
+    /// after `epoch`, of a split, of a handover or of a founding, or a key.
+    pub(crate) fn admits(
+        order: &Order,
+        (committee, domain): (&Committee, Domain),
+        epoch: Epoch,
+    ) -> bool {
+        Word::of(order).is_some_and(|word| match word {
+            Word::Endorse(change, by) => {
+                epoch.next() == Some(change.epoch()) && by.verify(committee, domain, change).is_ok()
+            }
+            Word::Reshape(reshaping, by) => reshaping.endorsed(by, committee, domain).is_ok(),
+            Word::Next(next) => next.verify(committee, domain).is_ok(),
+        })
+    }
+
+    /// Records what `command` holds, if the annals [admit](Self::admits) it.
     pub(crate) fn consent(
         &mut self,
         committee: &Committee,
@@ -85,42 +138,47 @@ impl Annals {
         epoch: Epoch,
         command: &[u8],
     ) {
-        match Order::decode(command) {
-            Ok(Order::Endorse(change, endorsement))
-                if epoch.next() == Some(change.epoch())
-                    && endorsement.verify(committee, domain, &change).is_ok() =>
-            {
-                let _last = self
-                    .endorsed
-                    .insert(endorsement.signer(), (change, endorsement));
-            }
-            Ok(Order::Reshape(reshaping, endorsement))
-                if reshaping.endorsed(&endorsement, committee, domain).is_ok() =>
-            {
-                let signer = endorsement.signer();
-                match reshaping {
-                    Reshaping::Split(division) => {
-                        let _last = self.divided.insert(signer, (division, endorsement));
-                    }
-                    Reshaping::Convey(conveyance) => {
-                        let _last = self.conveyed.insert(signer, (conveyance, endorsement));
-                    }
-                    Reshaping::Found(founding) => {
-                        let _last = self.founded.insert(signer, (founding, endorsement));
-                    }
-                }
-            }
-            Ok(Order::Next(next)) if next.verify(committee, domain).is_ok() => {
-                // The first counts: whoever steals the key a member votes
-                // with now cannot put another in its next one's place.
-                let place = place(&next);
-                let later = |held: &NextKey| next.tenure() > held.tenure();
-                if self.next.get(&place).is_none_or(later) {
-                    let _last = self.next.insert(place, next);
-                }
-            }
-            Ok(_) | Err(_) => {}
+        let Ok(order) = Order::decode(command) else {
+            return;
+        };
+        if !Self::admits(&order, (committee, domain), epoch) {
+            return;
         }
+        let most = kept(committee);
+        match Word::of(&order) {
+            Some(Word::Endorse(change, by)) => self.endorsed.note(change, by, most),
+            Some(Word::Reshape(Reshaping::Split(division), by)) => {
+                self.divided.note(division, by, most);
+            }
+            Some(Word::Reshape(Reshaping::Convey(conveyance), by)) => {
+                self.conveyed.note(conveyance, by, most);
+            }
+            Some(Word::Reshape(Reshaping::Found(founding), by)) => {
+                self.founded.note(founding, by, most);
+            }
+            Some(Word::Next(next)) if !self.settles(next) => {
+                let _last = self.next.insert(Place::of_key(next), next.clone());
+            }
+            Some(Word::Next(_)) | None => {}
+        }
+    }
+
+    /// Whether `next` adds nothing to the keys its member posted. The first
+    /// counts: whoever steals the key a member votes with now cannot put
+    /// another in its next one's place.
+    fn settles(&self, next: &NextKey) -> bool {
+        let held = self.next.get(&Place::of_key(next));
+        held.is_some_and(|held| held.tenure() >= next.tenure())
+    }
+
+    /// Whether `order`, one they [admit](Self::admits), would add nothing to
+    /// the annals.
+    pub(crate) fn holds(&self, order: &Order) -> bool {
+        Word::of(order).is_some_and(|word| match word {
+            Word::Endorse(change, by) => self.endorsed.holds(by.signer(), change),
+            Word::Reshape(reshaping, by) => self.reshapes(by.signer(), reshaping),
+            Word::Next(next) => self.settles(next),
+        })
     }
 
     /// The key `member` posted for `tenure`, if it did.
@@ -179,21 +237,20 @@ impl Annals {
         favoured(&self.founded, sound, |_, _| Ordering::Equal).cloned()
     }
 
-    /// Whether `member`'s latest endorsement on record of a split, of a
-    /// handover, or of a founding, whichever `reshaping` is, is of it.
+    /// Whether `member` endorsed `reshaping`, by the record.
     #[must_use]
     pub fn reshapes(&self, member: NodeId, reshaping: &Reshaping) -> bool {
         match reshaping {
-            Reshaping::Split(division) => endorses(&self.divided, member, division),
-            Reshaping::Convey(conveyance) => endorses(&self.conveyed, member, conveyance),
-            Reshaping::Found(founding) => endorses(&self.founded, member, founding),
+            Reshaping::Split(division) => self.divided.holds(member, division),
+            Reshaping::Convey(conveyance) => self.conveyed.holds(member, conveyance),
+            Reshaping::Found(founding) => self.founded.holds(member, founding),
         }
     }
 
-    /// Whether `member`'s latest endorsement on record is of `change`.
+    /// Whether `member` endorsed `change`, by the record.
     #[must_use]
     pub fn endorses(&self, member: NodeId, change: &Change) -> bool {
-        endorses(&self.endorsed, member, change)
+        self.endorsed.holds(member, change)
     }
 
     /// Writes the count of endorsements of a change, `u32`, and each
@@ -230,13 +287,6 @@ impl Annals {
     }
 }
 
-/// Whether `member`'s endorsement in `latest` is of `thing`.
-fn endorses<T: PartialEq>(latest: &Latest<T>, member: NodeId, thing: &T) -> bool {
-    latest
-        .get(&member)
-        .is_some_and(|(endorsed, _)| endorsed == thing)
-}
-
 /// What the most members endorse in `latest`, of what `counts`, and of
 /// those the last by `order`, if any member endorses one.
 fn favoured<T: PartialEq>(
@@ -245,7 +295,7 @@ fn favoured<T: PartialEq>(
     order: impl Fn(&T, &T) -> Ordering,
 ) -> Option<&T> {
     let mut counted: Vec<(&T, usize)> = Vec::new();
-    for (thing, _) in latest.values().filter(|(thing, _)| counts(thing)) {
+    for (thing, _) in latest.all().filter(|(thing, _)| counts(thing)) {
         match counted.iter_mut().find(|(other, _)| *other == thing) {
             Some((_, count)) => *count = count.saturating_add(1),
             None => counted.push((thing, 1)),
@@ -284,12 +334,12 @@ fn quorum<T: PartialEq + Clone>(
     committee: &Committee,
     current: impl Fn(&T) -> bool,
 ) -> Option<(T, Vec<Endorsement>)> {
-    latest.values().find_map(|(endorsed, _)| {
+    latest.all().find_map(|(endorsed, _)| {
         if !current(endorsed) {
             return None;
         }
         let endorsements: Vec<Endorsement> = latest
-            .values()
+            .all()
             .filter(|(other, _)| other == endorsed)
             .map(|(_, endorsement)| endorsement.clone())
             .collect();
@@ -297,15 +347,16 @@ fn quorum<T: PartialEq + Clone>(
     })
 }
 
-/// Writes the count of `latest`, `u32`, then each endorsed thing, by
-/// `encode`, and its endorsement, in signer order.
+/// Writes the count of the endorsements in `latest`, `u32`, then each
+/// endorsed thing, by `encode`, and its endorsement, in the order of
+/// [`Latest::all`].
 fn put_latest<T>(
     out: &mut dyn Write,
     latest: &Latest<T>,
     encode: impl Fn(&T, &mut dyn Write) -> io::Result<()>,
 ) -> io::Result<()> {
-    put_count(out, latest.len())?;
-    latest.values().try_for_each(|(endorsed, endorsement)| {
+    put_count(out, latest.all().count())?;
+    latest.all().try_for_each(|(endorsed, endorsement)| {
         encode(endorsed, out)?;
         endorsement.encode(out)
     })
@@ -315,25 +366,24 @@ fn put_latest<T>(
 ///
 /// # Errors
 ///
-/// When the bytes end early, a part does not parse, or the signers are
-/// out of order or repeat.
-fn read_latest<T>(
+/// When the bytes end early, a part does not parse, the signers are out of
+/// order, or one endorsed a thing twice.
+fn read_latest<T: Clone + PartialEq>(
     reader: &mut Reader<'_>,
     decode: impl Fn(&mut Reader<'_>) -> Result<T, DecodeError>,
 ) -> Result<Latest<T>, DecodeError> {
     let count = read_count(reader)?;
-    let mut latest = BTreeMap::new();
+    let mut latest = Latest::default();
     for _ in 0..count {
         let endorsed = decode(reader)?;
         let endorsement = Endorsement::decode(reader)?;
         let signer = endorsement.signer();
-        if latest
-            .last_key_value()
-            .is_some_and(|(last, _): (&NodeId, _)| *last >= signer)
-        {
+        let last = latest.0.last_key_value();
+        let ordered = last.is_none_or(|(last, _): (&NodeId, &Vec<_>)| *last <= signer);
+        if !ordered || latest.holds(signer, &endorsed) {
             return Err(DecodeError::Invalid);
         }
-        let _first = latest.insert(signer, (endorsed, endorsement));
+        latest.note(&endorsed, &endorsement, usize::MAX);
     }
     Ok(latest)
 }
@@ -344,14 +394,14 @@ fn read_latest<T>(
 ///
 /// When the bytes end early, a part does not parse, or the members are
 /// out of order or repeat.
-fn read_next(reader: &mut Reader<'_>) -> Result<BTreeMap<(NodeId, Posted), NextKey>, DecodeError> {
+fn read_next(reader: &mut Reader<'_>) -> Result<BTreeMap<Place, NextKey>, DecodeError> {
     let mut next = BTreeMap::new();
     for _ in 0..read_count(reader)? {
         let one = NextKey::decode(reader)?;
-        let place = place(&one);
+        let place = Place::of_key(&one);
         if next
             .last_key_value()
-            .is_some_and(|(last, _): (&(NodeId, Posted), _)| *last >= place)
+            .is_some_and(|(last, _): (&Place, _)| *last >= place)
         {
             return Err(DecodeError::Invalid);
         }
@@ -413,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quorum_s_latest_endorsements_of_one_change_make_it() {
+    fn a_quorum_s_endorsements_of_one_change_make_it() {
         let (ends, other) = (change(1, &[1, 2, 3]), change(1, &[1, 2, 4]));
         let mut annals = Annals::default();
         recorded(
@@ -442,21 +492,65 @@ mod tests {
         assert_eq!(
             annals.endorsed(&committee()),
             Some(change_to(1, &[1, 2, 3])),
-            "node 3's latest makes three"
+            "node 3's makes three"
         );
         recorded(&mut annals, &[endorse(1, 1, DOMAIN, &other)]);
         assert_eq!(
             annals.endorsed(&committee()),
-            None,
-            "node 1 changed its mind"
+            Some(change_to(1, &[1, 2, 3])),
+            "node 1's signature is there still"
         );
         assert!(annals.endorses(NodeId::new(1), &other), "its latest");
-        assert!(!annals.endorses(NodeId::new(1), &ends), "not its first");
+        assert!(annals.endorses(NodeId::new(1), &ends), "and its first");
         assert!(!annals.endorses(NodeId::new(4), &ends), "none of its own");
     }
 
     #[test]
-    fn a_quorum_s_latest_endorsements_of_one_split_make_it() {
+    fn an_old_endorsement_that_comes_again_takes_back_no_later_one() {
+        let (old, new) = (change(1, &[1, 2, 4]), change(1, &[1, 2, 3]));
+        let mut annals = Annals::default();
+        let first = endorse(1, 1, DOMAIN, &old);
+        let own = Order::decode(&first).unwrap();
+        assert!(Annals::admits(&own, (&committee(), DOMAIN), Epoch::FIRST));
+        assert!(!annals.holds(&own));
+        recorded(&mut annals, std::slice::from_ref(&first));
+        assert!(annals.holds(&own));
+        for node in [1, 2, 3] {
+            let commands = [endorse(node, node, DOMAIN, &new), first.clone()];
+            recorded(&mut annals, &commands);
+        }
+        let made = annals.endorsed(&committee());
+        assert_eq!(made, Some(change_to(1, &[1, 2, 3])));
+    }
+
+    #[test]
+    fn a_member_s_last_endorsements_are_kept() {
+        let mut annals = Annals::default();
+        let one = NodeId::new(1);
+        // Changes that differ in the member they seat: one more than are kept
+        // in a committee that tolerates one fault.
+        let changes: Vec<Change> = (2..=11).map(|node| change(1, &[1, node])).collect();
+        for change in &changes {
+            recorded(&mut annals, &[endorse(1, 1, DOMAIN, change)]);
+        }
+        let held = changes.iter().map(|change| annals.endorses(one, change));
+        let held: Vec<bool> = held.collect();
+        assert!(!held[0] && held[1..].iter().all(|held| *held), "{held:?}");
+        let mut bytes = Vec::new();
+        annals.encode(&mut bytes).unwrap();
+        assert_eq!(Annals::decode(&mut Reader::new(&bytes)), Ok(annals.clone()));
+        // One of them twice.
+        let theirs = annals.endorsed.0.get_mut(&one).unwrap();
+        let again = theirs[0].clone();
+        theirs.push(again);
+        bytes.clear();
+        annals.encode(&mut bytes).unwrap();
+        let read = Annals::decode(&mut Reader::new(&bytes));
+        assert_eq!(read, Err(DecodeError::Invalid));
+    }
+
+    #[test]
+    fn a_quorum_s_endorsements_of_one_split_make_it() {
         let (at_m, at_n) = (division("m"), division("n"));
         let mut annals = Annals::default();
         recorded(
@@ -486,18 +580,24 @@ mod tests {
         recorded(&mut annals, &[divide(2, 2, DOMAIN, &at_n)]);
         assert_eq!(
             annals.division(&seven, |_| true),
+            Some(at_m.clone()),
+            "two of each: the least key"
+        );
+        recorded(&mut annals, &[divide(4, 4, DOMAIN, &at_n)]);
+        assert_eq!(
+            annals.division(&seven, |_| true),
             Some(at_n.clone()),
             "the most again"
         );
-        recorded(&mut annals, &[divide(3, 3, DOMAIN, &division("o"))]);
-        assert_eq!(
-            annals.division(&seven, |_| true),
-            Some(at_m.clone()),
-            "the least key"
-        );
+        assert_eq!(annals.reshaped(&committee(), &seven).len(), 1, "of three");
+        annals = Annals::default();
         recorded(
             &mut annals,
-            &[divide(1, 1, DOMAIN, &at_m), divide(2, 2, DOMAIN, &at_m)],
+            &[
+                divide(1, 1, DOMAIN, &at_m),
+                divide(2, 2, DOMAIN, &at_m),
+                divide(3, 3, DOMAIN, &at_n),
+            ],
         );
         recorded(&mut annals, &[divide(3, 3, DOMAIN, &at_m)]);
         let signatures = [1, 2, 3].map(|node| {
@@ -510,7 +610,7 @@ mod tests {
                 Reshaping::Split(at_m.clone()),
                 Signatures::new(signatures)
             )],
-            "node 3's latest makes three"
+            "node 3's makes three"
         );
         // Once the shard split, its span is in a later epoch, and no
         // endorsement of the split before splits it.
@@ -535,8 +635,8 @@ mod tests {
             "its latest"
         );
         assert!(
-            !annals.reshapes(NodeId::new(3), &Reshaping::Split(at_n)),
-            "not its first"
+            annals.reshapes(NodeId::new(3), &Reshaping::Split(at_n)),
+            "and its first"
         );
         assert!(
             !annals.reshapes(NodeId::new(4), &Reshaping::Split(at_m)),
@@ -585,9 +685,8 @@ mod tests {
         let one = NodeId::new(1);
         assert!(annals.reshapes(one, &splitting) && annals.reshapes(one, &conveying));
         recorded(&mut annals, &[convey(1, &later)]);
-        assert!(!annals.reshapes(one, &conveying), "it wants a later one");
         assert!(annals.reshapes(one, &Reshaping::Convey(later)));
-        assert_eq!(reshaped(&annals, &giver), [splitting], "two and one");
+        assert_eq!(reshaped(&annals, &giver), [splitting, conveying]);
     }
 
     #[test]
@@ -629,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quorum_s_latest_endorsements_of_one_founding_make_it() {
+    fn a_quorum_s_endorsements_of_one_founding_make_it() {
         let (first, second) = (founding(1), founding(2));
         let mut annals = Annals::default();
         assert_eq!(annals.founding(|_| true), None, "none to join");
@@ -650,7 +749,7 @@ mod tests {
         assert_eq!(
             made.as_slice(),
             std::slice::from_ref(&wanted),
-            "node 3's latest makes three"
+            "node 3's makes three"
         );
         assert!(annals.reshapes(NodeId::new(3), &wanted));
         assert!(!annals.reshapes(NodeId::new(4), &wanted), "none of its own");
@@ -756,7 +855,7 @@ mod tests {
         // Node 2's endorsement written before node 1's.
         let mut swapped = Vec::new();
         swapped.extend_from_slice(&2_u32.to_le_bytes());
-        for (change, endorsement) in annals.endorsed.values().rev() {
+        for (change, endorsement) in annals.endorsed.all().collect::<Vec<_>>().into_iter().rev() {
             change.encode(&mut swapped).unwrap();
             endorsement.encode(&mut swapped).unwrap();
         }

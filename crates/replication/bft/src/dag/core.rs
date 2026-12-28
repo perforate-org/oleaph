@@ -48,7 +48,7 @@ use crate::dag::{
 };
 use crate::dag::{Certificate, Weight};
 use crate::order::Docket;
-use crate::vertex::{Given, Lane, Laned, Lanes, Load, Section};
+use crate::vertex::{Given, Lane, Laned, Lanes, Load, Post, Posts, Section};
 use crate::view::{Epoch, Rank, Time};
 
 mod blocks;
@@ -415,6 +415,10 @@ pub enum Event {
     /// room carry them, as their lanes' turns come, or name those too long
     /// to travel with a block.
     Given(Vec<Laned>),
+    /// These are the orders its committee changes itself or its shard by
+    /// that no height holds yet: its blocks offer them, now and again,
+    /// until it is told that they are others, or none.
+    Posts(Vec<Post>),
     /// A parcel came, from this member.
     Delivered(NodeId, Parcel),
     /// Its node holds the state of this height for good, and starts
@@ -702,6 +706,8 @@ pub struct Core {
     pending: Lanes,
     /// Its own blocks whose commands no leader block has taken in yet.
     laden: Laden,
+    /// What its blocks offer until a height holds it.
+    posts: Posts,
     /// The parcels it holds and waits for.
     freight: Freight,
     /// What its next blocks say it has applied.
@@ -754,6 +760,7 @@ impl Core {
             wake: Wake::Rested,
             pending: Lanes::default(),
             laden: Laden::default(),
+            posts: Posts::default(),
             freight: Freight::default(),
             attested: Attested::NONE,
             making: Making::default(),
@@ -1232,6 +1239,7 @@ impl Core {
                     self.pending.give(command);
                 }
             }
+            Event::Posts(posts) => self.posts.renew(posts, self.round()),
             // The blocks that waited for it are offered with the rest.
             Event::Delivered(from, parcel) => {
                 if self.freight.came(from, parcel) {
@@ -1424,6 +1432,7 @@ impl Core {
             // Of a round it keeps no blocks of, it knows not whether the
             // block is committed.
             && self.dag.keeps(header.round())
+            && !self.posts.offered(header.round())
         {
             self.laden.note(header.round(), id);
         }
@@ -1557,7 +1566,8 @@ impl Core {
 
     /// Whether it rests: it wants nothing more of the DAG, and its own
     /// last block says so (`idle` in `specs/dag/dag.qnt`). It holds no
-    /// command that is not committed, it has applied all that is, its
+    /// command that is not committed and has nothing to offer, it has
+    /// applied all that is committed, its
     /// last block and a quorum's say they applied that ledger, and it
     /// holds no block of a later round than its last. And the committee
     /// of an epoch after the first has made a height. Without its own
@@ -1571,6 +1581,7 @@ impl Core {
             && self.now >= rested
             && !self.ledger.opens()
             && self.pending.is_empty()
+            && self.posts.is_empty()
             && said == self.attested
             && ledger.height() == self.ledger.height()
             && self.drain.drained(ledger, self.round())
@@ -1695,7 +1706,7 @@ impl Core {
         // those of members at rest are as old as the rest is long, and
         // would date the commands so.
         let (batch, payload) = match std::mem::replace(&mut self.wake, Wake::Awake) {
-            Wake::Awake => self.lade(self.dag.room(rules)),
+            Wake::Awake => self.lade(rules),
             Wake::Rested => (Batch::EMPTY, Payload::Empty),
         };
         let header = BlockHeader::new(
@@ -1714,11 +1725,24 @@ impl Core {
         Some(Block::sign(key, domain, header, refs).carrying(batch))
     }
 
-    /// The commands that go with a block with room for `room` bytes, and
-    /// what its header says of them. It holds the parcel the block names,
-    /// if any, from then on.
-    fn lade(&mut self, room: u64) -> (Batch, Payload) {
-        match self.pending.lade(room) {
+    /// The commands that go with the block of `rules`, and what its header
+    /// says of them: what it is to offer again, or else those that wait. It
+    /// holds the parcel the block names, if any, from then on.
+    fn lade(&mut self, rules: &Header) -> (Batch, Payload) {
+        let room = self.dag.room(rules);
+        let offers = self.posts.lade(rules.round(), self.dag.depth(), room);
+        if let Some(Load::Along(batch)) = &offers {
+            self.pending.send(batch);
+        }
+        let load = offers.unwrap_or_else(|| {
+            let room = if self.posts.is_empty() {
+                room
+            } else {
+                self.dag.spare_room(rules)
+            };
+            self.pending.lade(room)
+        });
+        match load {
             Load::Along(batch) => {
                 let payload = batch.payload();
                 (batch, payload)
@@ -1792,12 +1816,14 @@ impl Core {
 
     /// Gives up on the blocks that no leader block will take in, now
     /// that one of round `led` is committed: the commands of its own go
-    /// with its next blocks, before those it was given since.
+    /// with its next blocks, before those it was given since. What it
+    /// offered it offers again as it is.
     fn reload(&mut self, led: Round) {
         let depth = self.dag.depth();
         self.drain.sunk(depth, led);
         let sunk = self.laden.sunk(depth, led);
-        for block in sunk.filter_map(|id| self.blocks.whole(id)) {
+        let sunk = sunk.filter_map(|id| self.blocks.whole(id));
+        for block in sunk {
             let named = block.header().payload().apart();
             let parcel = named.and_then(|named| self.freight.get(named));
             self.pending

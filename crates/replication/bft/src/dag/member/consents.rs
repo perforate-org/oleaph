@@ -6,6 +6,9 @@
 //! heights holds the same endorsements. Once a quorum consents to one
 //! change, each member offers the change with their signatures, and
 //! the first that commits ends the epoch.
+//!
+//! What a member consents to goes with the blocks of the others as well,
+//! if its own come too late (`posts`).
 
 use std::collections::BTreeSet;
 use std::io;
@@ -15,14 +18,14 @@ use oleaph_crypto::Signature;
 use oleaph_shard::{Epoch as SpanEpoch, Shard, ShardId};
 
 use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Tenure};
-use crate::dag::{Config, Event, Given};
+use crate::dag::{Config, Given};
 use crate::order::Order;
 use crate::order::{Consented, Division, Founding, Reshaping};
 use crate::rejection::Rejection;
 use crate::replica::Annals;
 use crate::replica::{AmendmentCertificate, Ledger, Snapshot, annals};
 
-/// Each member's latest consent in the heights of an epoch, and the
+/// The members' consent in the heights of an epoch, and the
 /// change this member offered by it.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Consents {
@@ -77,14 +80,14 @@ impl Consents {
     /// The change a quorum of the committee of `config` consents to,
     /// for the member to give its consensus as a client would, if it
     /// has not given that change yet.
-    pub(super) fn urge(&mut self, config: &Config) -> Option<Event> {
+    pub(super) fn urge(&mut self, config: &Config) -> Option<Given> {
         let made = self.annals.endorsed(config.vouchers().committee())?;
         let order = Order::Change(made).encode();
         if self.urged.as_ref() == Some(&order) {
             return None;
         }
         self.urged = Some(order.clone());
-        Given::new(order).ok().map(Event::given)
+        Given::new(order).ok()
     }
 
     /// Each tenure that a height holds another member's key for and none
@@ -116,6 +119,28 @@ pub struct Consent<'member> {
 }
 
 impl Consent<'_> {
+    /// The member that consents.
+    pub(super) const fn node(&self) -> NodeId {
+        self.config.node()
+    }
+
+    /// Whether the heights hold `order`, one by which the committee changes
+    /// itself or its shard. A change they hold ended their epoch.
+    pub(super) fn holds(&self, order: &Order) -> bool {
+        self.annals.holds(order)
+    }
+
+    /// Whether a height of the epoch that runs `order` holds it from then
+    /// on, or ends the epoch by it.
+    pub(super) fn takes(&self, order: &Order) -> bool {
+        if let Order::Change(change) = order {
+            return self.admits(change).is_ok();
+        }
+        let vouchers = self.config.vouchers();
+        let whose = (vouchers.committee(), vouchers.domain());
+        Annals::admits(order, whose, self.config.epoch())
+    }
+
     /// The member's consent to `change`, which ends the epoch it sits
     /// in: one of the endorsements a [`ChangeCertificate`] needs.
     ///
@@ -250,15 +275,14 @@ impl Consent<'_> {
     }
 
     /// Whether the heights hold the member's own endorsement of
-    /// `change` as its latest.
+    /// `change`.
     #[must_use]
     pub fn seconded(&self, change: &Change) -> bool {
         self.annals.endorses(self.config.node(), change)
     }
 
     /// Whether the heights hold the member's own endorsement of
-    /// `reshaping` as its latest of a split, or of a handover, whichever
-    /// it is.
+    /// `reshaping`.
     #[must_use]
     pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
         self.annals.reshapes(self.config.node(), reshaping)
@@ -329,7 +353,7 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::Consents;
-    use crate::dag::{Config, Event};
+    use crate::dag::{Config, Given};
     use crate::fixture::{change_to, key, vouchers};
     use crate::order::Order;
 
@@ -348,7 +372,7 @@ mod tests {
             let order = Order::Endorse(change.clone(), endorsement).encode();
             consents.note(&own, &order);
         }
-        assert!(matches!(consents.urge(&own), Some(Event::Given(_))));
+        assert!(matches!(consents.urge(&own), Some(Given::Short(_))));
         assert_eq!(consents.urge(&own), None);
     }
 }
