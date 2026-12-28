@@ -306,9 +306,9 @@ fn grants_decode_once_each_in_order_and_never_empty() {
         entry
     };
     let granted = entry(granting("read:users/"));
-    // The grants, then no messages taken, nothing spent, none curbed, none
-    // configured and none rewritten.
-    let head = out.len() - 4 - granted.len() - 20;
+    // The grants, then no messages taken, no daemon heard of, nothing spent,
+    // none curbed, none configured and none rewritten.
+    let head = out.len() - 4 - granted.len() - 24;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
         [&out[..head], &count, &entries.concat(), &[0; 20]].concat()

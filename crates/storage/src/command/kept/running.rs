@@ -234,7 +234,7 @@ impl Kept {
     #[must_use]
     pub fn answering(self, access: Access) -> Self {
         let allowance = match access {
-            Access::Read => self.allowance.burning(self.allowance.read_fuel().fuel()),
+            Access::Read => self.allowance.of_read(),
             Access::Write => self.allowance,
         };
         Self { allowance, ..self }.aside()

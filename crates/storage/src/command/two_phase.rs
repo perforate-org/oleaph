@@ -477,7 +477,7 @@ impl Part {
     pub(crate) fn delivers(&self) -> Option<Delivery> {
         match self.cause()? {
             Cause::Message(delivery) => Some(delivery),
-            Cause::Answer(_) => None,
+            Cause::Answer(_) | Cause::Daemon(_) => None,
         }
     }
 
