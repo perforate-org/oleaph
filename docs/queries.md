@@ -1,7 +1,8 @@
 # GQL and SQL
 
-A space holds one graph of nodes and edges, with labels and properties. GQL and SQL ask the
-same graph: what one writes, the other reads. In SQL each label is a table.
+A space holds one graph of nodes and edges, with labels and properties. GQL and SQL ask the same
+graph: what one writes, the other reads. In SQL each label is a table. What of each language works
+is listed for [GQL](support/gql.md) and for [SQL](support/sql.md).
 
 ## Where to ask from
 
@@ -38,8 +39,6 @@ constraint, answers `422`.
 A [signed](apps.md) request may also [change what its signer was granted](#changing-the-graph), in
 a `cft` space. Such a request takes effect once, however often it arrives. What nobody granted
 answers `403`.
-
-GQL does not find shortest paths yet.
 
 ## Tables and labels
 

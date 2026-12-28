@@ -4,8 +4,10 @@
 //! of its operators, and its [`fare`] to the other nodes that ask. The [`logs`]
 //! are those of the apps.
 
+mod apps;
 mod cluster;
 pub mod fare;
+mod linking;
 pub mod logs;
 pub mod metrics;
 mod others;

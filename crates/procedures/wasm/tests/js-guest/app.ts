@@ -63,6 +63,19 @@ app.get("/empty", (c) => c.body(null, 204));
 app.post("/room", (c) => room(c.req.raw));
 app.get("/count", (c) => c.text(String(db.get(counts, "count") ?? 0n)));
 app.post("/count", (c) => c.text(String(db.add(counts, "count", 1n))));
+app.post("/lend", async (c) => {
+  // What the count of what is lent is, before it is lent for the body's time.
+  const held = db.get(counts, "lent") ?? 0n;
+  const said = await c.req.text();
+  try {
+    if (said !== "") {
+      db.put(counts, "lent", 1n, { expiresIn: Number(said) });
+    }
+    return c.text(String(held));
+  } catch (error) {
+    return c.text(String(error));
+  }
+});
 app.post("/list", (c) => {
   for (const [at, name] of ["ann", "bob", "cat"].entries()) {
     db.put(counts, name, BigInt(at));

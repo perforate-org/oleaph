@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use oleaph_bft::dag::Standing;
@@ -17,6 +18,7 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::Deadline;
 use serde::{Deserialize, Serialize};
 
+use super::apps::{self, Apps};
 use super::cluster::Cluster;
 
 /// What sees how this node fares.
@@ -75,6 +77,17 @@ impl Witness {
     /// The cluster, if it holds a replica of the meta shard.
     pub(super) fn cluster(&self) -> Option<Cluster> {
         Cluster::seen(&self.inbox)
+    }
+
+    /// The apps of `space`, as the node's replica of the meta shard knows
+    /// them, if it knows the space.
+    pub(super) fn apps(&self, space: u64) -> Option<Apps> {
+        apps::seen(&self.inbox, space)
+    }
+
+    /// The node's replica of the meta shard, if it holds one.
+    pub(super) fn meta(&self) -> Option<Arc<Replica>> {
+        self.inbox.replica(ShardId::META)
     }
 
     /// What it serves of each space as a leader.

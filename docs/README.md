@@ -16,7 +16,20 @@ In a command, `…` stands for the options that you already start the node with.
 | [Tables](tables.md) | declaring in SQL what a label holds |
 | [PostgreSQL clients](postgresql.md) | connecting `psql` and drivers, and what is supported |
 | [Search](search.md) | finding text by words and meaning |
+| [AI assistants](assistants.md) | a space as an MCP server |
 | [Examples](../examples/README.md) | programs in TypeScript and Python |
+
+## Look up what works
+
+Each list says yes or no with an example, and tests compare it with the code.
+
+| Page | About |
+| --- | --- |
+| [SQL](support/sql.md) | statements, functions and types of PostgreSQL |
+| [GQL](support/gql.md) | patterns, statements and functions |
+| [Redis](support/redis.md) | commands and their options |
+| [S3](support/s3.md) | operations of the S3 protocol |
+| [Commands and options](commands.md) | `oleaph`, `oleaph run` and the console |
 
 ## Use the services
 
