@@ -306,7 +306,7 @@ impl<'a, S: Sink> Follower<'a, S> {
 
     /// Sees whether the table has other columns now.
     async fn look(&mut self) -> Result<(), Trouble> {
-        if !self.batch.is_laid_out_otherwise() && self.looked.elapsed() < LOOK {
+        if !is_due(&self.batch, self.looked.elapsed()) {
             return Ok(());
         }
         self.looked = Instant::now();
@@ -444,6 +444,12 @@ fn patience(phase: &Phase, touched: &Touched, again: &BTreeMap<String, Key>) -> 
     }
 }
 
+/// Whether to look at the table, `since` the last time, where `batch` was read
+/// from its log.
+fn is_due(batch: &Batch, since: Duration) -> bool {
+    batch.is_laid_out_otherwise() || since >= LOOK
+}
+
 /// The one value of the first of `rows`.
 fn first(rows: &Rows) -> Option<&str> {
     rows.first()?.first()?.as_deref()
@@ -466,13 +472,22 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Fate, Key, Lsn, Now, PART, Phase, QUIET, ROWS, Row, SOON, Snapshot, Status, Touched,
-        fulfil, more, patience, pause_at,
+        Batch, Fate, Key, LOOK, Lsn, Now, PART, Phase, QUIET, ROWS, Row, SOON, Snapshot, Status,
+        Touched, fulfil, is_due, more, patience, pause_at,
     };
     use crate::rows::value::Kind;
     use crate::wire::change::Cell;
 
     const HALF: usize = PART >> 1;
+
+    #[test]
+    fn a_table_is_looked_at_once_in_a_while() {
+        let batch = Batch::new();
+        assert!(!is_due(&batch, Duration::ZERO));
+        assert!(!is_due(&batch, LOOK.saturating_sub(SOON)));
+        assert!(is_due(&batch, LOOK));
+        assert!(is_due(&batch, LOOK.saturating_add(SOON)));
+    }
 
     #[test]
     fn what_the_log_leaves_out_is_as_before_unless_that_is_old() {
