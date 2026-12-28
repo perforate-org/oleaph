@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
@@ -128,8 +128,17 @@ impl Record {
     /// What it applied once `done` says it is done, or after a while
     /// when it never is.
     fn applied_once(&self, done: impl Fn(&[(Index, Vec<u8>)]) -> bool) -> Vec<(Index, Vec<u8>)> {
+        self.applied_within(PATIENCE, done)
+    }
+
+    /// What it applied once `done` says it is done, or after `patience`.
+    fn applied_within(
+        &self,
+        patience: Duration,
+        done: impl Fn(&[(Index, Vec<u8>)]) -> bool,
+    ) -> Vec<(Index, Vec<u8>)> {
         self.grew
-            .wait_timeout_while(self.applied.lock().unwrap(), PATIENCE, |applied| {
+            .wait_timeout_while(self.applied.lock().unwrap(), patience, |applied| {
                 !done(applied)
             })
             .unwrap()
@@ -443,6 +452,36 @@ impl Cluster {
     fn applies(&self, id: NodeId, command: &[u8]) -> bool {
         let holds = |applied: &[(Index, Vec<u8>)]| applied.iter().any(|(_, done)| done == command);
         holds(&self.machines[&id].applied_once(holds))
+    }
+
+    /// Whether `id` applies all of `commands` within a while, starting it
+    /// anew whenever it stopped to drop its log, as its host does.
+    fn catches_up(&mut self, id: NodeId, commands: &[&[u8]]) -> bool {
+        let began = Instant::now();
+        let holds = |applied: &[(Index, Vec<u8>)]| {
+            let held = |command: &&[u8]| applied.iter().any(|(_, done)| done == command);
+            commands.iter().all(held)
+        };
+        loop {
+            if self.handle(id).is_some_and(|handle| handle.dropped()) {
+                self.start_anew(id);
+            }
+            if holds(&self.machines[&id].applied_within(HEARSAY, holds)) {
+                return true;
+            }
+            if began.elapsed() > PATIENCE {
+                return false;
+            }
+        }
+    }
+
+    /// Starts `me`, which stopped to drop its log, with an empty machine.
+    fn start_anew(&mut self, me: NodeId) {
+        let _gone = self.handles.lock().unwrap().remove(&me);
+        let stopped = self.nodes.remove(&me).unwrap().stop();
+        assert!(matches!(stopped, Err(Stopped::Dropped)), "{stopped:?}");
+        let _state = self.machines.remove(&me);
+        self.start(me);
     }
 
     /// Waits until `id` applied `count` commands.
@@ -1083,10 +1122,11 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
     let _later = cluster.commit(b"later");
     assert_ne!(cluster.leader(), leader, "another voter leads");
     // The newcomer among them, unless it led by the time a change went in,
-    // after an earlier try took it in.
+    // after an earlier try took it in. One that an earlier try left out, and
+    // this one brought back, drops its log first.
     for id in (1..=4).map(node).filter(|id| *id != leader) {
         assert!(
-            cluster.applies(id, b"before") && cluster.applies(id, b"later"),
+            cluster.catches_up(id, &[b"before", b"later"]),
             "{id:?} has the whole log"
         );
     }

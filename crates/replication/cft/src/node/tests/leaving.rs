@@ -36,3 +36,32 @@ fn a_replica_left_out_drops_its_log_and_stops() {
     assert_eq!(kept.left(), Left::Now);
     assert!(kept.hard.ended().index() > Index::ZERO, "{kept:?}");
 }
+
+/// A replica that never heard that it was left out, and that the members
+/// bring back, stops to drop its log, and holds the whole of it once its
+/// host starts it anew.
+#[test]
+fn a_replica_brought_back_untold_starts_anew() {
+    let mut cluster = Cluster::new();
+    let _first = cluster.commit(b"first");
+    let away = after(cluster.leader());
+    let untold = cluster.handles.lock().unwrap().remove(&away).unwrap();
+    let everyone: BTreeSet<_> = (1..=3).map(node).collect();
+    let others: BTreeSet<_> = everyone.iter().copied().filter(|id| *id != away).collect();
+    for voters in [others, everyone] {
+        let mut attempts = 0..ATTEMPTS;
+        loop {
+            let _again = cluster.commit(b"again");
+            let leader = cluster.handle(cluster.leader()).unwrap();
+            let change = leader.change(voters.clone(), BTreeSet::new());
+            if let Some(Outcome::Committed(_)) = change.settle() {
+                break;
+            }
+            assert!(attempts.next().is_some(), "the change commits");
+        }
+    }
+    let _back = cluster.handles.lock().unwrap().insert(away, untold.clone());
+    let _later = cluster.commit(b"later");
+    assert!(cluster.catches_up(away, &[b"first", b"later"]));
+    assert!(!untold.runs(), "it did not go on with the log it had");
+}
