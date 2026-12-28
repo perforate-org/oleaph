@@ -79,6 +79,7 @@ impl Tally {
         match reply {
             Reply::Begun { shard, at } => self.begin(shard, at),
             Reply::Values(at, _) if at < self.floor => None,
+            Reply::Noted(told) if told.is_of_all() => self.vote(Reply::Noted(told)),
             Reply::Refused(Abort::Unreadable(Unreadable::Ahead { .. }))
             | Reply::NotLeader(_)
             | Reply::Discarded(_)
@@ -96,6 +97,7 @@ impl Tally {
             | Reply::Worded(_)
             | Reply::Judged(_)
             | Reply::Parted(_)
+            | Reply::Noted(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Held(_)
@@ -464,7 +466,7 @@ mod tests {
         Asks, BTreeSet, CATCHES_UP, Canvass, LULLS, Missed, NodeId, Peer, REPEATS, Request, Tally,
         agree,
     };
-    use crate::remote::{Call, Query, Reply};
+    use crate::remote::{Call, Noted, Query, Reply};
 
     /// Members that run a query until they were looked at so many times, or
     /// for good, and may not even say that they are there.
@@ -702,6 +704,17 @@ mod tests {
         assert_eq!(tally.add(value(6)), None, "the liar");
         assert_eq!(tally.add(value(1)), None, "one honest");
         assert_eq!(tally.add(value(1)), Some(value(1)), "two alike");
+    }
+
+    #[test]
+    fn what_each_member_does_for_itself_is_nothing_to_agree_on() {
+        let mut tally = committee_of(4);
+        let turn = || Reply::Noted(Noted::Turn(3));
+        assert_eq!([(); 2].map(|()| tally.add(turn())), [None, Some(turn())]);
+        for own in [Noted::Taken, Noted::Lacking(None)] {
+            let told = [(); 2].map(|()| tally.add(Reply::Noted(own.clone())));
+            assert_eq!(told, [None, None], "{own:?}");
+        }
     }
 
     #[test]

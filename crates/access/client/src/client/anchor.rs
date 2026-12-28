@@ -437,6 +437,7 @@ mod tests {
                 | Call::Editions(_)
                 | Call::Readiness(_)
                 | Call::Parting(_)
+                | Call::Publish(_)
                 | Call::Run(_)
                 | Call::Rehearse(_)
                 | Call::Share(_)

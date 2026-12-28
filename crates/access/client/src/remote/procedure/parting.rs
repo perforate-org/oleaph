@@ -117,7 +117,7 @@ impl Parted {
 }
 
 /// Reads as many as a count says of what `read` reads.
-fn read_all<T>(
+pub(in crate::remote) fn read_all<T>(
     reader: &mut Reader<'_>,
     read: impl Fn(&mut Reader<'_>) -> Result<T, DecodeError>,
 ) -> Result<Vec<T>, DecodeError> {

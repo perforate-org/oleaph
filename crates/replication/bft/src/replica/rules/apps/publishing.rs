@@ -107,6 +107,27 @@ struct Standing {
     turn: u64,
 }
 
+/// What a controller approved by an install, if that is what it did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Approved(Option<(AppName, Digest, u64)>);
+
+impl Approved {
+    /// That of `install`.
+    pub(crate) fn of(install: &Install) -> Self {
+        Self(match install {
+            Install::Approval { app, digest, turn } => Some((app.clone(), *digest, *turn)),
+            Install::App { .. } | _ => None,
+        })
+    }
+
+    /// How often the live version of `app` has changed now that it is `live`,
+    /// if this says so.
+    fn turn(&self, app: &AppName, live: Digest) -> Option<u64> {
+        let (approved, digest, turn) = self.0.as_ref()?;
+        (approved == app && *digest == live).then(|| turn.saturating_add(1))
+    }
+}
+
 /// What a shard keeps to let jobs put versions of its apps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Publishing {
@@ -190,7 +211,13 @@ impl Publishing {
                 Ok(Command::Tick)
             }
             Install::Approval { app, digest, turn } => {
-                self.is_turn(&app, turn)?;
+                // It may be of later than this shard knows: a controller's
+                // install that broke off reached other shards of the space
+                // and not this one. They all count alike from here on.
+                let now = self.turn(&app);
+                if now > turn {
+                    return Err(changed(&app, now, turn));
+                }
                 Ok(Command::Install(Install::Switch { app, digest }))
             }
             other @ (Install::App { .. } | _) => Ok(Command::Install(other)),
@@ -237,9 +264,7 @@ impl Publishing {
         if now == turn {
             return Ok(());
         }
-        Err(Disallowed::new(format_args!(
-            "the live version of {app} has changed {now} times, and this is for after {turn}"
-        )))
+        Err(changed(app, now, turn))
     }
 
     /// The publishers, by number.
@@ -253,17 +278,18 @@ impl Publishing {
     }
 
     /// Counts the changes that made the versions that `kv` keeps, one for
-    /// each app at most, and forgets the apps that went, with their
-    /// publishers.
-    pub(super) fn installed(&mut self, kv: &FieldedState) {
+    /// each app at most, or as `approved` says, and forgets the apps that went,
+    /// with their publishers.
+    pub(super) fn installed(&mut self, kv: &FieldedState, approved: &Approved) {
         let mut standings = BTreeMap::new();
         for (app, kept) in kv.apps() {
             let live = kept.live();
-            let turn = match self.standings.get(app) {
+            let counted = match self.standings.get(app) {
                 Some(standing) if standing.live == live => standing.turn,
                 Some(standing) => standing.turn.saturating_add(1),
                 None => 1,
             };
+            let turn = approved.turn(app, live).unwrap_or(counted);
             let _none = standings.insert(app.clone(), Standing { live, turn });
         }
         let before = std::mem::replace(&mut self.standings, standings);
@@ -579,6 +605,14 @@ fn make_ready(bodies: &mut Bodies, manifest: &Manifest, now: Time) -> Result<(),
 fn issuers(publishers: &BTreeMap<PublisherId, Enrolled>) -> impl Iterator<Item = &Issuer> {
     let publishers = publishers.values();
     publishers.filter_map(|enrolled| enrolled.publisher.issuer())
+}
+
+/// Why nothing comes of what is for after `turn` changes of the live version
+/// of `app`, which has changed `now` times.
+fn changed(app: &AppName, now: u64, turn: u64) -> Disallowed {
+    Disallowed::new(format_args!(
+        "the live version of {app} has changed {now} times, and this is for after {turn}"
+    ))
 }
 
 /// The seconds since 1970 of `now`.

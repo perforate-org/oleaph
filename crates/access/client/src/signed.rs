@@ -8,6 +8,7 @@
 pub use self::introduction::Introduction;
 
 mod introduction;
+mod publishing;
 mod seclusion;
 
 use std::collections::BTreeSet;
@@ -411,6 +412,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             Reply::Parted(Parted::Lacking(replica.lacked(&app, &parts)))
         }
         Call::Parting(Parting::Held(digest)) => Reply::Parted(Parted::Held(replica.part(digest))),
+        Call::Publish(asked) => publishing::answer(replica, asked).await,
         other @ (Call::Begin
         | Call::AsOf(_)
         | Call::Get { .. }

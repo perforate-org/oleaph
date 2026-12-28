@@ -136,9 +136,9 @@ async fn a_job_puts_a_version_with_its_files() {
     let (old, new) = (script("let a = 1"), script("let a = 2"));
     // The cluster lacks the one part of the body at first.
     let part = Digest::component(b"one");
-    *entrance.book.comes.lock() = Ok(Published::Installing(Installing::Lacking(vec![
-        Lacked::new(part, None),
-    ])));
+    *entrance.book.comes.lock() = Ok(Came::Recorded(Published::Installing(Installing::Lacking(
+        vec![Lacked::new(part, None)],
+    ))));
     *entrance.book.then.lock() = Some(placed());
     let (edition, files) = put(&build("one", &old, "site"), Right::Live.into()).await;
     assert_eq!((files.sent, files.there), (1, 0));
@@ -171,7 +171,10 @@ async fn a_job_puts_a_version_with_its_files() {
     let _slow = put(&next, Wanted::by(plan.clone())).await;
     let plans: Vec<_> = {
         let published = entrance.book.published.lock();
-        published.iter().map(|one| one.plan().cloned()).collect()
+        published
+            .iter()
+            .map(|(one, _)| one.plan().cloned())
+            .collect()
     };
     assert_eq!(plans.last(), Some(&Some(plan)));
     assert!(plans.iter().rev().skip(1).all(Option::is_none), "{plans:?}");
@@ -187,7 +190,7 @@ async fn everybody_gets_the_first_version_a_job_puts_at_once() {
     let put = courier.put(&first.1, (&app, gradually), errand());
     let _done = put.await.unwrap();
     let published = std::mem::take(&mut *entrance.book.published.lock());
-    let plans: Vec<_> = published.iter().map(Publication::plan).collect();
+    let plans: Vec<_> = published.iter().map(|(one, _)| one.plan()).collect();
     assert_eq!(plans, [None], "none before it is there for the others");
 }
 

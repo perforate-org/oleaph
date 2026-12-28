@@ -63,7 +63,7 @@
 //! |--------|-----|
 //! | 400 | the request is not of the form above |
 //! | 401 | there is no token, it is not believed, or it holds no more |
-//! | 403 | the publisher may not do that, or the token is for something else |
+//! | 403 | the publisher may not do that, or the token is for something else, or the committee of the space does not take it |
 //! | 404 | the space has no such publisher, or its apps are its own shards' to install; or there is no such file |
 //! | 405 | another method |
 //! | 408 | the body stopped coming |
@@ -76,13 +76,16 @@
 //! The node that is asked checks the token by the keys that its service
 //! lists, before it reads the body. The meta shard's leader takes its word
 //! for that, as the nodes of a crash fault tolerant space are one operator's.
+//! The members of a Byzantine fault tolerant one do not: the node passes the
+//! token on ([`Warrant`]), and each checks it for itself.
 
 mod answer;
 mod courier;
 mod files;
 mod keys;
+mod ledger;
 
-use std::future::Future;
+use std::fmt::Display;
 use std::time::SystemTime;
 
 use http_body_util::Full;
@@ -94,16 +97,15 @@ use oleaph_crypto::{InvalidResistantKey, ResistantKey, from_hex, to_hex};
 use oleaph_doors::Load;
 use oleaph_edge::{Arriving, Asker};
 use oleaph_jobs::{Ask, Contents, PublisherId, Right, Token, Unvouched};
-use oleaph_meta::{Admission, Consignment, MetaError, Publication, Published, SpaceName, Standing};
-use oleaph_objects::{Catalog, Store};
+use oleaph_meta::{Admission, Consignment, SpaceName, Standing};
 use oleaph_rollout::Plan;
-use oleaph_storage::{AppName, Debut, Editions};
+use oleaph_storage::Debut;
 
 use crate::answer::Answer;
 pub use crate::courier::{Courier, Line, Pass, Unsent, Wanted};
 use crate::files::Files;
-use crate::keys::Keys;
-pub use crate::keys::{Pages, Web};
+pub use crate::keys::{Keys, Pages, Unlisted, Web};
+pub use crate::ledger::{Came, Ledger, Unpublished, Warrant};
 
 /// What the paths begin with that are asked of this.
 pub const PATH: &str = "/_publish/";
@@ -115,31 +117,6 @@ const KEY: &str = "oleaph-key";
 /// The most bytes a request may bring: [`oleaph_storage::Sizes::MOST`] lets
 /// no app have as many.
 const LONGEST: usize = 128 << 20;
-
-/// The records of the publishers, as the meta shard keeps them.
-pub trait Ledger: Send + Sync + 'static {
-    /// The publisher with the number `id` of the space called `space` as it
-    /// stands, if it is one.
-    fn standing(
-        &self,
-        space: SpaceName,
-        id: PublisherId,
-    ) -> impl Future<Output = Result<Option<Standing>, MetaError>> + Send;
-
-    /// Puts the version that `publication` brings in place.
-    fn publish(
-        &self,
-        space: SpaceName,
-        publication: Publication,
-    ) -> impl Future<Output = Result<Published, MetaError>> + Send;
-
-    /// The buckets of the space called `space`, if it is known.
-    fn catalog(&self, space: &SpaceName) -> Option<Catalog<impl Store>>;
-
-    /// The versions of `app` that the space called `space` keeps, as far as is
-    /// known.
-    fn editions(&self, space: &SpaceName, app: &AppName) -> Option<Editions>;
-}
 
 /// Answers the jobs that ask to put versions of apps.
 #[derive(Debug)]
@@ -176,7 +153,7 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
         B: Body<Data = Bytes, Error: Send> + Send + Unpin,
     {
         let (space, id, asked) = addressed(parts).ok_or_else(Answer::elsewhere)??;
-        let standing = self.ledger.standing(space.clone(), id).await;
+        let standing = self.ledger.standing(&space, id).await;
         let standing = standing.map_err(|error| Answer::unasked(&error))?;
         let standing = standing.ok_or_else(Answer::elsewhere)?;
         let asked = match asked {
@@ -191,7 +168,9 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
             Answer::why(StatusCode::BAD_REQUEST, form)
         })?;
         // Before what may be a hundred megabytes are read for nothing.
-        let admission = self.admitted(parts, &standing, &wish.ask(id)).await?;
+        let warrant = shown(parts, wish.ask(id))?;
+        let from = Asker::of(&parts.extensions);
+        let admission = self.admitted(from, &standing, &warrant).await?;
         if let Some(asked) = asked {
             if !admission.holds_at(SystemTime::now()) {
                 return Err(Answer::expired());
@@ -218,36 +197,29 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
             admission.brings(consignment)
         };
         let publication = publication.map_err(|error| Answer::why(StatusCode::FORBIDDEN, error))?;
-        let came = self.ledger.publish(space, publication).await;
+        let came = self.ledger.publish(&space, publication, warrant).await;
         let came = came.map_err(|error| Answer::unasked(&error))?;
         Ok(Answer::published(&came, wish.right))
     }
 
-    /// That the job whose token a request brings, with `parts`, may have what
-    /// it asks by `ask`, as the publisher that is `standing`.
+    /// That the job which asks as `from` and showed `warrant` may have what it asks by
+    /// that, as the publisher that is `standing`.
     async fn admitted(
         &self,
-        parts: &Parts,
+        from: Asker,
         standing: &Standing,
-        ask: &Ask,
+        warrant: &Warrant,
     ) -> Result<Admission, Answer> {
-        let distrusted = |why: &dyn std::fmt::Display| Answer::why(StatusCode::UNAUTHORIZED, why);
-        let token = bearer(parts).ok_or_else(|| distrusted(&"there is no token"))?;
-        let failed = |why: &dyn std::fmt::Display| {
-            Asker::of(&parts.extensions).failed();
-            distrusted(why)
-        };
-        let token = Token::read(token).map_err(|error| failed(&error))?;
-        let shown = key(parts).map_err(|error| failed(&error))?;
+        let token = Token::read(warrant.token()).map_err(|error| failed(from, &error))?;
         let publisher = standing.enrolment().publisher();
-        let vouched = publisher.vouched(&token, &self.keys, shown.as_ref()).await;
+        let vouched = publisher.vouched(&token, &self.keys, warrant.key()).await;
         let vouched = vouched.map_err(|error| match error {
             Unvouched::Unlisted(why) => Answer::why(StatusCode::BAD_GATEWAY, why),
             other @ (Unvouched::Unnamed | Unvouched::Keyless | Unvouched::Untrusted(_) | _) => {
-                failed(&other)
+                failed(from, &other)
             }
         })?;
-        let admission = Admission::of(standing.enrolment(), ask, &vouched);
+        let admission = Admission::of(standing.enrolment(), warrant.ask(), &vouched);
         admission.map_err(|error| Answer::why(StatusCode::FORBIDDEN, error))
     }
 }
@@ -292,6 +264,21 @@ fn bearer(parts: &Parts) -> Option<&str> {
     let said = parts.headers.get(AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = said.split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then_some(token)
+}
+
+/// The answer to `asker`, whose token is not believed for the reason `why`: it
+/// is on record that it showed one that did not hold.
+fn failed(asker: Asker, why: &dyn Display) -> Answer {
+    asker.failed();
+    Answer::distrusted(why)
+}
+
+/// What the job that sent a request with `parts` shows for what it asks by
+/// `ask`.
+fn shown(parts: &Parts, ask: Ask) -> Result<Warrant, Answer> {
+    let token = bearer(parts).ok_or_else(|| Answer::distrusted(&"there is no token"))?;
+    let key = key(parts).map_err(|error| failed(Asker::of(&parts.extensions), &error))?;
+    Ok(Warrant::new(token.to_owned(), key, ask))
 }
 
 /// The key that a request shows, if it shows any.

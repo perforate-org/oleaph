@@ -321,6 +321,18 @@ impl Admission {
 }
 
 impl Publication {
+    /// The hash of its token's issuer and of its id.
+    #[must_use]
+    pub const fn fingerprint(&self) -> &[u8; 32] {
+        &self.token.id
+    }
+
+    /// The version it brings, if it brings any.
+    #[must_use]
+    pub const fn consignment(&self) -> Option<&Consignment> {
+        self.deed.consignment()
+    }
+
     /// That its job does it at `now`.
     pub(crate) fn act(&self, now: u64) -> Act {
         Act::new(Author::Publisher(self.publisher, self.origin.clone()), now)
@@ -450,14 +462,22 @@ impl Standing {
     }
 
     /// Appends `bytes(enrolment) | turn u64`, the enrolment as its text.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// When the text is too long for its prefix.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_bytes(out, self.enrolment.to_string().as_bytes())?;
         out.extend_from_slice(&self.turn.to_le_bytes());
         Ok(())
     }
 
     /// Reads what [`Standing::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When it is something else.
+    pub fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
         let text = std::str::from_utf8(reader.bytes()?).ok();
         let enrolment = text.and_then(|text| text.parse().ok());
         Ok(Self {

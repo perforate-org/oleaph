@@ -34,6 +34,7 @@ use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
+pub(crate) use self::publishing::Approved;
 use self::publishing::Publishing;
 pub use self::publishing::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
 pub(crate) use self::sitting::Sitting;
@@ -402,15 +403,16 @@ impl Apps {
     }
 
     /// Drops the bodies of no version of an app that `kv` keeps, and counts
-    /// the changes of their live versions.
-    pub(crate) fn installed(&mut self, kv: &FieldedState) {
+    /// the changes of their live versions, as `approved` says for one that a
+    /// controller approved.
+    pub(crate) fn installed(&mut self, kv: &FieldedState, approved: &Approved) {
         let versions: Vec<_> = kv
             .apps()
             .flat_map(|(_, kept)| kept.roles())
             .map(|(_, digest)| digest)
             .collect();
         self.bodies.clear_but(&versions);
-        self.publishing.installed(kv);
+        self.publishing.installed(kv, approved);
     }
 
     /// As [`Answers::take`].

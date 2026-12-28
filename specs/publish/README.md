@@ -15,7 +15,8 @@ of a space register jobs as publishers of an app, each with a right:
 `crates/crypto/jobs` reads the tokens and says which jobs may publish an app. For `cft` spaces the
 meta shard takes them (`crates/meta/src/apps/publications.rs`). A `bft` shard takes them in its
 ledger (`crates/replication/bft/src/replica/rules/apps/publishing.rs`), but for versions for pull
-requests. Nodes do not yet offer it to CI jobs. The model is [`publish.qnt`](publish.qnt).
+requests. A node passes what a job sends on to the shards
+(`crates/access/client/src/direct/installs/bearer.rs`). The model is [`publish.qnt`](publish.qnt).
 
 ## How it works
 
@@ -29,6 +30,10 @@ requests. Nodes do not yet offer it to CI jobs. The model is [`publish.qnt`](pub
   comes after the change it named.
 - **A change by hand needs a controller's signature**, also for one exact change. This covers making
   a candidate live and going back to an earlier version.
+- **A shard that missed changes catches up on a controller's word.** A space may have several
+  shards, and an install that failed on the way reached some of them only. The controller names the
+  largest number of changes that any shard tells. A shard that counted fewer takes it, and counts on
+  from there. A job's request never does this. The model has one shard, so it does not show this.
 
 - **A version for some people first counts as a change when it begins, and when it is stopped.** So
   a late push does not bring back what was stopped. It does not count when everybody has it: a push

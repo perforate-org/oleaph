@@ -558,6 +558,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         within(&settings, me.clone(), (&store, &server), starts)?,
     );
     let mut sends = outcall::rounds::Rounds::start(sending, store.inbox(), replicas.clone());
+    let vouching = settings.http().and_then(|http| http.services());
+    let sights = committees::look::Looks::start(services(vouching)?, replicas.clone());
     let mut archives = Rounds::new(Chore::Archive, archive::LOOKS);
     let mut archiving = settings
         .archive()
@@ -790,7 +792,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         stopped = console => stopped,
     };
     stopped?;
-    drop((engine, sends, movers, reaping));
+    drop((engine, sends, sights, movers, reaping));
     tidying.end().await;
     store.shutdown()?;
     Ok(())
