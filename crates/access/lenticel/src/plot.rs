@@ -110,6 +110,12 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         self
     }
 
+    /// Where the daemon's secret is kept.
+    pub(crate) fn secret_at(&self) -> (Arc<S>, SpaceId, Vec<u8>) {
+        let (shards, space, _) = self.reached.clone().into_parts();
+        (shards, space, self.names.single(Single::Secret))
+    }
+
     /// `app` of the space, as the program may call it: each call it makes in
     /// a turn runs once, however often the turn starts over.
     #[must_use]

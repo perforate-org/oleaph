@@ -44,6 +44,7 @@ pub trait Outbox: Send + Sync {
 
 /// What came of telling an app how its mail ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Told {
     /// Its shard awaits the answer no more: the handler ran, or never will.
     Settled,
@@ -53,6 +54,7 @@ pub enum Told {
 
 /// What a round of a [`Courier`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Round {
     /// Nothing is left to do until the shard's apps send another mail.
     Done,
@@ -62,9 +64,10 @@ pub enum Round {
     Moved,
 }
 
-/// Carries the mails that the apps of one shard sent to one daemon, for the
-/// shard's leader: each to the daemon's mailbox, how it ended back to its
-/// app, and then has the mailbox forget it (`specs/mailbox`).
+/// Carries the mails of one shard's apps to one daemon, for its leader.
+///
+/// It brings each to the daemon's mailbox, tells the app how it ended, and
+/// then has the mailbox forget it (`specs/mailbox`).
 ///
 /// It may stop anywhere, and another go on, or carry the same meanwhile: the
 /// mailbox takes each mail once, and the shard one answer.
@@ -182,10 +185,9 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
     /// Brings those of `awaited` that are not in the mailbox.
     async fn bring(&mut self, awaited: &BTreeSet<OutcallId>) -> Result<bool, Error> {
         let left = awaited.iter().filter(|id| !self.brought.contains_key(id));
-        let left: Vec<_> = left.copied().collect();
-        let mut left = left.into_iter().peekable();
+        let mut left: BTreeSet<_> = left.copied().collect();
         let mut moved = false;
-        while left.peek().is_some() {
+        while !left.is_empty() {
             let (mails, letters) = self.batch(&mut left);
             if !letters.is_empty() {
                 self.mailbox.bring(&letters).await?;
@@ -197,14 +199,13 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
     }
 
     /// The mails from the front of `left` that one write brings.
-    fn batch(
-        &self,
-        left: &mut impl Iterator<Item = OutcallId>,
-    ) -> (Vec<(OutcallId, Brought)>, Vec<Letter>) {
+    fn batch(&self, left: &mut BTreeSet<OutcallId>) -> (Vec<(OutcallId, Brought)>, Vec<Letter>) {
         let mut bytes = 0_usize;
         let (mut mails, mut letters) = (Vec::new(), Vec::new());
         while bytes < MOST_BYTES && letters.len() < MOST_LETTERS {
-            let Some(id) = left.next() else { break };
+            let Some(id) = left.pop_first() else {
+                break;
+            };
             let Some(sent) = self.outbox.awaited(id) else {
                 continue;
             };
@@ -238,11 +239,10 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
         if front.is_empty() {
             return Ok(false);
         }
-        let ids: Vec<_> = front.iter().map(|(_, mail)| *mail).collect();
-        let came = self.mailbox.came_of(&ids).await?;
-        let ended = front.into_iter().zip(came);
-        let ended = ended.filter_map(|(ids, came)| Some((ids, came?)));
-        let telling = ended.filter_map(|((id, mail), came)| {
+        let mails: Vec<_> = front.iter().map(|(_, mail)| *mail).collect();
+        let ends = self.mailbox.came_of(&mails).await?;
+        let telling = front.into_iter().zip(ends).filter_map(|((id, mail), end)| {
+            let came = end?;
             let sent = self.outbox.awaited(id)?;
             let outcalled = Outcalled::new(id, within(&sent, came));
             let telling = self.outbox.tell(sent, outcalled);

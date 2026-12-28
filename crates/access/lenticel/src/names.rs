@@ -20,10 +20,12 @@ pub(crate) enum Single {
     Began,
     /// When the first runner claimed the Plot.
     Birth,
+    /// What the daemon alone knows.
+    Secret,
 }
 
 impl Single {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Format,
         Self::Generation,
         Self::Position,
@@ -33,6 +35,7 @@ impl Single {
         Self::Lease,
         Self::Began,
         Self::Birth,
+        Self::Secret,
     ];
 
     const fn label(self) -> &'static str {
@@ -46,6 +49,7 @@ impl Single {
             Self::Lease => "lease",
             Self::Began => "began",
             Self::Birth => "birth",
+            Self::Secret => "secret",
         }
     }
 }

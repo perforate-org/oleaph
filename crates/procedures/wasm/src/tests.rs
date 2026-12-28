@@ -873,10 +873,10 @@ fn an_app_asks_a_daemon_of_its_space_and_takes_the_answer() {
     let [_, (id, sent)] = sent.as_slice() else {
         panic!("two mails: {sent:?}");
     };
-    let mail = sent.outcall().mail().expect("a mail");
-    assert_eq!(mail.daemon().to_string(), "bot");
-    assert_eq!(mail.posted().map(|posted| posted.id().number()), Some(2));
-    let request = mail.request();
+    let kept = sent.outcall().mail().expect("a mail");
+    assert_eq!(kept.daemon().to_string(), "bot");
+    assert_eq!(kept.posted().map(|posted| posted.id().number()), Some(2));
+    let request = kept.request();
     assert_eq!(
         (request.method(), request.url()),
         (Method::Post, "/digest?day=1")
