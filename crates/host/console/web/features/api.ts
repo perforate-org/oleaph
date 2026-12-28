@@ -112,3 +112,100 @@ export interface Track {
   /** What was stored. */
   readonly bytes: readonly number[];
 }
+
+/** An app of a space, as the node's replica of the meta shard knows it: `oleaph_node::shown::apps`. */
+export interface App {
+  /** The version that runs: none while no publisher put one yet. */
+  readonly live: string | null;
+  /** Those that ran before it and are kept, the newest first. */
+  readonly before: readonly string[];
+  /** Those that are kept to be tried. */
+  readonly tried: readonly string[];
+  readonly publishers: readonly Publisher[];
+  /** The changes of its versions, the newest first. */
+  readonly history: readonly Change[];
+}
+
+/** The apps of a space, by name. */
+export type Apps = { readonly [name: string]: App };
+
+/** Who vouches for a job: the service that keeps its repository, or a machine with a key of its own. */
+export interface Home {
+  readonly service: "github" | "gitlab" | "key";
+  /** The service's URL, or the principal of the machine's key. */
+  readonly issuer: string;
+  /** The repository's number, which stays when it is renamed. Nothing for a machine. */
+  readonly repository: string | null;
+}
+
+/** The CI jobs, or the machine, that may put versions of an app. */
+export interface Publisher extends Home {
+  readonly id: string;
+  /** Nothing for a machine. */
+  readonly workflow: string | null;
+  /** What becomes of their versions: those of a pull request run as an app of their own. */
+  readonly may: "live" | "candidate" | "pull";
+  /** Whose code they run: nothing if it is that of any pull request, or if a machine decides. */
+  readonly code: Code | null;
+  readonly bucket: string | null;
+}
+
+/** Whose code a job runs. */
+export interface Code {
+  readonly kind: "branch" | "tag" | "environment" | "pull" | "merged";
+  /** Nothing if it is any tag, or a pull request whose number the service did not say. */
+  readonly name: string | null;
+}
+
+export interface Change {
+  /** When, in milliseconds since the Unix epoch. */
+  readonly at: number;
+  readonly change: "live" | "tried" | "switched";
+  readonly version: string;
+  readonly by: Author;
+}
+
+/** Who made a change. */
+export type Author = { readonly kind: "operator" } | { readonly kind: "controller"; readonly principal: string } | Job;
+
+/** A CI job of a publisher, or what its machine says of one. */
+export interface Job extends Home {
+  readonly kind: "publisher";
+  readonly id: string;
+  /** The repository's name when it ran. */
+  readonly name: string;
+  readonly code: Code;
+  readonly commit: string;
+  /** Nothing for a machine. */
+  readonly run: string | null;
+}
+
+/** What names a repository, and the app that its jobs are to put versions of: `oleaph_node::shown::linking`. */
+export interface Wish {
+  readonly space: string;
+  readonly app: string;
+  /** Where the jobs ask for it. */
+  readonly node: string;
+  readonly repository: string;
+  readonly branch?: string;
+  readonly publishing: "live" | "candidate";
+  readonly bucket?: string;
+  readonly build?: string;
+  /** What the repository's service is asked with. The node keeps it nowhere. */
+  readonly token?: string;
+}
+
+/** What is left to commit to a linked repository. */
+export interface Linked {
+  readonly files: readonly {
+    readonly path: string;
+    readonly text: string;
+    /** Whether the text is all of a new file, or goes to the end of one. */
+    readonly place: "new" | "added";
+  }[];
+}
+
+/** What the host answers to `link`. */
+export type Linking =
+  | { readonly state: "linked"; readonly linked: Linked }
+  | { readonly state: "refused"; readonly why: string };

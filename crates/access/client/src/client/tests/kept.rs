@@ -22,8 +22,9 @@ const HERE: SpaceId = SpaceId::DEFAULT;
 fn laid_out(registry: &Registry) -> Registry {
     let mut out = Vec::new();
     registry.encode(&mut out).unwrap();
-    // The version, and that there is no layout, now or before.
-    let at = out.len().saturating_sub(10);
+    // The version, that there is no layout, now or before, and that no node
+    // is away.
+    let at = out.len().saturating_sub(14);
     out.truncate(at);
     out.extend_from_slice(&1_u64.to_le_bytes());
     out.extend_from_slice(&[1, 1, 2, 3, 0]);
@@ -31,6 +32,7 @@ fn laid_out(registry: &Registry) -> Registry {
     let seats = (0..256).flat_map(|_| 0_u16..3);
     out.extend(seats.flat_map(u16::to_le_bytes));
     out.push(0);
+    out.extend_from_slice(&[0; 4]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 

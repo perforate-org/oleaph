@@ -5,8 +5,8 @@ use std::io;
 use std::path::PathBuf;
 
 use oleaph_storage::{
-    AppName, BadConfig, Bodies, Config, Destinations, Digest, Edition, Editions, Fuel, Grants,
-    Heap, Install, Limits, ReadFuel, Searchable, Sizes, Writers,
+    AppName, BadConfig, Bodies, Config, Destinations, Edition, Editions, Fuel, Grants, Heap,
+    Install, Limits, ReadFuel, Searchable, Sizes, Writers,
 };
 
 use self::publishing::Publishing;
@@ -14,6 +14,7 @@ pub use self::settings::Unsettled;
 
 pub mod deploying;
 pub mod job;
+pub mod linking;
 pub mod publishing;
 pub(crate) mod settings;
 
@@ -234,18 +235,6 @@ fn config_in(file: PathBuf) -> Result<Config, Untold> {
     }
 }
 
-/// The versions of an app that `kept` says are, a line each, the one it runs
-/// first: `live`, `before` or `tried`, and the version.
-#[must_use]
-pub fn listed(kept: &Editions) -> String {
-    let line = |stage: &str, digest: Digest| format!("{stage} {}", Edition::of(digest));
-    std::iter::once(line("live", kept.live()))
-        .chain(kept.before().iter().map(|digest| line("before", *digest)))
-        .chain(kept.tried().iter().map(|digest| line("tried", *digest)))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// The limits `words` name: none for `none`.
 fn limited(words: &[&str]) -> Option<Limits> {
     match words {
@@ -274,7 +263,7 @@ fn granted(words: &[&str]) -> Option<Grants> {
 mod tests {
     use oleaph_storage::{Config, Debut, Digest, Edition, Editions, Install};
 
-    use super::{Inquiry, Installation, Publishing, listed};
+    use super::{Inquiry, Installation, Publishing};
 
     /// What `line` asks for.
     fn asked(line: &str) -> Option<Inquiry> {
@@ -379,11 +368,5 @@ mod tests {
             why("rollback shop", Some(&first)),
             "no version of shop from before the one it runs is kept"
         );
-    }
-
-    #[test]
-    fn the_versions_kept_are_listed() {
-        let [a, b, c] = [b"a", b"b", b"c"].map(|body| edition(body));
-        assert_eq!(listed(&kept()), format!("live {b}\nbefore {a}\ntried {c}"));
     }
 }

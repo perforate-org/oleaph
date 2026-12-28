@@ -169,6 +169,30 @@ simulate() {
   fi
 }
 
+# Whether a run reaches a state worth checking, which its witness, an
+# invariant, rules out. It first runs from SEED, a run known to reach it, so
+# that it takes seconds: at random, one can take longer than CI waits, or
+# none comes. Only if that run no longer does, after a change to the model,
+# does it look at random, in up to SAMPLES runs, and prints the seed to put
+# in place of SEED.
+#
+# Usage: reaches WITNESS SEED SAMPLES OPTION... SPEC
+reaches() {
+  local witness="$1" seed="$2" most="$3" found
+  shift 3
+  local -a run=(quint run "${backend[@]}" --invariant "$witness" "$@")
+  if ! "${run[@]}" --seed "$seed" --max-samples 1 > /dev/null 2>&1; then
+    echo "the run from seed $seed reaches it"
+    return 0
+  fi
+  echo "the run from seed $seed no longer reaches it: looking at random"
+  if found="$("${run[@]}" --max-samples "$most" 2>&1)"; then
+    echo "no run reached it"
+    return 1
+  fi
+  grep -- --seed <<< "$found"
+}
+
 # Writes QUINT_TRACES random runs of each instance, of QUINT_TRACE_STEPS
 # steps, with the action and choices of every step, into
 # $replayed/INSTANCE-N.itf.json, for the code to replay.

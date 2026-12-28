@@ -28,7 +28,7 @@ pub struct Linking {
 impl Linking {
     /// Reads the arguments after `link`: how to join the cluster of the app's
     /// space, too.
-    pub(super) fn parse(
+    pub(in crate::args) fn parse(
         mut args: impl Iterator<Item = String>,
     ) -> Result<(Joining, Self), UsageError> {
         let app = args.next().ok_or(UsageError::Missing("link <app>"))?;
