@@ -153,11 +153,11 @@ fn on_gitlab(changes: &Value) -> Result<Vouched, Untrusted> {
 }
 
 fn github_job(changes: &Value) -> Result<Job, Untrusted> {
-    on_github(changes).map(|vouched| vouched.job().clone())
+    on_github(changes).map(|vouched| vouched.job().unwrap().clone())
 }
 
 fn gitlab_job(changes: &Value) -> Result<Job, Untrusted> {
-    on_gitlab(changes).map(|vouched| vouched.job().clone())
+    on_gitlab(changes).map(|vouched| vouched.job().unwrap().clone())
 }
 
 fn branch(name: &str) -> Trigger {
@@ -173,7 +173,7 @@ fn github_vouches_for_a_job() {
         (vouched.issued(), vouched.until()),
         (1_632_493_567, 1_632_493_867)
     );
-    let job = vouched.job();
+    let job = vouched.job().unwrap();
     assert_eq!((job.repository().id(), job.repository().owner()), (74, 65));
     assert_eq!(job.repository().name(), "octo-org/octo-repo");
     assert_eq!(job.workflow(), ".github/workflows/deploy.yml");
@@ -192,7 +192,7 @@ fn github_vouches_for_a_job() {
 #[test]
 fn gitlab_vouches_for_a_job() {
     let vouched = check(&gitlab(), &of_gitlab().to_string()).unwrap();
-    let job = vouched.job();
+    let job = vouched.job().unwrap();
     assert_eq!((job.repository().id(), job.repository().owner()), (20, 72));
     assert_eq!(job.repository().name(), "my-group/my-project");
     assert_eq!(job.workflow(), ".gitlab-ci.yml");
@@ -529,7 +529,7 @@ fn a_merged_pull_request_may_only_be_closed() {
     let of = |reference: &str| on_github(&json!({"event_name": "pull_request", "ref": reference}));
     let merged = of("refs/heads/main").unwrap();
     let trigger = Trigger::Merged("main".to_owned());
-    assert_eq!(merged.job().trigger(), &trigger);
+    assert_eq!(merged.job().unwrap().trigger(), &trigger);
     let pulls = publisher(Grant::PullRequests);
     assert_eq!(pulls.admits(&merged, Right::Closing(12)), Ok(()));
     let puts = pulls.admits(&merged, Right::PullRequest(12));
@@ -560,7 +560,7 @@ fn a_publisher_is_for_some_code() {
     ] {
         for (job, is) in [(&main, of_main), (&tag, of_tag), (&pull, of_pull)] {
             let refused = rights(grant.clone(), job) == [Err(Refused::Source); 3];
-            assert_eq!(!refused, is, "{grant:?} {:?}", job.job().trigger());
+            assert_eq!(!refused, is, "{grant:?} {:?}", job.job().unwrap().trigger());
         }
     }
 }
@@ -584,7 +584,7 @@ fn a_publisher_s_service_vouches_by_its_own_keys() {
     let vouched = |claims: &Value, ring| {
         let token = Token::read(&signed(HEADER, &claims.to_string())).unwrap();
         let ring = Ring(ring);
-        let asked = pin!(publisher.vouched(&token, &ring));
+        let asked = pin!(publisher.vouched(&token, &ring, None));
         // Nothing keeps the ring waiting.
         match asked.poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(vouched) => vouched,
@@ -592,7 +592,7 @@ fn a_publisher_s_service_vouches_by_its_own_keys() {
         }
     };
     let told = vouched(&of_github(), Some(key("one"))).unwrap();
-    assert_eq!(told.issuer(), &Issuer::github());
+    assert_eq!(told.job().unwrap().repository().id(), 74);
     for (claims, ring, why) in [
         (of_github(), None, Unvouched::Unlisted("out of reach")),
         (of_github(), Some(key("two")), Unvouched::Unnamed),
@@ -604,12 +604,10 @@ fn a_publisher_s_service_vouches_by_its_own_keys() {
 
 #[test]
 fn a_publisher_is_one_workflow_of_one_repository() {
-    let on_main = || Grant::Live(Source::Branch("main".to_owned()));
-    let publisher = publisher(on_main());
-    assert_eq!(publisher.grant(), &on_main());
+    let on_main = Grant::Live(Source::Branch("main".to_owned()));
+    let publisher = publisher(on_main);
     let ask = |changes: &Value| publisher.admits(&on_github(changes).unwrap(), Right::Live);
     let elsewhere = on_gitlab(&json!({})).unwrap();
-    assert_eq!(elsewhere.issuer(), &gitlab());
     assert_eq!(
         publisher.admits(&elsewhere, Right::Live),
         Err(Refused::Issuer)

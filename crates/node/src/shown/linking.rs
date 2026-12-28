@@ -14,8 +14,8 @@ use oleaph_storage::{AppName, BucketName};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::NodeError;
-use crate::args::installation::job::Origin;
-use crate::args::installation::settings::Settings;
+use crate::args::project::job::Origin;
+use crate::args::project::settings::Settings;
 use crate::chores::install::asked::Operated;
 use crate::client::installing::SETTINGS;
 
