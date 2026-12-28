@@ -16,6 +16,7 @@ use crate::apps::controllers::{self, Controllers, Controlling, Installer, Leave}
 use crate::apps::history::{Act, Author, History};
 use crate::apps::publications::{self, Due, Publication, Published, Standing, seconds};
 use crate::apps::publishers::{self, Enrolled, Enrolling, Entry};
+use crate::apps::rollouts::{self, Rolling, Steering};
 use crate::apps::stand_ins::{self, Tenure};
 use crate::apps::{self, Installing};
 use crate::nodes::announcement::Announcement;
@@ -644,6 +645,45 @@ pub(crate) async fn history(
         return Ok(None);
     }
     apps::history::read(&mut txn, space.id(), app).map(Some)
+}
+
+/// Does with the version of `app` in the space called `name` that is on its
+/// way to everybody what `steering` says, for `installer`, through `meta`, the
+/// meta shard's leader.
+///
+/// # Errors
+///
+/// As [`create`].
+pub(crate) async fn steer(
+    meta: &impl Replicated,
+    of: (&SpaceName, &AppName),
+    steering: &Steering,
+    by: (Installer<'_>, u64),
+) -> Result<Rolling> {
+    retried(|| try_steer(meta, of, steering, by)).await
+}
+
+async fn try_steer(
+    meta: &impl Replicated,
+    (name, app): (&SpaceName, &AppName),
+    steering: &Steering,
+    (installer, now): (Installer<'_>, u64),
+) -> Result<Rolling> {
+    let mut txn = meta.begin().await?;
+    let space = match recorded(&mut txn, name)? {
+        None => return Ok(Rolling::Unknown(name.clone())),
+        Some(space) if space.assurance() == Assurance::Cft => space,
+        Some(space) => return Ok(Rolling::Unrecorded(space)),
+    };
+    if !installer.controls(&mut txn, space.id())? {
+        return Ok(Rolling::Uncontrolled(space));
+    }
+    let act = Act::new(Author::of(installer), now);
+    let rolling = rollouts::steer(&mut txn, (space, app), steering, &act)?;
+    if *steering != Steering::Tell {
+        let _version = txn.commit().await?;
+    }
+    Ok(rolling)
 }
 
 /// Has the replicas of the space called `name` protect the entries

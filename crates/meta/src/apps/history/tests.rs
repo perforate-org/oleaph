@@ -1,4 +1,5 @@
 use futures_util::FutureExt as _;
+use oleaph_codec::Reader;
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_storage::{Debut, Digest, Install};
@@ -30,7 +31,12 @@ fn entries() -> impl Strategy<Value = Entry> {
     let changes = prop_oneof![
         Just(Change::Live),
         Just(Change::Tried),
-        Just(Change::Switched)
+        Just(Change::Switched),
+        Just(Change::Stopped),
+        (1_u16..=10_000).prop_map(|share| {
+            let share = Share::decode(&mut Reader::new(&share.to_le_bytes()));
+            Change::Shared(share.unwrap())
+        }),
     ];
     let versions = any::<[u8; 4]>().prop_map(|seed| Edition::of(Digest::component(&seed)));
     (any::<u64>(), changes, versions, authors()).prop_map(|(at, change, version, by)| Entry {
@@ -60,6 +66,9 @@ fn an_entry_is_a_line() {
         ("live", "operator"),
         ("tried", "controller 2vxsx-fae"),
         ("switched", &publisher),
+        ("2.5%", "operator"),
+        ("100%", "operator"),
+        ("stopped", "operator"),
     ] {
         let text = format!("12 {change} {version} {by}");
         let entry: Entry = text.parse().unwrap();
@@ -73,6 +82,7 @@ fn an_entry_is_a_line() {
         "12 live",
         "x live 000000000000 operator",
         "12 dead 000000000000 operator",
+        "12 101% 000000000000 operator",
         "12 live 0 operator",
         "12 live 000000000000 nobody",
         "12 live 000000000000 operator 2vxsx-fae",

@@ -79,6 +79,7 @@ pub use apps::controllers::{BadControllers, Controllers, Controlling};
 pub use apps::history::{Author, BadEntry, Change, Entry, History};
 pub use apps::publications::{Admission, Inadmissible, Publication, Published, Standing};
 pub use apps::publishers::{BadEnrolment, Enrolled, Enrolling, Enrolment, Publishers};
+pub use apps::rollouts::{BadSteering, Rolling, Rollout, Steering};
 pub use apps::stand_ins::{Leaving, stand_in, stands_for};
 pub use apps::{Day, Installing, Spending};
 pub use client::{

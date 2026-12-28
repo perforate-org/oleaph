@@ -25,7 +25,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_jobs::{Ask, Origin, PublisherId, Refused, Right, Vouched};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Debut, Digest};
+use oleaph_storage::{AppName, Debut};
 
 use super::Installing;
 use super::bodies::Consignment;
@@ -620,18 +620,16 @@ fn turn(txn: &mut impl Transaction, space: SpaceId, app: &AppName) -> Result<u64
     Ok(u64::from_le_bytes(turn))
 }
 
-/// Counts in `txn` that the live version of `app`, `before`, is `after` now,
-/// if that is another.
-pub(crate) fn count(
-    txn: &mut impl Transaction,
-    (space, app): (SpaceId, &AppName),
-    before: Option<Digest>,
-    after: Digest,
-) -> Result<()> {
-    if before != Some(after) {
-        let turn = turn(txn, space, app)?.saturating_add(1);
-        txn.put(turn_key(space, app), turn.to_le_bytes());
-    }
+/// How often it has with the next change.
+pub(super) fn next(txn: &mut impl Transaction, (space, app): (SpaceId, &AppName)) -> Result<u64> {
+    Ok(turn(txn, space, app)?.saturating_add(1))
+}
+
+/// Counts in `txn` one more change of the live version of `app`. That some
+/// people get another is one, and that nobody gets it any more.
+pub(crate) fn count(txn: &mut impl Transaction, of: (SpaceId, &AppName)) -> Result<()> {
+    let turn = next(txn, of)?;
+    txn.put(turn_key(of.0, of.1), turn.to_le_bytes());
     Ok(())
 }
 

@@ -3630,6 +3630,7 @@ dependencies = [
  "oleaph-jobs",
  "oleaph-meta",
  "oleaph-pieces",
+ "oleaph-rollout",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
