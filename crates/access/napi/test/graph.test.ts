@@ -168,6 +168,12 @@ for (const kind of ["plain", "ledger"] as const) {
     const back = await then.traverse([d], [{ direction: "in" }]);
     assert.deepEqual(ascending(back), ascending([b, c]));
     assert.deepEqual(await graph.traverse([a], [FOLLOWS, FOLLOWS, FOLLOWS]), [a]);
+    const path = await graph.shortestPath(d, b, FOLLOWS);
+    assert.deepEqual(path?.nodes.map(({ id }) => id), [d, a, b]);
+    assert.deepEqual(path?.edges.map(({ label }) => label), ["FOLLOWS", "FOLLOWS"]);
+    assert.equal(await then.shortestPath(d, b, FOLLOWS), undefined);
+    const short = await then.shortestPath(d, b, { direction: "both" });
+    assert.deepEqual(short?.nodes.map(({ id }) => id), [d, b]);
   });
 }
 

@@ -82,8 +82,9 @@ const EDITS: [(&str, &str); 3] = [
 /// How often a query is parsed and planned to tell how long that takes.
 const PLANS: u32 = 200;
 
-/// The queries, of the person `$a` or of the one called `$name`.
-const QUERIES: [(&str, &str); 12] = [
+/// The queries, of the person `$a` or of the one called `$name`, and of
+/// another, `$b`.
+const QUERIES: [(&str, &str); 13] = [
     (
         "Id",
         "MATCH (a) WHERE ELEMENT_ID(a) = $a RETURN ELEMENT_ID(a) AS id",
@@ -132,6 +133,11 @@ const QUERIES: [(&str, &str); 12] = [
     (
         "ThreeHopsAny",
         "MATCH (a)-[:FOLLOWS]->{3}(d) WHERE ELEMENT_ID(a) = $a RETURN count(*) AS n",
+    ),
+    (
+        "Shortest",
+        "MATCH p = ANY SHORTEST (a)-[:FOLLOWS]->*(b) \
+         WHERE ELEMENT_ID(a) = $a AND ELEMENT_ID(b) = $b RETURN path_length(p) AS n",
     ),
 ];
 
@@ -377,8 +383,14 @@ async fn ask_queries(
     let more = set("text");
     let more = more.as_deref().map(|text| ("text", text));
     let wanted = QUERIES.into_iter().filter(|(name, _)| is_wanted(name));
+    let ids = people.iter().map(|(id, _)| *id);
+    let others: BTreeMap<_, _> = ids.clone().zip(ids.rev()).collect();
     let given = |(id, called): &(u64, Value)| {
-        parameters([("a", Value::Uint64(*id)), ("name", called.clone())])
+        parameters([
+            ("a", Value::Uint64(*id)),
+            ("b", Value::Uint64(others[id])),
+            ("name", called.clone()),
+        ])
     };
     let grants = set("grant");
     let permits = grants.iter().flat_map(|grants| grants.split(';'));

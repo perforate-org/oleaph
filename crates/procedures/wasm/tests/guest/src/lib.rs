@@ -4,7 +4,11 @@
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Journal, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Queue, Raw, Refusal, Reply, Request, Returned, Scope, Set, Shared, Timer, Upload, Volume, Voucher, When};
+use oleaph_procedure::{
+    Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,
+    Journal, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Queue, Raw,
+    Refusal, Reply, Request, Returned, Scope, Set, Shared, Timer, Upload, Volume, Voucher, When,
+};
 
 struct Guest;
 
@@ -78,13 +82,18 @@ fn replied(result: Result<Vec<u8>, Error>) -> Result<Vec<u8>, Failed> {
 
 /// The integer the argument at `index` writes in decimal, or `or`.
 fn integer(call: &Call, index: usize, or: i64) -> i64 {
-    call.text(index).ok().and_then(|text| text.parse().ok()).unwrap_or(or)
+    call.text(index)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(or)
 }
 
 /// The node an argument names, `partition:number`, as nodes print.
 fn node(call: &Call, index: usize) -> Result<NodeId, Failed> {
     let text = call.text(index)?;
-    let (partition, number) = text.split_once(':').ok_or_else(|| Failed::with("no node"))?;
+    let (partition, number) = text
+        .split_once(':')
+        .ok_or_else(|| Failed::with("no node"))?;
     let parsed = partition.parse().ok().zip(number.parse().ok());
     let (partition, number) = parsed.ok_or_else(|| Failed::with("no node"))?;
     Ok(NodeId::new(partition, number))
@@ -127,7 +136,11 @@ impl Procedures for Guest {
                 let by = integer(&call, 0, 1);
                 let rest = call.args().get(1).cloned().unwrap_or_else(|| b"n".to_vec());
                 let mut update = call.update();
-                replied(update.add(&counters(), &at(&rest), by).map(|sum| sum.to_string().into_bytes()))
+                replied(
+                    update
+                        .add(&counters(), &at(&rest), by)
+                        .map(|sum| sum.to_string().into_bytes()),
+                )
             }
             // The stamina check of a game: spends the first argument from
             // the prefix's counter when enough is left, else replies -1.
@@ -135,11 +148,17 @@ impl Procedures for Guest {
                 let cost = integer(&call, 0, 0);
                 let mut update = call.update();
                 replied((|| {
-                    let left = update.get(&counters(), &at(b"n")).unwrap_or(None).unwrap_or(0);
+                    let left = update
+                        .get(&counters(), &at(b"n"))
+                        .unwrap_or(None)
+                        .unwrap_or(0);
                     if left < cost {
                         return Ok(b"-1".to_vec());
                     }
-                    Ok(update.add(&counters(), &at(b"n"), -cost)?.to_string().into_bytes())
+                    Ok(update
+                        .add(&counters(), &at(b"n"), -cost)?
+                        .to_string()
+                        .into_bytes())
                 })())
             }
             // The stamina the player the first argument names has left.
@@ -158,7 +177,10 @@ impl Procedures for Guest {
                 if left < cost {
                     return Err(Failed::with("not enough stamina"));
                 }
-                Ok(update.add(&stamina(), &player, -cost)?.to_string().into_bytes())
+                Ok(update
+                    .add(&stamina(), &player, -cost)?
+                    .to_string()
+                    .into_bytes())
             }
             // Sets the prefix's key to the first argument for as many
             // milliseconds as the second says, or users/1 outside the app's
@@ -177,7 +199,11 @@ impl Procedures for Guest {
             // Takes the prefix's key, and says what it held.
             "take" => {
                 let mut update = call.update();
-                replied(update.remove(&raw(), &at(b"")).map(Option::unwrap_or_default))
+                replied(
+                    update
+                        .remove(&raw(), &at(b""))
+                        .map(Option::unwrap_or_default),
+                )
             }
             // Writes three keys under the prefix, then lists the first two.
             "entries" => {
@@ -186,7 +212,8 @@ impl Procedures for Guest {
                     for rest in [&b"a"[..], b"b", b"c"] {
                         update.put(&raw(), &at(rest), &rest.to_vec())?;
                     }
-                    let listed = update.range(&raw(), &(Bound::Included(at(b"")), past(&prefix)), 2)?;
+                    let listed =
+                        update.range(&raw(), &(Bound::Included(at(b"")), past(&prefix)), 2)?;
                     Ok(listed
                         .into_iter()
                         .flat_map(|(key, value)| [key.into_bytes(), value])
@@ -203,7 +230,8 @@ impl Procedures for Guest {
                     for rest in &wrote {
                         update.put(&raw(), &at(rest), rest)?;
                     }
-                    let listed = update.range_back(&raw(), &(Bound::Included(at(b"")), past(&prefix)), 2)?;
+                    let listed =
+                        update.range_back(&raw(), &(Bound::Included(at(b"")), past(&prefix)), 2)?;
                     Ok(listed
                         .into_iter()
                         .flat_map(|(key, value)| [key.into_bytes(), value])
@@ -214,7 +242,10 @@ impl Procedures for Guest {
             // Does to the set of who likes the first argument what the second
             // says, with the third: what it came to, and who likes it then.
             "likes" => {
-                let (likes, who) = (Set::<String>::named("likes").of(&call.text(0)?), call.text(2)?);
+                let (likes, who) = (
+                    Set::<String>::named("likes").of(&call.text(0)?),
+                    call.text(2)?,
+                );
                 let does = call.text(1)?;
                 let mut update = call.update();
                 replied((|| {
@@ -241,7 +272,11 @@ impl Procedures for Guest {
                         (0, _) => views.take(&mut update)?,
                         (to, -1) => views.set(&mut update, &to)?,
                         (by, 0) => Some(views.add(&mut update, by)?),
-                        (to, lent) => views.set_expiring(&mut update, &to, Duration::from_millis(lent.unsigned_abs()))?,
+                        (to, lent) => views.set_expiring(
+                            &mut update,
+                            &to,
+                            Duration::from_millis(lent.unsigned_abs()),
+                        )?,
                     };
                     Ok(format!("{came:?}").into_bytes())
                 })())
@@ -264,29 +299,46 @@ impl Procedures for Guest {
                     volume.read(&update, from, &mut read)?;
                     Ok(read)
                 })());
-                if fails { Err(Failed::with("it is to fail")) } else { read }
+                if fails {
+                    Err(Failed::with("it is to fail"))
+                } else {
+                    read
+                }
             }
             // Adds what follows the first argument to a journal that keeps its
             // last four and to a queue, and takes as many from the queue as
             // that says: the journal, what was taken and how many are left.
             "records" => {
-                let (journal, queue) = (Journal::named("journal").max_len(4), Queue::named("queue"));
+                let (journal, queue) =
+                    (Journal::named("journal").max_len(4), Queue::named("queue"));
                 let limit = u32::try_from(integer(&call, 0, 0)).unwrap_or(0);
-                let said = call.args().iter().skip(1).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>();
+                let said = call
+                    .args()
+                    .iter()
+                    .skip(1)
+                    .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                    .collect::<Vec<_>>();
                 let mut update = call.update();
                 replied((|| {
                     let numbers = journal.extend(&mut update, &said)?;
                     queue.extend(&mut update, &said)?;
                     let taken = queue.pop_many(&mut update, limit)?;
                     let kept = journal.range(&update, &.., 9)?;
-                    Ok(format!("{numbers:?} {kept:?} {taken:?} {}", queue.len(&update)?).into_bytes())
+                    Ok(
+                        format!("{numbers:?} {kept:?} {taken:?} {}", queue.len(&update)?)
+                            .into_bytes(),
+                    )
                 })())
             }
             // Puts its arguments in a map of a scope and takes the first and
             // the last out, then the first two of those left: what it took.
             "ends" => {
                 let line = Scope::named("line").map::<String, ()>("ends");
-                let said = call.args().iter().map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>();
+                let said = call
+                    .args()
+                    .iter()
+                    .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                    .collect::<Vec<_>>();
                 let mut update = call.update();
                 replied((|| {
                     for each in &said {
@@ -298,8 +350,13 @@ impl Procedures for Guest {
                     let removed = update.remove_range(&line, &.., 2)?;
                     let left = update.range(&line, &.., 8)?.len();
                     let (first, last) = popped;
-                    let name = |entry: Option<(String, ())>| entry.map_or_else(|| "none".to_owned(), |(name, ())| name);
-                    Ok(format!("{} {} {same} {removed} {left}", name(first), name(last)).into_bytes())
+                    let name = |entry: Option<(String, ())>| {
+                        entry.map_or_else(|| "none".to_owned(), |(name, ())| name)
+                    };
+                    Ok(
+                        format!("{} {} {same} {removed} {left}", name(first), name(last))
+                            .into_bytes(),
+                    )
                 })())
             }
             // Puts what the second argument packs, for as long as the third
@@ -318,7 +375,11 @@ impl Procedures for Guest {
                 } else {
                     keys::put_packed(put, lent).and_then(|()| {
                         let order = keys::Order::Descending;
-                        Ok([keys::get_packed(get)?, keys::entries_packed(b"", None, 2, order)?].concat())
+                        Ok([
+                            keys::get_packed(get)?,
+                            keys::entries_packed(b"", None, 2, order)?,
+                        ]
+                        .concat())
                     })
                 };
                 Ok(answered.unwrap_or_else(|refusal| refusal.name().into()))
@@ -326,7 +387,15 @@ impl Procedures for Guest {
             // Removes what users/ holds outside the app's area.
             "clear-users" => {
                 let mut update = call.update();
-                replied(update.remove_range(&Shared::of(&raw()), &(Raw::new("users/")..Raw::new("users0")), 8).map(|removed| removed.to_string().into_bytes()))
+                replied(
+                    update
+                        .remove_range(
+                            &Shared::of(&raw()),
+                            &(Raw::new("users/")..Raw::new("users0")),
+                            8,
+                        )
+                        .map(|removed| removed.to_string().into_bytes()),
+                )
             }
             // Writes, then fails: none of its writes apply.
             "write-then-fail" => {
@@ -334,7 +403,11 @@ impl Procedures for Guest {
                 Err(Failed::with("failed on purpose"))
             }
             // Reads a key under no prefix it declares.
-            "stray" => replied(call.query().get(&raw(), &Raw::new("elsewhere")).map(|_| Vec::new())),
+            "stray" => replied(
+                call.query()
+                    .get(&raw(), &Raw::new("elsewhere"))
+                    .map(|_| Vec::new()),
+            ),
             // Moves users/1 to users/2, outside the app's area, counts
             // users/n up by 2, and answers what it moved, every value under
             // users/, and the last of them.
@@ -343,12 +416,18 @@ impl Procedures for Guest {
                 let (shared, tallied) = (Shared::of(&users), Shared::of(&tallies));
                 let mut update = call.update();
                 replied((|| {
-                    let copied = update.get(&shared, &Raw::new("users/1"))?.unwrap_or_default();
+                    let copied = update
+                        .get(&shared, &Raw::new("users/1"))?
+                        .unwrap_or_default();
                     update.put(&shared, &Raw::new("users/2"), &copied)?;
-                    let moved = update.remove(&shared, &Raw::new("users/1"))?.unwrap_or_default();
+                    let moved = update
+                        .remove(&shared, &Raw::new("users/1"))?
+                        .unwrap_or_default();
                     update.add(&tallied, &Raw::new("users/n"), 2)?;
-                    let listed = update.range(&shared, &(Raw::new("users/")..Raw::new("users0")), 8)?;
-                    let last = update.range_back(&shared, &(Raw::new("users/")..Raw::new("users0")), 1)?;
+                    let listed =
+                        update.range(&shared, &(Raw::new("users/")..Raw::new("users0")), 8)?;
+                    let last =
+                        update.range_back(&shared, &(Raw::new("users/")..Raw::new("users0")), 1)?;
                     let found = listed.into_iter().chain(last).flat_map(|(_, value)| value);
                     Ok(moved.into_iter().chain(found).collect())
                 })())
@@ -356,15 +435,23 @@ impl Procedures for Guest {
             // Makes the bucket the first argument names.
             "bucket" => {
                 let bucket = Bucket::named(call.text(0)?);
-                bucket.create(&mut call.update()).map(|()| Vec::new()).or_else(faulted)
+                bucket
+                    .create(&mut call.update())
+                    .map(|()| Vec::new())
+                    .or_else(faulted)
             }
             // Puts the third argument, as text, at the key the second names
             // in the bucket the first names, where no object is: its tag.
             "attach" => {
-                let (bucket, key, body) = (Bucket::named(call.text(0)?), call.text(1)?, call.arg(2)?.to_vec());
+                let (bucket, key, body) = (
+                    Bucket::named(call.text(0)?),
+                    call.text(1)?,
+                    call.arg(2)?.to_vec(),
+                );
                 let upload = Upload::of(body).typed("text/plain").noting("By", "guest");
                 let put = bucket.put(&mut call.update(), &key, &upload, When::Absent);
-                put.map(|object| object.etag().as_bytes().to_vec()).or_else(faulted)
+                put.map(|object| object.etag().as_bytes().to_vec())
+                    .or_else(faulted)
             }
             // The body of the object at the key the second argument names in
             // the bucket the first names, its type, size and metadata.
@@ -374,8 +461,22 @@ impl Procedures for Guest {
                 (|| {
                     let object = bucket.head(&query, &key)?;
                     let body = bucket.read(&query, &key)?;
-                    let noted: Vec<String> = object.metadata().iter().map(|(name, value)| format!("{name}={value}")).collect();
-                    Ok([body, format!(" {} {} {}", object.content_type(), object.size(), noted.join(",")).into_bytes()].concat())
+                    let noted: Vec<String> = object
+                        .metadata()
+                        .iter()
+                        .map(|(name, value)| format!("{name}={value}"))
+                        .collect();
+                    Ok([
+                        body,
+                        format!(
+                            " {} {} {}",
+                            object.content_type(),
+                            object.size(),
+                            noted.join(",")
+                        )
+                        .into_bytes(),
+                    ]
+                    .concat())
                 })()
                 .or_else(faulted)
             }
@@ -383,34 +484,56 @@ impl Procedures for Guest {
             // bucket the first names.
             "detach" => {
                 let (bucket, key) = (Bucket::named(call.text(0)?), call.text(1)?);
-                bucket.delete(&mut call.update(), &key).map(|()| Vec::new()).or_else(faulted)
+                bucket
+                    .delete(&mut call.update(), &key)
+                    .map(|()| Vec::new())
+                    .or_else(faulted)
             }
             // The keys of the bucket the first argument names, after the one
             // the second names.
             "attachments" => {
                 let (bucket, after) = (Bucket::named(call.text(0)?), call.text(1)?);
                 let listed = bucket.list(&call.query(), "", &after, 1000);
-                listed.map(|listed| listed.into_iter().map(|(key, _)| key).collect::<Vec<_>>().join(",").into_bytes()).or_else(faulted)
+                listed
+                    .map(|listed| {
+                        listed
+                            .into_iter()
+                            .map(|(key, _)| key)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                            .into_bytes()
+                    })
+                    .or_else(faulted)
             }
             // Vouches, in the bucket the first argument names, by the id the
             // second holds, to read the keys under the third until 10 s
             // from now, for the caller when it signed and for the bearer
             // otherwise.
             "vouch" => {
-                let (bucket, id, prefix) = (Bucket::named(call.text(0)?), call.arg(1)?.to_vec(), call.text(2)?);
+                let (bucket, id, prefix) = (
+                    Bucket::named(call.text(0)?),
+                    call.arg(1)?.to_vec(),
+                    call.text(2)?,
+                );
                 let mut update = call.update();
                 let voucher = Voucher::reading(prefix, update.now().saturating_add(10_000));
                 let voucher = match update.caller() {
                     Caller::Principal(principal) => voucher.held_by(&principal),
                     _ => voucher,
                 };
-                bucket.vouch(&mut update, &id, &voucher).map(|()| Vec::new()).or_else(faulted)
+                bucket
+                    .vouch(&mut update, &id, &voucher)
+                    .map(|()| Vec::new())
+                    .or_else(faulted)
             }
             // Revokes, in the bucket the first argument names, the voucher
             // whose id the second holds.
             "revoke" => {
                 let (bucket, id) = (Bucket::named(call.text(0)?), call.arg(1)?.to_vec());
-                bucket.revoke(&mut call.update(), &id).map(|()| Vec::new()).or_else(faulted)
+                bucket
+                    .revoke(&mut call.update(), &id)
+                    .map(|()| Vec::new())
+                    .or_else(faulted)
             }
             // Opens, in the bucket the first argument names, the object
             // at the key the second names to anyone for 10 s from now.
@@ -418,20 +541,28 @@ impl Procedures for Guest {
                 let (bucket, key) = (Bucket::named(call.text(0)?), call.text(1)?);
                 let mut update = call.update();
                 let until = update.now().saturating_add(10_000);
-                bucket.open(&mut update, &key, until).map(|()| Vec::new()).or_else(faulted)
+                bucket
+                    .open(&mut update, &key, until)
+                    .map(|()| Vec::new())
+                    .or_else(faulted)
             }
             // Closes, in the bucket the first argument names, the object at
             // the key the second names.
             "close" => {
                 let (bucket, key) = (Bucket::named(call.text(0)?), call.text(1)?);
-                bucket.close(&mut call.update(), &key).map(|()| Vec::new()).or_else(faulted)
+                bucket
+                    .close(&mut call.update(), &key)
+                    .map(|()| Vec::new())
+                    .or_else(faulted)
             }
             // The shard's clock.
             "now" => Ok(call.query().now().to_string().into_bytes()),
             // Who made the call.
             "caller" => Ok(match call.query().caller() {
                 Caller::Anonymous => b"anonymous".to_vec(),
-                Caller::Principal(principal) => [b"principal ".as_slice(), principal.as_bytes()].concat(),
+                Caller::Principal(principal) => {
+                    [b"principal ".as_slice(), principal.as_bytes()].concat()
+                }
                 Caller::Shard => b"shard".to_vec(),
                 _ => b"other".to_vec(),
             }),
@@ -472,7 +603,9 @@ impl Procedures for Guest {
                     Ok(Returned::Replied(bytes)) => [reply.context, b" ok ", bytes].concat(),
                     Ok(Returned::Failed(bytes)) => [reply.context, b" failed ", bytes].concat(),
                     Ok(_) => [reply.context, b" other"].concat(),
-                    Err(unanswered) => [reply.context, b" ", format!("{unanswered:?}").as_bytes()].concat(),
+                    Err(unanswered) => {
+                        [reply.context, b" ", format!("{unanswered:?}").as_bytes()].concat()
+                    }
                 };
                 let mut update = call.update();
                 replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
@@ -509,9 +642,9 @@ impl Procedures for Guest {
                 let said = [fired.context, b" rang"].concat();
                 let prefixes = call.prefixes().to_vec();
                 let mut update = call.update();
-                let put = prefixes
-                    .into_iter()
-                    .try_for_each(|prefix| update.put(&raw(), &Raw::new(prefix), &said).map(|_| ()));
+                let put = prefixes.into_iter().try_for_each(|prefix| {
+                    update.put(&raw(), &Raw::new(prefix), &said).map(|_| ())
+                });
                 replied(put.map(|()| said.clone()))
             }
             // Takes an answer: writes the status and the body, or why there
@@ -519,8 +652,17 @@ impl Procedures for Guest {
             "fetched" => {
                 let answer = Answer::of(call.args())?;
                 let said = match &answer.fetched {
-                    Ok(response) => [answer.context, b" ", response.status.to_string().as_bytes(), b" ", response.body].concat(),
-                    Err(unanswered) => [answer.context, b" ", format!("{unanswered:?}").as_bytes()].concat(),
+                    Ok(response) => [
+                        answer.context,
+                        b" ",
+                        response.status.to_string().as_bytes(),
+                        b" ",
+                        response.body,
+                    ]
+                    .concat(),
+                    Err(unanswered) => {
+                        [answer.context, b" ", format!("{unanswered:?}").as_bytes()].concat()
+                    }
                 };
                 let mut update = call.update();
                 replied(update.put(&raw(), &at(b""), &said).map(|_| said.clone()))
@@ -577,7 +719,12 @@ impl Procedures for Guest {
             // The level of the player the first argument names.
             "level" => {
                 let player = node(&call, 0)?;
-                replied(call.query().graph().property(player, LEVEL).map(|level| format!("{level:?}").into_bytes()))
+                replied(
+                    call.query()
+                        .graph()
+                        .property(player, LEVEL)
+                        .map(|level| format!("{level:?}").into_bytes()),
+                )
             }
             // How many friends the player the first argument names has, by
             // their count and by listing them.
@@ -586,23 +733,44 @@ impl Procedures for Guest {
                 let query = call.query();
                 let counted = query.graph().degree(player, FRIEND, Direction::Outgoing)?;
                 let listed = query.graph().neighbors(player, FRIEND);
-                let listed = listed.map_or_else(said, |friends| friends.len().to_string().into_bytes());
+                let listed =
+                    listed.map_or_else(said, |friends| friends.len().to_string().into_bytes());
                 Ok([counted.to_string().into_bytes(), listed].join(&b' '))
             }
             // How many friends each player the arguments name has, asked of
             // all of them at once.
             "friends-each" => {
-                let players: Vec<NodeId> = (0..call.args().len()).map(|at| node(&call, at)).collect::<Result<_, _>>()?;
-                let listed = call.query().graph().neighbors_each(&players, FRIEND, Direction::Outgoing);
+                let players: Vec<NodeId> = (0..call.args().len())
+                    .map(|at| node(&call, at))
+                    .collect::<Result<_, _>>()?;
+                let listed =
+                    call.query()
+                        .graph()
+                        .neighbors_each(&players, FRIEND, Direction::Outgoing);
                 replied(listed.map(|each| {
                     let counts: Vec<usize> = each.iter().map(Vec::len).collect();
                     format!("{counts:?}").into_bytes()
                 }))
             }
+            // How many players know each other in a row, from the first the
+            // arguments name to the second.
+            "apart" => {
+                let (a, b) = (node(&call, 0)?, node(&call, 1)?);
+                let path = call
+                    .query()
+                    .graph()
+                    .shortest_path(a, b, FRIEND, Direction::Outgoing);
+                replied(path.map(|path| format!("{:?}", path.map(|path| path.len())).into_bytes()))
+            }
             // Removes the player the first argument names.
             "retire" => {
                 let player = node(&call, 0)?;
-                replied(call.update().graph().remove_node(player).map(|()| b"gone".to_vec()))
+                replied(
+                    call.update()
+                        .graph()
+                        .remove_node(player)
+                        .map(|()| b"gone".to_vec()),
+                )
             }
             // What the graph refuses to do to the player the first argument
             // names with labels and a property that go by names, one refusal
@@ -617,9 +785,15 @@ impl Procedures for Guest {
                     graph.add_node_label(player, NodeLabel::new(NAMED)).err(),
                     graph.remove_node_label(player, NodeLabel::new(NAMED)).err(),
                     graph.add_edge(player, player, EdgeLabel::new(NAMED)).err(),
-                    graph.remove_edge(player, player, EdgeLabel::<()>::new(NAMED)).err(),
-                    graph.set_property(player, Property::<u32>::new(NAMED), 1).err(),
-                    graph.remove_property(player, Property::<u32>::new(NAMED)).err(),
+                    graph
+                        .remove_edge(player, player, EdgeLabel::<()>::new(NAMED))
+                        .err(),
+                    graph
+                        .set_property(player, Property::<u32>::new(NAMED), 1)
+                        .err(),
+                    graph
+                        .remove_property(player, Property::<u32>::new(NAMED))
+                        .err(),
                 ];
                 let lines = refused.map(|error| error.map_or_else(|| b"fine".to_vec(), said));
                 Ok(lines.join(&b"\n"[..]))
@@ -640,10 +814,14 @@ impl Procedures for Guest {
                 let mut graph = update.graph();
                 let refused = [
                     graph.set_property(gone, LEVEL, 1).err(),
-                    graph.set_property(player, Property::<u8>::new(LEVEL.id()), 1).err(),
+                    graph
+                        .set_property(player, Property::<u8>::new(LEVEL.id()), 1)
+                        .err(),
                     graph.set_property(player, Property::<()>::new(9), ()).err(),
                     graph.add_node_label(player, NodeLabel::new(u16::MAX)).err(),
-                    graph.property(player, Property::<f32>::new(LEVEL.id())).err(),
+                    graph
+                        .property(player, Property::<f32>::new(LEVEL.id()))
+                        .err(),
                     graph.edge_value(player, player, RATED).err(),
                 ];
                 let lines = refused.map(|error| error.map_or_else(|| b"fine".to_vec(), said));

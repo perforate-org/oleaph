@@ -11,7 +11,7 @@
  * `"node-not-found"`.
  */
 
-import type { Edge, EdgeOptions, NewNode, Node, NodeId, QueryParameter } from "@oleaph/data";
+import type { Edge, EdgeOptions, NewNode, Node, NodeId, Path, QueryParameter } from "@oleaph/data";
 import { asks } from "@oleaph/data/wire";
 
 import { answered } from "./gql.ts";
@@ -63,6 +63,21 @@ export function degree(id: NodeId, options: EdgeOptions = {}): number {
  */
 export function traverse(starts: readonly NodeId[], steps: readonly EdgeOptions[]): NodeId[] {
   return answered(asks.traverse(starts, steps));
+}
+
+/**
+ * One of the shortest paths from one node to another: its nodes, both ends
+ * among them, and the edges between them. `undefined` if none leads there.
+ *
+ * It takes edges of any label, along them, unless `options` say otherwise:
+ *
+ * ```ts
+ * const path = db.graph.shortestPath(alice, bob, { label: "KNOWS", direction: "both" });
+ * path?.nodes.map((node) => node.properties.name); // ["Alice", "Carol", "Bob"]
+ * ```
+ */
+export function shortestPath(from: NodeId, to: NodeId, options: EdgeOptions = {}): Path | undefined {
+  return answered(asks.shortestPath(from, to, options));
 }
 
 /**

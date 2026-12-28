@@ -271,6 +271,8 @@ export const { call, catalog } = procedures(
         followers: graph.neighbors(moss, { direction: "in" }).map(named),
         edges: graph.edges(ann).map(({ label, properties }) => [label, properties]),
         degree: graph.degree(moss, { direction: "both" }),
+        path: graph.shortestPath(ann, moss)?.nodes.map((node) => node.properties.name),
+        none: graph.shortestPath(moss, ann) === undefined,
         back: graph.traverse([ann], [{}, { direction: "in" }]).map(named),
         has: [graph.hasEdge(ann, moss, "FOLLOWS"), graph.hasEdge(moss, ann, "FOLLOWS")],
         asked: db.gql("MATCH (k:Keeper)-[:FOLLOWS]->(m) RETURN k.name AS k, m.name AS m").rows,

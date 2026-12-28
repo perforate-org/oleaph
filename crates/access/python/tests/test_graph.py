@@ -148,6 +148,14 @@ async def test_a_snapshot_sees_one_moment(node: Node, name: str) -> None:
         back = await then.traverse([d], [Step(direction="in")])
         assert sorted(back) == sorted([b, c])
         assert await graph.traverse([a], [FOLLOWS, FOLLOWS, FOLLOWS]) == [a]
+        path = await graph.shortest_path(d, b, "FOLLOWS")
+        assert path is not None
+        assert [node.id for node in path.nodes] == [d, a, b]
+        assert [edge.label for edge in path.edges] == ["FOLLOWS", "FOLLOWS"]
+        assert await then.shortest_path(d, b, "FOLLOWS") is None
+        back = await then.shortest_path(d, b, direction="both")
+        assert back is not None
+        assert [node.id for node in back.nodes] == [d, b]
 
 
 async def test_what_a_program_keeps_about_a_node_is_a_map_of_them(node: Node) -> None:

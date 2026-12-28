@@ -28,6 +28,7 @@ oleaph-codec = { workspace = true, optional = true }
 oleaph-data.workspace = true
 oleaph-gql = { workspace = true, optional = true }
 oleaph-graph = { workspace = true, optional = true }
+oleaph-paths.workspace = true
 thiserror.workspace = true
 wit-bindgen.workspace = true
 

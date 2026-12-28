@@ -67,6 +67,9 @@ await graph.edges(bob, direction="in")  # [Edge(label="FOLLOWS", from_=alice, ..
 # Two hops from Alice.
 await graph.traverse([alice], [Step("FOLLOWS"), Step("FOLLOWS")])
 
+# Through whom Alice reaches Bob: a Path of nodes and edges, or None.
+await graph.shortest_path(alice, bob, "FOLLOWS")
+
 # Reads that agree with each other.
 now = graph.snapshot()
 await now.get_node(alice), await now.degree(alice)

@@ -186,6 +186,7 @@ app.get("/following/:name", (c) => {
   const market = db.graph.addNode({ labels: ["Market"], properties: { name: "Moss" } });
   db.graph.addEdge(me, market, "FOLLOWS", { since: 2026n });
   db.graph.neighbors(me, { label: "FOLLOWS" }); // [market]
+  db.graph.shortestPath(me, market)?.nodes.length; // 2
   ```
 
 - Dates, times and durations are JavaScript's own `Temporal`, as

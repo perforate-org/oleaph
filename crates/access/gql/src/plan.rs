@@ -212,6 +212,31 @@ pub(crate) enum Reach {
     One,
     /// Any walk of so many edges.
     Many(Walks),
+    /// The shortest of the walks that each two vertices have between them.
+    Shortest(Walks, Chosen),
+}
+
+impl Reach {
+    /// What it says of walks, if it takes some.
+    pub(crate) const fn walks(&self) -> Option<&Walks> {
+        match self {
+            Self::One => None,
+            Self::Many(walks) | Self::Shortest(walks, _) => Some(walks),
+        }
+    }
+}
+
+/// Which of the walks between two vertices are kept, the shortest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chosen {
+    /// The shortest, one of them if several are as short.
+    One,
+    /// All that are as short as the shortest.
+    All,
+    /// So many.
+    First(usize),
+    /// All that are as short as one of so many lengths.
+    Lengths(usize),
 }
 
 /// The walks a hop takes, and where a row keeps what is known of one.
@@ -736,7 +761,7 @@ impl Step {
             | Self::Page(hop, ..) => {
                 let mut places = vec![hop.from, landed(hop.to)];
                 places.extend(hop.edge.map(landed));
-                if let Reach::Many(walks) = &hop.reach {
+                if let Some(walks) = hop.reach.walks() {
                     places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
                 }
                 if let Self::Page(.., paging) = self {
@@ -798,7 +823,8 @@ mod tests {
     use super::change::Drawing;
 
     use super::{
-        Around, Beside, Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unmatched,
+        Along, Around, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Reach,
+        Repeats, Slot, Step, Taken, Unmatched, Walks,
     };
 
     /// What makes a step of the steps of its two parts.
@@ -856,6 +882,31 @@ mod tests {
             assert!(of([Vec::new(), drawing()]).draws());
             assert!(!of([Vec::new(), Vec::new()]).draws());
         }
+    }
+
+    #[test]
+    fn the_places_of_a_hop_are_those_of_its_walks_too() {
+        let walks = Walks {
+            least: 0,
+            most: None,
+            edges: Repeats::Dropped,
+            near: Some(Slot(2)),
+            far: Some(Slot(3)),
+            walk: Some(Slot(4)),
+        };
+        let hop = |reach| Hop {
+            from: Slot(0),
+            to: Landing::Meet(Slot(1)),
+            edge: None,
+            along: Along::Out,
+            taken: Taken::None,
+            reach,
+            closing: Vec::new(),
+        };
+        let places = |reach| Step::Hop(hop(reach)).places().len();
+        assert_eq!(places(Reach::One), 2);
+        assert_eq!(places(Reach::Many(walks.clone())), 5);
+        assert_eq!(places(Reach::Shortest(walks, Chosen::One)), 5);
     }
 
     #[test]

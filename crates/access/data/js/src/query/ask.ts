@@ -53,6 +53,7 @@ const Tag = {
   linked: 12,
   follow: 13,
   sql: 14,
+  shortest: 15,
 } as const;
 
 const asking = (what: keyof typeof Tag): Writer => new Writer().byte(Tag[what]);
@@ -168,4 +169,10 @@ export function traverse(
 ): Ask<NodeId[]> {
   const asked = many(many(asking("follow"), starts, putNode), steps, putHop);
   return ask(asked, (result) => result.as({ reached: t.nodeId }).map((row) => row.reached));
+}
+
+/** One of the shortest paths from one node to another, `undefined` if there is none. */
+export function shortestPath(from: NodeId, to: NodeId, options: EdgeOptions): Ask<t.Path | undefined> {
+  const asked = putHop(asking("shortest").node(from).node(to), options);
+  return ask(asked, (result) => result.as({ path: t.path })[0]?.path);
 }
