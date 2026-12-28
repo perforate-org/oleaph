@@ -117,3 +117,36 @@ impl Posts {
         waited.collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_consensus::NodeId;
+
+    use super::Posts;
+    use crate::committee::Endorsement;
+    use crate::dag::Config;
+    use crate::dag::member::consents::Consents;
+    use crate::fixture::{DOMAIN, change_to, key, vouchers};
+    use crate::order::Order;
+
+    /// Node 2's endorsement of a change that starts `epoch`.
+    fn endorsed(epoch: u64) -> Vec<u8> {
+        let change = change_to(epoch, &[1, 2, 3]).change().clone();
+        let by = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), &change);
+        Order::Endorse(change, by).encode()
+    }
+
+    #[test]
+    fn only_what_a_height_would_hold_is_taken_and_from_whose_it_is() {
+        let config = Config::new(NodeId::new(1), key(1), vouchers());
+        let consents = Consents::default();
+        let mut posts = Posts::default();
+        let mut hears = |from, sent: &[u8]| {
+            let took = posts.hear(NodeId::new(from), sent, consents.of(&config));
+            (took, posts.is_empty())
+        };
+        assert_eq!(hears(2, &endorsed(2)), (false, true), "of a later epoch");
+        assert_eq!(hears(3, &endorsed(1)), (false, true), "another's");
+        assert_eq!(hears(2, &endorsed(1)), (true, false));
+    }
+}

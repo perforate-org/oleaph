@@ -720,4 +720,13 @@ mod tests {
             prop_assert_eq!(&game, &all);
         }
     }
+
+    #[test]
+    fn what_a_block_carries_past_the_lanes_goes_to_the_others_once() {
+        let mut lanes = Lanes::default();
+        let batch = Batch::fill(&mut [command(1, PART)].into());
+        lanes.send(&batch);
+        assert_eq!(lanes.seal(), batch.sections());
+        assert_eq!(lanes.seal(), []);
+    }
 }
