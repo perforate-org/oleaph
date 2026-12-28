@@ -18,6 +18,7 @@ declare module "oleaph:db/keys@0.1.0" {
     end: Uint8Array | undefined,
     limit: number,
   ): Array<[Uint8Array, Uint8Array]>;
+  export function removeEntries(start: Uint8Array, end: Uint8Array | undefined, limit: number): number;
 }
 
 declare module "oleaph:db/shared@0.1.0" {
@@ -36,6 +37,7 @@ declare module "oleaph:db/shared@0.1.0" {
     end: Uint8Array | undefined,
     limit: number,
   ): Array<[Uint8Array, Uint8Array]>;
+  export function removeEntries(start: Uint8Array, end: Uint8Array | undefined, limit: number): number;
 }
 
 declare module "oleaph:db/search@0.1.0" {

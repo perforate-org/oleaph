@@ -44,6 +44,8 @@ interface keys {
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
   /// The last `limit` keys of those `entries` lists, the last one first.
   entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+  /// Removes the entries that `entries` lists: how many there were.
+  remove-entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<u32, refusal>;
 }
 
 /// The keys outside an app's area a call of it declares, named as they
@@ -79,6 +81,8 @@ interface shared {
   entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
   /// The last `limit` keys of those `entries` lists, the last one first.
   entries-back: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<list<tuple<list<u8>, list<u8>>>, refusal>;
+  /// Removes the entries that `entries` lists: how many there were.
+  remove-entries: func(start: list<u8>, end: option<list<u8>>, limit: u32) -> result<u32, refusal>;
 }
 
 /// The space's graph: nodes, and labeled edges between them, under the

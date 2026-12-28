@@ -15,7 +15,7 @@ import * as outcallsHost from "oleaph:db/outcalls@0.1.0";
 import * as keysHost from "oleaph:db/keys@0.1.0";
 import * as sharedHost from "oleaph:db/shared@0.1.0";
 
-import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
+import { type Bounds, type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
 import { hosted } from "./build.ts";
 import { asking } from "./refused.ts";
 import type { Said } from "./socket.ts";
@@ -139,6 +139,52 @@ export function range<K, V>(map: Placed<K, V>, options: RangeOptions<K> = {}): A
     options.reverse ? keys.entriesBack(start, end, limit) : keys.entries(start, end, limit),
   );
   return entries.map(([key, value]) => [typed.readKey(key), typed.value.fromBytes(value)]);
+}
+
+/** The entry of `map` whose key is the first, if it has any. */
+export function first<K, V>(map: Placed<K, V>): [K, V] | undefined {
+  return range(map, { limit: 1 })[0];
+}
+
+/** The entry of `map` whose key is the last, if it has any. */
+export function last<K, V>(map: Placed<K, V>): [K, V] | undefined {
+  return range(map, { reverse: true, limit: 1 })[0];
+}
+
+/** `entry` of `map`, once it is deleted. */
+function popped<K, V>(map: Placed<K, V>, entry: [K, V] | undefined): [K, V] | undefined {
+  if (entry !== undefined) {
+    remove(map, entry[0]);
+  }
+  return entry;
+}
+
+/** Deletes the entry of `map` whose key is the first: what it was, if there was any. */
+export function popFirst<K, V>(map: Placed<K, V>): [K, V] | undefined {
+  return popped(map, first(map));
+}
+
+/** Deletes the entry of `map` whose key is the last: what it was, if there was any. */
+export function popLast<K, V>(map: Placed<K, V>): [K, V] | undefined {
+  return popped(map, last(map));
+}
+
+/**
+ * Deletes the entries of `map` that `options` ask for, the first `limit` in key
+ * order, or all: how many there were.
+ *
+ * ```ts
+ * db.deleteRange(messages, { prefix: [room] }); // all of a room
+ * ```
+ */
+export function deleteRange<K, V>(
+  map: Placed<K, V>,
+  options: Bounds<K> & { readonly limit?: number } = {} as Bounds<K>,
+): number {
+  const [typed, keys] = place(map);
+  const limit = Math.min(readLimit(options) ?? MOST_ENTRIES, MOST_ENTRIES);
+  const span = typed.span(options);
+  return span === undefined ? 0 : asking(() => keys.removeEntries(span.start, span.end, limit));
 }
 
 /** The moment the call runs at, in milliseconds since the Unix epoch. */

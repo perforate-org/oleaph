@@ -4,7 +4,7 @@
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Shared, Timer, Upload, Voucher, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Scope, Set, Shared, Timer, Upload, Voucher, When};
 
 struct Guest;
 
@@ -209,6 +209,66 @@ impl Procedures for Guest {
                         .flatten()
                         .collect())
                 })())
+            }
+            // Does to the set of who likes the first argument what the second
+            // says, with the third: what it came to, and who likes it then.
+            "likes" => {
+                let (likes, who) = (Set::<String>::named("likes").of(&call.text(0)?), call.text(2)?);
+                let does = call.text(1)?;
+                let mut update = call.update();
+                replied((|| {
+                    let came = match does.as_str() {
+                        "insert" => likes.insert(&mut update, &who)?,
+                        "remove" => likes.remove(&mut update, &who)?,
+                        _ => likes.contains(&update, &who)?,
+                    };
+                    let first = likes.range(&update, &.., 2)?.join(",");
+                    let last = likes.range_back(&update, &.., 2)?.join(",");
+                    Ok(format!("{came} {first} {last}").into_bytes())
+                })())
+            }
+            // What the views of the page the first argument names come to, set
+            // to the second for as many milliseconds as the third says, or
+            // added to, or taken.
+            "views" => {
+                let views = Cell::<i64>::named("views").of(&call.text(0)?);
+                let (to, lent) = (integer(&call, 1, -1), integer(&call, 2, 0));
+                let mut update = call.update();
+                replied((|| {
+                    let came = match (to, lent) {
+                        (-1, _) => views.get(&update)?,
+                        (0, _) => views.take(&mut update)?,
+                        (to, -1) => views.set(&mut update, &to)?,
+                        (by, 0) => Some(views.add(&mut update, by)?),
+                        (to, lent) => views.set_expiring(&mut update, &to, Duration::from_millis(lent.unsigned_abs()))?,
+                    };
+                    Ok(format!("{came:?}").into_bytes())
+                })())
+            }
+            // Puts its arguments in a map of a scope and takes the first and
+            // the last out, then the first two of those left: what it took.
+            "ends" => {
+                let line = Scope::named("line").map::<String, ()>("ends");
+                let said = call.args().iter().map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>();
+                let mut update = call.update();
+                replied((|| {
+                    for each in &said {
+                        update.put(&line, each, &())?;
+                    }
+                    let seen = (update.first(&line)?, update.last(&line)?);
+                    let popped = (update.pop_first(&line)?, update.pop_last(&line)?);
+                    let same = seen == popped;
+                    let removed = update.remove_range(&line, &.., 2)?;
+                    let left = update.range(&line, &.., 8)?.len();
+                    let (first, last) = popped;
+                    let name = |entry: Option<(String, ())>| entry.map_or_else(|| "none".to_owned(), |(name, ())| name);
+                    Ok(format!("{} {} {same} {removed} {left}", name(first), name(last)).into_bytes())
+                })())
+            }
+            // Removes what users/ holds outside the app's area.
+            "clear-users" => {
+                let mut update = call.update();
+                replied(update.remove_range(&Shared::of(&raw()), &(Raw::new("users/")..Raw::new("users0")), 8).map(|removed| removed.to_string().into_bytes()))
             }
             // Writes, then fails: none of its writes apply.
             "write-then-fail" => {

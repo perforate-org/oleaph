@@ -23,6 +23,7 @@ In a command, `…` stands for the options that you already start the node with.
 | Page | About |
 | --- | --- |
 | [Oleaph Apps](apps.md) | backends that run inside the database |
+| [What an app keeps](app-data.md) | maps, sets, cells and types of your own, and testing them |
 | [Oleaph Daemons](daemons.md) | bots and other programs that stay up |
 | [Oleaph Storage](storage.md) | files over the S3 protocol |
 | [Oleaph Search](search-engine.md) | a search engine for JSON documents, on its own |
