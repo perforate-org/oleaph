@@ -78,6 +78,18 @@ impl Lending {
     }
 
     /// The state the member settled on.
+    pub(in crate::dag::member) fn whole(&self) -> Option<&Whole> {
+        self.offered.as_ref().map(Offered::whole)
+    }
+
+    /// What shows that state to others, if it is one after the height `began`.
+    pub(in crate::dag::member) fn shown_after(&self, began: Option<Height>) -> Option<Message> {
+        let offered = self.offered.as_ref()?;
+        (began < Some(offered.whole.height())).then(|| offered.shown.clone())
+    }
+
+    /// The state the member settled on, with what shows it.
+    #[cfg(test)]
     pub(in crate::dag::member) const fn offered(&self) -> Option<&Offered> {
         self.offered.as_ref()
     }

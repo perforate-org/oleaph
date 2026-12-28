@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
-use oleaph_field::{FieldError, Written};
+use oleaph_field::{FieldError, Fields, Written};
 
 use super::label::{key_of, label};
 use super::{Fielded, Gathered, Gathering, StateLeaves, digest};
@@ -137,7 +137,9 @@ impl Mending {
             self.follows(first)?;
         }
         let is_sorted = set.is_sorted_by(|(one, _), (next, _)| one < next);
-        is_sorted.then_some(set).ok_or(FieldError::Order.into())
+        is_sorted
+            .then_some(set)
+            .ok_or_else(|| FieldError::Order.into())
     }
 
     /// Has the keys of `set` hold what it says, but for those that are the
@@ -150,7 +152,7 @@ impl Mending {
         self.after = set
             .last()
             .map(|(last, _)| last.clone())
-            .or(self.after.take());
+            .or_else(|| self.after.take());
         for (_, (key, versions)) in (0..).zip(set).filter(|(at, _)| !same.contains(at)) {
             self.written
                 .push((label(&key), digest(&(&versions).into())));
@@ -224,10 +226,17 @@ impl Mending {
         self.keys.install(gathered)
     }
 
-    /// The keys so far.
+    /// The fields of the keys so far: see [`Fielded::fields`].
     #[must_use]
-    pub const fn keys(&self) -> &Fielded {
-        &self.keys
+    pub fn fields(&self) -> Option<&Fields> {
+        self.keys.fields()
+    }
+
+    /// What a tree over the keys so far goes by to name the files `gathered`:
+    /// see [`Fielded::since`].
+    #[must_use]
+    pub fn since(&self, gathered: &Gathered) -> Option<(&Fields, Vec<Written>)> {
+        self.keys.since(gathered)
     }
 
     /// Takes out the keys after the last part: those of the state are the

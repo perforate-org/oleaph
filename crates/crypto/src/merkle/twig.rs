@@ -386,10 +386,11 @@ mod tests {
                 prop_assert_eq!(grown(&leaves[of.clone()]).unwrap().hash(), *hash);
             }
             let mut all = Vec::new();
-            let mut pending = vec![0..leaves.len()];
+            let mut pending: Vec<_> = std::iter::once(0..leaves.len()).collect();
             while let Some(run) = pending.pop() {
                 if let Some(left) = crate::merkle::parting(&leaves[run.clone()], |(key, _)| key) {
-                    pending.extend([run.start..run.start + left, run.start + left..run.end]);
+                    let middle = run.start.saturating_add(left);
+                    pending.extend([run.start..middle, middle..run.end]);
                 }
                 if run.len() <= most {
                     all.push(run);

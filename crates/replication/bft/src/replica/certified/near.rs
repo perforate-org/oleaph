@@ -24,8 +24,9 @@ pub(crate) struct Near {
     twigs: BTreeMap<Digest, Range<usize>>,
 }
 
-/// Whether anything goes between a part of the state and the part before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Whether anything goes between a part of the state and the part before it:
+/// of several parts, the last of what each says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Between {
     /// The member that takes the state has no key after the last of the part
     /// before, up to the last of this one, that is not in this one.

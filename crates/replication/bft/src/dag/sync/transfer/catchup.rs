@@ -127,14 +127,14 @@ impl Keys {
     /// before, or else wants it.
     fn want(&mut self, way: Path, twig: Twig, own: &impl Owns) {
         if own.holds(&twig) {
-            let own = Found::Own(twig, Between::Unsought);
-            let _new = self.found.insert(way, own);
+            let found = Found::Own(twig, Between::Unsought);
+            let _new = self.found.insert(way, found);
         } else if let Some(taken) = self.spare.take(&twig) {
             let (twigs, leaves): (Vec<_>, Vec<_>) = taken.into_iter().unzip();
             let ways = below(&twigs);
             for ((part, held), on) in twigs.into_iter().zip(leaves).zip(&ways) {
-                let taken = Found::Taken(part, held, Between::Unsought);
-                let _new = self.found.insert(way.then(on), taken);
+                let found = Found::Taken(part, held, Between::Unsought);
+                let _new = self.found.insert(way.then(on), found);
             }
         } else {
             let hash = twig.hash();
@@ -184,6 +184,14 @@ impl Keys {
         }
     }
 
+    /// Has what it says `own` has be what that has now.
+    fn settle(&mut self, own: &impl Owns) {
+        self.follow(own);
+        if self.by.is_none() {
+            self.check(own);
+        }
+    }
+
     /// Takes in `portions`, if they make the one wanted at `way`, of which
     /// `own` has some. Says whether they do.
     fn portions(&mut self, way: &Path, portions: Vec<Portion>, own: &impl Owns) -> bool {
@@ -206,18 +214,12 @@ impl Keys {
         for ((twig, leaves), below) in pieces.into_iter().zip(&below(&twigs)) {
             let way = way.then(below);
             let last = twig.last().to_vec();
-            let between = |is_in: &dyn Fn(&[u8]) -> bool| {
-                let known = near.as_ref().zip(before.as_deref());
-                known.map_or(Between::Unsought, |(near, before)| {
-                    near.between(before, &last, is_in)
-                })
+            let between = |is_in: &dyn Fn(&[u8]) -> bool| match (&near, &before) {
+                (Some(near), Some(before)) => near.between(before, &last, is_in),
+                (None, _) | (_, None) => Between::Unsought,
             };
             let found = if let Some(leaves) = leaves {
-                let has = |label: &[u8]| {
-                    let at = leaves.binary_search_by(|(held, _)| held.as_slice().cmp(label));
-                    at.is_ok()
-                };
-                let between = between(&has);
+                let between = between(&|label| names(&leaves, label));
                 Found::Taken(twig, self.spare.spool.keep(leaves), between)
             } else if near.as_ref().is_some_and(|near| near.holds(&twig)) {
                 let between = between(&|label| label >= twig.first());
@@ -264,6 +266,12 @@ impl Keys {
         self.spare.held.extend(taken);
         self.spare
     }
+}
+
+/// Whether one of `leaves`, which are in order, has the label `label`.
+fn names(leaves: &StateLeaves, label: &[u8]) -> bool {
+    let at = leaves.binary_search_by(|(held, _)| held.as_slice().cmp(label));
+    at.is_ok()
 }
 
 /// The way to each of `twigs`, side by side, from the top of the subtree they
@@ -511,10 +519,7 @@ impl<C> Catchup<C> {
         if self.parts().next().is_some() {
             return Err(Box::new(self));
         }
-        self.keys.follow(own);
-        if self.keys.by.is_none() {
-            self.keys.check(own);
-        }
+        self.keys.settle(own);
         if self.parts().next().is_some() {
             return Err(Box::new(self));
         }
@@ -1032,7 +1037,7 @@ mod tests {
             for (index, chunk) in (0..).zip(Framed::read(encoded.framed()).unwrap().chunks()) {
                 prop_assert!(catchup.chunk(state.height(), index, chunk.to_vec()));
             }
-            let (mut came, mut answers) = (0, 0);
+            let (mut came, mut answers) = (0_usize, 0_usize);
             let mut later = later;
             let haul = loop {
                 let asks = catchup.asks(&[NodeId::new(1)], &behind);
@@ -1040,15 +1045,16 @@ mod tests {
                     if answers == turn && let Some(writes) = later.take() {
                         apply(&mut behind, &writes);
                     }
-                    answers += 1;
+                    answers = answers.saturating_add(1);
                     let Part::Keys(way, tips) = part else {
                         panic!("it has the rest");
                     };
                     let portions = larder.help(&way, &tips).unwrap().unwrap();
-                    came += portions.iter().map(|portion| match portion {
+                    let sent = portions.iter().map(|portion| match portion {
                         Portion::Twig(_) => 0,
                         Portion::Leaves(leaves) => leaves.len(),
-                    }).sum::<usize>();
+                    });
+                    came = came.saturating_add(sent.sum());
                     let _taken = catchup.portions((state.height(), way), portions, &behind);
                 }
                 catchup = match catchup.finish(&behind) {
@@ -1057,7 +1063,8 @@ mod tests {
                 };
                 prop_assert!(answers < 100, "it comes to an end");
             };
-            prop_assert!(came <= (theirs.len() + own.len()) * 6 + 12, "{came}");
+            let differ = theirs.len().saturating_add(own.len());
+            prop_assert!(came <= differ.saturating_mul(6).saturating_add(12), "{came}");
             let _kept = behind.leap(state, &haul).unwrap();
             prop_assert_eq!(behind.state().kv(), whole.state().kv());
             prop_assert_eq!(behind.attested(), behind.afresh());

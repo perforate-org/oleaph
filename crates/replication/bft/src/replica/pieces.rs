@@ -379,7 +379,7 @@ impl Room {
     /// Whether it is worth looking for smaller parts to fill it with: what is
     /// left out is in the more subtrees, each to be asked for, the closer it
     /// is filled.
-    fn is_much(self) -> bool {
+    const fn is_much(self) -> bool {
         match self {
             Self::All => true,
             Self::Some(room) => room > LOAD.div_euclid(2),

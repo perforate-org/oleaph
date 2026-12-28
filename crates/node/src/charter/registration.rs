@@ -96,7 +96,7 @@
 //!   committee's 75th percentile by more than `margin %`, and has
 //!   plainly stopped after `stop turns` missed in a row. A word after
 //!   those, if any, is how large a shard grows before its committee splits
-//!   it, a count and a unit such as `128MiB`, which it is unless given; and
+//!   it, a count and a unit such as `1GiB`, which it is unless given; and
 //!   one after that how long a committee goes on under the same keys, such
 //!   as `7d`, which it is unless given. It needs a
 //!   quorum of the registry's committee of today, whose `vouch` lines
