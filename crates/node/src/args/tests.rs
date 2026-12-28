@@ -1,5 +1,3 @@
-mod documented;
-
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;

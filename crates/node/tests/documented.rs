@@ -1,11 +1,15 @@
 //! What the pages for users say of the command line and of the console, held
 //! to what the program takes.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test code: a failure should panic with context"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The page that lists every command and option.
-const PAGE: &str = include_str!("../../../../../docs/commands.md");
+const PAGE: &str = include_str!("../../../docs/commands.md");
 
 /// The words that `page` has in backticks, or in blocks of code.
 fn words(page: &str) -> Vec<&str> {
