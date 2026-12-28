@@ -34,7 +34,7 @@ pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
 pub(crate) use self::states::Snapshot;
 pub(crate) use self::states::{Depot, Haul, States, Whole, annals, start};
-pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
+pub use self::terms::{Amendment, AmendmentCertificate, Granted, Heir, Peers, Setting, Terms};
 
 mod annals;
 mod certified;

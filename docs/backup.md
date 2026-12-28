@@ -121,8 +121,43 @@ The members of a committee each keep an archive of their own. A restore starts a
 
 Shards that [spaces share](shared-shards.md) are taken out one by one. For one that was started with
 `like`, and so has no charter, pass the charter of the shard beside it, and `--shard <id>`. It works
-for any moment at which that shard already knew the other. A directory does not yet lead clients to
-a shard that was restored: the spaces in it have to be opened anew.
+for any moment at which that shard already knew the other. How the spaces go on there is
+[below](#replace-a-shared-shard).
 
 If the space had split and one member's archive does not cover all of it, pass the archives of
 several. The [registry](bft.md#the-registry) cannot be restored; start with an empty one.
+
+### Replace a shared shard
+
+When a [shared shard](shared-shards.md) lost too many members to go on, its spaces can go on in
+another that is started from the archive. The directory leads them there once more than two thirds of
+its operators signed for it. Clients need no change, and the owners of the spaces do nothing. Here
+shard 91 is gone, 93 takes its place, and 90 is the directory.
+
+1. Make sure that no member of shard 91 runs any more. Clients that were led there before would still
+   write to it, and those writes would be lost.
+2. Take the state out of the archive, compare the hash, and start the new shard, as above. Its
+   charter needs the `shared` line of shard 91, with the same directory.
+3. Have the committee of shard 93 accept the directory's `vouchers`, and run `tenant 90 stand 93`, as
+   for [any shared shard](shared-shards.md#set-it-up). Do not `share` it.
+4. Write a file for `amend` with a `replace` line. `vouchers` on a node of shard 93 prints the
+   `<domain>`: it is the last word of the line `peer 93 …`.
+
+   ```text
+   shard 90
+   serial 4
+   replace 91 93 <domain>
+   ```
+
+5. Each operator of the directory checks that the charter of shard 93 has the hash that their own
+   `oleaph rewind` prints, or the one that an operator of shard 91 whom they trust tells them.
+   Then they run `consent` on the file. Add the lines that it prints, and run `amend`.
+
+The directory's nodes do the rest within a minute or so. `tenants 90` lists where each space is:
+
+- A space that was on shard 91 is as it was at the moment you chose. What was written later is lost.
+- One that was opened later is there, but empty.
+- One that had moved to shard 91 later is `lost`. Its owner can erase it and open it again.
+- One that had left is untouched, and its old copy on shard 93 is deleted.
+
+A replacement cannot be taken back, and the id 91 cannot be used again.

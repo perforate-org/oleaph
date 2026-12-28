@@ -8,13 +8,17 @@ use super::super::fixture::{heirs, voted};
 use super::*;
 
 /// Asks the committee of `beside` for `shard`, for `purpose`.
-fn found(directory: &mut Side, (beside, shard): (ShardId, ShardId), purpose: Purpose) -> Settled {
+pub(super) fn found(
+    directory: &mut Side,
+    (beside, shard): (ShardId, ShardId),
+    purpose: Purpose,
+) -> Settled {
     let ask = Ask::Found(beside, shard, purpose);
     directory.settle(&steward(), ask.to_bytes().unwrap(), None)
 }
 
 /// `shard` beside `EAST`, as asked in `round`, in the hands of its members.
-fn founded(shard: ShardId, round: u64) -> Founding {
+pub(super) fn founded(shard: ShardId, round: u64) -> Founding {
     Founding::new((shard, EAST), round, heirs(&committee(&MEMBERS)))
 }
 
@@ -34,7 +38,7 @@ fn bear(directory: &mut Side, founding: &Founding, signers: &[u64]) -> Settled {
 
 /// A shard `NORTH` under the committee that `founding` hands it to, which
 /// follows the directory.
-fn born(directory: &mut Side, founding: &Founding) -> Vouchers {
+pub(super) fn born(directory: &mut Side, founding: &Founding) -> Vouchers {
     done(&bear(directory, founding, &MEMBERS[1..]));
     stands(directory, founding.shard())
         .unwrap()

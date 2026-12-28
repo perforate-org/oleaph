@@ -7,7 +7,7 @@
 //! ran.
 
 use std::io::{self, Write};
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
@@ -38,16 +38,29 @@ pub enum Errand {
     /// To drop all it holds of this tenant.
     Erase(Tenant),
     /// To give this tenant to the other shard of the move: to let no one
-    /// write to it any more, and keep it as it is.
+    /// write to it any more, and keep it as it is. One that it gives by that
+    /// move already goes to this shard, in place of another.
     Give(Tenant, Move),
     /// To hold this tenant once all of it came from the other shard of the
-    /// move.
+    /// move, unless that move brought it already. What the shard has of it by
+    /// another move is older, and goes first.
     Expect(Tenant, Move),
 }
 
 impl Errand {
     /// The key a shard holds how many errands it ran under.
     pub const COUNT: &[u8] = ERRANDS_RAN;
+
+    /// The space it is about.
+    #[must_use]
+    pub const fn tenant(&self) -> Tenant {
+        match self {
+            Self::Open(tenant, _)
+            | Self::Erase(tenant)
+            | Self::Give(tenant, _)
+            | Self::Expect(tenant, _) => *tenant,
+        }
+    }
 
     /// How many errands the shard whose state is `kv` ran.
     ///
@@ -92,9 +105,10 @@ impl Errand {
     /// The next step on `kv` of this errand, the shard's next.
     ///
     /// One step opens a space, gives it away, or expects it: how far it
-    /// came by then holds up no other errand. Erasing one takes as many as its keys
-    /// need: the first drops its record, so that no one writes to it any
-    /// more, and the last counts the errand as run. An errand that finds
+    /// came by then holds up no other errand. Erasing one, or what is there of
+    /// one to expect, takes as many as its keys need: the first drops its
+    /// record, so that no one writes to it any more, and the last counts the
+    /// errand as run. An errand that finds
     /// its work done is only counted, so that those after it go on.
     ///
     /// # Errors
@@ -109,14 +123,14 @@ impl Errand {
         let batch = match self {
             Self::Open(tenant, tenancy) => ran(opened(kv, *tenant, tenancy)?),
             Self::Give(tenant, to) => ran(given(kv, *tenant, *to)?),
-            Self::Expect(tenant, by) => ran(expected(kv, *tenant, *by)?),
-            Self::Erase(tenant) => {
-                let batch = erased(kv, *tenant)?;
-                let is_last = batch.ops().len() < MOST_ERASED;
-                let batch = Roll::ENDED.without(kv, *tenant, batch)?;
-                let batch = Roll::LEAVING.without(kv, *tenant, batch)?;
-                if is_last { ran(batch) } else { batch }
-            }
+            Self::Expect(tenant, by) => match expected(kv, *tenant, *by)? {
+                ControlFlow::Continue(some) => some,
+                ControlFlow::Break(all) => ran(all),
+            },
+            Self::Erase(tenant) => match erased(kv, *tenant)? {
+                ControlFlow::Continue(some) => some,
+                ControlFlow::Break(all) => ran(all),
+            },
         };
         Ok(Command::Kv(batch))
     }
@@ -188,8 +202,9 @@ fn opened(
     Ok(batch.put(tenant.fence(), Vec::new()))
 }
 
-/// What has `tenant` begin to leave `kv` by the move `to`; nothing if it is
-/// not there, or leaves already.
+/// What has `tenant` begin to leave `kv` by the move `to`, or go on to leave
+/// it for another shard than it did by that move; nothing if it is not there,
+/// or leaves by another.
 fn given(kv: &FieldedState, tenant: Tenant, to: Move) -> Result<WriteBatch, Undone<Disallowed>> {
     let batch = WriteBatch::new();
     match Residence::of(kv, tenant)? {
@@ -197,40 +212,73 @@ fn given(kv: &FieldedState, tenant: Tenant, to: Move) -> Result<WriteBatch, Undo
             let batch = Roll::LEAVING.with(kv, tenant, batch)?;
             Residence::Leaving(Leaving::new(to), tenancy).put(tenant, batch)
         }
+        Some(Residence::Leaving(leaving, tenancy)) if leaving.to().number() == to.number() => {
+            Residence::Leaving(leaving.on_to(to), tenancy).put(tenant, batch)
+        }
+        Some(Residence::Given(by, tenancy)) if by.number() == to.number() => {
+            Residence::Given(to, tenancy).put(tenant, batch)
+        }
         _ => Ok(batch),
     }
 }
 
-/// What has `kv` expect `tenant` by the move `by`; nothing if it has a
-/// record of it.
-fn expected(kv: &FieldedState, tenant: Tenant, by: Move) -> Result<WriteBatch, Undone<Disallowed>> {
-    match Residence::of(kv, tenant)? {
-        Some(_) => Ok(WriteBatch::new()),
-        None => residence::expect(kv, tenant, by),
+/// What a step of an errand does that may take several: the last, or one that
+/// others go on from.
+type Step = ControlFlow<WriteBatch, WriteBatch>;
+
+/// What has `kv` expect `tenant` by the move `by`, once all it holds of it
+/// is erased; nothing if it does, or that move brought it.
+fn expected(kv: &FieldedState, tenant: Tenant, by: Move) -> Result<Step, Undone<Disallowed>> {
+    let is_known = match Residence::of(kv, tenant)? {
+        Some(Residence::Here { since, .. }) => since == by.number(),
+        Some(Residence::Awaited(awaited)) => awaited.by() == by,
+        Some(Residence::Leaving(..) | Residence::Given(..)) | None => false,
+    };
+    if is_known {
+        return Ok(ControlFlow::Break(WriteBatch::new()));
     }
+    Ok(match erased(kv, tenant)? {
+        ControlFlow::Break(all) => ControlFlow::Break(residence::expect(kv, (tenant, by), all)?),
+        some @ ControlFlow::Continue(_) => some,
+    })
 }
 
 /// What erases the first of what `kv` holds of `tenant`: its record comes
 /// first.
-fn erased(kv: &FieldedState, tenant: Tenant) -> Result<WriteBatch, Undone<Disallowed>> {
+fn erased(kv: &FieldedState, tenant: Tenant) -> Result<Step, Undone<Disallowed>> {
     let (record, end) = (tenant.record(), tenant.end());
-    let held = kv.range(Bound::Included(&record), end.bound());
-    held.take(MOST_ERASED)
-        .try_fold(WriteBatch::new(), |batch, entry| {
-            let (key, _value) = entry.faulty()?;
-            Ok(batch.delete(key))
-        })
+    let mut batch = WriteBatch::new();
+    for entry in kv
+        .range(Bound::Included(&record), end.bound())
+        .take(MOST_ERASED)
+    {
+        let (key, _value) = entry.faulty()?;
+        batch = batch.delete(key);
+    }
+    let is_last = batch.ops().len() < MOST_ERASED;
+    for roll in [Roll::ENDED, Roll::LEAVING, Roll::AWAITED] {
+        batch = roll.without(kv, tenant, batch)?;
+    }
+    Ok(if is_last {
+        ControlFlow::Break(batch)
+    } else {
+        ControlFlow::Continue(batch)
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
     use oleaph_shard::ShardId;
     use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use super::{ERRANDS_RAN, Errand, Leaving, MOST_ERASED, Move, Residence, Tenancy, Tenant};
+    use super::{
+        ERRANDS_RAN, Errand, Leaving, MOST_ERASED, Move, Residence, Roll, Tenancy, Tenant,
+    };
     use crate::rejection::Undone;
 
     const SHOP: Tenant = Tenant::new(7);
@@ -337,7 +385,11 @@ mod tests {
     fn only_what_is_there_is_given_and_what_is_not_expected() {
         let by = Move::new(3, ShardId::new(5));
         let mut kv = shard();
-        assert_eq!(run(&mut kv, 2, &Errand::Expect(SHOP, by)), 1);
+        // What a move brought is not expected by it again.
+        assert_eq!(
+            run(&mut kv, 2, &Errand::Expect(SHOP, Move::new(0, by.other()))),
+            1
+        );
         assert_eq!(Residence::tenancy(&kv, SHOP).unwrap(), Some(tenancy("ann")));
         assert_eq!(run(&mut kv, 3, &Errand::Give(SHOP, by)), 1);
         let leaving = Residence::Leaving(Leaving::new(by), tenancy("ann"));
@@ -356,6 +408,66 @@ mod tests {
             panic!("not expected");
         };
         assert_eq!(awaited.by(), by);
+    }
+
+    #[test]
+    fn what_a_shard_has_by_another_move_goes_before_it_expects_a_space() {
+        let mut kv = shard();
+        let own = (0..MOST_ERASED).map(|n| SHOP.key(&n.to_be_bytes()));
+        let batch = own.fold(WriteBatch::new(), |batch, key| batch.put(key, "old"));
+        apply(&mut kv, Command::Kv(batch));
+        assert_eq!(
+            run(
+                &mut kv,
+                2,
+                &Errand::Give(SHOP, Move::new(3, ShardId::new(5)))
+            ),
+            1
+        );
+        assert_eq!(Roll::LEAVING.of(&kv).unwrap(), [SHOP].into());
+
+        for (place, steps, giver) in [(3, 2, 5), (4, 1, 6), (5, 1, 6)] {
+            let by = Move::new(4, ShardId::new(giver));
+            assert_eq!(
+                run(&mut kv, place, &Errand::Expect(SHOP, by)),
+                steps,
+                "{place}"
+            );
+            let Some(Residence::Awaited(awaited)) = Residence::of(&kv, SHOP).unwrap() else {
+                panic!("not expected");
+            };
+            assert_eq!(awaited.by(), by);
+            assert_eq!(Roll::LEAVING.of(&kv).unwrap(), [].into());
+            assert_eq!(Roll::AWAITED.of(&kv).unwrap(), [SHOP].into());
+            let left = [ERRANDS_RAN.to_vec(), Roll::AWAITED.key().to_vec()]
+                .into_iter()
+                .chain([SHOP.record(), GAME.record(), GAME.fence()]);
+            assert_eq!(BTreeSet::from_iter(keys(&kv)), left.collect());
+        }
+        assert_eq!(run(&mut kv, 6, &Errand::Erase(SHOP)), 1);
+        assert_eq!(Roll::AWAITED.of(&kv).unwrap(), [].into(), "not awaited");
+    }
+
+    #[test]
+    fn a_space_given_away_goes_to_another_shard_by_the_same_move() {
+        let [first, second] = [5, 6].map(|other| Move::new(3, ShardId::new(other)));
+        let mut kv = shard();
+        assert_eq!(run(&mut kv, 2, &Errand::Give(SHOP, first)), 1);
+        assert_eq!(run(&mut kv, 3, &Errand::Give(SHOP, second)), 1);
+        let leaving = Residence::Leaving(Leaving::new(second), tenancy("ann"));
+        assert_eq!(Residence::of(&kv, SHOP).unwrap(), Some(leaving));
+
+        let given = Residence::Given(second, tenancy("ann"));
+        let batch = given.put(SHOP, WriteBatch::new()).unwrap();
+        apply(&mut kv, Command::Kv(batch));
+        assert_eq!(
+            run(&mut kv, 4, &Errand::Give(SHOP, Move::new(4, first.other()))),
+            1
+        );
+        assert_eq!(Residence::of(&kv, SHOP).unwrap(), Some(given), "by another");
+        assert_eq!(run(&mut kv, 5, &Errand::Give(SHOP, first)), 1);
+        let anew = Residence::Given(first, tenancy("ann"));
+        assert_eq!(Residence::of(&kv, SHOP).unwrap(), Some(anew));
     }
 
     #[test]

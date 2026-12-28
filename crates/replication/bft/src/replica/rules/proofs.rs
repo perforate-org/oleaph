@@ -6,7 +6,7 @@ use oleaph_storage::{End, Span, Version, Window};
 use super::grounds::Grounds;
 use crate::committee::Weight;
 use crate::replica::certified::{Kept, Keys, Vouched};
-use crate::replica::terms::Terms;
+use crate::replica::terms::{Heir, Terms};
 use crate::view::Time;
 
 /// The proofs that came with a command, as a shard's [`Rules`](super::Rules)
@@ -35,6 +35,13 @@ impl<'order> Proofs<'order> {
     #[must_use]
     pub const fn here(&self) -> ShardId {
         self.here
+    }
+
+    /// The shard that goes on in place of `shard`, if a quorum of the committee
+    /// of the one they are shown to said so.
+    #[must_use]
+    pub fn heir(&self, shard: ShardId) -> Option<Heir> {
+        self.terms.heir(shard)
     }
 
     /// Whether none came.

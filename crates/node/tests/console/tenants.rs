@@ -895,3 +895,107 @@ fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
         assert!(!done && said.contains(why), "{said}");
     }
 }
+
+#[test]
+fn spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs() {
+    let [node, states] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let rules = ("steward OWN", "100 0");
+    let more = ["--archive", archive];
+    let (mut console, charters, args) = hosting(node.path(), &[], rules, &more);
+    let directory = &charters[..1];
+    let on = |name: &str, ops: &[&str]| ask(node.path(), directory, (name, ops)).1;
+    let puts = |name: &str, value: &str| {
+        let put = on(name, &["put", "a", value]);
+        assert!(put.starts_with("committed at"), "{name}: {put}");
+    };
+    let holds = |name: &str, value: &str| {
+        let got = on(name, &["get", "a"]);
+        assert!(got.starts_with(&format!("a = {value}")), "{name}: {got}");
+    };
+    for shard in ["91", "92"] {
+        assert_eq!(console.ask(&format!("tenant 90 share {shard}"), 1), "ok");
+    }
+    for name in ["shop", "game", "news"] {
+        assert!(lodge(node.path(), directory, &["open", name]).0, "{name}");
+        puts(name, "apple");
+    }
+    let own = principal_of(node.path());
+    let listed = |[shop, game, news]: [&str; 3]| {
+        format!("t1 shop {shop} {own}\nt2 game {game} {own}\nt3 news {news} {own}")
+    };
+    // Two on the shard that will be gone.
+    for (tenant, shard) in [(1, 91), (2, 91), (3, 92)] {
+        let _moved = console.ask(&format!("tenant 90 move {tenant} {shard}"), 1);
+    }
+    let two = listed(["s91 open", "s91 open", "s92 open"]);
+    comes_to(&mut console, ("tenants 90", 3), &two);
+    let before = shard_past(&mut console, &[archive], ("s91", ""));
+    let then = shard_past(&mut console, &[archive], ("s91", &before));
+
+    // One is changed since, one leaves, and one comes.
+    puts("shop", "pear");
+    assert_eq!(console.ask("tenant 90 move 2 92", 1), "ok");
+    assert_eq!(console.ask("tenant 90 move 3 91", 1), "ok");
+    let since = listed(["s91 open", "s92 open", "s91 open"]);
+    comes_to(&mut console, ("tenants 90", 3), &since);
+    puts("game", "plum");
+    let _until = shard_past(&mut console, &[archive], ("s91", &then));
+    assert!(console.quit().is_empty(), "nothing more");
+
+    let taken = (then.as_str(), states.path());
+    let (done, restored) = rewind(&[archive], &charters[1], taken, &["--shard", "91"]);
+    assert!(done, "{restored}");
+    let member = alone(node.path(), 93, &args[3]);
+    let charter = states.path().join("93");
+    let lines = format!("shard 93\nshared 90 100 0\n{restored}{member}");
+    std::fs::write(&charter, lines).unwrap();
+    let again = args.iter().map(|arg| {
+        if *arg == charters[1] {
+            charter.to_str().unwrap()
+        } else {
+            arg.as_str()
+        }
+    });
+    let again: Vec<_> = again.collect();
+    let mut later = Console::start(&again, node.path());
+    let vouchers = later.ask("vouchers", 6);
+    let peers: Vec<_> = vouchers.lines().collect();
+    believe(&mut later, node.path(), (93, 0), &peers[..2].join("\n"));
+    assert_eq!(later.ask("tenant 90 stand 93", 1), "ok");
+    let domain = peers.iter().find(|line| line.starts_with("peer 93 "));
+    let domain = domain.and_then(|line| line.split(' ').next_back()).unwrap();
+    let replace = format!("replace 91 93 {domain}");
+    believe(&mut later, node.path(), (90, 0), &replace);
+
+    let on_again = listed(["s93 open", "s92 open", "s93 lost"]);
+    comes_to(&mut later, ("tenants 90", 3), &on_again);
+    holds("shop", "apple");
+    holds("game", "plum");
+    for name in ["shop", "game"] {
+        puts(name, "fig");
+        holds(name, "fig");
+    }
+    let shown = later.ask("tenant 90 shards", 2);
+    assert_eq!(shown, "s92 epoch 0 shared\ns93 epoch 0 shared");
+    // The directory had it erase what it held of the one that left.
+    let mut until = String::new();
+    let is_cleared = (0..SLOW_ROUNDS).any(|round| {
+        until = shard_past(&mut later, &[archive], ("s90", &until));
+        let to = states.path().join(format!("directory-{round}"));
+        let (was_taken, said) = rewind(&[archive], &charters[0], (&until, &to), &[]);
+        assert!(was_taken, "{said}");
+        tells(&to, "tenants/clearing/")
+    });
+    assert!(is_cleared, "s93 keeps what left before");
+    // That can come back.
+    assert_eq!(later.ask("tenant 90 move 2 93", 1), "ok");
+    let back = listed(["s93 open", "s93 open", "s93 lost"]);
+    comes_to(&mut later, ("tenants 90", 3), &back);
+    holds("game", "fig");
+    let lost = on("news", &["get", "a"]);
+    assert!(lost.contains("was lost with the shard"), "{lost}");
+    assert!(lodge(node.path(), directory, &["erase", "news"]).0);
+    assert!(later.quit().is_empty(), "nothing more");
+}

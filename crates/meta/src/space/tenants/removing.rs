@@ -15,14 +15,11 @@
 //! tenants/removed/<shard>          empty: a shard of this id was removed
 //! ```
 
-use std::ops::Bound;
-
-use oleaph_bft::Errand;
 use oleaph_shard::ShardId;
 use oleaph_storage::{FieldedState, WriteBatch};
 
 use super::founding::{self, Stage};
-use super::{Load, SHARED, Unlistable, numbered, standings};
+use super::{Load, SHARED, Unlistable, heirs, numbered, standings};
 
 const REMOVED: &[u8] = b"tenants/removed/";
 
@@ -33,8 +30,12 @@ pub fn key(shard: ShardId) -> Vec<u8> {
     numbered(REMOVED, shard.get())
 }
 
-/// Refuses an id that a shard had which the directory in `kv` removed.
+/// Refuses an id that a shard had which the directory in `kv` removed, or in
+/// place of which another goes on.
 pub(super) fn unused(kv: &FieldedState, shard: ShardId) -> Result<(), Unlistable> {
+    if heirs::of(kv, shard)?.is_some() {
+        return Err(Unlistable::Replaced(shard));
+    }
     match kv.get(&key(shard))? {
         Some(_) => Err(Unlistable::Removed(shard)),
         None => Ok(()),
@@ -64,13 +65,15 @@ pub fn idle(kv: &FieldedState) -> Result<Vec<ShardId>, Unlistable> {
 }
 
 /// Whether `shard`, which was founded, is for nobody: the space it was
-/// founded or reserved for is not there.
+/// founded or reserved for is not there. One in place of which another goes on
+/// is its operators' to look at, before it is deleted.
 pub(super) fn is_idle(kv: &FieldedState, shard: ShardId) -> Result<bool, Unlistable> {
     if let Some(load) = Load::of(kv, shard)? {
-        return Ok(load.only().is_some() && load.held == 0);
+        return Ok(load.only().is_some() && load.held() == 0);
     }
     let waits = founding::all(kv)?;
-    Ok(waits.iter().all(|(_, wanted)| wanted.shard() != shard))
+    let is_waited_for = waits.iter().any(|(_, wanted)| wanted.shard() == shard);
+    Ok(!is_waited_for && heirs::of(kv, shard)?.is_none())
 }
 
 /// Refuses to remove `shard` while others were founded beside it, or are to
@@ -83,10 +86,12 @@ fn removable(kv: &FieldedState, shard: ShardId) -> Result<(), Unlistable> {
     if let Some((_, child)) = besides.find(|(beside, _)| *beside == shard) {
         return Err(Unlistable::Founder(shard, child));
     }
-    let (first, last) = (Errand::key(shard, 0), Errand::key(shard, u64::MAX));
-    let mut errands = kv.range(Bound::Included(&first), Bound::Included(&last));
-    if errands.next().transpose()?.is_some() {
-        return Err(Unlistable::Inhabited(shard));
+    // What is yet to be led on from one before it goes there.
+    let before = heirs::before(kv, shard)?;
+    for one in before.into_iter().chain([shard]) {
+        if !heirs::is_rid(kv, one)? {
+            return Err(Unlistable::Inhabited(shard));
+        }
     }
     Ok(())
 }
@@ -106,6 +111,7 @@ pub(super) fn remove(kv: &FieldedState, shard: ShardId) -> Result<WriteBatch, Un
         .find(|(_, one)| *one == shard)
         .ok_or(Unlistable::Unfounded(shard))?;
     removable(kv, shard)?;
+    let batch = heirs::unclear(kv, batch, shard)?;
     Ok(standings::forget(kv, batch, shard)?
         .delete(numbered(SHARED, shard.get()))
         .delete(founding::born_key(beside, shard))

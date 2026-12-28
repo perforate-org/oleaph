@@ -24,6 +24,7 @@ use super::{closed, domain_of};
 
 mod emptying;
 mod founding;
+mod heirs;
 mod leaving;
 
 const DIRECTORY: ShardId = ShardId::new(2);
@@ -811,6 +812,7 @@ fn a_space_that_nobody_pays_for_is_erased_where_it_is() {
 
     done(&lapse(&mut directory, &west));
     assert_eq!(listed(&directory).phase(), Phase::Erasing(1));
+    assert_eq!(Phase::Erasing(1).to_string(), "erasing");
     let again = refusal(&lapse(&mut directory, &west));
     assert_eq!(again, "t1 is being erased already");
     run(&directory, &mut west, 1);
