@@ -87,7 +87,7 @@ use hyper::body::{Body, Bytes};
 use hyper::header::AUTHORIZATION;
 use hyper::http::request::Parts;
 use hyper::{Method, Request, Response, StatusCode};
-use oleaph_crypto::{from_hex, to_hex};
+use oleaph_crypto::{InvalidResistantKey, ResistantKey, from_hex, to_hex};
 use oleaph_jobs::{Ask, Contents, PublisherId, Right, Token, Unvouched};
 use oleaph_meta::{Admission, Consignment, MetaError, Publication, Published, SpaceName, Standing};
 use oleaph_objects::{Catalog, Store};
@@ -101,6 +101,10 @@ pub use crate::keys::{Pages, Web};
 
 /// What the paths begin with that are asked of this.
 pub const PATH: &str = "/_publish/";
+
+/// The header by which a machine with a key of its own shows that, next to the
+/// token that it signed: both in one would be longer than some proxies take.
+const KEY: &str = "oleaph-key";
 
 /// The most bytes a request may bring: [`oleaph_storage::Sizes::MOST`] lets
 /// no app have as many.
@@ -226,11 +230,14 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
         let distrusted = |why: &dyn std::fmt::Display| Answer::why(StatusCode::UNAUTHORIZED, why);
         let token = bearer(parts).ok_or_else(|| distrusted(&"there is no token"))?;
         let token = Token::read(token).map_err(|error| distrusted(&error))?;
+        let shown = key(parts).map_err(|error| distrusted(&error))?;
         let publisher = standing.enrolment().publisher();
-        let vouched = publisher.vouched(&token, &self.keys).await;
+        let vouched = publisher.vouched(&token, &self.keys, shown.as_ref()).await;
         let vouched = vouched.map_err(|error| match error {
             Unvouched::Unlisted(why) => Answer::why(StatusCode::BAD_GATEWAY, why),
-            other @ (Unvouched::Unnamed | Unvouched::Untrusted(_) | _) => distrusted(&other),
+            other @ (Unvouched::Unnamed | Unvouched::Keyless | Unvouched::Untrusted(_) | _) => {
+                distrusted(&other)
+            }
         })?;
         let admission = Admission::of(standing.enrolment(), ask, &vouched);
         admission.map_err(|error| Answer::why(StatusCode::FORBIDDEN, error))
@@ -277,6 +284,13 @@ fn bearer(parts: &Parts) -> Option<&str> {
     let said = parts.headers.get(AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = said.split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then_some(token)
+}
+
+/// The key that a request shows, if it shows any.
+fn key(parts: &Parts) -> Result<Option<ResistantKey>, InvalidResistantKey> {
+    let said = parts.headers.get(KEY);
+    let said = said.map(|said| said.to_str().unwrap_or_default().parse());
+    said.transpose()
 }
 
 /// What the query of a request says of what a job asks for.

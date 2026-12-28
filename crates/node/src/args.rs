@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph --version
-//! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
+//! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
@@ -16,7 +16,7 @@
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
-//! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience] [--to <https url> --publisher <number> [--space <name>]]
+//! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience | --key <dir> [--repository <name>] [--branch <name>]] [--to <https url> --publisher <number> [--space <name>]]
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
@@ -181,7 +181,9 @@
 //! with where it is seated next (see [`crate::charter::votes`]), or with
 //! `--caller` the principal it signs BFT ingress as, for a charter's `writer` lines, or with
 //! `--caller-key` the key behind that principal, which names the node's
-//! operator in the global registry (see [`crate::charter::registration`]).
+//! operator in the global registry (see [`crate::charter::registration`]), or
+//! with `--publisher` the principal that puts versions of apps with
+//! `oleaph deploy --key <dir>`.
 //!
 //! `--bft` runs the node's replica of the BFT shard a
 //! [charter](oleaph_charter) names. A node that serves clients from
@@ -407,10 +409,10 @@ use crate::args::archival::moment::Moment;
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
-use crate::args::installation::deploying::Deploying;
-use crate::args::installation::linking::Linking;
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::platform::Work;
+use crate::args::project::deploying::Deploying;
+use crate::args::project::linking::Linking;
 use crate::args::seating::Seating;
 use crate::args::tending::{Carrying, Checking, Pruning};
 use crate::args::upkeep::Upkeep;
@@ -422,16 +424,17 @@ mod inviting;
 pub mod keeping;
 mod offer;
 pub mod platform;
+pub mod project;
 pub mod seating;
-mod standalone;
 pub mod tending;
 pub mod upkeep;
 
-pub use doors::{Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres};
+pub use doors::{
+    Answering, Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres,
+};
 pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
 use offer::Offer;
-pub use standalone::Answering;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,8 +450,9 @@ pub enum Invocation {
     /// Print the version, which nodes and clients share to talk.
     Version,
     /// Create the node secret in a directory, if there is none, and print
-    /// the principal the node signs BFT ingress as.
-    Caller(PathBuf),
+    /// the principal of one purpose's: the one the node signs BFT ingress as,
+    /// or the one it puts versions of apps as.
+    Principal(PathBuf, KeyPurpose),
     /// Sign a pass that lets a client of `PostgreSQL` in as the principal of
     /// a directory, whose secret is created if there is none.
     Pass(Passing),
@@ -1195,7 +1199,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `--version`, `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
+        "expected `--version`, `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1245,7 +1249,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
                     let seating = args.next().ok_or(UsageError::Missing("--vote"))?;
                     Invocation::Vote(dir.into(), read("--vote", &seating, |s| s.parse().ok())?)
                 }
-                Some("--caller") => Invocation::Caller(dir.into()),
+                Some("--caller") => Invocation::Principal(dir.into(), KeyPurpose::Caller),
+                Some("--publisher") => Invocation::Principal(dir.into(), KeyPurpose::Publishing),
                 Some("--caller-key") => Invocation::Key(dir.into(), KeyPurpose::Caller),
                 Some(other) => return Err(UsageError::Option(other.to_owned())),
             };
@@ -1291,7 +1296,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("console") => Inviting::parse(args).map(Invocation::Console),
         Some("run") => run(args).map(|settings| Invocation::Run(Box::new(settings))),
         Some("search") => {
-            standalone::search(args).map(|settings| Invocation::Run(Box::new(settings)))
+            doors::standalone::search(args).map(|settings| Invocation::Run(Box::new(settings)))
         }
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
