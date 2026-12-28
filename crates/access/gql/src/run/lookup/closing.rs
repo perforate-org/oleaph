@@ -80,9 +80,17 @@ impl Ends<'_> {
     }
 }
 
-/// The other ends of `edges`, those of `vertex`, ascending.
+/// The other ends of `edges`, those of `vertex`, ascending. That of a loop is
+/// the vertex itself.
 fn others(vertex: GlobalVertexId, edges: &[Edge]) -> Vec<GlobalVertexId> {
-    let mut others: Vec<_> = edges.iter().map(|edge| edge.other(vertex)).collect();
+    let ends = edges.iter().map(|edge| {
+        if edge.from() == vertex {
+            edge.to()
+        } else {
+            edge.from()
+        }
+    });
+    let mut others: Vec<_> = ends.collect();
     others.sort_unstable();
     others
 }

@@ -17,7 +17,6 @@ mod narrow;
 pub(crate) mod ranked;
 pub(crate) mod returned;
 mod seek;
-mod start;
 pub(crate) mod window;
 
 use std::collections::BTreeSet;
