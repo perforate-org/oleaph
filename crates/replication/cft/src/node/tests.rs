@@ -1930,6 +1930,14 @@ fn compaction_waits_for_its_entries_and_then_for_its_state() {
     );
     assert!(state.due(base, at(4), (100, 1000)), "the most bytes");
     assert!(!state.due(base, at(4), (99, 1000)), "below the most bytes");
+    let enough = state.enough(30);
+    assert!(!enough.due(base, at(3), (29, 0)), "too few, and too small");
+    assert!(enough.due(base, at(3), (30, 0)), "few, but large enough");
+    assert!(
+        !enough.due(base, at(3), (49, 50)),
+        "large, but smaller than the image"
+    );
+    assert!(enough.due(base, at(4), (1, 1)), "small, but enough of them");
     let within = state.within(200);
     assert!(!within.due(base, at(3), (199, 0)), "short of the limit");
     assert!(within.due(base, at(3), (200, 1000)), "at the limit");
