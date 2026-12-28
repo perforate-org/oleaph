@@ -27,8 +27,8 @@ use super::parcel::{Given, Parcel};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Lane {
-    /// Those the member's own node asks for, and all there are on a shard
-    /// that no spaces share.
+    /// Those the member's own node asks for, and all that clients send on a
+    /// shard that no spaces share.
     Node,
     /// Those by which the committee changes itself or its shard.
     Committee,
@@ -47,6 +47,12 @@ pub struct Laned {
 }
 
 impl Laned {
+    /// The command, if it is one by which the committee changes itself or
+    /// its shard.
+    pub(crate) fn of_committee(&self) -> Option<&Given> {
+        (self.lane == Lane::Committee).then_some(&self.given)
+    }
+
     /// `given`, to wait in `lane`.
     pub fn new(lane: Lane, given: impl Into<Given>) -> Self {
         Self {
@@ -168,6 +174,12 @@ impl Lanes {
         }
         let next = std::mem::take(&mut self.fresh);
         Sealed { laden, next }
+    }
+
+    /// Has the sections of `batch`, which a block carries and no lane held,
+    /// go to the others with those sealed since the last [`Lanes::seal`].
+    pub(crate) fn send(&mut self, batch: &Batch) {
+        self.fresh.extend_from_slice(batch.sections());
     }
 
     /// What goes with a block with room for `room` bytes: a parcel, when it
@@ -401,7 +413,7 @@ impl Queue {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{Lane, Laned, Lanes, Load};
+    use super::{Lane, Laned, Lanes, Load, Sealed};
     use crate::vertex::{Batch, Command, Given, Parcel, Section};
 
     const SHOP: Lane = Lane::Tenant(7);
@@ -729,5 +741,15 @@ mod tests {
             prop_assert_eq!(&shop, &all);
             prop_assert_eq!(&game, &all);
         }
+    }
+
+    #[test]
+    fn what_a_block_carries_past_the_lanes_goes_to_the_others_once() {
+        let mut lanes = Lanes::default();
+        let batch = Batch::fill(&mut [command(1, PART)].into());
+        lanes.send(&batch);
+        let sealed = lanes.seal();
+        assert_eq!((sealed.laden(), sealed.next()), (batch.sections(), &[][..]));
+        assert_eq!(lanes.seal(), Sealed::default());
     }
 }
