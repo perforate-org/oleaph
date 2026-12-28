@@ -148,6 +148,8 @@ async fn a_domain_is_served_only_if_both_sides_say_so() {
     assert!(elsewhere.starts_with("HTTP/1.1 404 "), "{elsewhere}");
 }
 
+//= docs/https.md#certificates-from-an-authority
+//# Nobody can have one made for a name that the node does not serve.
 #[tokio::test]
 async fn a_server_is_there_for_its_base_and_the_origins_and_domains_of_its_apps() {
     let names = Served::of(shop());

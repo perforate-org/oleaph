@@ -1,0 +1,90 @@
+# What docs/copies.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/copies.md#copies-outside-the-cluster"
+quote = "One such place and a key file are enough to get everything back after the cluster is gone."
+
+[[spec]]
+target = "docs/copies.md#copy-buckets"
+quote = "What one lost is filled in from the other."
+
+[[spec]]
+target = "docs/copies.md#copy-buckets"
+quote = "`every` after a place has the keeper leave it alone until that many minutes passed."
+
+[[spec]]
+target = "docs/copies.md#copy-buckets"
+quote = "With every round the keeper reads some of each copy back and repairs what is missing or damaged."
+
+[[spec]]
+target = "docs/copies.md#copy-buckets"
+quote = "It reads a copy of up to 480 MiB in full every 30 days."
+
+[[spec]]
+target = "docs/copies.md#copy-buckets"
+quote = "If an object changes while the copy is made, the copy has either the old or the new version of it."
+
+[[spec]]
+target = "docs/copies.md#copy-buckets"
+quote = "Old copies stay"
+
+[[spec]]
+target = "docs/copies.md#copy-to-filecoin"
+quote = "Without any key the place is read only."
+
+[[spec]]
+target = "docs/copies.md#copy-to-filecoin"
+quote = "When the deposit runs out within 60 days, the keeper says so every round."
+
+[[spec]]
+target = "docs/copies.md#copy-to-filecoin"
+quote = "They are encrypted"
+
+[[spec]]
+target = "docs/copies.md#check-and-move-copies"
+quote = "Neither command opens the files, so neither needs the encryption key."
+
+[[spec]]
+target = "docs/copies.md#check-and-move-copies"
+quote = "Copy what b2 has to nas, earlier moments included."
+
+[[spec]]
+target = "docs/copies.md#remove-old-copies"
+quote = "Remove what no moment of the last 90 days needs."
+
+[[spec]]
+target = "docs/copies.md#remove-old-copies"
+quote = "The last copy always stays, however old"
+
+[[spec]]
+target = "docs/copies.md#remove-old-copies"
+quote = "it first waits four hours for copies in progress to end"
+
+[[spec]]
+target = "docs/copies.md#remove-old-copies"
+quote = "The keeper leaves that place alone meanwhile."
+
+[[spec]]
+target = "docs/copies.md#bring-a-bucket-back"
+quote = "Objects that exist are not overwritten; those that differ are listed. If it stops half way, run it again."
+
+[[spec]]
+target = "docs/copies.md#copy-the-whole-database"
+quote = "The keeper can copy the archive too: all keys, graphs and buckets of the cluster"
+
+[[spec]]
+target = "docs/copies.md#copy-the-whole-database"
+quote = "What the last copy already has is not sent again."
+
+[[spec]]
+target = "docs/copies.md#copy-the-whole-database"
+quote = "If the archive is too damaged for a complete copy, none is made"
+
+[[spec]]
+target = "docs/copies.md#copy-the-whole-database"
+quote = "`oleaph bring` fails if any file is missing."
+
+[[spec]]
+target = "docs/copies.md#copy-the-whole-database"
+quote = "Members of a `bft` committee each copy their own archive"

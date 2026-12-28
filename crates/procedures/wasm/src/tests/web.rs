@@ -131,6 +131,9 @@ fn a_handlers_clock_reads_the_calls_moment() {
     );
 }
 
+//= docs/apps.md#oleaph-apps
+//# A call that writes runs on every replica alike, as part of applying the
+//# write.
 #[test]
 fn a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment() {
     let random = |moment| {

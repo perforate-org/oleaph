@@ -171,6 +171,8 @@ fn a_node_reranks_with_the_model_its_digest_names() {
     assert_eq!(without.reranker(), None, "none unless asked");
 }
 
+//= docs/search-engine.md#keys
+//# Without keys, the server answers only programs on its own machine.
 #[test]
 fn a_search_engine_runs_alone_on_this_machine() {
     let Ok(Invocation::Run(settings)) = parse(args("search --dir d")) else {

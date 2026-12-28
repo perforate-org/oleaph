@@ -1,0 +1,70 @@
+# What docs/search-engine.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/search-engine.md#oleaph-search-on-its-own"
+quote = "takes the place of the one that had the same"
+
+[[spec]]
+target = "docs/search-engine.md#oleaph-search-on-its-own"
+quote = "After `200`, searches find the documents already. After `202` they are stored, and found a little later."
+
+[[spec]]
+target = "docs/search-engine.md#what-a-search-can-ask"
+quote = "A condition as after `WHERE` in SQL"
+
+[[spec]]
+target = "docs/search-engine.md#what-a-search-can-ask"
+quote = "A request may hold several searches, 50 at most, which are answered together"
+
+[[spec]]
+target = "docs/search-engine.md#from-postgresql"
+quote = "All rows are copied first, without a lock, and then every change"
+
+[[spec]]
+target = "docs/search-engine.md#from-postgresql"
+quote = "Either side may stop at any time. It goes on where it was, and the documents end up the same as the rows."
+
+[[spec]]
+target = "docs/search-engine.md#from-postgresql"
+quote = "A new column, or a change to this file, is copied by itself."
+
+[[spec]]
+target = "docs/search-engine.md#from-postgresql"
+quote = "Except on the machine itself, the connection uses TLS"
+
+[[spec]]
+target = "docs/search-engine.md#from-postgresql"
+quote = "It never shows a password."
+
+[[spec]]
+target = "docs/search-engine.md#from-postgresql"
+quote = "after a longer stop, everything is compared again"
+
+[[spec]]
+target = "docs/search-engine.md#from-postgresql"
+quote = "`GET /sources` then shows the SQL that removes what was made in the database."
+
+[[spec]]
+target = "docs/search-engine.md#from-postgresql"
+quote = "Nobody else can change the documents of such an index: the request is refused with `409`."
+
+[[spec]]
+target = "docs/search-engine.md#from-postgresql"
+quote = "rows that make no document, which `skipped` counts"
+
+[[spec]]
+target = "docs/search-engine.md#keys"
+quote = "Without keys, the server answers only programs on its own machine."
+
+[[spec]]
+target = "docs/search-engine.md#keys"
+quote = "has it ask everyone for a key instead"
+
+[[spec]]
+target = "docs/search-engine.md#keys"
+quote = "The answer shows the key once; the server keeps only a hash of it."
+
+[[spec]]
+target = "docs/search-engine.md#keys"
+quote = "A narrowed key only searches, and ends with the key it was made from."

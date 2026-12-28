@@ -155,6 +155,8 @@ mod tests {
     use super::{Grant, Terms};
     use crate::key::Key;
 
+    //= docs/search-engine.md#keys
+    //# The answer shows the key once; the server keeps only a hash of it.
     #[test]
     fn a_grant_is_kept_without_its_key() {
         let key = Key::of(([1; 8], [2; 32]));

@@ -1,0 +1,122 @@
+# What docs/queries.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/queries.md#gql-and-sql"
+quote = "what one writes, the other reads"
+
+[[spec]]
+target = "docs/queries.md#where-to-ask-from"
+quote = "Every query answers as of one moment, whichever shards hold what it reads."
+
+[[spec]]
+target = "docs/queries.md#where-to-ask-from"
+quote = "A change commits on all of its shards or on none."
+
+[[spec]]
+target = "docs/queries.md#over-http"
+quote = "so a node answers `403` for the other spaces"
+
+[[spec]]
+target = "docs/queries.md#over-http"
+quote = "Such a request takes effect once, however often it arrives."
+
+[[spec]]
+target = "docs/queries.md#tables-and-labels"
+quote = "Table names ignore case."
+
+[[spec]]
+target = "docs/queries.md#indexes"
+quote = "Others read and write the graph meanwhile."
+
+[[spec]]
+target = "docs/queries.md#indexes"
+quote = "An index on edges finds the edges and both of their ends"
+
+[[spec]]
+target = "docs/queries.md#indexes"
+quote = "reads only as many edges as the answer needs"
+
+[[spec]]
+target = "docs/queries.md#indexes"
+quote = "With a uniqueness constraint, a statement that makes a second node with the same value fails."
+
+[[spec]]
+target = "docs/queries.md#indexes"
+quote = "A value without an order, such as NaN, cannot be written to an indexed property."
+
+[[spec]]
+target = "docs/queries.md#permissions"
+quote = "What someone may not see is answered as if it did not exist"
+
+[[spec]]
+target = "docs/queries.md#permissions"
+quote = "A node is seen by anyone who may see one of its labels, and shows only those labels."
+
+[[spec]]
+target = "docs/queries.md#permissions"
+quote = "An edge is seen when its label and both of its ends are."
+
+[[spec]]
+target = "docs/queries.md#permissions"
+quote = "It equals nothing for someone who did not sign."
+
+[[spec]]
+target = "docs/queries.md#permissions"
+quote = "Something is seen if any one permission shows it."
+
+[[spec]]
+target = "docs/queries.md#permissions"
+quote = "`REVOKE` in GQL takes back exactly what was granted, and fails if there is no such grant"
+
+[[spec]]
+target = "docs/queries.md#permissions"
+quote = "Revoking everything does not open it again: then nobody sees anything."
+
+[[spec]]
+target = "docs/queries.md#permissions"
+quote = "A query that starts after a `REVOKE` returned answers under the new permissions"
+
+[[spec]]
+target = "docs/queries.md#permissions"
+quote = "An app chooses whose permissions a query has."
+
+[[spec]]
+target = "docs/queries.md#changing-the-graph"
+quote = "A statement changes nothing at all if any part of it was not granted."
+
+[[spec]]
+target = "docs/queries.md#changing-the-graph"
+quote = "nobody can give their post away or take one from someone else"
+
+[[spec]]
+target = "docs/queries.md#changing-the-graph"
+quote = "Giving a label to a node that exists takes `CREATE` on that label without a condition."
+
+[[spec]]
+target = "docs/queries.md#changing-the-graph"
+quote = "A statement that replaces all properties leaves the hidden ones as they are."
+
+[[spec]]
+target = "docs/queries.md#changing-the-graph"
+quote = "Deleting a node deletes its edges, hidden ones included"
+
+[[spec]]
+target = "docs/queries.md#changing-the-graph"
+quote = "the error would tell which values exist"
+
+[[spec]]
+target = "docs/queries.md#changing-the-graph"
+quote = "In a `bft` space callers change the graph through an app only"
+
+[[spec]]
+target = "docs/queries.md#granting-in-sql"
+quote = "`REVOKE` takes back everything that it covers"
+
+[[spec]]
+target = "docs/queries.md#granting-in-sql"
+quote = "`ON ALL TABLES` grants on the tables there are now, not on later ones."
+
+[[spec]]
+target = "docs/queries.md#granting-in-sql"
+quote = "`GRANT` and `REVOKE`, in either language, can be part of a transaction."

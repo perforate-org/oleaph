@@ -85,11 +85,14 @@ fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
     assert_eq!(ledger.kv().version(), version, "nothing ran");
 }
 
+//= docs/apps.md#limits
+//# A `bft` shard burns at most 1 billion a height on calls that may write; the
+//# rest wait for the next height.
 #[test]
 fn a_height_runs_calls_until_they_burned_its_fuel() {
     let mut ledger = installed();
     let calls = vec![
-        Command::Call(burning(HEIGHT_FUEL - 1)),
+        Command::Call(burning(999_999_999)),
         Command::Call(burning(1)),
         Command::Call(burning(0)),
         Command::Tick,
@@ -99,7 +102,7 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
     let ticked = Settled::Applied(Applied::Data(Outcome::Committed(Version::new(4))));
     let anyone = Caller::Anonymous;
     assert_eq!(ended, [told(anyone, 2), told(anyone, 3), crowded, ticked]);
-    assert_eq!(ledger.burned(), HEIGHT_FUEL);
+    assert_eq!(ledger.burned(), 1_000_000_000);
     let next = settled(&mut ledger, 9, vec![Command::Call(burning(0))]);
     assert_eq!(ledger.burned(), 0);
     assert_eq!(next, [told(anyone, 5)], "the next height has its own");
@@ -191,6 +194,8 @@ fn a_call_across_shards_burns_its_height_s_fuel() {
     assert_eq!(ended.get(1..), Some([crowded.clone(), crowded].as_slice()));
 }
 
+//= docs/apps.md#limits
+//# There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB.
 #[test]
 fn a_controller_lets_no_call_burn_more_than_a_height() {
     let mut ledger = installed();
@@ -198,7 +203,7 @@ fn a_controller_lets_no_call_burn_more_than_a_height() {
     let ended = settled(
         &mut ledger,
         1,
-        vec![fuel(HEIGHT_FUEL), fuel(HEIGHT_FUEL + 1)],
+        vec![fuel(1_000_000_000), fuel(1_000_000_001)],
     );
     assert!(
         matches!(
@@ -209,6 +214,8 @@ fn a_controller_lets_no_call_burn_more_than_a_height() {
     );
 }
 
+//= docs/apps.md#limits
+//# There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB.
 #[test]
 fn a_controller_lets_no_request_be_larger_than_an_order_holds() {
     let mut ledger = installed();
@@ -284,6 +291,9 @@ fn requested_until(until: u64, face: Face, (seed, method, fuel): (u64, &str, u64
     oleaph_web::proven(request, b"", ("games", &shop().into()), face).unwrap()
 }
 
+//= docs/apps.md#who-calls
+//# Every member checks the signature and derives the call from the request, so
+//# the node in between can change neither the caller nor what was asked.
 #[test]
 fn a_call_is_whose_signed_request_it_carries_whoever_hands_it_over() {
     let mut ledger = installed().named("games");

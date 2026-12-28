@@ -332,6 +332,8 @@ fn listing(names: &[&str]) -> (Wish, Vec<u8>) {
     (wish, list)
 }
 
+//= docs/apps.md#show-a-pull-request
+//# The node keeps a file only if it is what its name says
 #[tokio::test]
 async fn the_entrance_takes_no_file_that_is_not_what_it_says() {
     let entrance = entrance();

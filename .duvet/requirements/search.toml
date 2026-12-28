@@ -1,0 +1,18 @@
+# What docs/search.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/search.md#search"
+quote = "A space can index the text of its values and answer searches by words, in Japanese and English, and by meaning."
+
+[[spec]]
+target = "docs/search.md#search"
+quote = "has a model read the best results again and order them"
+
+[[spec]]
+target = "docs/search.md#search"
+quote = "Properties of the graph's nodes and edges are not searched."
+
+[[spec]]
+target = "docs/search.md#over-http"
+quote = "a node answers only for the spaces that a `--http-search` names, and `403` for others"

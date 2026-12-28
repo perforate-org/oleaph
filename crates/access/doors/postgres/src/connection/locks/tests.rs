@@ -48,10 +48,14 @@ fn one_who_is_there_bars_others() {
     });
 }
 
+//= docs/postgresql.md#locks
+//# A connection whose node dies or is cut off loses its locks 20 seconds later
+//# at most.
 #[test]
 fn one_who_falls_silent_loses_its_locks_for_good() {
     over(2, async |cluster| {
         let (one, other) = (who(cluster, 1), who(cluster, 2));
+        assert_eq!(TERM, Duration::from_secs(20));
         let lock = wish(7, Hold::Exclusive);
         one.enter().await.unwrap();
         assert_eq!(one.take(lock).await, Ok(Tried::Taken));

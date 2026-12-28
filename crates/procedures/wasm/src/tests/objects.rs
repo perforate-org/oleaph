@@ -49,6 +49,8 @@ fn install(state: &mut KvState, at: u64, app: &AppName, grants: &str) {
     );
 }
 
+//= docs/storage.md#oleaph-storage
+//# an app can change it in the same transaction as the rest of its data
 #[test]
 fn an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket() {
     let mut state = KvState::default();

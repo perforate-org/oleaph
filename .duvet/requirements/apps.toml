@@ -1,0 +1,190 @@
+# What docs/apps.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/apps.md#oleaph-apps"
+quote = "A call that writes runs on every replica alike, as part of applying the write."
+
+[[spec]]
+target = "docs/apps.md#install-an-app"
+quote = "Clients whose keys the console's `controllers <name> <key>…` lists can do the same from elsewhere, with `oleaph apps`."
+
+[[spec]]
+target = "docs/apps.md#install-an-app"
+quote = "Every member of the committee compiles the new version ahead of time"
+
+[[spec]]
+target = "docs/apps.md#install-an-app"
+quote = "Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are kept once"
+
+[[spec]]
+target = "docs/apps.md#install-an-app"
+quote = "only the parts that the space does not have yet are sent"
+
+[[spec]]
+target = "docs/apps.md#install-an-app"
+quote = "Where the version before has another part in the same place, the new one is packed over it"
+
+[[spec]]
+target = "docs/apps.md#deploy-a-site"
+quote = "only then does the app change. Files that are there already are not sent again."
+
+[[spec]]
+target = "docs/apps.md#deploy-a-site"
+quote = "next to a script or a style that replaces one of the last four versions, what changed since that one"
+
+[[spec]]
+target = "docs/apps.md#deploy-a-site"
+quote = "The files of a version stay while the space keeps it, and for a day more. Then the next deploy removes them."
+
+[[spec]]
+target = "docs/apps.md#deploy-a-site"
+quote = "Several deploys may go to one bucket at once."
+
+[[spec]]
+target = "docs/apps.md#deploy-a-site"
+quote = "Every file is checked against its name before anything is sent, and links are not followed."
+
+[[spec]]
+target = "docs/apps.md#let-a-ci-service-publish-an-app"
+quote = "show the version of a pull request, on data of its own"
+
+[[spec]]
+target = "docs/apps.md#let-a-ci-service-publish-an-app"
+quote = "put a version next to the live one, for a controller to make live"
+
+[[spec]]
+target = "docs/apps.md#let-a-ci-service-publish-an-app"
+quote = "Uninstalling an app removes its publishers."
+
+[[spec]]
+target = "docs/apps.md#see-who-published-what"
+quote = "The last 100 are kept, until the app is uninstalled."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "The app is removed 14 days after its last version if no job closes it."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "An app has at most 10 of these at a time."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "An app of your own gets such a name two days after the app for the pull request went, at the earliest."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "good for one version and its files"
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "A job is refused when the live version changed after the job looked, so a slow job does not undo a newer one or a rollback."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "The node keeps a file only if it is what its name says"
+
+[[spec]]
+target = "docs/apps.md#try-a-version-and-go-back"
+quote = "Of each app a space keeps the version that runs, the last three that ran before it, and the last three that were tried."
+
+[[spec]]
+target = "docs/apps.md#try-a-version-and-go-back"
+quote = "One that does not run reads the app's real data and writes nothing"
+
+[[spec]]
+target = "docs/apps.md#try-a-version-and-go-back"
+quote = "`GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a `403`, and no WebSocket opens."
+
+[[spec]]
+target = "docs/apps.md#limits"
+quote = "what one app stores, and burns a day"
+
+[[spec]]
+target = "docs/apps.md#limits"
+quote = "who writes the space: its apps alone, or `anyone`"
+
+[[spec]]
+target = "docs/apps.md#limits"
+quote = "A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for the next height."
+
+[[spec]]
+target = "docs/apps.md#limits"
+quote = "There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB."
+
+[[spec]]
+target = "docs/apps.md#call-an-app-over-http"
+quote = "`key` is a prefix of the keys that the call may touch"
+
+[[spec]]
+target = "docs/apps.md#call-an-app-over-http"
+quote = "`422` when it fails, in which case nothing is written"
+
+[[spec]]
+target = "docs/apps.md#call-an-app-over-http"
+quote = "A call over prefixes on several shards runs as a transaction across them"
+
+[[spec]]
+target = "docs/apps.md#kept-pages"
+quote = "Before every answer the node checks that the data and the app are still the same, so a change shows on the next view."
+
+[[spec]]
+target = "docs/apps.md#kept-pages"
+quote = "in memory and in files that outlast a restart"
+
+[[spec]]
+target = "docs/apps.md#files-from-oleaph-storage"
+quote = "sends the best one that the browser reads"
+
+[[spec]]
+target = "docs/apps.md#files-from-oleaph-storage"
+quote = "So a page that is open while a new version takes over still finds the scripts it loads later."
+
+[[spec]]
+target = "docs/apps.md#watch-an-app"
+quote = "Whoever visits sees a `500`; the reason is the operator's alone."
+
+[[spec]]
+target = "docs/apps.md#who-calls"
+quote = "the app then sees who made it. Without one, the caller is nobody."
+
+[[spec]]
+target = "docs/apps.md#who-calls"
+quote = "Every member checks the signature and derives the call from the request, so the node in between can change neither the caller nor what was asked."
+
+[[spec]]
+target = "docs/apps.md#who-calls"
+quote = "The app sees only the headers that the signature covers."
+
+[[spec]]
+target = "docs/apps.md#byzantine-fault-tolerant-spaces"
+quote = "it is answered once `f + 1` members give the same answer at the same version"
+
+[[spec]]
+target = "docs/apps.md#byzantine-fault-tolerant-spaces"
+quote = "Each committee checks the values that are its own and runs the call again, so no node in between is trusted."
+
+[[spec]]
+target = "docs/apps.md#byzantine-fault-tolerant-spaces"
+quote = "A message to an app on another shard carries a proof that the sending committee sent it, and the receiving shard runs it once."
+
+[[spec]]
+target = "docs/apps.md#call-out-over-http"
+quote = "A name that resolves to a private address is refused; to call one, list the address itself."
+
+[[spec]]
+target = "docs/apps.md#call-out-over-http"
+quote = "Each request carries an `Idempotency-Key`."
+
+[[spec]]
+target = "docs/apps.md#call-out-over-http"
+quote = "the app gets the response that `f + 1` of them agree on"
+
+[[spec]]
+target = "docs/apps.md#call-out-over-http"
+quote = "or `Disagreed` after 30 seconds"
+
+[[spec]]
+target = "docs/apps.md#call-out-over-http"
+quote = "Only the status, the body and `content-type` are compared"

@@ -1105,6 +1105,9 @@ fn a_follower_takes_the_listing_of_the_first_member_that_gives_one_it_would_take
     assert_eq!(refused, None, "none the shard would take");
 }
 
+//= docs/apps.md#byzantine-fault-tolerant-spaces
+//# it is answered once `f + 1` members give the same answer at the same
+//# version
 #[cfg(feature = "bft")]
 #[test]
 fn a_committee_s_read_holds_once_f_plus_one_agree() {
@@ -1333,6 +1336,9 @@ fn a_member_whose_answer_was_lost_is_asked_a_few_times_more() {
     );
 }
 
+//= docs/apps.md#byzantine-fault-tolerant-spaces
+//# it is answered once `f + 1` members give the same answer at the same
+//# version
 #[cfg(feature = "bft")]
 #[test]
 fn a_committee_that_does_not_agree_is_not_believed() {

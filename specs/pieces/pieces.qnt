@@ -462,6 +462,9 @@ module pieces {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/storage.md#where-chunks-are-stored-in-a-cft-space
+  //# A write returns once enough pieces are on disk to make the chunk again
+  //# after a minority of the shard's replicas is lost.
   /// A named chunk has, of some code, as many pieces to spare as a put
   /// leaves, less those the disks lost.
   val outlasts: bool =

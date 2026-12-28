@@ -360,6 +360,9 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
+    //= docs/daemons.md#the-program-s-own-data
+    //# What it writes while it handles one message is stored once, when it is
+    //# done, so a counter does not count twice after a crash.
     /// A turn that runs again gets the replies its first run got before it
     /// sent a request, however long that is ago.
     #[test]
@@ -399,6 +402,9 @@ proptest! {
     }
 }
 
+//= docs/daemons.md#the-program-s-own-data
+//# What it writes while it handles one message is stored once, when it is
+//# done, so a counter does not count twice after a crash.
 #[test]
 fn a_turn_reaches_the_shard_as_it_ends() {
     let cluster = Cluster::new();

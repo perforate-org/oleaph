@@ -770,6 +770,10 @@ module txn {
 
   //= docs/architecture.md#transactions
   //# It cannot make shards decide differently.
+  //= docs/redis.md#what-differs-from-redis
+  //# An `MSET` over several shards commits all of its keys or none.
+  //= docs/queries.md#where-to-ask-from
+  //# A change commits on all of its shards or on none.
   /// No shard commits a transaction that another aborts, unless an
   /// untrusted coordinator prepared the two parts with other outlines:
   /// then they are parts of two transactions.

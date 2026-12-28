@@ -252,6 +252,9 @@ fn a_sequence_goes_on_from_the_number_that_a_call_sets_it_to() {
     assert_eq!(told(&mut state, 6, next), b"41");
 }
 
+//= docs/apps.md#oleaph-apps
+//# A call that writes runs on every replica alike, as part of applying the
+//# write.
 #[test]
 fn a_call_draws_the_same_for_whoever_runs_it_and_nothing_twice() {
     let draws = |version| {

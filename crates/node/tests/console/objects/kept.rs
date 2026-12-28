@@ -177,6 +177,9 @@ fn copies(shown: &str) -> [(&str, &str); 2] {
     copies.unwrap_or_else(|_| panic!("two copies: {shown}"))
 }
 
+//= docs/copies.md#copies-outside-the-cluster
+//# One such place and a key file are enough to get everything back after the
+//# cluster is gone.
 #[test]
 fn a_bucket_comes_back_from_its_copies_once_its_cluster_is_gone() {
     let (places, old, new) = (

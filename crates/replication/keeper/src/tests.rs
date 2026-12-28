@@ -349,6 +349,9 @@ async fn copied(keeper: &mut Keeper<Memory>, now: u64) -> [Copied; 2] {
     copied.try_into().unwrap()
 }
 
+//= docs/copies.md#copies-outside-the-cluster
+//# One such place and a key file are enough to get everything back after the
+//# cluster is gone.
 #[tokio::test]
 async fn a_bucket_comes_back_from_its_places_alone() {
     let world = World::copied_to(&["here", "there"]).await;
@@ -393,6 +396,8 @@ async fn a_bucket_comes_back_from_its_places_alone() {
     world.assert_same(&catalog).await;
 }
 
+//= docs/copies.md#copy-the-whole-database
+//# What the last copy already has is not sent again.
 #[tokio::test]
 async fn a_round_puts_what_changed_alone() {
     let world = World::copied_to(&["here", "there"]).await;
@@ -437,6 +442,8 @@ async fn a_round_puts_what_changed_alone() {
     assert_eq!(world.list(Some(Moment::of(at(9)))).await.len(), 0);
 }
 
+//= docs/copies.md#copy-buckets
+//# What one lost is filled in from the other.
 #[tokio::test]
 async fn a_place_that_lost_a_bundle_gets_it_from_another() {
     let world = World::copied_to(&["here", "there"]).await;
@@ -505,6 +512,9 @@ async fn an_object_whose_body_is_lost_holds_up_no_other() {
     assert_eq!((brought.put, brought.lacking), (1, vec![key("a")]));
 }
 
+//= docs/copies.md#bring-a-bucket-back
+//# Objects that exist are not overwritten; those that differ are listed. If it
+//# stops half way, run it again.
 #[tokio::test]
 async fn bringing_back_again_ends_what_was_cut_short() {
     let world = World::copied_to(&["here", "there"]).await;
@@ -559,6 +569,8 @@ async fn a_place_that_fails_holds_up_no_other() {
     );
 }
 
+//= docs/copies.md#copy-to-filecoin
+//# They are encrypted
 #[tokio::test]
 async fn copies_open_with_their_key_alone() {
     let world = World::copied_to(&["here"]).await;
@@ -797,6 +809,9 @@ fn damage(file: &PathBuf) {
     fs::write(file, bytes).unwrap();
 }
 
+//= docs/copies.md#copy-buckets
+//# With every round the keeper reads some of each copy back and repairs what
+//# is missing or damaged.
 #[tokio::test]
 async fn what_a_place_damaged_is_put_again() {
     let world = World::copied_to(&["here", "there"]).await;
@@ -813,6 +828,9 @@ async fn what_a_place_damaged_is_put_again() {
     assert_eq!(found(&mut keeper, 10 + 2 * PERIOD).await, []);
 }
 
+//= docs/copies.md#copy-buckets
+//# With every round the keeper reads some of each copy back and repairs what
+//# is missing or damaged.
 #[tokio::test]
 async fn what_all_places_damaged_is_copied_anew() {
     let world = World::copied_to(&["here", "there"]).await;
@@ -883,6 +901,10 @@ async fn checked(world: &World, place: &str, donors: &[&str]) -> Checked {
     check(files(world, place), donors).await.unwrap()
 }
 
+//= docs/copies.md#check-and-move-copies
+//# Neither command opens the files, so neither needs the encryption key.
+//= docs/copies.md#check-and-move-copies
+//# Copy what b2 has to nas, earlier moments included.
 #[tokio::test]
 async fn a_copy_moves_to_another_place_with_all_its_moments() {
     let world = World::copied_to(&["here"]).await;
@@ -931,6 +953,8 @@ async fn what_is_damaged_is_not_carried() {
     assert!(world.files("there", "bundle").is_empty());
 }
 
+//= docs/copies.md#remove-old-copies
+//# The keeper leaves that place alone meanwhile.
 #[tokio::test]
 async fn nothing_is_put_where_files_are_being_removed() {
     let world = World::copied_to(&["here", "there"]).await;
@@ -949,6 +973,8 @@ async fn nothing_is_put_where_files_are_being_removed() {
     assert!(!checked(&world, "there", &[]).await.is_mended());
 }
 
+//= docs/copies.md#check-and-move-copies
+//# Neither command opens the files, so neither needs the encryption key.
 #[tokio::test]
 async fn all_that_lies_at_a_place_is_read_back() {
     let world = World::copied_to(&["here", "there"]).await;
@@ -996,6 +1022,8 @@ fn counted(world: &World, place: &str) -> [usize; 3] {
     ["bundle", "page", "mark"].map(|kind| world.files(place, kind).len())
 }
 
+//= docs/copies.md#remove-old-copies
+//# Remove what no moment of the last 90 days needs.
 #[tokio::test]
 async fn short_bundles_are_packed_anew_and_the_old_ones_go() {
     let world = World::copied_to(&["here", "there"]).await;
@@ -1058,6 +1086,8 @@ async fn what_the_cluster_lost_stays_where_it_is() {
     assert_eq!((brought.put, brought.lacking), (2, vec![]));
 }
 
+//= docs/copies.md#remove-old-copies
+//# The last copy always stays, however old
 #[tokio::test(start_paused = true)]
 async fn the_last_page_stays_however_old() {
     let world = World::copied_to(&["here"]).await;
@@ -1095,6 +1125,9 @@ async fn nothing_goes_while_a_page_that_stays_cannot_be_read() {
     assert!(matches!(failed, Err(Trouble::Io(_))), "{failed:?}");
 }
 
+//= docs/copies.md#copy-buckets
+//# `every` after a place has the keeper leave it alone until that many minutes
+//# passed.
 #[tokio::test]
 async fn a_bucket_is_copied_no_more_often_than_a_place_is_to_have_it() {
     let world = World::copied_to(&["here", "there"]).await;

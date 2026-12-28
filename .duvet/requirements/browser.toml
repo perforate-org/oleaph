@@ -1,0 +1,26 @@
+# What docs/browser.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/browser.md#open-it"
+quote = "A link works once, within ten minutes."
+
+[[spec]]
+target = "docs/browser.md#what-it-shows"
+quote = "is shown as \"No response\", with what it said last and when"
+
+[[spec]]
+target = "docs/browser.md#what-it-shows-of-the-past"
+quote = "Each node writes down its own, in `console/history` in its directory, and removes it after a day."
+
+[[spec]]
+target = "docs/browser.md#who-can-sign-in"
+quote = "Remove the file to shut the browser out at once."
+
+[[spec]]
+target = "docs/browser.md#who-can-sign-in"
+quote = "The page therefore opens on any node that runs, even when the others are gone."
+
+[[spec]]
+target = "docs/browser.md#from-another-machine"
+quote = "Browsers sign only on `localhost` or over HTTPS."

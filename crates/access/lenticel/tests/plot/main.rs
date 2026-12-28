@@ -438,6 +438,8 @@ fn a_board_passes_events_to_the_owner() {
     assert_eq!(offers(&mut board), 0, "too old by now");
 }
 
+//= docs/daemons.md#oleaph-daemons
+//# one of them runs the program and the others wait
 #[test]
 fn a_lease_has_one_holder_at_a_time() {
     let cluster = Cluster::new();
@@ -456,6 +458,8 @@ fn a_lease_whose_answer_is_lost_is_still_held() {
     assert_eq!(lease.hold(one, TERM), Ok(Held::ByCaller), "asked again");
 }
 
+//= docs/daemons.md#oleaph-daemons
+//# another continues from the same point
 #[test]
 fn only_the_holder_of_the_lease_claims() {
     let cluster = Cluster::new();

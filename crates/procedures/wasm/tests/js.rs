@@ -571,6 +571,9 @@ fn a_js_app_meets_the_web_as_one_and_says_its_cards() {
     assert_eq!(names, ["rang"]);
 }
 
+//= docs/apps.md#oleaph-apps
+//# A call that writes runs on every replica alike, as part of applying the
+//# write.
 #[test]
 fn each_call_burns_the_same_fuel() {
     let burned = || {

@@ -226,6 +226,8 @@ mod tests {
         assert_eq!(read("postgres://a@[::1]:7/b").port(), 7);
     }
 
+    //= docs/search-engine.md#from-postgresql
+    //# Except on the machine itself, the connection uses TLS
     #[test]
     fn what_goes_to_another_machine_is_private_unless_told() {
         let privacy = |text: &str| read(text).privacy().clone();
@@ -268,6 +270,8 @@ mod tests {
         );
     }
 
+    //= docs/search-engine.md#from-postgresql
+    //# It never shows a password.
     #[test]
     fn the_password_is_not_shown() {
         let address = read("postgres://a:secret@b/c");

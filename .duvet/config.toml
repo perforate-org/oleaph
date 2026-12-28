@@ -3,6 +3,9 @@
 '$schema' = "https://awslabs.github.io/duvet/config/v0.4.0.json"
 
 [[specification]]
+source = "docs/apps.md"
+
+[[specification]]
 source = "docs/architecture.md"
 
 [[specification]]
@@ -12,10 +15,43 @@ source = "docs/backup.md"
 source = "docs/bft.md"
 
 [[specification]]
+source = "docs/browser.md"
+
+[[specification]]
 source = "docs/cluster.md"
 
 [[specification]]
+source = "docs/copies.md"
+
+[[specification]]
+source = "docs/daemons.md"
+
+[[specification]]
+source = "docs/https.md"
+
+[[specification]]
+source = "docs/postgresql.md"
+
+[[specification]]
+source = "docs/queries.md"
+
+[[specification]]
+source = "docs/redis.md"
+
+[[specification]]
+source = "docs/search.md"
+
+[[specification]]
+source = "docs/search-engine.md"
+
+[[specification]]
 source = "docs/shared-shards.md"
+
+[[specification]]
+source = "docs/storage.md"
+
+[[specification]]
+source = "docs/tables.md"
 
 [[source]]
 pattern = "crates/**/*.rs"

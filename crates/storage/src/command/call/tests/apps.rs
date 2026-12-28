@@ -224,6 +224,8 @@ fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     );
 }
 
+//= docs/apps.md#limits
+//# who writes the space: its apps alone, or `anyone`
 #[test]
 fn only_apps_write_a_guarded_shard_and_anyone_reads_it() {
     interpreting();

@@ -91,6 +91,9 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
+    //= docs/queries.md#changing-the-graph
+    //# A statement that replaces all properties leaves the hidden ones as they
+    //# are.
     #[test]
     fn what_is_hidden_stays_and_is_as_if_it_were_gone(
         drawing in drawings(),

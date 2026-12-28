@@ -341,6 +341,9 @@ module ahead {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/apps.md#byzantine-fault-tolerant-spaces
+  //# Each committee checks the values that are its own and runs the call
+  //# again, so no node in between is trusted.
   /// A call commits only on what every shard held as it committed.
   val genuine: bool = forged == Set()
 
@@ -357,6 +360,8 @@ module ahead {
     }),
   })
 
+  //= docs/apps.md#call-an-app-over-http
+  //# A call over prefixes on several shards runs as a transaction across them
   /// No shard commits a call that another aborted for the same claim.
   val atomic: bool = Calls.forall(c => not(and {
     standings.get((c, Primary)).decided == Abort,

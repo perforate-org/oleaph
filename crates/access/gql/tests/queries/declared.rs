@@ -37,6 +37,9 @@ fn an_edit_in_sql_tells_how_many_rows_it_changed_if_asked_to_count() {
     }
 }
 
+//= docs/tables.md#what-a-table-checks
+//# A value that does not fit, a missing value in a `NOT NULL` column, or an
+//# edge between the wrong tables fails the statement, and nothing changes.
 #[test]
 fn whoever_writes_keeps_to_a_table_in_either_language() {
     let mut asked = Asked::default();
@@ -81,6 +84,8 @@ fn whoever_writes_keeps_to_a_table_in_either_language() {
     assert_eq!(dee, [[Value::Int32(4), Value::Int16(18)]]);
 }
 
+//= docs/tables.md#what-a-table-checks
+//# If one cannot be, the declaration is undone and no value changes.
 #[test]
 fn what_was_there_is_made_to_keep_to_a_table_or_there_is_none() {
     let mut asked = Asked::default();
@@ -101,6 +106,8 @@ fn what_was_there_is_made_to_keep_to_a_table_or_there_is_none() {
     asked.does("CREATE TABLE IF NOT EXISTS person (no INTEGER PRIMARY KEY)");
 }
 
+//= docs/tables.md#what-a-table-checks
+//# `DROP COLUMN` removes the declaration, and the values stay as properties.
 #[test]
 fn a_table_gets_and_loses_columns() {
     let mut asked = Asked::default();
@@ -129,6 +136,8 @@ fn a_table_gets_and_loses_columns() {
     asked.does("ALTER TABLE person DROP COLUMN IF EXISTS no");
 }
 
+//= docs/tables.md#what-a-table-checks
+//# `DROP TABLE` needs an empty table.
 #[test]
 fn a_table_goes_once_nothing_is_in_it() {
     let mut asked = Asked::default();
@@ -143,6 +152,12 @@ fn a_table_goes_once_nothing_is_in_it() {
     asked.writes("INSERT (:person {no: 1}), (:person {no: 1})");
 }
 
+//= docs/tables.md#what-a-table-checks
+//# A value that does not fit, a missing value in a `NOT NULL` column, or an
+//# edge between the wrong tables fails the statement, and nothing changes.
+//= docs/tables.md#keys-and-references
+//# A node at the end of an edge cannot be deleted, unless the edge table says
+//# `ON DELETE CASCADE`.
 #[test]
 fn edges_go_between_the_rows_they_are_declared_to() {
     let mut asked = Asked::default();
@@ -245,6 +260,8 @@ fn a_node_that_comes_into_a_table_has_its_defaults_for_what_it_lacks() {
     }
 }
 
+//= docs/tables.md#ids
+//# It cannot be changed, and no column can be named `_id`.
 #[test]
 fn a_table_has_a_column_called_id_beside_what_the_database_calls_a_row() {
     let mut asked = Asked::default();
@@ -280,6 +297,8 @@ fn a_table_has_a_column_called_id_beside_what_the_database_calls_a_row() {
     }
 }
 
+//= docs/tables.md#what-a-table-checks
+//# End the declaration with `STRICT` to refuse them.
 #[test]
 fn a_strict_table_has_nothing_but_its_columns() {
     let mut asked = Asked::default();
@@ -355,6 +374,9 @@ fn the_rows_of_a_query_are_numbered_as_it_orders_them() {
     assert_eq!(asked.sql(few), [[text("c")]]);
 }
 
+//= docs/tables.md#numbers-and-uuids
+//# A `GENERATED ALWAYS` column takes a value only from `COPY` and from `INSERT
+//# … OVERRIDING SYSTEM VALUE`
 #[test]
 fn a_column_that_numbers_for_good_takes_no_other_number() {
     let mut asked = Asked::default();
@@ -377,6 +399,9 @@ fn a_column_that_numbers_for_good_takes_no_other_number() {
     assert_eq!(numbers(&asked, "MATCH (i:item) RETURN i.no"), [1]);
 }
 
+//= docs/tables.md#numbers-and-uuids
+//# A `GENERATED ALWAYS` column takes a value only from `COPY` and from `INSERT
+//# … OVERRIDING SYSTEM VALUE`
 #[test]
 fn a_row_may_say_that_it_keeps_its_number_or_has_another() {
     let mut asked = Asked::default();
@@ -550,6 +575,8 @@ fn a_node_that_conflicts_is_met_by_what_is_unique_of_it() {
     assert_eq!(asked.gql(others).len(), 2, "nothing of these is unique");
 }
 
+//= docs/tables.md#keys-and-references
+//# Rows with a NULL among those columns may repeat.
 #[test]
 fn a_row_shares_no_key_of_several_and_a_null_with_none() {
     let mut asked = Asked::default();
@@ -676,6 +703,8 @@ fn a_document_is_kept_and_asked_of_in_either_language() {
     );
 }
 
+//= docs/postgresql.md#types-and-functions
+//# Such a column cannot be `UNIQUE`.
 #[test]
 fn an_index_has_no_place_for_a_document() {
     let mut asked = Asked::default();

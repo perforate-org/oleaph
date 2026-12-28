@@ -151,6 +151,8 @@ fn run(seed: u64) -> Vec<Told> {
     })
 }
 
+//= docs/redis.md#commands
+//# no other write comes between
 #[test]
 fn concurrent_increments_apply_once_each() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
@@ -264,6 +266,42 @@ fn redis_hashes_stay_whole_on_either_shard() {
             assert_eq!(redis(&mut connection, line).await, expected, "{line}");
         }
         drop(connection);
+        keyspace.into_shards().shutdown().unwrap();
+    });
+}
+
+//= docs/redis.md#what-differs-from-redis
+//# An `MSET` over several shards commits all of its keys or none.
+/// Two connections set the same keys, one on each shard, at once. Whichever
+/// comes last, both keys are of the same one.
+#[test]
+fn an_mset_over_two_shards_sets_all_or_none() {
+    SimRuntime::with_seed(4).block_on(async {
+        let mut cluster = Cluster::start(2, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let split = cluster.split(&group::prefix(&counter(SPLIT_AT))).await;
+        assert_eq!(split, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let keyspace = OneSpace::new(cluster, SpaceId::DEFAULT);
+        let server = Server::default();
+        let mut one = Connection::new(&keyspace, &server, 1);
+        let mut other = Connection::new(&keyspace, &server, 2);
+        for round in 0..20 {
+            let set = |by: &str| format!("MSET counter/0 {by}{round:02} counter/3 {by}{round:02}");
+            let (first, second) = (set("a"), set("b"));
+            let (first, second) = join(redis(&mut one, &first), redis(&mut other, &second)).await;
+            assert!(
+                [&first, &second].iter().any(|told| *told == "+OK\r\n"),
+                "{round}: {first}, {second}"
+            );
+            let held = redis(&mut one, "MGET counter/0 counter/3").await;
+            let whole = ["a", "b"].map(|by| {
+                let value = format!("$3\r\n{by}{round:02}\r\n");
+                format!("*2\r\n{value}{value}")
+            });
+            assert!(whole.contains(&held), "{round}: {held}");
+        }
+        drop((one, other));
         keyspace.into_shards().shutdown().unwrap();
     });
 }

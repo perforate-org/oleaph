@@ -520,10 +520,16 @@ module pages {
       | _ => true
     }
 
+  //= docs/apps.md#kept-pages
+  //# Before every answer the node checks that the data and the app are still
+  //# the same, so a change shows on the next view.
   /// All that a page shows was so when the view came, or since.
   val current = Views.forall(v =>
     answers(v, page => page.shows.keys().forall(t => seen.get(v).get(t).contains(page.shows.get(t)))))
 
+  //= docs/apps.md#kept-pages
+  //# Before every answer the node checks that the data and the app are still
+  //# the same, so a change shows on the next view.
   /// A page was drawn by a version installed when the view came or since.
   val ofVersion = Views.forall(v => answers(v, page => since.get(v).contains(page.version)))
 

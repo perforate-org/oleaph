@@ -1,0 +1,82 @@
+# What docs/tables.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/tables.md#tables"
+quote = "The declaration then holds for writes in GQL as well as in SQL."
+
+[[spec]]
+target = "docs/tables.md#tables"
+quote = "Others go on reading and writing meanwhile."
+
+[[spec]]
+target = "docs/tables.md#what-a-table-checks"
+quote = "A value that does not fit, a missing value in a `NOT NULL` column, or an edge between the wrong tables fails the statement, and nothing changes."
+
+[[spec]]
+target = "docs/tables.md#what-a-table-checks"
+quote = "End the declaration with `STRICT` to refuse them."
+
+[[spec]]
+target = "docs/tables.md#what-a-table-checks"
+quote = "If one cannot be, the declaration is undone and no value changes."
+
+[[spec]]
+target = "docs/tables.md#what-a-table-checks"
+quote = "`CHECK (price > 0)` refuses rows for which the condition is false. A row whose missing value leaves it unknown passes."
+
+[[spec]]
+target = "docs/tables.md#what-a-table-checks"
+quote = "`DROP TABLE` needs an empty table."
+
+[[spec]]
+target = "docs/tables.md#what-a-table-checks"
+quote = "`DROP COLUMN` removes the declaration, and the values stay as properties."
+
+[[spec]]
+target = "docs/tables.md#keys-and-references"
+quote = "Rows with a NULL among those columns may repeat."
+
+[[spec]]
+target = "docs/tables.md#keys-and-references"
+quote = "allow only values that the other table has"
+
+[[spec]]
+target = "docs/tables.md#keys-and-references"
+quote = "The check comes at the end of the statement, or of the transaction with `DEFERRABLE INITIALLY DEFERRED`."
+
+[[spec]]
+target = "docs/tables.md#keys-and-references"
+quote = "A node at the end of an edge cannot be deleted, unless the edge table says `ON DELETE CASCADE`."
+
+[[spec]]
+target = "docs/tables.md#indexes"
+quote = "an index that starts with `src` or `dst` keeps the edges of each node in order"
+
+[[spec]]
+target = "docs/tables.md#numbers-and-uuids"
+quote = "No number repeats"
+
+[[spec]]
+target = "docs/tables.md#numbers-and-uuids"
+quote = "A `GENERATED ALWAYS` column takes a value only from `COPY` and from `INSERT … OVERRIDING SYSTEM VALUE`"
+
+[[spec]]
+target = "docs/tables.md#numbers-and-uuids"
+quote = "A rollback gives no number back and takes no `setval` back."
+
+[[spec]]
+target = "docs/tables.md#columns-inside-the-edge"
+quote = "Values outside are kept apart, as are those of a second edge that has the same ends and the same value."
+
+[[spec]]
+target = "docs/tables.md#insert-or-update"
+quote = "Rows written at the same time neither repeat nor fail."
+
+[[spec]]
+target = "docs/tables.md#insert-or-update"
+quote = "Each reads the data as it was before the whole statement, and learns of the others' changes only from the rows they return."
+
+[[spec]]
+target = "docs/tables.md#ids"
+quote = "It cannot be changed, and no column can be named `_id`."

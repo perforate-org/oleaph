@@ -62,6 +62,8 @@ async fn a_space_that_believes_only_callers_is_handed_their_requests() {
     }
 }
 
+//= docs/apps.md#who-calls
+//# The app sees only the headers that the signature covers.
 #[tokio::test]
 async fn a_handler_there_sees_the_headers_the_signature_covers_alone() {
     let target = "/games/site/notes";

@@ -56,6 +56,8 @@ async fn stocked() -> (Arc<Memory>, Keyed) {
     (shelf, served)
 }
 
+//= docs/search-engine.md#keys
+//# has it ask everyone for a key instead
 #[tokio::test]
 async fn nobody_is_answered_without_a_key_that_holds() {
     let (_, served) = stocked().await;
@@ -130,6 +132,8 @@ async fn a_key_sees_the_indexes_it_is_for() {
     assert_eq!(served.shown(&less, SEARCH, "{}").await.0, 403);
 }
 
+//= docs/search-engine.md#keys
+//# A narrowed key only searches, and ends with the key it was made from.
 #[tokio::test]
 async fn a_narrowed_key_finds_what_its_filters_let_it() {
     let (_, served) = stocked().await;
@@ -171,6 +175,8 @@ async fn a_narrowed_key_finds_what_its_filters_let_it() {
     assert_eq!(served.shown(&ended, SEARCH, "{}").await.0, 401);
 }
 
+//= docs/search-engine.md#keys
+//# The answer shows the key once; the server keeps only a hash of it.
 #[tokio::test]
 async fn a_key_is_told_once_and_holds_until_it_is_removed() {
     let (shelf, served) = stocked().await;

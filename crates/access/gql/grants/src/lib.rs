@@ -271,6 +271,8 @@ mod tests {
         assert_eq!(sees(&none, Some(2)), Some(allowed(vec![])));
     }
 
+    //= docs/queries.md#permissions
+    //# Revoking everything does not open it again: then nobody sees anything.
     #[test]
     fn once_all_is_taken_back_nobody_sees_anything() {
         let grants = after(&[
@@ -288,6 +290,9 @@ mod tests {
         assert_eq!(Grants::decode(kept.as_deref()), Ok(none));
     }
 
+    //= docs/queries.md#permissions
+    //# `REVOKE` in GQL takes back exactly what was granted, and fails if there
+    //# is no such grant
     #[test]
     fn what_nobody_was_given_is_not_taken_back() {
         let given = after(&[grant(Whom::Everyone, vec![see()])]);

@@ -336,6 +336,8 @@ fn only_a_handler_is_opened_and_only_where_its_shard_holds_the_keys() {
     ));
 }
 
+//= docs/apps.md#try-a-version-and-go-back
+//# One that does not run reads the app's real data and writes nothing
 #[test]
 fn a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads() {
     let mut state = installed("echo");

@@ -219,6 +219,8 @@ impl Served {
     }
 }
 
+//= docs/search-engine.md#oleaph-search-on-its-own
+//# takes the place of the one that had the same
 #[tokio::test]
 async fn documents_are_put_and_found() {
     let served = Served::new().await;
@@ -359,6 +361,9 @@ async fn what_is_left_out_of_a_search_is_enough_of_it() {
     assert!((100..=200).contains(&excerpt.chars().count()), "{excerpt}");
 }
 
+//= docs/search-engine.md#what-a-search-can-ask
+//# A request may hold several searches, 50 at most, which are answered
+//# together
 #[tokio::test]
 async fn several_searches_are_answered_together() {
     let served = Served::new().await;
@@ -467,6 +472,9 @@ async fn documents_and_indexes_are_removed() {
     );
 }
 
+//= docs/search-engine.md#oleaph-search-on-its-own
+//# After `200`, searches find the documents already. After `202` they are
+//# stored, and found a little later.
 #[tokio::test]
 async fn what_is_indexed_later_is_accepted() {
     let served = Served::new().await;
@@ -571,6 +579,9 @@ async fn a_bad_request_is_told_what_is_wrong() {
     .await;
 }
 
+//= docs/search-engine.md#what-a-search-can-ask
+//# A request may hold several searches, 50 at most, which are answered
+//# together
 #[tokio::test]
 async fn a_search_asks_for_so_much_and_no_more() {
     let many = |field: &str, value: &str, many| json!({ field: vec![value; many] }).to_string();
@@ -642,6 +653,8 @@ async fn an_id_is_as_long_as_it_may_be() {
     assert_eq!(put, (200, json!({"stored": 1})));
 }
 
+//= docs/search-engine.md#keys
+//# Without keys, the server answers only programs on its own machine.
 #[tokio::test]
 async fn web_pages_are_turned_away() {
     let served = Served::new().await;

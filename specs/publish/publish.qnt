@@ -500,11 +500,16 @@ module publishing {
     candidates.select(c => c == Bad).length() == 0,
   }
 
+  //= docs/apps.md#let-a-ci-service-publish-an-app
+  //# put a version next to the live one, for a controller to make live
   /// Where the pushes have the right `candidate`, only a controller makes a
   /// version live.
   val approved: bool =
     Right != "live" implies changes.select(c => c.by != "controller").length() == 0
 
+  //= docs/apps.md#show-a-pull-request
+  //# A job is refused when the live version changed after the job looked, so a
+  //# slow job does not undo a newer one or a rollback.
   /// A change comes after just those that whoever asked for it knew of: it
   /// undoes none unseen, not even one back to the same version.
   val meant: bool = changes.select(c => c.meant != c.turn).length() == 0
@@ -512,6 +517,8 @@ module publishing {
   /// One struck off changes nothing any more.
   val standing: bool = changes.select(c => not(c.stood)).length() == 0
 
+  //= docs/apps.md#show-a-pull-request
+  //# good for one version and its files
   /// A token puts one thing in place, once: what its job asked for.
   val once: bool = and {
     placed.indices().forall(i => placed.indices().forall(j =>

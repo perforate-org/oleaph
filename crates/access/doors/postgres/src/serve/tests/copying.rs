@@ -44,6 +44,8 @@ fn rows_go_out_as_lines() {
     });
 }
 
+//= docs/postgresql.md#copy
+//# All rows that a `COPY` brings are added, or none.
 #[test]
 fn rows_come_in_as_lines_all_or_none() {
     over(41, async |server| {
@@ -109,6 +111,9 @@ fn rows_come_in_as_lines_all_or_none() {
     });
 }
 
+//= docs/tables.md#numbers-and-uuids
+//# A `GENERATED ALWAYS` column takes a value only from `COPY` and from `INSERT
+//# … OVERRIDING SYSTEM VALUE`
 #[test]
 fn rows_keep_the_numbers_that_they_come_with() {
     over(48, async |server| {
@@ -133,6 +138,8 @@ fn rows_keep_the_numbers_that_they_come_with() {
     });
 }
 
+//= docs/postgresql.md#copy
+//# The error for a bad row names its line and column.
 #[test]
 fn a_row_that_is_none_is_told_of_with_its_place() {
     over(42, async |server| {
@@ -354,6 +361,9 @@ fn values_of_all_types_go_out_and_come_back() {
     });
 }
 
+//= docs/postgresql.md#copy
+//# `src` and `dst` of an edge table are given as the primary keys of the rows
+//# at the ends.
 #[test]
 fn edges_come_between_the_rows_that_they_name() {
     over(47, async |server| {

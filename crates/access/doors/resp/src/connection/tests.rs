@@ -231,6 +231,8 @@ fn numbers_add_up() {
     ]);
 }
 
+//= docs/redis.md#what-differs-from-redis
+//# A `DEL` over several shards removes each key on its own.
 #[test]
 fn del_removes_keys_on_several_shards_one_by_one() {
     let memory = Memory::split(b"d");
@@ -294,6 +296,8 @@ fn scans_go_on_from_their_cursor() {
     assert_eq!(replies[7], all, "every key of one byte");
 }
 
+//= docs/redis.md#what-differs-from-redis
+//# `SCAN` and `KEYS` show only keys that were written through Redis.
 #[test]
 fn keys_written_other_ways_are_no_redis_keys() {
     let memory = Memory::default();
@@ -301,9 +305,11 @@ fn keys_written_other_ways_are_no_redis_keys() {
         .put(b"a".to_vec(), b"raw".to_vec())
         .put(oleaph_storage::group::key(b"a", b"x"), b"part".to_vec());
     memory.write(raw).now_or_never().unwrap().unwrap();
-    let replies = session(&memory, &["GET a", "SET b 1", "KEYS *"]);
+    let replies = session(&memory, &["GET a", "SET b 1", "KEYS *", "SCAN 0"]);
     assert_eq!(replies[0], "$-1\r\n", "not the raw key");
     assert_eq!(replies[2], "*1\r\n$1\r\nb\r\n", "only b");
+    let scanned = "*2\r\n$1\r\n0\r\n*1\r\n$1\r\nb\r\n";
+    assert_eq!(replies[3], scanned, "only b");
 }
 
 #[test]
@@ -771,6 +777,8 @@ fn a_transaction_is_discarded_or_refused_as_in_redis() {
     ]);
 }
 
+//= docs/redis.md#what-differs-from-redis
+//# `EXEC` fails and writes nothing
 #[test]
 fn a_failing_command_fails_the_whole_transaction() {
     let memory = Memory::default();
@@ -843,6 +851,9 @@ fn a_transaction_of_nothing_still_tells_whether_what_it_watched_stands() {
     );
 }
 
+//= docs/redis.md#what-differs-from-redis
+//# `EXEC` and `WATCH` answer `CROSSSLOT` when their keys are on several
+//# shards.
 #[test]
 fn keys_watched_or_queued_on_several_shards_are_refused() {
     let memory = Memory::split(b"d");
@@ -904,6 +915,9 @@ fn reset_ends_a_transaction() {
     ]);
 }
 
+//= docs/redis.md#counters-with-bounds
+//# If the sum would leave the bounds, nothing is written and the answer is
+//# nil.
 #[test]
 fn an_add_within_bounds_spends_only_what_is_there() {
     check(&[
@@ -935,6 +949,8 @@ fn an_add_out_of_bounds_in_a_row_leaves_the_others() {
     assert_eq!(answered, ["+OK\r\n", "$-1\r\n", ":1\r\n", "$3\r\n100\r\n"]);
 }
 
+//= docs/redis.md#counters-with-bounds
+//# Inside `MULTI`, a sum out of bounds fails the whole `EXEC`.
 #[test]
 fn an_add_out_of_bounds_fails_the_whole_transaction() {
     check(&[

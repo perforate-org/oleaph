@@ -133,6 +133,9 @@ fn noted(ledger: &Ledger) -> (usize, String) {
     (held(b"app/shop/count").len(), said)
 }
 
+//= docs/apps.md#byzantine-fault-tolerant-spaces
+//# A message to an app on another shard carries a proof that the sending
+//# committee sent it, and the receiving shard runs it once.
 #[test]
 fn a_message_runs_once_on_the_shard_of_its_keys_and_its_reply_is_handed_on() {
     let (mut here, mut there) = (ledger(1), ledger(2));

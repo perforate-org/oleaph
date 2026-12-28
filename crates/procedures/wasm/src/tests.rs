@@ -247,6 +247,10 @@ fn an_app_reaches_keys_outside_its_area_as_its_space_grants() {
     );
 }
 
+//= docs/storage.md#oleaph-storage
+//# an app can change it in the same transaction as the rest of its data
+//= docs/apps.md#call-an-app-over-http
+//# `422` when it fails, in which case nothing is written
 #[test]
 fn a_failed_procedure_writes_nothing() {
     let mut state = KvState::default();
@@ -261,6 +265,8 @@ fn a_failed_procedure_writes_nothing() {
     );
 }
 
+//= docs/apps.md#call-an-app-over-http
+//# `key` is a prefix of the keys that the call may touch
 #[test]
 fn a_procedure_reaches_only_the_prefixes_it_declares() {
     assert_eq!(run("stray", &["k"], &[]), called(0, b"refused: undeclared"));
@@ -980,6 +986,8 @@ fn an_apps_calls_count_the_fuel_they_burn() {
     assert_eq!(stored, Some(0), "it wrote nothing");
 }
 
+//= docs/apps.md#limits
+//# what one app stores, and burns a day
 #[test]
 fn a_curbed_app_runs_only_what_its_curb_lets_it() {
     use oleaph_storage::{Abort, AppName, Curb, Install};
