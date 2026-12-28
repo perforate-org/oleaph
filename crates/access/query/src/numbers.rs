@@ -103,7 +103,7 @@ impl Numbers {
         });
         if wanted > 0 {
             let mut found = add(home, sequence, more).await?;
-            if found == Counted::Spent && wanted < more {
+            if found == Counted::Spent {
                 // There may be as many as are needed, though no more.
                 found = add(home, sequence, wanted).await?;
             }
@@ -118,7 +118,7 @@ impl Numbers {
         }
         // What was left may have been taken after these.
         taken.sort_unstable();
-        if sequence.steps().by() < 0 {
+        if sequence.steps().by().is_negative() {
             taken.reverse();
         }
         Ok(Counted::Done(taken))

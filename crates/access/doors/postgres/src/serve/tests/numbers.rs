@@ -9,7 +9,23 @@ fn a_connection_may_ask_for_the_numbers_that_it_was_given() {
         let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
         let script = [
             ("CREATE SEQUENCE s", "CREATE SEQUENCE, idle"),
-            ("CREATE TABLE t (id SERIAL, a INT)", "CREATE TABLE, idle"),
+            ("CREATE TABLE before (id INT)", "CREATE TABLE, idle"),
+            (
+                "CREATE TABLE t (id SERIAL, a INT, b INT)",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "SELECT relname FROM pg_class WHERE relkind = 'S' ORDER BY relname",
+                "gives [relname:19], (s), (t_id_seq), SELECT 2, idle",
+            ),
+            ("CREATE SEQUENCE own OWNED BY t.b", "CREATE SEQUENCE, idle"),
+            (
+                "SELECT s.relname, t.relname AS of FROM pg_class s \
+                 JOIN pg_depend d ON d.objid = s.oid \
+                 JOIN pg_class t ON t.oid = d.refobjid \
+                 WHERE s.relkind = 'S' AND d.deptype = 'a' AND s.relname = 'own'",
+                "gives [relname:19 of:19], (own t), SELECT 1, idle",
+            ),
             ("SELECT currval('s')", "error 55000, idle"),
             ("SELECT lastval()", "error 55000, idle"),
             ("SELECT currval('none')", "error 42P01, idle"),
