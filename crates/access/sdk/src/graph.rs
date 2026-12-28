@@ -174,6 +174,35 @@ impl<'shards, S: Shards> Graph<'shards, S> {
         }
     }
 
+    /// Makes two nodes one: `keep` gets the edges of `other`, its labels, and
+    /// the properties that `keep` lacks, and `other` is gone. An edge between
+    /// the two goes too.
+    ///
+    /// All of it is done at once, but for a node of more than 16,384 edges,
+    /// some of which are moved first: others may find it with the rest, and if
+    /// this fails part way another call goes on from there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when one of them is not there, and
+    /// [`Error::Unanswered`] when the query failed.
+    pub async fn merge_nodes(self, keep: NodeId, other: NodeId) -> Result<(), Error> {
+        let queries = Queries::new(self.shards);
+        let merge = Statement::merge_nodes([keep, other].map(vertex));
+        let answer = queries.answer(self.space, &merge).await?;
+        match answer.rows() {
+            [row] if let [oleaph_query::Value::Int64(count)] = row.as_slice() => {
+                if *count == 0 {
+                    // Whichever of the two is not there.
+                    let _labels = self.node_labels(keep).await?;
+                    return Err(failed(other, Failure::Missing));
+                }
+                Ok(())
+            }
+            _ => Err(unexpected(answer)),
+        }
+    }
+
     /// Adds an edge from `a` to `b`, alongside any there is already: one
     /// round trip when one shard holds both, one transaction across the
     /// two otherwise.

@@ -1,7 +1,7 @@
 //! The graph as a query knows it.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::NodeLabel;
 use leaph_gql::Value;
@@ -72,6 +72,15 @@ impl<'run, G: Graph> Known<'run, G> {
     /// Where to read, and what is known already.
     pub(super) const fn parts(&self) -> (&'run G, &Facts) {
         (self.graph, &self.facts)
+    }
+
+    /// Has each vertex that others go `into` get what only programs know of
+    /// that these have and it lacks.
+    pub(super) async fn hand_down(
+        &mut self,
+        into: &BTreeMap<GlobalVertexId, GlobalVertexId>,
+    ) -> Result<(), Broken<G::Error>> {
+        self.facts.hand_down(self.graph, into).await
     }
 
     /// What `work` makes of what is known, once all it looks at is: it is

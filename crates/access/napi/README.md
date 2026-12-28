@@ -61,6 +61,9 @@ await graph.traverse([alice], [{ label: "FOLLOWS" }, { label: "FOLLOWS" }]);
 // Through whom Alice reaches Bob: { nodes, edges }, or undefined.
 await graph.shortestPath(alice, bob, { label: "FOLLOWS" });
 
+// One person signed up twice: Alice gets the edges of the other node, which goes.
+await graph.mergeNodes(alice, aliceAgain);
+
 // Reads that agree with each other.
 const now = graph.snapshot();
 await Promise.all([now.getNode(alice), now.degree(alice)]);

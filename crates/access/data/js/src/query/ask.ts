@@ -54,6 +54,7 @@ const Tag = {
   follow: 13,
   sql: 14,
   shortest: 15,
+  mergeNodes: 16,
 } as const;
 
 const asking = (what: keyof typeof Tag): Writer => new Writer().byte(Tag[what]);
@@ -108,6 +109,11 @@ export function addNode({ labels = [], properties = {}, near = [] }: NewNode): A
 /** Whether there was such a node. */
 export function removeNode(id: NodeId): Ask<boolean> {
   return ask(asking("removeNode").node(id), (result) => count(result, "removed") > 0);
+}
+
+/** Whether there were both. */
+export function mergeNodes(keep: NodeId, other: NodeId): Ask<boolean> {
+  return ask(asking("mergeNodes").node(keep).node(other), (result) => count(result, "merged") > 0);
 }
 
 export function addEdge(from: NodeId, to: NodeId, label: string, properties: Properties): Ask<void> {

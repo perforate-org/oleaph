@@ -27,8 +27,8 @@ pub struct Statement {
     text: Text,
     parameters: BTreeMap<String, Value>,
     none: Nothing,
-    /// The node it removes, which may have too many edges to go at once.
-    removes: Option<GlobalVertexId>,
+    /// The node that goes, which may have too many edges for that at once.
+    goes: Option<Going>,
 }
 
 /// A node to change is not there, so nothing was changed.
@@ -177,6 +177,15 @@ const fn id(vertex: GlobalVertexId) -> Value {
     Value::Uint64(vertex.to_bits())
 }
 
+/// Where a node goes whose edges may have to go before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Going {
+    /// Nowhere.
+    Away(GlobalVertexId),
+    /// The second of these into the first.
+    Into([GlobalVertexId; 2]),
+}
+
 impl Statement {
     /// The query `text`, whose parameters `$name` are the values of
     /// `parameters`.
@@ -186,7 +195,7 @@ impl Statement {
             text,
             parameters,
             none: Nothing::Told,
-            removes: None,
+            goes: None,
         }
     }
 
@@ -257,20 +266,23 @@ impl Statement {
         let text = "MATCH (n) WHERE ELEMENT_ID(n) = $n \
                     DETACH DELETE n RETURN COUNT(*) AS removed";
         Self {
-            removes: Some(node),
+            goes: Some(Going::Away(node)),
             ..Parameters::default().with("n", node).of(text.to_owned())
         }
     }
 
     /// What to ask before this one again, when it was refused as a node that
-    /// it removes has too many edges to go with it, and as often as it is:
-    /// it removes some of them, as many as fit a transaction, or all that
-    /// there are: `removed`, how many that was. `None` for a statement that
-    /// removes no node, or is a query of the program's own, whose changes are
-    /// made all at once or not at all.
+    /// it removes, or makes one with another, has too many edges, and as often
+    /// as it is: it removes or moves some of them, as many as fit a
+    /// transaction, or all that there are: `removed`, how many that was.
+    /// `None` for a statement that does neither, or is a query of the
+    /// program's own, whose changes are made all at once or not at all.
     #[must_use]
     pub fn thinning(&self) -> Option<Self> {
-        self.removes.map(Self::thin)
+        self.goes.map(|going| match going {
+            Going::Away(node) => Self::thin(node),
+            Going::Into(nodes) => Self::carry(nodes),
+        })
     }
 
     fn thin(node: GlobalVertexId) -> Self {
@@ -278,6 +290,30 @@ impl Statement {
                     RETURN DISTINCT e LIMIT 8192 NEXT \
                     DELETE e RETURN COUNT(*) AS removed";
         Parameters::default().with("n", node).of(text.to_owned())
+    }
+
+    /// Makes one node of two: `keep` has the edges and the labels of `other`
+    /// from then on too, and those of its properties that it lacks, and
+    /// `other` is gone. An edge between the two goes with it: `merged`, 1 if
+    /// both were there. One that has too many edges is refused, and goes after
+    /// [`Self::thinning`].
+    #[must_use]
+    pub fn merge_nodes([keep, other]: [GlobalVertexId; 2]) -> Self {
+        let text = "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+                    CALL merge_nodes(a, b) RETURN COUNT(*) AS merged";
+        let parameters = Parameters::default().with("a", keep).with("b", other);
+        Self {
+            goes: Some(Going::Into([keep, other])),
+            ..parameters.of(text.to_owned())
+        }
+    }
+
+    fn carry([keep, other]: [GlobalVertexId; 2]) -> Self {
+        let text = "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b)-[e]-() WHERE ELEMENT_ID(b) = $b \
+                    RETURN DISTINCT a, b, e LIMIT 8192 NEXT \
+                    CALL merge_nodes(a, b, e) RETURN COUNT(*) AS removed";
+        let parameters = Parameters::default().with("a", keep).with("b", other);
+        parameters.of(text.to_owned())
     }
 
     /// Adds an edge of `label` with `properties`, also where there is one
@@ -455,6 +491,11 @@ mod tests {
             (Statement::remove_edges([vertex, vertex], &person), false),
             (Statement::remove_node(vertex), false),
             (Statement::remove_node(vertex).thinning().unwrap(), false),
+            (Statement::merge_nodes([vertex, vertex]), false),
+            (
+                Statement::merge_nodes([vertex, vertex]).thinning().unwrap(),
+                false,
+            ),
         ] {
             let answered = |given: Answer| {
                 let answered = statement.answered(async |_, _| Ok::<_, Missing>(given));

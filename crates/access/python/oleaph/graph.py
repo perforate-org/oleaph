@@ -177,6 +177,22 @@ class Graph(GraphReads):
         """
         return await self._count(_ask.remove_node(id), "removed") > 0
 
+    async def merge_nodes(self, keep: NodeId, other: NodeId) -> bool:
+        """Makes two nodes one, returning whether there were both.
+
+        ``keep`` gets the edges of ``other``, its labels, and the properties
+        that ``keep`` lacks; ``other`` is gone then. An edge between the two
+        goes too::
+
+            # One person signed up twice.
+            await graph.merge_nodes(alice, alice_again)
+
+        All of it is done at once, but for a node of more than 16,384 edges,
+        some of which are moved first: others may find it with the rest, and if
+        the call fails part way another one goes on from there.
+        """
+        return await self._count(_ask.merge_nodes(keep, other), "merged") > 0
+
     async def set_properties(self, id: NodeId, properties: Properties) -> None:
         """Gives the node ``id`` each of ``properties``, in place of any it had.
 

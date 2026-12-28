@@ -19,6 +19,7 @@ use leaph_gql::postgres::CatalogFunction;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{
     Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
+    PropertiesOf,
 };
 
 use self::beside::Beside;
@@ -32,6 +33,7 @@ use super::graph::{Graph, Listing};
 use crate::catalog::Catalog;
 use crate::catalog::bond::Numbered;
 use crate::catalog::by::By;
+use crate::catalog::columns::Cell;
 use crate::catalog::index::entry::Seen;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::index::{Carriers, IndexId, Indexes};
@@ -497,6 +499,11 @@ impl Facts {
         edge
     }
 
+    /// The new `edge` carries `value` for the program that numbered its label.
+    pub(super) fn value(&mut self, edge: Edge, value: EdgeValue) {
+        self.changed.value(edge, value);
+    }
+
     /// `vertex`, whose labels are known, carries `labels` instead.
     pub(super) fn relabel(&mut self, vertex: GlobalVertexId, labels: Vec<NodeLabel>) {
         self.begin(vertex);
@@ -843,6 +850,73 @@ impl Facts {
         Ok(edges)
     }
 
+    /// What each of `edges` carries for the program that numbered its label.
+    /// Of several alike, those that go first are those that carry the least.
+    pub(super) async fn values<G: Graph>(
+        &self,
+        graph: &G,
+        edges: &BTreeSet<Edge>,
+    ) -> Result<BTreeMap<Edge, EdgeValue>, Broken<G::Error>> {
+        let of_programs = edges.iter().filter(|edge| Form::of(edge.label()).is_none());
+        let (old, new): (Vec<Edge>, Vec<_>) =
+            of_programs.partition(|edge| self.changed.is_old(**edge));
+        let mut alike: BTreeMap<Ends, Vec<Edge>> = BTreeMap::new();
+        for edge in old {
+            alike.entry(edge.ends()).or_default().push(edge);
+        }
+        let asks: Vec<_> = alike.keys().copied().map(EdgesBetween::new).collect();
+        let found = graph.read(&asks).await.map_err(Broken::Unread)?;
+        let mut values = BTreeMap::new();
+        for ((ends, those), carried) in alike.into_iter().zip(found) {
+            let left = carried?.into_iter().skip(self.changed.count_unlinked(ends));
+            let carrying = those.into_iter().zip(left);
+            values.extend(carrying.filter_map(|(edge, value)| Some((edge, value?))));
+        }
+        let new = new.into_iter();
+        values.extend(new.filter_map(|edge| Some((edge, self.changed.valued(edge)?))));
+        Ok(values)
+    }
+
+    /// `vertex` gets `cells`, of properties that a program numbered.
+    pub(super) fn give(&mut self, vertex: GlobalVertexId, cells: Vec<Cell>) {
+        self.changed.give(vertex, cells);
+    }
+
+    /// Has each vertex that others go `into` get what these have of
+    /// properties that a program numbered and that it lacks. Of several that
+    /// have it, the first by their numbers says what that is.
+    pub(super) async fn hand_down<G: Graph>(
+        &mut self,
+        graph: &G,
+        into: &BTreeMap<GlobalVertexId, GlobalVertexId>,
+    ) -> Result<(), Broken<G::Error>> {
+        let all: BTreeSet<_> = into
+            .iter()
+            .flat_map(|(other, keep)| [*other, *keep])
+            .collect();
+        let old: Vec<_> = all.into_iter().filter(|vertex| !is_new(*vertex)).collect();
+        let asks: Vec<_> = old.iter().copied().map(PropertiesOf::new).collect();
+        let found = graph.read(&asks).await.map_err(Broken::Unread)?;
+        let mut held: BTreeMap<GlobalVertexId, Vec<Cell>> = BTreeMap::new();
+        for (vertex, cells) in old.into_iter().zip(found) {
+            let cells = cells?.into_iter();
+            let cells = cells.map(|(column, value)| Cell::new(column, value));
+            let of_programs = cells.filter(Cell::is_of_program).collect();
+            let _none = held.insert(vertex, of_programs);
+        }
+        for (other, keep) in into {
+            let mut handed = held.remove(other).unwrap_or_default();
+            handed.extend_from_slice(self.changed.given(*other));
+            let kept = held.get(keep).into_iter().flatten();
+            let kept: Vec<_> = kept.chain(self.changed.given(*keep)).copied().collect();
+            handed.retain(|cell| !kept.iter().any(|has| has.is_beside(cell)));
+            if !handed.is_empty() {
+                self.changed.give(*keep, handed);
+            }
+        }
+        Ok(())
+    }
+
     /// The vertices and the edges that were changed and are there, and the ends
     /// of these: whether those are seen says what is seen of the changes.
     pub(crate) fn changing(&self) -> (BTreeSet<GlobalVertexId>, BTreeSet<Edge>) {
@@ -1103,10 +1177,11 @@ async fn between<G: Graph>(
             Err(refusal) if refusal.is_no_vertex() => Vec::new(),
             carried => carried?,
         };
-        // Those without properties are told apart by their place.
+        // Those without properties are told apart by their place, and so are
+        // those of a program, whatever they carry.
         let number_of = |(nth, value): (u64, Option<EdgeValue>)| match value {
-            None if held == ends => Some(nth),
-            value => value.and_then(|value| number(held.label(), &value)),
+            Some(value) if Form::of(held.label()).is_some() => number(held.label(), &value),
+            _ => (held == ends).then_some(nth),
         };
         let numbers = (0..).zip(carried).map(number_of);
         let between = numbers.map(|number| Some(Edge::new(held, number?)));

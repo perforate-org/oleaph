@@ -762,6 +762,27 @@ impl Procedures for Guest {
                     .shortest_path(a, b, FRIEND, Direction::Outgoing);
                 replied(path.map(|path| format!("{:?}", path.map(|path| path.len())).into_bytes()))
             }
+            // Makes one of the two players the arguments name, the second of
+            // whom a third rates: what the first one is and has then.
+            "merge" => {
+                let (a, b) = (node(&call, 0)?, node(&call, 1)?);
+                let mut update = call.update();
+                let mut graph = update.graph();
+                replied((|| {
+                    graph.add_node_label(b, RETIRED)?;
+                    graph.add_edge(b, b, FRIEND)?;
+                    let c = graph.add_node()?;
+                    graph.add_edge_with_value(c, b, RATED, 3.5)?;
+                    graph.merge_nodes(a, b)?;
+                    let seen = (
+                        graph.edges_directed(a, RATED, Direction::Incoming)? == [(c, 3.5)],
+                        graph.neighbors(a, FRIEND)? == [a],
+                        graph.property(a, LEVEL)?,
+                        graph.has_node_label(a, RETIRED)?,
+                    );
+                    Ok(format!("{seen:?}").into_bytes())
+                })())
+            }
             // Removes the player the first argument names.
             "retire" => {
                 let player = node(&call, 0)?;

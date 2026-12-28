@@ -8,7 +8,7 @@ use oleaph_gql::{Hop, Statement, Way};
 use oleaph_graph::GlobalVertexId;
 use oleaph_query::{Name, Queries, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_sdk::{Db, EdgeLabel, NodeId};
+use oleaph_sdk::{Db, Direction, EdgeLabel, NodeId, Property};
 use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
 
@@ -333,6 +333,107 @@ fn a_node_with_too_many_edges_goes_too() {
         assert_eq!(ask(&cluster, left).await, [[Value::Int64(1)]]);
         let gone = queries.answer(HERE, &likes).await;
         assert!(matches!(gone, Err(Unanswered::Missing(_))), "{gone:?}");
+    });
+}
+
+/// What no query sees goes along with what it does see: what edges carry under
+/// labels that a program numbered, and its properties of nodes.
+#[test]
+fn a_node_becomes_another_with_what_only_a_program_knows_of() {
+    SimRuntime::with_seed(88).block_on(async {
+        let cluster = cluster(88).await;
+        let queries = Queries::new(&cluster);
+        let graph = Db::new(&cluster).graph(HERE);
+        let met: EdgeLabel<u32> = EdgeLabel::new(1);
+        let [size, height] = [1, 2].map(Property::<u32>::new);
+        let mut nodes = Vec::new();
+        for _ in 0..4 {
+            nodes.push(graph.add_node().await.unwrap());
+        }
+        let [keep, other, third, friend] = nodes[..] else {
+            panic!("{nodes:?}")
+        };
+        for (from, to, days) in [
+            (other, friend, 9),
+            (other, friend, 5),
+            (other, friend, 5),
+            (friend, other, 7),
+            (third, other, 3),
+            (third, third, 1),
+            (keep, friend, 4),
+        ] {
+            graph
+                .add_edge_with_value(from, to, met, days)
+                .await
+                .unwrap();
+        }
+        for (node, property, value) in [
+            (keep, size, 1),
+            (other, size, 2),
+            (other, height, 3),
+            (third, height, 4),
+        ] {
+            graph.set_property(node, property, value).await.unwrap();
+        }
+
+        let [keep_id, other_id, third_id] = [keep, other, third]
+            .map(|node| Value::Uint64(u64::from(node.partition()) << 32 | u64::from(node.index())));
+        // The second of them moves what the first one moved, and has not told
+        // the graph of yet.
+        let query = "MATCH (a), (b), (c) WHERE ELEMENT_ID(a) = $a AND ELEMENT_ID(b) = $b \
+                     AND ELEMENT_ID(c) = $c CALL merge_nodes(b, c) CALL merge_nodes(a, b)";
+        let given = BTreeMap::from([("a", keep_id), ("b", other_id), ("c", third_id)]);
+        let given = given.into_iter().map(|(of, id)| (of.to_owned(), id));
+        let _merged = queries.gql(HERE, query, &given.collect()).await.unwrap();
+
+        let out = graph.edges_directed(keep, met, Direction::Outgoing);
+        let mut out = out.await.unwrap();
+        out.sort_unstable_by_key(|(_, days)| *days);
+        assert_eq!(
+            out,
+            [
+                (keep, 1),
+                (friend, 4),
+                (friend, 5),
+                (friend, 5),
+                (friend, 9)
+            ]
+        );
+        let into = graph.edges_directed(friend, met, Direction::Outgoing);
+        assert_eq!(into.await.unwrap(), [(keep, 7)]);
+        assert_eq!(graph.property(keep, size).await.unwrap(), Some(1));
+        assert_eq!(graph.property(keep, height).await.unwrap(), Some(3));
+    });
+}
+
+/// A node with more edges than are moved at once becomes one with another all
+/// the same when a program says so, and none of its edges is lost.
+#[test]
+fn a_node_with_too_many_edges_becomes_another_too() {
+    SimRuntime::with_seed(87).block_on(async {
+        let cluster = cluster(87).await;
+        let queries = Queries::new(&cluster);
+        let [hub, other] = crowd(&cluster).await;
+        let age = record([("age", Value::Int64(7))]);
+        assert_eq!(count(&cluster, &Statement::set(hub, &age)).await, 1);
+        let keep = add(&cluster, &[name("Keep")], &record([]), &[]).await;
+        let link = Statement::add_edge([keep, hub], &name("LIKES"), &age);
+        assert_eq!(count(&cluster, &link).await, 1);
+
+        let query = "MATCH (a:Keep), (b:Hub) CALL merge_nodes(a, b)";
+        let refused = queries.gql(HERE, query, &BTreeMap::new()).await;
+        assert!(refused.is_err(), "{refused:?}");
+
+        let merge = Statement::merge_nodes([keep, hub]);
+        for merged in [1, 0] {
+            let answer = queries.answer(HERE, &merge).await.unwrap();
+            assert_eq!(answer.rows(), [[Value::Int64(merged)]]);
+        }
+        let left = "MATCH (a)-[e]->(b) RETURN ELEMENT_ID(a) AS a, ELEMENT_ID(b) AS b, a.age AS age, \
+                    a IS LABELED Hub AS is, COUNT(*) AS count";
+        let edges = Value::Int64((1 << 14) + 1);
+        let row = vec![id(keep), id(other), Value::Int64(7), Value::Bool(true), edges];
+        assert_eq!(ask(&cluster, left).await, [row]);
     });
 }
 

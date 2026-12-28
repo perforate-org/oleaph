@@ -293,6 +293,20 @@ impl GraphMut<'_> {
         Ok(host::remove_node(bits(node)).map_err(Refusal::from)?)
     }
 
+    /// Makes two nodes one: `keep` gets the edges of `other`, its labels, and
+    /// the properties that `keep` lacks, and `other` is gone. An edge between
+    /// the two goes too. What a [`Map`](crate::Map) keeps under `other` is not
+    /// the graph's, and stays.
+    ///
+    /// # Errors
+    ///
+    /// When the database refuses it: notably [`Refusal::Missing`] when one of
+    /// them is not there, and [`Refusal::Crowded`] when `other` has more than
+    /// 16,384 edges.
+    pub fn merge_nodes(&mut self, keep: NodeId, other: NodeId) -> Result<(), Error> {
+        Ok(host::merge_nodes(bits(keep), bits(other)).map_err(Refusal::from)?)
+    }
+
     /// Adds an edge from `a` to `b`, alongside any there is already.
     ///
     /// # Errors

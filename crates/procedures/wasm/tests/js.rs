@@ -910,7 +910,7 @@ fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
         r#""edges":[["FOLLOWS",{"since":"2026n"}]],"degree":1,"#,
         r#""path":["ann","Moss"],"none":true,"back":["ann"],"#,
         r#""has":[true,false],"asked":[{"k":"ann","m":"Moss"}],"#,
-        r#""removed":[1,true,false],"gone":[null,"ann"]}"#,
+        r#""merged":[true,"1n"],"removed":[1,true,false],"gone":[null,"ann"]}"#,
     );
     assert_eq!(tell(3, Access::Write, "graph"), told(seen));
     assert_eq!(

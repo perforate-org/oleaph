@@ -14,6 +14,7 @@
 //!        | 13 ids count u32 hop*          follow
 //!        | 14 text list                  a query in SQL and its parameters
 //!        | 15 id id hop                  one of the shortest paths
+//!        | 16 id id                      make one node of two: the one kept, the other
 //! text   = len u32 UTF-8
 //! names  = count u32 text*
 //! ids    = count u32 id*
@@ -64,6 +65,7 @@ const LINKED: u8 = 12;
 const FOLLOW: u8 = 13;
 const SQL: u8 = 14;
 const SHORTEST: u8 = 15;
+const MERGE_NODES: u8 = 16;
 
 /// The statement that `frame` asks for.
 pub(super) fn decode(frame: &[u8]) -> Result<Statement, Misread> {
@@ -93,6 +95,7 @@ pub(super) fn decode(frame: &[u8]) -> Result<Statement, Misread> {
         LINKED => Statement::linked(pair(&mut reader)?, &name(&mut reader)?),
         FOLLOW => Statement::follow(&many(&mut reader, id)?, &many(&mut reader, hop)?),
         SHORTEST => Statement::shortest(pair(&mut reader)?, &hop(&mut reader)?),
+        MERGE_NODES => Statement::merge_nodes(pair(&mut reader)?),
         other => return Err(DecodeError::Tag(other).into()),
     };
     reader.finish()?;
@@ -273,6 +276,11 @@ mod tests {
                 vec![id(7), id(8), hop(2, "KNOWS")],
                 Statement::shortest([node(7), node(8)], &along(Way::Either, "KNOWS")),
             ),
+            (
+                16,
+                vec![id(7), id(8)],
+                Statement::merge_nodes([node(7), node(8)]),
+            ),
         ] {
             let mut frame = vec![tag];
             frame.extend(rest.concat());
@@ -287,7 +295,7 @@ mod tests {
         let null = Value::Null.to_binary_bytes().unwrap();
         for (frame, why) in [
             (vec![], DecodeError::Truncated.into()),
-            (vec![16], DecodeError::Tag(16).into()),
+            (vec![17], DecodeError::Tag(17).into()),
             (vec![2, 0], DecodeError::Truncated.into()),
             (
                 [vec![0], text("RETURN 1"), null.clone()].concat(),

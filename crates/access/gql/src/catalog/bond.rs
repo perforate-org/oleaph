@@ -28,6 +28,9 @@ pub enum Bond {
     Numbered(Numbered),
     /// One that carries its properties, as this value. No other alike does.
     Packed(Ends, EdgeValue),
+    /// One under a label that a program numbered, which carries this value for
+    /// that program: no query sees what it is.
+    Valued(Ends, EdgeValue),
 }
 
 impl Bond {
@@ -36,9 +39,10 @@ impl Bond {
     #[must_use]
     pub const fn ends(&self) -> Ends {
         match self {
-            Self::Bare(ends) | Self::Numbered(Numbered { ends, .. }) | Self::Packed(ends, _) => {
-                *ends
-            }
+            Self::Bare(ends)
+            | Self::Numbered(Numbered { ends, .. })
+            | Self::Packed(ends, _)
+            | Self::Valued(ends, _) => *ends,
         }
     }
 
@@ -47,7 +51,7 @@ impl Bond {
     #[must_use]
     pub fn numbered(&self) -> Option<Numbered> {
         match self {
-            Self::Bare(_) => None,
+            Self::Bare(_) | Self::Valued(..) => None,
             Self::Numbered(edge) => Some(*edge),
             Self::Packed(ends, value) => Some(Numbered {
                 ends: *ends,
@@ -80,7 +84,7 @@ impl Bond {
     pub fn link(&self) -> Option<EdgeIntent> {
         let link = self.added()?.intent()?;
         Some(match self {
-            Self::Bare(_) | Self::Numbered(_) => link,
+            Self::Bare(_) | Self::Numbered(_) | Self::Valued(..) => link,
             Self::Packed(..) => link.alone(),
         })
     }
@@ -103,7 +107,7 @@ impl Bond {
             Self::Numbered(Numbered { ends, number }) => {
                 carrying(*ends, EdgeValue::of(number).ok()?)
             }
-            Self::Packed(ends, value) => carrying(*ends, *value),
+            Self::Packed(ends, value) | Self::Valued(ends, value) => carrying(*ends, *value),
         })
     }
 }

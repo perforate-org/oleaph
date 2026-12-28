@@ -94,7 +94,7 @@ fn mint(mints: Mints, steps: &mut Vec<Step>) {
             Change::Mint(all) => return all.extend(mints),
             // It neither adds rows nor takes any away.
             Change::Node { .. } | Change::Edge { .. } => {}
-            Change::Rewrite(_) | Change::Delete(_) => break,
+            Change::Rewrite(_) | Change::Delete(_) | Change::Join(..) => break,
         }
     }
     steps.push(Step::Change(Change::Mint(mints)));
@@ -469,6 +469,49 @@ fn assigned(
         Ok((terms.new_property(&property.name)?, value))
     });
     assigned.collect()
+}
+
+/// The procedure that makes one vertex of two.
+const JOIN: &str = "merge_nodes";
+
+/// Whether `op` is a call of a procedure that changes the graph.
+pub(super) fn is_call(op: &PlanOp) -> bool {
+    matches!(op, PlanOp::CallProcedure { name, .. } if matches!(&**name, [name] if &**name == JOIN))
+}
+
+/// Adds the steps of `op`, a call that changes the graph, to `steps`.
+pub(super) fn call(
+    terms: &mut Terms<'_>,
+    op: &PlanOp,
+    scope: &mut Scope,
+    steps: &mut Vec<Step>,
+) -> Result<(), Refused> {
+    let PlanOp::CallProcedure {
+        args,
+        yield_columns: None,
+        ..
+    } = op
+    else {
+        return Err(super::refused(op));
+    };
+    let (keep, other, edge) = match &**args {
+        [keep, other] => (keep, other, None),
+        [keep, other, edge] => (keep, other, Some(edge)),
+        _ => return Err(Refused::unsupported("a call with these arguments")),
+    };
+    let mut place = |of| -> Result<Slot, Refused> {
+        let of = terms.expr(of, scope)?;
+        if let Expr::Bound(slot) = of {
+            return Ok(slot);
+        }
+        let slot = scope.fresh();
+        steps.push(Step::Let(slot, of));
+        Ok(slot)
+    };
+    let places = [place(keep)?, place(other)?];
+    let edge = edge.map(place).transpose()?;
+    steps.push(Step::Change(Change::Join(places, edge)));
+    Ok(())
 }
 
 /// Adds the deletion of `variable` to `steps`: to the step before, if that

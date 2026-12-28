@@ -276,6 +276,7 @@ export const { call, catalog } = procedures(
         back: graph.traverse([ann], [{}, { direction: "in" }]).map(named),
         has: [graph.hasEdge(ann, moss, "FOLLOWS"), graph.hasEdge(moss, ann, "FOLLOWS")],
         asked: db.gql("MATCH (k:Keeper)-[:FOLLOWS]->(m) RETURN k.name AS k, m.name AS m").rows,
+        merged: [graph.mergeNodes(ann, graph.addNode({ properties: { twin: 1 } })), graph.getNode(ann)?.properties.twin],
         removed: [graph.removeEdges(ann, moss, "FOLLOWS"), graph.removeNode(moss), graph.removeNode(moss)],
         gone: graph.getNodes([moss, ann]).map((node) => node?.properties.name ?? null),
       };

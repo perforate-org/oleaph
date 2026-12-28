@@ -183,6 +183,16 @@ impl Held {
         self.catalog = self.catalog.call(number, named).unwrap();
     }
 
+    /// Makes `change`, which a program does that numbers what it names itself.
+    pub(crate) fn number(&mut self, change: &Change) {
+        let _applied = self.partitions.apply(change).unwrap();
+    }
+
+    /// What there is where `ask` asks.
+    pub(crate) fn numbered<A: Ask>(&self, ask: A) -> A::Found {
+        A::found(self.partitions.read(&ask.read()).unwrap()).unwrap()
+    }
+
     /// Adds an edge that goes by the number of those of `label` that have
     /// properties, and carries nothing.
     pub(crate) fn link_unnumbered(&mut self, label: &str) {

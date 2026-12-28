@@ -199,6 +199,11 @@ fn nests_change(step: &mut Step) -> bool {
     changes_within(step)
 }
 
+/// Whether `op`, which the planner takes for one that reads, changes the graph.
+pub(crate) fn changes(op: &PlanOp) -> bool {
+    change::is_call(op)
+}
+
 /// Whether a list of steps within `step` changes anything.
 fn changes_within(step: &mut Step) -> bool {
     let mut within = step.within().into_iter().flatten();
@@ -322,7 +327,7 @@ impl<'q> Lower<'q> {
                     steps.push(Step::Let(scope.bind(&binding.variable), value));
                 }
             }
-            PlanOp::CallProcedure { .. } => steps.extend(self.draws().steps(op, scope)?),
+            PlanOp::CallProcedure { .. } => self.call(op, scope, steps)?,
             PlanOp::For { .. } => steps.push(self.unnest(op, scope)?),
             PlanOp::DistinctEdges { edges } => {
                 let slots = edges.iter().filter_map(|name| scope.slot(name));
@@ -400,6 +405,21 @@ impl<'q> Lower<'q> {
             }
             other => return Err(refused(other)),
         }
+        Ok(())
+    }
+
+    /// Calls the procedure that `op` names.
+    fn call(
+        &mut self,
+        op: &PlanOp,
+        scope: &mut Scope,
+        steps: &mut Vec<Step>,
+    ) -> Result<(), Refused> {
+        if change::is_call(op) && self.purpose != Purpose::Read {
+            scope.close(steps);
+            return change::call(&mut self.terms, op, scope, steps);
+        }
+        steps.extend(self.draws().steps(op, scope)?);
         Ok(())
     }
 
