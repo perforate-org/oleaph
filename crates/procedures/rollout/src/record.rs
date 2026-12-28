@@ -253,6 +253,13 @@ mod tests {
     }
 
     #[test]
+    fn it_has_its_number_and_its_version() {
+        let version = rollout(7, b"new");
+        assert_eq!(version.turn(), 7);
+        assert_eq!(version.version(), Digest::component(b"new"));
+    }
+
+    #[test]
     fn it_goes_on_only_once_every_other_shard_is_as_far() {
         let there = Some(Elsewhere::There);
         assert_eq!(at(1).compared(&[]), there, "it is the only one");

@@ -181,6 +181,36 @@ async fn files_of_the_other_version_are_found_too() {
     }
 }
 
+#[tokio::test]
+async fn where_only_the_caller_is_believed_files_are_not_looked_for_by_the_cookie() {
+    let [three, two, one] = objects::earlier();
+    let live = Edition::of(running());
+    let (signer, principal) = signer_of(1);
+    let half = Cohort::new(1, "50%".parse().unwrap());
+    let gets = |name: &[u8]| half.holds(Person::named(name));
+    let theirs = gets(principal.as_bytes());
+    let other = ["ann", "bob", "eve", "joe", "kim", "lee", "max", "sue"];
+    let other = other
+        .into_iter()
+        .find(|name| gets(name.as_bytes()) != theirs);
+    let cookie = format!("oleaph-person={}", other.expect("half of them do"));
+
+    let apps = hosted();
+    apps.witness.set(Witness::Caller).unwrap();
+    let _some = widen(&apps, "site", "50%");
+    let host = "site.games.apps.example";
+    let asked = (&Method::GET, host, "/left/never");
+    let mut signed = signer.headers(asked, b"", soon()).unwrap();
+    signed.extend(headers(&[(COOKIE, &cookie)]));
+    let request = request_with("GET", "/left/never", "", &signed);
+    let request = String::from_utf8(request).unwrap();
+    let at_home = request.replacen("host: x", &format!("host: {host}"), 1);
+    let _never = exchange(&apps, at_home.as_bytes()).await;
+    let editions: Vec<_> = called(&apps).iter().map(Call::edition).collect();
+    let before = if theirs { live } else { three };
+    assert_eq!(editions, [None, Some(before), Some(two), Some(one)]);
+}
+
 #[test]
 fn an_answer_that_caches_share_gives_no_name() {
     let (_, greeting) = Greeting::new().unwrap();
