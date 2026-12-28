@@ -256,7 +256,11 @@ fn a_setup_touches_no_key_that_is_on_another_shard() {
     interpreting();
     let [first, other] = sides(b"app/shop/m");
     let away = Abort::Unstarted(Abort::Ungraphed.to_string().into_bytes());
-    for touches in ["setup put app/shop/n 1", "setup read app/shop/n"] {
+    for touches in [
+        "setup put app/shop/n 1",
+        "setup read app/shop/n",
+        "setup leave app/shop/n 1",
+    ] {
         let mut holder = KvState::default();
         let install = starting(touches, 7);
         assert_eq!(
