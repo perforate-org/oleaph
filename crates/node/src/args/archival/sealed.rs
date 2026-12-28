@@ -332,6 +332,9 @@ mod tests {
         names.collect()
     }
 
+    //= docs/backup.md#seal-the-archive
+    //# Whoever keeps the archive cannot read it, and changes show when it is
+    //# checked or restored.
     #[test]
     fn whoever_keeps_the_files_sees_neither_what_they_hold_nor_its_hash() {
         let root = tempfile::tempdir().unwrap();
@@ -364,6 +367,11 @@ mod tests {
         assert_eq!(there(&root.path().join("held")), [""; 0]);
     }
 
+    //= docs/backup.md#seal-the-archive
+    //# Whoever keeps the archive cannot read it, and changes show when it is
+    //# checked or restored.
+    //= docs/backup.md#seal-the-archive
+    //# An archive that was started without a seal cannot be sealed later.
     #[test]
     fn a_file_that_was_changed_moved_or_never_sealed_is_damaged() {
         let root = tempfile::tempdir().unwrap();
@@ -385,6 +393,8 @@ mod tests {
         assert!(unknown.to_string().contains("another key"), "{unknown}");
     }
 
+    //= docs/backup.md#change-the-sealing-key
+    //# which seals the older files with the new key
     #[test]
     fn a_new_key_takes_over_from_an_old_one() {
         let root = tempfile::tempdir().unwrap();

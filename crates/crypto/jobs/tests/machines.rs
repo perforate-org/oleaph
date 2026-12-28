@@ -82,6 +82,8 @@ fn vouched(text: &str, seed: u8) -> Result<Vouched, Untrusted> {
         .check_own(&whose(&key), &shown(&key))
 }
 
+//= docs/apps.md#publish-from-a-machine-of-your-own
+//# it signs a token for one version and its files, good for 10 minutes.
 #[test]
 fn a_machine_says_what_it_built_and_what_for() {
     let vouched = vouched(&token(1, main()), 1).unwrap();
@@ -183,6 +185,8 @@ fn what_was_built_has_names() {
     }
 }
 
+//= docs/apps.md#publish-from-a-machine-of-your-own
+//# The right is `pr`, `candidate` or `live`, as for a job but with no source
 #[test]
 fn a_machine_has_the_rights_it_was_given() {
     let of = |code| vouched(&token(1, code), 1).unwrap();
