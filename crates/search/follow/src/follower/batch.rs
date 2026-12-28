@@ -256,7 +256,10 @@ impl Batch {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::{Batch, FULL, Fate, Lsn, Sent, Snapshot, Table, Touched};
+    use crate::follower::is_due;
     use crate::table::goods;
 
     /// What the log says of `goods`, one message after another.
@@ -376,6 +379,7 @@ mod tests {
         let insert = [b"I\0\0\0\x07N", &row(Some(b'a'), b'1')[..]].concat();
         log.take(&layout(7, b"other"));
         assert!(log.batch.is_laid_out_otherwise());
+        assert!(is_due(&log.batch, Duration::ZERO));
         log.take(&insert);
         assert_eq!(log.fates(), fated(&[("1", "unsaid")]));
         log.batch.lay_out(&log.table);
