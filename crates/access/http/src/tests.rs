@@ -741,6 +741,24 @@ async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
     assert_eq!(by_no_one.caller(), Caller::Anonymous);
 }
 
+#[test]
+fn who_signed_a_request_to_what_is_no_app_is_told() {
+    use hyper::Method;
+    let now = oleaph_storage::Deadline::from_millis(NOW);
+    let (signer, principal) = signer_of(1);
+    let mut asked = Request::get("/seen").header("host", "x").body(());
+    let who = |asked: &Request<()>, body: &[u8]| {
+        let (parts, ()) = asked.clone().into_parts();
+        crate::caller(&parts, body, (now, &oleaph_crypto::Trust::keys_only()))
+    };
+    let asked = asked.as_mut().unwrap();
+    assert!(matches!(who(asked, b""), Ok(None)), "nobody");
+    let headers = signer.headers((&Method::GET, "x", "/seen"), b"", soon());
+    asked.headers_mut().extend(headers.unwrap());
+    assert_eq!(who(asked, b"").unwrap(), Some(principal));
+    let _forged = who(asked, b"more").unwrap_err();
+}
+
 #[tokio::test]
 async fn a_query_of_the_graph_is_its_signers() {
     use hyper::Method;
