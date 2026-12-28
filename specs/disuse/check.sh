@@ -26,6 +26,7 @@ if runs mutants; then
     "the stamp of the first time it was left|s/left' = left.set\(runs, stamp \+ 1\)/left' = left.setBy(runs, was => if (was == 0) stamp + 1 else was)/"
     "a body deleted from under another|s/    bodies.keys\(\).forall\(other => not\(bodies.get\(other\).contains\(body\)\)\),\n//"
     "a node that comes back with its old log|s/those => those.intersect\(after\)/those => after.filter(m => replicas.keys().contains((s, m)))/"
+    "a node that goes on with its old log|s/    started.get\(s\).contains\(n\) or end < lastSeats\(shards.get\(s\)\),\n//"
     "an image from a member that does not know the new one|s/    replicas.get\(\(s, from\)\).end >= lastSeats\(shards.get\(s\)\),\n//"
     "members that change before the last one started|s/      now == started.get\(s\),\n//"
   )

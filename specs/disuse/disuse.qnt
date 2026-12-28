@@ -273,8 +273,11 @@ module disuse {
     replicas.keys().contains((s, n)),
     replicas.get((s, n)).end < end,
     end <= shards.get(s).log.length(),
-    // Whoever is no member gets nothing.
+    // Whoever is no member gets nothing. One that is taken in again gets no
+    // more, for the log it still has, than what came before that: its image
+    // would be that of a member then, and an older one could follow.
     members(shards.get(s)).contains(n),
+    started.get(s).contains(n) or end < lastSeats(shards.get(s)),
     replicas' = replicas.setBy((s, n), kept => { ...kept, end: end }),
     shards' = shards, started' = started,
     metaSame, told' = told, proposals' = proposals, mail' = mail,
@@ -568,6 +571,17 @@ module two {
       .then(all { assert(safety and not(neverStranded)), follow("first", "A") })
       .then(take("first", "B", "A"))
       .expect(safety and neverStranded)
+
+  /// It does not go on with that log until then: what it told of its image
+  /// would count, though it may yet start from an older one.
+  run aNodeThatComesBackGoesOnWithNoOldLogTest =
+    begin("x")
+      .then(seat("first", "B"))
+      .then(runsNow("first", "y"))
+      .then(seat("first", "B"))
+      .then(all { assert(shards.get("first").log.length() == 3), extend("first", "B", 2) })
+      .then(follow("first", "B"))
+      .fail()
 
   /// Until a new member started, nobody else comes or goes.
   run oneChangeOfMembersAtATimeTest =
