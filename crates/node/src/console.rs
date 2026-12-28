@@ -1356,12 +1356,10 @@ fn controlling(found: Result<Controlling, MetaError>) -> String {
     }
 }
 
-/// Every space's apps, each with the digest of its version, who may
-/// write the space, what a call in it may use, and where its
-/// apps may call out to.
-/// The passages of the space `name` this node indexed that best match
-/// `query`, one a line: the document's key, the passage's number and its
-/// text on one line.
+/// The passages of the space `name` that best match `query`, as this node
+/// indexed them if it holds all of the space, and as the leaders of its
+/// shards did otherwise, one a line: the document's key, the passage's
+/// number and its text on one line.
 async fn search(net: Net<'_>, indexes: &Indexes, name: &SpaceName, query: &str) -> String {
     let (store, ask, _) = net;
     // Boxed: the meta shard's calls nest deeper than the console's

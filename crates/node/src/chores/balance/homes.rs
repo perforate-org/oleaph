@@ -17,6 +17,7 @@ pub mod plan;
 mod roll;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -252,13 +253,33 @@ fn unfounded(
 ///
 /// [`Unchanged`]: why it did not.
 pub async fn found((inbox, ask): (&Inbox, &Quic), founding: Founding) -> Result<(), Unchanged> {
-    match founding.founder() {
-        None => Ok(oleaph_net::found(inbox, founding)?),
-        Some((node, _)) if node == inbox.id() => Ok(oleaph_net::found(inbox, founding)?),
-        Some((node, peer)) => {
+    let founder = founding.founder();
+    match founder.map_or(Whom::Me, |founder| Whom::of(inbox.id(), founder)) {
+        Whom::Me => Ok(oleaph_net::found(inbox, founding)?),
+        Whom::Other(node, peer) => {
             let steer = Steer::Found(founding.clone());
             let answer = ask.steer(node, peer, &steer).await?;
             Unchanged::unless(answer, &Steered::Founded)
+        }
+    }
+}
+
+/// Whom a node has do something.
+#[derive(Debug, PartialEq, Eq)]
+enum Whom<'a> {
+    /// Itself.
+    Me,
+    /// Another node, reached so.
+    Other(NodeId, &'a Peer),
+}
+
+impl<'a> Whom<'a> {
+    /// The node `node`, reached as `peer`, to the node `me`.
+    fn of(me: NodeId, (node, peer): (NodeId, &'a Peer)) -> Self {
+        if node == me {
+            Self::Me
+        } else {
+            Self::Other(node, peer)
         }
     }
 }
@@ -289,43 +310,54 @@ async fn take(net: (&Store, &Quic), peers: &BTreeMap<NodeId, Peer>, step: &Step)
     taken.ok()
 }
 
-/// Has the node `leader`, reached as `peer`, hand its lead of `shard` to
+/// Has the node `leader`, reached as its peer, hand its lead of `shard` to
 /// `to`.
 async fn hand(
-    (store, ask): (&Store, &Quic),
-    (leader, peer): (NodeId, &Peer),
+    net: (&Store, &Quic),
+    leader: (NodeId, &Peer),
     (shard, to): (ShardId, NodeId),
 ) -> Result<(), Unchanged> {
-    if leader == store.id() {
-        let replica = store.inbox().replica(shard);
-        let replica = replica.ok_or(Unchanged::NoReplica(shard))?;
-        return Ok(replica.hand_over(to).await?);
-    }
-    let answer = ask.steer(leader, peer, &Steer::Lead(shard, to)).await?;
-    Unchanged::unless(answer, &Steered::Led)
+    let here = |replica: Arc<Replica>| async move { replica.hand_over(to).await };
+    let there = (Steer::Lead(shard, to), Steered::Led);
+    order(net, leader, shard, (here, there)).await
 }
 
-/// Has the node `leader`, reached as `peer`, make `change` to the members of
+/// Has the node `leader`, reached as its peer, make `change` to the members of
 /// `shard`, which it leads.
 ///
 /// # Errors
 ///
 /// [`Unchanged`]: also when it does not lead the shard any more.
 pub async fn change(
-    (store, ask): (&Store, &Quic),
-    (leader, peer): (NodeId, &Peer),
+    net: (&Store, &Quic),
+    leader: (NodeId, &Peer),
     shard: ShardId,
     change: Change,
 ) -> Result<(), Unchanged> {
-    if leader == store.id() {
-        let replica = store.inbox().replica(shard);
-        let replica = replica.ok_or(Unchanged::NoReplica(shard))?;
-        let _index = change.make(&replica).await?;
-        return Ok(());
+    let there = (Steer::Change(shard, change.clone()), Steered::Changed);
+    let here = |replica: Arc<Replica>| async move { change.make(&replica).await.map(drop) };
+    order(net, leader, shard, (here, there)).await
+}
+
+/// Has the node `leader`, reached as its peer, do something to `shard`,
+/// which it leads: `here` does it to a replica of this node, and another
+/// node does it when asked as `there` says, and answers so.
+async fn order<Done: Future<Output = oleaph_raft::Result<()>>>(
+    (store, ask): (&Store, &Quic),
+    leader: (NodeId, &Peer),
+    shard: ShardId,
+    (here, there): (impl FnOnce(Arc<Replica>) -> Done, (Steer, Steered)),
+) -> Result<(), Unchanged> {
+    match Whom::of(store.id(), leader) {
+        Whom::Me => {
+            let replica = store.inbox().replica(shard);
+            Ok(here(replica.ok_or(Unchanged::NoReplica(shard))?).await?)
+        }
+        Whom::Other(node, peer) => {
+            let (steer, done) = there;
+            Unchanged::unless(ask.steer(node, peer, &steer).await?, &done)
+        }
     }
-    let steer = Steer::Change(shard, change);
-    let answer = ask.steer(leader, peer, &steer).await?;
-    Unchanged::unless(answer, &Steered::Changed)
 }
 
 /// Why the leader of a shard did not do as it was asked.
