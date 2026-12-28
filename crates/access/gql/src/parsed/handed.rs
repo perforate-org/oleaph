@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::DecodeError;
 
-use super::Kept;
+use super::kept::Kept;
 use crate::catalog::Catalog;
 
 /// Those read last. Queries of one text come with the same bytes each time.
@@ -14,8 +14,10 @@ static READ: Kept<Vec<u8>, Arc<Handed>> = Kept::new();
 /// A catalog, or part of one, and its bytes once they are asked for.
 #[derive(Debug)]
 pub(crate) struct Handed {
-    catalog: Catalog,
-    bytes: OnceLock<Vec<u8>>,
+    /// The names, and what goes by them.
+    pub catalog: Catalog,
+    /// Its bytes, once somebody asked for [them](Self::bytes).
+    pub bytes: OnceLock<Vec<u8>>,
 }
 
 impl PartialEq for Handed {
@@ -42,11 +44,6 @@ impl Handed {
                 bytes: OnceLock::from(bytes.to_vec()),
             }))
         })
-    }
-
-    /// The names, and what goes by them.
-    pub(crate) const fn catalog(&self) -> &Catalog {
-        &self.catalog
     }
 
     /// Its bytes.

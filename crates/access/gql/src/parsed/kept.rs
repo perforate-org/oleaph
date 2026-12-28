@@ -5,8 +5,6 @@
 //! costs more than all the rest of a short query. What such a thing comes to
 //! depends on nothing but what it is made of, so one store serves every space.
 
-pub(crate) mod handed;
-
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::mem;
@@ -17,7 +15,7 @@ use std::sync::{PoisonError, RwLock};
 const MOST: usize = 1 << 16;
 
 /// What things are kept by.
-pub(crate) trait Key: Ord {
+pub(super) trait Key: Ord {
     /// How many bytes it takes.
     fn length(&self) -> usize;
 }
@@ -93,16 +91,16 @@ impl<K: Ord, T: Clone> Halves<K, T> {
 /// Things by what they are made of, for whoever asks for them. A panic leaves
 /// it whole.
 #[derive(Debug)]
-pub(crate) struct Kept<K, T>(RwLock<Halves<K, T>>);
+pub(super) struct Kept<K, T>(RwLock<Halves<K, T>>);
 
 impl<K: Ord, T: Clone> Kept<K, T> {
     /// Nothing.
-    pub(crate) const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self(RwLock::new(Halves::new()))
     }
 
     /// That of `key`, which `make` makes if it is not there.
-    pub(crate) fn by<Q, E>(&self, key: &Q, make: impl FnOnce() -> Result<T, E>) -> Result<T, E>
+    pub(super) fn by<Q, E>(&self, key: &Q, make: impl FnOnce() -> Result<T, E>) -> Result<T, E>
     where
         K: Borrow<Q>,
         Q: Key + ToOwned<Owned = K> + ?Sized,

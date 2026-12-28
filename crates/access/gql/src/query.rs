@@ -54,7 +54,7 @@ impl Query {
     ) -> Result<Self, Unfit> {
         let prepared = parsed.prepared(catalog, parameters)?;
         let given = Given::new(parameters.clone());
-        let asked = Asked::new(parsed.text().clone(), given, Arc::clone(prepared.names()));
+        let asked = Asked::new(parsed.text().clone(), given, Arc::clone(&prepared.names));
         Ok(Self { asked, prepared })
     }
 
@@ -62,21 +62,21 @@ impl Query {
     /// them, unless the catalog is an old one.
     #[must_use]
     pub fn unknown(&self) -> &[String] {
-        &self.prepared.lowered().unknown
+        &self.prepared.lowered.unknown
     }
 
     /// Whether the edges that it names go by the same numbers in `newer`, a
     /// newer catalog than the one that it went by.
     #[must_use]
     pub fn holds_by(&self, newer: &Catalog) -> bool {
-        self.prepared.lowered().holds_by(newer)
+        self.prepared.lowered.holds_by(newer)
     }
 
     /// Whether it leaves out to look at what the tables of its catalog say
     /// already.
     #[must_use]
     pub fn heeds(&self) -> bool {
-        !self.prepared.lowered().told.is_empty()
+        !self.prepared.lowered.told.is_empty()
     }
 
     /// Whether a graph that had `mark` for whoever queries it is as the tables
@@ -84,7 +84,7 @@ impl Query {
     /// they held, and by [`Catalog::unheeded`] the query finds what is there.
     #[must_use]
     pub fn is_sure(&self, mark: Option<Mark>) -> bool {
-        !self.heeds() || mark >= Some(self.prepared.lowered().sure)
+        !self.heeds() || mark >= Some(self.prepared.lowered.sure)
     }
 
     /// What it finds in `graph`: a part that is the whole graph answers it,
@@ -98,7 +98,7 @@ impl Query {
         graph: &'q G,
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         let mut run = self.begun(graph);
-        let plan = &self.prepared.lowered().plan;
+        let plan = &self.prepared.lowered.plan;
         let spread = Spread::new(graph, &self.asked);
         let rows = if let Some(rows) = spread.found(&mut run).await? {
             rows
@@ -109,7 +109,7 @@ impl Query {
         };
         Ok(Found {
             run,
-            columns: self.prepared.columns(),
+            columns: &self.prepared.columns,
             plan,
             rows,
         })
@@ -124,13 +124,13 @@ impl Query {
         &'q self,
         graph: &'q G,
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
-        let plan = &self.prepared.lowered().plan;
-        Found::of(plan, self.prepared.columns(), self.begun(graph)).await
+        let plan = &self.prepared.lowered.plan;
+        Found::of(plan, &self.prepared.columns, self.begun(graph)).await
     }
 
     /// It in `graph`, of which it has read nothing yet.
     fn begun<'g, G: Graph>(&self, graph: &'g G) -> Run<'g, G> {
-        let layouts = self.prepared.lowered().layouts.clone();
+        let layouts = self.prepared.lowered.layouts.clone();
         Run::new(graph, layouts).given(self.asked.given().clone())
     }
 }

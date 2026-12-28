@@ -111,11 +111,6 @@ impl<'q> Terms<'q> {
         Self { heard, ..self }
     }
 
-    /// The parameters whose values anything went by, and those.
-    pub(super) fn settled(&mut self) -> BTreeMap<String, Option<Value>> {
-        std::mem::take(&mut self.settled)
-    }
-
     /// Has `expr` hold the values of the parameters in it, for whatever is planned by
     /// them.
     pub(super) fn settle(&mut self, expr: &mut Expr) {
@@ -144,10 +139,12 @@ impl<'q> Terms<'q> {
         self.catalog
     }
 
-    /// The names that the catalog has a number for, and those that it has
-    /// none for.
-    pub(super) fn into_names(self) -> (BTreeSet<Name>, Vec<String>) {
-        (self.known, self.unknown)
+    /// The names that the catalog has a number for, those that it has none
+    /// for, and the parameters whose values anything went by, with those.
+    pub(super) fn into_parts(
+        self,
+    ) -> (BTreeSet<Name>, Vec<String>, BTreeMap<String, Option<Value>>) {
+        (self.known, self.unknown, self.settled)
     }
 
     /// Notes that `name` was looked up, and what for if the catalog has a

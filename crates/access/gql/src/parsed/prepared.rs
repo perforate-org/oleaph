@@ -12,7 +12,7 @@ use std::sync::Arc;
 use leaph_gql::Value;
 use leaph_gql::type_check::types::{Type, infer_literal};
 
-use crate::kept::handed::Handed;
+use crate::parsed::handed::Handed;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::NOW;
 use crate::plan::lower::Lowered;
@@ -20,12 +20,14 @@ use crate::plan::lower::Lowered;
 /// A query that only reads, planned by the names in one catalog.
 #[derive(Debug)]
 pub(crate) struct Prepared {
-    lowered: Lowered,
-    columns: Vec<ResultColumn>,
-    /// What the catalog says of the names in it.
-    names: Arc<Handed>,
+    /// Its plan.
+    pub lowered: Lowered,
+    /// The columns of its answer.
+    pub columns: Vec<ResultColumn>,
+    /// What the catalog says of the names in it, for whoever is to come to the same plan.
+    pub names: Arc<Handed>,
     /// What its parameters are.
-    kinds: BTreeMap<String, Type>,
+    pub kinds: BTreeMap<String, Type>,
 }
 
 impl Prepared {
@@ -60,21 +62,6 @@ impl Prepared {
     /// Whether anyone may ask for it again: not one that says what time it is.
     pub(super) fn lasts(&self) -> bool {
         !self.lowered.settled.contains_key(NOW)
-    }
-
-    /// Its plan.
-    pub(crate) const fn lowered(&self) -> &Lowered {
-        &self.lowered
-    }
-
-    /// The columns of its answer.
-    pub(crate) fn columns(&self) -> &[ResultColumn] {
-        &self.columns
-    }
-
-    /// The names in it, for whoever is to come to the same plan.
-    pub(crate) const fn names(&self) -> &Arc<Handed> {
-        &self.names
     }
 }
 
