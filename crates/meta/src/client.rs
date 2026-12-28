@@ -2,8 +2,10 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::io;
 use std::time::SystemTime;
 
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Replicated, Transaction};
 use oleaph_jobs::PublisherId;
 use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -16,6 +18,7 @@ use crate::apps::controllers::{self, Controllers, Controlling, Installer, Leave}
 use crate::apps::history::{Act, Author, History};
 use crate::apps::publications::{self, Due, Publication, Published, Standing, seconds};
 use crate::apps::publishers::{self, Enrolled, Enrolling, Entry};
+use crate::apps::rollouts::seen::Sighting;
 use crate::apps::rollouts::{self, Rolling, Steering};
 use crate::apps::stand_ins::{self, Tenure};
 use crate::apps::{self, Installing};
@@ -31,6 +34,19 @@ use crate::{MetaError, Result};
 
 /// How many times a transaction that another one overtook is run again.
 const ATTEMPTS: usize = 8;
+
+const FOUNDED: u8 = 1;
+const TAKEN: u8 = 2;
+const SPENT: u8 = 3;
+
+const ALLOWED: u8 = 1;
+const ALIKE: u8 = 2;
+
+const KEPT: u8 = 1;
+const UNKEPT: u8 = 2;
+
+/// The tag of a name that no space has.
+const UNKNOWN: u8 = 3;
 
 /// Takes the id the next split names its new shard, through `meta`, the
 /// meta shard's leader. No two calls get the same id, and an id is never
@@ -89,6 +105,44 @@ pub enum Created {
     /// The space's id or its shard's, as a charter names them, was
     /// handed out already, or is the default's. Nothing changed.
     Spent,
+}
+
+impl Created {
+    /// Appends
+    ///
+    /// ```text
+    /// 1 founded shard | 2 taken bytes(space) | 3 spent
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When it is too long for its length to be written.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Founded(shard) => {
+                out.push(FOUNDED);
+                shard.encode(out)
+            }
+            Self::Taken(space) => {
+                out.push(TAKEN);
+                space.put(out)
+            }
+            Self::Spent => {
+                out.push(SPENT);
+                Ok(())
+            }
+        }
+    }
+
+    /// Reads what [`Created::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            FOUNDED => Self::Founded(Shard::decode(reader)?),
+            TAKEN => Self::Taken(Space::decode(reader.bytes()?)?),
+            SPENT => Self::Spent,
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
 }
 
 /// Makes a crash fault tolerant space called `name` through `meta`,
@@ -210,6 +264,45 @@ pub enum Mixing {
     Unknown(SpaceName),
 }
 
+impl Mixing {
+    /// Appends
+    ///
+    /// ```text
+    /// 1 allowed low u32 high u32 | 2 alike | 3 unknown bytes(name)
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When it is too long for its length to be written.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Allowed(mix) => {
+                out.push(ALLOWED);
+                mix.encode(out);
+                Ok(())
+            }
+            Self::Alike => {
+                out.push(ALIKE);
+                Ok(())
+            }
+            Self::Unknown(name) => {
+                out.push(UNKNOWN);
+                put_bytes(out, name.as_str().as_bytes())
+            }
+        }
+    }
+
+    /// Reads what [`Mixing::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            ALLOWED => Self::Allowed(Mix::decode(reader)?),
+            ALIKE => Self::Alike,
+            UNKNOWN => Self::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
+}
+
 /// Gives one transaction leave to span the spaces called `one` and
 /// `other`, of different assurances, through `meta`, the meta shard's
 /// leader. Giving it twice changes nothing.
@@ -250,6 +343,50 @@ pub enum Keeping {
     Unkept(Space),
     /// There is no space of this name. Nothing changed.
     Unknown(SpaceName),
+}
+
+impl Keeping {
+    /// Appends
+    ///
+    /// ```text
+    /// 1 kept bytes(space) durability | 2 unkept bytes(space)
+    /// 3 unknown bytes(name)
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When it is too long for its length to be written.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Kept(space, durability) => {
+                out.push(KEPT);
+                space.put(out)?;
+                durability.encode(out);
+                Ok(())
+            }
+            Self::Unkept(space) => {
+                out.push(UNKEPT);
+                space.put(out)
+            }
+            Self::Unknown(name) => {
+                out.push(UNKNOWN);
+                put_bytes(out, name.as_str().as_bytes())
+            }
+        }
+    }
+
+    /// Reads what [`Keeping::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            KEPT => {
+                let space = Space::decode(reader.bytes()?)?;
+                Self::Kept(space, Durability::decode(reader)?)
+            }
+            UNKEPT => Self::Unkept(Space::decode(reader.bytes()?)?),
+            UNKNOWN => Self::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
 }
 
 /// Has the replicas of the space called `name` keep its writes as
@@ -689,6 +826,58 @@ async fn try_steer(
         let _version = txn.commit().await?;
     }
     Ok(rolling)
+}
+
+/// Records what a replica saw of a version of an app on its way through
+/// `meta`, the meta shard's leader, at `now`, in seconds since 1970, and stops
+/// or holds that version if it is to be, by all that was seen of it:
+/// [`Reported::Stale`] when that is recorded so already, or the version is on
+/// its way no more.
+///
+/// # Errors
+///
+/// As [`report`].
+pub(crate) async fn sight(
+    meta: &impl Replicated,
+    sighting: &Sighting,
+    now: u64,
+) -> Result<Reported> {
+    retried(async || {
+        let mut txn = meta.begin().await?;
+        if !rollouts::sight(&mut txn, sighting, now)? {
+            return Ok(Reported::Stale);
+        }
+        let _version = txn.commit().await?;
+        Ok(Reported::Recorded)
+    })
+    .await
+}
+
+/// Has the version of an app that is on its way take its next step through
+/// `meta`, the meta shard's leader, if it is [due](crate::due) at `now`, in
+/// seconds since 1970.
+///
+/// It is not before each of `shards`, those of the app's space, told that it
+/// has the step before: [`Reported::Stale`] then.
+///
+/// # Errors
+///
+/// As [`report`].
+pub async fn widen(
+    meta: &impl Replicated,
+    of: (SpaceId, &AppName),
+    shards: &BTreeSet<ShardId>,
+    now: u64,
+) -> Result<Reported> {
+    retried(async || {
+        let mut txn = meta.begin().await?;
+        if !rollouts::advance(&mut txn, of, shards, now)? {
+            return Ok(Reported::Stale);
+        }
+        let _version = txn.commit().await?;
+        Ok(Reported::Recorded)
+    })
+    .await
 }
 
 /// Has the replicas of the space called `name` protect the entries

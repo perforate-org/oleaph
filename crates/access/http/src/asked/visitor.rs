@@ -63,7 +63,7 @@ impl Visitor {
         let (person, greeting) = greeted.unzip();
         let person = known.or(person);
         let given = person
-            .filter(|person| candidate.is_for(*person))
+            .filter(|person| candidate.cohort().holds(*person))
             .map(|_| Edition::of(candidate.digest()));
         (Self { person, given }, greeting)
     }

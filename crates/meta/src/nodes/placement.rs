@@ -29,6 +29,28 @@ pub enum Reported {
     Stale,
 }
 
+const RECORDED: u8 = 1;
+const STALE: u8 = 2;
+
+impl Reported {
+    /// Appends `1 recorded | 2 stale`.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Recorded => RECORDED,
+            Self::Stale => STALE,
+        });
+    }
+
+    /// Reads what [`Reported::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            RECORDED => Ok(Self::Recorded),
+            STALE => Ok(Self::Stale),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
 impl Placement {
     /// `shard` on `replicas`, whose membership is the entry at index
     /// `membership` of the shard's log.

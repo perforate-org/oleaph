@@ -223,6 +223,11 @@ ael.Component("wasm") {
     statement = "Components of the oleaph:db world, run in a new instance per call as a shard applies it, metered by fuel, alike on every replica."
 }
 
+ael.Component("cohort") {
+    title = "Who gets a new version of an app first"
+    statement = "Which people get a new version of an app before everybody does, always the same while more get it, and whom either version fails, each counted once."
+}
+
 ael.Component("rollout") {
     title = "New versions of an app, for some people first"
     statement = "The steps by which a new version of an app goes to everybody, and the evidence that it fails more people than the version before, told by what it is given alone."
@@ -461,6 +466,7 @@ impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }
 impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
+impl.Bind(ref.component("cohort")) { owns = [impl.glob("crates/procedures/cohort/**")] }
 impl.Bind(ref.component("rollout")) { owns = [impl.glob("crates/procedures/rollout/**")] }
 impl.Bind(ref.component("web")) { owns = [impl.glob("crates/procedures/web/**")] }
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }

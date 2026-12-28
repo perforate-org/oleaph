@@ -223,20 +223,24 @@ fn a_job_has_its_version_go_to_some_people_first() {
     assert_eq!(live, Digest::component(b"one"), "for all but some");
     let of = (&space(), &"shop".parse().unwrap());
     let by = (Installer::Operator, NOW);
-    let told = steer(&meta, of, &Steering::Tell, by).now_or_never();
-    let Some(Ok(Rolling::Underway(_, rollout))) = told else {
-        panic!("{told:?}");
+    let going = steer(&meta, of, &Steering::Tell, by).now_or_never();
+    let Some(Ok(Rolling::Underway(_, rollout))) = going else {
+        panic!("{going:?}");
     };
     assert_eq!(rollout.version(), Edition::of(Digest::component(b"two")));
-    assert_eq!(rollout.underway().plan().to_string(), "5% 1h");
+    assert!(rollout.underway().goes_by(&"5% 1h".parse().unwrap()));
     let read = history(&meta, of, Installer::Operator).now_or_never();
     let read = read.unwrap().unwrap().unwrap();
     let entries: Vec<_> = read.iter().map(|told| (told.change(), told.by())).collect();
-    let by = Author::Publisher(PUBLISHER, origin());
+    let author = Author::Publisher(PUBLISHER, origin());
     let shared = Change::Shared("5%".parse().unwrap());
     assert_eq!(
         entries,
-        [(shared, &by), (Change::Tried, &by), (Change::Live, &by)]
+        [
+            (shared, &author),
+            (Change::Tried, &author),
+            (Change::Live, &author)
+        ]
     );
 }
 
@@ -490,7 +494,7 @@ fn a_node_admits_what_the_token_was_asked_for() {
     };
     assert_eq!(publication.deed, brought);
     for (asks, debut) in [
-        (slowly.clone(), Debut::Live),
+        (slowly, Debut::Live),
         (ask(Right::Live, b"one"), Debut::Trial),
         (ask(Right::Live, b"one").by("5%".to_owned()), Debut::Trial),
         (
@@ -498,14 +502,12 @@ fn a_node_admits_what_the_token_was_asked_for() {
             Debut::Trial,
         ),
     ] {
-        let token = vouched("a", &asks.audience());
-        let refused = admits(&live, &asks, &token, debut);
+        let refused = admits(&live, &asks, &vouched("a", &asks.audience()), debut);
         assert_eq!(refused, Err(Inadmissible::Otherwise), "{asks:?}");
     }
 
     let asks = ask(Right::Live, b"one");
-    let token = vouched("a", &asks.audience());
-    let admission = Admission::of(&live, &asks, &token).unwrap();
+    let admission = Admission::of(&live, &asks, &vouched("a", &asks.audience())).unwrap();
     for (now, holds) in [
         (NOW - 1, false),
         (NOW, true),

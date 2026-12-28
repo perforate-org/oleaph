@@ -5,7 +5,7 @@
     reason = "evidence is a product of ratios, and a rounding error hardly changes it"
 )]
 
-use oleaph_storage::{Failing, Share};
+use oleaph_cohort::{Failing, Share};
 
 /// How many times as likely as others whoever gets the new version may be to
 /// fail, if it is worse. The last stands for a version before that fails

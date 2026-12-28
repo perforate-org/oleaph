@@ -702,7 +702,7 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
     assert_eq!(*going, Going::AtOnce, "it is to run");
     let slow = read(&format!("{common} --gradual"));
     let by_default = Going::Gradually(Plan::default());
-    assert!(matches!(slow.way(), Way::Joining(_, going) if *going == by_default));
+    assert!(matches!(slow.way(), Way::Joining(_, slowly) if *slowly == by_default));
     assert_eq!(built.folder(), Path::new("dist/oleaph"), "a build's own");
     let tried = read(&format!("{common} --preview --from out"));
     let beside = matches!(tried.way(), Way::Joining(_, Going::Tried));
@@ -864,7 +864,11 @@ fn the_settings_say_by_which_steps_a_version_goes_live() {
         settled.unwrap().way().clone()
     };
     let planned = |line: &str| match way(line) {
-        Way::Job(job) => job.plan().map(ToString::to_string),
+        Way::Job(job) => {
+            let version = "3fa85f64a1b2".parse().unwrap();
+            let began = job.began(version, &"shop".parse().unwrap());
+            began.map(|said| said.split(" by ").last().unwrap().to_owned())
+        }
         Way::Joining(_, Going::Gradually(plan)) => Some(plan.to_string()),
         Way::Joining(_, Going::AtOnce | Going::Tried) => None,
     };

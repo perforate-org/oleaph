@@ -699,7 +699,9 @@ impl oleaph_http::Apps for Apps {
                 Err(_) => return Vec::new(),
             },
         };
-        kept.all().map(Edition::of).collect()
+        kept.roles()
+            .map(|(_, digest)| Edition::of(digest))
+            .collect()
     }
 
     fn witness(&self, space: SpaceId) -> oleaph_http::Witness {
@@ -718,13 +720,18 @@ impl oleaph_http::Apps for Apps {
     ) -> Result<oleaph_http::Standing, oleaph_client::Error> {
         let direct = Direct::new(&self.client);
         let installed = async {
-            if let (None, Some(person)) = (shown.edition(), person) {
-                let shards = Controller::new(&self.client);
-                let kept = shards.versions(space, shown.app()).await?;
-                return Ok(kept.given(|| person));
+            let given = match (shown.edition(), person) {
+                (None, Some(person)) => {
+                    let shards = Controller::new(&self.client);
+                    let kept = shards.versions(space, shown.app()).await?;
+                    kept.called(None, || person)
+                }
+                _ => None,
+            };
+            if let Some(digest) = given {
+                return Ok(digest);
             }
-            let (digest, _face) = direct.face(space, shown).await?;
-            Ok(digest)
+            direct.face(space, shown).await.map(|(digest, _)| digest)
         };
         let (digest, values) = futures_util::try_join!(installed, direct.get_all(space, &keys))?;
         Ok(oleaph_http::Standing::new(digest, values))

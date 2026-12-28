@@ -37,6 +37,7 @@
 //!                          have the app run a version of it that is kept, by the 12 digits `try` and `apps` tell
 //! rollback <name> <app>    have the app run the version it ran before; again, the one before that, of the last three.
 //!                          The version goes back, and what the app wrote stays as it is
+//! versions <name> <app>    which versions of the app the space keeps, and what for: a line each, the one it runs first
 //! uninstall <name> <app>   remove the app from the space, and every version kept of it
 //! rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort]
 //!                          how the version of a cft space's app goes on that some people get first: `begin` has a
@@ -198,9 +199,7 @@ use oleaph_storage::{AppName, FieldedState, Outcome, WriteBatch};
 use tokio::time::{Sleep, sleep};
 
 use crate::Net;
-use crate::args::installation::Installation;
-use crate::args::installation::publishing::Publishing;
-use crate::args::installation::steering::Steer;
+use crate::args::installation::Inquiry;
 use crate::args::{addr, key};
 use crate::bodies::{self, Asked, CHUNKS, Source};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
@@ -288,21 +287,13 @@ pub enum Command {
     Durability(SpaceName, Durability),
     /// Has a space's replicas protect their logs as this says.
     Protection(SpaceName, Protection),
-    /// Installs an app in a space, removes one, or says who may write
-    /// the space.
-    Install(SpaceName, Installation),
+    /// Changes what a space's apps are and may do, or asks which versions an
+    /// app was given, how one goes on, or who publishes them.
+    Inquire(SpaceName, Inquiry),
     /// Has these control a space.
     Control(SpaceName, Controllers),
     /// Shows who controls a space.
     Controllers(SpaceName),
-    /// Shows which versions an app of a space was given, when, and by whom.
-    History(SpaceName, AppName),
-    /// Asks how the version of a space's app goes on that some people get
-    /// first.
-    Rollout(SpaceName, AppName, Steer),
-    /// Asks or changes who may put versions of a space's apps from a CI
-    /// service.
-    Publishers(SpaceName, Publishing),
     /// Lists the apps of each space, and who may write it.
     Apps,
     /// Shows how an app answered requests on this node.
@@ -412,7 +403,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | versions <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -507,16 +498,8 @@ impl Command {
             ["controllers", name, keys @ ..] => {
                 Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
             }
-            ["history", name, app] => Self::History(name.parse().ok()?, app.parse().ok()?),
-            ["rollout", name, app, words @ ..] => {
-                let (name, app) = (name.parse().ok()?, app.parse().ok()?);
-                Self::Rollout(name, app, Steer::parse(words)?)
-            }
-            ["publishers", name, words @ ..] => {
-                Self::Publishers(name.parse().ok()?, Publishing::parse(words)?)
-            }
             [verb, name, words @ ..] => {
-                Self::Install(name.parse().ok()?, Installation::parse(verb, words)?)
+                Self::Inquire(name.parse().ok()?, Inquiry::parse(verb, words)?)
             }
             _ => return None,
         };
@@ -569,15 +552,12 @@ pub async fn execute(
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
-        Command::Install(name, installation) => match meta(store).await {
-            Some(meta) => asked::install(&Meta::new(&meta, ask), name, installation).await,
+        Command::Inquire(name, inquiry) => match meta(store).await {
+            Some(meta) => asked::inquire(&Meta::new(&meta, ask), name, inquiry).await,
             None => no_meta(),
         },
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
-        Command::History(name, app) => history(store, ask, name, app).await,
-        Command::Rollout(name, app, steer) => rollout(store, ask, (name, app), steer).await,
-        Command::Publishers(name, publishing) => publishers(store, ask, name, publishing).await,
         Command::Apps => apps(store, ask).await,
         Command::Watch(watch, name, app) => {
             Box::pin(watch.show((net, committees), views, (&name, &app))).await
@@ -631,30 +611,6 @@ pub async fn execute(
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
-}
-
-/// Does what `publishing` says of who publishes the apps of `space`.
-async fn publishers(store: &Store, ask: &Quic, space: SpaceName, publishing: Publishing) -> String {
-    match meta(store).await {
-        Some(meta) => asked::publishers(&Meta::new(&meta, ask), space, publishing).await,
-        None => no_meta(),
-    }
-}
-
-/// Shows which versions `app` of `space` was given, when, and by whom.
-async fn history(store: &Store, ask: &Quic, space: SpaceName, app: AppName) -> String {
-    match meta(store).await {
-        Some(meta) => asked::history(&Meta::new(&meta, ask), space, app).await,
-        None => no_meta(),
-    }
-}
-
-/// Asks what `steer` says of the version of an app that is on its way.
-async fn rollout(store: &Store, ask: &Quic, of: (SpaceName, AppName), steer: Steer) -> String {
-    match meta(store).await {
-        Some(meta) => asked::rollout(&Meta::new(&meta, ask), of, steer).await,
-        None => no_meta(),
-    }
 }
 
 /// Lists the installed apps.
@@ -1633,7 +1589,12 @@ mod tests {
     use oleaph_meta::{Assurance, Mix, Space, SpaceName};
     use oleaph_shard::SpaceId;
 
-    use super::{Command, Key, Region, Slot, members, replacing};
+    use super::{Command, Inquiry, Key, Region, Slot, members, replacing};
+
+    /// The line that changes this of the apps of a space.
+    fn changes(name: SpaceName, installation: Installation) -> Command {
+        Command::Inquire(name, Inquiry::Change(installation))
+    }
 
     /// `key` of the default space.
     fn default(key: &str) -> Key {
@@ -1689,21 +1650,21 @@ mod tests {
         let name = || "games".parse::<SpaceName>().unwrap();
         assert_eq!(
             Command::parse("grant games shop read:users/ write:orders/"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Grants(shop(), "write:orders/ read:users/".parse().unwrap())
             ))
         );
         assert_eq!(
             Command::parse("grant games shop write-graph"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Grants(shop(), "write-graph".parse().unwrap())
             ))
         );
         assert_eq!(
             Command::parse("grant games shop none"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Grants(shop(), oleaph_storage::Grants::NONE)
             ))
@@ -1718,14 +1679,14 @@ mod tests {
         let name = || "games".parse::<SpaceName>().unwrap();
         assert_eq!(
             Command::parse("limit games shop stores 1000 burns none"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Limits(shop(), "stores 1000 burns none".parse().unwrap())
             ))
         );
         assert_eq!(
             Command::parse("limit games shop none"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Limits(shop(), oleaph_storage::Limits::NONE)
             ))
@@ -1740,14 +1701,11 @@ mod tests {
         let sizes = "body 1 code 2 functions 3 globals 4";
         assert_eq!(
             Command::parse(&format!("sizes games {sizes}")),
-            Some(Command::Install(
-                name(),
-                Installation::Sizes(sizes.parse().unwrap())
-            ))
+            Some(changes(name(), Installation::Sizes(sizes.parse().unwrap())))
         );
         assert_eq!(
             Command::parse("sizes games default"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Sizes(oleaph_storage::Sizes::DEFAULT)
             ))
@@ -1762,25 +1720,25 @@ mod tests {
         let name = || "games".parse::<SpaceName>().unwrap();
         assert_eq!(
             Command::parse("install games shop shop.wasm"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::App(shop(), "shop.wasm".into())
             ))
         );
         assert_eq!(
             Command::parse("uninstall games shop"),
-            Some(Command::Install(name(), Installation::Removal(shop())))
+            Some(changes(name(), Installation::Removal(shop())))
         );
         assert_eq!(
             Command::parse("writers games apps"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Writers(oleaph_storage::Writers::Apps)
             ))
         );
         assert_eq!(
             Command::parse("fuel games 1000"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Fuel(oleaph_storage::Fuel::new(1000))
             ))
@@ -1788,35 +1746,35 @@ mod tests {
         assert_eq!(Command::parse("fuel games lots"), None);
         assert_eq!(
             Command::parse("read-fuel games 1000"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::ReadFuel("1000".parse().unwrap())
             ))
         );
         assert_eq!(
             Command::parse("outcalls games api.example.com:443 [::1]:8080"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Destinations("[::1]:8080 api.example.com:443".parse().unwrap())
             ))
         );
         assert_eq!(
             Command::parse("outcalls games none"),
-            Some(Command::Install(
+            Some(changes(
                 name(),
                 Installation::Destinations(oleaph_storage::Destinations::NONE)
             ))
         );
         assert_eq!(
             Command::parse("searchable games text"),
-            Some(Command::Install(
+            Some(changes(
                 "games".parse().unwrap(),
                 Installation::Searchable(oleaph_storage::Searchable::Text)
             ))
         );
         assert_eq!(
             Command::parse("searchable games judged"),
-            Some(Command::Install(
+            Some(changes(
                 "games".parse().unwrap(),
                 Installation::Searchable(oleaph_storage::Searchable::Judged)
             ))

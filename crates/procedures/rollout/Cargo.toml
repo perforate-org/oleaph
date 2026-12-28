@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 oleaph-codec.workspace = true
+oleaph-cohort.workspace = true
 oleaph-storage.workspace = true
 thiserror.workspace = true
 

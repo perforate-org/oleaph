@@ -57,7 +57,7 @@ use crate::charter::restore;
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::committees::{self, errand, follow};
-use crate::chores::install::Unrecorded;
+use crate::chores::install::{Unrecorded, widening};
 use crate::chores::{
     Chore, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
 };
@@ -589,6 +589,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     turns.begin(Chore::Beat);
                     // A beat that failed is made again on the next one.
                     drop(report::heartbeat(&store, &quic, &mut told).await);
+                    let _went = widening::go_on(&store.inbox()).await;
                     turns.end(Chore::Beat);
                 }
                 _ = keeps.tick() => {

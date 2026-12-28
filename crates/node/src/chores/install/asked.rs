@@ -7,14 +7,36 @@ use oleaph_meta::{Day, Meta, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent};
 
-use super::rolling::rolled;
+use super::versions::{listed, naming, rolled};
 use super::{Unrecorded, enlisted, recounted, told};
 use crate::args::installation::publishing::Publishing;
 use crate::args::installation::steering::Steer;
-use crate::args::installation::{Installation, naming};
+use crate::args::installation::{Inquiry, Installation, Untold};
+
+/// Does what `inquiry` asks of the apps of the space `name`, and tells what
+/// came of it.
+pub(crate) async fn inquire(
+    meta: &Meta<'_, Replica, Quic>,
+    name: SpaceName,
+    inquiry: Inquiry,
+) -> String {
+    match inquiry {
+        Inquiry::Change(installation) => install(meta, name, installation).await,
+        Inquiry::Versions(app) => match meta.registry().await {
+            Ok(registry) => kept(&registry, &name, &app).map_or_else(
+                || format!("error: {}", Untold::Uninstalled(app)),
+                |kept| listed(&kept),
+            ),
+            Err(error) => format!("error: {error}"),
+        },
+        Inquiry::History(app) => history(meta, name, app).await,
+        Inquiry::Rollout(app, steer) => rollout(meta, (name, app), steer).await,
+        Inquiry::Publishers(publishing) => publishers(meta, name, publishing).await,
+    }
+}
 
 /// Has the shards of the space `name` install `installation`.
-pub(crate) async fn install(
+async fn install(
     meta: &Meta<'_, Replica, Quic>,
     name: SpaceName,
     installation: Installation,
@@ -41,7 +63,7 @@ pub(crate) async fn install(
 }
 
 /// Asks or changes who the publishers of the space `name` are.
-pub(crate) async fn publishers(
+async fn publishers(
     meta: &Meta<'_, Replica, Quic>,
     name: SpaceName,
     publishing: Publishing,
@@ -59,11 +81,7 @@ pub(crate) async fn publishers(
 }
 
 /// Tells which versions `app` of the space `name` was given, when, and by whom.
-pub(crate) async fn history(
-    meta: &Meta<'_, Replica, Quic>,
-    name: SpaceName,
-    app: AppName,
-) -> String {
+async fn history(meta: &Meta<'_, Replica, Quic>, name: SpaceName, app: AppName) -> String {
     match meta.history(name.clone(), app.clone()).await {
         Ok(Some(history)) => recounted(&app, &history),
         Ok(None) => format!("error: {}", Unrecorded::Untold(name)),
@@ -73,7 +91,7 @@ pub(crate) async fn history(
 
 /// Asks what `steer` says of the version of `app` in the space `name` that is on
 /// its way to everybody.
-pub(crate) async fn rollout(
+async fn rollout(
     meta: &Meta<'_, Replica, Quic>,
     (name, app): (SpaceName, AppName),
     steer: Steer,

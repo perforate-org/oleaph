@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use hyper::Method;
 use hyper::header::{CACHE_CONTROL, COOKIE, HeaderMap, HeaderName, HeaderValue, SET_COOKIE};
-use oleaph_storage::{Call, Candidate, Digest, Edition, Person};
+use oleaph_storage::{Call, Candidate, Cohort, Digest, Edition, Person};
 
 use super::hosted::{at, hosted, running};
 use super::{Echo, exchange, objects, request, request_with, signer_of, soon};
@@ -14,7 +14,7 @@ use crate::{PERSON, Witness};
 /// The third of the versions kept, which `share` of the people get.
 fn widen(apps: &Echo, app: &str, share: &str) -> Edition {
     let digest = Digest::component(b"three");
-    let candidate = Candidate::new(digest, 1, share.parse().unwrap());
+    let candidate = Candidate::new(digest, Cohort::new(1, share.parse().unwrap()));
     apps.candidate
         .set((app.parse().unwrap(), candidate))
         .unwrap();

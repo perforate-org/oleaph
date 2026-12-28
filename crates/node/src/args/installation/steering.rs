@@ -56,10 +56,9 @@ impl Steer {
             }
             Self::Next | Self::Pace(_) | Self::Abort => {}
         }
-        let rollout = match send(Steering::Tell).await? {
-            Rolling::Underway(_, rollout) => rollout,
-            Rolling::Settled(..) => return Ok(None),
-            other => return Ok(Some(other)),
+        let told = send(Steering::Tell).await?;
+        let Rolling::Underway(_, rollout) = told else {
+            return Ok((!matches!(told, Rolling::Settled(..))).then_some(told));
         };
         let turn = rollout.turn();
         let steering = match self {

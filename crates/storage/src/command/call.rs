@@ -21,11 +21,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cohort::Person;
 
 use super::body::{Access, Card, Digest};
 use super::install::{
-    Allowance, AppName, Bodies, Caller, Edition, Editions, Exceeds, Fuel, Heap, Measure, Person,
-    Shown, Sizes,
+    Allowance, AppName, Bodies, Caller, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown,
+    Sizes,
 };
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
@@ -195,12 +196,7 @@ impl Call {
             Target::Digest(digest) => Ok(*digest),
             Target::App(_) if self.body.is_some() => Err(Abort::Misdigested),
             Target::App(app) => installed(app)
-                .and_then(|editions| {
-                    self.edition().map_or_else(
-                        || Some(editions.given(|| self.person())),
-                        |edition| editions.named(edition),
-                    )
-                })
+                .and_then(|editions| editions.called(self.edition(), || self.person()))
                 .ok_or(Abort::Uninstalled),
         }
     }

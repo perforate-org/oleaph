@@ -13,13 +13,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_cohort::{Failing, Person};
 use oleaph_metrics::Histogram;
 use parking_lot::Mutex;
 
+use self::others::{Answered, Lately};
 use super::{Header, Response};
 use crate::across::Deadline;
 use crate::command::body::Digest;
-use crate::command::install::{AppName, Candidate, Edition, Failing, Person};
+use crate::command::install::{AppName, Candidate, Edition};
+
+mod others;
+
+pub use others::Others;
 
 /// The header by which an app's HTTP handler names the kind of page it
 /// answers with, as `/items/[id]`: the shard's journal counts pages by it,
@@ -58,7 +64,7 @@ impl Journal {
         Noting {
             journal: self.clone(),
             app: app.clone(),
-            compared: None,
+            whose: Whose::Everybody,
         }
     }
 
@@ -79,15 +85,19 @@ impl Journal {
 pub(crate) struct Noting {
     journal: Journal,
     app: AppName,
-    compared: Option<Compared>,
+    whose: Whose,
 }
 
-/// Whose request it is that either of two versions answers, by who it is of.
+/// Whom the version answers that a request is given to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Compared {
-    /// The one that some people get before everybody does.
-    candidate: Candidate,
-    person: Person,
+enum Whose {
+    /// Whoever tries it, beside the one that the app runs.
+    Trial,
+    /// Everybody, as there is one version.
+    Everybody,
+    /// This person, who gets the candidate or the version that it is to
+    /// replace.
+    Either(Candidate, Person),
 }
 
 /// A request that an app's HTTP handler was given.
@@ -115,7 +125,15 @@ impl Noting {
     /// to replace: whom either fails is counted, to compare the two.
     pub(crate) fn comparing(self, candidate: Candidate, person: Person) -> Self {
         Self {
-            compared: Some(Compared { candidate, person }),
+            whose: Whose::Either(candidate, person),
+            ..self
+        }
+    }
+
+    /// The same, for requests that name the version they are for.
+    pub(crate) fn trying(self) -> Self {
+        Self {
+            whose: Whose::Trial,
             ..self
         }
     }
@@ -135,12 +153,11 @@ impl Noting {
             Err(reason) => Some(String::from_utf8_lossy(reason).into_owned()),
         };
         let why = failed.map(|reason| joined(printed, &reason));
-        let failure = why.map(|why| (why, self.compared));
         let app = self.app.clone();
         self.journal.0.lock().entry(app).or_default().note(
             asked,
             (route.as_deref(), took),
-            failure,
+            (why, self.whose),
         );
     }
 }
@@ -185,26 +202,40 @@ struct Diary {
     faults: BTreeMap<Kind, Fault>,
     pages: BTreeMap<String, Arc<Histogram>>,
     failing: Option<Failing>,
+    lately: Lately,
 }
 
 impl Diary {
     /// Counts the answer to `asked`, a page of `route` that took `took`, or
-    /// the failure for which there is a reason, and whose it is.
+    /// the failure if there is a reason for one, and whose it is.
     fn note(
         &mut self,
         asked: Asked<'_>,
         (route, took): (Option<&str>, Duration),
-        failure: Option<(String, Option<Compared>)>,
+        (failure, whose): (Option<String>, Whose),
     ) {
         self.page(route).record(took);
-        let Some((why, compared)) = failure else {
-            return;
+        let answered = match failure {
+            None => Answered::Well,
+            Some(_) => Answered::Badly,
         };
-        self.fail(asked, why);
-        if let Some(Compared { candidate, person }) = compared {
-            self.failing
-                .get_or_insert_with(|| Failing::new(candidate.turn()))
-                .count(&candidate, person);
+        match whose {
+            Whose::Trial => {}
+            Whose::Everybody => self.lately.count(asked.at, None, answered),
+            Whose::Either(candidate, person) => {
+                if asked.version != candidate.digest() {
+                    self.lately
+                        .count(asked.at, Some(candidate.cohort()), answered);
+                }
+                if answered == Answered::Badly {
+                    self.failing
+                        .get_or_insert_with(|| Failing::new(candidate.cohort().turn()))
+                        .count(candidate.cohort(), person);
+                }
+            }
+        }
+        if let Some(why) = failure {
+            self.fail(asked, why);
         }
     }
 
@@ -257,6 +288,10 @@ impl Diary {
             faults,
             pages: pages.collect(),
             failing: self.failing.clone(),
+            others: self
+                .failing
+                .as_ref()
+                .map(|failing| self.lately.others(failing)),
         }
     }
 }
@@ -313,6 +348,7 @@ pub struct Told {
     faults: Vec<Fault>,
     pages: Vec<Page>,
     failing: Option<Failing>,
+    others: Option<Others>,
 }
 
 impl Told {
@@ -338,6 +374,12 @@ impl Told {
     #[must_use]
     pub const fn failing(&self) -> Option<&Failing> {
         self.failing.as_ref()
+    }
+
+    /// How those fared lately who did not get the new version in that rollout.
+    #[must_use]
+    pub fn others(&self) -> Others {
+        self.others.unwrap_or_default()
     }
 }
 

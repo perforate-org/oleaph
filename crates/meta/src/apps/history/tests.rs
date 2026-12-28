@@ -24,6 +24,8 @@ fn authors() -> impl Strategy<Value = Author> {
             .prop_map(|bytes| Author::Controller(Principal::from_bytes(&bytes).unwrap())),
         any::<[u8; 16]>()
             .prop_map(|id| Author::Publisher(PublisherId::new(id), ORIGIN.parse().unwrap())),
+        any::<(u32, u32)>()
+            .prop_map(|(new, old)| Author::Rollout(format!("{new}/{old}").parse().unwrap())),
     ]
 }
 
@@ -33,6 +35,8 @@ fn entries() -> impl Strategy<Value = Entry> {
         Just(Change::Tried),
         Just(Change::Switched),
         Just(Change::Stopped),
+        Just(Change::Held),
+        Just(Change::Resumed),
         (1_u16..=10_000).prop_map(|share| {
             let share = Share::decode(&mut Reader::new(&share.to_le_bytes()));
             Change::Shared(share.unwrap())

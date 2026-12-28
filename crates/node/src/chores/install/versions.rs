@@ -1,11 +1,12 @@
-//! What the meta shard says of the version of an app that is on its way to
-//! everybody, as whoever asked is told.
+//! What whoever asks about the versions of an app is told: which are kept,
+//! which one was installed, and how the one goes on that is on its way to
+//! everybody.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oleaph_meta::{Rolling, Rollout, SpaceName};
-use oleaph_rollout::Pace;
-use oleaph_storage::{AppName, Deadline};
+use oleaph_rollout::Evidence;
+use oleaph_storage::{AppName, Deadline, Digest, Edition, Editions, Install, Others};
 
 use super::Unrecorded;
 
@@ -21,8 +22,7 @@ pub(crate) fn rolled(
 ) -> Result<String, Unrecorded> {
     let of = || (space.clone(), app.clone());
     let Some(rolling) = rolling else {
-        let (space, app) = of();
-        return Err(Unrecorded::Still(space, app));
+        return Err(Unrecorded::Still(of().0, of().1));
     };
     match rolling {
         Rolling::Underway(_, rollout) => Ok(going(app, &rollout, now())),
@@ -38,6 +38,30 @@ pub(crate) fn rolled(
     }
 }
 
+/// `done`, which says that `install` was, with the version of the app it
+/// brings or switches to, for whoever asked for it to know.
+#[must_use]
+pub(crate) fn naming(install: &Install, done: &str) -> String {
+    let (app, digest) = if let Install::App { app, body } | Install::Trial { app, body } = install {
+        (app, Digest::component(body))
+    } else if let Install::Switch { app, digest } = install {
+        (app, *digest)
+    } else {
+        return done.to_owned();
+    };
+    format!("{done}: version {} of {app}", Edition::of(digest))
+}
+
+/// The versions of an app that `kept` says are, a line each, the one it runs
+/// first: what it is kept for ([`Role`](oleaph_storage::Role)), and the version.
+#[must_use]
+pub(crate) fn listed(kept: &Editions) -> String {
+    kept.roles()
+        .map(|(role, digest)| format!("{role} {}", Edition::of(digest)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn now() -> Deadline {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let nanos = u64::try_from(since.unwrap_or_default().as_nanos());
@@ -47,16 +71,29 @@ fn now() -> Deadline {
 /// How far the version of `app` is that `rollout` tells of, at `now`.
 fn going(app: &AppName, rollout: &Rollout, now: Deadline) -> String {
     let underway = rollout.underway();
-    let (share, plan) = (underway.step().share(), underway.plan());
-    let next = match (underway.pace(), underway.left(now)) {
-        (Pace::Held, _) | (Pace::Going, None) => "held".to_owned(),
-        (Pace::Going, Some(left)) => format!("the next step in {}s", left.as_secs()),
-    };
+    let (share, next) = (underway.step().share(), underway.told(now));
     let (version, live) = (rollout.version(), rollout.live());
+    let seen = seen(rollout);
     format!(
         "ok: {share} of the people get version {version} of {app}, the others {live}\n\
-         {next}, by {plan}"
+         {next}\n{seen}"
     )
+}
+
+/// Whom the version that `rollout` tells of failed, and whom the one before,
+/// and what to make of it.
+fn seen(rollout: &Rollout) -> String {
+    let tally = rollout.tally();
+    let (new, old) = (tally.new_version(), tally.old_version());
+    let share = rollout.underway().step().share();
+    // Would it be stopped, had all of them got it?
+    let most = Evidence::NONE.and(share, (new.saturating_add(old), 0));
+    let judged = match rollout.others() {
+        Others::Worse => "; the others fail more often than before it",
+        Others::AsBefore if most.is_enough() => "",
+        Others::AsBefore => "; too few to compare the two",
+    };
+    format!("people failed so far: {new} with it, {old} with the other{judged}")
 }
 
 #[cfg(test)]
@@ -64,6 +101,7 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_meta::Space;
+    use oleaph_storage::Debut;
 
     use super::*;
 
@@ -82,7 +120,7 @@ mod tests {
         for (rolling, why) in [
             (None, "no version of shop is on its way in default"),
             (Some(Rolling::Overtaken(founding)), "shop has moved on"),
-            (Some(Rolling::Unkept(founding)), "default keeps no such"),
+            (Some(Rolling::Unkept(founding)), "default has no such app"),
             (Some(Rolling::Uncontrolled(founding)), "controller"),
             (Some(Rolling::Unrecorded(founding)), "at once"),
             (Some(Rolling::Unknown(nowhere)), "nowhere"),
@@ -90,6 +128,24 @@ mod tests {
             let said = rolled(of, rolling).unwrap_err().to_string();
             assert!(said.contains(why), "{said}");
         }
+    }
+
+    #[test]
+    fn the_versions_kept_are_listed_and_the_one_installed_is_named() {
+        let digests = [b"a", b"b", b"c"].map(|body| Digest::component(body));
+        let mut kept = Editions::new(digests[0]);
+        kept.take(digests[1], Debut::Live);
+        kept.take(digests[2], Debut::Trial);
+        let [a, b, c] = digests.map(Edition::of);
+        let shop = || "shop".parse().unwrap();
+        assert_eq!(listed(&kept), format!("live {b}\nbefore {a}\ntried {c}"));
+        let switch = Install::Switch {
+            app: shop(),
+            digest: digests[0],
+        };
+        assert_eq!(naming(&switch, "ok"), format!("ok: version {a} of shop"));
+        let removal = Install::Removal(shop());
+        assert_eq!(naming(&removal, "ok"), "ok");
     }
 
     #[test]

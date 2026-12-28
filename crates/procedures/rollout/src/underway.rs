@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Deadline, Share};
+use oleaph_cohort::Share;
+use oleaph_storage::Deadline;
 
 use crate::plan::{Plan, Step};
 
@@ -71,10 +72,21 @@ impl Underway {
         })
     }
 
-    /// The plan.
+    /// Whether it goes by `plan`.
     #[must_use]
-    pub const fn plan(&self) -> &Plan {
-        &self.plan
+    pub fn goes_by(&self, plan: &Plan) -> bool {
+        self.plan == *plan
+    }
+
+    /// When it goes on, as someone at `now` is told, and by which plan, as in
+    /// `the next step in 5s, by 5% 10m`.
+    #[must_use]
+    pub fn told(&self, now: Deadline) -> String {
+        let next = self.left(now).map_or_else(
+            || "held".to_owned(),
+            |left| format!("the next step in {}s", left.as_secs()),
+        );
+        format!("{next}, by {}", self.plan)
     }
 
     /// The number of the step it is at, from 0.

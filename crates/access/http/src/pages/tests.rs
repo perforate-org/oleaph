@@ -16,8 +16,8 @@ use oleaph_crypto::Principal;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    AppName, Bodies, CDN_CACHE_CONTROL, Call, Candidate, DRAWN_BY, Digest, Face, Header, Incoming,
-    Interpreted, KEPT_WHILE, Person, Response, drawn_by,
+    AppName, Bodies, CDN_CACHE_CONTROL, Call, Candidate, Cohort, DRAWN_BY, Digest, Face, Header,
+    Incoming, Interpreted, KEPT_WHILE, Person, Response, drawn_by,
 };
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -118,7 +118,10 @@ impl Shop {
     /// `share` of the people get the version `version` too, or nobody does.
     fn widen(&self, version: Option<(u8, &str)>) {
         self.state.lock().candidate = version.map(|(version, share)| {
-            Candidate::new(Digest::component(&[version]), 1, share.parse().unwrap())
+            Candidate::new(
+                Digest::component(&[version]),
+                Cohort::new(1, share.parse().unwrap()),
+            )
         });
     }
 
@@ -149,7 +152,7 @@ impl State {
     fn digest(&self, person: Option<Person>) -> Digest {
         let candidate = self.candidate.zip(person);
         candidate
-            .filter(|(candidate, of)| candidate.is_for(*of))
+            .filter(|(candidate, of)| candidate.cohort().holds(*of))
             .map_or_else(
                 || Digest::component(&[self.version]),
                 |(candidate, _)| candidate.digest(),
@@ -1272,7 +1275,7 @@ async fn each_gets_pages_of_the_version_they_get() {
     shop.widen(Some((2, "50%")));
     let candidate = shop.state.lock().candidate.unwrap();
     let names: Vec<String> = (0..32).map(|name| name.to_string()).collect();
-    let gets = |name: &&str| candidate.is_for(Person::named(name.as_bytes()));
+    let gets = |name: &&str| candidate.cohort().holds(Person::named(name.as_bytes()));
     let (new, old): (Vec<&str>, Vec<&str>) = names.iter().map(String::as_str).partition(gets);
     let ([new, also_new, ..], [old, also_old, ..]) = (new.as_slice(), old.as_slice()) else {
         panic!("two of each: {new:?} {old:?}");

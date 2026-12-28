@@ -22,9 +22,9 @@ use crate::args::installation::deploying::{Deploying, Deployment, Going, Way};
 use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::publishing::Publishing;
 use crate::args::installation::steering::Steer;
-use crate::args::installation::{Inquiry, Untold, listed, naming};
+use crate::args::installation::{Inquiry, Untold};
 use crate::args::{Installing, Joining};
-use crate::chores::install::rolling::rolled;
+use crate::chores::install::versions::{listed, naming, rolled};
 use crate::chores::install::{Unrecorded, enlisted, recounted, told};
 use crate::space::KEPT_EVERY;
 
@@ -233,9 +233,7 @@ async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
         return Ok(courier.ask(&built, app, job.wanted()).await?.audience());
     }
     let deployed = courier.put(&built, (app, job.wanted()), pass()?).await?;
-    if let Some(plan) = job.plan() {
-        let edition = deployed.edition;
-        let begun = format!("ok: {space}'s shards run version {edition} of {app} by {plan}");
+    if let Some(begun) = job.began(deployed.edition, app) {
         return Ok(said(&deployed, &begun));
     }
     let (app, debut) = match right {

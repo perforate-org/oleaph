@@ -9,6 +9,7 @@ use oleaph_jobs::{PublisherId, Right};
 use oleaph_meta::SpaceName;
 use oleaph_publish::{Courier, Line, Wanted};
 use oleaph_rollout::Plan;
+use oleaph_storage::{AppName, Edition};
 
 /// Where a node answers that a token may be sent to: a server on the same
 /// machine alone may do without TLS.
@@ -118,9 +119,13 @@ impl Job {
             .map_or_else(|| self.right.into(), Wanted::by)
     }
 
-    /// By which steps the version goes live, if some people get it first.
+    /// What is said once the space runs the version `edition` of `app`, if
+    /// some people get it first.
     #[must_use]
-    pub const fn plan(&self) -> Option<&Plan> {
-        self.plan.as_ref()
+    pub fn began(&self, edition: Edition, app: &AppName) -> Option<String> {
+        let (space, plan) = (&self.space, self.plan.as_ref()?);
+        Some(format!(
+            "ok: {space}'s shards run version {edition} of {app} by {plan}"
+        ))
     }
 }

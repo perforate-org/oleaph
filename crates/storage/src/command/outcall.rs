@@ -16,6 +16,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cohort::Person;
 use oleaph_cow::Id;
 
 pub(crate) mod cause;
@@ -28,7 +29,7 @@ pub(crate) mod signed;
 
 use self::message::{Delivery, Message};
 use crate::across::Deadline;
-use crate::command::install::{AppName, Person};
+use crate::command::install::AppName;
 use crate::error::{Error, Result};
 use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;

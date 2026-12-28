@@ -1,15 +1,18 @@
 use futures_util::FutureExt as _;
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
-use oleaph_storage::{Debut, Install};
+use oleaph_storage::{Debut, Failing, Install};
 use proptest::prelude::*;
 
 use super::*;
+use crate::Reported;
 use crate::alone::Alone;
 use crate::apps::bodies::tests::of_app;
 use crate::apps::controllers::Installer;
 use crate::apps::history::Entry;
-use crate::client::{deliver, history, install, steer as steered};
+use crate::client::{
+    deliver, history, install, sight as sighted, steer as steered, widen as widened,
+};
 use crate::{Answer, Call, answer_client, control};
 
 /// When the tests begin, in seconds since 1970.
@@ -39,12 +42,14 @@ pub(crate) fn rollings(
     spaces: impl Strategy<Value = Space>,
     names: impl Strategy<Value = SpaceName>,
 ) -> impl Strategy<Value = Rolling> {
-    let rollouts = (any::<u64>(), versions(), versions(), plans(), any::<u64>());
+    let rollouts = (0..1_000_u64, versions(), versions(), plans(), any::<u64>());
     let rollouts = rollouts.prop_map(|(turn, version, live, plan, at)| Rollout {
         turn,
         version,
         live,
         underway: Underway::new(plan, Deadline::from_nanos(at)).unwrap(),
+        tally: format!("{turn}/7").parse().unwrap(),
+        others: Others::Worse,
     });
     (spaces, names, rollouts, 0..7_u8).prop_map(|(space, name, rollout, which)| match which {
         0 => Rolling::Settled(space, rollout.live),
@@ -193,10 +198,10 @@ fn a_version_goes_to_more_and_more_and_then_to_everybody() {
     assert_eq!(rollout.live(), version(b"one"));
     let left = rollout
         .underway()
-        .left(moment(&Act::new(crate::Author::Operator, NOW + 20)));
+        .left(moment(&Act::new(Author::Operator, NOW + 20)));
     assert_eq!(left, Some(std::time::Duration::from_secs(40)));
     let second = Digest::component(b"two");
-    let candidate = Candidate::new(second, 2, "5%".parse().unwrap());
+    let candidate = Candidate::new(second, Cohort::new(2, "5%".parse().unwrap()));
     assert_eq!(kept(&meta).candidate(), Some(candidate));
     assert_eq!(turns(&meta), 2, "that is news to a job that knew the first");
     assert_eq!(does(&meta, "tell", 9), begun);
@@ -208,7 +213,15 @@ fn a_version_goes_to_more_and_more_and_then_to_everybody() {
     let half = does(&meta, "next 2 0", 9);
     assert_eq!(on_its_way(&half), (2, 1, "50% 2m".into()));
     assert_eq!(does(&meta, "next 2 0", 9), OVERTOOK, "told twice");
-    assert_eq!(kept(&meta).candidate().unwrap().share().to_string(), "50%");
+    assert_eq!(
+        kept(&meta)
+            .candidate()
+            .unwrap()
+            .cohort()
+            .share()
+            .to_string(),
+        "50%"
+    );
     assert_eq!(does(&meta, "next 2 1", 10), settled(b"two"));
     assert_eq!(kept(&meta).live(), second);
     assert_eq!(kept(&meta).previous(), Some(Digest::component(b"one")));
@@ -244,7 +257,15 @@ fn one_that_is_held_waits_for_a_word() {
     assert_eq!(paces(&does(&meta, "tell", 6)), Pace::Held);
     assert_eq!(does(&meta, "resume 2", 7), begun);
     assert_eq!(turns(&meta), 2);
-    assert_eq!(changes(&meta).len(), 3, "no version changed");
+    assert_eq!(turns(&meta), 2);
+    let _again = does(&meta, "resume 2", 8);
+    let told = changes(&meta);
+    let last: Vec<_> = told.iter().skip(3).collect();
+    let version = version(b"two");
+    assert_eq!(
+        last,
+        [&format!("held {version}"), &format!("resumed {version}")]
+    );
 }
 
 #[test]
@@ -330,4 +351,174 @@ fn those_who_control_a_space_steer_its_apps() {
     let nowhere: SpaceName = "nowhere".parse().unwrap();
     let unknown = Rolling::Unknown(nowhere.clone());
     assert_eq!(asks(nowhere, "tell", &controller), unknown);
+}
+
+/// What the shard `shard` tells, or a replica that does not lead it, of the
+/// version of `turn`: whom it failed since `50%` got it, and how the others
+/// fare.
+fn sighting(turn: u64, people: &[u8], others: Others, shard: Option<(u64, &str)>) -> Sighting {
+    let mut out = Space::founding().id().get().to_le_bytes().to_vec();
+    put_bytes(&mut out, shop().as_str().as_bytes()).unwrap();
+    out.extend_from_slice(&failed(turn, people));
+    others.encode(&mut out);
+    out.push(u8::from(shard.is_some()));
+    if let Some((shard, share)) = shard {
+        out.extend_from_slice(&shard.to_le_bytes());
+        share.parse::<Share>().unwrap().encode(&mut out);
+    }
+    Sighting::decode(&mut Reader::new(&out)).unwrap()
+}
+
+/// `people`, whom a version failed since half of all got that of `turn`, as
+/// [`Failing::encode`] writes them.
+fn failed(turn: u64, people: &[u8]) -> Vec<u8> {
+    let mut out = turn.to_le_bytes().to_vec();
+    out.extend_from_slice(&u32::try_from(people.len()).unwrap().to_le_bytes());
+    for person in people {
+        out.extend_from_slice(&[*person; 16]);
+        "50%".parse::<Share>().unwrap().encode(&mut out);
+    }
+    out
+}
+
+/// Whether the person `named` gets the version of `turn` once half of all do.
+fn gets(turn: u64, named: u8) -> bool {
+    let failing = Failing::decode(&mut Reader::new(&failed(turn, &[named]))).unwrap();
+    Tally::of(&failing).to_string() == "1/0"
+}
+
+pub(crate) fn sightings() -> impl Strategy<Value = Sighting> {
+    let others = prop_oneof![Just(Others::AsBefore), Just(Others::Worse)];
+    let shards = proptest::option::of((any::<u64>(), Just("5%")));
+    (any::<u64>(), 0..5_u8, others, shards).prop_map(|(turn, count, others, shard)| {
+        let people: Vec<u8> = (0..count).collect();
+        sighting(turn, &people, others, shard)
+    })
+}
+
+fn sights(meta: &Alone, sighting: &Sighting, after: u64) -> Reported {
+    let now = NOW.checked_add(after).unwrap();
+    let done = sighted(meta, sighting, now).now_or_never();
+    done.unwrap().unwrap()
+}
+
+/// Whether the version of the shop on its way takes its next step `after` so
+/// many seconds, in a space of `shards`.
+fn goes_on(meta: &Alone, shards: &[u64], after: u64) -> bool {
+    let of = (Space::founding().id(), &shop());
+    let shards = shards.iter().map(|id| ShardId::new(*id)).collect();
+    let now = NOW.checked_add(after).unwrap();
+    let done = widened(meta, of, &shards, now).now_or_never();
+    done.unwrap().unwrap() == Reported::Recorded
+}
+
+/// By whom the last change was made.
+fn last_author(meta: &Alone) -> String {
+    let read = history(meta, (&space(), &shop()), Installer::Operator).now_or_never();
+    let told = read.unwrap().unwrap().unwrap();
+    told.iter().next().unwrap().by().to_string()
+}
+
+#[test]
+fn it_goes_on_by_itself_once_its_time_is_over_and_every_shard_has_the_step() {
+    let meta = meta();
+    let is_due = |after: u64| {
+        let now = moment(&Act::new(Author::Operator, NOW + after));
+        let read = meta.read(|state| due(state.kv(), now).unwrap());
+        let found = read.now_or_never().unwrap().unwrap();
+        assert!(
+            found
+                .iter()
+                .all(|of| *of == (Space::founding().id(), shop()))
+        );
+        !found.is_empty()
+    };
+    let calm = Others::AsBefore;
+    assert!(!is_due(600));
+    let _begun = does(&meta, &begins(b"two"), 0);
+    assert!(!is_due(59) && is_due(60));
+    assert!(!goes_on(&meta, &[1, 2], 60), "no shard told yet");
+    let first = sighting(2, &[], calm, Some((1, "5%")));
+    assert_eq!(sights(&meta, &first, 1), Reported::Recorded);
+    assert_eq!(sights(&meta, &first, 2), Reported::Stale, "told twice");
+    assert!(!goes_on(&meta, &[1, 2], 60), "one is behind");
+    assert!(!goes_on(&meta, &[], 60), "a space has shards");
+    let _second = sights(&meta, &sighting(2, &[], calm, Some((2, "5%"))), 3);
+    assert!(!goes_on(&meta, &[1, 2], 59), "too early");
+    assert!(!goes_on(&meta, &[1, 2, 3], 60), "a new one");
+    assert!(goes_on(&meta, &[1, 2], 60));
+    assert_eq!(on_its_way(&does(&meta, "tell", 60)).1, 1);
+    assert_eq!(last_author(&meta), "rollout 0/0");
+    assert!(!is_due(179) && is_due(180));
+    assert!(!goes_on(&meta, &[1], 180), "it has the step before");
+    let _half = sights(&meta, &sighting(2, &[], calm, Some((1, "50%"))), 61);
+    assert_eq!(sights(&meta, &first, 62), Reported::Stale, "told late");
+    let _held = does(&meta, "hold 2", 70);
+    assert!(!is_due(180) && !goes_on(&meta, &[1], 180), "it is held");
+    let _going = does(&meta, "resume 2", 170);
+    assert!(goes_on(&meta, &[1], 180));
+    assert_eq!(does(&meta, "tell", 180), settled(b"two"));
+    assert!(!goes_on(&meta, &[1], 999));
+    let late = sighting(2, &[1], calm, Some((1, "50%")));
+    assert_eq!(sights(&meta, &late, 181), Reported::Stale, "it is over");
+}
+
+#[test]
+fn one_that_fails_more_people_than_the_one_before_is_stopped() {
+    let meta = meta();
+    let _begun = does(&meta, &format!("begin {} 50% 1h", version(b"two")), 0);
+    let calm = Others::AsBefore;
+    let (them, others): (Vec<u8>, Vec<u8>) = (0..60).partition(|named| gets(2, *named));
+    let early = sighting(1, &them, calm, None);
+    assert_eq!(sights(&meta, &early, 1), Reported::Stale, "of another");
+    // Two replicas tell of some of the same, and one of who got the other.
+    let _few = sights(&meta, &sighting(2, &them[..8], calm, None), 1);
+    let _same = sights(&meta, &sighting(2, &them[2..11], calm, None), 2);
+    let told = does(&meta, "tell", 3);
+    let Rolling::Underway(_, rollout) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!(rollout.tally().to_string(), "11/0");
+    let tally = rollout.tally();
+    assert_eq!((tally.new_version(), tally.old_version()), (11, 0));
+    let last = sighting(2, &[them[11]], calm, None);
+    assert_eq!(sights(&meta, &last, 4), Reported::Recorded);
+    assert_eq!(does(&meta, "tell", 5), settled(b"one"));
+    assert_eq!(turns(&meta), 3, "a job is to know");
+    assert_eq!(last_author(&meta), "rollout 12/0");
+
+    // The next one begins with nothing.
+    let _again = does(&meta, &begins(b"two"), 6);
+    let afresh = does(&meta, "tell", 7);
+    let Rolling::Underway(_, next) = afresh else {
+        panic!("{afresh:?}");
+    };
+    assert_eq!(next.tally(), Tally::default());
+    assert!(others.len() > 12, "both kinds are there");
+}
+
+#[test]
+fn one_is_held_once_when_the_version_before_fails_too() {
+    let meta = meta();
+    let _begun = does(&meta, &format!("begin {} 50% 1h", version(b"two")), 0);
+    let (them, others): (Vec<u8>, Vec<u8>) = (0..60).partition(|named| gets(2, *named));
+    let both = [&them[..10], &others[..10]].concat();
+    let _calm = sights(&meta, &sighting(2, &both, Others::AsBefore, None), 1);
+    let state = |after| {
+        let told = does(&meta, "tell", after);
+        let Rolling::Underway(_, rollout) = told else {
+            panic!("{told:?}");
+        };
+        (rollout.underway().pace(), rollout.others())
+    };
+    assert_eq!(state(1), (Pace::Going, Others::AsBefore));
+    let _worse = sights(&meta, &sighting(2, &both, Others::Worse, None), 2);
+    assert_eq!(state(2), (Pace::Held, Others::Worse));
+    assert_eq!(last_author(&meta), "rollout 10/10");
+    let _on = does(&meta, "resume 2", 3);
+    let calm = sighting(2, &both, Others::AsBefore, None);
+    assert_eq!(sights(&meta, &calm, 4), Reported::Stale);
+    let more = [&both, &others[10..11]].concat();
+    let _more = sights(&meta, &sighting(2, &more, Others::Worse, None), 5);
+    assert_eq!(state(6), (Pace::Going, Others::Worse), "someone decided");
 }

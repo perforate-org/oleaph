@@ -12,23 +12,38 @@
 //! that the count of the changes of the app's live version came to with it,
 //! its turn, which no other has: whoever steers one says its turn, and never
 //! moves a later one by mistake.
+//!
+//! What the shards [see](Sighting) of it decides what becomes of it when nobody
+//! says: it takes its next step once its step's time is over and every shard
+//! has that step, it is stopped when it fails more people than the version
+//! before, and held when that one fails more than it did before, too.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
+use std::ops::Bound;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
-use oleaph_rollout::{Next, Pace, Plan, Underway};
-use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Candidate, Deadline, Digest, Edition, Editions, Share};
+use oleaph_rollout::{Next, Pace, Plan, Tally, Underway};
+use oleaph_shard::{ShardId, SpaceId};
+use oleaph_storage::{
+    AppName, Candidate, Cohort, Deadline, Digest, Edition, Editions, KvStateOn, Medium, Others,
+    Share,
+};
 
-use super::history::{Act, Change};
+use self::seen::{Seen, Sighting};
+use super::history::{self, Act, Author, Change};
 use super::{editions, publications, turn};
-use crate::{Result, Space, SpaceName};
+use crate::{Result, Space, SpaceName, Unread};
+
+pub(crate) mod seen;
 
 /// What the key of a version on its way begins with.
 const ROLLOUTS: &[u8] = b"rollout/";
+/// The first key after those.
+const ROLLOUTS_END: &[u8] = b"rollout0";
 
 const TELL: &str = "tell";
 const BEGIN: &str = "begin";
@@ -110,15 +125,19 @@ pub struct Rollout {
     version: Edition,
     live: Edition,
     underway: Underway,
+    tally: Tally,
+    others: Others,
 }
 
 impl Rollout {
-    fn new(candidate: &Candidate, live: Digest, underway: Underway) -> Self {
+    fn new((candidate, live): (&Candidate, Digest), underway: Underway, seen: &Seen) -> Self {
         Self {
-            turn: candidate.turn(),
+            turn: candidate.cohort().turn(),
             version: Edition::of(candidate.digest()),
             live: Edition::of(live),
             underway,
+            tally: seen.tally(),
+            others: seen.others(),
         }
     }
 
@@ -146,14 +165,29 @@ impl Rollout {
         &self.underway
     }
 
-    /// Appends `turn u64 | bytes(version) | bytes(live) | underway`, the
-    /// versions as text.
+    /// How many people each of the two failed.
+    #[must_use]
+    pub const fn tally(&self) -> Tally {
+        self.tally
+    }
+
+    /// How those fare who get the version before. Once they fare worse, that
+    /// stays so.
+    #[must_use]
+    pub const fn others(&self) -> Others {
+        self.others
+    }
+
+    /// Appends `turn u64 | bytes(version) | bytes(live) | underway | tally |
+    /// others`, the versions as text.
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.extend_from_slice(&self.turn.to_le_bytes());
         for version in [self.version, self.live] {
             put_bytes(out, version.to_string().as_bytes())?;
         }
         self.underway.encode(out);
+        self.tally.encode(out);
+        self.others.encode(out);
         Ok(())
     }
 
@@ -164,11 +198,13 @@ impl Rollout {
             version: super::spelled(reader.bytes()?)?,
             live: super::spelled(reader.bytes()?)?,
             underway: Underway::decode(reader)?,
+            tally: Tally::decode(reader)?,
+            others: Others::decode(reader)?,
         })
     }
 }
 
-/// What [`steer`](crate::client::steer) did.
+/// What became of a version on its way that someone steers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Rolling {
@@ -273,11 +309,11 @@ pub(crate) fn steer(
     let Some(kept) = editions(txn, space.id(), app)? else {
         return Ok(Rolling::Unkept(space));
     };
-    let named = |turn: u64| kept.candidate().filter(|had| had.turn() == turn);
+    let named = |turn: u64| kept.candidate().filter(|had| had.cohort().turn() == turn);
     match steering {
         Steering::Tell => {}
         Steering::Begin(version, plan) => {
-            let Some(digest) = kept.named(*version) else {
+            let Some(digest) = kept.shown(Some(*version)) else {
                 return Ok(Rolling::Unkept(space));
             };
             begin(txn, of, (digest, plan), act)?;
@@ -287,10 +323,13 @@ pub(crate) fn steer(
                 return Ok(Rolling::Overtaken(space));
             }
         }
-        Steering::Pace(turn, pace) => match named(*turn).and(underway(txn, of)?) {
-            Some(underway) => put(txn, of, &underway.paced(*pace)),
-            None => return Ok(Rolling::Overtaken(space)),
-        },
+        Steering::Pace(turn, pace) => {
+            let Some(candidate) = named(*turn) else {
+                return Ok(Rolling::Overtaken(space));
+            };
+            let version = Edition::of(candidate.digest());
+            pace_it(txn, of, (version, *pace), act)?;
+        }
         Steering::Stop(turn) => {
             if named(*turn).is_none() {
                 return Ok(Rolling::Overtaken(space));
@@ -312,7 +351,8 @@ fn told(txn: &mut impl Transaction, space: Space, app: &AppName) -> Result<Rolli
     };
     // The two are written together.
     let underway = underway(txn, of)?.ok_or(DecodeError::Invalid)?;
-    let rollout = Rollout::new(&candidate, kept.live(), underway);
+    let seen = seen::seen(txn, of, candidate.cohort().turn())?;
+    let rollout = Rollout::new((&candidate, kept.live()), underway, &seen);
     Ok(Rolling::Underway(space, rollout))
 }
 
@@ -333,14 +373,14 @@ pub(crate) fn begin(
         return Ok(());
     };
     let has_begun = kept.candidate().is_some_and(|had| had.digest() == digest)
-        && underway(txn, of)?.is_some_and(|underway| underway.plan() == plan);
+        && underway(txn, of)?.is_some_and(|underway| underway.goes_by(plan));
     let Some(underway) = Underway::new(plan.clone(), moment(act)).filter(|_| !has_begun) else {
         return Ok(());
     };
     let share = underway.step().share();
     let turn_of_it = publications::next(txn, of)?;
     let mut begun = kept.clone();
-    if begun.begin(Candidate::new(digest, turn_of_it, share)) {
+    if begun.begin(Candidate::new(digest, Cohort::new(turn_of_it, share))) {
         let change = (Change::Shared(share), digest);
         turn(txn, of, (Some(&kept), &begun), change, act)?;
         put(txn, of, &underway);
@@ -392,6 +432,118 @@ fn stop(
     Ok(())
 }
 
+/// Has `version` of an app, which is on its way, go on by itself or not, by
+/// `act`.
+fn pace_it(
+    txn: &mut impl Transaction,
+    of: (SpaceId, &AppName),
+    (version, pace): (Edition, Pace),
+    act: &Act,
+) -> Result<()> {
+    let Some(underway) = underway(txn, of)?.filter(|underway| underway.pace() != pace) else {
+        return Ok(());
+    };
+    put(txn, of, &underway.paced(pace));
+    let change = match pace {
+        Pace::Held => Change::Held,
+        Pace::Going => Change::Resumed,
+    };
+    history::note(txn, of, (change, version), act)
+}
+
+/// Adds in `txn` what a replica saw of a version on its way to what was seen
+/// of it before, at `now`, in seconds since 1970: whether that changes
+/// anything.
+///
+/// A version that fails more people than the one before, for all that was
+/// seen, is stopped. One is held once the version before fails more than
+/// before too, as whom each fails says nothing then; if someone has it go on,
+/// it is not held again.
+///
+/// # Errors
+///
+/// As [`steer`].
+pub(crate) fn sight(txn: &mut impl Transaction, sighting: &Sighting, now: u64) -> Result<bool> {
+    let (space, app) = sighting.of();
+    let of = (space, app);
+    let Some(kept) = editions(txn, space, app)? else {
+        return Ok(false);
+    };
+    let candidate = kept.candidate();
+    let Some(candidate) = candidate.filter(|had| had.cohort().turn() == sighting.turn()) else {
+        return Ok(false);
+    };
+    let before = seen::seen(txn, of, candidate.cohort().turn())?;
+    let mut after = before.clone();
+    after.join(sighting);
+    if after == before {
+        return Ok(false);
+    }
+    seen::put(txn, of, &after);
+    let act = Act::new(Author::Rollout(after.tally()), now);
+    if after.is_failing() {
+        stop(txn, of, &kept, &act)?;
+    } else if after.others() != before.others() {
+        let version = Edition::of(candidate.digest());
+        pace_it(txn, of, (version, Pace::Held), &act)?;
+    }
+    Ok(true)
+}
+
+/// Has the version of an app that is on its way take its next step in `txn`
+/// at `now`, in seconds since 1970, if the time of the one it is at is over
+/// and each of `shards`, those of the space, has that one: whether it does.
+///
+/// # Errors
+///
+/// As [`steer`].
+pub(crate) fn advance(
+    txn: &mut impl Transaction,
+    of: (SpaceId, &AppName),
+    shards: &BTreeSet<ShardId>,
+    now: u64,
+) -> Result<bool> {
+    let (Some(kept), Some(underway)) = (editions(txn, of.0, of.1)?, underway(txn, of)?) else {
+        return Ok(false);
+    };
+    let Some(candidate) = kept.candidate() else {
+        return Ok(false);
+    };
+    let seen = seen::seen(txn, of, candidate.cohort().turn())?;
+    let act = Act::new(Author::Rollout(seen.tally()), now);
+    if !is_over(&underway, moment(&act)) || !seen.is_everywhere(shards, candidate.cohort().share())
+    {
+        return Ok(false);
+    }
+    go_on(txn, of, (&kept, underway.nth()), &act)
+}
+
+/// Whether the time of the step that a version is at is over at `now`, and it
+/// goes on by itself.
+fn is_over(underway: &Underway, now: Deadline) -> bool {
+    underway.left(now).is_some_and(|left| left.is_zero())
+}
+
+/// The apps of the spaces that `kv`, the state of the meta shard, records with
+/// a version on its way whose step's time is over at `now`.
+///
+/// # Errors
+///
+/// When the medium fails, or a record does not decode.
+pub fn due<M: Medium>(
+    kv: &KvStateOn<M>,
+    now: Deadline,
+) -> std::result::Result<Vec<(SpaceId, AppName)>, Unread<M::Error>> {
+    let mut due = Vec::new();
+    for entry in kv.range(Bound::Included(ROLLOUTS), Bound::Excluded(ROLLOUTS_END)) {
+        let (key, record) = entry.map_err(Unread::Medium)?;
+        if is_over(&Underway::decode(&mut Reader::new(&record))?, now) {
+            due.push(super::named_in(&key, ROLLOUTS)?);
+        }
+    }
+    Ok(due)
+}
+
 /// When `act` is done, as a plan counts time.
 const fn moment(act: &Act) -> Deadline {
     Deadline::from_millis(act.at().saturating_mul(1_000))
@@ -420,6 +572,7 @@ fn put(txn: &mut impl Transaction, (space, app): (SpaceId, &AppName), underway: 
 /// Has no version of `app` be on its way in the records of `space`.
 pub(super) fn forget(txn: &mut impl Transaction, space: SpaceId, app: &AppName) {
     txn.delete(rollout_key(space, app));
+    seen::forget(txn, space, app);
 }
 
 fn rollout_key(space: SpaceId, app: &AppName) -> Vec<u8> {
