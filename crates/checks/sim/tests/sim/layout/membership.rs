@@ -42,7 +42,7 @@ fn voters(cluster: &Cluster) -> BTreeSet<NodeId> {
 //= docs/architecture.md#consensus
 //# New nodes catch up as learners before they vote.
 //= docs/cluster.md#add-and-remove-nodes
-//# `promote` answers `cannot vote yet` until the node has caught up.
+//# `cannot vote yet` until the node has caught up.
 #[test]
 fn a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum() {
     SimRuntime::with_seed(11).block_on(async {

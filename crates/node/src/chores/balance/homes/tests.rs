@@ -57,6 +57,10 @@ fn a_shard_that_was_recorded_but_never_led_is_started() {
     assert_eq!(started, [Founding::new(shard, voters)]);
 }
 
+//= docs/cluster.md#where-replicas-are
+//# If a shard needs a new replica and no node has room,
+//# `oleaph_shards_without_room` on the `--metrics` page of the node that
+//# leads `s0` is above zero
 #[test]
 fn a_round_tells_its_pace_and_how_many_shards_are_stuck() {
     let round = Round {

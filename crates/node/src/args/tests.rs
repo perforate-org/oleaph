@@ -438,6 +438,18 @@ fn a_run_line_parses() {
     assert_eq!(waiting.redis(), None, "no Redis clients");
 }
 
+//= docs/cluster.md#where-replicas-are
+//# Once it has not answered for 30 minutes, the other nodes copy its shards
+//# from the replicas that are left.
+#[test]
+fn a_node_waits_half_an_hour_for_another_unless_told() {
+    let Ok(Invocation::Run(settings)) = parse(args("run --id 4 --dir d --listen [::1]:1")) else {
+        panic!("parses");
+    };
+    assert_eq!(settings.upkeep().lost_after(), Duration::from_mins(30));
+    assert_eq!(settings.upkeep().reserve().of(100), 20, "a fifth is free");
+}
+
 #[test]
 fn a_run_line_goes_back_to_a_moment() {
     let rewind = "run --id 4 --dir d --listen [::1]:1 --at 1970-01-01T00:00Z --restore b --archive c --archive-days 30";
