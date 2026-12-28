@@ -1001,14 +1001,14 @@ impl Replay {
                 .map_or(Version::ZERO, |(last, ..)| real(*last));
             assert_eq!(newest, expected, "{at}: the newest write of {k}");
             for (version, by, until) in writes {
-                let stored = versions
+                let held = versions
                     .as_ref()
-                    .and_then(|versions| versions.at(real(*version)))
-                    .and_then(Stored::read);
+                    .and_then(|versions| versions.at(real(*version)));
+                let stored = held.as_deref().and_then(Stored::read);
                 // A reap is a write by `Initial`: a removal.
                 let written = (by != INITIAL).then(|| (by.as_bytes(), lifetime_until(*until)));
-                let held = stored.map(|stored| (stored.value(), stored.lifetime()));
-                assert_eq!(held, written, "{at}: {k} at version {version}");
+                let found = stored.map(|stored| (stored.value(), stored.lifetime()));
+                assert_eq!(found, written, "{at}: {k} at version {version}");
             }
         }
         for ((t, k), value) in &model.seen {

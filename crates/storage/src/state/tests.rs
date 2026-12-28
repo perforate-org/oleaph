@@ -561,7 +561,7 @@ fn malformed_states_are_rejected() {
         out.extend_from_slice(&[0; 13]);
         KvState::decode(&mut Reader::new(&out))
     };
-    assert!(encode(1, 2, &[(b"a", &[(1, 0), (2, 0)])]).is_ok(), "valid");
+    assert!(encode(1, 2, &[(b"a", &[(2, 0), (1, 0)])]).is_ok(), "valid");
     assert_eq!(encode(0, 2, &[]), Err(DecodeError::Invalid), "no retention");
     assert_eq!(
         encode(1, 2, &[(b"a", &[])]),

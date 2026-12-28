@@ -9,7 +9,7 @@ use super::Older;
 use super::older::Seeing;
 use super::row::{content, wrote};
 use crate::state::Version;
-use crate::state::versions::Row;
+use crate::state::medium::versions::Row;
 
 /// The one version of a key that a read at an earlier version sees, or that
 /// there is none, shown in the tree over the versions before the newest.
@@ -38,7 +38,7 @@ impl Past {
     /// That a read at `at` sees `read` of a key whose versions before the
     /// newest are `older`.
     pub(in crate::state::medium) fn of(read: Option<Row<'_>>, older: &Older, at: Version) -> Self {
-        let read = read.map(|(version, value)| (version, content(value)));
+        let read = read.map(|(version, value)| (version, content(value.as_deref())));
         let seeing = Seeing::of(read.as_ref().map(|(version, _)| *version), at);
         Self {
             witness: older.witness(&seeing),
