@@ -1,0 +1,50 @@
+name: lean proofs
+
+# Lean proves that the consensus of a `bft` shard is safe (lean/README.md).
+# It needs a toolchain of its own, so it runs in a workflow of its own, and
+# only when the proofs, their setup or the model they follow change: on a
+# pull request, ci.yml decides that.
+on:
+  # Pull requests run this from ci.yml, when their change concerns it, so
+  # that ci.yml's `all checks` waits for it before the merge queue.
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - "lean/**"
+      - "specs/dag/**"
+      - ".github/workflows/lean.yml"
+  workflow_dispatch:
+
+concurrency:
+  # Not github.workflow, which names the caller's when ci.yml calls this.
+  group: lean-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lean:
+    name: lean proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Lean
+        run: |
+          version="$(cut -d: -f2 lean/lean-toolchain)"
+          curl -fsSL -o "$RUNNER_TEMP/lean.tar.zst" \
+            "https://github.com/leanprover/lean4/releases/download/$version/lean-${version#v}-linux.tar.zst"
+          mkdir "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP/lean" --strip-components=1
+          rm "$RUNNER_TEMP/lean.tar.zst"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install quint
+        run: npm install --global @informalsystems/quint@0.35.0
+      - run: lean/check.sh

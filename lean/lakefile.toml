@@ -1,0 +1,9 @@
+name = "dag"
+defaultTargets = ["Dag"]
+
+[[lean_lib]]
+name = "Dag"
+
+[[lean_exe]]
+name = "replay"
+root = "Replay"
