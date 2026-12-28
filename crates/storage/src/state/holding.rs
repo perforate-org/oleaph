@@ -796,8 +796,8 @@ impl<M: Medium> KvStateOn<M> {
             noted(note);
         })?;
         let failed = setup::failed(ended);
-        if failed.is_none() && self.version < version {
-            // It wrote nothing, and what the shard knows of it changes.
+        if failed.is_none() {
+            // What the shard knows of it changes, also when it wrote nothing.
             let _committed: Outcome = self.write(version, WriteBatch::new(), noted)?;
         }
         Ok((failed, burned))
