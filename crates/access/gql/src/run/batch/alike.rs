@@ -65,7 +65,7 @@ impl Hasher for Folded {
 }
 
 /// So many different keys at most have their places made before they come.
-const ROOM: usize = 1 << 12;
+const ROOM: usize = 4096;
 
 impl Alike {
     /// Rows whose keys are `keys`, by which are equal, told apart by `S`.

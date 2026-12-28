@@ -236,6 +236,9 @@ mod tests {
         let known = ["person", "id"].map(name).into_iter().collect();
         let read = all.only_read(&known);
         assert_eq!(id.since(&read), id.since(&all));
+        // Only a change goes by what the others may hold.
+        let columns = [&all, &read].map(|of| of.table(rows).unwrap().columns().len());
+        assert_eq!(columns, [4, 3], "but for the one that may be NULL");
 
         for (other, column) in [
             ("CREATE TABLE pairs (a INT, b INT, PRIMARY KEY (a, b))", "a"),

@@ -130,3 +130,16 @@ fn a_hop_goes_anywhere_among_what_was_just_written() {
         }
     }
 }
+
+#[test]
+fn a_hop_to_the_node_that_an_index_tells_of_lists_no_others() {
+    let text = "MATCH (a:Person {name: $one})-[:KNOWS]->(b:Person {name: $other}) RETURN b.age";
+    for pair in pairs() {
+        for ask in ASKS {
+            let held = indexed().ready();
+            let before = held.sides();
+            let _answer = ask(&held, text, &pair).unwrap();
+            assert_eq!(held.sides() - before, 0, "{pair:?}");
+        }
+    }
+}

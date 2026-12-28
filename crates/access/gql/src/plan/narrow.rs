@@ -292,7 +292,7 @@ mod tests {
     use lara_graph::EdgeLabel;
     use leaph_gql::ast::AggregateFunc;
 
-    use super::{counting_rows, turned};
+    use super::{counting_rows, live_after, turned};
     use crate::catalog::Catalog;
     use crate::catalog::name::Name;
     use crate::catalog::table::tests::done;
@@ -488,6 +488,15 @@ mod tests {
             closing: Vec::new(),
             toward: None,
         }
+    }
+
+    #[test]
+    fn what_later_steps_read_is_known_once_a_projection_ends_them() {
+        let steps = [one(1, 2), project(&[2], Repeats::Kept), one(3, 4)];
+        let live = live_after(&steps).unwrap();
+        assert!(live.contains(&slot(1)), "the hop sets out from it");
+        assert!(!live.contains(&slot(0)) && !live.contains(&slot(3)));
+        assert_eq!(live_after(&steps[..1]), None, "all may be read");
     }
 
     #[test]

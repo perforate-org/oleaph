@@ -129,3 +129,31 @@ impl Carrying<'_> {
         fold.value = Some(Expr::Bound(*slot));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::NodeLabel;
+
+    use super::declared;
+    use crate::catalog::Catalog;
+    use crate::plan::expr::{Expr, Labels};
+    use crate::plan::{Listed, Slot, Step};
+
+    #[test]
+    fn a_label_that_a_vertex_is_known_to_carry_is_not_looked_at_again() {
+        let slot = Slot::FIRST;
+        let labeled = |number| {
+            let label = Labels::Is(Some(NodeLabel::new(number)), None);
+            Expr::Labeled(Box::new(Expr::Bound(slot)), label)
+        };
+        let scan = Step::Scan(slot, Listed::With(NodeLabel::new(1)));
+        let left = |conditions| {
+            let steps = vec![scan.clone(), Step::Filter(conditions)];
+            format!("{:?}", declared(steps, &Catalog::default()).steps)
+        };
+        assert_eq!(left(vec![labeled(1)]), format!("{:?}", [&scan]));
+        let other = [&scan, &Step::Filter(vec![labeled(2)])];
+        assert_eq!(left(vec![labeled(1), labeled(2)]), format!("{other:?}"));
+        assert_eq!(left(vec![labeled(2), labeled(2)]), format!("{other:?}"));
+    }
+}
