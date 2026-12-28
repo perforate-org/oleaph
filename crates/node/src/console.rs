@@ -38,6 +38,12 @@
 //! rollback <name> <app>    have the app run the version it ran before; again, the one before that, of the last three.
 //!                          The version goes back, and what the app wrote stays as it is
 //! uninstall <name> <app>   remove the app from the space, and every version kept of it
+//! history <name> <app>     which versions a cft space's app was given, the newest first: a line each, when, `live`,
+//!                          `tried` or `switched`, the version, and who did it: `operator`, `controller` and its
+//!                          principal, or `publisher`, its number and where the version came from: the service, its
+//!                          URL, the repository's number and name, the branch, tag or pull request, the commit, and
+//!                          the numbers of the run and of the account that started it. The newest 100 are kept, until
+//!                          the app is uninstalled
 //! controllers <name> [<key>…|none]
 //!                          let the clients of these keys, and no others, install a cft space's apps from afar with
 //!                          `oleaph apps`, remove them, and say their grants and who writes the space; `none` for no one
@@ -290,6 +296,8 @@ pub enum Command {
     Control(SpaceName, Controllers),
     /// Shows who controls a space.
     Controllers(SpaceName),
+    /// Shows which versions an app of a space was given, when, and by whom.
+    History(SpaceName, AppName),
     /// Asks or changes who may put versions of a space's apps from a CI
     /// service.
     Publishers(SpaceName, Publishing),
@@ -406,7 +414,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | switch <name> <app> <version> | rollback <name> <app> | uninstall <name> <app> | history <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -503,6 +511,7 @@ impl Command {
             ["controllers", name, keys @ ..] => {
                 Self::Control(name.parse().ok()?, keys.join(" ").parse().ok()?)
             }
+            ["history", name, app] => Self::History(name.parse().ok()?, app.parse().ok()?),
             ["publishers", name, words @ ..] => {
                 Self::Publishers(name.parse().ok()?, Publishing::parse(words)?)
             }
@@ -561,12 +570,10 @@ pub async fn execute(
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
-        Command::Install(name, installation) => match meta(store).await {
-            Some(meta) => asked::install(&Meta::new(&meta, ask), name, installation).await,
-            None => no_meta(),
-        },
+        Command::Install(name, installation) => install(store, ask, name, installation).await,
         Command::Control(name, controllers) => control(store, ask, name, controllers).await,
         Command::Controllers(name) => controllers(store, ask, name).await,
+        Command::History(name, app) => history(store, ask, name, app).await,
         Command::Publishers(name, publishing) => publishers(store, ask, name, publishing).await,
         Command::Apps => apps(store, ask).await,
         Command::Watch(watch, name, app) => {
@@ -625,10 +632,31 @@ pub async fn execute(
     Reply::Show(shown)
 }
 
+/// Does what `installation` says of the apps of `space`.
+async fn install(
+    store: &Store,
+    ask: &Quic,
+    space: SpaceName,
+    installation: Installation,
+) -> String {
+    match meta(store).await {
+        Some(meta) => asked::install(&Meta::new(&meta, ask), space, installation).await,
+        None => no_meta(),
+    }
+}
+
 /// Does what `publishing` says of who publishes the apps of `space`.
 async fn publishers(store: &Store, ask: &Quic, space: SpaceName, publishing: Publishing) -> String {
     match meta(store).await {
         Some(meta) => asked::publishers(&Meta::new(&meta, ask), space, publishing).await,
+        None => no_meta(),
+    }
+}
+
+/// Shows which versions `app` of `space` was given, when, and by whom.
+async fn history(store: &Store, ask: &Quic, space: SpaceName, app: AppName) -> String {
+    match meta(store).await {
+        Some(meta) => asked::history(&Meta::new(&meta, ask), space, app).await,
         None => no_meta(),
     }
 }

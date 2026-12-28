@@ -7,7 +7,7 @@ use oleaph_storage::{
     Outcome, ReadFuel, Searchable, Version, Writers,
 };
 
-use super::{ERASING, Shape, Step, Steps, asserted, changes};
+use super::{ERASING, Shape, Step, Steps, asserted, changes, recounted};
 
 fn app(name: &str) -> AppName {
     name.parse().unwrap()
@@ -257,4 +257,17 @@ fn a_version_tried_goes_with_the_one_that_runs_and_holds_it_up_for_nothing() {
         asked.borrow().contains(&Digest::component(b"lost")),
         "though it begins to be made ready"
     );
+}
+
+#[test]
+fn a_history_is_told_in_lines_with_the_time_of_day() {
+    let shop = "shop".parse().unwrap();
+    let kept = "1798410840 live 3fa85f64a1b2 operator\n0 tried 0b9c2d7e44f1 operator\n";
+    assert_eq!(
+        recounted(&shop, &kept.parse().unwrap()),
+        "2026-12-27T22:34:00Z live 3fa85f64a1b2 operator\n\
+         1970-01-01T00:00:00Z tried 0b9c2d7e44f1 operator"
+    );
+    let none = recounted(&shop, &"".parse().unwrap());
+    assert_eq!(none, "ok: shop has no history");
 }
