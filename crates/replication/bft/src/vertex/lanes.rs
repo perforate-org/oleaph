@@ -105,6 +105,26 @@ pub(crate) struct Lanes {
     late: Vec<Given>,
 }
 
+/// Sections sealed for blocks, each kind in order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Sealed {
+    laden: Vec<Section>,
+    next: Vec<Section>,
+}
+
+impl Sealed {
+    /// Those of a block that is laden: to send to the others before it.
+    pub(crate) fn laden(&self) -> &[Section] {
+        &self.laden
+    }
+
+    /// Those of the next block that carries commands: to send to the others
+    /// before that, but after the one laden.
+    pub(crate) fn next(&self) -> &[Section] {
+        &self.next
+    }
+}
+
 impl Lanes {
     /// Takes `laned`, which goes after all given before in its lane.
     pub(crate) fn give(&mut self, laned: Laned) {
@@ -151,11 +171,11 @@ impl Lanes {
     /// the next block that carries commands has room for them. None are
     /// sealed while a parcel is to go first.
     ///
-    /// Gives the sections sealed since the last such call, in order, those
-    /// of the block laden in between included: to send to the others before
-    /// the blocks that carry them. With them come the commands that waited for
+    /// Gives the sections sealed since the last such call, those of the block
+    /// laden in between included. With them come the commands that waited for
     /// too long, found since then, which no block carries.
-    pub(crate) fn seal(&mut self) -> (Vec<Section>, Vec<Given>) {
+    pub(crate) fn seal(&mut self) -> (Sealed, Vec<Given>) {
+        let laden = std::mem::take(&mut self.fresh);
         for _ in 0..Batch::SECTIONS {
             let ready = self.loose >= Section::FULL
                 && self.sealed.room() >= Section::LIMIT
@@ -164,10 +184,8 @@ impl Lanes {
                 break;
             }
         }
-        (
-            std::mem::take(&mut self.fresh),
-            std::mem::take(&mut self.late),
-        )
+        let next = std::mem::take(&mut self.fresh);
+        (Sealed { laden, next }, std::mem::take(&mut self.late))
     }
 
     /// What goes with a block made at `now`, with room for `room` bytes: a
@@ -690,7 +708,8 @@ mod tests {
             let commands = section.commands().iter();
             commands.map(|command| command.as_bytes()[0]).collect()
         };
-        sealed.iter().map(tags).collect()
+        let all = sealed.laden().iter().chain(sealed.next());
+        all.map(tags).collect()
     }
 
     #[test]

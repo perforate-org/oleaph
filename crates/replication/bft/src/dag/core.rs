@@ -48,7 +48,7 @@ use crate::dag::{
 };
 use crate::dag::{Certificate, Weight};
 use crate::order::Docket;
-use crate::vertex::{Given, Lane, Laned, Lanes, Load, Section};
+use crate::vertex::{Given, Lane, Laned, Lanes, Load, Sealed, Section};
 use crate::view::{Epoch, Rank, Time};
 
 mod blocks;
@@ -519,7 +519,7 @@ impl Wait {
 /// What a member does about an event.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
-    sealed: Vec<Section>,
+    sealed: Sealed,
     late: Vec<Given>,
     made: Vec<Block>,
     taken: Vec<BlockId>,
@@ -535,12 +535,20 @@ pub struct Step {
 }
 
 impl Step {
-    /// The sections of the batches of its next blocks, or of those it made,
-    /// that it sealed, in order: to send to every member before the blocks
-    /// it made. They promise nothing, so none need be kept.
+    /// The sections of the batches of the blocks it made that it sealed only
+    /// now, in order: to send to every member before those blocks. They
+    /// promise nothing, so none need be kept.
+    #[must_use]
+    pub fn laden(&self) -> &[Section] {
+        self.sealed.laden()
+    }
+
+    /// The sections it sealed for blocks yet to be made, in order: to send to
+    /// every member after the blocks it made. Before them, as many as a block
+    /// carries would hold up what the others wait for.
     #[must_use]
     pub fn sealed(&self) -> &[Section] {
-        &self.sealed
+        self.sealed.next()
     }
 
     /// The commands it was given that waited for so long that they are of no
