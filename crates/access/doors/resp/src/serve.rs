@@ -72,7 +72,9 @@ async fn answer<K: Keyspace>(
         stream.write_all(&replies).await?;
         replies.clear();
         if after == After::Close {
-            return Ok(());
+            // It may still be sending, which nothing holds any more.
+            drop((connection, arrived, load));
+            return stream.shutdown().await;
         }
         let since = Instant::now();
         let over = since.checked_add(patience.left()).unwrap_or(since);
