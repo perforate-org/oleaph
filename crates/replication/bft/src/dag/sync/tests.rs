@@ -106,7 +106,7 @@ impl Table {
                 self.sent.extend(shown.map(|shown| (seat, *peer, shown)));
             }
         }
-        for (whom, ask) in asks(&step) {
+        for (whom, ask) in asks(&step, step.wanted().iter().map(|cited| cited.id())) {
             let mut bytes = Vec::new();
             ask.encode(&mut bytes).unwrap();
             if !self.asked.insert((seat, bytes)) {
@@ -368,35 +368,102 @@ fn the_blocks_of_one_that_stopped_fall_to_the_next_that_goes_on() {
 #[test]
 fn a_member_asks_no_author_whose_blocks_still_come() {
     let mut table = Table::new();
-    table.run(&[0, 1, 2], 4);
-    let ahead = table.cores[0].round().next().unwrap().next().unwrap();
+    table.run(&[0, 1, 2], 8);
+    let made = |seat: usize, round: u64| {
+        let block = block_of(&table.cores[0], seat, Round::new(round));
+        block.unwrap().clone()
+    };
+    let blocks = [made(0, 6), made(1, 3), made(1, 4), made(1, 5), made(1, 7)];
+    let [first, third, fourth, fifth, seventh] = &blocks;
+    // The fourth stood still: it holds none, and is sent one of the
+    // first's, which waits for those before it.
+    let core = &mut table.cores[3];
     let at = Time::new;
     let mut waits = Waits::default();
-    waits.heard(ahead, at(10));
-    // Nothing is due: it notes how far it holds each author's blocks.
-    assert_eq!(waits.late(&table.cores[0], at(1), at(11)), []);
-    // The second's next block comes, and none of the third's.
-    let next = Round::new(table.cores[1].round().get() + 1);
-    while table.cores[1].round() < next {
-        table.turn(&[1, 2]);
+    let _step = core.handle(Event::Received(Box::new(first.clone())));
+    waits.heard(node(0), first.header(), at(10));
+    waits.heard(node(1), third.header(), at(10));
+    let round = first.header().round();
+    let ask = |seat: usize| (node(seat), Message::Round(node(seat), round));
+    // The first's of the round came, and the second's are on their way.
+    assert_eq!(waits.late(core, at(10), at(20)), [ask(2)]);
+    waits.heard(node(1), fourth.header(), at(10));
+    waits.heard(node(1), fifth.header(), at(10));
+    assert_eq!(waits.late(core, at(20), at(30)), [ask(2)]);
+    // No more came of the second either.
+    assert_eq!(waits.late(core, at(30), at(40)), [ask(1), ask(2)]);
+    // One of a later round came: that of the round was lost.
+    waits.heard(node(1), seventh.header(), at(99));
+    assert_eq!(waits.late(core, at(40), at(50)), [ask(1), ask(2)]);
+}
+
+#[test]
+fn a_member_that_catches_up_asks_for_nothing_on_its_way_for_a_while() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 24);
+    let made = |seat: usize, round: u64| {
+        let block = block_of(&table.cores[0], seat, Round::new(round));
+        block.unwrap().clone()
+    };
+    // The fourth is sent two blocks of late rounds at once, which refer to
+    // three that it lacks.
+    let late = [made(0, 20), made(1, 20)];
+    let own: Vec<Block> = (1..=16).map(|round| made(0, round)).collect();
+    let core = &mut table.cores[3];
+    let step = core.handle_all(late.map(|block| Event::Received(Box::new(block))));
+    let lacked = step.wanted();
+    let authors: BTreeSet<NodeId> = lacked.iter().map(|cited| cited.author()).collect();
+    assert_eq!(authors, BTreeSet::from([node(0), node(1), node(2)]));
+    let first = lacked.iter().filter(|cited| cited.author() == node(0));
+    let on_its_way: BTreeSet<BlockId> = first.map(|cited| cited.id()).collect();
+    let all: BTreeSet<BlockId> = lacked.iter().map(|cited| cited.id()).collect();
+    let rest: BTreeSet<BlockId> = all.difference(&on_its_way).copied().collect();
+    let mut waits = Waits::default();
+    let beat = |of: &mut Waits, count: u64| {
+        let _asks = of.late(core, Time::new(count), Time::new(count + 1));
+    };
+    assert_eq!(waits.to_ask(core, lacked), all, "none sent any yet");
+    // The first's own come one a beat: it asks for those of the others.
+    let mut own = own.iter().zip(1..);
+    for (block, count) in own.by_ref().take(9) {
+        waits.heard(node(0), block.header(), Time::new(99));
+        beat(&mut waits, count);
+        assert_eq!(waits.to_ask(core, lacked), rest, "beat {count}");
+        assert!(waits.takes_in(core));
     }
-    let blocks: Vec<Block> = table.cores[1]
-        .since(Round::FIRST)
-        .filter(|(_, block)| block.header().author() == node(1))
-        .filter_map(|(name, _)| table.cores[1].block(name).cloned())
-        .collect();
-    for block in blocks {
-        let _step = table.cores[0].handle(Event::Received(Box::new(block)));
-    }
-    let asked: Vec<NodeId> = waits
-        .late(&table.cores[0], at(10), at(20))
-        .into_iter()
-        .map(|(whom, _)| whom)
-        .collect();
-    assert_eq!(asked, [node(2), node(3)]);
-    // It did not come after all: it is asked at the next beat.
-    let again = waits.late(&table.cores[0], at(20), at(30));
-    assert_eq!(again.len(), 3, "{again:?}");
+    // It lets no one keep it waiting for long.
+    let (block, count) = own.next().unwrap();
+    waits.heard(node(0), block.header(), Time::new(99));
+    beat(&mut waits, count);
+    assert_eq!(waits.to_ask(core, lacked), all);
+    assert!(!waits.takes_in(core));
+    // Once none came for a beat it waits no more either way, and what
+    // comes then is on its way again.
+    beat(&mut waits, count + 1);
+    assert_eq!(waits.to_ask(core, lacked), all, "none comes");
+    let (next, _) = own.next().unwrap();
+    waits.heard(node(0), next.header(), Time::new(99));
+    beat(&mut waits, count + 2);
+    assert_eq!(waits.to_ask(core, lacked), rest);
+    // One that keeps up asks at once.
+    assert_eq!(waits.to_ask(&table.cores[0], lacked), all);
+    assert!(!waits.takes_in(&table.cores[0]));
+}
+
+#[test]
+fn a_block_that_another_passes_on_tells_nothing_of_its_authors_own() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 6);
+    let made = |seat: usize, round: u64| {
+        let block = block_of(&table.cores[0], seat, Round::new(round));
+        *block.unwrap().header()
+    };
+    let mut waits = Waits::default();
+    waits.heard(node(0), &made(0, 6), Time::new(10));
+    waits.heard(node(0), &made(1, 3), Time::new(10));
+    let asked = waits.late(&table.cores[3], Time::new(10), Time::new(20));
+    let asked: Vec<NodeId> = asked.into_iter().map(|(whom, _)| whom).collect();
+    assert_eq!(asked, [node(0), node(1), node(2)]);
 }
 
 #[test]
@@ -895,15 +962,22 @@ fn a_member_asks_for_the_blocks_of_a_round_that_do_not_come() {
     table.run(&[0, 1, 2], 6);
     let core = &table.cores[0];
     let own = core.round();
+    // The rounds of the blocks that the fourth passes on to it.
+    let mut later = Table::new();
+    later.run(&[0, 1, 2], own.get() + 1);
+    let passed = |round: Round| {
+        let block = block_of(&later.cores[0], 0, round);
+        *block.unwrap().header()
+    };
     let at = Time::new;
     // It holds the first three members' blocks of the round before
     // its last, and none of the fourth.
     let before = own.before().unwrap();
     assert_eq!(core.absent(before).collect::<Vec<_>>(), [node(3)]);
     let mut waits = Waits::default();
-    waits.heard(before, at(10));
+    waits.heard(node(3), &passed(before), at(10));
     // An earlier round's block that comes later starts no wait.
-    waits.heard(Round::new(1), at(1));
+    waits.heard(node(3), &passed(Round::new(1)), at(1));
     assert_eq!(waits.late(core, at(9), at(19)), []);
     let ask = (node(3), Message::Round(node(3), before));
     assert_eq!(waits.late(core, at(10), at(20)), [ask]);
@@ -913,8 +987,8 @@ fn a_member_asks_for_the_blocks_of_a_round_that_do_not_come() {
     let ahead = own.next().unwrap();
     let all: Vec<NodeId> = core.absent(ahead).collect();
     assert_eq!(all, [node(1), node(2), node(3)]);
-    waits.heard(ahead, at(40));
-    waits.heard(ahead, at(99));
+    waits.heard(node(3), &passed(ahead), at(40));
+    waits.heard(node(3), &passed(ahead), at(99));
     for time in [40, 50, 60, 70] {
         assert_eq!(waits.late(core, at(time), at(time + 10)).len(), 3);
         assert_eq!(waits.late(core, at(time + 9), at(time + 19)), []);
@@ -924,7 +998,7 @@ fn a_member_asks_for_the_blocks_of_a_round_that_do_not_come() {
     let mut whole = Table::new();
     whole.run(&[0, 1, 2, 3], 5);
     let mut held = Waits::default();
-    held.heard(Round::new(2), at(1));
+    held.heard(node(3), &passed(Round::new(2)), at(1));
     assert_eq!(whole.cores[0].absent(Round::new(2)).count(), 0);
     assert_eq!(held.late(&whole.cores[0], at(1), at(2)), []);
 }
