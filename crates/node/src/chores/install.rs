@@ -389,14 +389,7 @@ fn set_up(replica: &Replica, registry: &Registry) -> Vec<Started> {
         let space = state.shard().space();
         (space, Shape::installed(state, registry.apps(space)))
     });
-    let recorded = registry.apps(space);
-    let starting = recorded.filter_map(|(app, editions)| match editions.start() {
-        Start::Starting(number) if installed.runs(app, editions) => {
-            Some(Started::new((space, app.clone()), number, Came::Up))
-        }
-        Start::Starting(_) | Start::Running => None,
-    });
-    starting.collect()
+    installed.set_up(space, registry.apps(space))
 }
 
 /// What makes the shard of `replica` as `registry` records its
@@ -518,6 +511,22 @@ impl Shape {
     fn runs(&self, app: &AppName, recorded: &Editions) -> bool {
         self.marks.get(app) == Some(&Mark::Set)
             && self.apps.get(app) == Some(&recorded.clone().at(Start::Running))
+    }
+
+    /// Those of `recorded`, the apps of `space`, that the meta shard has as
+    /// starting and that the shard set up.
+    fn set_up<'a>(
+        &self,
+        space: SpaceId,
+        recorded: impl Iterator<Item = (&'a AppName, &'a Editions)>,
+    ) -> Vec<Started> {
+        let starting = recorded.filter_map(|(app, editions)| match editions.start() {
+            Start::Starting(number) if self.runs(app, editions) => {
+                Some(Started::new((space, app.clone()), number, Came::Up))
+            }
+            Start::Starting(_) | Start::Running => None,
+        });
+        starting.collect()
     }
 
     /// Whether the shard has `app` as `recorded`, and nothing left to do for

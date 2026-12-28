@@ -345,6 +345,23 @@ fn an_app_waits_on_the_other_shards_until_it_is_set_up() {
 }
 
 #[test]
+fn only_the_shard_that_set_an_app_up_tells_that() {
+    let space = SpaceId::new(7);
+    let shop = [("shop", b"shop 1".as_slice())];
+    let recorded = starting(&shop, 3);
+    let marked = |mark| Shape {
+        marks: BTreeMap::from([(app("shop"), mark)]),
+        ..with(&shop)
+    };
+    let told = |shard: &Shape, meta: &Shape| shard.set_up(space, meta.apps.iter());
+    let up = Started::new((space, app("shop")), 3, Came::Up);
+    assert_eq!(told(&marked(Mark::Set), &recorded), [up]);
+    assert_eq!(told(&marked(Mark::Unset), &recorded), []);
+    assert_eq!(told(&recorded, &recorded), [], "it waits for another");
+    assert_eq!(told(&marked(Mark::Set), &with(&shop)), [], "it was heard");
+}
+
+#[test]
 fn only_a_setup_that_failed_is_told_as_one() {
     let space = SpaceId::new(7);
     let failed = Outcome::Aborted(Abort::Unstarted(b"no currency".to_vec()));
