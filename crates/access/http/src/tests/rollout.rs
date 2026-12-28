@@ -200,9 +200,9 @@ async fn where_only_the_caller_is_believed_files_are_not_looked_for_by_the_cooki
     let _some = widen(&apps, "site", "50%");
     let host = "site.games.apps.example";
     let asked = (&Method::GET, host, "/left/never");
-    let mut signed = signer.headers(asked, b"", soon()).unwrap();
-    signed.extend(headers(&[(COOKIE, &cookie)]));
-    let request = request_with("GET", "/left/never", "", &signed);
+    let mut sent = signer.headers(asked, b"", soon()).unwrap();
+    sent.extend(headers(&[(COOKIE, &cookie)]));
+    let request = request_with("GET", "/left/never", "", &sent);
     let request = String::from_utf8(request).unwrap();
     let at_home = request.replacen("host: x", &format!("host: {host}"), 1);
     let _never = exchange(&apps, at_home.as_bytes()).await;
