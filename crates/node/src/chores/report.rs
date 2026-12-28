@@ -65,28 +65,28 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
         .replica(ShardId::META)
         .ok_or(Unreported::NoMeta)?;
     let meta = Meta::new(&meta, ask);
-    // A replica that holds no state yet has no membership to lead.
-    let replicas = store.replicas().into_iter();
-    let replicas: Vec<_> = replicas
-        .filter(|replica| replica.shard_id() != ShardId::META)
-        .collect();
-    let today = Day::today();
-    for replica in replicas.iter().filter(|replica| leads(replica)) {
-        let _reported = meta.report(&Placement::of(replica)).await?;
-        let shard = replica.shard_id();
-        let spending = replica.read_local(|state| {
-            let kv = state.kv();
-            let apps = kv.usage().map(|(app, spent)| (app.clone(), spent));
-            Spending::new((state.shard().space(), shard), today, apps)
-        });
-        if beats.spent.get(&shard) != Some(&spending) {
-            let _spent = meta.spend(spending.clone()).await?;
-            let _was = beats.spent.insert(shard, spending);
-        }
-    }
     let mut saw = BTreeMap::new();
-    for replica in replicas.iter().filter(|replica| replica.is_initialized()) {
-        for sighting in sightings(replica) {
+    let replicas = store.replicas().into_iter();
+    for replica in replicas.filter(|replica| replica.shard_id() != ShardId::META) {
+        // One that holds no state yet has no membership to lead.
+        if replica.duty() == Duty::Mine {
+            let _reported = meta.report(&Placement::of(&replica)).await?;
+            let shard = replica.shard_id();
+            let spending = replica.read_local(|state| {
+                let kv = state.kv();
+                let apps = kv.usage().map(|(app, spent)| (app.clone(), spent));
+                Spending::new((state.shard().space(), shard), Day::today(), apps)
+            });
+            if beats.spent.get(&shard) != Some(&spending) {
+                let _spent = meta.spend(spending.clone()).await?;
+                let _was = beats.spent.insert(shard, spending);
+            }
+        }
+        // Nor did it see anything.
+        if !replica.is_initialized() {
+            continue;
+        }
+        for sighting in sightings(&replica) {
             let of = (replica.shard_id(), sighting.of().1.clone());
             if beats.saw.get(&of) != Some(&sighting) {
                 let _recorded = meta.sight(sighting.clone()).await?;
@@ -102,25 +102,20 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
     Ok(())
 }
 
-/// Whether the chores of its shard are those of `replica`.
-fn leads(replica: &Replica) -> bool {
-    replica.duty() == Duty::Mine
-}
-
 /// What `replica` saw of each version of an app that its shard gives to some
 /// people.
 fn sightings(replica: &Replica) -> Vec<Sighting> {
-    let leads = leads(replica);
     replica.read_local(|state| {
         let (space, kv) = (state.shard().space(), state.kv());
         let saw = |(app, editions): (&AppName, &Editions)| {
             let candidate = editions.candidate()?;
-            let sighting = Sighting::new((space, app.clone()), &candidate, &kv.told(app));
-            Some(if leads {
-                sighting.leading(replica.shard_id(), candidate.cohort().share())
-            } else {
-                sighting
-            })
+            let (shard, told) = (replica.shard_id(), kv.told(app));
+            Some(Sighting::new(
+                shard,
+                (space, app.clone()),
+                &candidate,
+                &told,
+            ))
         };
         kv.apps().filter_map(saw).collect()
     })
