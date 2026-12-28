@@ -1,7 +1,8 @@
 //! What a member holds of the epochs of its shard beyond the one it
-//! decides in: how each it knew of began, for one that still believes
-//! an earlier committee, and how each member of its own committee
-//! keeps up, for the committee to tell which to replace.
+//! decides in: how each it knew of began, for one that still believes an
+//! earlier committee; how those after it began, before the member goes on
+//! to them; and how each member of its own committee keeps up, for the
+//! committee to tell which to replace.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -15,6 +16,8 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::{Lsn, LsnFiles, disk};
 
 use crate::checkpoint::Succession;
+use crate::committee::Vouchers;
+use crate::dag::Config;
 use crate::view::Epoch;
 
 /// The files of a member's successions, each named by the epoch it began.
@@ -295,6 +298,43 @@ enum Kept {
     Kept,
     /// It made none.
     Missed,
+}
+
+/// How the epoch a member sits in ended, and how each after it did, as far
+/// as others showed it, with who decides after each: it takes the state one
+/// of those committees holds.
+#[derive(Debug, Default)]
+pub(super) struct Ahead {
+    chain: Vec<(Succession, Vouchers)>,
+}
+
+impl Ahead {
+    /// Whether it knows of no later epoch.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.chain.is_empty()
+    }
+
+    /// Who decides the last epoch it knows of, if it knows of a later one.
+    pub(super) fn last(&self) -> Option<&Vouchers> {
+        self.chain.last().map(|(_, vouchers)| vouchers)
+    }
+
+    /// Learns of `succession`, if a quorum of the committee of the last
+    /// epoch it knows of, that of the member of `config` if of no later
+    /// one, says that this ended so. Returns who decides next then.
+    pub(super) fn learn(&mut self, config: &Config, succession: &Succession) -> Option<Vouchers> {
+        let last = self.last().unwrap_or_else(|| config.vouchers());
+        let next = succession.follow(last).ok()?;
+        self.chain.push((succession.clone(), next.clone()));
+        Some(next)
+    }
+
+    /// How each epoch up to `epoch` began, in order.
+    pub(super) fn until(&self, epoch: Epoch) -> Vec<Succession> {
+        let known = self.chain.iter().map(|(succession, _)| succession);
+        let until = known.filter(|succession| succession.epoch() <= epoch);
+        until.cloned().collect()
+    }
 }
 
 #[cfg(test)]

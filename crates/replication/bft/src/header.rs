@@ -71,6 +71,18 @@ impl Depth {
         under.0.saturating_add(self.0) > of.0
     }
 
+    /// How many rounds go by between two offers of what a member offers until
+    /// a height holds it: a quarter of the way to a floor, so that one of
+    /// them at least lies above it.
+    #[must_use]
+    #[expect(clippy::integer_division, reason = "sooner is as good")]
+    pub(crate) const fn between_offers(self) -> u64 {
+        match self.0 / 4 {
+            0 => 1,
+            rounds => rounds,
+        }
+    }
+
     /// Whether a member that last committed a leader block of round
     /// `committed` keeps the blocks of `round`: those above two floors
     /// under what it committed.

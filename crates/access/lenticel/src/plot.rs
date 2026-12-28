@@ -363,14 +363,9 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
     }
 
     fn next_job(&mut self, generation: Generation) -> Result<Option<Job>, PlotError> {
-        let mine = self.owned.as_mut().ok_or_else(not_owned)?;
-        let unfinished = mine.unfinished_job().cloned();
-        let found = match unfinished {
-            Some(id) => self.waiting(&id)?,
-            None => None,
-        };
-        let found = found.map_or_else(|| self.oldest_job(), |found| Ok(Some(found)))?;
-        let (job, offered) = found.unzip();
+        // One that an earlier container did not finish is the oldest: it was
+        // when it began, and later ones wait at greater places.
+        let (job, offered) = self.oldest_job()?.unzip();
         self.change(generation, |owned| {
             Ok((job, owned.offer(generation, offered)?))
         })
