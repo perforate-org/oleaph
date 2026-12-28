@@ -7,6 +7,7 @@ use std::ops::Bound;
 
 use lara_graph::NodeLabel;
 use oleaph_graph::{Answer as GraphAnswer, Change, Finding, GlobalVertexId, GraphRead, Place};
+use oleaph_logs::Lines;
 
 use super::asked::{Asked, Published};
 use super::beside::Beside;
@@ -22,8 +23,9 @@ use crate::outcome::{Abort, Answer, Failure};
 use crate::span::Window;
 
 /// What a session leaves: what it wrote, what else it asked for, what it did
-/// beside the graph, and why it cannot go on, if it cannot.
-type Ended = (WriteBatch, Asked, Beside, Option<Abort>);
+/// beside the graph, why it cannot go on, if it cannot, and what its program
+/// printed.
+type Ended = (WriteBatch, Asked, Beside, Option<Abort>, Lines);
 
 /// Operations run at one moment on the keys a [`Holding`] holds.
 ///
@@ -36,7 +38,7 @@ pub struct Session<'held, H: ?Sized> {
     asked: Asked,
     burned: u64,
     /// What the program that the interpreter runs printed.
-    printed: String,
+    printed: Lines,
     /// The graph beside the keys, if there is one.
     graph: Option<Bounded<'held>>,
     beside: Beside,
@@ -61,7 +63,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             now,
             asked: Asked::nothing(),
             burned: 0,
-            printed: String::new(),
+            printed: Lines::NONE,
             graph: None,
             beside: Beside::NONE,
             index: &Searched::NONE,
@@ -392,21 +394,13 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.asked.publish(published);
     }
 
-    /// Counts `fuel` burned by the interpreter that runs the session.
-    pub const fn burn(&mut self, fuel: u64) {
+    /// Counts a run of the program that the interpreter runs on the session,
+    /// whatever it came to: the `fuel` it burned, and the lines it `printed`
+    /// for whoever looks after it, which are no part of what the session
+    /// comes to.
+    pub fn ran(&mut self, fuel: u64, printed: Lines) {
         self.burned = self.burned.saturating_add(fuel);
-    }
-
-    /// Keeps `text`, which the program printed after what it did before, for
-    /// whoever looks after it: it is no part of what the session comes to.
-    pub fn print(&mut self, text: &str) {
-        self.printed.push_str(text);
-    }
-
-    /// What the program printed.
-    #[must_use]
-    pub(crate) fn printed(&self) -> &str {
-        &self.printed
+        self.printed = printed;
     }
 
     /// The fuel the interpreter that runs the session burned so far.
@@ -420,6 +414,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     #[must_use]
     pub(crate) fn into_parts(self) -> Ended {
         let stopped = self.graph.and_then(Bounded::into_stopped);
-        (self.keys.into_batch(), self.asked, self.beside, stopped)
+        let batch = self.keys.into_batch();
+        (batch, self.asked, self.beside, stopped, self.printed)
     }
 }

@@ -9,8 +9,8 @@ use oleaph_shard::{Reading, Source};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, Access, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Kept, Keys,
-    KvStateOn, Lock, Medium, Outcome, ParcelDigest, Script, Searched, Sought, Span, Spans, Stamp,
-    Unreadable, Version, Window,
+    KvStateOn, Lock, LogEntry, Medium, Outcome, ParcelDigest, Script, Searched, Sought, Span,
+    Spans, Stamp, Unreadable, Version, Window,
 };
 
 use self::writers::Writers;
@@ -302,6 +302,14 @@ fn answering<M>(
     kept.searching(index)
 }
 
+/// Logs `logged`, what `call` leaves when `state` answers it.
+fn logs<M>(state: Reading<'_, M>, call: &oleaph_storage::Call, logged: Option<LogEntry>) {
+    if let (Some(app), Some(entry)) = (call.app_name(), logged) {
+        let shard = state.shard();
+        oleaph_storage::log(shard.space(), shard.id().get(), app, entry);
+    }
+}
+
 /// What `call` comes to on the newest values of `state`, judged at `moment` or
 /// later, if it writes nothing there: `None` when it would write, or may and
 /// a transaction is prepared there.
@@ -327,6 +335,7 @@ pub(super) fn unwritten_call<M: Medium>(
                     return Ok(Some(Outcome::Aborted(abort)));
                 }
                 let keeps = ran.keeps().is_some();
+                let logged = ran.logged().cloned();
                 match ran.into_parts() {
                     (_, _, _, Some(abort)) => Some(Outcome::Aborted(abort)),
                     // A call that asks for outcalls or publishes goes through
@@ -340,6 +349,7 @@ pub(super) fn unwritten_call<M: Medium>(
                             && (sketch.touched().is_read_only()
                                 || matches!(reply, Interpreted::Failed(_))) =>
                     {
+                        logs(state, call, logged);
                         Some(Outcome::Called {
                             at: Stamp::new(kv.version(), kv.now()),
                             reply,

@@ -1,0 +1,40 @@
+//! What the apps of a node print and come to, kept on the node's disk for
+//! some days, and searched there.
+//!
+//! It is no part of any shard's state: each node keeps what it ran itself,
+//! and none of it goes through the log of a shard. Nothing waits for the
+//! disk either. A call hands its [`Entry`] to a thread that writes, and goes
+//! on; when more comes than that thread writes, or than an app may have
+//! kept, whole entries are dropped and counted. A crash of the process takes
+//! the last second with it.
+//!
+//! ```text
+//! <dir>/<space>/<app>/<hour>-<n>    blocks, one after the other
+//! ```
+//!
+//! An hour is counted from the Unix epoch, and is that in which the calls in
+//! the file began. A block holds the entries of up to a second, or 256 KiB
+//! of them, compressed, behind a summary that tells whether a search has to
+//! read it: there is no index. Whole files are removed, the oldest first,
+//! once they are too old or take too much room.
+
+mod block;
+mod entry;
+mod files;
+mod gauge;
+mod limits;
+mod lines;
+mod moment;
+mod owner;
+mod query;
+mod request;
+mod writer;
+
+pub use entry::{Entry, Outcome, Trigger, Work};
+pub use limits::Limits;
+pub use lines::{Level, Line, Lines};
+pub use moment::Moment;
+pub use owner::Owner;
+pub use query::{BadCondition, Condition, Found, Query};
+pub use request::{BadRequestId, RequestId};
+pub use writer::{Keeping, Logs};

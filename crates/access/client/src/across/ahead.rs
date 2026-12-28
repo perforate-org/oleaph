@@ -39,7 +39,17 @@ pub(crate) async fn run<S: Shards>(
             .run_on(Scout::new(settling), (space, call), &kept)
             .await?;
         return Ok(match ran {
-            Ok(reply) => Ok((reply, txn.settle().await)),
+            Ok(reply) => {
+                let logged = txn.take_logged();
+                let ending = txn.settle().await;
+                // One that did not commit runs again, or says why not.
+                if let (Ending::Out(Transacted::Committed(_)), Some(app), Some((shard, entry))) =
+                    (&ending, call.app_name(), logged)
+                {
+                    oleaph_storage::log(space, shard.get(), app, entry);
+                }
+                Ok((reply, ending))
+            }
             Err(abort) => Err(abort),
         });
     }

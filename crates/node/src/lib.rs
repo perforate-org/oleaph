@@ -31,6 +31,7 @@ use std::time::{Duration, SystemTime};
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_http::Views;
+use oleaph_logs::Logs;
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{
@@ -837,6 +838,9 @@ struct Serving {
     /// Runs the queries that clients send this node.
     #[expect(dead_code, reason = "held, as the server does not hold it")]
     runs: Arc<client::Runs>,
+    /// What the apps that run here log.
+    #[expect(dead_code, reason = "held for its drop, which writes the last of it")]
+    logs: Arc<Logs>,
 }
 
 impl Serving {
@@ -1301,6 +1305,7 @@ async fn open(
     credentials: &Credentials,
 ) -> Result<Opened, NodeError> {
     speak(settings.dir())?;
+    let logs = shown::logs::open(settings.dir())?;
     let member = Member::new(settings.id(), secret);
     let peers = settings.peers().iter();
     let bootstrap = peers.map(|(id, peer)| (*id, peer.key().clone()));
@@ -1380,6 +1385,7 @@ async fn open(
         tidying,
         aiming,
         runs,
+        logs,
     };
     server.desk = desk(settings, (&me, &server), (&store, &replicas, &quic)).await?;
     Ok(Opened {

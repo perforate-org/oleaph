@@ -1428,13 +1428,14 @@ fn members_that_were_answered_alike_hand_the_app_the_answer() {
 
 #[test]
 fn every_member_s_node_is_given_what_an_app_publishes_while_it_is_news() {
-    use crate::replica::fixture::{called, controlled, install};
+    use crate::replica::fixture::{called, controlled, install, logged};
 
     let cluster = Cluster::shaped((controlled, |config| config));
     cluster.net.cut.lock().push(4);
+    // No other test logs as much.
     for (nonce, command) in [
         (1, install()),
-        (2, called("post", "2")),
+        (2, called("post", "02")),
         (3, called("tells", "0")),
     ] {
         let bytes = command.encode().unwrap().payload().to_vec();
@@ -1456,6 +1457,8 @@ fn every_member_s_node_is_given_what_an_app_publishes_while_it_is_news() {
     let told = given(1);
     assert_eq!(told.len(), 2, "{told:?}");
     assert_eq!((given(2), given(3)), (told.clone(), told), "alike");
+    let id = shard().id().get();
+    assert_eq!(logged(id, "posting 02"), 3, "each keeps what it ran");
     // One that catches up long after has no news.
     let _before = cluster
         .net
@@ -1468,6 +1471,7 @@ fn every_member_s_node_is_given_what_an_app_publishes_while_it_is_news() {
     }
     assert!(cluster.read(4, "app/shop/n").is_some(), "it caught up");
     assert_eq!(given(4), []);
+    assert_eq!(logged(id, "posting 02"), 3);
 }
 
 #[test]

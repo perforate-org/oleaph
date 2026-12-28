@@ -10,6 +10,7 @@ use std::path::Path;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_field::{Bounds, Fields};
 use oleaph_graph::{Change, EdgeIntents};
+use oleaph_logs::Entry as LogEntry;
 use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
@@ -105,6 +106,10 @@ pub enum Noted<'key> {
     Published(&'key AppName, &'key Published),
     /// The fuel a call burned as it ran, whatever came of it.
     Burned(u64),
+    /// What a call of this app leaves to be logged, once it came to something:
+    /// it changed nothing. A replica that applies the call again tells it
+    /// again.
+    Logged(&'key AppName, &'key LogEntry),
 }
 
 /// The key-value state, versioned: each key keeps the values it had at

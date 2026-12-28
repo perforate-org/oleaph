@@ -2,14 +2,14 @@
 //! interpreter serves every test of the process.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     AppName, Body, Call, Calling, Command, Deadline, Digest, End, Install, Interpret, Interpreted,
-    KvState, Language, Library, Message, Outcall, Published, Readiness, Recipient, Request, Said,
-    SpaceId, Span, WriteBatch,
+    KvState, Language, Level, Library, Lines, LogEntry, Message, Outcall, Published, Readiness,
+    Recipient, Request, Said, Scribe, SpaceId, Span, WriteBatch,
 };
 
 use crate::committee::{Domain, Vouchers};
@@ -32,13 +32,40 @@ use crate::view::Time;
 /// request to the web, and each has `note` take the answer, which writes
 /// its last argument. `hear` burns its first argument and replies `heard`,
 /// and `post` publishes as many messages as its argument says, each its
-/// number, on the channel `room`. Told `far`, `hear` sets a timer instead,
+/// number, on the channel `room`, and prints how many. Told `far`, `hear` sets a timer instead,
 /// whose handler may touch what starts with `said`. `adds` burns its first
 /// argument and makes the value of each key its others name one longer.
 struct Shop;
 
 /// The bodies the interpreter was to make ready.
 static PREPARED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Keeps what the replicas of this process log.
+#[derive(Debug)]
+struct Notebook;
+
+/// What they logged: the shard, and the lines.
+static LOGGED: Mutex<Vec<(u64, Vec<String>)>> = Mutex::new(Vec::new());
+
+impl Scribe for Notebook {
+    fn log(&self, _space: SpaceId, app: &AppName, entry: LogEntry) {
+        assert_eq!(app, &shop());
+        LOGGED.lock().unwrap().push((entry.shard(), said(&entry)));
+    }
+}
+
+/// The lines of `entry`.
+pub(crate) fn said(entry: &LogEntry) -> Vec<String> {
+    let lines = entry.lines().iter();
+    lines.map(|line| line.text().to_owned()).collect()
+}
+
+/// How often the shard `shard` logged `line` alone so far, by any replica.
+pub(crate) fn logged(shard: u64, line: &str) -> usize {
+    let logged = LOGGED.lock().unwrap();
+    let is_it = |(on, said): &&(u64, Vec<String>)| *on == shard && *said == [line];
+    logged.iter().filter(is_it).count()
+}
 
 /// The first key each run of `adds` was to add to.
 static RUNS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
@@ -56,7 +83,9 @@ pub(crate) fn prepared(body: &[u8]) -> bool {
 
 /// Has this process run the app from now on.
 pub(crate) fn interpreting() {
+    static NOTEBOOK: LazyLock<Arc<dyn Scribe>> = LazyLock::new(|| Arc::new(Notebook));
     let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
+    let _kept = oleaph_storage::log_with(Arc::downgrade(&NOTEBOOK));
 }
 
 /// Runs the procedure `adds`, which replies how long each value then is.
@@ -65,7 +94,10 @@ fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         return Interpreted::Failed(b"nothing to add".to_vec());
     };
     RUNS.lock().unwrap().extend(keys.first().cloned());
-    session.burn(String::from_utf8_lossy(burns).parse().unwrap_or(0));
+    session.ran(
+        String::from_utf8_lossy(burns).parse().unwrap_or(0),
+        Lines::NONE,
+    );
     let mut reply = String::new();
     for key in keys {
         let key = [b"app/shop/", key.as_slice()].concat();
@@ -112,7 +144,7 @@ impl Interpret for Shop {
                 Recipient::Web(Request::new(method, "https://example.com/", 100))
             }
             Some(b"tells") => {
-                session.burn(text.parse().unwrap_or(0));
+                session.ran(text.parse().unwrap_or(0), Lines::NONE);
                 session.write(WriteBatch::new().put(b"app/shop/n".to_vec(), b"1".to_vec()));
                 return Interpreted::Replied(format!("{:?}", call.caller()).into_bytes());
             }
@@ -123,6 +155,9 @@ impl Interpret for Shop {
                 return Interpreted::Replied(vec![b'.'; kibibytes << 10]);
             }
             Some(b"post") => {
+                let mut lines = Lines::NONE;
+                lines.push(Level::Info, &format!("posting {text}"));
+                session.ran(0, lines);
                 for number in 0..text.parse().unwrap_or(0_u32) {
                     let said = Said::Text(number.to_string().into());
                     session.publish(Published::new("room", said));
@@ -136,7 +171,7 @@ impl Interpret for Shop {
                 return Interpreted::Replied(b"heard far".to_vec());
             }
             Some(b"hear") => {
-                session.burn(text.parse().unwrap_or(0));
+                session.ran(text.parse().unwrap_or(0), Lines::NONE);
                 return Interpreted::Replied(b"heard".to_vec());
             }
             _ => {

@@ -1,0 +1,34 @@
+//! What the apps that ran on the node logged, kept on its disk.
+
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use oleaph_logs::{Limits, Logs};
+use oleaph_storage::Scribe;
+
+use super::fare::size_of_disk;
+
+/// Where the logs of apps lie, within the directory of a node.
+const APPS: [&str; 2] = ["logs", "apps"];
+/// The part of the disk that logs may take: one of this many.
+const SHARE: u64 = 10;
+
+/// The logs in `dir`, the directory of the node of this process: the shards it
+/// holds log there from now on, until what this gives is dropped.
+///
+/// # Errors
+///
+/// When they cannot be opened.
+pub fn open(dir: &Path) -> io::Result<Arc<Logs>> {
+    let limits = Limits::default();
+    let limits = match size_of_disk(dir).and_then(|bytes| bytes.checked_div(SHARE)) {
+        Some(part) => limits.within(part),
+        None => limits,
+    };
+    let logs = Arc::new(Logs::open(dir.join(APPS.join("/")), limits)?);
+    let scribe: Arc<dyn Scribe> = Arc::<Logs>::clone(&logs);
+    // Another node of this process may keep them already, in a test.
+    let _taken = oleaph_storage::log_with(Arc::downgrade(&scribe));
+    Ok(logs)
+}

@@ -22,9 +22,9 @@ use oleaph_objects::{Secret, VoucherId};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest,
-    Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState, Language, Method,
-    Noted, OutcallId, Outcalled, Outcome, Response, Said, Searched, Seek, Seeking, Sure as _,
-    Version, WriteBatch, group,
+    Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState, Language, Level,
+    LogEntry, Method, Noted, OutcallId, Outcalled, Outcome, Response, Said, Scribe, Searched, Seek,
+    Seeking, SpaceId, Sure as _, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -558,6 +558,39 @@ fn a_procedure_that_throws_fails_with_what_it_threw() {
         called(&mut state, (3, 1_000), none),
         Interpreted::Failed(b"no such procedure".to_vec())
     );
+}
+
+/// Has the calls of this process leave what there is to be logged, and
+/// keeps none of it.
+#[derive(Debug)]
+struct Forgetful;
+
+impl Scribe for Forgetful {
+    fn log(&self, _space: SpaceId, _app: &AppName, _entry: LogEntry) {}
+}
+
+#[test]
+fn what_a_js_app_says_on_its_console_is_logged() {
+    let scribe: Arc<dyn Scribe> = Arc::new(Forgetful);
+    oleaph_storage::log_with(Arc::downgrade(&scribe)).unwrap();
+    let mut state = installed();
+    let mut told = Vec::new();
+    let asked = Incoming::new(Method::Get, "/print", Vec::new(), Vec::new());
+    let call = Command::Call(Call::web(js(), &asked).unwrap());
+    let now = Deadline::from_millis(1_000);
+    let _answered = state.apply_noting(Version::new(2), now, call, |noted| {
+        if let Noted::Logged(_, entry) = noted {
+            let lines = entry.lines().iter();
+            told.extend(lines.map(|line| (line.level(), line.text().to_owned())));
+        }
+    });
+    let said = [
+        (Level::Info, "out { of: 1 }"),
+        (Level::Error, "two"),
+        (Level::Error, "lines"),
+        (Level::Error, "err"),
+    ];
+    assert_eq!(told, said.map(|(level, text)| (level, text.to_owned())));
 }
 
 #[test]

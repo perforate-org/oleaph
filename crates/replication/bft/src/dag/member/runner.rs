@@ -471,6 +471,7 @@ impl Runner {
             epoch: self.config.epoch(),
             ran: ran.collect(),
             posted: self.ledger.take_posted(),
+            logged: self.ledger.take_logged(),
             kept: self.ledger.keeping(),
         };
         let went = ended.map_or_else(

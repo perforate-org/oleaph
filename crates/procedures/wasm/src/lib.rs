@@ -121,7 +121,7 @@ impl Wasm {
                 metered(self.store(host), fuel, |store| say(store, procedures))
             }
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, &[], Printed::default());
+                let visitor = Visitor::new(host, &[], &Printed::default());
                 metered(self.store_visited(visitor), fuel, |store| {
                     say(store, procedures)
                 })
@@ -142,13 +142,14 @@ impl Wasm {
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
         let fuel = body.fuel().get();
+        let printed = Printed::default();
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
             Procedural::Plain(procedures) => metered(self.store(host), fuel, |store| {
                 drive(store, (procedures, name, call), errands)
             }),
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, call.args(), Printed::default());
+                let visitor = Visitor::new(host, call.args(), &printed);
                 metered(self.store_visited(visitor), fuel, |store| {
                     drive(store, (procedures, name, call), errands)
                 })
@@ -156,8 +157,7 @@ impl Wasm {
         };
         match metered {
             Ok((ran, burned)) => {
-                // What ran burned, whatever it came to.
-                session.burn(burned);
+                session.ran(burned, printed.take());
                 ran
             }
             Err(refused) => Ran::Refused(refused),
@@ -187,15 +187,13 @@ impl Wasm {
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
         let printed = Printed::default();
-        let visitor = Visitor::new(host, call.args(), printed.clone());
+        let visitor = Visitor::new(host, call.args(), &printed);
         let errands = (&mailbox, call, &mut *session);
         let (served, burned) = metered(self.store_visited(visitor), body.fuel().get(), |store| {
             web::serve(store, handler, (request, body.bodies()), errands)
         })
         .map_err(Ran::Refused)?;
-        session.print(&printed.text());
-        // What ran burned, whatever it came to.
-        session.burn(burned);
+        session.ran(burned, printed.take());
         served
     }
 

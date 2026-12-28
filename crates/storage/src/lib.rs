@@ -79,6 +79,7 @@ pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connec
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::journal::{Fault, Page, ROUTE, Told};
 pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
+pub use command::outcall::log::{Scribe, log, log_with};
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{
@@ -104,6 +105,7 @@ pub use db::{Db, Options, Txn};
 pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
 pub use oleaph_codec::DecodeError;
+pub use oleaph_logs::{Entry as LogEntry, Level, Lines};
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};

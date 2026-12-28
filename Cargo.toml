@@ -40,6 +40,7 @@ categories = ["database-implementations"]
 [workspace.dependencies]
 oleaph-crypto = { path = "crates/crypto" }
 oleaph-wal = { path = "crates/disk/wal" }
+oleaph-logs = { path = "crates/disk/logs" }
 oleaph-codec = { path = "crates/codec" }
 oleaph-metrics = { path = "crates/host/metrics" }
 oleaph-seal = { path = "crates/disk/seal" }

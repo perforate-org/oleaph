@@ -125,6 +125,11 @@ struct Room {
     total: u64,
 }
 
+/// How many bytes the disk that `dir` is on has, if this is Unix.
+pub(super) fn size_of_disk(dir: &Path) -> Option<u64> {
+    room(dir).map(|room| room.total)
+}
+
 /// The room of the disk that `dir` is on, if this is Unix.
 #[cfg_attr(
     not(unix),

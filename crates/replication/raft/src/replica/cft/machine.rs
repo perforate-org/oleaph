@@ -613,8 +613,8 @@ impl Machine for ShardMachine {
 
     fn proposed_here(&mut self) {
         let mut inner = self.0.write();
-        let space = inner.state.shard().space();
-        inner.announcing.announce(space);
+        let (space, id) = (inner.state.shard().space(), inner.state.shard().id());
+        inner.announcing.announce(space, id);
     }
 
     fn withhold(&mut self, index: Index, id: FastId) {

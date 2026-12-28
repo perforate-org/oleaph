@@ -14,8 +14,8 @@ use oleaph_crypto::{Chain, Principal, Trust};
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, Lacked,
-    MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request, SpaceId, Span,
-    Tried, TxnId, Version,
+    LogEntry, MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request,
+    SpaceId, Span, Tried, TxnId, Version,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -656,6 +656,12 @@ impl Ledger {
         self.apps.take_posted()
     }
 
+    /// What the shard's apps logged at the height it applied last, in order,
+    /// unless it was taken: the member's node keeps it.
+    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+        self.apps.take_logged()
+    }
+
     /// The fuel the calls of the height it applied last burned.
     pub(crate) const fn burned(&self) -> u64 {
         self.apps.burned()
@@ -922,6 +928,7 @@ impl Ledger {
         self.upkeep.count();
         let _settled = self.pass(time, commands, vouchers)?;
         let _posted = self.take_posted();
+        let _logged = self.take_logged();
         self.keeping = kept;
         Ok(())
     }
@@ -1856,6 +1863,7 @@ impl Ledger {
                 .apply_tried((next, now), (command, tried), |change| match change {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                     Noted::Published(app, published) => apps.publish(*height, app, published),
+                    Noted::Logged(app, entry) => apps.log(app, entry),
                     Noted::Took(..) => grown.note(change),
                     Noted::Key(..)
                     | Noted::Txn(_)
