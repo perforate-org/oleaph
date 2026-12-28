@@ -465,9 +465,11 @@ impl Response {
         }
     }
 
-    /// Its status code.
-    pub(crate) const fn status(&self) -> u16 {
-        self.status
+    /// Whether it answers what was asked, and is no error of the server: one
+    /// has a status of 500 or more.
+    #[must_use]
+    pub const fn is_answer(&self) -> bool {
+        self.status < 500
     }
 
     /// Its headers, to change.

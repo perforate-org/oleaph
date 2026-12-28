@@ -718,6 +718,17 @@ impl Call {
                 .all(|(start, end)| held.holds(Bound::Included(&start), end.bound()))
     }
 
+    /// Whether `reply`, what the call replied, is what an app's HTTP handler
+    /// answers, and no error of its.
+    #[must_use]
+    pub fn is_answered_by(&self, reply: &Interpreted) -> bool {
+        let Interpreted::Replied(bytes) = reply else {
+            return false;
+        };
+        self.is_web()
+            && Response::try_from(bytes.as_slice()).is_ok_and(|response| response.is_answer())
+    }
+
     /// Runs the call at `now` on the keys `holding` holds, with the
     /// process's interpreter: what it replied, what it writes, its body
     /// when it carries it, and why it comes to nothing, if it touched a key
@@ -1764,6 +1775,13 @@ impl Kept {
         if let Some(noting) = &self.noting {
             noting.note(asked, took, answered);
         }
+    }
+
+    /// The same, for a call whose answer nobody gets, and is noted by
+    /// `noting` at most.
+    #[must_use]
+    pub(crate) fn unseen(self, noting: Option<Noting>) -> Self {
+        Self { noting, ..self }
     }
 
     /// The same, for a call that its caller alone waits for.

@@ -18,9 +18,10 @@ use crate::{Answer, Call, answer_client, control};
 /// When the tests begin, in seconds since 1970.
 const NOW: u64 = 1_800_000_000;
 const PLAN: &str = "5% 1m, 50% 2m";
+const SHADOWED: &str = "shadow 5m, 0.5% 3d";
 
 fn plans() -> impl Strategy<Value = Plan> {
-    prop_oneof![Just(PLAN), Just("0.5% 3d")].prop_map(|plan| plan.parse().unwrap())
+    prop_oneof![Just(PLAN), Just(SHADOWED)].prop_map(|plan| plan.parse().unwrap())
 }
 
 fn versions() -> impl Strategy<Value = Edition> {
@@ -378,7 +379,24 @@ fn failed(turn: u64, people: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&[*person; 16]);
         "50%".parse::<Share>().unwrap().encode(&mut out);
     }
+    out.extend_from_slice(&0_u32.to_le_bytes());
     out
+}
+
+/// What a replica tells of the version of `turn`, which failed `people` in
+/// the shadow.
+fn shadowed(turn: u64, people: &[u8]) -> Sighting {
+    let mut out = Space::founding().id().get().to_le_bytes().to_vec();
+    put_bytes(&mut out, shop().as_str().as_bytes()).unwrap();
+    out.extend_from_slice(&turn.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(people.len()).unwrap().to_le_bytes());
+    for person in people {
+        out.extend_from_slice(&[*person; 16]);
+    }
+    Others::AsBefore.encode(&mut out);
+    out.push(0);
+    Sighting::decode(&mut Reader::new(&out)).unwrap()
 }
 
 /// Whether the person `named` gets the version of `turn` once half of all do.
@@ -495,6 +513,45 @@ fn one_that_fails_more_people_than_the_one_before_is_stopped() {
     };
     assert_eq!(next.tally(), Tally::default());
     assert!(others.len() > 12, "both kinds are there");
+}
+
+#[test]
+fn one_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it() {
+    let meta = meta();
+    let _begun = does(
+        &meta,
+        &format!("begin {} shadow 1m, 5% 1m", version(b"two")),
+        0,
+    );
+    let _two = sights(&meta, &shadowed(2, &[1, 2]), 1);
+    let told = does(&meta, "tell", 2);
+    let Rolling::Underway(_, rollout) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!(rollout.underway().step().share(), Share::NOBODY);
+    assert_eq!(rollout.tally().to_string(), "0/0+2");
+    assert_eq!(sights(&meta, &shadowed(2, &[2, 3]), 3), Reported::Recorded);
+    assert_eq!(does(&meta, "tell", 4), settled(b"one"));
+    assert_eq!(last_author(&meta), "rollout 0/0+3");
+}
+
+#[test]
+fn one_that_did_well_in_the_shadow_goes_to_some() {
+    let meta = meta();
+    let _begun = does(
+        &meta,
+        &format!("begin {} shadow 1m, 5% 1m", version(b"two")),
+        0,
+    );
+    let calm = Others::AsBefore;
+    let _there = sights(&meta, &sighting(2, &[], calm, Some((1, "0%"))), 1);
+    assert!(!goes_on(&meta, &[1], 59), "too early");
+    assert!(goes_on(&meta, &[1], 60));
+    let told = does(&meta, "tell", 61);
+    let Rolling::Underway(_, rollout) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!(rollout.underway().step().share(), "5%".parse().unwrap());
 }
 
 #[test]

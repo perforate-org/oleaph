@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oleaph_meta::{Rolling, Rollout, SpaceName};
 use oleaph_rollout::Evidence;
-use oleaph_storage::{AppName, Deadline, Digest, Edition, Editions, Install, Others};
+use oleaph_storage::{AppName, Deadline, Digest, Edition, Editions, Install, Others, Share};
 
 use super::Unrecorded;
 
@@ -74,6 +74,12 @@ fn going(app: &AppName, rollout: &Rollout, now: Deadline) -> String {
     let (share, next) = (underway.step().share(), underway.told(now));
     let (version, live) = (rollout.version(), rollout.live());
     let seen = seen(rollout);
+    if share == Share::NOBODY {
+        return format!(
+            "ok: nobody gets version {version} of {app} yet, everybody {live}: \
+             it is tried in the shadow\n{next}\n{seen}"
+        );
+    }
     format!(
         "ok: {share} of the people get version {version} of {app}, the others {live}\n\
          {next}\n{seen}"
@@ -86,6 +92,10 @@ fn seen(rollout: &Rollout) -> String {
     let tally = rollout.tally();
     let (new, old) = (tally.new_version(), tally.old_version());
     let share = rollout.underway().step().share();
+    if share == Share::NOBODY {
+        let shadowed = tally.in_shadow();
+        return format!("people it would have failed so far: {shadowed}");
+    }
     // Would it be stopped, had all of them got it?
     let most = Evidence::NONE.and(share, (new.saturating_add(old), 0));
     let judged = match rollout.others() {

@@ -20,6 +20,7 @@ use crate::command::install::{Allowance, AppName, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
+use crate::command::kept::shadow::{Shadowing, Trying};
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
@@ -270,6 +271,28 @@ impl<M> KvStateOn<M> {
         self.procedures.told(app)
     }
 
+    /// The next request that an app answered in this process and that the
+    /// version to replace the one that did is to be tried on, which is no
+    /// part of the state either. It is told once.
+    #[must_use]
+    pub fn shadowing(&self) -> Option<Shadowing> {
+        self.procedures.shadowing()
+    }
+
+    /// Notes that `reply` answered `call` as of `at`, away from the log, as
+    /// the state does itself of those that go through it: another version may
+    /// have to be tried on it, see [`KvStateOn::shadowing`].
+    pub fn answered(&self, call: &Call, reply: &Interpreted, at: Deadline) {
+        self.procedures.answered(call, reply, at);
+    }
+
+    /// What to run `shadowing` with for it to be tried as `trying` says, or
+    /// nothing when there is no more to be learnt from it.
+    #[must_use]
+    pub fn in_shadow(&self, shadowing: &Shadowing, trying: Trying) -> Option<Kept> {
+        self.procedures.in_shadow(shadowing, trying)
+    }
+
     /// The apps granted keys outside their areas here, each with what it
     /// may reach.
     pub fn grants(&self) -> impl Iterator<Item = (&AppName, &Grants)> {
@@ -483,6 +506,7 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(app) = by_app {
             self.procedures.burned(app, burned);
         }
+        self.procedures.answered(call, &reply, now);
         // What it asked for is named by its version, which no later call's
         // may be; what it changed in the graph, it changed at its version.
         if asks || !writes.is_empty() || !touched.is_read_only() {

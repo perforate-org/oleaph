@@ -17,6 +17,6 @@ mod tally;
 mod underway;
 
 pub use self::evidence::Evidence;
-pub use self::plan::{BadPlan, Plan, Step};
+pub use self::plan::{BadPlan, Plan, SHADOW, Step};
 pub use self::tally::{BadTally, Tally};
 pub use self::underway::{Next, Pace, Stale, Underway};

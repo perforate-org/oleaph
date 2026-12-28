@@ -1,7 +1,7 @@
 //! Whom the versions of an app failed while a new one was on its way to
 //! everybody.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_codec::{DecodeError, Reader};
 
@@ -12,6 +12,24 @@ use crate::share::Share;
 /// The most people that a [`Failing`] counts. Whether one version fails more
 /// than the other shows long before that many were failed.
 const MOST_FAILED: usize = 1024;
+
+/// The most people that a [`Failing`] counts of those failed in the shadow,
+/// where a few are enough.
+const MOST_IN_SHADOW: usize = 64;
+
+/// Whom a version of an app failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "someone was failed or was not, and whoever counts them has to know which"
+)]
+pub enum Failed {
+    /// This person, who was answered so.
+    Truly(Person),
+    /// Nobody: the new version alone fails a request of this person, which it
+    /// was tried on after the other had answered it.
+    InShadow(Person),
+}
 
 /// The people that either version of an app failed in one rollout.
 ///
@@ -25,6 +43,8 @@ pub struct Failing {
     turn: u64,
     /// [`MOST_FAILED`] at most.
     people: BTreeMap<Person, Share>,
+    /// Those of [`Failed::InShadow`], [`MOST_IN_SHADOW`] at most.
+    in_shadow: BTreeSet<Person>,
 }
 
 impl Failing {
@@ -34,6 +54,7 @@ impl Failing {
         Self {
             turn,
             people: BTreeMap::new(),
+            in_shadow: BTreeSet::new(),
         }
     }
 
@@ -43,12 +64,14 @@ impl Failing {
         self.turn
     }
 
-    /// Counts `person`, whom a version failed while the new one went to
-    /// `cohort`. The people of a rollout before that are counted no more, and
+    /// Counts whom a version `failed` while the new one went to `cohort`. The people of a rollout before that are counted no more, and
     /// those of one that is over are not counted.
-    pub fn count(&mut self, cohort: Cohort, person: Person) {
+    pub fn count(&mut self, cohort: Cohort, failed: Failed) {
         let mut one = Self::new(cohort.turn());
-        let _first = one.people.insert(person, cohort.share());
+        match failed {
+            Failed::Truly(person) => drop(one.people.insert(person, cohort.share())),
+            Failed::InShadow(person) => drop(one.in_shadow.insert(person)),
+        }
         self.join(&one);
     }
 
@@ -68,10 +91,18 @@ impl Failing {
                 let _new = self.people.insert(*person, *share);
             }
         }
+        for person in &other.in_shadow {
+            if self.in_shadow.len() < MOST_IN_SHADOW {
+                let _new = self.in_shadow.insert(*person);
+            }
+        }
     }
 
     /// How many people were failed at each share: those who got the new
     /// version, and those who did not.
+    ///
+    /// While nobody gets it, it fails nobody: so those of
+    /// [`Share::NOBODY`] whom it failed are those it failed in the shadow.
     #[must_use]
     pub fn counts(&self) -> BTreeMap<Share, (u32, u32)> {
         let mut counts = BTreeMap::<Share, (u32, u32)>::new();
@@ -84,10 +115,16 @@ impl Failing {
             };
             *of = of.saturating_add(1);
         }
+        if !self.in_shadow.is_empty() {
+            // `MOST_IN_SHADOW` at most.
+            let shadowed = u32::try_from(self.in_shadow.len()).unwrap_or(u32::MAX);
+            counts.entry(Share::NOBODY).or_default().0 = shadowed;
+        }
         counts
     }
 
-    /// Appends `turn u64 | count u32 | (person | share)*`.
+    /// Appends `turn u64 | count u32 | (person | share)* | count u32 | person*`:
+    /// those in the shadow are the last.
     pub fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.turn.to_le_bytes());
         // `MOST_FAILED` at most.
@@ -96,6 +133,12 @@ impl Failing {
         for (person, share) in &self.people {
             person.encode(out);
             share.encode(out);
+        }
+        // `MOST_IN_SHADOW` at most.
+        let shadowed = u32::try_from(self.in_shadow.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&shadowed.to_le_bytes());
+        for person in &self.in_shadow {
+            person.encode(out);
         }
     }
 
@@ -106,17 +149,33 @@ impl Failing {
     /// When it does not decode, or counts too many people or one twice.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let turn = reader.read()?;
-        let count = usize::try_from(reader.read::<u32>()?).unwrap_or(usize::MAX);
-        if count > MOST_FAILED {
-            return Err(DecodeError::Invalid);
-        }
+        let count = few(reader, MOST_FAILED)?;
         let person = |_| Ok((Person::decode(reader)?, Share::decode(reader)?));
         let people: BTreeMap<_, _> = (0..count).map(person).collect::<Result<_, _>>()?;
         if people.len() < count {
             return Err(DecodeError::Invalid);
         }
-        Ok(Self { turn, people })
+        let shadowed = few(reader, MOST_IN_SHADOW)?;
+        let in_shadow = (0..shadowed).map(|_| Person::decode(reader));
+        let in_shadow: BTreeSet<_> = in_shadow.collect::<Result<_, _>>()?;
+        if in_shadow.len() < shadowed {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(Self {
+            turn,
+            people,
+            in_shadow,
+        })
     }
+}
+
+/// Reads a count of `most` at most.
+fn few(reader: &mut Reader<'_>, most: usize) -> Result<usize, DecodeError> {
+    let count = usize::try_from(reader.read::<u32>()?).unwrap_or(usize::MAX);
+    if count > most {
+        return Err(DecodeError::Invalid);
+    }
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -135,7 +194,7 @@ mod tests {
     fn failing(cohort: Cohort, numbers: impl IntoIterator<Item = u32>) -> Failing {
         let mut failing = Failing::new(0);
         for number in numbers {
-            failing.count(cohort, someone(number));
+            failing.count(cohort, Failed::Truly(someone(number)));
         }
         failing
     }
@@ -189,10 +248,46 @@ mod tests {
         assert_eq!(failing(few, 0..1025), full);
     }
 
+    /// Those of `numbers` failed in the shadow.
+    fn shadowed(turn: u64, numbers: impl IntoIterator<Item = u32>) -> Failing {
+        let mut failing = Failing::new(turn);
+        for number in numbers {
+            failing.count(cohort(turn, "0%"), Failed::InShadow(someone(number)));
+        }
+        failing
+    }
+
+    #[test]
+    fn those_in_the_shadow_count_apart() {
+        let mut some = shadowed(1, [1, 2, 2]);
+        assert_eq!(
+            some.counts().into_iter().collect::<Vec<_>>(),
+            [(Share::NOBODY, (2, 0))]
+        );
+        some.join(&failing(cohort(1, "0%"), [1, 7]));
+        some.join(&shadowed(1, [2, 3]));
+        let counts = some.counts().into_iter().collect::<Vec<_>>();
+        assert_eq!(counts, [(Share::NOBODY, (3, 2))]);
+        some.join(&shadowed(2, [9]));
+        assert_eq!(some, shadowed(2, [9]));
+        assert_eq!(
+            shadowed(1, 0..65),
+            shadowed(1, 0..64),
+            "no more than tell enough"
+        );
+        assert_ne!(shadowed(1, 0..64), shadowed(1, 0..63));
+    }
+
     #[test]
     fn who_was_failed_reads_as_it_is_written() {
         let few = cohort(7, "5%");
-        for failing in [Failing::new(3), failing(few, 0..5), failing(few, 0..1024)] {
+        for failing in [
+            Failing::new(3),
+            shadowed(7, 0..3),
+            shadowed(7, 0..64),
+            failing(few, 0..5),
+            failing(few, 0..1024),
+        ] {
             let mut out = Vec::new();
             failing.encode(&mut out);
             let mut reader = Reader::new(&out);
@@ -210,10 +305,23 @@ mod tests {
                 someone(*number).encode(&mut out);
                 Share::NOBODY.encode(&mut out);
             }
+            out.extend_from_slice(&0_u32.to_le_bytes());
             Failing::decode(&mut Reader::new(&out)) == Err(DecodeError::Invalid)
         };
         assert!(!refused(&[1, 2]));
         assert!(refused(&[1, 1]));
         assert!(refused(&(0..1025).collect::<Vec<_>>()));
+        let unread = |numbers: &[u32]| {
+            let mut out = 1_u64.to_le_bytes().to_vec();
+            out.extend_from_slice(&0_u32.to_le_bytes());
+            out.extend_from_slice(&u32::try_from(numbers.len()).unwrap().to_le_bytes());
+            for number in numbers {
+                someone(*number).encode(&mut out);
+            }
+            Failing::decode(&mut Reader::new(&out)) == Err(DecodeError::Invalid)
+        };
+        assert!(!unread(&[1, 2]));
+        assert!(unread(&[1, 1]));
+        assert!(unread(&(0..65).collect::<Vec<_>>()));
     }
 }

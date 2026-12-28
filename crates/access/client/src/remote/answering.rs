@@ -340,6 +340,7 @@ pub(super) fn unwritten_call<M: Medium>(
                             && (sketch.touched().is_read_only()
                                 || matches!(reply, Interpreted::Failed(_))) =>
                     {
+                        kv.answered(call, &reply, moment.max(kv.now()));
                         Some(Outcome::Called {
                             at: Stamp::new(kv.version(), kv.now()),
                             reply,
