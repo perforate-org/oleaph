@@ -1886,6 +1886,9 @@ mod sharing;
 mod split;
 mod stolen;
 
+//= docs/bft.md#read-and-write
+//# It then hands the writes it is given to the others, and the page says `1`
+//# until it caught up.
 #[test]
 fn a_replica_that_hears_late_is_behind_until_it_hears_in_time() {
     let cluster = Cluster::new();

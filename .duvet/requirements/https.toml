@@ -1,0 +1,54 @@
+# What docs/https.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/https.md#https"
+quote = "It speaks HTTP/2 and HTTP/1.1."
+
+[[spec]]
+target = "docs/https.md#https"
+quote = "so replacing them needs no restart"
+
+[[spec]]
+target = "docs/https.md#https"
+quote = "it sends everyone to the HTTPS origin (308)"
+
+[[spec]]
+target = "docs/https.md#https"
+quote = "An app sees who asks in `x-forwarded-for` and `x-forwarded-proto`, as the node saw them. What a client writes there itself is dropped."
+
+[[spec]]
+target = "docs/https.md#certificates-from-an-authority"
+quote = "Each name gets a certificate of its own, when its first client comes"
+
+[[spec]]
+target = "docs/https.md#certificates-from-an-authority"
+quote = "Nobody can have one made for a name that the node does not serve."
+
+[[spec]]
+target = "docs/https.md#certificates-from-an-authority"
+quote = "A certificate is renewed when the authority says, or once a third of its time is left."
+
+[[spec]]
+target = "docs/https.md#certificates-from-an-authority"
+quote = "the node asks it again in 5 minutes, and then after ever longer, up to an hour"
+
+[[spec]]
+target = "docs/https.md#nodes-that-share-certificates"
+quote = "One node has a certificate made, and all of them show it."
+
+[[spec]]
+target = "docs/https.md#nodes-that-share-certificates"
+quote = "Whoever reads the space learns the names, but not the keys."
+
+[[spec]]
+target = "docs/https.md#nodes-that-share-certificates"
+quote = "The nodes seal what is there by the first key as they read it"
+
+[[spec]]
+target = "docs/https.md#compression"
+quote = "goes as the app made it"
+
+[[spec]]
+target = "docs/https.md#compression"
+quote = "An answer goes uncompressed to a request with a cookie or an `authorization` header that another site has the browser make."

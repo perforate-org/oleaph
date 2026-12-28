@@ -160,6 +160,9 @@ mod tests {
         sampled.collect()
     }
 
+    //= docs/apps.md#in-the-shadow
+    //# One request in 20 is tried, and at least one a second when there are
+    //# fewer.
     #[test]
     fn some_requests_are_taken_to_be_tried_on() {
         let often = sampled(5_000..5_050);

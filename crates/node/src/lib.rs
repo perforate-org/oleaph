@@ -112,6 +112,9 @@ pub enum NodeError {
     /// The checkout does not tell what a machine built.
     #[error(transparent)]
     Untraced(#[from] client::installing::checkout::Untraced),
+    /// What a Radicle node's CI broker told of was not put in place.
+    #[error(transparent)]
+    Unfollowed(#[from] client::installing::radicle::Unfollowed),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \

@@ -478,6 +478,8 @@ fn what_was_seen_is_kept_for_each_app_until_it_is_forgotten() {
     assert_eq!(seen::seen(&mut txn, (space, &mine), 2).unwrap(), nothing);
 }
 
+//= docs/apps.md#when-it-stops-by-itself
+//# The version waits for it.
 #[test]
 fn it_goes_on_by_itself_once_its_time_is_over_and_every_shard_has_the_step() {
     let meta = meta();
@@ -556,6 +558,8 @@ fn one_that_fails_more_people_than_the_one_before_is_stopped() {
     assert!(others.len() > 12, "both kinds are there");
 }
 
+//= docs/apps.md#in-the-shadow
+//# Once requests of 3 people do, the new version is taken back.
 #[test]
 fn one_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it() {
     let meta = meta();
@@ -595,6 +599,8 @@ fn one_that_did_well_in_the_shadow_goes_to_some() {
     assert_eq!(rollout.underway().step().share(), "5%".parse().unwrap());
 }
 
+//= docs/apps.md#when-it-stops-by-itself
+//# The version is held where it is, for you to decide.
 #[test]
 fn one_is_held_once_when_the_version_before_fails_too() {
     let meta = meta();

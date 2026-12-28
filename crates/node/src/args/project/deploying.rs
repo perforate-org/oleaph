@@ -79,6 +79,18 @@ pub struct Deployment {
 }
 
 impl Deploying {
+    /// `machine` putting `app` where the project's settings say, to do what
+    /// `right` says.
+    pub(super) const fn by(machine: Keyed, app: AppName, right: Right) -> Self {
+        Self {
+            told: Told::Job(Doing::Putting, right),
+            haste: Haste::Unsaid,
+            app,
+            folder: None,
+            machine: Some(machine),
+        }
+    }
+
     /// Reads the arguments after `deploy`.
     pub(in crate::args) fn parse(
         mut args: impl Iterator<Item = String>,

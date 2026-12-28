@@ -88,6 +88,8 @@ mod tests {
 
     use super::{add, read};
 
+    //= docs/backup.md#change-the-sealing-key
+    //# It adds a new key at the end.
     #[test]
     fn a_new_key_goes_to_the_end_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
