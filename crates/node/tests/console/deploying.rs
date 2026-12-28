@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 use super::apps::{
     GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger, peer_of,
 };
+use super::migrations::unchanged;
 use super::objects::{SECRET, keeping, s3};
 use super::{Console, OLEAPH, ask_for, key_of, once};
 
@@ -73,8 +74,10 @@ fn deploys(
         assert!(told.0, "{}", told.1);
         told.1
     };
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
-    let first = built(folder.path(), GUEST, "// one");
+    let before = tempfile::tempdir().unwrap();
+    let guest = unchanged(before.path());
+    let (old, new) = (edition_of(&guest), edition_of(WEB_GUEST));
+    let first = built(folder.path(), &guest, "// one");
     let (early, why) = deploy(&preview);
     assert!(!early && why.contains("site is not installed"), "{why}");
     let sent = shown(deploy(&from));
