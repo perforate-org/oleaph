@@ -4,6 +4,7 @@
 //! never skipped: a query is answered as it is written or not at all.
 
 mod change;
+mod closing;
 mod drawing;
 mod expr;
 mod names;
@@ -26,6 +27,7 @@ use leaph_gql_planner::plan::{
     ProjectColumn, VarLenSpec, WcojEdge,
 };
 
+use self::closing::closing;
 use self::drawing::Draws;
 use self::expr::Terms;
 pub(crate) use self::expr::{Filler, clause, preset, unseen_presets};
@@ -36,7 +38,6 @@ use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
 use crate::catalog::{Catalog, Named};
 use crate::plan::beside::beside;
-use crate::plan::closing::closing;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::narrow::narrow;

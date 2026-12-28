@@ -10,13 +10,11 @@
 //! read of it, and so are the edges of a vertex. A pattern is gone through
 //! from the vertex, or the edge, that is found the soonest ([`start`]).
 
-mod start;
-
 use std::collections::BTreeSet;
 
 use super::access::{Access, Clues, labeled};
 use super::expr::{Expr, Function};
-use super::{Along, Hop, Landing, Listed, Reach, Slot, Step};
+use super::{Along, Hop, Landing, Listed, Reach, Slot, Step, start};
 use crate::catalog::Catalog;
 
 /// `steps`, with a [`Step::Seek`] for each [`Step::Scan`] of which only the

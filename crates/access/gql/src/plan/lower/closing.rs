@@ -4,7 +4,7 @@
 //! edges, and the third drops those from whose end no edge leads back: nearly
 //! all of them, in most graphs. Told of it, the second makes none of those.
 
-use super::{Closing, Hop, Landing, Reach, Slot, Step, Taken};
+use crate::plan::{Closing, Hop, Landing, Reach, Slot, Step, Taken};
 
 /// `steps`, in which each hop to a new vertex, also of the steps within, is
 /// told of the edges that those after it want between that vertex and others.

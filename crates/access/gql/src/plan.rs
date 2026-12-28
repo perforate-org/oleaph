@@ -7,7 +7,6 @@
 mod access;
 mod beside;
 pub(crate) mod change;
-mod closing;
 pub(crate) mod column;
 mod early;
 pub(crate) mod expr;
@@ -17,6 +16,7 @@ mod narrow;
 pub(crate) mod ranked;
 pub(crate) mod returned;
 mod seek;
+mod start;
 pub(crate) mod window;
 
 use std::collections::BTreeSet;
