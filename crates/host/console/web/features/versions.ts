@@ -30,14 +30,19 @@ export function standing(app: App): Health {
   return app.live === null ? { tone: "none", word: "No version" } : { tone: "ok", word: "Live" };
 }
 
-/** A repository whose jobs put versions of an app. */
-export interface Repository extends Home {
-  /** Its name when a job of it last put a version, or its number until one did. */
+/** A repository whose jobs put versions of an app, or a machine that does. */
+export interface Supplier extends Home {
+  /** A repository's name when a job of it last put a version, or its number until one did. */
   readonly name: string;
   readonly publishers: readonly Publisher[];
 }
 
-const SERVICES = { github: "GitHub", gitlab: "GitLab" } as const;
+/** The start of a principal, which is enough to tell a few apart. */
+function short(principal: string): string {
+  return `${principal.split("-", 2).join("-")}…`;
+}
+
+const SERVICES = { github: "GitHub", gitlab: "GitLab", key: "Key" } as const;
 
 /** What the service of `home` is called. */
 export function serviceOf({ service }: Home): string {
@@ -46,15 +51,15 @@ export function serviceOf({ service }: Home): string {
 
 const same = (one: Home, other: Home) => one.issuer === other.issuer && one.repository === other.repository;
 
-/** The repositories whose jobs put versions of `app`. */
-export function repositoriesOf(app: App): readonly Repository[] {
+/** The repositories and the machines that put versions of `app`. */
+export function suppliersOf(app: App): readonly Supplier[] {
   const firsts = app.publishers.filter((one, at) => app.publishers.findIndex((other) => same(one, other)) === at);
   return firsts.map(({ service, issuer, repository }) => {
     const home = { service, issuer, repository };
     const job = app.history.map(({ by }) => by).find((by) => by.kind === "publisher" && same(by, home));
     return {
       ...home,
-      name: job?.kind === "publisher" ? job.name : `Repository ${repository}`,
+      name: repository === null ? short(issuer) : job?.kind === "publisher" ? job.name : `Repository ${repository}`,
       publishers: app.publishers.filter((publisher) => same(publisher, home)),
     };
   });
@@ -90,9 +95,9 @@ export function authorOf(by: Author): string {
     case "operator":
       return "Operator";
     case "controller":
-      return `Controller ${by.principal.split("-", 2).join("-")}…`;
+      return `Controller ${short(by.principal)}`;
     case "publisher":
-      return by.name;
+      return by.service === "key" ? `Key ${short(by.issuer)}` : by.name;
   }
 }
 

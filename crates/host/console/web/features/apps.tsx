@@ -20,10 +20,10 @@ import {
   done,
   listed,
   type Named,
-  type Repository,
-  repositoriesOf,
   serviceOf,
   standing,
+  type Supplier,
+  suppliersOf,
   type Version,
   versionsOf,
 } from "./versions";
@@ -150,7 +150,7 @@ function VersionRow(props: { of: Version; now: number }) {
   );
 }
 
-function RepositoryEntry(props: { of: Repository }) {
+function SupplierEntry(props: { of: Supplier }) {
   return (
     <View role="group" accessibilityLabel={props.of.name} class="gap-3">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -161,9 +161,11 @@ function RepositoryEntry(props: { of: Repository }) {
         {(publisher) => (
           <View class="rounded-lg border border-border px-4 py-3">
             <Facts>
-              <Fact label="Code" value={codeOf(publisher().code)} />
+              <If when={publisher().workflow !== null}>
+                <Fact label="Code" value={codeOf(publisher().code)} />
+              </If>
               <Fact label="Goes to" value={comesTo(publisher())} />
-              <Fact label="Workflow" value={publisher().workflow} />
+              <If when={publisher().workflow}>{(workflow) => <Fact label="Workflow" value={workflow()} />}</If>
               <Fact label="File bucket" value={publisher().bucket ?? "None"} />
             </Facts>
           </View>
@@ -211,7 +213,7 @@ function History(props: { of: readonly Change[] }) {
 
 function Shown(props: { seen: Overview; name: string; app: App }) {
   const versions = computed(() => versionsOf(props.app));
-  const repositories = computed(() => repositoriesOf(props.app));
+  const suppliers = computed(() => suppliersOf(props.app));
   return (
     <>
       <PageHeader
@@ -230,17 +232,17 @@ function Shown(props: { seen: Overview; name: string; app: App }) {
         </If>
       </Panel>
       <Panel
-        title="Repositories"
+        title="Publishers"
         action={
           <Button variant="outline" size="sm" onPress={() => turnTo("link", props.name)}>
             Link repository
           </Button>
         }
       >
-        <If when={repositories().length > 0} else={<Small>None</Small>}>
+        <If when={suppliers().length > 0} else={<Small>None</Small>}>
           <View class="gap-6">
-            <Each of={repositories()} key={({ issuer, repository }) => `${issuer} ${repository}`}>
-              {(repository) => <RepositoryEntry of={repository()} />}
+            <Each of={suppliers()} key={({ issuer, repository }) => `${issuer} ${repository}`}>
+              {(supplier) => <SupplierEntry of={supplier()} />}
             </Each>
           </View>
         </If>

@@ -129,20 +129,23 @@ export interface App {
 /** The apps of a space, by name. */
 export type Apps = { readonly [name: string]: App };
 
-/** Where a repository is kept, which has a number that stays when it is renamed. */
+/** Who vouches for a job: the service that keeps its repository, or a machine with a key of its own. */
 export interface Home {
-  readonly service: "github" | "gitlab";
+  readonly service: "github" | "gitlab" | "key";
+  /** The service's URL, or the principal of the machine's key. */
   readonly issuer: string;
-  readonly repository: string;
+  /** The repository's number, which stays when it is renamed. Nothing for a machine. */
+  readonly repository: string | null;
 }
 
-/** The CI jobs that may put versions of an app. */
+/** The CI jobs, or the machine, that may put versions of an app. */
 export interface Publisher extends Home {
   readonly id: string;
-  readonly workflow: string;
+  /** Nothing for a machine. */
+  readonly workflow: string | null;
   /** What becomes of their versions: those of a pull request run as an app of their own. */
   readonly may: "live" | "candidate" | "pull";
-  /** Whose code they run: nothing if it is that of any pull request. */
+  /** Whose code they run: nothing if it is that of any pull request, or if a machine decides. */
   readonly code: Code | null;
   readonly bucket: string | null;
 }
@@ -165,7 +168,7 @@ export interface Change {
 /** Who made a change. */
 export type Author = { readonly kind: "operator" } | { readonly kind: "controller"; readonly principal: string } | Job;
 
-/** A CI job of a publisher. */
+/** A CI job of a publisher, or what its machine says of one. */
 export interface Job extends Home {
   readonly kind: "publisher";
   readonly id: string;
@@ -173,7 +176,8 @@ export interface Job extends Home {
   readonly name: string;
   readonly code: Code;
   readonly commit: string;
-  readonly run: string;
+  /** Nothing for a machine. */
+  readonly run: string | null;
 }
 
 /** What names a repository, and the app that its jobs are to put versions of: `oleaph_node::shown::linking`. */

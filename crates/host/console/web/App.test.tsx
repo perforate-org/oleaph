@@ -80,7 +80,7 @@ test("an operator links a repository to an app, and is told what to commit", asy
   await app.press("label:Apps");
   await app.waitFor("label:Shards", { state: "gone" });
   await app.press("label:mailer");
-  await app.waitFor("text:Repositories");
+  await app.waitFor("text:Publishers");
   await app.press("text:Link repository");
   await app.type("label:URL", "https://github.com/octocat/none");
   await app.type("label:Cluster URL", "https://db.example.com");
@@ -93,5 +93,5 @@ test("an operator links a repository to an app, and is told what to commit", asy
   expect(app.texts()).toContain("Add to the end");
   expect(app.texts()).toContain("New file");
   await app.press("text:Open mailer");
-  await app.waitFor("text:Repositories");
+  await app.waitFor("text:Publishers");
 });

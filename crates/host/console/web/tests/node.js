@@ -66,6 +66,7 @@ const storefront = {
   publishers: [
     { id: "8d5e01", ...home, workflow: ".github/workflows/oleaph-storefront.yml", may: "live", code: main, bucket: "assets" },
     { id: "8d5e02", ...home, workflow: ".github/workflows/oleaph-storefront.yml", may: "pull", code: null, bucket: "assets" },
+    { id: "8d5e03", service: "key", issuer: "2vxsx-fae5q-kaaaa", repository: null, workflow: null, may: "candidate", code: null, bucket: null },
   ],
   history: [
     change(0.05, "tried", "9c1e4abf0d37", { kind: "controller", principal: "xkbqi-2qaaa-aaaah-qbpqq-cai" }),
@@ -85,7 +86,7 @@ const apps = {
   mailer: { live: null, before: [], tried: [], publishers: [], history: [] },
 };
 const linked = {
-  publishers: { branch: "8d5e03", pulls: "8d5e04" },
+  publishers: { branch: "8d5e04", pulls: "8d5e05" },
   files: [
     { path: "oleaph.toml", text: '[mailer]\nnode = "https://db.example.com"\nspace = "shop"\n', place: "added" },
     { path: ".github/workflows/oleaph-mailer.yml", text: "on:\n  push:\n    branches: [main]\n", place: "new" },
