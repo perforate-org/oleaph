@@ -132,6 +132,8 @@ fn what_is_sold_is_seen_by_the_edges_that_lead_from_it() {
     assert_eq!(indexed.scans(), scans, "the way back from who asks");
 }
 
+//= docs/queries.md#permissions
+//# Something is seen if any one permission shows it.
 #[test]
 fn all_that_one_permit_asks_is_to_be_so_and_one_of_two_is_enough() {
     let held = shop();
@@ -378,6 +380,8 @@ fn a_table_has_the_rows_that_are_seen() {
     assert_eq!(sql(asked.held(), &own, one).unwrap(), Vec::<Vec<_>>::new());
 }
 
+//= docs/queries.md#permissions
+//# It equals nothing for someone who did not sign.
 #[test]
 fn a_condition_of_what_nobody_named_is_never_met() {
     let held = shop();
