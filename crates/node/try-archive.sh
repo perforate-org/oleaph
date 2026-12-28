@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Runs the node of an archive that `pack.sh` made, away from this repository:
+# makes a cluster, writes to it, and reads that again once the node was stopped
+# and started.
+#
+#     crates/node/try-archive.sh <archive>
+set -euo pipefail
+
+archive=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+room=$(mktemp -d)
+cd "$room"
+node=
+cleanup() {
+  touch enough
+  if [ -n "$node" ]; then wait "$node" || true; fi
+  cd /
+  rm -rf -- "${room:?}"
+}
+trap cleanup EXIT
+
+tar xzf "$archive"
+cd oleaph-*/
+for needed in LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.txt; do test -s "$needed"; done
+oleaph=$PWD/oleaph
+cd "$room"
+
+said=$("$oleaph" --version | tr -d '\r')
+echo "== $said"
+case "$(basename "$archive")" in
+  "${said/ /-}"-*) ;;
+  *) echo "the archive is named otherwise" >&2; exit 1 ;;
+esac
+
+listen=127.0.0.1:17101
+http=127.0.0.1:18101
+key=$("$oleaph" key node | tr -d '\r')
+client=$("$oleaph" key client | tr -d '\r')
+
+# Runs the node, with more options if any, until `stop`.
+start() {
+  rm -f enough log
+  { until [ -e enough ]; do sleep 0.2; done; echo quit; } |
+    "$oleaph" run --id 1 --dir node --listen $listen --client "$client" \
+      --http $http --http-gql default "$@" > log 2>&1 &
+  node=$!
+  for _ in {1..150}; do
+    if grep -qs ready log; then return; fi
+    sleep 0.2
+  done
+  echo "the node is not up after 30 seconds:" >&2
+  cat log >&2
+  exit 1
+}
+
+stop() {
+  touch enough
+  wait "$node"
+  node=
+}
+
+ask() { "$oleaph" client --dir client --peer "1=$listen,$key" "$@" | tr -d '\r'; }
+
+start --found
+ask put apple red
+stop
+start
+ask get apple | tee answer
+grep -q red answer
+curl --fail --silent --show-error "http://$http/default/_gql" --data '{"query": "RETURN 1 + 1 AS two"}' | tee answer
+grep -q '\[\[2\]\]' answer
+stop
+echo
+echo "== it runs, and keeps what it is given"
