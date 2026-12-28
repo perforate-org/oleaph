@@ -51,7 +51,8 @@ fn prepared(digest: Digest) -> bool {
 /// sets one too, whose handler declares the prefix, and `tell PREFIX` sends
 /// the app a message, whose reply goes to such a handler; `say TEXT`
 /// publishes on `room`, `node` adds a vertex to the partition 1, and `beside
-/// KEY` reads a key beside the graph. A line `setup LINE` is one of the setup
+/// KEY` reads a key beside the graph; `leave KEY VALUE` writes a key without a
+/// look at what it holds. A line `setup LINE` is one of the setup
 /// of a body, and of nothing else: `config NAME`
 /// writes what the setup is told. So is `once N LINE` one of the change `N`,
 /// and `formats LINE` tells of the formats of the app's data.
@@ -79,6 +80,10 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
                 .is_ok();
         }
         [b"beside", key] => return session.read_beside(&[key.to_vec()]).is_ok(),
+        [b"leave", key, value] => {
+            session.write(WriteBatch::new().put(key.to_vec(), value.to_vec()));
+            return true;
+        }
         [b"say", text] => {
             let text = String::from_utf8_lossy(text).into_owned();
             session.publish(Published::new("room", Said::Text(text.into())));
@@ -403,6 +408,11 @@ fn a_call_touches_only_the_names_it_declares() {
         apply(&mut state, 2, call(&["k"], Some("stray"))),
         Outcome::Aborted(Abort::Undeclared(b"plain".to_vec())),
         "a read"
+    );
+    assert_eq!(
+        apply(&mut state, 3, call(&["k"], Some("leave plain 1"))),
+        Outcome::Aborted(Abort::Undeclared(b"plain".to_vec())),
+        "a write that reads nothing first"
     );
 }
 
