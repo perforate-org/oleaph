@@ -117,6 +117,8 @@ below are covered so far.
 | A restore starts a new space. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It is checked against the old charter, so nobody has to trust another member. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
 | It should be the same for all. | Test: [`every_member_of_a_committee_goes_back_to_the_same_state`](../crates/node/tests/console/archive.rs) |
+| Shards that [spaces share](shared-shards.md) are taken out one by one. | Test: [`shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one`](../crates/node/tests/console/tenants.rs) |
+| It works for any moment at which that shard already knew the other. | Test: [`shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one`](../crates/node/tests/console/tenants.rs) |
 | If the space had split and one member's archive does not cover all of it, pass the archives of several. | **Nothing yet.** A test starts a space that had split again from one archive that covers all of it, and none from the archives of several. |
 
 ## [Byzantine fault tolerant spaces](bft.md)
@@ -303,7 +305,7 @@ below are covered so far.
 | A statement that replaces all properties leaves the hidden ones as they are. | Test: [`what_is_hidden_stays_and_is_as_if_it_were_gone`](../crates/access/gql/tests/queries/made_up/viewed/written.rs) |
 | Deleting a node deletes its edges, hidden ones included | Test: [`hidden_edges_go_with_their_vertex`](../crates/access/gql/tests/queries/made_up/viewed/written/scenes.rs) |
 | the error would tell which values exist | Test: [`nobody_is_told_by_an_error_of_what_they_do_not_see`](../crates/access/gql/tests/queries/made_up/viewed/written/scenes.rs) |
-| In a `bft` space callers change the graph through an app only | Test: [`only_an_app_changes_what_a_committee_keeps_for_someone`](../crates/access/query/tests/queries/led.rs) |
+| In a `bft` space callers change the graph through an app only | Test: [`only_an_app_changes_what_a_committee_keeps_for_someone`](../crates/access/query/tests/queries/edits/led.rs) |
 | `REVOKE` takes back everything that it covers | Test: [`what_is_revoked_is_all_that_it_covers`](../crates/access/query/tests/queries/granted/tabled.rs) |
 | `ON ALL TABLES` grants on the tables there are now, not on later ones. | Test: [`all_tables_are_those_that_there_are`](../crates/access/gql/src/parsed/permitting/tests.rs) |
 | `GRANT` and `REVOKE`, in either language, can be part of a transaction. | Test: [`a_transaction_grants_with_all_else_that_it_does`](../crates/access/query/tests/queries/granted/tabled.rs) |
