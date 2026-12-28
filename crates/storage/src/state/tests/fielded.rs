@@ -691,7 +691,7 @@ proptest! {
         for part in parts {
             mending.take(part).unwrap();
             mending.relieve().unwrap();
-            let left = mending.keys().changed().bytes();
+            let left = mending.changed().bytes();
             prop_assert!(home == Home::Memory || left <= bulk, "{} bytes left", left);
         }
         let (keys, altered) = mending.finish().unwrap();

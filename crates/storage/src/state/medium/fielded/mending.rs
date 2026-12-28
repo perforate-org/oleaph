@@ -9,7 +9,7 @@ use super::label::key_of;
 use super::{Fielded, StateLeaves};
 use crate::state::medium::paged::decode;
 use crate::state::medium::{Gathers as _, Keys as _, Medium as _, PagedError, Swept};
-use crate::state::{Version, Versions};
+use crate::state::{Footprint, Version, Versions};
 
 /// What some keys of a state are to become: see [`Mending`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,10 +73,17 @@ impl Mending {
         self
     }
 
-    /// The keys as they are so far.
+    /// What the keys so far in memory hold: of those in a directory, the ones
+    /// not in its files yet.
     #[must_use]
-    pub const fn keys(&self) -> &Fielded {
-        &self.keys
+    pub fn changed(&self) -> Footprint {
+        self.keys.changed()
+    }
+
+    /// How many those are.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.keys.waiting()
     }
 
     /// Goes on to `part`, the keys after those before it.

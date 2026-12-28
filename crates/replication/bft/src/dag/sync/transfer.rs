@@ -29,7 +29,8 @@ use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
 use crate::committee::Vouchers;
 use crate::dag::{Certificate, Weight};
-use crate::replica::{Haul, Outline, Spool, Summary};
+use crate::replica::{Haul, Spool};
+use crate::replica::{Outline, Summary};
 use crate::view::Epoch;
 
 mod catchup;

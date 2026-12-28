@@ -1,5 +1,6 @@
-//! What one shard starts from when it goes on from the shards of a
-//! space, each as it was at one moment.
+//! How a shard hands on part of its keys, as a split says, and what one
+//! shard starts from when it goes on from the shards of a space, each as it
+//! was at one moment.
 //!
 //! Splits and handovers put the space's keys in several shards, each
 //! with a committee that certified its part alone. The shard that goes on
@@ -8,15 +9,39 @@
 
 use std::io;
 
-use oleaph_shard::{FieldedShard, ShardId, Unjoined, settle};
-use oleaph_storage::{PagedError, Span, Spans};
+use oleaph_shard::{FieldedShard, ShardId, Split, Unjoined, Unsplit, settle};
+use oleaph_storage::{Fielded, PagedError, Span, Spans};
 
 use super::super::rules::apps::Apps;
 use super::super::terms::Terms;
 use super::Ledger;
 use super::Parted;
 use crate::checkpoint::Height;
-use crate::rejection::Fault;
+use crate::rejection::{Fault, Faulty as _, Undone};
+use crate::replica::certified::Touched;
+use crate::replica::listing::Unlisted;
+
+/// Splits `state` as `split` says, if its span is in the split's epoch,
+/// with the leaves it changes in `touched`, and returns the keys it hands
+/// on; a split made already, or not of this shard, changes nothing.
+pub(super) fn part(
+    state: &mut FieldedShard,
+    touched: &mut Touched,
+    split: &Split,
+) -> Result<Option<FieldedShard>, Undone<Unlisted>> {
+    match state.split(split, Fielded::default()).faulty()? {
+        Ok((_halves, right)) => {
+            touched.parted(split.at());
+            // The partitions the right half took are gone from this one.
+            for vgp in right.graph().held() {
+                touched.partition(vgp);
+            }
+            Ok(Some(right))
+        }
+        Err(Unsplit::Locked) => Err(Unlisted::Locked.into()),
+        Err(Unsplit::Misfit(_) | _) => Ok(None),
+    }
+}
 
 /// Why no shard goes on from some others.
 #[derive(Debug, thiserror::Error)]

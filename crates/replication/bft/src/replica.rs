@@ -10,7 +10,6 @@ pub(crate) use self::receipts::{Page, Receipts};
 pub use self::annals::Annals;
 pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
 pub use self::feeds::{Feed, Feeds, Grant};
-pub(crate) use self::haul::{Haul, Load, Spool, Spooled, read_leaves, write_leaves};
 pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
@@ -19,6 +18,7 @@ pub(crate) use self::ledger::Course;
 pub use self::ledger::{
     Allowance, KeysIn, Ledger, Parted, Settled, Share, Slack, Unwhole, reunite,
 };
+pub(crate) use self::ledger::{Haul, Load, Spool, Spooled, read_leaves, write_leaves};
 pub(crate) use self::ledger::{Rehearsed, Rehearsing};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub(crate) use self::pieces::{FAN, Helping, Larder};
@@ -42,7 +42,6 @@ pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, 
 mod annals;
 mod certified;
 mod feeds;
-mod haul;
 mod imports;
 mod ledger;
 mod listing;
