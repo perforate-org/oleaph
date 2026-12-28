@@ -87,6 +87,11 @@ below are covered so far.
 | the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | or `Disagreed` after 30 seconds | Test: [`an_app_waits_for_the_silent_only_so_long`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | Only the status, the body and `content-type` are compared | Test: [`a_plain_response_keeps_the_kind_of_its_body_and_no_other_header`](../crates/node/src/chores/outcall/shared.rs) |
+| The program handles each request once, and the handler runs once, whatever machine dies meanwhile. | Model: [`once`](../specs/mailbox/mailbox.qnt); Test: [`another_leader_goes_on_wherever_one_stopped`](../crates/access/lenticel/tests/plot/courier.rs) |
+| A request waits for four days, or as many milliseconds as `within` says, and then the handler gets `expired`. | Test: [`a_mail_no_daemon_answers_in_time_is_given_up`](../crates/access/lenticel/tests/plot/courier.rs) |
+| A request may take 128 KiB with its headers, and a response 1 MiB. | **Nothing yet.** Only trials that are run by hand sent some of this size. |
+| A shard keeps 10,000 unanswered requests, or 64 MiB of them. | Test: [`there_is_room_for_so_many_mails_and_bytes`](../crates/storage/src/command/kept/outbox/tests.rs) |
+| A call that would add more fails with `429` and writes nothing. | Test: [`a_call_that_asks_for_more_than_there_is_room_for_writes_nothing`](../crates/access/lenticel/tests/plot/courier.rs) |
 
 ## [Architecture](architecture.md)
 
@@ -264,6 +269,12 @@ below are covered so far.
 | The app does not run it a second time: the program gets the first reply. | Test: [`a_call_whose_reply_the_runner_took_with_it_runs_once`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_daemon_s_call_runs_once_until_its_next_turn`](../crates/storage/src/command/call/tests/apps.rs) |
 | A call that only reads is not kept, and reads again. | Test: [`a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number`](../crates/storage/src/command/call/tests/apps.rs) |
 | The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/kept/heard.rs) |
+| What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer. | **Nothing yet.** The tests check this for chat messages, whose turns run as those of requests do, and a trial that is run by hand kills the machines during requests. |
+| the app gets one answer | Test: [`a_mail_answered_unnoticed_is_forgotten_too`](../crates/access/lenticel/tests/plot/courier.rs) |
+| Requests come one at a time, those of one shard in the order the app sent them. | Test: [`many_mails_come_in_order_and_while_answers_are_lost`](../crates/access/lenticel/tests/plot/courier.rs) |
+| those of one shard in the order the app sent them | Model: [`inOrder`](../specs/mailbox/mailbox.qnt) |
+| the app is told that the daemon gave up | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
+| Any response of the program, also a `500`, is an answer. | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
 
 ## [HTTPS](https.md)
 

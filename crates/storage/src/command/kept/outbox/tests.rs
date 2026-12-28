@@ -70,7 +70,8 @@ fn a_shard_numbers_its_mails_to_each_daemon() {
     assert_eq!(last, MailId::new(one.line(), 3), "none has a number again");
     let sent = outbox.get(OutcallId::new(Version::new(3), 0)).unwrap();
     let posted = sent.outcall().mail().unwrap().posted().unwrap();
-    assert_eq!(posted.until(), NOW.after(LIFE));
+    let four_days = Duration::from_hours(96);
+    assert_eq!(posted.until(), NOW.after(four_days));
 }
 
 #[test]
@@ -130,6 +131,8 @@ fn a_half_knows_the_daemons_that_its_keys_asked() {
     }
 }
 
+//= docs/apps.md#ask-a-daemon
+//# A shard keeps 10,000 unanswered requests, or 64 MiB of them.
 #[test]
 fn there_is_room_for_so_many_mails_and_bytes() {
     let mut outbox = Outbox::default();
