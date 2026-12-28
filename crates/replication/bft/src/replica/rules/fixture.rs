@@ -170,6 +170,10 @@ pub(crate) fn shop() -> AppName {
     "shop".parse().unwrap()
 }
 
+/// The fuel that `tells` burns besides what it is told to: a unit for the one
+/// byte it writes.
+pub(crate) const TOLD: u64 = 1;
+
 /// Calls `procedure` of the app with `arg`.
 pub(crate) fn called(procedure: &str, arg: &str) -> Command {
     let args = vec![arg.as_bytes().to_vec()];

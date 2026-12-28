@@ -542,8 +542,7 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the heights this replica applied in its epoch hold its
-    /// own endorsement of `change`, through [`Replica::second`], as its
-    /// latest.
+    /// own endorsement of `change`, through [`Replica::second`].
     #[must_use]
     pub fn seconded(&self, change: &Change) -> bool {
         self.holding.consent(|consent| consent.seconded(change))
@@ -595,18 +594,16 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the heights this replica applied in its epoch hold its
-    /// own endorsement of `reshaping`, through [`Replica::reshape`], as
-    /// its latest of a split, of a handover, or of a founding, whichever
-    /// it is.
+    /// own endorsement of `reshaping`, through [`Replica::reshape`].
     #[must_use]
     pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
         self.holding.consent(|consent| consent.reshapes(reshaping))
     }
 
-    /// The split, the handover and the founding a quorum of the committee
-    /// endorsed through [`Replica::reshape`], if any, in the heights this replica
-    /// applied in its epoch, each with their signatures: what the registry
-    /// takes to record it.
+    /// Each split, handover and founding that a quorum of the committee
+    /// endorsed through [`Replica::reshape`] in the heights this replica applied
+    /// in its epoch, with their signatures: what the registry takes to
+    /// record it.
     #[must_use]
     pub fn reshaped(&self) -> Vec<Consented> {
         let shard = self.holding.ledger().shard().clone();

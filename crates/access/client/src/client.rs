@@ -46,7 +46,7 @@ use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
-use crate::shards::reach::{Reach, Unheard, mapped};
+use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
@@ -581,6 +581,20 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// client, of the first such; otherwise [`Unheard::Silent`].
     pub async fn try_learn(&self) -> Result<(), Unheard> {
         self.learn_from(self.peers()).await
+    }
+
+    /// As [`Client::try_learn`], asking the nodes again for some seconds
+    /// while none answers, as those of a cluster that just started do not at
+    /// once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::try_learn`].
+    pub async fn learn_patiently(&self) -> Result<(), Unheard> {
+        let reached = (&self.reach, &self.time);
+        let (registry, all) = mapped_patiently(reached, self.peers(), CALL_TIMEOUT).await?;
+        self.adopt(registry, all);
+        Ok(())
     }
 
     /// Asks one of `peers` after another where the shards are and which
@@ -1139,9 +1153,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         Vec::new()
     }
 
-    /// The split of `shard`, which `standing` says where it stands, and
-    /// the handover of its keys that a quorum of its committee there
-    /// endorsed, each with their signatures, as one of its members tells:
+    /// The splits of `shard`, which `standing` says where it stands, the
+    /// handovers of its keys and the shards to found beside it that quorums
+    /// of its committee there endorsed, each with their signatures, as one
+    /// of its members tells:
     /// it asks one member after another until one tells any whose
     /// signatures check, and returns none when none does.
     #[cfg(feature = "bft")]

@@ -28,7 +28,7 @@
 //! Every member that decided alike and read the same version of the
 //! registry endorses the same change. One that read another version may
 //! endorse another for a while; it endorses anew on a later round, and
-//! only its latest endorsement counts.
+//! the shard keeps a member's last few endorsements.
 //!
 //! # Splitting the shard
 //!
