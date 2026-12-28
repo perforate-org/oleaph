@@ -169,7 +169,7 @@ async fn change(store: &Store, ask: &Quic, shard: ShardId, made: Change) -> Resu
 /// it went, as [`done`] shows it.
 async fn everywhere(store: &Store, ask: &Quic, made: impl Fn() -> Change) -> String {
     let mut outcomes = Vec::new();
-    for replica in super::held(store) {
+    for replica in super::holding::held(store) {
         let shard = replica.shard_id();
         outcomes.push((shard, change(store, ask, shard, made()).await));
     }
