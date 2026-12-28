@@ -11,7 +11,7 @@ use oleaph_graph::Touched;
 
 use super::medium::leading;
 use super::standing::{Fate, Lock, Sought};
-use super::{Keys, KvStateOn, Medium, Noted, Tried, View};
+use super::{Depth, Keys, KvStateOn, Medium, Noted, Tried, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
@@ -632,7 +632,7 @@ pub(super) fn areas_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, 
     let mut usage = Usage::EMPTY;
     for prefix in [APPS, OBJECTS] {
         let past = End::past_prefix(prefix);
-        for record in keys.range(Bound::Included(prefix), past.bound(), newest) {
+        for record in keys.range(Bound::Included(prefix), past.bound(), Depth::last(newest)) {
             let (key, history) = record?;
             usage.wrote(&key, None, history.value());
         }
