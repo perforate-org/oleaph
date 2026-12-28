@@ -246,23 +246,34 @@ impl Migrations {
         for entry in entries.chunks_exact(2) {
             let [key, value] = entry else { continue };
             let (before, _) = unmarked(value)?;
-            let located = Located::of(key);
-            let is_of = |name: &[u8]| located.key().starts_with(name);
-            let due = self
-                .each
-                .iter()
-                .filter(|(name, number, _)| is_of(name) && before < *number && *number <= writing);
-            for (_, _, visit) in due {
+            for visit in self.due(key, (before, writing)) {
                 visit(update, key, value)?;
             }
-            let map = self.maps.iter().filter(|(name, _)| is_of(name));
-            // The map of every key has the shortest name.
-            let map = map.max_by_key(|(name, _)| name.len());
-            if let Some((_, rewrite)) = map {
+            if let Some(rewrite) = self.rewriting(key) {
                 let _was = keys::put(key, &rewrite(value, writing)?).map_err(Refusal::from)?;
             }
         }
         Ok(())
+    }
+
+    /// What the changes after the format `before`, up to `writing`, do with the
+    /// value of `key`, in the order that they were given in.
+    fn due(&self, key: &[u8], (before, writing): (Format, Format)) -> impl Iterator<Item = &Visit> {
+        let located = Located::of(key);
+        let due = self.each.iter().filter(move |(name, number, _)| {
+            located.key().starts_with(name) && before < *number && *number <= writing
+        });
+        due.map(|(_, _, visit)| visit)
+    }
+
+    /// How the value of `key` is rewritten, if it is one of a map.
+    fn rewriting(&self, key: &[u8]) -> Option<&Rewrite> {
+        let located = Located::of(key);
+        let maps = self.maps.iter();
+        let maps = maps.filter(|(name, _)| located.key().starts_with(name));
+        // The map of every key has the shortest name.
+        let map = maps.max_by_key(|(name, _)| name.len());
+        map.map(|(_, rewrite)| rewrite)
     }
 
     /// `cards`, and the one that says the formats of the app's data, if any
@@ -296,7 +307,7 @@ impl fmt::Debug for Migrations {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_data::{Formats, Map};
+    use oleaph_data::{Format, Formats, Map, Value as _};
 
     use super::{Migrations, Visited};
     use crate::call::{Call, Update};
@@ -369,6 +380,49 @@ mod tests {
         assert_eq!(called(changes(), "buy", &[]), Ok(b"buy".to_vec()));
         let ends = Migrations::new().once(3, |_update| Ok(()));
         assert_eq!(called(ends, "oleaph:once", &[b"3"]), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_database_has_values_rewritten() {
+        let changes = Migrations::new().each(3, &orders(), fails);
+        let entry = [orders().key(&7), b"tea".to_vec()];
+        let [key, value] = &entry;
+        assert_eq!(
+            called(changes, "oleaph:migrate", &[key, value]),
+            Err("7 tea None []".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_change_is_done_with_the_values_of_its_map_from_before_it() {
+        let changes = Migrations::new().each(3, &orders(), fails).of(&waits());
+        let due = |key: &[u8], [before, writing]: [u32; 2]| {
+            let formats = (Format::new(before), Format::new(writing));
+            changes.due(key, formats).count()
+        };
+        let order = orders().key(&7);
+        assert_eq!([due(&order, [1, 3]), due(&order, [2, 4])], [1, 1]);
+        assert_eq!(due(&order, [3, 4]), 0, "it was done");
+        assert_eq!(due(&order, [1, 2]), 0, "it is not to be done yet");
+        assert_eq!(due(&waits().key(&"ann".to_owned()), [1, 3]), 0);
+    }
+
+    #[test]
+    fn a_value_is_rewritten_as_its_own_map_says() {
+        let all = Map::<String, u32>::under(Vec::new()).change_for_good(2, |_| 0_u64);
+        let changes = Migrations::new().of(&waits()).of(&all);
+        let rewritten = |key: &[u8]| {
+            let rewrite = changes.rewriting(key).unwrap();
+            let value = rewrite(&7_u32.to_bytes(), Format::new(2)).unwrap();
+            waits().read(&value).unwrap()
+        };
+        assert_eq!(rewritten(&waits().key(&"ann".to_owned())), 7);
+        assert_eq!(rewritten(b"other"), 0);
+        assert!(Migrations::new().rewriting(b"other").is_none());
+        assert!(
+            format!("{changes:?}").contains("wrong: None"),
+            "{changes:?}"
+        );
     }
 
     #[test]
