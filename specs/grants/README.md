@@ -47,5 +47,5 @@ Instance `two` of `grants.qnt` has two readers and moments up to 6. Instance `pa
 has the requests of two people, twice each, and moments up to 5. The tests in
 [`granted.rs`](../../crates/access/query/tests/queries/granted.rs) check the code while the
 permissions move between shards, and those in
-[`written.rs`](../../crates/access/query/tests/queries/written.rs) and
-[`led.rs`](../../crates/access/query/tests/queries/led.rs) check the changes.
+[`written.rs`](../../crates/access/query/tests/queries/granted/written.rs) and
+[`led.rs`](../../crates/access/query/tests/queries/edits/led.rs) check the changes.

@@ -1,0 +1,216 @@
+/// <reference path="./host.d.ts" />
+
+/**
+ * A database in memory, for the tests of an app: they run on Node, with no
+ * node of Oleaph.
+ *
+ * ```ts
+ * // likes.test.ts, run by `node --import @oleaph/app/testing --test`
+ * import assert from "node:assert/strict";
+ * import { beforeEach, test } from "node:test";
+ * import { testDb } from "@oleaph/app/testing";
+ * import { likes } from "../src/likes.ts";
+ *
+ * beforeEach(() => testDb.clear());
+ *
+ * test("one likes a post once", () => {
+ *   assert.equal(likes.of("post").add("ann"), true);
+ *   assert.equal(likes.of("post").add("ann"), false);
+ * });
+ * ```
+ *
+ * It holds keys and values, so maps, sets, cells and what is made of them
+ * work. Each write applies at once, also where a call then fails. The graph,
+ * search, files and what an app sends are not there, and throw.
+ */
+
+import type * as clockHost from "oleaph:db/clock@0.1.0";
+import type * as formatsHost from "oleaph:db/formats@0.1.0";
+import type * as keysHost from "oleaph:db/keys@0.1.0";
+import { registerHooks } from "node:module";
+import { t } from "@oleaph/data";
+import { Reader, Writer } from "@oleaph/data/wire";
+
+/** What a key holds, and the moment that ends, if it does. */
+interface Held {
+  readonly value: Uint8Array;
+  readonly ends: bigint | undefined;
+}
+
+type Entry = [Uint8Array, Uint8Array];
+
+/** Keys and what they hold, as `now` finds them. */
+class Keys {
+  readonly #held = new Map<string, Held>();
+  readonly #now: () => bigint;
+
+  constructor(now: () => bigint) {
+    this.#now = now;
+  }
+
+  clear(): void {
+    this.#held.clear();
+  }
+
+  /** The functions that an app imports. */
+  readonly host: typeof keysHost = {
+    get: (key) => this.#at(key)?.value.slice(),
+    put: (key, value) => this.#put(key, value, undefined),
+    putExpiring: (key, value, expiresIn) => this.#put(key, value, this.#now() + expiresIn),
+    take: (key) => {
+      const held = this.#at(key);
+      this.#held.delete(named(key));
+      return held?.value;
+    },
+    add: (key, by) => {
+      const held = this.#at(key);
+      const sum = (held === undefined ? 0n : integer(held.value)) + BigInt.asIntN(64, by);
+      if (sum !== BigInt.asIntN(64, sum)) {
+        throw refusal("overflow");
+      }
+      this.#put(key, t.i64.value.toBytes(sum), held?.ends);
+      return sum;
+    },
+    entries: (start, end, limit) => this.#within(start, end).slice(0, limit),
+    entriesBack: (start, end, limit) => this.#within(start, end).reverse().slice(0, limit),
+    entriesPacked: (start, end, limit, order) => {
+      const entries = this.#within(start, end);
+      const packed = new Writer();
+      for (const [key, value] of (order === "ascending" ? entries : entries.reverse()).slice(0, limit)) {
+        packed.bytes(key).bytes(value);
+      }
+      return packed.frame.slice();
+    },
+    getPacked: (keys) => {
+      const [asked, packed] = [new Reader(keys), new Writer()];
+      while (asked.more) {
+        const held = this.#at(asked.bytes());
+        packed.byte(held === undefined ? 0 : 1);
+        if (held !== undefined) packed.bytes(held.value);
+      }
+      return packed.frame.slice();
+    },
+    putPacked: (entries, expiresIn) => {
+      const packed = new Reader(entries);
+      const ends = expiresIn === undefined ? undefined : this.#now() + expiresIn;
+      while (packed.more) {
+        this.#put(packed.bytes(), packed.bytes(), ends);
+      }
+    },
+    removeEntries: (start, end, limit) => {
+      const removed = this.#within(start, end).slice(0, limit);
+      for (const [key] of removed) {
+        this.#held.delete(named(key));
+      }
+      return removed.length;
+    },
+  };
+
+  #at(key: Uint8Array): Held | undefined {
+    const held = this.#held.get(named(key));
+    return held === undefined || this.#over(held) ? undefined : held;
+  }
+
+  #over({ ends }: Held): boolean {
+    return ends !== undefined && ends <= this.#now();
+  }
+
+  #put(key: Uint8Array, value: Uint8Array, ends: bigint | undefined): Uint8Array | undefined {
+    const old = this.#at(key);
+    this.#held.set(named(key), { value: value.slice(), ends });
+    return old?.value;
+  }
+
+  /** The entries from `start` to before `end`, in key order. */
+  #within(start: Uint8Array, end: Uint8Array | undefined): Entry[] {
+    const [first, last] = [named(start), end === undefined ? undefined : named(end)];
+    return [...this.#held]
+      .filter(([key, held]) => key >= first && (last === undefined || key < last) && !this.#over(held))
+      .sort(([one], [other]) => (one < other ? -1 : 1))
+      .map(([key, { value }]) => [new Uint8Array(Buffer.from(key, "hex")), value.slice()]);
+  }
+}
+
+/** `key` in hex, which sorts as its bytes do. */
+const named = (key: Uint8Array): string => Buffer.from(key).toString("hex");
+
+/** What the host throws where it refuses. */
+const refusal = (why: string): Error => Object.assign(new Error(why), { payload: why });
+
+/** The integer `value` holds. */
+function integer(value: Uint8Array): bigint {
+  try {
+    return t.i64.value.fromBytes(value);
+  } catch {
+    throw refusal("not-an-integer");
+  }
+}
+
+/** The database that an app under test reads and writes. */
+class TestDb {
+  #now = 0n;
+  readonly #own = new Keys(() => this.#now);
+  readonly #shared = new Keys(() => this.#now);
+
+  /** Forgets all it holds, and sets its clock back to 0. */
+  clear(): void {
+    this.#own.clear();
+    this.#shared.clear();
+    this.#now = 0n;
+  }
+
+  /** Has `length` milliseconds pass: `db.now()` says so, and values expire. */
+  advance(length: number): void {
+    this.#now += BigInt(length);
+  }
+
+  /** @internal The functions of the host, by interface. */
+  get host(): Record<string, object> {
+    const clock: typeof clockHost = { now: () => this.#now };
+    // No other version of the app runs, so it writes the newest format.
+    const formats: typeof formatsHost = { writing: () => undefined };
+    return { keys: this.#own.host, shared: this.#shared.host, clock, formats };
+  }
+}
+
+/** The database that every test of a file shares: clear it before each. */
+export const testDb: TestDb = new TestDb();
+
+/** What an app may import that a test has none of. */
+const ABSENT: Record<string, readonly string[]> = {
+  caller: ["get"],
+  channels: ["publish"],
+  gql: ["query"],
+  objects: ["create", "head", "read", "put", "list", "vouch", "revoke", "open", "close"],
+  outcalls: ["send", "sendMessage", "schedule"],
+  search: ["find"],
+};
+
+const absent = (name: string): object =>
+  Object.fromEntries(
+    (ABSENT[name] ?? []).map((asked) => [
+      asked,
+      () => {
+        throw new Error(`the database of a test has no ${name}: run the app on a node to test what uses it`);
+      },
+    ]),
+  );
+
+const HOST = /^oleaph:db\/([a-z]+)@/;
+const HELD = "oleaph.testing";
+
+Object.assign(globalThis, { [Symbol.for(HELD)]: (name: string) => testDb.host[name] ?? absent(name) });
+
+registerHooks({
+  resolve: (specifier, context, next) =>
+    HOST.test(specifier) ? { url: specifier, shortCircuit: true } : next(specifier, context),
+  load(url, context, next) {
+    const name = HOST.exec(url)?.[1];
+    if (name === undefined) {
+      return next(url, context);
+    }
+    const names = Object.keys(testDb.host[name] ?? absent(name));
+    const source = `export const { ${names.join(", ")} } = globalThis[Symbol.for("${HELD}")]("${name}");`;
+    return { format: "module", source, shortCircuit: true };
+  },
+});

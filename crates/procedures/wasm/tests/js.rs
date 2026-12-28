@@ -365,6 +365,46 @@ fn a_range_reads_the_first_entries_from_either_end() {
 }
 
 #[test]
+fn a_map_gives_its_ends_and_deletes_a_range() {
+    let mut state = installed();
+    let mut post = |version, path| visit(&mut state, (version, 1_000), (Method::Post, path, ""));
+    let _listed = (post(2, "/list"), post(3, "/count"));
+    let ends = r#"[["ann","count"],["ann","count"],[1,1],[]]"#;
+    assert_eq!(post(4, "/ends"), (200, ends.to_owned()));
+}
+
+#[test]
+fn many_entries_are_put_and_got_at_once() {
+    let mut state = installed();
+    let mut ask = |at, method, path| visit(&mut state, at, (method, path, ""));
+    let said = |said: &str| (200, said.to_owned());
+    let put = ask((2, 1_000), Method::Post, "/many?lives=50");
+    assert_eq!(put, said(r#"["3","undefined","1"]"#));
+    let expired = ask((3, 1_050), Method::Get, "/many");
+    assert_eq!(expired, said(r#"["undefined","2"]"#));
+}
+
+#[test]
+fn a_set_and_a_cell_are_apart_for_each_key() {
+    let mut state = installed();
+    let mut ask = |version, method, path| visit(&mut state, (version, 1_000), (method, path, ""));
+    let said = |said: &str| (200, said.to_owned());
+    let bob = "/like/p1/bob";
+    assert_eq!(
+        ask(2, Method::Post, bob),
+        said(r#"[true,true,["bob"],"1"]"#)
+    );
+    let ann = ask(3, Method::Post, "/like/p1/ann");
+    assert_eq!(ann, said(r#"[true,true,["ann","bob"],"2"]"#));
+    let again = ask(4, Method::Post, bob);
+    assert_eq!(again, said(r#"[false,true,["ann","bob"],"3"]"#));
+    let other = ask(5, Method::Post, "/like/p2/bob");
+    assert_eq!(other, said(r#"[true,true,["bob"],"1"]"#));
+    assert_eq!(ask(6, Method::Delete, bob), said("[true]"));
+    assert_eq!(ask(7, Method::Delete, bob), said("[false]"));
+}
+
+#[test]
 fn a_value_put_to_expire_lives_until_then() {
     let mut state = installed();
     let mut post = |at, body| visit(&mut state, at, (Method::Post, "/lend", body));

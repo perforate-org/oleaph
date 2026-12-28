@@ -119,7 +119,7 @@ impl<'a> Stand<'a> {
         let mut before: Option<(&[u8], Option<Position>)> = None;
         for part in &parts {
             let top = part.top();
-            if before.is_some_and(|before| !is_beside(before, (part.first, top))) {
+            if before.is_some_and(|before| seam(before, (part.first, top)).is_none()) {
                 return None;
             }
             before = Some((part.last, top));
@@ -174,19 +174,20 @@ impl<'a> Stand<'a> {
     }
 }
 
-/// Whether two subtrees are of one tree, all keys of the one before those
-/// of the other: the one has the largest key `last`, the other the smallest
-/// `first`, each with the bit the branch at its top splits, if it has one.
+/// The bit that parts two subtrees of one tree, all keys of the one before
+/// those of the other: the one has the largest key `last`, the other the
+/// smallest `first`, each with the bit the branch at its top splits, if it
+/// has one. `None` when they do not lie so.
 ///
-/// That is when a branch above both parts them. It splits a bit before
+/// They do when a branch above both parts them. It splits a bit before
 /// theirs, or a key of the one would belong in the other.
-fn is_beside(
+pub(super) fn seam(
     (last, top): (&[u8], Option<Position>),
     (first, other): (&[u8], Option<Position>),
-) -> bool {
-    split(last, first).is_some_and(|at| {
+) -> Option<Position> {
+    split(last, first).filter(|at| {
         let is_above = |of: Option<Position>| of.is_none_or(|of| at.cmp(&of).is_lt());
-        side(first, at) == Side::Right && is_above(top) && is_above(other)
+        side(first, *at) == Side::Right && is_above(top) && is_above(other)
     })
 }
 
@@ -207,31 +208,64 @@ pub(super) fn halves<T>(leaves: &[T], key: impl Fn(&T) -> &[u8]) -> Option<(Posi
     Some((at, left))
 }
 
+/// Something of a tree, built from the parts up as they come, in the order
+/// of their keys.
+pub(super) struct Growing<T> {
+    /// The branches whose right side is still being built, each with its
+    /// left: every one splits a later bit than the one before.
+    open: Vec<(Position, T)>,
+    right: T,
+}
+
+impl<T> Growing<T> {
+    /// Of the `first` part alone.
+    pub(super) fn new(first: T) -> Self {
+        Self {
+            open: Vec::with_capacity(8),
+            right: first,
+        }
+    }
+
+    /// With `part` after the last, which a branch at `at` parts from it.
+    /// `fork` makes that of a branch from that of its two sides.
+    pub(super) fn push(
+        mut self,
+        at: Position,
+        part: T,
+        fork: &mut impl FnMut(Position, T, T) -> T,
+    ) -> Self {
+        while let Some((above, left)) = self.open.pop_if(|(above, _)| (*above).cmp(&at).is_gt()) {
+            self.right = fork(above, left, self.right);
+        }
+        self.open.push((at, self.right));
+        self.right = part;
+        self
+    }
+
+    /// That of the whole.
+    pub(super) fn finish(mut self, fork: &mut impl FnMut(Position, T, T) -> T) -> T {
+        while let Some((above, left)) = self.open.pop() {
+            self.right = fork(above, left, self.right);
+        }
+        self.right
+    }
+}
+
 /// Builds something of the tree over `parts` of it, each with its smallest
 /// and its largest key, that lie side by side in the order of their keys:
-/// from the parts up, `fork` making it of a branch from that of its two
-/// sides.
+/// `fork` makes that of a branch from that of its two sides.
 pub(super) fn grow<'a, T>(
     parts: impl IntoIterator<Item = ((&'a [u8], &'a [u8]), T)>,
-    fork: impl Fn(Position, T, T) -> T,
+    mut fork: impl FnMut(Position, T, T) -> T,
 ) -> Option<T> {
     let mut parts = parts.into_iter();
-    let ((_, mut last), mut right) = parts.next()?;
-    // The branches whose right side is still being built, each with its
-    // left: every one splits a later bit than the one before.
-    let mut open: Vec<(Position, T)> = Vec::with_capacity(8);
+    let ((_, mut last), leftmost) = parts.next()?;
+    let mut growing = Growing::new(leftmost);
     for ((first, end), part) in parts {
-        let at = split(last, first)?;
-        while let Some((above, left)) = open.pop_if(|(above, _)| (*above).cmp(&at).is_gt()) {
-            right = fork(above, left, right);
-        }
-        open.push((at, std::mem::replace(&mut right, part)));
+        growing = growing.push(split(last, first)?, part, &mut fork);
         last = end;
     }
-    while let Some((above, left)) = open.pop() {
-        right = fork(above, left, right);
-    }
-    Some(right)
+    Some(growing.finish(&mut fork))
 }
 
 #[cfg(test)]

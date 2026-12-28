@@ -133,8 +133,8 @@ longer runs.
 | Event | Checks |
 | --- | --- |
 | Pull request | `mutants`, `simulate` and `verify` (2 steps) of the specifications it changes; `replay` when it changes the specification or the code replayed |
-| Push to `main` | `mutants`, `simulate` and `replay` of every specification; `verify` (3 steps) of every one if anything in `specs/` changed |
-| Every night | `verify` (3 steps) of every specification, and `replay` with 1,000 runs of 80 steps |
+| Push to `main` | As a pull request, for what changed since the last push that passed; `verify` (3 steps) of every specification if anything in `specs/` changed |
+| Every night | Every check of every specification: `verify` with 3 steps, and `replay` again with 1,000 runs of 80 steps |
 
 A change to the shared scripts counts as a change to every specification. A change to Markdown
 counts for none.
