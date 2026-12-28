@@ -159,6 +159,18 @@ impl Keys for AnyMedium {
         }
     }
 
+    fn first_holding(
+        &self,
+        order: Order,
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
+        newest: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.first_holding(order, bounds, newest).sure()),
+            Self::Strata(paged) => paged.first_holding(order, bounds, newest),
+        }
+    }
+
     fn footprint(&self, newest: Version) -> Result<Footprint, PagedError> {
         match self {
             Self::Memory(memory) => Ok(memory.footprint(newest).sure()),

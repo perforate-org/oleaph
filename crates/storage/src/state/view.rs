@@ -7,9 +7,10 @@ use oleaph_codec::Order;
 use oleaph_cow::Packed;
 
 use super::clock::Seen;
-use super::medium::is_ordered;
+use super::medium::leading;
 use super::{History, Keys, Memory};
 use crate::across::Deadline;
+use crate::command::txn::{KeyRange, is_ordered};
 use crate::lifetime::{Lifetime, Stored, alive};
 use crate::span::Window;
 use crate::version::Version;
@@ -224,5 +225,27 @@ impl<'a, M: Keys> View<'a, M> {
         let skip = usize::try_from(index).unwrap_or(usize::MAX);
         let found = self.stored_range(start, end).nth(skip);
         found.map(|record| record.map(|(key, _)| key)).transpose()
+    }
+
+    /// The first `take` of the keys [`View::count_stored`] counts between
+    /// two bounds, in `order`.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub(super) fn first_stored(
+        self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        take: u64,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        if self.at() == self.newest {
+            let range = KeyRange::new(start, end);
+            return leading(self.keys, (order, range, take), self.newest);
+        }
+        self.stored_in(order, start, end)
+            .take(usize::try_from(take).unwrap_or(usize::MAX))
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect()
     }
 }

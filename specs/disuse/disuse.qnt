@@ -278,7 +278,8 @@ module disuse {
     metaSame, told' = told, proposals' = proposals, mail' = mail,
   }
 
-  /// The members of `s` change by `n`, once each of them started.
+  /// The members of `s` change by `n`. One that started stays: the voters
+  /// that commit the change have the log up to it.
   action seat(s: str, n: str): bool = all {
     shards.keys().contains(s),
     val shard = shards.get(s)
@@ -287,7 +288,7 @@ module disuse {
     all {
       shard.log.select(isSeats).length() < SEATINGS,
       after != Set(),
-      now == started.get(s),
+      started.get(s).intersect(after) != Set(),
       logged(s, Seats(after)),
       replicas' = replicas,
       started' = started.setBy(s, those => those.intersect(after)),
@@ -299,8 +300,11 @@ module disuse {
     replicas.keys().contains((s, n)),
     replicas.get((s, n)).end < end,
     end <= shards.get(s).log.length(),
-    // Whoever is no member gets nothing.
+    // Whoever is no member gets nothing. One that is taken in again gets no
+    // more, for the log it still has, than what came before that: its image
+    // would be that of a member then, and an older one could follow.
     members(shards.get(s)).contains(n),
+    started.get(s).contains(n) or end < lastSeats(shards.get(s)),
     replicas' = replicas.setBy((s, n), kept => { ...kept, end: end }),
     shards' = shards, started' = started,
     metaSame, told' = told, proposals' = proposals, mail' = mail,
@@ -600,9 +604,31 @@ module two {
       .then(take("first", "B", "A"))
       .expect(safety and neverStranded)
 
-  /// Until a new member started, nobody else comes or goes.
-  run oneChangeOfMembersAtATimeTest =
-    begin("x").then(seat("first", "C")).then(seat("first", "A")).fail()
+  /// It does not go on with that log until then: what it told of its image
+  /// would count, though it may yet start from an older one.
+  run aNodeThatComesBackGoesOnWithNoOldLogTest =
+    begin("x")
+      .then(seat("first", "B"))
+      .then(runsNow("first", "y"))
+      .then(seat("first", "B"))
+      .then(all { assert(shards.get("first").log.length() == 3), extend("first", "B", 2) })
+      .then(follow("first", "B"))
+      .fail()
+
+  /// A new member need not start before another goes, as long as one stays
+  /// that it can start from. The body goes once it started too.
+  run aMemberThatStartedStaysTest =
+    begin("x")
+      .then(seat("first", "C"))
+      .then(seat("first", "A"))
+      .then(runsNow("first", "y"))
+      .then(pass("first", "B"))
+      .then(delete("x"))
+      .fail()
+
+  /// The last member that started does not go.
+  run theLastThatStartedStaysTest =
+    begin("x").then(seat("first", "C")).then(seat("first", "A")).then(seat("first", "B")).fail()
 
   /// A body that came back and left again goes by when it last left.
   run aBodyLeftTwiceStaysForTheSecondTest =
