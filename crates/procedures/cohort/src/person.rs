@@ -99,6 +99,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_empty_name_tells_nobody() {
+        assert_eq!(Person::told(b""), None);
+        assert_eq!(Person::told(b"a"), Some(Person::named(b"a")));
+    }
+
+    #[test]
     fn a_person_or_no_one_reads_as_it_is_written() {
         for person in [None, Some(Person::named(b"a")), Some(Person::named(b""))] {
             let mut out = Vec::new();
