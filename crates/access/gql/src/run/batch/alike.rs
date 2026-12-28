@@ -127,7 +127,8 @@ mod tests {
         let spread = (0..64_u64).map(|number| Spread(1).hash_one(number << 58_u32));
         let spread: Vec<_> = spread.collect();
         let ends = [0_u32, 32].map(|by| spread.iter().map(move |one| (one >> by) & 0xffff_ffff));
-        assert!(ends.map(|end| end.collect::<HashSet<_>>().len()) == [64, 64]);
+        let differ = ends.map(|end| end.collect::<HashSet<_>>().len());
+        assert_eq!(differ, [64, 64]);
         // As many bits are set as are not, or nearly so.
         let set: u32 = spread.iter().map(|one| one.count_ones()).sum();
         assert!((64 * 24..64 * 40).contains(&set), "{set} of {}", 64 * 64);
