@@ -346,6 +346,13 @@ impl<'a, S: Shards + Send + 'static> View<'a, S> {
                 let keys = self.keys_inside(range)?;
                 return Ok(keys.into_iter().skip(skip).take(take).collect());
             };
+            // Whoever asks again, as for the end of a list with each member
+            // it pushes, reads them once.
+            let window = self.windows.entry(range.clone()).or_insert(Window {
+                count,
+                keys: BTreeMap::new(),
+            });
+            window.keys.extend((first..).zip(keys.iter().cloned()));
             found.extend(keys);
             end = end.min(count);
             first = first.saturating_add(page);
