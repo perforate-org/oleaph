@@ -179,7 +179,8 @@ same members only change their keys.
 Members of a shard that follows the registry look every ten seconds for one that stopped while the
 others kept up. They draw the successor from the standby nodes that meet the requirements, have a
 `listen` record and posted a vote key, endorse the change, and carry it out once a quorum agrees.
-The registry records the change. In the same way the members renew their keys when the key period
+The registry records the change. It completes even if up to `f` members stop or lie, as long as the
+others can reach each other in time. In the same way the members renew their keys when the key period
 ends. The registry's own committee is kept up like any other.
 
 - `replacements <shard>` shows who stopped (`stopped`) or lags (`lapsed`), and who would follow.

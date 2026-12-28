@@ -87,6 +87,10 @@ quote = "endorse the change, and carry it out once a quorum agrees"
 
 [[spec]]
 target = "docs/bft.md#replacing-members-automatically"
+quote = "It completes even if up to `f` members stop or lie, as long as the others can reach each other in time."
+
+[[spec]]
+target = "docs/bft.md#replacing-members-automatically"
 quote = "the members renew their keys when the key period ends"
 
 [[spec]]

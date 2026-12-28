@@ -526,8 +526,7 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the heights this replica applied in its epoch hold its
-    /// own endorsement of `change`, through [`Replica::second`], as its
-    /// latest.
+    /// own endorsement of `change`, through [`Replica::second`].
     #[must_use]
     pub fn seconded(&self, change: &Change) -> bool {
         self.holding.consent(|consent| consent.seconded(change))
@@ -579,9 +578,7 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the heights this replica applied in its epoch hold its
-    /// own endorsement of `reshaping`, through [`Replica::reshape`], as
-    /// its latest of a split, of a handover, or of a founding, whichever
-    /// it is.
+    /// own endorsement of `reshaping`, through [`Replica::reshape`].
     #[must_use]
     pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
         self.holding.consent(|consent| consent.reshapes(reshaping))

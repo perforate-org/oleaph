@@ -1,8 +1,9 @@
 # Lean proof of the consensus
 
-Can two honest members of a `bft` shard ever disagree? Can liars bring them to a halt?
+Can two honest members of a `bft` shard ever disagree? Can liars bring them to a halt, or keep them
+from changing their committee?
 
-No and no, whatever the size of the committee and however long it runs. The second answer needs a
+No, whatever the size of the committee and however long it runs. All but the first answer need a
 network that delivers in time, at least from some moment on. [Lean](https://lean-lang.org)
 checks the proof here. The consensus ([`specs/dag`](../specs/dag/README.md)) combines three published
 designs, Bluestreak, FinWhale and Mysticeti. Their papers prove each alone, and this proves them
@@ -49,6 +50,16 @@ Two more are about progress:
 They too hold for every size of the committee and anything `f` liars do for ever, but need
 `n ≥ 3f + 2p - 1` and what the next section lists for progress.
 
+The last two are about the committees of a shard, and need a little more still:
+
+| Theorem | Meaning | In the Quint models |
+| --- | --- | --- |
+| `changes_complete` | if the committee of an epoch is asked to change, the epoch ends, and every node goes on to the next from the same end | `soon` in `consent.qnt` |
+| `changes_never_end` | and so again and again, as often as they are asked | (not stated there) |
+
+They hold for every size of each committee, whatever its `f` liars do, and even if the leaders never
+hear from some honest member in time.
+
 ## What it takes for granted
 
 - **The hash and the signatures hold.** A block is named by its content, and only an honest member
@@ -81,15 +92,30 @@ Progress needs more. [`Dag/Live.lean`](Dag/Live.lean) states each point exactly:
 - **A member is the first leader for three rounds on end**, and more than `f` members take turns
   (`Rota`). `turns_are_honest` proves that this is enough.
 
-[`Dag/Alone.lean`](Dag/Alone.lean) shows that a run can meet all of these, so the theorems do not
-speak of nothing. That run has one member. `pace.qnt` runs larger committees with liars.
+A change of the committee needs this besides. [`Dag/Consent.lean`](Dag/Consent.lean) and
+[`Dag/Onward.lean`](Dag/Onward.lean) state it:
 
-Three things about progress are not proved:
+- **The honest members want the same change** once they have the same keys on record. In the code
+  each reads the registry, so this holds once all have read the same version of it.
+- **A member offers what it has to say again and again**: its next key, its endorsement, and the
+  change itself. A leader block that refers to any of its blocks, but the first after a pause, then
+  takes in one with the offer. This needs all open offers to fit in a few blocks. With today's sizes
+  they do in committees of up to some 40 members.
+- **It hands on to the others what nobody committed for a while**, and they offer it too.
+- **An endorsement stays on record** once committed. The code keeps the last few of each member, one
+  more for each liar there may be.
+- **Members help each other at the end.** One for which the epoch ended still sends its blocks to the
+  others. All sign where it ended, and whoever learns that a quorum did goes on, and tells the rest.
+
+[`Dag/Alone.lean`](Dag/Alone.lean) shows that a run can meet all that progress needs, and
+[`Dag/Turnover.lean`](Dag/Turnover.lean) all that the changes need, so the theorems do not speak of
+nothing. Those runs have one member. `pace.qnt` and `consent.qnt` run larger committees with liars.
+
+Two things about progress are not proved:
 
 - **That every command is committed.** Slots are decided for ever, but the blocks of a member that is
   always much slower than the others can sink below the floor. Its commands are then lost, and the
-  client sends them again.
-- **That a change of the committee completes.**
+  client sends them again. What a change of the committee needs is an exception: see above.
 - **What happens while the shard rests** because there is nothing to do. The theorems are about
   members that go on. `drains` in `dag.qnt` checks that they do not rest too early.
 
@@ -119,6 +145,11 @@ left out: they only make a member refuse more blocks.
   that was cut off would commit what nobody else did. With four members, its own old key and a
   liar's were enough. Now it takes in blocks only while a quorum says that it has not gone on
   (`Staying` in the code).
+- **A change of the committee could wait for ever.** With `f` members silent, it needs the word of
+  every other one. If one of those was so far away that no leader ever heard from it in time, its
+  word sank below the floor each time. The members now hand on such a word for each other.
+- **A liar could take back an honest member's word.** Only the last endorsement of each member
+  counted, and anybody could have an old one commit again. Now the last few stay on record.
 
 ## How it goes
 
@@ -129,6 +160,8 @@ left out: they only make a member refuse more blocks.
 | [`Dag/Epochs.lean`](Dag/Epochs.lean) | how one committee follows another, and what a thief may do |
 | [`Dag/Theorems.lean`](Dag/Theorems.lean) | the theorems |
 | [`Dag/Live.lean`](Dag/Live.lean) | what progress takes for granted of the network, the timers and the members |
+| [`Dag/Consent.lean`](Dag/Consent.lean) | how the members of a committee change it, and what that takes for granted |
+| [`Dag/Onward.lean`](Dag/Onward.lean) | the same of how the nodes go on to the next committee |
 | `Dag/Count.lean` | two quorums share an honest member |
 | `Dag/History.lean` | what an anchor reaches |
 | `Dag/View.lean` | two sets of blocks that members may hold decide a slot alike |
@@ -137,10 +170,13 @@ left out: they only make a member refuse more blocks.
 | `Dag/Settle.lean` | three honest leaders in a row whose blocks commit settle every slot before them |
 | `Dag/Progress.lean` | such leaders come again and again |
 | `Dag/Turns.lean` | leaders that take turns of three rounds are such leaders |
+| `Dag/Ends.lean` | a change that is wanted commits, and all members end the epoch alike |
+| `Dag/Handover.lean` | all nodes go on to the next committee |
 | `Dag/Alone.lean` | a run that meets everything progress takes for granted |
+| `Dag/Turnover.lean` | the same for changes of the committee |
 | `Dag/Sim.lean`, `Dag/Examples.lean` | runs that a computer follows: a liar makes two blocks and one commits; a member lags while the others go on and old keys are stolen |
 
-To trust the result, read the first five. Lean checks the others.
+To trust the result, read the first seven. Lean checks the others.
 
 The heart of it is in `View.lean`. What decides a slot without an anchor (votes, or claims) binds
 everybody: an anchor three rounds later refers to blocks of a quorum, one of those is by an honest
@@ -152,6 +188,13 @@ would tell it. So all of them wait their whole timers, and after a while each ho
 all honest blocks of the round before. Then honest members lead three rounds on end, everyone votes
 for their blocks, and everyone claims them two rounds later. That commits them, which contradicts the
 start.
+
+For a change of the committee, suppose that the epoch never ends. Then leader blocks commit for ever.
+Each refers to blocks of a quorum of the round before, whose authors had a quorum's blocks of the
+round before that. The two quorums share an honest member, which made a block in both rounds. So it
+did not pause, and its blocks have the offers above the leader's floor. What all honest members offer
+is thus on record after one more commit: first the keys, then the endorsements, and then the change,
+which ends the epoch. The others get the blocks they lack and end it at the same place.
 
 ## Why plain Lean
 
@@ -186,5 +229,6 @@ It does four things:
 
 Change `Protocol.lean` with `dag.qnt` and the code, and `Epochs.lean` with `tenure.qnt`. If the
 proofs still pass, add a variant to `check.sh` that breaks the new rule. A change to when members wait
-or who leads changes `Live.lean` and `pace.qnt`. If they fail, the change
+or who leads changes `Live.lean` and `pace.qnt`, and one to how they consent to a change of the committee
+`Consent.lean` and `consent.qnt`. If they fail, the change
 may be unsafe: look for a run in which two members disagree before you repair the proof.

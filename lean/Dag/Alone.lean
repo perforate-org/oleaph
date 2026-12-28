@@ -161,7 +161,7 @@ theorem set_run (S : State committee Nat) (m : Member Nat) :
   funext w
   simp [one w]
 
-theorem moves (i : Nat) : Moves blocks (fun _ => false) (run i) (run (i + 1)) := by
+theorem steps (i : Nat) : run (i + 1) = run i ∨ Step blocks (fun _ => false) (run i) (run (i + 1)) := by
   obtain ⟨r, k, hk, rfl⟩ : ∃ r k, k < 3 ∧ i = 3 * r + k := ⟨i / 3, i % 3, by omega, by omega⟩
   have hr : (3 * r + k) / 3 = r := by omega
   have hm : (3 * r + k) % 3 = k := by omega
@@ -176,7 +176,7 @@ theorem moves (i : Nat) : Moves blocks (fun _ => false) (run i) (run (i + 1)) :=
         rw [ite_eq_right (by omega), ite_eq_right (by omega), show (3 * r + 0 + 1) / 3 = r by omega,
           hr]
     rw [e]
-    refine .step (.make (r + 1) fun _ => ⟨fun c hc _ => ?_, r, by simp [blocks], rfl,
+    refine .inr (.make (r + 1) fun _ => ⟨fun c hc _ => ?_, r, by simp [blocks], rfl,
       fun c hc _ => ?_⟩) <;>
     · simp only [run] at hc
       simp only [blocks]
@@ -195,7 +195,7 @@ theorem moves (i : Nat) : Moves blocks (fun _ => false) (run i) (run (i + 1)) :=
       simp only [run]; rw [ite_eq_right (by omega), hr]
     have := Does.take (C := blocks) (there := (run (3 * r + 1)).made) (m := member r) (r + 1)
       (by simp only [run]; omega) (by rw [dag, last]; exact takes r)
-    exact .step (.act 0 _ (by rw [m]; exact this))
+    exact .inr (.act 0 _ (by rw [m]; exact this))
   | 2, _ =>
     have m : (run (3 * r + 2)).members 0 = { member r with dag := upTo (r + 1) } := by
       simp only [run]; rw [ite_eq_left (by omega), hr]
@@ -210,17 +210,21 @@ theorem moves (i : Nat) : Moves blocks (fun _ => false) (run i) (run (i + 1)) :=
         have : (run (3 * 0 + 2)).members = fun _ => member 1 := rfl
         rw [show run (3 * 0 + 2 + 1) = ⟨(run (3 * 0 + 2 + 1)).made, (run (3 * 0 + 2 + 1)).members⟩
           from rfl, made, next, ← this]
-      rw [e]
-      exact .rest
+      exact .inl e
     · have e : run (3 * r + 2 + 1) = (run (3 * r + 2)).set 0 (member (r + 1)) := by
         rw [set_run, ← made, ← next]
       rw [e]
       have := Does.commit (C := blocks) (there := (run (3 * r + 2)).made)
         (m := { member r with dag := upTo (r + 1) }) 0 r (by
           simp only [length]; exact commits (by omega))
-      refine .step (.act 0 _ ?_)
+      refine .inr (.act 0 _ ?_)
       rw [m]
       simpa only [member, h, ite_false, show blocks.round r = r from rfl] using this
+
+theorem moves (i : Nat) : Moves blocks (fun _ => false) run i (run (i + 1)) := by
+  rcases steps i with h | h
+  · rw [h]; exact .rest
+  · exact .step h
 
 theorem holds {i b : Nat} (h : 3 * b ≤ i) (v : Fin committee.n) : b ∈ ((run i).members v).dag := by
   simp only [run]

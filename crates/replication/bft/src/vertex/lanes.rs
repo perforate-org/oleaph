@@ -27,8 +27,8 @@ use super::parcel::{Given, Parcel};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Lane {
-    /// Those the member's own node asks for, and all there are on a shard
-    /// that no spaces share.
+    /// Those the member's own node asks for, and all that clients send on a
+    /// shard that no spaces share.
     Node,
     /// Those by which the committee changes itself or its shard.
     Committee,
@@ -47,6 +47,12 @@ pub struct Laned {
 }
 
 impl Laned {
+    /// The command, if it is one by which the committee changes itself or
+    /// its shard.
+    pub(crate) fn of_committee(&self) -> Option<&Given> {
+        (self.lane == Lane::Committee).then_some(&self.given)
+    }
+
     /// `given`, to wait in `lane`.
     pub fn new(lane: Lane, given: impl Into<Given>) -> Self {
         Self {
@@ -147,6 +153,12 @@ impl Lanes {
             }
         }
         std::mem::take(&mut self.fresh)
+    }
+
+    /// Has the sections of `batch`, which a block carries and no lane held,
+    /// go to the others with those sealed since the last [`Lanes::seal`].
+    pub(crate) fn send(&mut self, batch: &Batch) {
+        self.fresh.extend_from_slice(batch.sections());
     }
 
     /// What goes with a block with room for `room` bytes: a parcel, when it

@@ -68,16 +68,58 @@ theorem Held.leap {made : B → Prop} {m m' : Member B} (H : Held C made m) (H' 
   subdags := H'.subdags
   latest := H'.latest
 
+/-! ## Where a ledger ends -/
+
+omit [DecidableEq B] in
+theorem Held.prefix [DecidableEq B] {made made' : B → Prop} {m m' : Member B} (h : Held C made m)
+    (h' : Held C made' m') (p : m.decided <+: m'.decided) : m.subdags <+: m'.subdags := by
+  rw [h.subdags, h'.subdags]
+  exact subdagsOf_prefix p
+
+/-- Nothing before the last of the decisions `L` ended an epoch that ends as
+`ended` says. -/
+def Fresh (C : Content K B) (ended : List (B → Bool) → Bool) (L : List (Decision B)) : Prop :=
+  ∀ P, P <+: L → P ≠ L → ended (subdagsOf C (fun _ => false) P) = false
+
+variable {ended : List (B → Bool) → Bool}
+
+/-- One that is at an end is past none, so no other in the epoch decided
+more. -/
+theorem Fresh.end_last {made : B → Prop} (W : World C faulty made) {m m' : Member B}
+    (h : Held C made m) (h' : Held C made m') (over : ended m.subdags = true)
+    (fresh : Fresh C ended m'.decided) : m'.decided <+: m.decided := by
+  rcases h.alike W h' with p | p
+  · by_cases eq : m.decided = m'.decided
+    · exact eq ▸ List.prefix_refl _
+    · have := fresh _ p eq
+      rw [← h.subdags, over] at this
+      cases this
+  · exact p
+
+theorem Fresh.skip {made : B → Prop} {m : Member B} (h : Held C made m)
+    (f : Fresh C ended m.decided) (lasts : ended m.subdags = false) (d : Decision B) :
+    Fresh C ended (m.decided ++ [d]) := by
+  intro P hP ne
+  rcases List.prefix_concat_iff.mp hP with h' | h'
+  · exact absurd h' ne
+  · by_cases eq : P = m.decided
+    · rw [eq, ← h.subdags]; exact lasts
+    · exact f P h' eq
+
+theorem Fresh.does {made there : B → Prop} {m m' : Member B} (h : Held C made m)
+    (f : Fresh C ended m.decided) (lasts : ended m.subdags = false) (does : Does C there m m') :
+    Fresh C ended m'.decided := by
+  cases does with
+  | take | drop => exact f
+  | skip k next => exact f.skip h lasts _
+  | commit k b next => exact f.skip h lasts _
+
 namespace Shard
 variable {Node : Type} {H : Shard Node B} {S T : Course Node B}
 
-/-- None of what `L` begins with ended `e`. -/
-def Fresh (H : Shard Node B) (e : Epoch B) (L : List (Decision B)) : Prop :=
-  ∀ P, P <+: L → P ≠ L → H.ended e (subdagsOf (H.content e) (fun _ => false) P) = false
-
 /-- `l` is what someone came to in `e` by the rules. -/
 def Came (H : Shard Node B) (made : Epoch B → B → Prop) (e : Epoch B) (l : Ledger B) : Prop :=
-  ∃ m : Member B, Held (H.content e) (made e) m ∧ Fresh H e m.decided ∧ m.toLedger = l
+  ∃ m : Member B, Held (H.content e) (made e) m ∧ Fresh (H.content e) (H.ended e) m.decided ∧ m.toLedger = l
 
 /-- At most `f` of `e` are loose. -/
 def Few (H : Shard Node B) (e : Epoch B) : Prop := count (H.loose e) ≤ (H.committee e).f
@@ -115,33 +157,13 @@ structure Sane (H : Shard Node B) (S : Course Node B) : Prop where
   firsts : ∀ e v, S.made e (H.first e v)
   way : ∀ n, Way H S.made (S.nodes n).epoch
   held : ∀ n, Held (H.content (S.nodes n).epoch) (S.made (S.nodes n).epoch) (S.nodes n).member
-  fresh : ∀ n, Fresh H (S.nodes n).epoch (S.nodes n).member.decided
+  fresh : ∀ n, Fresh (H.content (S.nodes n).epoch) (H.ended (S.nodes n).epoch) (S.nodes n).member.decided
   said : ∀ e n l, S.said e n l → Came H S.made e l
   plundered : ∀ e, S.plundered e → (∃ Q : Fin (H.committee e).n → Bool,
     (∀ v, Q v = true → H.Gone S e v) ∧ (H.committee e).f < count Q) ∧
       ∀ n, (S.nodes n).epoch = e → ¬ (S.nodes n).checked
 
 /-! ## Two that came by the rules -/
-
-/-- One that is at an end is past none, so no other in the epoch decided
-more. -/
-theorem end_last {made : B → Prop} {e : Epoch B} (W : World (H.content e) (H.loose e) made)
-    {m m' : Member B} (h : Held (H.content e) made m) (h' : Held (H.content e) made m')
-    (over : H.ended e m.subdags = true) (fresh : Fresh H e m'.decided) :
-    m'.decided <+: m.decided := by
-  rcases h.alike W h' with p | p
-  · by_cases eq : m.decided = m'.decided
-    · exact eq ▸ List.prefix_refl _
-    · have := fresh _ p eq
-      rw [← h.subdags, over] at this
-      cases this
-  · exact p
-
-theorem subdags_prefix {made made' : B → Prop} {e : Epoch B} {m m' : Member B}
-    (h : Held (H.content e) made m) (h' : Held (H.content e) made' m')
-    (p : m.decided <+: m'.decided) : m.subdags <+: m'.subdags := by
-  rw [h.subdags, h'.subdags]
-  exact subdagsOf_prefix p
 
 theorem same_end {made : Epoch B → B → Prop} {e : Epoch B}
     (W : World (H.content e) (H.loose e) (made e)) {l l' : Ledger B}
@@ -150,9 +172,9 @@ theorem same_end {made : Epoch B → B → Prop} {e : Epoch B}
     l.subdags = l'.subdags := by
   obtain ⟨m, h, f, rfl⟩ := t
   obtain ⟨m', h', f', rfl⟩ := t'
-  have p := end_last W h h' over f'
-  have p' := end_last W h' h over' f
-  exact (subdags_prefix h h' p').eq_of_length_le (subdags_prefix h' h p).length_le
+  have p := Fresh.end_last W h h' over f'
+  have p' := Fresh.end_last W h' h over' f
+  exact (h.prefix h' p').eq_of_length_le (h'.prefix h p).length_le
 
 /-- Of the ways of two nodes, one goes on from the other. -/
 theorem one_line (G : Sane H S) : ∀ {d e : Epoch B}, Way H S.made d → Way H S.made e →
@@ -192,15 +214,15 @@ theorem prefix_of_way (G : Sane H S) {n m : Node} (h : (S.nodes n).epoch <+: (S.
     rw [e] at hm
     have hn := G.held n
     rcases hn.alike (G.world _ (G.way n).few) hm with p | p
-    · exact .inl ((List.prefix_append_right_inj _).mpr (subdags_prefix hn hm p))
-    · exact .inr ((List.prefix_append_right_inj _).mpr (subdags_prefix hm hn p))
+    · exact .inl ((List.prefix_append_right_inj _).mpr (hn.prefix hm p))
+    · exact .inr ((List.prefix_append_right_inj _).mpr (hm.prefix hn p))
   | cons L M =>
     obtain ⟨o, l, ⟨m', h', _, rfl⟩, rfl⟩ := G.way m (S.nodes n).epoch L ⟨M, by simp [hM]⟩
-    have p := end_last (G.world _ (G.way n).few) h' (G.held n) o (G.fresh n)
+    have p := Fresh.end_last (G.world _ (G.way n).few) h' (G.held n) o (G.fresh n)
     refine .inl ?_
     simp only [Follower.ledger, ← hM, List.flatten_append, List.flatten_cons, List.append_assoc]
     exact (List.prefix_append_right_inj _).mpr
-      ((subdags_prefix (G.held n) h' p).trans (List.prefix_append _ _))
+      (((G.held n).prefix h' p).trans (List.prefix_append _ _))
 
 theorem Sane.alike (G : Sane H S) (n m : Node) :
     (S.nodes n).ledger <+: (S.nodes m).ledger ∨ (S.nodes m).ledger <+: (S.nodes n).ledger := by
@@ -274,7 +296,7 @@ theorem Sane.set [DecidableEq Node] (G : Sane H S) (n : Node) {w : Follower B}
     (on : (S.nodes n).epoch <+: w.epoch)
     (way : Way H S.made w.epoch)
     (held : Held (H.content w.epoch) (S.made w.epoch) w.member)
-    (fresh : Fresh H w.epoch w.member.decided)
+    (fresh : Fresh (H.content w.epoch) (H.ended w.epoch) w.member.decided)
     (checked : S.plundered w.epoch → ¬ w.checked) : Sane H (S.set n w) where
   world := G.world
   firsts := G.firsts
@@ -286,7 +308,13 @@ theorem Sane.set [DecidableEq Node] (G : Sane H S) (n : Node) {w : Follower B}
       · exact held
       · exact G.held m
     exact either _ (by simp only [Course.set]; split <;> simp)
-  fresh m := by simp only [Course.set]; split <;> first | exact fresh | exact G.fresh m
+  fresh m := by
+    have either : ∀ x, x = w ∨ x = S.nodes m →
+        Fresh (H.content x.epoch) (H.ended x.epoch) x.member.decided := by
+      rintro _ (rfl | rfl)
+      · exact fresh
+      · exact G.fresh m
+    exact either _ (by simp only [Course.set]; split <;> simp)
   said := G.said
   plundered e p := by
     obtain ⟨⟨Q, gone, many⟩, lapsed⟩ := G.plundered e p
@@ -298,24 +326,29 @@ theorem Sane.set [DecidableEq Node] (G : Sane H S) (n : Node) {w : Follower B}
       · rintro rfl; exact checked p
       · exact lapsed m
 
-theorem Fresh.skip {e : Epoch B} {made : B → Prop} {m : Member B}
-    (h : Held (H.content e) made m) (f : Fresh H e m.decided)
-    (lasts : H.ended e m.subdags = false) (d : Decision B) : Fresh H e (m.decided ++ [d]) := by
-  intro P hP ne
-  rcases List.prefix_concat_iff.mp hP with h' | h'
-  · exact absurd h' ne
-  · by_cases eq : P = m.decided
-    · rw [eq, ← h.subdags]; exact lasts
-    · exact f P h' eq
-
-theorem Fresh.does {e : Epoch B} {made there : B → Prop} {m m' : Member B}
-    (h : Held (H.content e) made m) (f : Fresh H e m.decided)
-    (lasts : H.ended e m.subdags = false) (does : Does (H.content e) there m m') :
-    Fresh H e m'.decided := by
+/-- A member takes in no block that a thief signed. -/
+theorem Sane.does (G : Sane H S) {n : Node} {m : Member B}
+    (does : Does (H.content (S.nodes n).epoch) (H.There S (S.nodes n)) (S.nodes n).member m) :
+    Does (H.content (S.nodes n).epoch) (S.made (S.nodes n).epoch) (S.nodes n).member m := by
   cases does with
-  | take | drop => exact f
-  | skip k next => exact f.skip h lasts _
-  | commit k b next => exact f.skip h lasts _
+  | take b had ok =>
+    refine .take b (had.2.resolve_right fun p => ?_) ok
+    exact (G.plundered _ p.1).2 n rfl had.1
+  | drop kept old => exact .drop kept old
+  | skip k next => exact .skip k next
+  | commit k b next => exact .commit k b next
+
+/-- What a quorum vouches for goes on from what a node that is behind it
+decided. -/
+theorem Sane.behind (G : Sane H S) {n : Node} {l : Ledger B}
+    (vouched : H.Vouched S (S.nodes n).epoch l)
+    (behind : (S.nodes n).member.subdags.length < l.subdags.length) :
+    (S.nodes n).member.decided <+: l.decided := by
+  obtain ⟨m, h, _, rfl⟩ := G.vouched (G.way n).few vouched
+  rcases (G.held n).alike (G.world _ (G.way n).few) h with p | p
+  · exact p
+  · have := (h.prefix (G.held n) p).length_le
+    omega
 
 theorem Step.sane [DecidableEq Node] (h : H.Step S T) (G : Sane H S) : Sane H T := by
   cases h with
@@ -329,15 +362,7 @@ theorem Step.sane [DecidableEq Node] (h : H.Step S T) (G : Sane H S) : Sane H T 
       simpa using (G.world e' few).make fun l => (honest l).2.2
     · simpa [eq] using G.world e' few
   | act n m lasts does =>
-    have does' : Does (H.content (S.nodes n).epoch) (S.made (S.nodes n).epoch)
-        (S.nodes n).member m := by
-      cases does with
-      | take b had ok =>
-        refine .take b (had.2.resolve_right fun p => ?_) ok
-        exact (G.plundered _ p.1).2 n rfl had.1
-      | drop kept old => exact .drop kept old
-      | skip k next => exact .skip k next
-      | commit k b next => exact .commit k b next
+    have does' := G.does does
     exact G.set n (List.prefix_refl _) (G.way n) (does'.held (G.held n))
       ((G.fresh n).does (G.held n) lasts does') fun p => (G.plundered _ p).2 n rfl
   | speak n =>
@@ -346,12 +371,8 @@ theorem Step.sane [DecidableEq Node] (h : H.Step S T) (G : Sane H S) : Sane H T 
     · exact ⟨_, G.held m, G.fresh m, rfl⟩
     · exact G.said e m l h
   | leap n l vouched behind =>
+    have p := G.behind vouched behind
     obtain ⟨m, h, f, rfl⟩ := G.vouched (G.way n).few vouched
-    have p : (S.nodes n).member.decided <+: m.decided := by
-      rcases (G.held n).alike (G.world _ (G.way n).few) h with p | p
-      · exact p
-      · have := (subdags_prefix h (G.held n) p).length_le
-        omega
     exact G.set n (List.prefix_refl _) (G.way n) ((G.held n).leap h ((G.held n).last_le h p)) f
       fun p => (G.plundered _ p).2 n rfl
   | enter n l vouched over =>
@@ -419,17 +440,15 @@ theorem Step.stands [DecidableEq Node] (h : H.Step S T) (G : Sane H S) (n : Node
   | make | speak | plunder => exact List.prefix_refl _
   | act m m' lasts does => exact set ((List.prefix_append_right_inj _).mpr does.grows.2)
   | leap m l vouched behind =>
+    have p := G.behind vouched behind
     obtain ⟨m', h, _, rfl⟩ := G.vouched (G.way m).few vouched
-    refine set ((List.prefix_append_right_inj _).mpr (?_ : _ <+: m'.subdags))
-    rcases (G.held m).alike (G.world _ (G.way m).few) h with p | p
-    · exact subdags_prefix (G.held m) h p
-    · have := (subdags_prefix h (G.held m) p).length_le
-      omega
+    have q : (S.nodes m).member.subdags <+: m'.subdags := (G.held m).prefix h p
+    exact set ((List.prefix_append_right_inj _).mpr q)
   | enter m l vouched over =>
     obtain ⟨m', h, _, rfl⟩ := G.vouched (G.way m).few vouched
     refine set ?_
-    have p := end_last (G.world _ (G.way m).few) h (G.held m) over (G.fresh m)
-    simpa [Follower.ledger, newborn] using subdags_prefix (G.held m) h p
+    have p := Fresh.end_last (G.world _ (G.way m).few) h (G.held m) over (G.fresh m)
+    simpa [Follower.ledger, newborn] using (G.held m).prefix h p
   | check | lapse => exact set (List.prefix_refl _)
 
 theorem Steps.stands [DecidableEq Node] (h : H.Steps S T) (G : Sane H S) (n : Node) :

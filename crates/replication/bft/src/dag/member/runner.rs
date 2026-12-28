@@ -12,7 +12,7 @@ use oleaph_storage::Version;
 
 use super::archive::{Archive, Offered, Word};
 use super::consents::Consents;
-use super::{Config, Event, Ran, Settling};
+use super::{Config, Ran, Settling};
 use crate::checkpoint::Height;
 use crate::committee::{Change, ChangeCertificate, Tenure, Vouchers};
 use crate::dag::sync::Taken;
@@ -24,6 +24,7 @@ use crate::rejection::Rejection;
 use crate::replica::Depot;
 use crate::replica::{self, Ledger, Outline, Rehearsed, Settled};
 use crate::vertex::Applied;
+use crate::vertex::Given;
 use crate::view::Time;
 
 /// What a height of the ledger runs.
@@ -263,10 +264,12 @@ pub(super) enum Went {
     /// On in its epoch, once it learns of these.
     On {
         /// The state the height left, if the member names it.
-        named: Option<(Naming, Outline)>,
-        /// What the height gave the member to tell it: a change to offer,
-        /// and a state it settled on.
-        told: Vec<Event>,
+        named: Option<Box<(Naming, Outline)>>,
+        /// The height whose state the member settled on.
+        saved: Option<Height>,
+        /// The change that a quorum consents to by now, for the member to
+        /// offer.
+        urges: Option<Given>,
         /// The tenures the member is to post a key for.
         renews: Vec<Tenure>,
     },
@@ -437,18 +440,17 @@ impl Runner {
         let mut saved = self.archive.learn(due.word.take(), &mut self.ledger)?;
         let ended = self.end(&due, &mut settled);
         due.load.dockets().for_each(Docket::forget);
-        let mut told = Vec::new();
         for (command, became) in due.load.commands.iter().zip(&settled) {
             if *became == Settled::Endorsed {
                 self.consents.note(&self.config, command.as_bytes());
             }
         }
-        let renews = if ended.is_none() {
-            told.extend(self.consents.urge(&self.config));
+        let (urges, renews) = if ended.is_none() {
             let span = self.ledger.shard().epoch();
-            self.consents.renew(&self.config, span)
+            let renews = self.consents.renew(&self.config, span);
+            (self.consents.urge(&self.config), renews)
         } else {
-            Vec::new()
+            (None, Vec::new())
         };
         let names = due.naming != Naming::Unnamed;
         if names || ended.is_some() {
@@ -459,7 +461,6 @@ impl Runner {
             saved = self.keep(due.base.as_ref(), ended.as_ref())?.or(saved);
         }
         let offered = saved.and_then(|_| self.archive.offered().cloned());
-        told.extend(saved.map(Event::Saved));
         let ran = due.load.commands.into_iter().zip(settled);
         let ran = ran.map(|(command, became)| Ran {
             command: command.as_bytes().to_vec(),
@@ -475,8 +476,9 @@ impl Runner {
         };
         let went = ended.map_or_else(
             || Went::On {
-                named: names.then(|| (due.naming, self.ledger.outline())),
-                told,
+                named: names.then(|| Box::new((due.naming, self.ledger.outline()))),
+                saved,
+                urges,
                 renews,
             },
             Went::Ended,

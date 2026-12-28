@@ -62,23 +62,22 @@ use crate::replica::{
 };
 use crate::view::{Epoch, Time};
 
-use self::ahead::Ahead;
 pub use self::apart::Applying;
 use self::apart::{Applier, Audience, Nobody, Until};
 use self::archive::{Archive, Offered, Word};
 pub use self::attesting::Attesting;
 pub use self::consents::Consent;
 use self::consents::Consents;
+use self::eras::{Ahead, Eras, Tracks};
 pub use self::eras::{Course, OWN_TURNS, Track};
-use self::eras::{Eras, Tracks};
 pub use self::holding::Holding;
 pub use self::keyring::{Keyring, Voter};
+use self::posts::Posts;
 pub use self::replica::{Foreseen, Host, Parting, Replica, Txn};
 use self::runner::{Due, Leap, Load, Naming, Reached, Runner, Went};
 pub use self::staying::CHECKED_FOR;
 use self::staying::Staying;
 
-mod ahead;
 mod apart;
 mod archive;
 mod attesting;
@@ -86,6 +85,7 @@ mod consents;
 mod eras;
 mod holding;
 mod keyring;
+mod posts;
 mod replica;
 mod runner;
 mod staying;
@@ -364,6 +364,9 @@ pub struct Member {
     said: Option<(Epoch, Presence)>,
     /// Whether its committee decides its epoch still.
     staying: Staying,
+    /// The orders by which its committee changes itself or its shard that
+    /// it offers until a height holds them.
+    posts: Posts,
     /// The keys it votes with, now and next.
     keyring: Keyring,
     /// How the epochs it sat in began.
@@ -480,6 +483,7 @@ impl Member {
             closing,
             said: None,
             staying: Staying::default(),
+            posts: Posts::default(),
             keyring,
             eras,
             tracks: Tracks::default(),
@@ -814,7 +818,8 @@ impl Member {
             }
             Told::Applied => self.collect(Until::Told, &mut done)?,
             Told::Expired(round) => self.tell(Event::Expired(round), &mut done)?,
-            Told::Given(commands) => self.tell(Event::Given(commands), &mut done)?,
+            Told::Given(commands) => self.given(commands, &mut done)?,
+            Told::Heard(from, Message::Post(order)) => self.hear(from, &order, &mut done)?,
             Told::Heard(from, Message::Blocks(blocks)) => {
                 self.take_in(vec![(from, Supply::Blocks(blocks))], &mut done)?;
             }
@@ -874,6 +879,25 @@ impl Member {
             Told::Heard(from, Message::Stays(stay)) => self.assured(from, &stay, &mut done)?,
         }
         Ok(done)
+    }
+
+    /// Learns of the `commands` its node gave it: to put them in its blocks,
+    /// and to offer those of the committee until a height holds them.
+    fn given(&mut self, commands: Vec<Laned>, done: &mut Done) -> oleaph_wal::Result<()> {
+        let offers = self.offers(commands.iter().filter_map(Laned::of_committee));
+        self.due.extend(offers);
+        self.tell(Event::Given(commands), done)
+    }
+
+    /// Learns of the `order` sent by `from`, its own, to offer it too until a
+    /// height holds it: not once its epoch ended.
+    fn hear(&mut self, from: NodeId, order: &[u8], done: &mut Done) -> oleaph_wal::Result<()> {
+        let posts = &mut self.posts;
+        let news = |consent: Consent<'_>| posts.hear(from, order, consent);
+        if self.closing.is_none() && self.holding.consent(news) {
+            self.tell(self.posts.offers(), done)?;
+        }
+        Ok(())
     }
 
     /// Learns `heard`, of a state that another holds, at `now`: asks for what
@@ -1235,6 +1259,7 @@ impl Member {
         }
         let consents = Consents::kept(haul.framed());
         self.holding.enter(self.config.clone(), consents);
+        let _held = self.holding.consent(|consent| self.posts.settle(consent));
         self.core.leap(base.clone());
         self.core.tick(now);
         self.journal.rebase(&self.core, &base)?;
@@ -1244,6 +1269,7 @@ impl Member {
         self.due.clear();
         self.due
             .push_back(Event::Applied(Attested::new(self.applied(), Applied::NONE)));
+        self.due.push_back(self.posts.offers());
         if let Some(trail) = &mut self.trail {
             trail.leap(state.height(), self.reached.time());
         }
@@ -1352,6 +1378,13 @@ impl Member {
             // Whoever knows better how the epoch ended says so.
             done.sends.extend(self.says());
             return Ok(done);
+        }
+        // What no height holds yet for want of a block of its own in time
+        // the others offer as well.
+        for order in self.posts.beat(self.config.node()) {
+            let others = self.others.iter();
+            let shown = others.map(|other| (*other, Message::Post(order.clone())));
+            done.sends.extend(shown);
         }
         // Starting is looking at all that waits: it names what lacks.
         let step = self.core.handle(Event::Start);
@@ -1578,18 +1611,19 @@ impl Member {
             done.settled.push(settling);
             self.reached = reached;
             self.offered = offered.or_else(|| self.offered.take());
-            let (named, told, renews) = match went {
+            let (named, saved, urges, renews) = match went {
                 Went::On {
                     named,
-                    told,
+                    saved,
+                    urges,
                     renews,
-                } => (named, told, renews),
+                } => (named, saved, urges, renews),
                 Went::Ended(change) => {
                     self.close(change, done).map_err(io::Error::other)?;
                     return Ok(Gathered::Ended);
                 }
             };
-            if let Some((naming, outline)) = named {
+            if let Some((naming, outline)) = named.map(|named| *named) {
                 self.transfer.applied(height, outline);
                 let latest = self.applied();
                 self.pinned = match naming {
@@ -1598,15 +1632,35 @@ impl Member {
                 };
                 events.push(Event::Applied(Attested::new(latest, self.pinned)));
             }
-            events.extend(told);
+            events.extend(saved.map(Event::Saved));
+            let mut given = Vec::from_iter(urges);
             for tenure in renews {
                 let next = self.keyring.renewal(&self.config, tenure)?;
                 let order = next.map(|next| Order::Next(next).encode());
-                let given = order.and_then(|order| Given::new(order).ok());
-                events.extend(given.map(Event::given));
+                given.extend(order.and_then(|order| Given::new(order).ok()));
+            }
+            events.extend(self.offers(&given));
+            events.extend(given.into_iter().map(Event::given));
+            let posts = &mut self.posts;
+            if !posts.is_empty() && self.holding.consent(|consent| posts.settle(consent)) {
+                events.push(posts.offers());
             }
         }
         Ok(Gathered::On(events))
+    }
+
+    /// What its consensus is to offer now that the member was `given` these
+    /// orders by which the committee changes itself or its shard, if that is
+    /// anything new.
+    fn offers<'given>(&mut self, given: impl IntoIterator<Item = &'given Given>) -> Option<Event> {
+        let mut given = given.into_iter().peekable();
+        let _any = given.peek()?;
+        let posts = &mut self.posts;
+        let learned = self.holding.consent(|consent| {
+            let new = given.filter(|given| posts.give(given, consent));
+            new.count()
+        });
+        (learned > 0).then(|| posts.offers())
     }
 
     /// How it names the state at each of the heights that `subdags`,
@@ -1676,6 +1730,7 @@ impl Member {
         done.succeeded = Some(epoch);
         self.due.clear();
         self.staying.enter();
+        self.posts = Posts::default();
         if seated {
             self.inquire(done)?;
             let said = Event::Applied(Attested::new(self.applied(), Applied::NONE));

@@ -161,6 +161,7 @@ impl Table {
             | Message::Sits(_)
             | Message::Asks(..)
             | Message::Stays(_)
+            | Message::Post(_)
             | Message::Succeeded(_)
             | Message::Awaits => {}
         }
@@ -558,6 +559,8 @@ fn a_message_reads_as_it_was_written() {
         Message::Sits(Epoch::new(u64::MAX)),
         Message::Asks(Epoch::new(u64::MAX), Nonce::new([7; Nonce::LEN])),
         Message::Stays(Box::new(stay)),
+        Message::Post(vec![5; 300]),
+        Message::Post(vec![5; Parcel::LIMIT]),
         Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3]))),
         Message::Awaits,
         Message::Blocks(blocks),
@@ -599,6 +602,11 @@ fn a_message_reads_as_it_was_written() {
         bytes.extend(vec![9; len]);
         assert!(Message::decode(&bytes).is_err(), "{len} bytes");
     }
+    // Nor is an order.
+    let mut long = Vec::new();
+    let order = Message::Post(vec![5; Parcel::LIMIT + 1]);
+    order.encode(&mut long).unwrap();
+    assert!(Message::decode(&long).is_err());
     // A burst at most.
     let most = u32::try_from(BURST).unwrap();
     let mut over = vec![1];

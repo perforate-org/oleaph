@@ -86,7 +86,7 @@ impl Command {
     }
 
     /// How many bytes it takes in a batch.
-    pub(super) fn framed(&self) -> usize {
+    pub(crate) fn framed(&self) -> usize {
         self.as_bytes().len().saturating_add(PREFIX)
     }
 }
