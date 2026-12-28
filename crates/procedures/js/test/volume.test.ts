@@ -3,14 +3,14 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
-import { db, defineVolume, Scope, t } from "../src/index.ts";
+import { db, defineVolume, t, TypedMap, wholeMap } from "../src/index.ts";
 import { trimmed } from "../src/pages.ts";
 import { testDb } from "../src/testing.ts";
 
 const PAGE = 4096;
 const volume = defineVolume("v");
 /** The volume's pages, as the database keeps them. */
-const pages = Scope.named("v").holding(0x13, t.u32, t.bytes);
+const pages = new TypedMap(volume.prefix, t.u32.key, t.bytes.value, new Uint8Array());
 
 beforeEach(() => testDb.clear());
 
@@ -55,6 +55,14 @@ test("a page keeps no zeros it ends in, and a page of zeros is not kept", () => 
       assert.deepEqual(trimmed(page), bytes(kept));
     }
   }
+});
+
+test("a page is kept as its bytes, whatever it begins with", () => {
+  volume.grow(0xc1);
+  // What a value that says its format begins with, in the page and in how many there are.
+  volume.write(0, Uint8Array.of(0xc1, 9));
+  const kept = db.range(wholeMap(t.raw, t.bytes), { gte: pages.prefix }).map(([, value]) => value);
+  assert.deepEqual(kept, [Uint8Array.of(0xc1), Uint8Array.of(0xc1, 9)]);
 });
 
 test("nothing is read or written out of bounds", () => {

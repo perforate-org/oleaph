@@ -91,6 +91,8 @@ In a `bft` space the charter says which callers are taken, not the last two opti
 | `--split-above <bytes>` | the size at which a shard splits (128 MiB) |
 | `--split-above-in-pages <bytes>` | the same for a shard that keeps its keys [in pages](#move-keys) (8 GiB) |
 | `--split-busier <writes>,<reads>` | the requests a second above which a shard splits (5000 and 20000) |
+| `--lost-after <seconds>` | how long a node may be silent before [others take its replicas over](cluster.md#where-replicas-are) (1800) |
+| `--keep-free <percent>` | how much of its disk the node keeps free: it takes in no replica that would leave less (20) |
 | `--room <GiB>` | disk space to offer for the pieces of [large files](storage.md) |
 | `--place <region>/<data center>` | where the node stands |
 | `--archive <archive>` | sends what is committed to an [archive](backup.md). `--archive-days <n>` says how far it goes back (7) |
@@ -139,6 +141,7 @@ shard. Ranges of keys are written `<start>..<end>`, or `<start>..` for all that 
 | `status` | shows the role, the leader and the log of each replica here |
 | `members` | lists the voters and learners of each shard |
 | `add <id> <addr> <key>`, `promote <id>`, `remove <id>` | [change the nodes](cluster.md#add-and-remove-nodes) of the cluster |
+| `drain <id>`, `undrain <id>` | [moves every shard off a node](cluster.md#add-and-remove-nodes) before it is removed, or lets it hold shards again |
 | `lead <shard> <id>` | has the leader of a shard, on this node, hand its lead to another voter |
 | `gateways` | lists where each node serves Redis clients |
 | `rooms`, `dismiss <id>` | show and give up the nodes that keep [pieces of files](storage.md) |
