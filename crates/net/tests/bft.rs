@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use oleaph_bft::dag::{Config, Keyring, Member, Voter};
@@ -682,6 +682,30 @@ async fn waits() {
         panic!("{told:?}");
     };
     assert_eq!(why, Abort::Uninstalled, "it reads there");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_that_is_removed_ends_once_nobody_holds_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nodes = committee(&dir);
+    let Node {
+        replica,
+        replicas,
+        server: _server,
+        born: _born,
+        _store,
+    } = nodes.remove(&1).unwrap();
+    let left = replicas.remove(SHARD).unwrap();
+    assert!(replicas.get(SHARD).is_none(), "served no more");
+    assert!(replicas.remove(SHARD).is_none(), "nor removed again");
+    assert!(Weak::ptr_eq(&left, &Arc::downgrade(&replica)), "that one");
+    drop(replica);
+    let ended = async {
+        while left.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(TEST_TIMEOUT, ended).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
