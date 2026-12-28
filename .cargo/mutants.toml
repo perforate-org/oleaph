@@ -365,6 +365,9 @@ exclude_re = [
     # timeout, not a failure.
     "replace Chain::step -> Result<\\(\\), TreeError> with Ok",
     "replace >= with < in Payload::splice",
+    # A node whose other edges are not for whoever asks to remove is thinned of
+    # none of them forever: a timeout, not a failure.
+    "replace match guard thinned.is_none\\(\\) with false in Queries",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
