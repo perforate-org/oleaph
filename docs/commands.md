@@ -10,7 +10,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph run` | runs a node: see [below](#options-of-oleaph-run) and [Running a cluster](cluster.md) |
 | `oleaph key <dir>` | prints the public key of a node or client, and makes its secret if there is none. `--caller` prints its principal, `--caller-key` the key behind that, `--enrolment` and `--vote` the keys for [committees](bft.md) |
 | `oleaph client` | runs reads and writes as one transaction ([Clients](cluster.md#clients)) |
-| `oleaph apps` | installs and changes [apps](apps.md#install-an-app) from another machine |
+| `oleaph apps` | installs and changes [apps](apps.md#install-an-app) from another machine, and says with `daemons` which [daemons](daemons.md#apps-of-a-bft-space) a `bft` space lets in |
 | `oleaph deploy` | puts [an app and its files](apps.md#deploy-a-site) in place |
 | `oleaph link <app>` | has [the CI jobs of a repository](apps.md#link-a-repository) deploy an app from then on |
 | `oleaph daemon` | runs [a program that stays up](daemons.md) |
