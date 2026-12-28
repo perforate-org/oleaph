@@ -21,7 +21,8 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::charter::Committees;
 use crate::chores::archive::Archiving;
 use crate::client::chunks::Chunks;
-use crate::client::{copies, watch};
+use crate::client::keeping::copies;
+use crate::client::watch;
 
 /// How long a scraper may take to send its request and read the page.
 const PATIENCE: Duration = Duration::from_secs(5);

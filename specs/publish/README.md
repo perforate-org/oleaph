@@ -12,8 +12,9 @@ of a space register jobs as publishers of an app, each with a right:
 | `candidate` | put a version next to the live one, for a controller to make live |
 | `live` | make a version live, or put a candidate |
 
-The design comes before the code. So far `crates/crypto/jobs` reads the tokens and says which jobs
-may publish an app. The ledger does not take them yet. The model is [`publish.qnt`](publish.qnt).
+`crates/crypto/jobs` reads the tokens and says which jobs may publish an app. For `cft` spaces the
+meta shard takes them (`crates/meta/src/apps/publications.rs`). The ledger of a `bft` shard does not
+yet: for it, the design comes before the code. The model is [`publish.qnt`](publish.qnt).
 
 ## How it works
 

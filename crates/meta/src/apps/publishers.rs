@@ -13,16 +13,17 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io;
 use std::ops::Bound;
 use std::str::FromStr;
 
-use oleaph_codec::DecodeError;
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_jobs::{Publisher, PublisherId};
 use oleaph_shard::SpaceId;
 use oleaph_storage::AppName;
 
-use crate::Result;
+use crate::{Result, Space, SpaceName};
 
 /// The prefix of every publisher's key.
 const PUBLISHERS: &[u8] = b"publishers/";
@@ -195,6 +196,20 @@ pub(crate) fn record(
     Ok(Entry::Made)
 }
 
+/// The publisher `id` that `txn` reads of `space`, if it is one.
+pub(crate) fn one(
+    txn: &mut impl Transaction,
+    space: SpaceId,
+    id: PublisherId,
+) -> Result<Option<Enrolment>> {
+    let Some(record) = txn.get(&publisher_key(space, id))? else {
+        return Ok(None);
+    };
+    let enrolment = std::str::from_utf8(&record).ok();
+    let enrolment = enrolment.and_then(|text| text.parse().ok());
+    Ok(Some(enrolment.ok_or(DecodeError::Invalid)?))
+}
+
 /// The publishers `txn` reads of `space`.
 pub(crate) fn read(txn: &mut impl Transaction, space: SpaceId) -> Result<Publishers> {
     let prefix = space_key(space);
@@ -229,6 +244,79 @@ fn space_key(space: SpaceId) -> Vec<u8> {
 /// The key of the publisher `id` of the space `space`.
 fn publisher_key(space: SpaceId, id: PublisherId) -> Vec<u8> {
     [space_key(space).as_slice(), id.as_bytes()].concat()
+}
+
+/// What [`enrol`](crate::client::enrol) did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Enrolled {
+    /// These are the space's publishers from now on.
+    Enrolled(Space, Publishers),
+    /// Another publisher of the space has the number. Nothing changed.
+    Taken(Space),
+    /// Whoever asked is no controller of the space. Nothing changed.
+    Uncontrolled(Space),
+    /// A Byzantine fault tolerant space's publishers are not recorded here.
+    /// Nothing changed.
+    Unrecorded(Space),
+    /// There is no space of this name. Nothing changed.
+    Unknown(SpaceName),
+}
+
+const ENROLLED: u8 = 1;
+const TAKEN: u8 = 2;
+const UNKNOWN: u8 = 3;
+const UNRECORDED: u8 = 4;
+const UNCONTROLLED: u8 = 5;
+
+impl Enrolled {
+    /// Appends
+    ///
+    /// ```text
+    /// 1 enrolled bytes(space) bytes(publishers) | 2 taken bytes(space)
+    /// 3 unknown bytes(name) | 4 unrecorded bytes(space)
+    /// 5 uncontrolled bytes(space)
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When it is too long for its length to be written.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let (tag, space) = match self {
+            Self::Unknown(name) => {
+                out.push(UNKNOWN);
+                return put_bytes(out, name.as_str().as_bytes());
+            }
+            Self::Enrolled(space, _) => (ENROLLED, space),
+            Self::Taken(space) => (TAKEN, space),
+            Self::Unrecorded(space) => (UNRECORDED, space),
+            Self::Uncontrolled(space) => (UNCONTROLLED, space),
+        };
+        out.push(tag);
+        let mut encoded = Vec::new();
+        space.encode(&mut encoded)?;
+        put_bytes(out, &encoded)?;
+        if let Self::Enrolled(_, publishers) = self {
+            put_bytes(out, publishers.to_string().as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Enrolled::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
+        let tag: u8 = reader.read()?;
+        if tag == UNKNOWN {
+            return Ok(Self::Unknown(SpaceName::from_bytes(reader.bytes()?)?));
+        }
+        let space = Space::decode(reader.bytes()?)?;
+        Ok(match tag {
+            ENROLLED => Self::Enrolled(space, super::spelled(reader.bytes()?)?),
+            TAKEN => Self::Taken(space),
+            UNRECORDED => Self::Unrecorded(space),
+            UNCONTROLLED => Self::Uncontrolled(space),
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
 }
 
 #[cfg(test)]

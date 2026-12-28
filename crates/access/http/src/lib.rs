@@ -245,6 +245,9 @@
 //! running what it holds as a page of the origin (`nosniff`, a sandbox).
 //! No voucher answers `401`, one that does not let the request `403`.
 //!
+//! A server may take versions of apps too, as CI jobs put them
+//! ([`Apps::publish`]).
+//!
 //! Each `key` and `arg` may repeat, and is percent-decoded into bytes
 //! (`+` stays `+`). A body that is not empty is the last argument. `GET`
 //! is a query: the call may only read, so a node that leads the shard
@@ -320,6 +323,7 @@ mod socket;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -331,6 +335,7 @@ use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
 use oleaph_client::Error;
 use oleaph_client::{Answered, Faced, Hit, Quality, Search};
+use oleaph_coding::Taking;
 use oleaph_crypto::{Principal, Trust};
 use oleaph_edge::Entrance;
 use oleaph_query::Unanswered;
@@ -420,6 +425,10 @@ impl fmt::Display for Door {
         })
     }
 }
+
+/// What came of a request that a server hands to another: the response, or
+/// the request, handed back.
+pub type Handed = ControlFlow<Response<Full<Bytes>>, Request<Incoming>>;
 
 /// The spaces and the calls of their apps a server reaches.
 pub trait Apps: Send + Sync + 'static {
@@ -531,6 +540,13 @@ pub trait Apps: Send + Sync + 'static {
         quality: Quality,
     ) -> impl Future<Output = Result<Answered, Error>> + Send;
 
+    /// The response to `request`, which is not to the origin of an app, if
+    /// it asks to put a version of one: it is handed back unless the server
+    /// says otherwise.
+    fn publish(&self, request: Request<Incoming>) -> impl Future<Output = Handed> + Send {
+        std::future::ready(ControlFlow::Continue(request))
+    }
+
     /// Whether anyone who reaches the server may read `space` as
     /// `door` lets them, which changes none of it. By queries they see what
     /// they were granted of its graph, or all of it where nobody ever granted
@@ -568,7 +584,11 @@ pub async fn serve_with<A: Apps>(
         pages: Arc::new(Pages::new(keeping)),
         domains: Arc::default(),
     };
-    let answered = move |request| answer((Arc::clone(&apps), kept.clone()), request);
+    let answered = move |request: Request<Incoming>| {
+        let taking = Taking::of(request.headers());
+        let answer = answer((Arc::clone(&apps), kept.clone()), request);
+        async move { Ok(taking.sent(answer.await?).await) }
+    };
     entrance.each(answered).await;
 }
 
@@ -588,11 +608,16 @@ async fn answer<A: Apps>(
     let hosted = apps
         .hosting()
         .and_then(|hosting| hosting.hosted(request.uri(), request.headers()));
+    let of_app = hosted.is_some();
     let tries = hosted.is_some_and(|(_, shown)| shown.edition().is_some());
     let refused = tries.then(|| Answer::unwritten(request.method()));
     let mut response = match refused.flatten() {
         Some(refused) => refused.into_response(),
-        None => answered((apps, kept), request).await?,
+        None if of_app => answered((apps, kept), request).await?,
+        None => match apps.publish(request).await {
+            ControlFlow::Break(published) => published,
+            ControlFlow::Continue(request) => answered((apps, kept), request).await?,
+        },
     };
     if tries {
         // What is tried is for whoever is told of it.
