@@ -17,6 +17,23 @@ const ON_ITS_WAY = 150_000;
 /** The headers that say how a request is signed, which its signature does not cover. */
 const OURS = ["oleaph-chain", "oleaph-signature", "oleaph-expiry", "oleaph-headers"];
 
+/**
+ * The cookie, and the header, that tell which version of an app a browser
+ * gets, while some people get another one before everybody does.
+ */
+const PERSON = "oleaph-person";
+
+/** The name that the page's cookie of [`PERSON`] holds, for a request to `url`. */
+function personAt(url: URL): string | undefined {
+  // Elsewhere the browser may have another name, which no script can read.
+  if (globalThis.location?.origin !== url.origin) {
+    return undefined;
+  }
+  const cookies = globalThis.document?.cookie.split("; ") ?? [];
+  const named = cookies.find((cookie) => cookie.startsWith(`${PERSON}=`));
+  return named?.slice(PERSON.length + 1);
+}
+
 /** The methods whose requests change nothing, so that each may be answered twice. */
 const READS = ["GET", "HEAD", "QUERY"];
 
@@ -154,6 +171,9 @@ export class Signer {
    * query and body, and each header a script can set, which are those an app
    * on a Byzantine fault tolerant space is shown.
    *
+   * While the page's app gives some people another version, it says which one
+   * the page is of, so that both are answered by the same.
+   *
    * It is taken once, within a few minutes. One that may change something
    * gets an `idempotency-key` unless it has one: two requests alike, signed
    * in the same millisecond, would be taken for one.
@@ -167,8 +187,14 @@ export class Signer {
     if (!READS.includes(method) && !headers.has("idempotency-key")) {
       headers.set("idempotency-key", crypto.randomUUID());
     }
+    const url = new URL(unsigned.url);
+    const person = personAt(url);
+    if (person && !headers.has(PERSON)) {
+      // A shard that believes no server does not take a cookie for it.
+      headers.set(PERSON, person);
+    }
     const covered = [...headers];
-    const line = await signedLineOf(new URL(unsigned.url));
+    const line = await signedLineOf(url);
     const [expiry, signature] = await this.sign({ method, line, headers: covered, body });
     headers.set("oleaph-chain", base64url(this.#speaking.chain));
     headers.set("oleaph-signature", base64url(signature));

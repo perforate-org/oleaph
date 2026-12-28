@@ -4,7 +4,7 @@ use proptest::prelude::*;
 
 use super::{
     AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant,
-    Grants, Heap, Install, Limits, Manifest, Packed, ReadFuel, Searchable, Sizes, Writers,
+    Grants, Heap, Install, Limits, Manifest, Packed, ReadFuel, Searchable, Sizes, Steer, Writers,
     is_label,
 };
 
@@ -107,6 +107,23 @@ fn installs() -> impl Strategy<Value = Install> {
             app,
             digest: Digest::new(digest),
         }),
+        (names(), steers()).prop_map(|(app, steer)| Install::Steer { app, steer }),
+    ]
+}
+
+/// What a controller says of a version on its way.
+fn steers() -> impl Strategy<Value = Steer> {
+    let begin = (any::<u64>(), any::<[u8; 20]>()).prop_map(|(turn, digest)| Steer::Begin {
+        turn,
+        digest: Digest::new(digest),
+        plan: "shadow 1m, 5% 10m, 50% 1h".parse().unwrap(),
+    });
+    prop_oneof![
+        begin,
+        (any::<u64>(), any::<u8>()).prop_map(|(turn, nth)| Steer::Next { turn, nth }),
+        any::<u64>().prop_map(Steer::Hold),
+        any::<u64>().prop_map(Steer::Resume),
+        any::<u64>().prop_map(Steer::Stop),
     ]
 }
 

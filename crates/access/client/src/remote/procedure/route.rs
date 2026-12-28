@@ -9,6 +9,7 @@
 //! ```
 
 use std::io;
+use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{Access, AppName, Call};
@@ -214,8 +215,7 @@ pub(in crate::remote) fn put_named(
 pub(in crate::remote) fn read_named(
     reader: &mut Reader<'_>,
 ) -> Result<(AppName, String), DecodeError> {
-    let app = utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)?;
-    Ok((app, utf8(reader)?))
+    Ok((spelled(reader)?, utf8(reader)?))
 }
 
 /// Writes how many of `parts` there are, then each length prefixed.
@@ -241,6 +241,11 @@ pub(in crate::remote) fn read_all<T>(
 /// Length-prefixed bytes that are UTF-8.
 pub(in crate::remote) fn utf8(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
     text(reader.bytes()?)
+}
+
+/// Reads what is written as length prefixed text off the front of `reader`.
+pub(in crate::remote) fn spelled<T: FromStr>(reader: &mut Reader<'_>) -> Result<T, DecodeError> {
+    utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
 }
 
 /// `bytes` as UTF-8.

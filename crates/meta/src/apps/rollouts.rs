@@ -521,7 +521,7 @@ pub(crate) fn advance(
 /// Whether the time of the step that a version is at is over at `now`, and it
 /// goes on by itself.
 fn is_over(underway: &Underway, now: Deadline) -> bool {
-    underway.left(now).is_some_and(|left| left.is_zero())
+    underway.over().is_some_and(|over| over <= now)
 }
 
 /// The apps of the spaces that `kv`, the state of the meta shard, records with

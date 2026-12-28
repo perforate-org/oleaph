@@ -28,6 +28,13 @@ impl Person {
         Self(person)
     }
 
+    /// The person that `name` tells, as someone says it who may leave it
+    /// empty: nobody then.
+    #[must_use]
+    pub fn told(name: &[u8]) -> Option<Self> {
+        (!name.is_empty()).then(|| Self::named(name))
+    }
+
     /// The person's number, below [`Share::EVERYBODY`], in the rollout of `turn`.
     pub(crate) fn number(self, turn: u64) -> u16 {
         let mut drawn = [0; 8];

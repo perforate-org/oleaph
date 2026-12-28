@@ -5,6 +5,7 @@
 //! query = u64(at) u64(now) bytes(command)
 //! face  = (0 procedures | 1 handler) digest bodies
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
+//! rolled = 0 none | 1 rollout
 //! ```
 
 use std::io;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
+use oleaph_rollout::Rollout;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions, Face,
@@ -19,11 +21,14 @@ use oleaph_storage::{
 };
 
 use super::{answering, held_apart};
-use crate::remote::procedure::utf8;
-use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
+use crate::remote::procedure::spelled;
+use crate::remote::{FACED, QUERY, READIED, READINESS, ROLLED, Reply, failed};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
+
+const NONE: u8 = 0;
+const SOME: u8 = 1;
 
 const UNTOLD: u8 = 0;
 const PREPARING: u8 = 1;
@@ -180,10 +185,13 @@ impl Query {
         let (reply, _nothing, asked, stopped) = ran.into_parts();
         Ok(Ok(match stopped {
             Some(abort) => Some(Outcome::Aborted(abort)),
-            None if asked.is_empty() => Some(Outcome::Called {
-                at: Stamp::new(self.at, now),
-                reply,
-            }),
+            None if asked.is_empty() => {
+                kv.answered(call, &reply, now);
+                Some(Outcome::Called {
+                    at: Stamp::new(self.at, now),
+                    reply,
+                })
+            }
             None => None,
         }))
     }
@@ -236,7 +244,7 @@ pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName)
 /// Reads the name of an app and the version of it, as [`Shown`] spells
 /// them.
 pub(in crate::remote) fn read_shown(reader: &mut Reader<'_>) -> Result<Shown, DecodeError> {
-    utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
+    spelled(reader)
 }
 
 /// Appends the `digest` of an app's body and how it is `faced`, tagged.
@@ -262,6 +270,30 @@ pub(in crate::remote) fn put_asked(out: &mut Vec<u8>, digest: Digest) {
 pub(in crate::remote) fn put_editions(out: &mut Vec<u8>, tag: u8, editions: &Editions) {
     out.push(tag);
     editions.encode(out);
+}
+
+/// Appends how far the last version of an app is that some people got first,
+/// if it had one, tagged.
+pub(in crate::remote) fn put_rollout(out: &mut Vec<u8>, rollout: Option<&Rollout>) {
+    out.push(ROLLED);
+    match rollout {
+        None => out.push(NONE),
+        Some(rollout) => {
+            out.push(SOME);
+            rollout.encode(out);
+        }
+    }
+}
+
+/// Reads what [`put_rollout`] wrote past its tag.
+pub(in crate::remote) fn read_rollout(
+    reader: &mut Reader<'_>,
+) -> Result<Option<Box<Rollout>>, DecodeError> {
+    match reader.read::<u8>()? {
+        NONE => Ok(None),
+        SOME => Ok(Some(Box::new(Rollout::decode(reader)?))),
+        other => Err(DecodeError::Tag(other)),
+    }
 }
 
 /// Appends how ready an app's body is, tagged.

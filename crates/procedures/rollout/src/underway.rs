@@ -123,8 +123,7 @@ impl Underway {
 
     /// How long its step has left at `now`: nothing, once its time is over.
     /// `None` for one that is held.
-    #[must_use]
-    pub fn left(&self, now: Deadline) -> Option<Duration> {
+    fn left(&self, now: Deadline) -> Option<Duration> {
         self.over().map(|over| over.since(now))
     }
 

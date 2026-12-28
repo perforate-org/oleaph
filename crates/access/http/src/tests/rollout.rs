@@ -46,7 +46,7 @@ fn person(apps: &Echo) -> Person {
 fn given(response: &str) -> Option<&str> {
     let (_, name) = response.split_once("set-cookie: oleaph-person=")?;
     let (name, says) = name.split_once(';')?;
-    assert!(says.starts_with(" Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax\r\n"));
+    assert!(says.starts_with(" Path=/; Max-Age=2592000; SameSite=Lax\r\n"));
     Some(name)
 }
 
@@ -109,15 +109,33 @@ async fn a_request_says_whom_it_is_of() {
 }
 
 #[tokio::test]
-async fn where_only_the_caller_is_believed_no_call_says_whom_it_is_of() {
+async fn where_only_the_caller_is_believed_a_signature_says_whom_a_call_is_of() {
     let apps = Arc::new(Echo::default());
     apps.witness.set(Witness::Caller).unwrap();
     let _some = widen(&apps, "site", "50%");
     let ann = headers(&[(COOKIE, "oleaph-person=ann")]);
+    let bob = headers(&[(HeaderName::from_static(PERSON), "bob")]);
+    let (signer, principal) = signer_of(1);
     for target in ["/games/site/notes", "/games/shop/buy"] {
-        let told = exchange(&apps, &request_with("POST", target, "", &ann)).await;
-        assert_eq!(given(&told), None);
-        assert_ne!(person(&apps), Person::named(b"ann"), "{target}");
+        let unsigned = exchange(&apps, &request_with("POST", target, "", &ann)).await;
+        assert_eq!(given(&unsigned), None);
+        assert_eq!(person(&apps), Person::named(b"ann"), "{target}");
+        let none = HeaderMap::new();
+        for (covered, beside, whom) in [
+            (&none, &ann, principal.as_bytes()),
+            (&none, &bob, principal.as_bytes()),
+            (&bob, &bob, b"bob"),
+        ] {
+            let asked = (&Method::POST, "x", target);
+            let mut headers = signer.covering(covered, asked, b"", soon()).unwrap();
+            headers.extend(beside.clone());
+            let _answer = exchange(&apps, &request_with("POST", target, "", &headers)).await;
+            assert_eq!(
+                person(&apps),
+                Person::named(whom),
+                "{target} {covered:?} {beside:?}"
+            );
+        }
     }
 }
 

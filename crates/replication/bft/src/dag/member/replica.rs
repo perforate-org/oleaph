@@ -18,6 +18,7 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
+use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fielded, Finished, KeyValue,
@@ -47,8 +48,8 @@ use crate::order::{SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
-    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Report, Rollout, Settled,
-    Terms, Turn, Unbrought, Unlisted, given, moment as clocked, statement,
+    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Report, Settled, Terms,
+    Turn, Unbrought, Unlisted, given, moment as clocked, statement,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};

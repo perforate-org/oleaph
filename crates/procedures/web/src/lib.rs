@@ -8,8 +8,8 @@
 
 use oleaph_crypto::Trust;
 use oleaph_storage::{
-    Access, AppName, Call, Caller, Clock, Deadline, Error, Face, Forged, Header, Incoming, Shown,
-    SignedRequest,
+    Access, AppName, Call, Caller, Clock, Deadline, Error, Face, Forged, Header, Incoming, Person,
+    Shown, SignedRequest,
 };
 
 /// The header that tells an app's handler where the node mounts it.
@@ -220,12 +220,20 @@ pub fn called_by(request: &SignedRequest, body: &[u8], call: Call) -> Result<Cal
     })
 }
 
+/// The cookie, and the header, that tell whoever makes a request from others.
+///
+/// The header is for a client that keeps no cookies, and goes first. Both may
+/// hold anything, and prove nothing: they only choose among the versions of an
+/// app that people get.
+pub const PERSON: &str = "oleaph-person";
+
 /// The call that `request` with `body` asks for of `shown`, which meets the
 /// web as `face`, on the space called `space`.
 ///
 /// It is as [`called_by`] the request's caller, and carries the request as
 /// its proof. An app's handler is told only of the headers the signature
-/// covers, and of the host.
+/// covers, and of the host. The call is of whom [`PERSON`] names, if it covers
+/// that header, or else of the caller.
 ///
 /// # Errors
 ///
@@ -239,18 +247,21 @@ pub fn proven(
 ) -> Result<Call, Unasked> {
     let (method, host, target, headers) = request.parts();
     let mounted = mounted(&request, (space, shown)).ok_or(Unasked::Unnamed)?;
+    let said = headers.iter().find(|(name, _)| **name == *PERSON);
+    let person = said.and_then(|(_, name)| Person::told(name));
     let call = if face == Face::Handler {
         let host = ("host".into(), host.as_bytes().to_vec());
         let told = headers.iter().cloned().chain([host]);
         mounted.visit(shown.clone(), method, told, body.to_vec())?
     } else {
-        let (named, call) = asked(method, target, body.to_vec())?;
-        if named != space || call.shown().as_ref() != Some(shown) {
+        let (to, call) = asked(method, target, body.to_vec())?;
+        if to != space || call.shown().as_ref() != Some(shown) {
             return Err(Unasked::Unnamed);
         }
         call
     };
-    let call = called_by(&request, body, call).map_err(|_| Unasked::Malformed)?;
+    let call = called_by(&request, body, call.of_person(person));
+    let call = call.map_err(|_| Unasked::Malformed)?;
     Ok(call.proven(request))
 }
 

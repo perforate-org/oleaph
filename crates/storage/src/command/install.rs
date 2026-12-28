@@ -537,6 +537,12 @@ const ERASURE: u8 = 19;
 /// The tag of [`Install::Steer`].
 const STEER: u8 = 20;
 
+/// Appends `tag | app`, which what is about one app begins with.
+fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
+    out.push(tag);
+    app.encode(out)
+}
+
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
@@ -561,17 +567,14 @@ impl Install {
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::App { app, body } => {
-                out.push(APP);
-                app.encode(out)?;
+                put_app(out, APP, app)?;
                 put_bytes(out, body).map_err(Error::too_large)?;
             }
             Self::Removal(app) => {
-                out.push(REMOVAL);
-                app.encode(out)?;
+                put_app(out, REMOVAL, app)?;
             }
             Self::Erasure(app) => {
-                out.push(ERASURE);
-                app.encode(out)?;
+                put_app(out, ERASURE, app)?;
             }
             Self::Writers(writers) => {
                 out.push(WRITERS);
@@ -602,18 +605,15 @@ impl Install {
                 searchable.encode(out);
             }
             Self::Grants { app, grants } => {
-                out.push(GRANTS);
-                app.encode(out)?;
+                put_app(out, GRANTS, app)?;
                 grants.encode(out)?;
             }
             Self::Curb { app, curb } => {
-                out.push(CURB);
-                app.encode(out)?;
+                put_app(out, CURB, app)?;
                 curb.encode(out);
             }
             Self::Limits { app, limits } => {
-                out.push(LIMITS);
-                app.encode(out)?;
+                put_app(out, LIMITS, app)?;
                 limits.encode(out);
             }
             Self::Sizes(sizes) => {
@@ -629,8 +629,7 @@ impl Install {
                 debut,
                 manifest,
             } => {
-                out.push(ASSEMBLY);
-                app.encode(out)?;
+                put_app(out, ASSEMBLY, app)?;
                 debut.encode(out);
                 manifest.encode(out)?;
             }
@@ -639,23 +638,19 @@ impl Install {
                 manifest.encode(out)?;
             }
             Self::Versions { app, editions } => {
-                out.push(VERSIONS);
-                app.encode(out)?;
+                put_app(out, VERSIONS, app)?;
                 editions.encode(out);
             }
             Self::Trial { app, body } => {
-                out.push(TRIAL);
-                app.encode(out)?;
+                put_app(out, TRIAL, app)?;
                 put_bytes(out, body).map_err(Error::too_large)?;
             }
             Self::Switch { app, digest } => {
-                out.push(SWITCH);
-                app.encode(out)?;
+                put_app(out, SWITCH, app)?;
                 digest.encode(out);
             }
             Self::Steer { app, steer } => {
-                out.push(STEER);
-                app.encode(out)?;
+                put_app(out, STEER, app)?;
                 steer.encode(out);
             }
         }

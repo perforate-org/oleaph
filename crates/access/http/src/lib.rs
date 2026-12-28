@@ -66,7 +66,9 @@
 //! the two each time. They are told apart by the cookie [`PERSON`], which a
 //! browser without one is given then, or by the header of that name, for a
 //! client that keeps no cookies, or else by the principal who signed the
-//! request. The two versions' pages are kept apart.
+//! request. Where only the caller is believed ([`Witness::Caller`]), a signed
+//! request is told by the header alone, if the signature covers it, or else by
+//! its principal. The two versions' pages are kept apart.
 //!
 //! Such a server may serve apps at domains of their owners' own too
 //! ([`Apps::texts`]). The domain names its app, `<app>.<space>`, in the
@@ -368,7 +370,8 @@ use crate::signed::Signing;
 use crate::socket::Opening;
 
 pub use answer::{EARLIER, PACKED, POINTER};
-pub use asked::{Hosting, LISTED, Names, NotHosting, PERSON};
+pub use asked::{Hosting, LISTED, Names, NotHosting};
+pub use oleaph_web::PERSON;
 pub use outcall::{Sender, Unmade, is_public};
 pub use pages::{Viewed, Views};
 pub use signed::{Forged, Signer, Witness, caller};
@@ -491,8 +494,12 @@ pub trait Apps: Send + Sync + 'static {
 
     /// The version of `app` that some people get on `space` before everybody
     /// does, as far as the server knows: none, unless it learns otherwise.
-    fn candidate(&self, _space: SpaceId, _app: &AppName) -> Option<Candidate> {
-        None
+    fn candidate(
+        &self,
+        _space: SpaceId,
+        _app: &AppName,
+    ) -> impl Future<Output = Option<Candidate>> + Send {
+        std::future::ready(None)
     }
 
     /// The versions of `app` that `space` keeps: the one it runs, one that
@@ -809,7 +816,7 @@ async fn called(
         Asked::Call { space, call } => match apps.space(&space).await {
             Some(id) => {
                 let on = (space.as_str(), Face::Procedures);
-                let call = call.of_person(asked::person(apps, id, headers));
+                let call = call.of_person(asked::person(headers));
                 let call = match signing {
                     Some(signing) => signing.sign(call, on, apps.witness(id)),
                     None => Ok(call),

@@ -14,17 +14,10 @@ use hyper::header::{CACHE_CONTROL, COOKIE, HeaderValue, SET_COOKIE};
 use oleaph_crypto::Principal;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Edition, Person};
-use oleaph_web::cookies;
+use oleaph_web::{PERSON, cookies};
 
 use crate::Apps;
 use crate::signed::Witness;
-
-/// The cookie, and the header, that tell whoever makes a request from others.
-///
-/// The header is for a client that keeps no cookies, and goes first. Both may
-/// hold anything, and prove nothing: they only choose among the versions of an
-/// app that people get.
-pub const PERSON: &str = "oleaph-person";
 
 /// How long a browser keeps its name, in seconds: 30 days, for a version that
 /// is held for a while.
@@ -40,17 +33,19 @@ pub(crate) struct Visitor {
 impl Visitor {
     /// Whoever sent `headers` to `app` of `space`, signed by `signer` if
     /// anyone, and the name they are given if they had none.
-    pub(crate) fn of(
+    pub(crate) async fn of(
         apps: &impl Apps,
         (space, app): (SpaceId, &AppName),
         headers: &HeaderMap,
         signer: Option<&Principal>,
     ) -> (Self, Option<Greeting>) {
-        if apps.witness(space) != Witness::Node {
-            return (Self::default(), None);
-        }
-        let told = person(apps, space, headers);
-        let Some(candidate) = apps.candidate(space, app) else {
+        let told = match (signer, apps.witness(space)) {
+            // A shard there takes it from what they signed, which is no
+            // cookie: a script cannot have one signed.
+            (Some(_), Witness::Caller) => said(headers).and_then(Person::told),
+            _ => person(headers),
+        };
+        let Some(candidate) = apps.candidate(space, app).await else {
             // The shards may know of one already.
             let visitor = Self {
                 person: told,
@@ -80,20 +75,18 @@ impl Visitor {
     }
 }
 
-/// Whom `headers` say a request to `space` is of, if they say and calls may
-/// tell its shards: where the caller alone is believed, a call says no more
-/// than what they signed.
-pub(crate) fn person(apps: &impl Apps, space: SpaceId, headers: &HeaderMap) -> Option<Person> {
-    if apps.witness(space) != Witness::Node {
-        return None;
-    }
+/// Whom `headers` say a request is of, if they say.
+pub(crate) fn person(headers: &HeaderMap) -> Option<Person> {
     let sent = headers.get_all(COOKIE).iter().map(HeaderValue::as_bytes);
-    let mut named = cookies(sent, PERSON);
-    let header = headers.get(PERSON).map(HeaderValue::as_bytes);
-    header
-        .or_else(|| named.next().map(str::as_bytes))
-        .filter(|name| !name.is_empty())
-        .map(Person::named)
+    let mut cookie = cookies(sent, PERSON);
+    said(headers)
+        .or_else(|| cookie.next().map(str::as_bytes))
+        .and_then(Person::told)
+}
+
+/// The name that the header says, which may be empty.
+fn said(headers: &HeaderMap) -> Option<&[u8]> {
+    headers.get(PERSON).map(HeaderValue::as_bytes)
 }
 
 /// The name that a browser without one is given.
@@ -121,10 +114,9 @@ impl Greeting {
         if !say("private") && ["public", "max-age", "s-maxage"].into_iter().any(say) {
             return;
         }
-        let cookie = format!(
-            "{PERSON}={}; Path=/; Max-Age={KEPT}; HttpOnly; SameSite=Lax",
-            self.0
-        );
+        // Scripts may read it: one that signs a request has the signature cover
+        // it, where the caller alone is believed.
+        let cookie = format!("{PERSON}={}; Path=/; Max-Age={KEPT}; SameSite=Lax", self.0);
         if let Ok(cookie) = HeaderValue::from_str(&cookie) {
             let _appended = headers.append(SET_COOKIE, cookie);
         }

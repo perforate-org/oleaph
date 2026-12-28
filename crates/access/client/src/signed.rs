@@ -405,6 +405,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             Ok(()) => answer(replica, Call::Query(query)).await,
             Err(why) => Reply::Failed(why.to_string()),
         },
+        Call::Rollout(app) => Reply::Rollout(replica.rollout(&app).map(Box::new)),
         Call::Parting(Parting::Lacking { app, parts }) => {
             Reply::Parted(Parted::Lacking(replica.lacked(&app, &parts)))
         }

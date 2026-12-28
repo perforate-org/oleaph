@@ -83,6 +83,17 @@ pub trait Shards: Sync {
     /// Every shard of every space, learned afresh.
     fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send;
 
+    /// Every shard of `space`, learned afresh from whatever this client
+    /// believes about it: `None` when it knows no such space, or that did not
+    /// tell.
+    fn spanning(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
+        async move {
+            let mut shards = self.refresh().await;
+            shards.retain(|shard| shard.space() == space);
+            (!shards.is_empty()).then_some(shards)
+        }
+    }
+
     /// Makes `call` on the leader of `shard`, following the leaders that
     /// replicas name: the leader's reply, or `None` when no leader
     /// answered in time.
@@ -204,6 +215,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send {
         S::refresh(self)
+    }
+
+    fn spanning(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
+        S::spanning(self, space)
     }
 
     fn call(&self, shard: ShardId, call: Call) -> impl Future<Output = Option<Reply>> + Send {
@@ -468,6 +483,7 @@ impl Error {
             | Reply::Procedures(_)
             | Reply::Face(..)
             | Reply::Editions(_)
+            | Reply::Rollout(_)
             | Reply::Readiness(_)
             | Reply::Parted(_)
             | Reply::Ran(_)

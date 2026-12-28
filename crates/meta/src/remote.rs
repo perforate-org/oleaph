@@ -1407,11 +1407,12 @@ mod tests {
 
     use oleaph_shard::SpaceId;
 
-    use super::{Answer, Call, Chartered, Creation, HOPS, follow};
+    use super::{Answer, Ask, Call, Chartered, Creation, HOPS, Meta, Peer, follow, io};
     use oleaph_storage::{AppName, Digest, Install, Packed, ParcelDigest, Span, Spent, Writers};
 
     use crate::SpaceName;
     use crate::alone::Alone;
+    use crate::apps::rollouts::{Rolling, Steering};
     use crate::apps::{Day, Spending};
 
     use oleaph_jobs::PublisherId;
@@ -1794,6 +1795,37 @@ mod tests {
             assert_eq!(part.unwrap().unwrap().base(), base);
             body[0] ^= 1;
         }
+    }
+
+    /// No other node, for a replica that leads.
+    struct Nobody;
+
+    impl Ask for Nobody {
+        async fn ask(&self, node: NodeId, _peer: &Peer, _call: &Call) -> io::Result<Answer> {
+            Err(io::Error::other(format!("there is no {node}")))
+        }
+    }
+
+    #[test]
+    fn what_is_asked_of_an_app_is_told_as_the_leader_tells_it() {
+        let alone = Alone::empty();
+        let meta = Meta::new(&alone, &Nobody);
+        let name = SpaceName::default_name;
+        let shop = || "shop".parse::<AppName>().unwrap();
+        let history = || {
+            let told = meta.history(name(), shop()).now_or_never();
+            told.unwrap().unwrap().unwrap()
+        };
+        assert_eq!(history().iter().count(), 0, "none was installed");
+        let install = Install::App {
+            app: shop(),
+            body: b"one".to_vec(),
+        };
+        let installed = meta.install(name(), install).now_or_never();
+        assert!(matches!(installed, Some(Ok(Installing::Installed(_)))));
+        assert_eq!(history().iter().count(), 1);
+        let steered = meta.steer(name(), shop(), Steering::Tell).now_or_never();
+        assert!(matches!(steered, Some(Ok(Rolling::Settled(..)))));
     }
 
     #[test]

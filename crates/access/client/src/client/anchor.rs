@@ -434,6 +434,7 @@ mod tests {
                 | Call::Query(_)
                 | Call::Face(_)
                 | Call::Editions(_)
+                | Call::Rollout(_)
                 | Call::Readiness(_)
                 | Call::Parting(_)
                 | Call::Run(_)
@@ -1045,6 +1046,23 @@ mod tests {
         assert!(stays.iter().all(|to| *to == shard), "the left: {stays:?}");
         assert!(once(right) > 0, "found on the way");
         assert_eq!(once(shard), 0, "not asked where they were any more");
+    }
+
+    #[test]
+    fn a_client_asked_for_every_shard_of_a_bft_space_finds_it_again() {
+        let split_client = split_since();
+        let spans = |client: &Client<Members, Now>, space| {
+            let spanning = client.spanning(space).now_or_never().unwrap()?;
+            Some(spanning.iter().map(Shard::id).collect::<Vec<_>>())
+        };
+        let ledger = SpaceId::new(5);
+        let known = Shard::whole(ledger, SPLIT);
+        assert_eq!(split_client.shards().last(), Some(&known), "before");
+        assert_eq!(spans(&split_client, ledger), Some(vec![SPLIT, RIGHT]));
+        assert_eq!(spans(&split_client, SpaceId::new(6)), None);
+        let mut silent = split_since();
+        silent.reach = Members::default();
+        assert_eq!(spans(&silent, ledger), None, "it may have split since");
     }
 
     #[test]
