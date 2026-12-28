@@ -89,7 +89,7 @@ impl Job {
     /// The same, that has a version which goes live do so by `plan`, if there
     /// is one.
     #[must_use]
-    pub fn by(self, plan: Option<Plan>) -> Self {
+    pub(super) fn by(self, plan: Option<Plan>) -> Self {
         let plan = plan.filter(|_| self.right == Right::Live);
         Self { plan, ..self }
     }
