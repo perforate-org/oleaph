@@ -15,8 +15,8 @@ use oleaph_consensus::Replicated;
 use oleaph_meta::Left;
 use oleaph_shard::Reading;
 use oleaph_storage::{
-    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions, Face,
-    Language, Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
+    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Face, Language,
+    Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
 };
 
 use super::{answering, held_apart};

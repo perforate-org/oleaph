@@ -24,7 +24,7 @@ use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::{Inquiry, Untold, listed};
 use crate::args::{Installing, Joining};
 use crate::chores::install::asked::publishers;
-use crate::chores::install::rewriting::rewritten;
+use crate::chores::install::rewriting::{of_shard, rewritten};
 use crate::chores::install::{Unrecorded, enlisted, naming, recounted, told};
 use crate::space::KEPT_EVERY;
 
@@ -129,7 +129,15 @@ impl<'a> Joined<'a> {
     /// Tells how far `app` is with the data it keeps.
     async fn migrations(&self, app: AppName) -> Result<String, NodeError> {
         if self.client.assurance(self.id) != Some(Assurance::Cft) {
-            return Err(Unrecorded::Untold(self.name.clone()).into());
+            // Its shards tell themselves, as no meta shard follows them.
+            let kept = Controller::new(&self.client).kept(self.id, &app).await?;
+            if kept.is_empty() {
+                return Err(Untold::Uninstalled(app).into());
+            }
+            let lines = kept
+                .iter()
+                .map(|(shard, _, left)| of_shard(*shard, left.far()));
+            return Ok(lines.collect::<Vec<_>>().join("\n"));
         }
         let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
         let found = Outside::new(&nodes, &ask)

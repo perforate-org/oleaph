@@ -53,6 +53,16 @@ impl Left {
         })
     }
 
+    /// How far with a change the shard is that has this left.
+    #[must_use]
+    pub const fn far(&self) -> Far<'_> {
+        match self {
+            Self::Nothing => Far::Done,
+            Self::Some => Far::Rewriting,
+            Self::Stopped(reason) => Far::Stopped(reason.as_str()),
+        }
+    }
+
     /// Writes `0 nothing | 1 some | 2 stopped bytes(reason)`.
     ///
     /// # Errors
@@ -125,11 +135,7 @@ impl Look {
         if self.stamp < writing.stamp() {
             return Far::Behind;
         }
-        match &self.left {
-            Left::Nothing => Far::Done,
-            Left::Some => Far::Rewriting,
-            Left::Stopped(reason) => Far::Stopped(reason),
-        }
+        self.left.far()
     }
 
     /// Whether the shard rewrote all of its values since the change of the

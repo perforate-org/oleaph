@@ -282,7 +282,7 @@ mod tests {
     /// The first phase of [`asking`]'s call, which runs across shards.
     fn ahead(by: &SigningKey, what: u8) -> Ingress {
         let made = (SpaceId::DEFAULT, called(by, what));
-        let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
+        let ran = (Digest::component(b"asks").into(), Deadline::from_millis(1));
         let shards = vec![(Span::FULL.into(), Version::new(1))];
         let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
         let primary = Primary::new(SpaceId::DEFAULT, "app/shop/n");
