@@ -452,6 +452,9 @@ module restoring {
       shards.get(entry.shard).ran > entry.opened,
     }
 
+  //= docs/backup.md#replace-a-shared-shard
+  //# A space that was on shard 91 is as it was at the moment you chose. What
+  //# was written later is lost.
   /// Where the directory says that a space is, it is with every write that was
   /// taken, but those the old shard took after the moment.
   val whole = directory.keys().forall(n => isThere(n) implies {
