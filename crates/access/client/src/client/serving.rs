@@ -14,7 +14,7 @@ use oleaph_storage::{Deadline, Version, Window};
 use super::agree::Asks;
 use super::anchor::Anchor;
 use super::carry::{Carries, Lands};
-use super::hand::{Budget, Hands};
+use super::hand::{Budget, Hands, Usual};
 use super::tenant::{At, Home, Lodges, UNALLOWED, Unresolved};
 use super::{Client, Missed, Time};
 use crate::remote::{Call, Reply, Request};
@@ -26,19 +26,15 @@ impl<R: Reach, T: Time> Lands for Client<R, T> {
         &self,
         committee: &BTreeSet<NodeId>,
         shard: ShardId,
-        [submit, ask]: [Call; 2],
+        calls: [Call; 2],
     ) -> Option<Reply> {
-        self.settle_each(committee, shard, submit, vec![ask])
-            .await
-            .into_iter()
-            .next()
-            .flatten()
+        self.settle_one(committee, shard, calls).await
     }
 }
 
 impl<R: Reach, T: Time> Carries for Client<R, T> {
     fn signer(&self) -> Option<&Signer> {
-        self.signer.as_ref()
+        self.signs.all()
     }
 
     fn map(&self, space: SpaceId) -> Option<ShardMap> {
@@ -56,7 +52,7 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
     }
 
     fn writer(&self) -> Option<Principal> {
-        self.signer.as_ref().map(Signer::sender)
+        self.signs.all().map(Signer::sender)
     }
 
     fn believes(&self, shard: ShardId) -> bool {
@@ -113,9 +109,9 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
     ) -> Option<Reply> {
         let committee = self.sitting(shard).await?.committee();
         let target = self.target(shard)?;
-        let signer = self.signer.as_ref()?;
+        let signer = self.signs.all()?;
         let reply = match grounds {
-            None => self.batched(&committee, target, signer, command).await,
+            None => self.batched((signer, &committee), target, command).await,
             Some(grounds) => {
                 let calls = signer.sign_grounded(&target, command, self.time.now(), grounds)?;
                 self.settle(&committee, shard, calls).await
@@ -209,5 +205,20 @@ impl<R: Reach, T: Time> Hands for Client<R, T> {
 
     fn budget(&self) -> &Budget {
         &self.hands
+    }
+
+    fn away(&self, id: NodeId) -> bool {
+        self.absent.away(id, self.time.now())
+    }
+
+    fn usual(&self) -> &Usual {
+        &self.usual
+    }
+
+    fn passed_by(&self, members: &BTreeSet<NodeId>) {
+        let now = self.time.now();
+        for id in members {
+            self.absent.passed_by(*id, now);
+        }
     }
 }

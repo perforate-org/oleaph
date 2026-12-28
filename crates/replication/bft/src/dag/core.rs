@@ -1078,17 +1078,14 @@ impl Core {
     /// The blocks `author` made in `round` that this member took in:
     /// more than one if the author made two of a round.
     pub fn made(&self, author: NodeId, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
-        self.blocks.iter().filter(move |(_, block)| {
-            block.header().author().eq(&author) && block.header().round().eq(&round)
-        })
+        self.of(round)
+            .filter(move |(_, block)| block.header().author().eq(&author))
     }
 
     /// The blocks of `round` that this member took in, whoever made
     /// them.
     pub fn of(&self, round: Round) -> impl Iterator<Item = (BlockId, &Vertex)> {
-        self.blocks
-            .iter()
-            .filter(move |(_, block)| block.header().round().eq(&round))
+        self.blocks.of(round)
     }
 
     /// The other members it was sent no block of in `round`.

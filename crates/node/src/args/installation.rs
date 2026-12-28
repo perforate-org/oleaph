@@ -10,9 +10,12 @@ use oleaph_storage::{
 };
 
 use self::publishing::Publishing;
+pub use self::settings::Unsettled;
 
 pub mod deploying;
+pub mod job;
 pub mod publishing;
+mod settings;
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]
