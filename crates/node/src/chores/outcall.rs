@@ -77,11 +77,7 @@ impl Sending {
     /// Starts sending each outcall the shards this node leads await and it is
     /// not sending yet, and has couriers carry those to daemons.
     fn look(&mut self, inbox: &Inbox) {
-        let replicas = inbox.replicas().into_iter().filter(|replica| {
-            let duty = replica.is_initialized().then(|| replica.duty());
-            sends(replica.shard_id(), duty)
-        });
-        let led: Vec<_> = replicas.collect();
+        let led = led(inbox);
         self.couriers.look(&led, &self.client);
         let now = Deadline::of(SystemTime::now());
         for replica in led {
@@ -420,6 +416,15 @@ fn replied(ran: Result<Interpreted, Error>) -> Option<Replied> {
         Err(Error::Failed(_)) => Some(Err(Unanswered::Refused)),
         Err(_) => None,
     }
+}
+
+/// The replicas of the shards whose outcalls this node sends.
+fn led(inbox: &Inbox) -> Vec<Arc<Replica>> {
+    let replicas = inbox.replicas().into_iter().filter(|replica| {
+        let duty = replica.is_initialized().then(|| replica.duty());
+        sends(replica.shard_id(), duty)
+    });
+    replicas.collect()
 }
 
 /// Whether a replica of `shard` whose duty is `duty`, `None` until the

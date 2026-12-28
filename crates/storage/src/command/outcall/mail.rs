@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::Request;
 use super::caller::DaemonName;
+use super::{Fetched, Request, Unanswered};
 use crate::across::Deadline;
 use crate::error::Result;
 use crate::version::Version;
@@ -197,6 +197,22 @@ impl Mail {
         let headers = headers.map(|(name, value)| name.len().saturating_add(value.len()));
         let ends = [self.request.url().len(), self.request.body().len()];
         headers.chain(ends).fold(0, usize::saturating_add)
+    }
+
+    /// What its app is told that `came` of it: no body longer than it takes.
+    ///
+    /// # Errors
+    ///
+    /// The reason that `came` gives, and [`Unanswered::TooLarge`] for a body
+    /// that is too long.
+    pub fn told(&self, came: Fetched) -> Fetched {
+        came.and_then(|response| {
+            if self.request.takes(&response) {
+                Ok(response)
+            } else {
+                Err(Unanswered::TooLarge)
+            }
+        })
     }
 
     /// How its shard keeps it, if one does.
