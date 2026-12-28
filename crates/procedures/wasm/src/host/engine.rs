@@ -49,13 +49,13 @@ fn find(session: &mut Calling<'_, '_>, reads: &[GraphRead]) -> Served<Vec<u8>> {
 
 /// What `caller` may see of the graph by the grants that it keeps as `held`:
 /// `None` when that is all of it.
-fn allowed(held: Option<&[u8]>, caller: Caller) -> Result<Option<Vec<u8>>, Refusal> {
+fn allowed(held: Option<&[u8]>, caller: &Caller) -> Result<Option<Vec<u8>>, Refusal> {
     let grants = Grants::decode(held).map_err(|_malformed| Refusal::Declined)?;
-    let principal = match &caller {
+    let principal = match caller {
         Caller::Principal(principal) => Some(principal),
-        // No one, a shard, or a caller of a kind this host does not know:
-        // neither is anyone to whom something was granted.
-        Caller::Anonymous | Caller::Shard | _ => None,
+        // No one, a shard, a daemon, or a caller of a kind this host does not
+        // know: none is anyone to whom something was granted.
+        Caller::Anonymous | Caller::Shard | Caller::Daemon(_) | _ => None,
     };
     let Some(allowed) = grants.of(principal) else {
         return Ok(None);
@@ -198,7 +198,7 @@ impl engine::Host for Host {
     async fn allowed(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
         on(self.mailbox(), |session, call| {
             let held = session.read_beside(&[group::grants()])?.pop().flatten();
-            Ok(allowed(held.as_deref(), call.caller()))
+            Ok(allowed(held.as_deref(), &call.caller()))
         })
         .await
     }

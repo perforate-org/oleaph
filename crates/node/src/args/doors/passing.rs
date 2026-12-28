@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use oleaph_crypto::{Chain, KeyPurpose};
-use oleaph_join::secret;
+use oleaph_join::secret::SecretFile;
 use oleaph_meta::SpaceName;
 use oleaph_postgres::{MOST_AHEAD, Pass};
 use oleaph_storage::Deadline;
@@ -54,7 +54,7 @@ impl Passing {
     ///
     /// When the secret of the directory cannot be read or written.
     pub fn sign(&self) -> io::Result<String> {
-        let (secret, _) = secret::load_or_create(&self.dir)?;
+        let (secret, _) = SecretFile::of_node(&self.dir).load_or_create()?;
         let key = secret.signing_key(KeyPurpose::Caller);
         let chain = Chain::direct(key.verifying_key());
         let expiry = Deadline::of(SystemTime::now()).after(self.length);
