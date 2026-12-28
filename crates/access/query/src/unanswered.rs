@@ -25,6 +25,9 @@ pub enum Unanswered {
     /// Who sees what could not be read, or did not change.
     #[error(transparent)]
     Ungranted(#[from] Ungranted),
+    /// Whoever asks may not do it.
+    #[error("permission denied: {0}")]
+    Denied(#[from] Denial),
     /// It came to nothing as it ran.
     #[error(transparent)]
     Broken(#[from] Broken),
@@ -50,6 +53,21 @@ pub enum Unanswered {
     /// on the way here.
     #[error("the changes are made, and the answer was lost")]
     Unheard,
+}
+
+/// What someone may not do who sees and does what they were granted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Denial {
+    /// Change the graph: nothing of the kind was granted.
+    #[error("you may read here, and change nothing")]
+    Writing,
+    /// Change tables, indexes or who sees and does what.
+    #[error("tables, indexes and grants are not for you to change")]
+    Declaring,
+    /// Change the graph where no committee can tell that it was granted.
+    #[error("in a Byzantine fault tolerant space, change the graph through an app")]
+    Unproved,
 }
 
 impl Unanswered {

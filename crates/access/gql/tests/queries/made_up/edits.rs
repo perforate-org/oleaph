@@ -16,7 +16,7 @@ use crate::graph::{Failed, Held};
 const MOST_SEEN: usize = 24;
 
 /// The queries for what [`seen`] says.
-fn sights() -> [String; 3] {
+pub(super) fn sights() -> [String; 3] {
     let is = |what: &str| format!("CASE WHEN {what} THEN 1 ELSE 0 END");
     let [a, b] = NODE_LABELS.map(|label| is(&format!("p IS LABELED {label}")));
     let label = is(&format!("r IS LABELED {}", EDGE_LABELS[0]));
@@ -40,14 +40,14 @@ fn seen(model: &Model) -> [Vec<Vec<Option<i64>>>; 3] {
     [nodes, edges, heavy]
 }
 
-fn sorted(answer: &Answer) -> Vec<Vec<Option<i64>>> {
+pub(super) fn sorted(answer: &Answer) -> Vec<Vec<Option<i64>>> {
     let rows = answer.rows().iter();
     let mut rows: Vec<Vec<_>> = rows.map(|row| row.iter().map(number).collect()).collect();
     rows.sort();
     rows
 }
 
-fn edits() -> impl Strategy<Value = Edit> {
+pub(super) fn edits() -> impl Strategy<Value = Edit> {
     let at = || prop::sample::select(vec![At::A, At::A, At::B, At::New]);
     let worth = move || {
         prop_oneof![

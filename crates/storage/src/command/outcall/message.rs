@@ -147,6 +147,9 @@ pub struct Delivery {
 }
 
 impl Delivery {
+    /// How many bytes one takes.
+    pub const LEN: usize = 28;
+
     /// The delivery of the message `id`, until `until`.
     #[must_use]
     pub const fn new(id: MessageId, until: Deadline) -> Self {
@@ -205,16 +208,34 @@ impl Delivery {
 
     /// Appends `id [20] | until u64`.
     pub(crate) fn encode(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.id.0);
-        self.until.encode(out);
+        out.extend_from_slice(&<[u8; Self::LEN]>::from(self));
     }
 
     /// Reads what [`Delivery::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            id: MessageId(reader.read()?),
-            until: Deadline::decode(reader)?,
-        })
+        Ok(reader.read::<[u8; Self::LEN]>()?.into())
+    }
+}
+
+/// `id [20] | until u64`.
+impl From<Delivery> for [u8; Delivery::LEN] {
+    fn from(delivery: Delivery) -> Self {
+        let mut bytes = [0; Delivery::LEN];
+        let (id, until) = bytes.split_at_mut(20);
+        id.copy_from_slice(&delivery.id.0);
+        until.copy_from_slice(&delivery.until.nanos().to_le_bytes());
+        bytes
+    }
+}
+
+impl From<[u8; Self::LEN]> for Delivery {
+    fn from(bytes: [u8; Self::LEN]) -> Self {
+        let (mut id, mut until) = ([0; 20], [0; 8]);
+        let (first, rest) = bytes.split_at(20);
+        id.copy_from_slice(first);
+        until.copy_from_slice(rest);
+        let until = Deadline::from_nanos(u64::from_le_bytes(until));
+        Self::new(MessageId(id), until)
     }
 }
 

@@ -1,6 +1,7 @@
 //! What a build left, put in place with its files by `oleaph deploy`.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -223,7 +224,13 @@ fn a_job_of_a_publisher_asks_the_node_over_http() {
     let audience = live.trim().strip_prefix("oleaph:").unwrap_or_default();
     assert!(told && audience.len() == 43, "{live}");
     let (_, tried) = deploy(("site", &given), &["--audience", "--preview"]);
-    assert_ne!(live, tried, "another right");
+    let (_, shown) = deploy(("site", &given), &["--audience", "--pr", "7"]);
+    let (_, closed) = deploy(("site", &given), &["--audience", "--pr", "7", "--close"]);
+    let (_, other) = deploy(("site", &given), &["--audience", "--pr", "8"]);
+    let audiences = BTreeSet::from([&live, &tried, &shown, &closed, &other]);
+    assert_eq!(audiences.len(), 5, "each right has its own");
+    assert!(shown.starts_with("oleaph:"), "{shown}");
+    assert!(closed.starts_with("oleaph:"), "{closed}");
     for (whose, rest, why) in [
         (
             ("site", given.as_str()),

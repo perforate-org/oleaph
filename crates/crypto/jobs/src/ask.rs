@@ -79,6 +79,10 @@ impl Contents {
         Self { body, files }
     }
 
+    /// Those of no version, which is what a job names that asks for something
+    /// else.
+    pub const NONE: Self = Self::new([0; 32], [0; 32]);
+
     /// The hash of the app.
     #[must_use]
     pub const fn body(&self) -> &[u8; 32] {
@@ -146,6 +150,7 @@ impl Ask {
             Right::PullRequest(number) => (0_u8, number),
             Right::Candidate => (1, 0),
             Right::Live => (2, 0),
+            Right::Closing(number) => (3, number),
         };
         // Each part has a length of its own, so no two asks read alike.
         let hash = Derived::from_context(CONTEXT).hash([
@@ -180,6 +185,7 @@ mod tests {
             Ask::new(here, Right::Candidate, contents, 7),
             Ask::new(here, Right::PullRequest(0), contents, 7),
             Ask::new(here, Right::PullRequest(1), contents, 7),
+            Ask::new(here, Right::Closing(1), contents, 7),
             Ask::new(here, Right::Live, Contents::new([5; 32], [4; 32]), 7),
             Ask::new(here, Right::Live, Contents::new([3; 32], [5; 32]), 7),
             Ask::new(here, Right::Live, contents, 8),

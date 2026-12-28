@@ -556,7 +556,11 @@ const CLIENT: NodeId = NodeId::new(0);
 fn keyring(home: &Path, id: NodeId) -> io::Result<Keyring> {
     let mut nth = 0_u64;
     Keyring::open(&home.join("votes"), move |bytes| {
-        *bytes = drawn(id, nth);
+        let drawn = drawn(id, nth);
+        bytes
+            .iter_mut()
+            .zip(drawn)
+            .for_each(|(byte, drawn)| *byte = drawn);
         nth = nth.saturating_add(1);
         Ok(())
     })
