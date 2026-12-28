@@ -399,6 +399,26 @@ jobs:
         run: cargo install --locked --root ~/.duvet "duvet@$VERSION"
       - run: PATH="$HOME/.duvet/bin:$PATH" docs/check.sh
 
+  # In the merge queue too: a link in a page can lead to a file that another
+  # pull request moves.
+  site:
+    name: the docs as a site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm run build
+
   kani:
     name: kani proofs
     if: github.event_name != 'merge_group'
@@ -779,6 +799,7 @@ jobs:
       - qlty
       - ael
       - promises
+      - site
       - kani
       - quint-parts
       - quint
