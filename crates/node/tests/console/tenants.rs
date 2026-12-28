@@ -169,7 +169,7 @@ fn where_openers_are_named_only_they_open_spaces() {
     let [node, ann, cashier] = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let keys = [&ann, &cashier].map(|dir| key_of(dir.path()));
     let [hers, theirs] = [&ann, &cashier].map(|dir| principal_of(dir.path()));
-    let rules = format!("steward OWN\nopener {theirs}");
+    let rules = format!("steward OWN\nopener {theirs}\nnames tagged");
     let paid = format!("100 0\nprepaid {theirs} 1 0 1");
     let (mut console, charters) = chartering(node.path(), &keys, (&rules, &paid));
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
@@ -181,12 +181,19 @@ fn where_openers_are_named_only_they_open_spaces() {
     let own = console.ask("tenant 90 open shop", 1);
     assert!(own.contains("may not open spaces here"), "{own}");
 
-    let opened = (true, format!("ok: shop is open for {hers}"));
+    let opened = (true, format!("ok: shop-r6f6zyk is open for {hers}"));
     assert_eq!(lodge(&cashier, &["open-for", "shop", &hers]), opened);
-    let told = (true, "ok: 500 credits were paid for shop in all".to_owned());
-    assert_eq!(lodge(&cashier, &["pay", "shop", "500"]), told);
+    let told = (
+        true,
+        "ok: 500 credits were paid for shop-r6f6zyk in all".to_owned(),
+    );
+    assert_eq!(lodge(&cashier, &["pay", "shop-r6f6zyk", "500"]), told);
     let put = |who: &tempfile::TempDir| {
-        let (_, shown) = ask(who.path(), &charters, ("shop", &["put", "a", "apple"]));
+        let (_, shown) = ask(
+            who.path(),
+            &charters,
+            ("shop-r6f6zyk", &["put", "a", "apple"]),
+        );
         shown
     };
     let wrote = put(&ann);
