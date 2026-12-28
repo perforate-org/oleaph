@@ -25,6 +25,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`attest`](attest/README.md) | When can a client believe what one `bft` member says about the shard's state? |
 | [`tenure`](tenure/README.md) | Can keys stolen from an old `bft` committee be used to rewrite history? |
 | [`settle`](settle/README.md) | Can a `bft` member that fell behind always get what it is missing? |
+| [`consent`](consent/README.md) | Does a change of a `bft` committee always complete, though some members lie and others are far away? |
 
 ### Transactions and reads across shards
 
@@ -73,6 +74,8 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
 | [`rollout`](rollout/README.md) | Can a new version go to some people first, and be stopped, while nodes know different things? |
 | [`disuse`](disuse/README.md) | When can the body of an old version of an app be deleted? |
+| [`setup`](setup/README.md) | Does the setup of an app run exactly once, before anything else of the app? |
+| [`shapes`](shapes/README.md) | Can an app change the format of its data while it runs, with a way back? |
 
 ### Files
 

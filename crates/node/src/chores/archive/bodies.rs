@@ -294,7 +294,7 @@ mod tests {
     use oleaph_storage::{Deadline, TxnId};
 
     use super::{Bodies, Reach, Those, WHOLE, tended};
-    use crate::bodies::shelf::Shelf;
+    use crate::charter::bodies::shelf::Shelf;
 
     /// No shard at all.
     struct Nowhere;

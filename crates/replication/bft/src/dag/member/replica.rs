@@ -257,6 +257,8 @@ pub struct Replica<H> {
     intake: Intake,
     /// The blocks whose signatures it checked ahead lately.
     sighted: Mutex<Sighted>,
+    /// Whether it takes in in time what it is sent, as its transport says.
+    hearing: Mutex<Standing>,
     /// The commands the node issues that wait to be signed.
     desk: Desk,
     /// Which lane each command handed in waits in.
@@ -295,6 +297,7 @@ impl<H: Host> Replica<H> {
             pace,
             intake,
             sighted: Mutex::default(),
+            hearing: Mutex::new(Standing::Abreast),
             desk: Desk::default(),
             usher,
             listeners,
@@ -406,11 +409,23 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the replica keeps up with the rounds the others make
-    /// ([`Member::standing`]): one behind holds what it is given until it
-    /// catches up, so a client gives it to another.
+    /// ([`Member::standing`]), and [`hears`](Replica::hears) of them in time:
+    /// one behind holds what it is given until it catches up, so a client
+    /// gives it to another.
     #[must_use]
     pub fn standing(&self) -> Standing {
-        self.inner.lock().member.standing()
+        let hearing = *self.hearing.lock();
+        match hearing {
+            Standing::Behind => Standing::Behind,
+            Standing::Abreast => self.inner.lock().member.standing(),
+        }
+    }
+
+    /// Learns from its transport whether it takes in what the others send it
+    /// in time. A member that does not learns late how far they went on: by
+    /// what it took in, it may seem to keep up.
+    pub fn hears(&self, standing: Standing) {
+        *self.hearing.lock() = standing;
     }
 
     /// The votes `member` gave in the epoch so far ([`Member::votes`]).
@@ -526,8 +541,7 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the heights this replica applied in its epoch hold its
-    /// own endorsement of `change`, through [`Replica::second`], as its
-    /// latest.
+    /// own endorsement of `change`, through [`Replica::second`].
     #[must_use]
     pub fn seconded(&self, change: &Change) -> bool {
         self.holding.consent(|consent| consent.seconded(change))
@@ -579,18 +593,16 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the heights this replica applied in its epoch hold its
-    /// own endorsement of `reshaping`, through [`Replica::reshape`], as
-    /// its latest of a split, of a handover, or of a founding, whichever
-    /// it is.
+    /// own endorsement of `reshaping`, through [`Replica::reshape`].
     #[must_use]
     pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
         self.holding.consent(|consent| consent.reshapes(reshaping))
     }
 
-    /// The split, the handover and the founding a quorum of the committee
-    /// endorsed through [`Replica::reshape`], if any, in the heights this replica
-    /// applied in its epoch, each with their signatures: what the registry
-    /// takes to record it.
+    /// Each split, handover and founding that a quorum of the committee
+    /// endorsed through [`Replica::reshape`] in the heights this replica applied
+    /// in its epoch, with their signatures: what the registry takes to
+    /// record it.
     #[must_use]
     pub fn reshaped(&self) -> Vec<Consented> {
         let shard = self.holding.ledger().shard().clone();

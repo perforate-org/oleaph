@@ -293,14 +293,18 @@ changes, keep it one that the version before can read.
 
 | Console command | What it limits | Default | Most |
 | --- | --- | --- | --- |
-| `fuel <name> <n>` | instructions of a call that may write | 1 billion | 10 billion |
-| `read-fuel <name> <n>` | instructions of a call that only reads | 5 billion | 10 billion |
+| `fuel <name> <n>` | fuel of a call that may write | 1 billion | 10 billion |
+| `read-fuel <name> <n>` | fuel of a call that only reads | 5 billion | 10 billion |
 | `memory <name> <n>MiB` | memory of a call | 128 MiB | 512 MiB |
 | `http <name> <n>MiB <m>MiB` | bodies of an HTTP request and of its response | 2 and 4 MiB | 32 MiB each |
 | `sizes <name> body <bytes> …` | the size of an app | 64 MiB | 100 MiB |
 | `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
 | `writers <name> apps` | who writes the space: its apps alone, or `anyone` | `anyone` | |
 | `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
+
+A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or
+writes, and 100 for each key it comes to when it lists a range. One that burns more than it has
+stops, and none of its writes apply.
 
 Reads that span shards, and reads of a `cft` shard that keeps its keys in pages, have the fuel of
 writes. A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for

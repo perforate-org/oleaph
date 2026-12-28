@@ -26,6 +26,7 @@ use self::votes::Credentials;
 use crate::NodeError;
 
 pub mod amendment;
+pub mod bodies;
 pub mod chronicle;
 pub mod directory;
 pub mod founding;
