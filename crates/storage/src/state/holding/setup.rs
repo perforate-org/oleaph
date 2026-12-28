@@ -17,22 +17,37 @@ use crate::span::Spans;
 /// The most of why a setup failed that is told.
 const REASON: usize = 1024;
 
-/// What the key that says that a setup ran holds, once every change up to
-/// `format` did what it does once: a setup does all that those of before would
-/// have.
-pub(super) fn mark(format: Format) -> Vec<u8> {
-    format.to_string().into_bytes()
+/// What the key that says that a setup ran holds: every change up to this format
+/// did what it does once. A setup does all that those of before would have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Mark(Format);
+
+impl Mark {
+    /// That of an app whose changes up to `format` did theirs.
+    pub(super) const fn new(format: Format) -> Self {
+        Self(format)
+    }
+
+    /// The format that they come to.
+    pub(super) const fn ran(self) -> Format {
+        self.0
+    }
+
+    /// What the key holds.
+    pub(super) fn bytes(self) -> Vec<u8> {
+        self.0.to_string().into_bytes()
+    }
+
+    /// Reads what [`Mark::bytes`] made.
+    pub(super) fn read(bytes: &[u8]) -> Option<Self> {
+        let number = std::str::from_utf8(bytes).ok()?;
+        number.parse().map(Format::new).map(Self).ok()
+    }
 }
 
-/// The format that [`mark`] made `mark` of.
-pub(super) fn ran(mark: &[u8]) -> Option<Format> {
-    let number = std::str::from_utf8(mark).ok()?;
-    number.parse().map(Format::new).ok()
-}
-
-/// Why a setup, or another thing that the shard has an app do, did not work whose call `ended` so, if it did not:
-/// [`Abort::Uninterpreted`] where the process runs no setup, and an abort that
-/// may pass as it is.
+/// Why a setup, or another thing that the shard has an app do, did not work whose
+/// call `ended` so, if it did not: [`Abort::Uninterpreted`] where the process
+/// runs no setup, and an abort that may pass as it is.
 pub(super) fn failed(ended: Outcome) -> Option<Abort> {
     if let Outcome::Called {
         reply: Interpreted::Failed(mut reason),

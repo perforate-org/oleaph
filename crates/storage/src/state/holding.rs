@@ -14,7 +14,7 @@ use std::sync::Arc;
 use oleaph_data::Format;
 use oleaph_graph::Touched;
 
-use self::rewriting::Rewriter;
+use self::setup::Mark;
 pub use self::trial::{Trials, Tried};
 use super::medium::is_ordered;
 use super::standing::{Fate, Lock, Sought};
@@ -22,13 +22,14 @@ use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
-use crate::command::body::Digest;
-use crate::command::call::{Call, Duty, Kept, Ran};
-use crate::command::install::{Allowance, AppName, Config, Grants, Release, Writers};
+use crate::command::body::{Digest, Release};
+use crate::command::call::{Call, Duty};
+use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::rewriting::Rewriting;
+use crate::command::kept::running::{Kept, Ran};
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
@@ -447,7 +448,7 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(Outcome::Aborted(Abort::Uninstalled));
         }
         if let Install::Rewriting(app) = &install {
-            return Rewriter::new(self, app, version).step(graph, noted);
+            return self.rewrite((app, version), graph, noted);
         }
         if let Install::Format { app, with } = &install {
             let format = match self.format_with(app, *with) {
@@ -512,7 +513,7 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(failed);
         }
         // A process that runs no apps' components runs no setup either.
-        let batch = WriteBatch::new().put(mark, setup::mark(Format::FIRST));
+        let batch = WriteBatch::new().put(mark, Mark::new(Format::FIRST).bytes());
         let _committed: Outcome = self.write(version, batch, noted)?;
         Ok(None)
     }
@@ -550,7 +551,7 @@ impl<M: Medium> KvStateOn<M> {
             None => None,
         };
         let ran = match known.map_or_else(
-            || call.run_beside(now, (&mut holding, &mut *graph), &kept),
+            || kept.run_beside(call, now, (&mut holding, &mut *graph)),
             |ran| Ok(Ok(ran)),
         )? {
             Ok(ran) => ran,
@@ -604,7 +605,9 @@ impl<M: Medium> KvStateOn<M> {
             self.procedures.burned(app, burned);
         }
         let writes = match by_app.zip(done) {
-            Some((app, format)) => writes.put(group::setup_of(app.as_str()), setup::mark(format)),
+            Some((app, format)) => {
+                writes.put(group::setup_of(app.as_str()), Mark::new(format).bytes())
+            }
             None => writes,
         };
         // What it asked for is named by its version, which no later call's

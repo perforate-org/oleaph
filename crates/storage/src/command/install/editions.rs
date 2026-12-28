@@ -11,8 +11,8 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{AppName, Release, Writing};
-use crate::command::body::Digest;
+use super::AppName;
+use crate::command::body::{Digest, Release, Writing};
 
 /// The bytes of a version's digest that name it.
 const NAMING: usize = 6;

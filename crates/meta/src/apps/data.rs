@@ -22,6 +22,7 @@
 //! stays too.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -72,7 +73,7 @@ struct Goal {
 
 /// The formats that an app's data may be in, and the one it is to come to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Data {
+pub(crate) struct Data {
     present: BTreeSet<Format>,
     goal: Option<Goal>,
 }
@@ -87,27 +88,24 @@ impl Data {
     }
 
     /// The formats that some of the data may be in, the oldest first.
-    pub fn present(&self) -> impl Iterator<Item = Format> {
+    fn present(&self) -> impl Iterator<Item = Format> {
         self.present.iter().copied()
     }
 
     /// The format that the app is to write once all its shards run its version.
-    #[must_use]
-    pub fn goal(&self) -> Option<Format> {
+    fn goal(&self) -> Option<Format> {
         self.goal.as_ref().map(|goal| goal.format)
     }
 
     /// The version that the app goes back to once its data is in that format.
-    #[must_use]
-    pub fn back(&self) -> Option<Edition> {
+    fn back(&self) -> Option<Edition> {
         let (digest, _) = self.goal.as_ref()?.back.as_ref()?;
         Some(Edition::of(*digest))
     }
 
     /// Whether a change of the format is under way, for which the app's shards
     /// are to say how far they are.
-    #[must_use]
-    pub fn changes(&self) -> bool {
+    pub(crate) fn changes(&self) -> bool {
         self.goal.is_some() || self.present.len() > 1
     }
 
@@ -234,20 +232,8 @@ pub struct Migration {
 }
 
 impl Migration {
-    /// The format that the app writes.
-    #[must_use]
-    pub const fn writing(&self) -> Format {
-        self.writing.format()
-    }
-
-    /// The formats that its data may be in.
-    #[must_use]
-    pub const fn data(&self) -> &Data {
-        &self.data
-    }
-
     /// How far each shard that said so is with the change of the format.
-    pub fn shards(&self) -> impl Iterator<Item = (ShardId, Far<'_>)> {
+    fn shards(&self) -> impl Iterator<Item = (ShardId, Far<'_>)> {
         let looks = self.looks.iter();
         looks.map(|(shard, look)| (*shard, look.far(self.writing)))
     }
@@ -281,6 +267,29 @@ impl Migration {
             data,
             looks,
         })
+    }
+}
+
+/// As whoever asked is told: which format the app writes, those that its data
+/// may be in, what it is to come to, and a line for each shard while the format
+/// changes.
+impl fmt::Display for Migration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "writes {}\nholds", self.writing.format())?;
+        for format in self.data.present() {
+            write!(f, " {format}")?;
+        }
+        if let Some(goal) = self.data.goal() {
+            write!(f, "\nnext {goal}, ")?;
+            match self.data.back() {
+                Some(version) => write!(f, "then back to version {version}")?,
+                None => f.write_str("once every shard runs this version")?,
+            }
+        }
+        for (shard, far) in self.shards() {
+            write!(f, "\n{shard} {far}")?;
+        }
+        Ok(())
     }
 }
 

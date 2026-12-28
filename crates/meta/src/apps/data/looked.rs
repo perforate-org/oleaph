@@ -1,6 +1,7 @@
 //! How far each shard is with a change of the format of an app's data, as its
 //! leader says while one is under way.
 
+use std::fmt;
 use std::io;
 use std::ops::Bound;
 
@@ -9,9 +10,8 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AppName, KvStateOn, Medium, Snag, Spans, Writing};
 
-use super::{named_key, spelled};
 use crate::Result;
-use crate::apps::starting::beginning;
+use crate::apps::{beginning, named_key, spelled};
 
 /// The prefix of the key of what every shard said.
 const LOOKED: &[u8] = b"looked/";
@@ -54,8 +54,7 @@ impl Left {
     }
 
     /// How far with a change the shard is that has this left.
-    #[must_use]
-    pub const fn far(&self) -> Far<'_> {
+    const fn far(&self) -> Far<'_> {
         match self {
             Self::Nothing => Far::Done,
             Self::Some => Far::Rewriting,
@@ -167,10 +166,16 @@ impl Look {
     }
 }
 
+/// The word for it, as in `s3 rewrites`.
+impl fmt::Display for Left {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.far().fmt(f)
+    }
+}
+
 /// How far a shard is with a change, by the records of now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Far<'a> {
+pub(super) enum Far<'a> {
     /// It has yet to learn of the last change of the records.
     Behind,
     /// It goes by the records of now, with some values yet to look at.
@@ -179,6 +184,17 @@ pub enum Far<'a> {
     Done,
     /// The app could not rewrite one, for this reason.
     Stopped(&'a str),
+}
+
+impl fmt::Display for Far<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Behind => f.write_str("waits for this version"),
+            Self::Rewriting => f.write_str("rewrites"),
+            Self::Done => f.write_str("done"),
+            Self::Stopped(reason) => write!(f, "stopped {reason}"),
+        }
+    }
 }
 
 /// How far `shard` of a space is with the data of an app, as its leader says.

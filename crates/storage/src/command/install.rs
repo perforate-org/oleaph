@@ -21,7 +21,6 @@ use crate::span::{End, Span, Spans};
 
 mod allowance;
 mod bodies;
-mod caller;
 mod config;
 mod curb;
 mod destinations;
@@ -32,11 +31,9 @@ mod parts;
 mod searchable;
 mod settings;
 mod sizes;
-mod writing;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
-pub use caller::Caller;
 pub use config::{BadConfig, Config};
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
@@ -47,7 +44,6 @@ pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
-pub use writing::{Release, Writing};
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;

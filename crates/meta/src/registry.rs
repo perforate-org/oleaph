@@ -19,7 +19,6 @@ use oleaph_wal::{Protection, Signer};
 
 use crate::MetaError;
 use crate::Unread;
-use crate::apps::data::Data;
 use crate::apps::stand_ins::Leaving;
 use crate::apps::{Apps, Day, publications};
 
@@ -446,9 +445,9 @@ impl Registry {
         self.apps.failed(space)
     }
 
-    /// The formats of the data of each app of `space` whose shards are to say
-    /// how far they are with a change of it, by name.
-    pub fn changing(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Data)> {
+    /// Each app of `space` whose shards are to say how far they are with a
+    /// change of the format of its data, by name.
+    pub fn changing(&self, space: SpaceId) -> impl Iterator<Item = &AppName> {
         self.apps.changing(space)
     }
 

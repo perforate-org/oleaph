@@ -174,7 +174,7 @@ impl Query {
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
         let now = self.now.max(view.moment());
-        let ran = match call.run_beside(now, (&mut view, &mut look), &kept)? {
+        let ran = match kept.run_beside(call, now, (&mut view, &mut look))? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };

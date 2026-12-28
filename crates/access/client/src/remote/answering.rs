@@ -321,7 +321,7 @@ pub(super) fn unwritten_call<M: Medium>(
     };
     let mut holding = kv;
     Ok(
-        match call.run_beside(moment.max(kv.now()), (&mut holding, &mut sketch), &kept)? {
+        match kept.run_beside(call, moment.max(kv.now()), (&mut holding, &mut sketch))? {
             Ok(ran) => {
                 if let Some(abort) = kv.contends(call, &ran, sketch.touched()) {
                     return Ok(Some(Outcome::Aborted(abort)));

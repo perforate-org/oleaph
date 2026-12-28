@@ -402,11 +402,9 @@ fn sought(method: Method, index: Searched) -> (u16, String) {
     let call = Call::web(web(), &incoming).unwrap();
     let digest = Digest::component(WEB_GUEST);
     let kept = Kept::installed(Some(WEB_GUEST.into()), Allowance::DEFAULT, digest);
-    let ran = call.run(
-        Deadline::from_millis(1_000),
-        &mut &state,
-        &kept.searching(index),
-    );
+    let ran = kept
+        .searching(index)
+        .run(&call, Deadline::from_millis(1_000), &mut &state);
     let (reply, ..) = ran.unwrap().unwrap().into_parts();
     answered(&reply)
 }
