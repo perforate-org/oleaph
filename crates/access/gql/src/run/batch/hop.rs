@@ -80,9 +80,7 @@ async fn is_looked_for<G: Graph>(
     hop: &Hop,
     from: &Nodes,
 ) -> Result<bool, G::Error> {
-    let near = from.distinct().vertices().iter();
-    let near = near.map(|vertex| vertex.vgp()).collect();
-    let looked = look_for_another(&mut run.known, hop, near).await;
+    let looked = look_for_another(&mut run.known, hop, from.pages()).await;
     Ok(or_apart(looked)?.is_some())
 }
 
