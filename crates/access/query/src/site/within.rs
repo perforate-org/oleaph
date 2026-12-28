@@ -55,6 +55,11 @@ impl Own {
     }
 
     /// Who may do what once it comes to pass.
+    pub(crate) const fn grants(&self) -> &Regranted {
+        &self.grants
+    }
+
+    /// The same, to be changed.
     pub(crate) const fn grants_mut(&mut self) -> &mut Regranted {
         &mut self.grants
     }

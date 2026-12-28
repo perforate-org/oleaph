@@ -852,6 +852,42 @@ fn a_snapshot_asks_again_for_the_vertices_of_partitions_that_moved() {
 }
 
 #[test]
+fn a_snapshot_adds_up_what_every_shard_counts() {
+    let count = |count| Reply::AsOf(vec![crate::Sight::Count(count)]);
+    let label = Some(lara_graph::NodeLabel::new(3));
+    let counting = |vgps: std::ops::RangeInclusive<u16>| {
+        let [first, last] = [*vgps.start(), *vgps.end()].map(oleaph_graph::Vgp::new);
+        let roster = oleaph_graph::Roster::new(label, first..=last, oleaph_graph::Roster::MOST);
+        let looks = vec![crate::Look::Count(roster)];
+        Call::AsOf(crate::AsOf::new(Deadline::from_millis(100), looks))
+    };
+    let shards = Scripted {
+        second: Some(HALF),
+        // The second shard's partitions moved.
+        ..Scripted::new([
+            count(70_000),
+            Reply::Misrouted(shard()),
+            count(5),
+            count(7),
+            count(8),
+        ])
+    };
+    let snapshot = crate::Snapshot::now(&shards, SpaceId::DEFAULT);
+    let counted = snapshot.count(label).now_or_never().expect("ready");
+    assert_eq!(counted.ok(), Some(70_005));
+    let [low, high] = [counting(0..=4), counting(5..=16_383)];
+    assert_eq!(*shards.calls.lock(), [low, high.clone(), high]);
+    assert_eq!(shards.pauses.lock().len(), 1, "after a pause");
+    let moment = crate::Moment::now(&shards, SpaceId::DEFAULT);
+    let later = oleaph_gql::Graph::count(&moment, label).now_or_never();
+    assert_eq!(later.expect("ready").ok(), Some(15), "nor lists any");
+    let wrong = Scripted::new([Reply::AsOf(vec![crate::Sight::Vertices(Vec::new())])]);
+    let unfit = crate::Snapshot::now(&wrong, SpaceId::DEFAULT);
+    let refused = unfit.count(None).now_or_never().expect("ready");
+    assert!(matches!(refused, Err(Error::Failed(_))), "{refused:?}");
+}
+
+#[test]
 fn a_snapshot_reads_values_in_the_order_asked_for() {
     let values = |values: &[&str]| {
         let sight = |value: &&str| crate::Sight::Value(Some((*value).into()));
