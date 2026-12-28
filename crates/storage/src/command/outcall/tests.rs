@@ -304,3 +304,16 @@ fn a_delivery_that_can_never_succeed_says_why() {
         assert_eq!(Unanswered::of_delivery(&abort), why, "{abort:?}");
     }
 }
+
+#[test]
+fn an_app_is_told_no_body_longer_than_it_takes() {
+    let request = Request::new(Method::Get, "/", 3);
+    let mail = Mail::new("bot".parse().unwrap(), request);
+    let answer = |body: &[u8]| Ok(Response::new(200, Vec::new(), body.to_vec()));
+    assert_eq!(mail.told(answer(b"abc")), answer(b"abc"));
+    assert_eq!(mail.told(answer(b"abcd")), Err(Unanswered::TooLarge));
+    assert_eq!(
+        mail.told(Err(Unanswered::Expired)),
+        Err(Unanswered::Expired)
+    );
+}

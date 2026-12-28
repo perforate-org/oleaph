@@ -12,8 +12,8 @@ use oleaph_resp::{Databases, serve};
 use tokio::runtime;
 use tokio::sync::oneshot;
 
-use crate::area::Area;
-use crate::guard::failed;
+use super::Area;
+use crate::claim::failed;
 
 /// How many databases the program may select, as many as a Redis server has
 /// unless it is told otherwise.

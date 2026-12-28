@@ -23,7 +23,9 @@ pub struct Carrying {
 
 impl Carrying {
     /// Reads the arguments after `carry`.
-    pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
+    pub(in crate::args) fn parse(
+        mut args: impl Iterator<Item = String>,
+    ) -> Result<Self, UsageError> {
         let places = args.next().ok_or(UsageError::Missing("<places>"))?;
         let (mut from, mut to) = (None, None);
         while let Some(arg) = args.next() {
@@ -68,7 +70,9 @@ impl Pruning {
     const DAYS: u32 = 90;
 
     /// Reads the arguments after `prune`.
-    pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
+    pub(in crate::args) fn parse(
+        mut args: impl Iterator<Item = String>,
+    ) -> Result<Self, UsageError> {
         let list = args.next().map(PathBuf::from);
         let (mut seal, mut at, mut days) = (None, BTreeSet::new(), None);
         while let Some(arg) = args.next() {
@@ -134,7 +138,9 @@ enum Mending {
 
 impl Checking {
     /// Reads the arguments after `check`.
-    pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
+    pub(in crate::args) fn parse(
+        mut args: impl Iterator<Item = String>,
+    ) -> Result<Self, UsageError> {
         let places = args.next().ok_or(UsageError::Missing("<places>"))?;
         let (mut at, mut mending) = (BTreeSet::new(), Mending::Told);
         while let Some(arg) = args.next() {
