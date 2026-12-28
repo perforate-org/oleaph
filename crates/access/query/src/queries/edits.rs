@@ -1,0 +1,534 @@
+//! Queries that change the graph.
+
+use std::collections::BTreeMap;
+use std::pin::pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::future::{Either, join3, select};
+use oleaph_client::Error::{self, Contended, Uncertain};
+use oleaph_client::{Basis, Errand, Fate, Returned, Shards, Tries, Unmade};
+use oleaph_gql::{
+    Answer, Answered, Catalog, Changes, Draft, Edit, Named, Parsed, Refused, Unfit, Unplaced,
+    Value, Writer,
+};
+use oleaph_grants::Grants;
+use oleaph_graph::{GlobalVertexId, Vgp};
+use oleaph_meta::Assurance;
+use oleaph_shard::SpaceId;
+use oleaph_storage::Lifetime;
+use oleaph_storage::group::{self, Slot};
+
+use super::access::Access;
+use super::hand::Hand;
+use crate::numbers::Numbering;
+use crate::sent::{self, Asked, Report};
+use crate::unanswered::{Broken, Denial, Unanswered};
+
+/// How long a node runs queries that were sent to it, before it changes
+/// anything: the rest of what a client waits for an answer, three seconds,
+/// is for that. Queries that take longer run where they were asked.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// Queries by the names that whoever asks them knows.
+#[derive(Debug)]
+pub(crate) struct Fitted {
+    pub edits: Vec<Edit>,
+    pub hand: Hand,
+}
+
+/// Queries with what they are by names.
+type Fit<'a> = (&'a [Asked<'a>], &'a Fitted);
+
+/// Runs edits, for whoever asks them.
+pub(crate) struct Editor<'q, 'shards, S> {
+    access: &'q Access<'shards, S>,
+}
+
+impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
+    /// For whoever has `access` to the spaces.
+    pub(crate) const fn new(access: &'q Access<'shards, S>) -> Self {
+        Self { access }
+    }
+
+    /// The answers of `space` to `asked`, which may change its graph,
+    /// one after another.
+    pub(super) async fn edit(
+        &self,
+        space: SpaceId,
+        asked: &[Asked<'_>],
+    ) -> Result<Vec<Answer>, Unanswered> {
+        let mut fitted = self.edits(space, asked).await?;
+        // A committee's members take no node's word for what a query read.
+        let mut is_sent = self.access.shards().assurance(space) == Some(Assurance::Cft);
+        let mut tries = Tries::default();
+        loop {
+            let elsewhere = if is_sent {
+                Box::pin(self.send(space, (asked, &fitted), &tries)).await?
+            } else {
+                None
+            };
+            let done = if let Some(done) = elsewhere {
+                done
+            } else {
+                is_sent = false;
+                Box::pin(self.carry_out(space, (asked, &fitted), &tries)).await?
+            };
+            let unmade = match done {
+                Ok(answers) => return Ok(answers),
+                Err(unmade) => unmade,
+            };
+            if unmade == Unmade::Outdated {
+                let _newer = self.access.catalog(space).await?;
+                fitted = self.edits(space, asked).await?;
+            }
+            tries.again(self.access.shards(), unmade).await?;
+        }
+    }
+
+    /// `asked` by the names of `space`. It learns those that they write.
+    ///
+    /// What it says of who may do what is as it was lately; why nothing comes of
+    /// them, as it is now.
+    async fn edits(&self, space: SpaceId, asked: &[Asked<'_>]) -> Result<Fitted, Unanswered> {
+        let grants = self.access.last_granted(space);
+        let fitted = self.fitted(space, asked, &grants).await;
+        if fitted.is_ok() || self.access.is_trusted() {
+            return fitted;
+        }
+        let newer = self.access.settled(space).await?;
+        if newer == grants {
+            fitted
+        } else {
+            self.fitted(space, asked, &newer).await
+        }
+    }
+
+    /// The same where `grants` say who may do what.
+    pub(crate) async fn fitted(
+        &self,
+        space: SpaceId,
+        asked: &[Asked<'_>],
+        grants: &Arc<Grants>,
+    ) -> Result<Fitted, Unanswered> {
+        let mut hand = Hand::new(self.access.asker(), grants, self.access.latest(space));
+        if asked.iter().any(|(parsed, _)| parsed.is_edit()) {
+            self.admit(space, &hand).await?;
+        }
+        let mut edits = edits(asked, hand.names());
+        // One that is refused may be right by what was declared since, but for one
+        // that asks the system.
+        let is_behind = edits.as_ref().map_or_else(
+            |unfit| !matches!(unfit, Unfit::System(_)),
+            |edits| has_unknown(edits),
+        );
+        // Names are learned only once the newest catalog lacks them: SQL
+        // means a label that is there already, whatever its case.
+        if is_behind {
+            hand = hand.by(self.access.catalog(space).await?);
+            edits = self::edits(asked, hand.names());
+        }
+        let names = edits.as_ref().err().and_then(unlearned);
+        // They are told the same of a name that is hidden from them as of one
+        // that nothing goes by.
+        if let Some(names) = names.filter(|names| hand.may_name(names)) {
+            let catalog = self.access.learn(space, names).await?;
+            hand = hand.hearing(names, catalog);
+            edits = self::edits(asked, hand.names());
+        }
+        Ok(Fitted {
+            edits: edits?,
+            hand,
+        })
+    }
+
+    /// Nothing, unless `space` is not for `hand` to change.
+    async fn admit(&self, space: SpaceId, hand: &Hand) -> Result<(), Unanswered> {
+        if hand.writer().is_none() {
+            return Ok(());
+        }
+        if !hand.may_write() {
+            return Err(Denial::Writing.into());
+        }
+        if self.access.shards().assurance(space).is_none() {
+            // Nobody here had to know it yet.
+            let _shards = self.access.shards().refresh().await;
+        }
+        // A committee cannot tell what a node let someone do from what it did
+        // itself.
+        if self.access.shards().assurance(space) == Some(Assurance::Cft) {
+            Ok(())
+        } else {
+            Err(Denial::Unproved.into())
+        }
+    }
+
+    /// Has a leader's node run `asked`, which are `edits`, and make their
+    /// changes: their answers, or why the changes were not made. `None` when
+    /// they are to run here instead, as nothing was changed or that is told
+    /// here.
+    async fn send(
+        &self,
+        space: SpaceId,
+        (asked, Fitted { edits, .. }): Fit<'_>,
+        tries: &Tries,
+    ) -> Result<Option<Done>, Unanswered> {
+        let home = edits.iter().find_map(Edit::heading);
+        let once = self.access.asker().delivery();
+        let beside = || Some(Vgp::new(Slot::of(once?.id().bytes()).get()));
+        let home = home.map(GlobalVertexId::vgp).or_else(beside);
+        let errand = Errand::new(self.access.shards(), space, home, tries);
+        let Ok(encoded) = sent::encode(&errand, self.access.asker(), asked) else {
+            return Ok(None);
+        };
+        let report = match errand.send(self.access.shards(), encoded).await {
+            // What does not decode may be of any run.
+            Returned::Ran(report) => Report::decode(&report).unwrap_or(Report::Unknown),
+            Returned::Declined => Report::Declined,
+            Returned::Nothing => Report::Unknown,
+        };
+        match report {
+            Report::Done(answers) if answers.len() == edits.len() => Ok(Some(Ok(answers))),
+            Report::Outrun => Ok(Some(Err(Unmade::Outrun(Contended)))),
+            Report::Alike => Ok(Some(Err(Unmade::Alike))),
+            Report::Declined => Ok(None),
+            Report::Done(_) | Report::Unknown => match errand.settle(self.access.shards()).await {
+                Some(Fate::Unmade) => Ok(None),
+                // Their answers are kept.
+                Some(Fate::Made) if once.is_some() => Ok(None),
+                Some(Fate::Made) if edits.iter().any(Edit::tells) => Err(Unanswered::Unheard),
+                Some(Fate::Made) => Ok(Some(Ok(vec![Answer::default(); edits.len()]))),
+                None => Err(Broken::Unread(Uncertain).into()),
+            },
+        }
+    }
+
+    /// What becomes of `queries`; `None` when they cannot run here.
+    pub(super) async fn report(&self, sent: &[u8]) -> Option<Report> {
+        let (errand, who, texts) = sent::decode(sent).ok()?;
+        let access = self.access.of(who);
+        let theirs = Editor::new(&access);
+        let asked = texts
+            .iter()
+            .map(|(text, parameters)| Ok((Parsed::of(text.clone())?, parameters)));
+        let asked: Vec<_> = asked.collect::<Result<_, Unfit>>().ok()?;
+        let space = errand.space();
+        let basis = Basis::now(self.access.shards(), space);
+        let found = async {
+            if self.access.shards().assurance(space).is_none() {
+                // Nobody here had to know it yet.
+                let _shards = self.access.shards().refresh().await;
+            }
+            let fitted = theirs.edits(space, &asked).await?;
+            theirs.found(&basis, (&asked, &fitted)).await
+        };
+        // Whoever sent them does not wait for longer.
+        let late = self.access.shards().pause(PATIENCE);
+        let Either::Left((found, _)) = select(pin!(found), pin!(late)).await else {
+            return None;
+        };
+        let unmade = match found.ok()? {
+            Ok(Found::Told(report)) => return Some(report),
+            Ok(Found::New(answers, changes)) => {
+                let made = async {
+                    let numbers = basis.number_as(&changes, &errand).await?;
+                    let answers = placed(answers, &numbers);
+                    theirs.leave(&basis, &answers);
+                    let _numbers = basis.commit_as(&changes, &errand).await?;
+                    Ok(Report::Done(answers))
+                };
+                match made.await {
+                    Ok(report) => return Some(report),
+                    Err(unmade) => unmade,
+                }
+            }
+            Err(unmade) => unmade,
+        };
+        match unmade {
+            Unmade::Outrun(error) => {
+                if matches!(error, Error::Misrouted(_)) {
+                    // Keys moved, as this node may be the last to hear.
+                    let _shards = self.access.shards().refresh().await;
+                }
+                Some(Report::Outrun)
+            }
+            Unmade::Outdated => {
+                let _newer = self.access.catalog(space).await.ok()?;
+                Some(Report::Outrun)
+            }
+            Unmade::Failed(Uncertain) => Some(Report::Unknown),
+            Unmade::Alike => Some(Report::Alike),
+            // It is to come to the same where it was asked.
+            Unmade::Taken | Unmade::Failed(_) => None,
+        }
+    }
+
+    /// Runs queries over `space` as it is now and makes their changes:
+    /// their answers, or why the changes were not made.
+    async fn carry_out(
+        &self,
+        space: SpaceId,
+        fit: Fit<'_>,
+        tries: &Tries,
+    ) -> Result<Done, Unanswered> {
+        let basis = Basis::now(self.access.shards(), space);
+        let (answers, changes) = match self.found(&basis, fit).await? {
+            Ok(Found::New(answers, changes)) => (answers, changes),
+            Ok(Found::Told(Report::Done(answers))) => return Ok(Ok(answers)),
+            Ok(Found::Told(_)) => return Err(Unanswered::Unheard),
+            Err(unmade) => return Ok(Err(unmade)),
+        };
+        let made = async {
+            let numbers = basis.number(&changes, tries).await?;
+            let answers = placed(answers, &numbers);
+            self.leave(&basis, &answers);
+            let _numbers = basis.commit(&changes, tries).await?;
+            Ok(answers)
+        };
+        Ok(made.await)
+    }
+
+    /// Has `answers` be kept once the changes of `basis` are made, if whoever
+    /// asks may send the same again.
+    fn leave(&self, basis: &Basis<'shards, S>, answers: &[Answer]) {
+        let Some(delivery) = self.access.asker().delivery() else {
+            return;
+        };
+        let kept = Report::Done(answers.to_vec())
+            .encode()
+            .ok()
+            .filter(|kept| kept.len() <= KEPT);
+        let kept = kept.unwrap_or_else(|| Report::Unknown.encode().unwrap_or_default());
+        let lifetime = Lifetime::Until(delivery.until().after(MARGIN));
+        basis.leave(group::done(delivery.id().bytes()), kept, lifetime);
+    }
+
+    /// What whoever asks was told of the same before, if they were. Changes to
+    /// `basis` are made only while they were not.
+    async fn recalled(&self, basis: &Basis<'shards, S>) -> Result<Option<Report>, Unmade> {
+        let Some(delivery) = self.access.asker().delivery() else {
+            return Ok(None);
+        };
+        let key = group::done(delivery.id().bytes());
+        let Some(kept) = basis.value(&key).await? else {
+            basis.rely(&key)?;
+            return Ok(None);
+        };
+        Ok(Some(Report::decode(&kept).unwrap_or(Report::Unknown)))
+    }
+
+    /// Runs queries over `basis`: their answers, but for the ids of new
+    /// vertices, and what they change, which is not changed yet.
+    ///
+    /// Nothing is told of them, not even why nothing comes of them, before it is
+    /// sure who may do what. The changes are made only while that holds.
+    async fn found(
+        &self,
+        basis: &Basis<'shards, S>,
+        fit: Fit<'_>,
+    ) -> Result<Result<Found, Unmade>, Unanswered> {
+        let ran = Box::pin(self.ran(basis, fit));
+        let Some(grants) = fit.1.hand.grants() else {
+            return ran.await;
+        };
+        let (ran, granted, recalled) =
+            join3(ran, self.access.granted_in(basis), self.recalled(basis)).await;
+        match recalled {
+            Ok(None) => {}
+            Ok(Some(report)) => return Ok(Ok(Found::Told(report))),
+            Err(unmade) => return Ok(Err(unmade)),
+        }
+        match granted? {
+            Ok(granted) if granted == *grants => ran,
+            Ok(_newer) => Ok(Err(Unmade::Outdated)),
+            Err(unmade) => Ok(Err(unmade)),
+        }
+    }
+
+    async fn ran(
+        &self,
+        basis: &Basis<'shards, S>,
+        (asked, Fitted { edits, hand }): Fit<'_>,
+    ) -> Result<Result<Found, Unmade>, Unanswered> {
+        let mut hand = hand.clone();
+        let graph = self.access.numbering(basis);
+        let mut draft = hand.draft(&graph);
+        let mut answers = Vec::new();
+        for (edit, (_, parameters)) in edits.iter().zip(asked) {
+            let step = self.step(basis.space(), ((edit, parameters), draft), &mut hand);
+            let (answer, after) = match Box::pin(step).await? {
+                Ok(done) => done,
+                Err(unmade) => return Ok(Err(unmade)),
+            };
+            answers.push(hand.recalling(answer, graph.recalled()));
+            draft = after;
+        }
+        let concluded = self.conclude(basis.space(), draft, &hand).await?;
+        Ok(concluded.map(|changes| Found::New(answers, Box::new(changes))))
+    }
+
+    /// Runs `edit` with its parameters on `draft`, of the graph of
+    /// `space`, as `hand`, which goes by newer names in the end if there
+    /// are: its answer, but for the ids of new vertices, and what the edits come
+    /// to with it.
+    pub(crate) async fn step<'run, 'basis>(
+        &self,
+        space: SpaceId,
+        (edit, draft): (Given<'_>, Draft<'run, Numbering<'basis, 'shards, S>>),
+        hand: &mut Hand,
+    ) -> Result<Result<Stepped<'run, 'basis, 'shards, S>, Unmade>, Unanswered> {
+        if let Some(writer) = hand.writer() {
+            return self.step_as(space, (edit, draft), (hand, writer)).await;
+        }
+        let (edit, _) = edit;
+        let mut edited = match Box::pin(edit.run(draft)).await {
+            Ok(edited) => edited,
+            Err(Broken::Unread(error)) => return Ok(Err(error.into())),
+            Err(broken) => return self.breached(space, broken, hand).await,
+        };
+        // It is answered before anything changes, so that nothing can go
+        // wrong with that any more once it has.
+        self.access.heed(space, edited.mark(), hand.mark()).await;
+        if !edit.holds_by(&self.access.latest(space)) {
+            return Ok(Err(Unmade::Outdated));
+        }
+        let mut answered = edited.answer(hand.names()).await?;
+        if matches!(answered, Answered::Numbered(_)) {
+            *hand = hand.by(self.access.catalog(space).await?);
+            answered = edited.answer(hand.names()).await?;
+        }
+        let (Answered::Named(answer) | Answered::Numbered(answer)) = answered;
+        Ok(Ok((answer, edited.into_draft())))
+    }
+
+    /// The same as `writer`, who does no more than they were granted to.
+    async fn step_as<'run, 'basis>(
+        &self,
+        space: SpaceId,
+        (edit, draft): (Given<'_>, Draft<'run, Numbering<'basis, 'shards, S>>),
+        (hand, writer): (&Hand, &Writer),
+    ) -> Result<Result<Stepped<'run, 'basis, 'shards, S>, Unmade>, Unanswered> {
+        let ran = match Box::pin(writer.run(edit, draft)).await {
+            Ok(ran) => ran,
+            Err(Broken::Unread(error)) => return Ok(Err(error.into())),
+            // They may be granted something by a name that is new.
+            Err(broken) => return self.breached(space, broken, hand).await,
+        };
+        if !edit.0.holds_by(&self.access.latest(space)) {
+            return Ok(Err(Unmade::Outdated));
+        }
+        let (answered, after) = ran.into_parts();
+        let answer = match answered {
+            Answered::Named(answer) => answer,
+            Answered::Numbered(answer) => {
+                if !hand.goes_by(&*self.access.catalog(space).await?) {
+                    return Ok(Err(Unmade::Outdated));
+                }
+                answer
+            }
+        };
+        Ok(Ok((answer, after)))
+    }
+
+    /// What the edits of `draft`, which are over and were done by `hand`,
+    /// change in the graph of `space`, or why they are to run again.
+    pub(crate) async fn conclude(
+        &self,
+        space: SpaceId,
+        draft: Draft<'_, Numbering<'_, 'shards, S>>,
+        hand: &Hand,
+    ) -> Result<Result<Changes, Unmade>, Unanswered> {
+        match Box::pin(draft.conclude()).await {
+            Ok(changes) => Ok(Ok(changes)),
+            Err(Broken::Unread(error)) => Ok(Err(error.into())),
+            Err(broken) => self.breached(space, hand.heard(broken), hand).await,
+        }
+    }
+
+    /// What becomes of edits by `hand` that cannot be done, as `broken` says:
+    /// they run again when what is declared by now may let them.
+    async fn breached<T>(
+        &self,
+        space: SpaceId,
+        broken: Broken,
+        hand: &Hand,
+    ) -> Result<Result<T, Unmade>, Unanswered> {
+        if hand.goes_by(&*self.access.catalog(space).await?) {
+            Err(hand.told(broken))
+        } else {
+            Ok(Err(Unmade::Outdated))
+        }
+    }
+}
+
+/// An edit and its parameters.
+type Given<'e> = (&'e Edit, &'e BTreeMap<String, Value>);
+
+/// What an edit answers, and the graph as it leaves it.
+type Stepped<'run, 'basis, 'shards, S> = (Unplaced, Draft<'run, Numbering<'basis, 'shards, S>>);
+
+/// What edits come to.
+enum Found {
+    /// These answers and changes, which are to be made.
+    New(Vec<Unplaced>, Box<Changes>),
+    /// What was told of them before, when they were done.
+    Told(Report),
+}
+
+/// The most that is kept of what somebody was told, in bytes. Whoever was told
+/// more hears only that it is done if they ask again.
+const KEPT: usize = 64 << 10;
+
+/// How long it is kept once the request that asked is not taken any more, for
+/// clocks that are behind.
+const MARGIN: Duration = Duration::from_secs(60);
+
+/// What edits that ran once came to: their answers, or why nothing is
+/// changed.
+type Done = Result<Vec<Answer>, Unmade>;
+
+/// `answers` with the new vertices where they are `placed`.
+fn placed(
+    answers: Vec<Unplaced>,
+    placed: &BTreeMap<GlobalVertexId, GlobalVertexId>,
+) -> Vec<Answer> {
+    let answers = answers.into_iter();
+    answers.map(|answer| answer.placed(placed)).collect()
+}
+
+/// Each of `asked` by the names in `catalog`; [`Refused::Unlearned`] says
+/// every name that one of them writes and the catalog lacks.
+pub(crate) fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
+    let mut edits = Vec::new();
+    let mut unlearned = Vec::new();
+    for (parsed, parameters) in asked {
+        match Edit::new(parsed, catalog, parameters) {
+            Ok(edit) => edits.push(edit),
+            Err(Unfit::Refused(Refused::Unlearned(names))) => {
+                let names = names.into_iter().filter(|name| !unlearned.contains(name));
+                let names: Vec<_> = names.collect();
+                unlearned.extend(names);
+            }
+            Err(unfit) => return Err(unfit),
+        }
+    }
+    if unlearned.is_empty() {
+        Ok(edits)
+    } else {
+        Err(Refused::Unlearned(unlearned).into())
+    }
+}
+
+/// The names that `unfit` says are to be learned.
+pub(crate) const fn unlearned(unfit: &Unfit) -> Option<&Vec<Named>> {
+    if let Unfit::Refused(Refused::Unlearned(names)) = unfit {
+        Some(names)
+    } else {
+        None
+    }
+}
+
+/// Whether one of `edits` looks for a name that its catalog lacks.
+fn has_unknown(edits: &[Edit]) -> bool {
+    edits.iter().any(|edit| !edit.unknown().is_empty())
+}

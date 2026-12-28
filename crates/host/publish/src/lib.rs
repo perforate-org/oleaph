@@ -21,12 +21,16 @@
 //! <token>`:
 //!
 //! ```text
-//! right=<live|candidate>&turn=<turn>&body=<hash>&files=<hash>
+//! right=<live|candidate|pr-<number>|close-<number>>&turn=<turn>&body=<hash>&files=<hash>
 //! ```
 //!
 //! That is whether the version goes live or waits to be tried, the turn it
 //! follows, the hash of the app, and that of the list of its files, 64
-//! hexadecimal digits each.
+//! hexadecimal digits each. With `pr-12` the version goes to the app that
+//! stands in for the publisher's for the pull request 12, `shop-pr-12`
+//! ([`oleaph_meta::stand_in`]), which has data of its own, and for which `turn`
+//! says nothing. `close-12` removes that app with its data: the hashes are
+//! zeros, and the `POST` brings nothing.
 //!
 //! If the version has files, they go first:
 //!
@@ -43,7 +47,7 @@
 //! JSON:
 //!
 //! ```text
-//! 200 {"placed": "live"} or {"placed": "candidate"}
+//! 200 {"done": "live"}, or whatever else the right was
 //! 202 {"lacking": ["<digest>", ...]}
 //! ```
 //!
@@ -60,7 +64,7 @@
 //! | 404 | the space has no such publisher, or its apps are its own shards' to install; or there is no such file |
 //! | 405 | another method |
 //! | 408 | the body stopped coming |
-//! | 409 | the live version changed since the turn that the job named, or there is no app yet to try a version of; or the file that a form is of is not there |
+//! | 409 | the live version changed since the turn that the job named, or there is no app yet to try a version of; or the app has as many stand-ins as it may, or another app has the name of one; or the file that a form is of is not there |
 //! | 413 | the body is longer than any version |
 //! | 422 | the space takes no such version, or the file is not what its key says |
 //! | 502 | the CI service does not list its keys |
@@ -175,7 +179,8 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
         };
         let wish = Wish::of(parts.uri.query().unwrap_or_default());
         let wish = wish.ok_or_else(|| {
-            let form = "ask with ?right=<live|candidate>&turn=<turn>&body=<hash>&files=<hash>";
+            let form = "ask with ?right=<live|candidate|pr-<number>|close-<number>>&turn=<turn>\
+                        &body=<hash>&files=<hash>";
             Answer::why(StatusCode::BAD_REQUEST, form)
         })?;
         // Before what may be a hundred megabytes are read for nothing.
@@ -184,18 +189,30 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
             if !admission.holds_at(SystemTime::now()) {
                 return Err(Answer::expired());
             }
-            let of = (&space, standing.enrolment());
-            let files = Files::new(&self.ledger, of, (wish.contents, wish.debut));
+            let debut = wish.debut().ok_or_else(|| {
+                let why = "there are no files to what is removed";
+                Answer::why(StatusCode::BAD_REQUEST, why)
+            })?;
+            let enrolment = standing.enrolment();
+            let app = enrolment
+                .app_for(wish.right)
+                .ok_or_else(Answer::elsewhere)?;
+            let of = (&space, enrolment, &app);
+            let files = Files::new(&self.ledger, of, (wish.contents, debut));
             return files.answered(asked, body).await;
         }
-        let consignment = Consignment::from_bytes(&whole(body).await?).map_err(|_| {
-            Answer::why(StatusCode::BAD_REQUEST, "the body is no version of an app")
-        })?;
-        let publication = admission.brings(consignment);
+        let publication = if wish.debut().is_none() {
+            admission.closes()
+        } else {
+            let consignment = Consignment::from_bytes(&whole(body).await?).map_err(|_| {
+                Answer::why(StatusCode::BAD_REQUEST, "the body is no version of an app")
+            })?;
+            admission.brings(consignment)
+        };
         let publication = publication.map_err(|error| Answer::why(StatusCode::FORBIDDEN, error))?;
         let came = self.ledger.publish(space, publication).await;
         let came = came.map_err(|error| Answer::unasked(&error))?;
-        Ok(Answer::published(&came, wish.debut))
+        Ok(Answer::published(&came, wish.right))
     }
 
     /// That the job whose token a request brings, with `parts`, may have what
@@ -265,7 +282,7 @@ fn bearer(parts: &Parts) -> Option<&str> {
 /// What the query of a request says of what a job asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Wish {
-    debut: Debut,
+    right: Right,
     turn: u64,
     /// What the version is made of.
     contents: Contents,
@@ -274,13 +291,12 @@ struct Wish {
 impl Wish {
     /// That of `query`, which names each part once.
     fn of(query: &str) -> Option<Self> {
-        let (mut debut, mut turn) = (None, None);
+        let (mut right, mut turn) = (None, None);
         let (mut body, mut files) = (None, None);
         let hash = |said| <[u8; 32]>::try_from(from_hex(said)?).ok();
         for field in query.split('&') {
             let twice = match field.split_once('=')? {
-                ("right", "live") => debut.replace(Debut::Live).is_some(),
-                ("right", "candidate") => debut.replace(Debut::Trial).is_some(),
+                ("right", said) => right.replace(said.parse().ok()?).is_some(),
                 ("turn", said) => turn.replace(said.parse().ok()?).is_some(),
                 ("body", said) => body.replace(hash(said)?).is_some(),
                 ("files", said) => files.replace(hash(said)?).is_some(),
@@ -291,32 +307,31 @@ impl Wish {
             }
         }
         Some(Self {
-            debut: debut?,
+            right: right?,
             turn: turn?,
             contents: Contents::new(body?, files?),
         })
     }
 
-    const fn right(self) -> Right {
-        match self.debut {
-            Debut::Live => Right::Live,
-            Debut::Trial => Right::Candidate,
+    /// How the version is to come, if it is one that is asked for.
+    const fn debut(self) -> Option<Debut> {
+        match self.right {
+            Right::Live | Right::PullRequest(_) => Some(Debut::Live),
+            Right::Candidate => Some(Debut::Trial),
+            Right::Closing(_) | _ => None,
         }
     }
 
     /// As the query of a request says it.
     fn query(self) -> String {
-        let right = match self.debut {
-            Debut::Live => "live",
-            Debut::Trial => "candidate",
-        };
         let [body, files] = [self.contents.body(), self.contents.files()].map(|hash| to_hex(hash));
-        format!("right={right}&turn={}&body={body}&files={files}", self.turn)
+        let (right, turn) = (self.right, self.turn);
+        format!("right={right}&turn={turn}&body={body}&files={files}")
     }
 
     /// All that the publisher `id` asks for by this.
     const fn ask(self, id: PublisherId) -> Ask {
-        Ask::new(id, self.right(), self.contents, self.turn)
+        Ask::new(id, self.right, self.contents, self.turn)
     }
 }
 

@@ -49,10 +49,12 @@
 //! proofs carry on ([`standings`]): so whoever has the directory's charter
 //! finds the committee of any shard it places spaces on. A steward has it
 //! ask the committee of one of those for another shard ([`founding`]), which
-//! then takes all, or one space alone.
+//! then takes all, or one space alone, and is [removed](removing) once it holds
+//! none.
 
 pub mod founding;
 pub(crate) mod listing;
+pub mod removing;
 pub mod standings;
 
 use std::collections::BTreeSet;
@@ -96,6 +98,7 @@ const SUCCEED: u8 = 13;
 const FOUND: u8 = 14;
 const BEAR: u8 = 15;
 const START: u8 = 16;
+const REMOVE: u8 = 17;
 
 /// From which percent of what its spaces may hold on a shard none is
 /// opened there or moved there to relieve another: those on it are to have
@@ -186,12 +189,16 @@ pub enum Ask {
     /// To place on the shard that was born beside this one whom it was asked
     /// for, on a proof that it runs: anyone's to ask.
     Start(ShardId),
+    /// To [remove](removing) this shard, which the directory had founded and which
+    /// holds no space: anyone's to ask of one that was a space's alone, and a
+    /// steward's of any other, also of one that is only asked for yet.
+    Remove(ShardId),
 }
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
     /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload, 10 open for another,
-    /// 11 reserve, 12 stand, 13 succeed, 14 found, 15 bear or 16 start, then
+    /// 11 reserve, 12 stand, 13 succeed, 14 found, 15 bear, 16 start or 17 remove, then
     /// the shard's id, `u64`, the name with its length, or the number, `u64`, and of a move, a
     /// relief, an unloading or a reservation the id of the shard it is to, and of an opening for
     /// another who that is, with their length.
@@ -276,6 +283,10 @@ impl Ask {
                 out.push(START);
                 out.extend_from_slice(&beside.get().to_le_bytes());
             }
+            Self::Remove(shard) => {
+                out.push(REMOVE);
+                out.extend_from_slice(&shard.get().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -324,6 +335,7 @@ impl Ask {
                 Ok(Self::Bear(beside, Box::new(Consented::decode(reader)?)))
             }
             START => Ok(Self::Start(ShardId::new(reader.read()?))),
+            REMOVE => Ok(Self::Remove(ShardId::new(reader.read()?))),
             tag => Err(DecodeError::Tag(tag)),
         }
     }
@@ -607,6 +619,11 @@ struct Load {
 }
 
 impl Load {
+    /// How loaded `shard` is, if it takes spaces.
+    fn of(kv: &FieldedState, shard: ShardId) -> Result<Option<Self>, Unlistable> {
+        held(kv, &numbered(SHARED, shard.get()), Self::decode)
+    }
+
     fn to_bytes(self) -> Vec<u8> {
         let counts = [self.asked, self.held, self.settles, self.weighed];
         let mut bytes = counts.map(u64::to_le_bytes).concat();
@@ -745,6 +762,19 @@ pub enum Unlistable {
     /// A shard of which nothing proves that it runs.
     #[error("no proof shows that {0} runs")]
     Unborn(ShardId),
+    /// A shard asked to be removed that the directory did not have founded.
+    #[error("{0} was not founded beside another")]
+    Unfounded(ShardId),
+    /// A shard asked to be removed before one that was founded beside it.
+    #[error("{1} was founded beside {0}, or is to be, and has to go first")]
+    Founder(ShardId, ShardId),
+    /// A shard asked to be removed while it holds spaces, or did not prove yet
+    /// that it erased them.
+    #[error("{0} holds spaces, or is yet to erase some")]
+    Inhabited(ShardId),
+    /// An id that a shard had which is no more.
+    #[error("{0} was removed, and its id is not used again")]
+    Removed(ShardId),
     /// A committee that the one before did not hand its shard on to.
     #[error("the committee before did not hand {0} on so: {1}")]
     Unsucceeded(ShardId, Rejection),
@@ -931,11 +961,6 @@ impl Tenants {
         numbered(ENTRIES, tenant.get())
     }
 
-    /// How loaded `shard` is, if it takes spaces.
-    fn load(kv: &FieldedState, shard: ShardId) -> Result<Option<Load>, Unlistable> {
-        held(kv, &numbered(SHARED, shard.get()), Load::decode)
-    }
-
     /// The shards that take spaces, by their ids, each with the one it is
     /// reserved for, if it is.
     ///
@@ -1024,7 +1049,7 @@ impl Tenants {
     ///
     /// When what `kv` holds of the shard does not read.
     pub fn is_news(kv: &FieldedState, shard: ShardId, burden: Burden) -> Result<bool, Unlistable> {
-        let load = Self::load(kv, shard)?;
+        let load = Load::of(kv, shard)?;
         Ok(load.and_then(|load| load.carrying(burden)).is_some())
     }
 
@@ -1056,7 +1081,7 @@ impl Tenants {
         proofs: &Proofs<'_>,
         shard: ShardId,
     ) -> Result<WriteBatch, Unlistable> {
-        let load = Self::load(kv, shard)?.ok_or(Unlistable::Unshared(shard))?;
+        let load = Load::of(kv, shard)?.ok_or(Unlistable::Unshared(shard))?;
         let load = Burden::shown(proofs, shard)
             .and_then(|burden| load.carrying(burden))
             .ok_or(Unlistable::Unweighed(shard))?;
@@ -1099,6 +1124,7 @@ impl Tenants {
                 .map_or(Unlistable::Unasked(beside), |wanted| {
                     Unlistable::Unborn(wanted.shard())
                 })),
+            Ask::Remove(shard) => self.remove(kv, sender, shard),
             Ask::Learn(tenant) => Err(Unlistable::Unproved(tenant)),
             Ask::Relieve(from, to) => Err(Unlistable::Unstrained(from, to)),
             Ask::Lapse(tenant) => Err(Unlistable::Unended(tenant)),
@@ -1124,7 +1150,7 @@ impl Tenants {
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
         Self::placed(kv, shard)?;
-        let load = match Self::load(kv, shard)? {
+        let load = match Load::of(kv, shard)? {
             None => Load::default(),
             Some(load) => match load.only() {
                 Some(_) if load.held == 0 => load.behind(Door::Open),
@@ -1143,9 +1169,10 @@ impl Tenants {
         (shard, standing): (ShardId, &Standing),
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
-        if Self::load(kv, shard)?.is_some_and(|load| load.held > 0) {
+        if Load::of(kv, shard)?.is_some_and(|load| load.held > 0) {
             return Err(Unlistable::Standing(shard));
         }
+        removing::unused(kv, shard)?;
         standings::say(kv, shard, standing)
     }
 
@@ -1178,7 +1205,7 @@ impl Tenants {
     ) -> Result<WriteBatch, Unlistable> {
         let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
         entry.stays(tenant)?;
-        let load = Self::load(kv, to)?.unwrap_or_default();
+        let load = Load::of(kv, to)?.unwrap_or_default();
         let is_there = entry.shard == to;
         if load.held != u64::from(is_there) {
             return Err(Unlistable::Occupied(to));
@@ -1205,7 +1232,21 @@ impl Tenants {
             let entry = Self::listed(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
             entry.stays(tenant)?;
         }
+        removing::unused(kv, shard)?;
         founding::ask(kv, (beside, shard), purpose)
+    }
+
+    /// Removes `shard`, at the word of `sender` unless it is for nobody.
+    fn remove(
+        &self,
+        kv: &FieldedState,
+        sender: Principal,
+        shard: ShardId,
+    ) -> Result<WriteBatch, Unlistable> {
+        if !removing::is_idle(kv, shard)? {
+            self.entrusted(sender)?;
+        }
+        removing::remove(kv, shard)
     }
 
     /// Places on the shard that was born beside `beside` whom it was asked for,
@@ -1221,7 +1262,7 @@ impl Tenants {
     ) -> Result<WriteBatch, Unlistable> {
         let wanted = founding::running(kv, proofs, beside)?;
         let shard = wanted.shard();
-        let placed = if Self::load(kv, shard)?.is_some() {
+        let placed = if Load::of(kv, shard)?.is_some() {
             WriteBatch::new()
         } else {
             match wanted.purpose() {
@@ -1322,7 +1363,7 @@ impl Tenants {
         if entry.shard == to {
             return Err(Unlistable::Settled(tenant, to));
         }
-        let taker = Self::load(kv, to)?.ok_or(Unlistable::Unshared(to))?;
+        let taker = Load::of(kv, to)?.ok_or(Unlistable::Unshared(to))?;
         if let Some(other) = taker.only().filter(|only| *only != tenant) {
             return Err(Unlistable::Reserved(to, other));
         }
@@ -1411,8 +1452,8 @@ impl Tenants {
         proofs: &Proofs<'_>,
         (from, to): (ShardId, ShardId),
     ) -> Result<Option<(Carrying, Carrying)>, Unlistable> {
-        let giver = Self::load(kv, from)?.ok_or(Unlistable::Unshared(from))?;
-        let taker = Self::load(kv, to)?.ok_or(Unlistable::Unshared(to))?;
+        let giver = Load::of(kv, from)?.ok_or(Unlistable::Unshared(from))?;
+        let taker = Load::of(kv, to)?.ok_or(Unlistable::Unshared(to))?;
         let shown = Burden::shown(proofs, from).zip(Burden::shown(proofs, to));
         let are_of_now = |(burden, idler): &(Burden, Burden)| {
             let (minute, then) = (burden.minute(), idler.minute());
@@ -1433,7 +1474,7 @@ impl Tenants {
 
     /// How loaded `shard` is, which holds a space and so takes some.
     fn sharing(kv: &FieldedState, shard: ShardId) -> Result<Load, Unlistable> {
-        Self::load(kv, shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))
+        Load::of(kv, shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))
     }
 
     /// Notes what the directory [waits for](Listed::awaits) of `tenant`, if
@@ -1638,7 +1679,8 @@ impl Rules for Tenants {
             | Ask::Stand(..)
             | Ask::Succeed(..)
             | Ask::Found(..)
-            | Ask::Bear(..) => Err(Unlistable::Needless),
+            | Ask::Bear(..)
+            | Ask::Remove(_) => Err(Unlistable::Needless),
         }))
     }
 }

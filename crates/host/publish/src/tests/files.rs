@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
-use oleaph_deploy::{Built, Contents as List, Families};
+use oleaph_deploy::{Bucket, Built, Contents as List, Families};
 use oleaph_jobs::Errand;
-use oleaph_objects::Listing;
+use oleaph_objects::{Listing, Store};
+use oleaph_storage::Edition;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
@@ -16,6 +17,8 @@ const SERVICE: &str = "https://run.example/token";
 /// The way from a job to the node and to GitHub.
 struct Wire<'a> {
     entrance: &'a Entrance,
+    /// What the job is of.
+    of: &'static str,
     /// When the tokens were signed that GitHub is still to give out, the last
     /// one first: it signs the others now.
     signed: Mutex<Vec<u64>>,
@@ -27,6 +30,7 @@ impl<'a> Wire<'a> {
     fn of(entrance: &'a Entrance) -> Self {
         Self {
             entrance,
+            of: "main",
             signed: Mutex::default(),
             asked: Mutex::default(),
         }
@@ -48,7 +52,7 @@ impl Line for &Wire<'_> {
         if let Some(audience) = url.strip_prefix(&format!("{SERVICE}?audience=")) {
             assert_eq!(request.headers()[AUTHORIZATION], "Bearer hush");
             let at = self.signed.lock().pop().unwrap_or_else(now);
-            let token = signed("one", "main", (&audience.replace("%3A", ":"), at));
+            let token = signed("one", self.of, (&audience.replace("%3A", ":"), at));
             let told = json!({"value": token}).to_string();
             return Ok(Response::new(told.into_bytes()));
         }
@@ -124,8 +128,8 @@ async fn a_job_puts_a_version_with_its_files() {
     let entrance = entrance();
     let wire = Wire::of(&entrance);
     let (app, courier) = (shop(), job(&wire, "games"));
-    let put = async |(_, built): &(TempDir, Built), debut| {
-        let done = courier.put(built, (&app, debut), errand()).await.unwrap();
+    let put = async |(_, built): &(TempDir, Built), right| {
+        let done = courier.put(built, (&app, right), errand()).await.unwrap();
         assert_eq!(done.removed, 0, "the node tidies up");
         (done.edition.to_string(), done.files)
     };
@@ -136,9 +140,9 @@ async fn a_job_puts_a_version_with_its_files() {
         Lacked::new(part, None),
     ])));
     *entrance.book.then.lock() = Some(placed());
-    let (edition, files) = put(&build("one", &old, "site"), Debut::Live).await;
+    let (edition, files) = put(&build("one", &old, "site"), Right::Live).await;
     assert_eq!((files.sent, files.there), (1, 0));
-    assert_eq!(edition, oleaph_storage::Edition::of(part).to_string());
+    assert_eq!(edition, Edition::of(part).to_string());
     assert_eq!(entrance.book.published.lock().len(), 2);
     assert_eq!(wire.count(&format!("GET {SERVICE}")), 1, "one token does");
     let first = name(&old);
@@ -149,7 +153,7 @@ async fn a_job_puts_a_version_with_its_files() {
     *entrance.book.kept.lock() = Some(Editions::new(part));
     *entrance.book.comes.lock() = Ok(placed());
     let next = build("two", &new, "site");
-    let (_, next_files) = put(&next, Debut::Trial).await;
+    let (_, next_files) = put(&next, Right::Candidate).await;
     assert_eq!((next_files.sent, next_files.since), (1, 1));
     let changed = format!("{}.{}.dcz", name(&new), first.trim_end_matches(".js"));
     assert!(keys(&entrance).await.contains(&changed));
@@ -157,9 +161,104 @@ async fn a_job_puts_a_version_with_its_files() {
     // What is there is not sent again.
     let sent = wire.count("PUT ");
     *entrance.book.comes.lock() = Ok(placed());
-    let (_, same_files) = put(&next, Debut::Live).await;
+    let (_, same_files) = put(&next, Right::Live).await;
     assert_eq!(same_files.there, 1);
     assert_eq!(wire.count("PUT "), sent);
+}
+
+/// The bucket that the versions have their files in.
+async fn bucket_of(entrance: &Entrance) -> Bucket<impl Store> {
+    let catalog = Catalog::new(entrance.book.objects.clone());
+    let opened = Bucket::open(catalog, "site".parse().unwrap()).await;
+    opened.unwrap()
+}
+
+/// How many files of `app` were removed a day from now, which are those that
+/// the node knew by now to be of no version kept.
+async fn removed(entrance: &Entrance, app: &str) -> usize {
+    let later = SystemTime::now().checked_add(Duration::from_secs(24 * 60 * 60));
+    let bucket = bucket_of(entrance).await;
+    let removed = bucket.leave(&app.parse().unwrap(), later.unwrap()).await;
+    removed.unwrap()
+}
+
+#[tokio::test]
+async fn a_job_keeps_the_files_of_the_apps_that_it_knows_nothing_of() {
+    let entrance = entrance();
+    let mut wire = Wire::of(&entrance);
+    let (_other_folder, other) = build("three", "other", "site");
+    let now = SystemTime::now();
+    let edition = Edition::of(other.digest().unwrap());
+    let list = serde_json::from_slice(&other.list().unwrap()).unwrap();
+    let bucket = bucket_of(&entrance).await;
+    let blog = "blog".parse().unwrap();
+    bucket.record(&blog, edition, &list, now).await.unwrap();
+    let its = name("other").parse().unwrap();
+    bucket.keep(&its, b"other".to_vec()).await.unwrap();
+    let (_own_folder, built) = build("one", "own", "site");
+    let own = job(&wire, "games")
+        .put(&built, (&shop(), Right::Live), errand())
+        .await;
+    assert!(own.is_ok(), "{own:?}");
+    wire.of = PULL;
+    let (_pull_folder, tried) = build("two", "tried", "site");
+    *entrance.book.comes.lock() = Ok(placed());
+    let right = Right::PullRequest(12);
+    let pull = job(&wire, "pulls")
+        .put(&tried, (&shop(), right), errand())
+        .await;
+    assert!(pull.is_ok(), "{pull:?}");
+    for app in ["blog", "shop-pr-12"] {
+        assert_eq!(removed(&entrance, app).await, 0, "{app}");
+    }
+}
+
+#[tokio::test]
+async fn a_pull_request_s_app_has_files_until_it_closes() {
+    let entrance = entrance();
+    let mut wire = Wire::of(&entrance);
+    let (_own_folder, built) = build("one", "own", "site");
+    *entrance.book.kept.lock() = Some(Editions::new(Digest::component(b"one")));
+    let own = job(&wire, "games")
+        .put(&built, (&shop(), Right::Live), errand())
+        .await;
+    assert!(own.is_ok(), "{own:?}");
+    wire.of = PULL;
+    let pull = job(&wire, "pulls");
+    let (_pull_folder, tried) = build("two", "tried", "site");
+    let right = Right::PullRequest(12);
+    *entrance.book.comes.lock() = Ok(placed());
+    let done = pull.put(&tried, (&shop(), right), errand()).await.unwrap();
+    assert_eq!(done.files.sent, 1);
+    let recorded = |keys: Vec<String>, app| {
+        let under = format!("versions/{app}/");
+        keys.iter().filter(|key| key.starts_with(&under)).count()
+    };
+    assert_eq!(recorded(keys(&entrance).await, "shop"), 1);
+    assert_eq!(recorded(keys(&entrance).await, "shop-pr-12"), 1);
+
+    *entrance.book.comes.lock() = Ok(placed());
+    pull.close(12, errand()).await.unwrap();
+    assert_eq!(
+        wire.count(&format!("POST {NODE}/_publish/pulls/{ID}?right=close-12")),
+        1
+    );
+    let at = |ask: Ask| Pass::Token(signed("one", MERGED, (&ask.audience(), now())));
+    *entrance.book.comes.lock() = Ok(placed());
+    pull.close(12, at(pull.ask_to_close(12))).await.unwrap();
+    let refused = pull.close(13, errand()).await.unwrap_err().to_string();
+    assert!(refused.contains("403"), "{refused}");
+    // The next version of any finds that the space has it no more.
+    wire.of = "main";
+    *entrance.book.comes.lock() = Ok(placed());
+    let again = job(&wire, "games")
+        .put(&built, (&shop(), Right::Live), errand())
+        .await;
+    assert!(again.is_ok(), "{again:?}");
+    let gone = removed(&entrance, "shop-pr-12").await;
+    assert_eq!(gone, 1, "it was known to be gone for a day");
+    assert_eq!(recorded(keys(&entrance).await, "shop"), 1);
+    assert_eq!(recorded(keys(&entrance).await, "shop-pr-12"), 0);
 }
 
 #[tokio::test]
@@ -168,7 +267,7 @@ async fn a_job_gets_another_token_when_one_ran_out() {
     let wire = Wire::of(&entrance);
     let (app, courier) = (shop(), job(&wire, "games"));
     let (_folder, built) = build("one", &script("a"), "site");
-    let put = async |pass| match courier.put(&built, (&app, Debut::Live), pass).await {
+    let put = async |pass| match courier.put(&built, (&app, Right::Live), pass).await {
         Ok(_) => (200, String::new()),
         Err(Unsent::Refused("the node", status, why)) => (status.as_u16(), why),
         Err(other) => panic!("{other}"),
@@ -180,7 +279,7 @@ async fn a_job_gets_another_token_when_one_ran_out() {
     // It does not ask for ever, and one made before cannot be made again.
     wire.signed.lock().extend([0, 0]);
     assert_eq!((put(errand()).await, asked()), (no_more.clone(), 4));
-    let ask = courier.ask(&built, &app, Debut::Live).await.unwrap();
+    let ask = courier.ask(&built, &app, Right::Live).await.unwrap();
     let made = |at| Pass::Token(signed("one", "main", (&ask.audience(), at)));
     assert_eq!(put(made(0)).await, no_more);
     *entrance.book.comes.lock() = Ok(placed());
@@ -201,7 +300,7 @@ async fn a_job_learns_early_that_it_is_not_for_that() {
         ("nowhere", &site, &shop, "the node answered 404"),
     ] {
         let courier = job(&wire, space);
-        let put = courier.put(built, (app, Debut::Live), errand());
+        let put = courier.put(built, (app, Right::Live), errand());
         let why = put.await.unwrap_err().to_string();
         assert!(why.contains(says), "{why}");
     }
@@ -214,7 +313,7 @@ async fn a_job_reads_what_the_node_at_its_address_answers() {
     let (_folder, built) = build("one", "a", "site");
     let none = "HTTP/1.1 404 No\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello";
     let courier = Courier::new(&serves(none), &"games".parse().unwrap(), ID).unwrap();
-    let ask = courier.ask(&built, &shop(), Debut::Live).await;
+    let ask = courier.ask(&built, &shop(), Right::Live).await;
     let why = ask.unwrap_err().to_string();
     assert_eq!(why, "the node answered 404 Not Found: hello");
 }
@@ -226,7 +325,7 @@ fn listing(names: &[&str]) -> (Wish, Vec<u8>) {
     let body = Digest::component(b"one").bytes().try_into().unwrap();
     let contents = Contents::new(body, Sha256::digest(&list).into());
     let wish = Wish {
-        debut: Debut::Trial,
+        right: Right::Candidate,
         turn: 3,
         contents,
     };

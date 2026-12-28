@@ -7,8 +7,8 @@ use futures_util::FutureExt as _;
 use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Value as _;
 use oleaph_gql::{
-    Answer, Answered, Carrying, Changes, Draft, Edit, Linked, Mark, Named, Outline, Parsed,
-    RecordOf, Refused, Settled, Text, Unfit, Unkept, Unlinked, Value,
+    Allowed, Answer, Answered, Carrying, Changes, Draft, Edit, Linked, Mark, Named, Outline,
+    Parsed, RecordOf, Refused, Settled, Text, Unfit, Unkept, Unlinked, Unplaced, Value, Writer,
 };
 use oleaph_graph::{
     Applied, Ask as _, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId, GraphRead, Incident,
@@ -50,6 +50,80 @@ pub(super) fn edit(
     texts: &[Text],
     parameters: &BTreeMap<String, Value>,
 ) -> Result<(Vec<Answer>, Changes), Failed> {
+    let made = made(held, texts, parameters)?;
+    done(held, made)
+}
+
+/// As [`edit`], as someone who may do what is `allowed`. The names are those
+/// that are there.
+pub(super) fn edit_as(
+    held: &mut Held,
+    allowed: &Allowed,
+    texts: &[Text],
+    parameters: &BTreeMap<String, Value>,
+) -> Result<(Vec<Answer>, Changes), Failed> {
+    let made = made_as(held, allowed, texts, parameters)?;
+    done(held, made)
+}
+
+/// What the edits `texts` answer, but for where new vertices are, and change.
+type Made = (Vec<Unplaced>, Changes);
+
+fn answer(answered: Answered<Unplaced>) -> Result<Unplaced, Failed> {
+    match answered {
+        Answered::Named(answer) => Ok(answer),
+        Answered::Numbered(_) => Err(Failed::Nameless),
+    }
+}
+
+/// Whoever may do what is `allowed`, knowing the names in `texts` that they may
+/// write by.
+fn writer(
+    held: &mut Held,
+    allowed: &Allowed,
+    texts: &[Text],
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Writer, Failed> {
+    let mut heard = Vec::new();
+    for text in texts {
+        let writer = Writer::new(allowed, &held.catalog, &heard);
+        let edit = Edit::new(&Parsed::of(text.clone())?, writer.catalog(), parameters);
+        if let Err(Unfit::Refused(Refused::Unlearned(names))) = edit
+            && names.iter().all(|named| allowed.names(named))
+        {
+            learn(held, &names);
+            heard.extend(names);
+        }
+    }
+    Ok(Writer::new(allowed, &held.catalog, &heard))
+}
+
+fn made_as(
+    held: &mut Held,
+    allowed: &Allowed,
+    texts: &[Text],
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Made, Failed> {
+    let writer = writer(held, allowed, texts, parameters)?;
+    let held = &*held;
+    let mut draft = Draft::of(held, &held.catalog);
+    let mut answers = Vec::new();
+    for text in texts {
+        let edit = Edit::new(&Parsed::of(text.clone())?, writer.catalog(), parameters)?;
+        let ran = now(writer.run((&edit, parameters), draft))?;
+        let (answered, after) = ran.into_parts();
+        answers.push(answer(answered)?);
+        draft = after;
+    }
+    let changes = now(draft.conclude()).map_err(|broken| writer.heard(broken))?;
+    Ok((answers, changes))
+}
+
+fn made(
+    held: &mut Held,
+    texts: &[Text],
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Made, Failed> {
     let mut edits = Vec::new();
     for text in texts {
         let parsed = Parsed::of(text.clone())?;
@@ -66,13 +140,15 @@ pub(super) fn edit(
     let mut answers = Vec::new();
     for edit in &edits {
         let mut edited = now(edit.run(draft))?;
-        answers.push(match now(edited.answer(&held.catalog))? {
-            Answered::Named(answer) => answer,
-            Answered::Numbered(_) => return Err(Failed::Nameless),
-        });
+        answers.push(answer(now(edited.answer(&held.catalog))?)?);
         draft = edited.into_draft();
     }
     let changes = now(draft.conclude())?;
+    Ok((answers, changes))
+}
+
+/// Has the graph be as what was `made` leaves it.
+fn done(held: &mut Held, (answers, changes): Made) -> Result<(Vec<Answer>, Changes), Failed> {
     agrees(held, &changes);
     let (after, placed, kept) = changed(held, &changes);
     kept?;
