@@ -88,6 +88,13 @@ fn left(state: &KvState) -> Option<usize> {
         .map(|(_, rewriting)| rewriting.left().iter().count())
 }
 
+/// Whether the shard has yet to look at the key `name` of the shop.
+fn awaits(state: &KvState, name: &str) -> bool {
+    let key = [shop().area().as_slice(), name.as_bytes()].concat();
+    let mut all = state.rewritings();
+    all.any(|(app, rewriting)| *app == shop() && rewriting.left().contains(&key))
+}
+
 /// What stopped the shop, and why.
 fn stopped(state: &KvState) -> Option<(Snag, Vec<u8>)> {
     let (_, rewriting) = state.rewritings().next()?;
@@ -183,6 +190,11 @@ fn many_values_take_more_than_one_command() {
     // A half of a split has what is left of its own.
     let mut far = state.split_off(b"app/shop/n070", Memory::default()).sure();
     assert_eq!(left(&far), Some(1));
+    assert_eq!(
+        [awaits(&state, "n069"), awaits(&state, "n070")],
+        [true, false]
+    );
+    assert_eq!([awaits(&far, "n069"), awaits(&far, "n070")], [false, true]);
     finish(&mut state, 6);
     finish(&mut far, 6);
     assert!(names[..70].iter().all(|name| value(&state, name).0 == 2));
