@@ -40,10 +40,9 @@ use crate::across::Deadline;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Kept};
 use crate::command::install::{
-    Allowance, AppName, Curb, Daemons, Debut, Destinations, Editions, Grants, Install, Searchable,
-    Settings, Writers,
+    Allowance, AppName, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants, Install,
+    Searchable, Settings, Writers,
 };
-use crate::command::outcall::caller::DaemonName;
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::journal::{Journal, Told};
 use crate::command::outcall::message::Delivery;

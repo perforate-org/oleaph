@@ -401,11 +401,11 @@ use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
 use crate::args::installation::deploying::Deploying;
+use crate::args::keeping::tending::{Carrying, Checking, Pruning};
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::linking::Linking;
 use crate::args::platform::Work;
 use crate::args::seating::Seating;
-use crate::args::tending::{Carrying, Checking, Pruning};
 
 pub mod archival;
 mod callee;
@@ -414,17 +414,15 @@ pub mod installation;
 mod inviting;
 pub mod keeping;
 pub mod linking;
-mod offer;
 pub mod platform;
 pub mod seating;
 mod standalone;
-pub mod tending;
 
 pub use callee::{BadCallee, Callee};
 pub use doors::{Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres};
 pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
-use offer::Offer;
+use keeping::offer::Offer;
 pub use standalone::Answering;
 
 /// What the process was asked to do.
