@@ -20,6 +20,7 @@ use crate::error::{Error, Result};
 
 mod allowance;
 mod bodies;
+mod bucket;
 mod config;
 mod curb;
 mod destinations;
@@ -33,6 +34,7 @@ mod sizes;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
+pub use bucket::{BadBucketName, BucketName};
 pub use config::{BadConfig, Config};
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
@@ -459,6 +461,37 @@ pub enum Install {
     /// then switches to a body that runs at once. It changes no app. Any
     /// other shard takes no notice.
     Preparation(Manifest),
+    /// The jobs or the machine that a line of text tells of may put versions
+    /// of the app from now on, without a controller's key: on a Byzantine
+    /// fault tolerant shard, which reads the line. A crash fault tolerant
+    /// space keeps its publishers on the meta shard, and its shards take no
+    /// notice.
+    Enrolment {
+        /// The app.
+        app: AppName,
+        /// The number the publisher goes by.
+        publisher: [u8; 16],
+        /// The bucket that the files of its versions go to, if they may have
+        /// any: the shard only keeps the name.
+        bucket: Option<BucketName>,
+        /// Who that is.
+        line: Box<str>,
+    },
+    /// The publisher of this number may put none any more: as
+    /// [`Install::Enrolment`].
+    Dismissal([u8; 16]),
+    /// The app is, from now on, the version of this digest, which it keeps,
+    /// if its live one has changed this many times and no more: what a
+    /// Byzantine fault tolerant shard, which counts them, reads as
+    /// [`Install::Switch`]. Any other shard takes no notice.
+    Approval {
+        /// Its name.
+        app: AppName,
+        /// The digest of its body.
+        digest: Digest,
+        /// How often its live version has changed.
+        turn: u64,
+    },
     /// The app has, from now on, these versions, which every replica's
     /// process finds for itself where it fetches the bodies it lacks
     /// ([`fetch_modules_with`](crate::fetch_modules_with)): the log carries
@@ -532,12 +565,43 @@ const SWITCH: u8 = 18;
 const ERASURE: u8 = 19;
 /// The tag of [`Install::Config`].
 const CONFIG: u8 = 20;
+/// The tag of [`Install::Enrolment`].
+const ENROLMENT: u8 = 21;
+/// The tag of [`Install::Dismissal`].
+const DISMISSAL: u8 = 22;
+/// The tag of [`Install::Approval`].
+const APPROVAL: u8 = 23;
+
+/// Appends `tag | name`, of what `app` is changed by.
+fn named(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
+    out.push(tag);
+    app.encode(out)
+}
 
 /// Appends `tag | name | body` for a version of `app` with its `body`.
 fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
-    out.push(tag);
-    app.encode(out)?;
+    named(out, tag, app)?;
     put_bytes(out, body).map_err(Error::too_large)
+}
+
+/// Appends `publisher | bucket | line`, the last two length prefixed: no bucket
+/// is one without a name.
+fn put_publisher(
+    out: &mut Vec<u8>,
+    publisher: &[u8; 16],
+    bucket: Option<&BucketName>,
+    line: &str,
+) -> Result<()> {
+    out.extend_from_slice(publisher);
+    let bucket = bucket.map_or(&[][..], BucketName::as_bytes);
+    let mut texts = [bucket, line.as_bytes()].into_iter();
+    let put = texts.try_for_each(|text| put_bytes(out, text));
+    put.map_err(Error::too_large)
+}
+
+/// Reads a length-prefixed text off the front of `reader`.
+fn text<'r>(reader: &mut Reader<'r>) -> Result<&'r str, DecodeError> {
+    std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)
 }
 
 impl Install {
@@ -556,8 +620,11 @@ impl Install {
     /// an app whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
     /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
-    /// that goes with all its keys, or `20 | name | config` for what a setup
-    /// is told, the name, the body and the config length prefixed.
+    /// that goes with all its keys, `20 | name | config` for what a setup is
+    /// told, `21 | name | number | line` for a publisher, `22 | number` for one
+    /// that is none any more, or `23 | name | digest | turn u64` for a version
+    /// to switch to after so many changes, the name, the body, the config and
+    /// the line length prefixed.
     ///
     /// # Errors
     ///
@@ -565,14 +632,8 @@ impl Install {
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::App { app, body } => put_body(out, APP, (app, body))?,
-            Self::Removal(app) => {
-                out.push(REMOVAL);
-                app.encode(out)?;
-            }
-            Self::Erasure(app) => {
-                out.push(ERASURE);
-                app.encode(out)?;
-            }
+            Self::Removal(app) => named(out, REMOVAL, app)?,
+            Self::Erasure(app) => named(out, ERASURE, app)?,
             Self::Writers(writers) => {
                 out.push(WRITERS);
                 writers.encode(out);
@@ -602,23 +663,19 @@ impl Install {
                 searchable.encode(out);
             }
             Self::Grants { app, grants } => {
-                out.push(GRANTS);
-                app.encode(out)?;
+                named(out, GRANTS, app)?;
                 grants.encode(out)?;
             }
             Self::Config { app, config } => {
-                out.push(CONFIG);
-                app.encode(out)?;
+                named(out, CONFIG, app)?;
                 config.encode(out)?;
             }
             Self::Curb { app, curb } => {
-                out.push(CURB);
-                app.encode(out)?;
+                named(out, CURB, app)?;
                 curb.encode(out);
             }
             Self::Limits { app, limits } => {
-                out.push(LIMITS);
-                app.encode(out)?;
+                named(out, LIMITS, app)?;
                 limits.encode(out);
             }
             Self::Sizes(sizes) => {
@@ -634,8 +691,7 @@ impl Install {
                 debut,
                 manifest,
             } => {
-                out.push(ASSEMBLY);
-                app.encode(out)?;
+                named(out, ASSEMBLY, app)?;
                 debut.encode(out);
                 manifest.encode(out)?;
             }
@@ -644,15 +700,31 @@ impl Install {
                 manifest.encode(out)?;
             }
             Self::Versions { app, editions } => {
-                out.push(VERSIONS);
-                app.encode(out)?;
+                named(out, VERSIONS, app)?;
                 editions.encode(out);
             }
             Self::Trial { app, body } => put_body(out, TRIAL, (app, body))?,
             Self::Switch { app, digest } => {
-                out.push(SWITCH);
-                app.encode(out)?;
+                named(out, SWITCH, app)?;
                 digest.encode(out);
+            }
+            Self::Enrolment {
+                app,
+                publisher,
+                bucket,
+                line,
+            } => {
+                named(out, ENROLMENT, app)?;
+                put_publisher(out, publisher, bucket.as_ref(), line)?;
+            }
+            Self::Dismissal(publisher) => {
+                out.push(DISMISSAL);
+                out.extend_from_slice(publisher);
+            }
+            Self::Approval { app, digest, turn } => {
+                named(out, APPROVAL, app)?;
+                digest.encode(out);
+                out.extend_from_slice(&turn.to_le_bytes());
             }
         }
         Ok(())
@@ -713,6 +785,21 @@ impl Install {
             SWITCH => Ok(Self::Switch {
                 app: AppName::decode(reader)?,
                 digest: Digest::decode(reader)?,
+            }),
+            ENROLMENT => Ok(Self::Enrolment {
+                app: AppName::decode(reader)?,
+                publisher: reader.read()?,
+                bucket: match text(reader)? {
+                    "" => None,
+                    name => Some(name.parse().map_err(|_| DecodeError::Invalid)?),
+                },
+                line: text(reader)?.into(),
+            }),
+            DISMISSAL => Ok(Self::Dismissal(reader.read()?)),
+            APPROVAL => Ok(Self::Approval {
+                app: AppName::decode(reader)?,
+                digest: Digest::decode(reader)?,
+                turn: reader.read()?,
             }),
             other => Err(DecodeError::Tag(other)),
         }

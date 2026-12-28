@@ -182,14 +182,12 @@ impl Bodies {
                 })
             }
             Install::Preparation(manifest) => {
-                let making = Making::begin(manifest.clone(), self.found(&manifest)?)
-                    .map_err(Disallowed::new)?;
+                self.begin(&manifest)?;
                 // Until they are put together, no app may take them along
                 // that has them in common and goes.
                 for digest in manifest.parts() {
                     let _until = self.loose.insert(*digest, until(now));
                 }
-                self.making = making;
                 Command::Tick
             }
             Install::App { ref body, .. } | Install::Trial { ref body, .. } => {
@@ -204,14 +202,53 @@ impl Bodies {
         })
     }
 
+    /// Begins to make the body of `manifest` ready, unless it was the last
+    /// begun on.
+    fn begin(&mut self, manifest: &Manifest) -> Result<(), Disallowed> {
+        if !self.making.is_of(manifest) {
+            let parts = self.found(manifest)?;
+            self.making = Making::begin(manifest.clone(), parts).map_err(Disallowed::new)?;
+        }
+        Ok(())
+    }
+
+    /// Waits until the body last told to be made ready is.
+    #[cfg(test)]
+    pub(super) fn wait(&self) {
+        self.making.wait();
+    }
+
+    /// Takes in a part, as [`Bodies::read`] does one of a controller, if
+    /// `manifest` names it.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not taken. Nothing changed then.
+    pub(super) fn take_of(
+        &mut self,
+        manifest: &Manifest,
+        packed: Packed,
+        now: Time,
+    ) -> Result<(), Disallowed> {
+        let digest = self.digest(&packed)?;
+        if !manifest.parts().contains(&digest) {
+            return Err(Disallowed::new("the version has no such part"));
+        }
+        self.stock(digest, packed, now)
+    }
+
     /// Takes in a part, or keeps one it has for longer.
     fn take(&mut self, packed: Packed, now: Time) -> Result<(), Disallowed> {
-        let digest = Digest::component(
-            &self
-                .backed(packed.clone())?
-                .unpack()
-                .map_err(Disallowed::new)?,
-        );
+        self.stock(self.digest(&packed)?, packed, now)
+    }
+
+    /// The digest of what `packed` holds.
+    fn digest(&self, packed: &Packed) -> Result<Digest, Disallowed> {
+        let part = self.backed(packed.clone())?.unpack();
+        Ok(Digest::component(&part.map_err(Disallowed::new)?))
+    }
+
+    fn stock(&mut self, digest: Digest, packed: Packed, now: Time) -> Result<(), Disallowed> {
         if !self.loose.contains_key(&digest) {
             let held = self
                 .loose

@@ -107,6 +107,33 @@ fn installs() -> impl Strategy<Value = Install> {
             app,
             digest: Digest::new(digest),
         }),
+        publishing(),
+    ]
+}
+
+/// Those by which a controller lets jobs put versions of an app.
+fn publishing() -> impl Strategy<Value = Install> {
+    prop_oneof![
+        (
+            names(),
+            any::<[u8; 16]>(),
+            prop::option::of("[a-z]{3,9}"),
+            ".{0,32}"
+        )
+            .prop_map(|(app, publisher, bucket, line)| Install::Enrolment {
+                app,
+                publisher,
+                bucket: bucket.map(|name| name.parse().unwrap()),
+                line: line.into(),
+            }),
+        any::<[u8; 16]>().prop_map(Install::Dismissal),
+        (names(), any::<[u8; 20]>(), any::<u64>()).prop_map(|(app, digest, turn)| {
+            Install::Approval {
+                app,
+                digest: Digest::new(digest),
+                turn,
+            }
+        }),
     ]
 }
 
