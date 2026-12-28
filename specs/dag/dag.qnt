@@ -79,7 +79,7 @@
 /// - Time is left out: the leaders' timeouts make the protocol live, not
 ///   safe. A correct member moves to the next round on any quorum of the
 ///   round's blocks, at any time, and votes for a leader's block if it
-///   holds one.
+///   holds one. `pace.qnt` has the timeouts' part, in rounds.
 /// - The leaders' reputation changes who a slot's leader is at the
 ///   boundary of an epoch only, as a function of what the epoch before
 ///   committed, which all members agree on: within an epoch the

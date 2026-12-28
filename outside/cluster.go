@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -190,12 +191,31 @@ func (c *Cluster) AwaitWrites(doors []Door, limit time.Duration) error {
 	for _, d := range doors {
 		for err := d.write(2 * time.Second); err != nil; err = d.write(2 * time.Second) {
 			if time.Now().After(deadline) {
-				return fmt.Errorf("%s takes no write after %v without a fault: %w", d.addr, limit, err)
+				return fmt.Errorf("%s takes no write after %v without a fault (%s): %w", d.addr, limit, stand(doors), err)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
 	return nil
+}
+
+// stand says which doors take a write now: where a node's own do and a
+// client's do not, the client is what stands still, and not the cluster.
+func stand(doors []Door) string {
+	said := make([]string, len(doors))
+	var asked sync.WaitGroup
+	for i, d := range doors {
+		asked.Add(1)
+		go func() {
+			defer asked.Done()
+			said[i] = d.addr + " does"
+			if d.write(2*time.Second) != nil {
+				said[i] = d.addr + " does not"
+			}
+		}()
+	}
+	asked.Wait()
+	return strings.Join(said, ", ")
 }
 
 // Recovered waits until the cluster is whole again, once faults ended. A

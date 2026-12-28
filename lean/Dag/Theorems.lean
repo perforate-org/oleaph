@@ -1,4 +1,6 @@
 import Dag.Line
+import Dag.Progress
+import Dag.Turns
 
 /-!
 # What is proved
@@ -17,6 +19,8 @@ namespace Dag
 variable {K : Committee} {B : Type} [DecidableEq B] {C : Content K B}
 variable {faulty : Fin K.n → Bool} {S T : State K B}
 
+--= docs/bft.md#byzantine-fault-tolerant-spaces
+--# With `3f + 1` members, the data stays correct
 /-- Two members never decide the slots differently: of what one decided at one
 time and another at that time or later, one list begins with the other.
 (`agreement` in `dag.qnt`.) -/
@@ -54,6 +58,64 @@ theorem stands (on : Steps C faulty S T) (v : Fin K.n) :
   on.grows v
 
 /-!
+## That it goes on
+
+For a committee of any size with `n ≥ 3f + 2p - 1` besides, whatever `f` liars
+do for ever, if the network is calm from some moment on that nobody knows. What
+that asks of the network, the timers and the honest members, `Lively` in
+`Live.lean` says in full.
+-/
+
+variable {R : Nat → State K B} {clock : Nat → Nat} {time : Bounds}
+
+/-- The committee never comes to a halt: each honest member commits a leader
+block of a later round than any that one may name. -/
+theorem commits_never_end (lively : Lively C faulty R clock time) (r : Nat) {v : Fin K.n}
+    (honest : faulty v = false) :
+    ∃ i b, r < C.round b ∧ Decision.commit b ∈ ((R i).members v).decided := by
+  obtain ⟨i, hi⟩ := lively.commits (r + 1) v honest
+  have H := (lively.unfolds.good i).held v
+  rcases lastOf_mem (C := C) ((R i).members v).decided 0 with h | ⟨n, b, h, hb⟩
+  · rw [← H.latest] at h; omega
+  · rw [← H.latest] at hb
+    exact ⟨i, b, by omega, List.mem_of_getElem? h⟩
+
+/-- Every slot is decided in the end: from some moment on, each honest member
+has decided it, all alike and for good. -/
+theorem every_slot_is_decided (lively : Lively C faulty R clock time) (s : Nat) :
+    ∃ i d, ∀ j, i ≤ j → ∀ v, faulty v = false → ((R j).members v).decided[s]? = some d := by
+  have U := lively.unfolds
+  obtain ⟨i, long⟩ := in_the_end (P := fun v j => s < ((R j).members v).decided.length)
+    fun v hv => by
+      obtain ⟨i, hi⟩ := lively.commits (s + 2) v hv
+      refine ⟨i, fun j hj => ?_⟩
+      have := U.last_le hj v
+      have := ((U.good j).held v).ahead
+      apply Classical.byContradiction
+      intro no
+      have := Nat.div_le_self ((R j).members v).decided.length K.ranks
+      simp only [slotAt] at *
+      omega
+  obtain ⟨w, hw⟩ := lively.someone
+  have first := long i (Nat.le_refl _) w hw
+  refine ⟨i, ((R i).members w).decided[s], fun j hj v hv => ?_⟩
+  have G := U.good j
+  have ours := long j hj v hv
+  have old := ((U.good i).held w).mono fun b hb => U.made hj hb
+  rcases old.alike G.world (G.held v) with ⟨M, h⟩ | ⟨M, h⟩
+  · rw [← h, List.getElem?_append_left first, List.getElem?_eq_getElem first]
+  · rw [List.getElem?_eq_getElem ours, Option.some.injEq]
+    simp only [← h]
+    rw [List.getElem_append_left ours]
+
+/-- Leaders that take turns as `Rota` has them will do for both, if more than
+`f` of them do: whoever lies, honest ones lead three rounds on end again and
+again. -/
+theorem turns_are_honest {seats : List (Fin K.n)} (turns : InTurn K seats) (once : seats.Nodup)
+    (few : count faulty ≤ K.f) (many : K.f < seats.length) : Honest3 K faulty :=
+  turns.honest once few many
+
+/-!
 ## Of a shard, whose committees follow one another
 
 For any number of epochs, committees of any size, any nodes in their seats and
@@ -66,6 +128,8 @@ the checks that nodes made there lapsed.
 namespace Shard
 variable {Node : Type} [DecidableEq Node] {H : Shard Node B} {S T : Course Node B}
 
+--= docs/bft.md#byzantine-fault-tolerant-spaces
+--# With `3f + 1` members, the data stays correct
 /-- What two nodes say was committed since the shard's start never differs: of
 what one committed by one time and another by that time or later, one list
 begins with the other, whatever epochs they are in. -/

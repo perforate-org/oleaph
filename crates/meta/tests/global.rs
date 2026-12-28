@@ -831,6 +831,11 @@ fn an_admitted_operator_vouches_for_its_nodes() {
     );
 }
 
+//= docs/bft.md#start-a-committee
+//# The last word of a `member` line is the operator, who can have only one
+//# seat.
+//= docs/bft.md#record-something
+//# Only recorded nodes can sit on a committee, one for each operator.
 #[test]
 fn a_committee_seats_recorded_nodes_of_operators_apart() {
     let mut meta = Meta::new();
@@ -927,6 +932,9 @@ fn the_meta_shard_s_committee_sets_what_members_require() {
     );
 }
 
+//= docs/bft.md#requirements
+//# A committee that does not meet it is not recorded, except when the same
+//# members only change their keys.
 #[test]
 fn a_committee_meets_what_the_registry_requires() {
     let mut meta = Meta::new();
@@ -1011,6 +1019,8 @@ fn a_committee_meets_what_the_registry_requires() {
     );
 }
 
+//= docs/bft.md#replacing-members-automatically
+//# They draw the successor from the standby nodes that meet the requirements
 #[test]
 fn a_standby_node_that_fits_replaces_a_member() {
     let mut meta = Meta::new();
@@ -1248,6 +1258,8 @@ fn a_committee_no_node_stands_by_for_goes_on_itself_to_lead_without_who_stopped(
     );
 }
 
+//= docs/bft.md#record-something
+//# A record with a serial replaces the last one only if its serial is higher.
 #[test]
 fn an_operator_says_where_its_node_listens() {
     let mut meta = Meta::new();
