@@ -1,28 +1,41 @@
 //! The JSON of what several of these tell, for a page to show. A number is a
 //! decimal string, as JavaScript's do not hold them all.
 
+use oleaph_crypto::Principal;
 use serde::Serialize;
 
+use crate::word::KEY;
 use crate::{Issuer, Service, Trigger};
 
-/// The repository of a job, at the service that vouches for it.
+/// The repository of a job, at the service that vouches for it, or the machine
+/// with a key of its own that vouches for itself.
 #[derive(Serialize)]
-pub(crate) struct Home<'of> {
+pub(crate) struct Home {
     service: &'static str,
-    issuer: &'of str,
-    repository: String,
+    issuer: String,
+    /// None is known of a machine's but by what that calls it.
+    repository: Option<String>,
 }
 
-impl<'of> Home<'of> {
+impl Home {
     /// The repository with the number `repository` at `issuer`.
-    pub(crate) fn new(issuer: &'of Issuer, repository: u64) -> Self {
+    pub(crate) fn new(issuer: &Issuer, repository: u64) -> Self {
         Self {
             service: match issuer.service() {
                 Service::GitHub => "github",
                 Service::GitLab => "gitlab",
             },
-            issuer: issuer.url(),
-            repository: repository.to_string(),
+            issuer: issuer.url().to_owned(),
+            repository: Some(repository.to_string()),
+        }
+    }
+
+    /// The machine whose key has this principal.
+    pub(crate) fn machine(principal: &Principal) -> Self {
+        Self {
+            service: KEY,
+            issuer: principal.to_string(),
+            repository: None,
         }
     }
 }
