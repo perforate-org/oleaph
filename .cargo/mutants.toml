@@ -22,6 +22,9 @@ exclude_re = [
     "procedures/guest/src/call.rs.*(Query|Update|ForCaller)<'_>::",
     # So too for its reads and changes of the graph.
     "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
+    # What a part of a graph lets through asks the graph first, and queries of
+    # one or in a caller's name run the engine that an app carries.
+    "procedures/guest/src/graph/(sub_graph|gql)\\.rs",
     # And for its queries, and the engine that an app carries: the tests of
     # oleaph-query that ask both (`gql-guest`) run what is built ahead too.
     "procedures/guest/src/gql.rs",
