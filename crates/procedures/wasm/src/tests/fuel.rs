@@ -78,6 +78,9 @@ fn got(reply: &Interpreted) -> bool {
     *reply == Interpreted::Replied(vec![b'x'; BYTES])
 }
 
+//= docs/apps.md#limits
+//# A call burns 1 of its fuel for each instruction it runs, 1 for each byte
+//# of the values it reads or writes
 #[test]
 fn a_call_burns_a_unit_for_each_byte_it_writes_or_reads() {
     let mut shard = Shard::running(GUEST);
@@ -96,6 +99,8 @@ fn a_call_burns_a_unit_for_each_byte_it_writes_or_reads() {
     assert_eq!(short, Interpreted::Failed(OUT.to_vec()), "and no more");
 }
 
+//= docs/apps.md#limits
+//# One that burns more than it has stops, and none of its writes apply.
 /// The procedure has the fuel to go on, and is not let to: it would burn that
 /// as it takes the value in.
 #[test]
@@ -111,6 +116,9 @@ fn a_call_stops_at_the_read_that_takes_it_past_its_fuel() {
     assert!(got(&kept), "it did not take it");
 }
 
+//= docs/apps.md#limits
+//# A call burns 1 of its fuel for each instruction it runs, 1 for each byte
+//# of the values it reads or writes
 #[test]
 fn a_handler_burns_what_it_writes_too() {
     let mut shard = Shard::running(WEB_GUEST);

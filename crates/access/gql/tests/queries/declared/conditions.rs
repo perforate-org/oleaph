@@ -26,6 +26,9 @@ fn all(asked: &Asked, column: &str) -> Vec<Value> {
     rows.into_iter().flatten().collect()
 }
 
+//= docs/tables.md#what-a-table-checks
+//# `CHECK (price > 0)` refuses rows for which the condition is false. A row
+//# whose missing value leaves it unknown passes.
 #[test]
 fn a_row_for_which_a_condition_is_false_does_not_come_to_be() {
     let mut asked = items();

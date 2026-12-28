@@ -1,0 +1,98 @@
+# What docs/daemons.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/daemons.md#oleaph-daemons"
+quote = "one of them runs the program and the others wait"
+
+[[spec]]
+target = "docs/daemons.md#oleaph-daemons"
+quote = "another continues from the same point"
+
+[[spec]]
+target = "docs/daemons.md#the-program-s-own-data"
+quote = "What it writes while it handles one message is stored once, when it is done, so a counter does not count twice after a crash."
+
+[[spec]]
+target = "docs/daemons.md#oleaph-daemons"
+quote = "When that machine dies, another continues from the same point within seconds."
+
+# Not backed yet.
+
+[[todo]]
+target = "docs/daemons.md#oleaph-daemons"
+quote = "When that machine dies, another continues from the same point within seconds."
+reason = "A trial that is run by hand measures how long it takes (crates/access/lenticel/trials/discord), and no test does."
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "The address is `http://`, the app's name, then `.oleaph.internal`."
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "The app sees which daemon called"
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "The app does not run it a second time: the program gets the first reply."
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "A call that only reads is not kept, and reads again."
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
+quote = "The replies of the calls that write may take 16 MiB for one message."
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer."
+
+[[todo]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer."
+reason = "The tests check this for chat messages, whose turns run as those of requests do, and a trial that is run by hand kills the machines during requests."
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "the app gets one answer"
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "Requests come one at a time, those of one shard in the order the app sent them."
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "those of one shard in the order the app sent them"
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "the app is told that the daemon gave up"
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "Any response of the program, also a `500`, is an answer."
+
+[[spec]]
+target = "docs/daemons.md#apps-of-a-bft-space"
+quote = "Calls run once here too, and the app sees the daemon by its name."
+
+[[spec]]
+target = "docs/daemons.md#apps-of-a-bft-space"
+quote = "Until the daemon is let in, the app's space refuses its calls."
+
+[[spec]]
+target = "docs/daemons.md#apps-of-a-bft-space"
+quote = "Every machine that runs the daemon signs as the same one"
+
+[[spec]]
+target = "docs/daemons.md#apps-of-a-bft-space"
+quote = "replaces the whole list, of 64 at most"
+
+[[spec]]
+target = "docs/daemons.md#requests-from-a-bft-space"
+quote = "No single node of the `bft` space is believed: a request counts only with its committee's proof."
+
+[[spec]]
+target = "docs/daemons.md#requests-from-a-bft-space"
+quote = "the same promises hold"

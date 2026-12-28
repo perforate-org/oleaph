@@ -177,6 +177,9 @@ fn what_came_of_a_mail_waits_while_a_height_s_fuel_is_spent() {
     assert_eq!(noted(&ledger).0, 0);
 }
 
+//= docs/apps.md#ask-a-daemon
+//# For any other the
+//# handler gets `refused`.
 #[test]
 fn a_mail_to_a_daemon_that_is_not_let_in_is_refused_at_once() {
     let mut ledger = installed();
@@ -195,6 +198,9 @@ fn a_mail_to_a_daemon_let_in_no_more_may_have_been_done() {
     assert!(said.ends_with(unanswered(Unanswered::Unknown).as_slice()));
 }
 
+//= docs/apps.md#ask-a-daemon
+//# It gets `unknown` when no machine that runs the daemon reported back,
+//# up to an hour after the time was over
 #[test]
 fn a_mail_that_nothing_is_brought_of_is_given_up_an_hour_after_its_moment() {
     let (mut ledger, _) = mailing(me());

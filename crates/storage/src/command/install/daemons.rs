@@ -149,6 +149,8 @@ mod tests {
         }
     }
 
+    //= docs/daemons.md#apps-of-a-bft-space
+    //# replaces the whole list, of 64 at most
     #[test]
     fn a_space_lets_in_so_many() {
         let many = |count| named((0..count).map(|nth| (format!("bot{nth:03}"), 1)));

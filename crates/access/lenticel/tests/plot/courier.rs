@@ -11,7 +11,7 @@ use oleaph_client::{Error, Shards as _};
 use oleaph_lenticel::{Courier, OleaphMailbox, Outbox, Round, Told};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Call, Command, MAIL_LIFE, MailId, OutcallId, Outcalled, Outcome, Sent, Unanswered,
+    Abort, Call, Command, MAIL_LIFE, MailId, OutcallId, Outcalled, Outcome, Sent, Unanswered,
 };
 
 use super::apps::cluster;
@@ -62,6 +62,12 @@ pub(super) fn asked(path: &str) -> JobRequest {
     asked.with_header("x-by", b"app").unwrap()
 }
 
+/// The program's answer of `status` with `body`.
+fn replied(status: u16, body: &[u8]) -> JobEnd {
+    let response = RecordedResponse::new(status, Vec::new(), body.to_vec());
+    JobEnd::Reply(JobReply::new(response).encode())
+}
+
 type Carrying = Courier<OneShard, Asking>;
 
 /// Apps of the shard, whose mails go to the daemon `bot`.
@@ -92,6 +98,12 @@ impl Office {
 
     /// The same, with `body`.
     fn asks_with(&self, key: &str, path: &str, body: &[u8]) {
+        let asked = self.tries_to_ask(key, path, body);
+        assert!(matches!(asked, Outcome::Called { .. }), "{asked:?}");
+    }
+
+    /// What comes of the call that asks so.
+    fn tries_to_ask(&self, key: &str, path: &str, body: &[u8]) -> Outcome {
         let args = [b"bot".to_vec(), path.into(), body.to_vec()];
         let call = Call::app(
             "shop".parse().unwrap(),
@@ -99,8 +111,7 @@ impl Office {
             vec![key.into()],
             args.into(),
         );
-        let asked = self.cluster.shard.apply(Command::Call(call)).unwrap();
-        assert!(matches!(asked, Outcome::Called { .. }), "{asked:?}");
+        self.cluster.shard.apply(Command::Call(call)).unwrap()
     }
 
     /// What the app kept under `key`.
@@ -137,10 +148,13 @@ impl Office {
 
     /// Has `runner` do the oldest job: what it is asked.
     pub(super) fn does(runner: &mut Runner, body: &[u8]) -> JobRequest {
+        Self::ends(runner, &replied(201, body))
+    }
+
+    /// The same, however it ends.
+    fn ends(runner: &mut Runner, end: &JobEnd) -> JobRequest {
         let job = runner.begin();
-        let response = RecordedResponse::new(201, Vec::new(), body.to_vec());
-        let end = JobEnd::Reply(JobReply::new(response).encode());
-        runner.end(&job, &end).unwrap();
+        runner.end(&job, end).unwrap();
         path(&job)
     }
 
@@ -172,6 +186,8 @@ fn an_app_gets_the_answer_of_a_daemon() {
     assert!(office.is_empty(), "the mailbox forgot both");
 }
 
+//= docs/apps.md#ask-a-daemon
+//# The program handles each request once, and the handler runs once, whatever machine dies meanwhile.
 #[test]
 fn another_leader_goes_on_wherever_one_stopped() {
     let office = Office::new();
@@ -214,6 +230,8 @@ fn an_answer_whose_handler_cannot_run_now_is_handed_to_it_again() {
     assert!(office.is_empty());
 }
 
+//= docs/daemons.md#taking-requests-from-apps
+//# the app gets one answer
 #[test]
 fn a_mail_answered_unnoticed_is_forgotten_too() {
     let office = Office::new();
@@ -229,6 +247,9 @@ fn a_mail_answered_unnoticed_is_forgotten_too() {
     assert!(office.is_empty());
 }
 
+//= docs/apps.md#ask-a-daemon
+//# A request waits for four days, or as many milliseconds as `within`
+//# says, and then the handler gets `expired`.
 #[test]
 fn a_mail_no_daemon_answers_in_time_is_given_up() {
     let office = Office::new();
@@ -261,6 +282,8 @@ fn an_answer_longer_than_the_app_takes_is_not_handed_to_it() {
     assert_eq!(office.kept("b").as_deref(), Some("ctx TooLarge"));
 }
 
+//= docs/daemons.md#taking-requests-from-apps
+//# Requests come one at a time, those of one shard in the order the app sent them.
 #[test]
 fn many_mails_come_in_order_and_while_answers_are_lost() {
     let office = Office::new();
@@ -297,4 +320,42 @@ fn a_courier_brings_no_more_at_once_than_a_write_takes() {
     };
     let (small, large) = (writes(b"text"), writes(&vec![b'x'; 120 << 10]));
     assert!(small < large, "{small} and {large}");
+}
+
+//= docs/daemons.md#taking-requests-from-apps
+//# the app is told
+//# that the daemon gave up
+//= docs/daemons.md#taking-requests-from-apps
+//# Any response of the program, also a `500`, is an answer.
+#[test]
+fn an_app_learns_whether_the_program_answered_or_was_given_up_on() {
+    let office = Office::new();
+    let mut courier = office.courier();
+    office.asks("a", "/one");
+    office.asks("b", "/two");
+    assert_eq!(office.round(&mut courier), Round::Moved);
+    let mut runner = Runner::new(&office.cluster);
+    let _one = Office::ends(&mut runner, &replied(500, b"oh no"));
+    let _two = Office::ends(&mut runner, &JobEnd::GivenUp);
+    assert_eq!(office.round(&mut courier), Round::Moved);
+    assert_eq!(office.kept("a").as_deref(), Some("ctx 500 oh no"));
+    assert_eq!(office.kept("b").as_deref(), Some("ctx GivenUp"));
+}
+
+//= docs/apps.md#ask-a-daemon
+//# A call that would add more fails with
+//# `429` and writes nothing.
+#[test]
+fn a_call_that_asks_for_more_than_there_is_room_for_writes_nothing() {
+    let office = Office::new();
+    let body = vec![b'x'; 120 << 10];
+    let fits = (0..1000).take_while(|_| {
+        let before = office.awaited().len();
+        let asked = office.tries_to_ask("a", "/one", &body);
+        let full = asked == Outcome::Aborted(Abort::Overposted);
+        assert_eq!(office.awaited().len().abs_diff(before), usize::from(!full));
+        !full
+    });
+    let mebibytes = fits.count().saturating_mul(120) >> 10;
+    assert!((62..=64).contains(&mebibytes), "{mebibytes}");
 }

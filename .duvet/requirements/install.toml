@@ -1,0 +1,10 @@
+# What docs/install.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/install.md#which-versions-go-together"
+quote = "Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one."
+
+[[spec]]
+target = "docs/install.md#which-versions-go-together"
+quote = "Otherwise a client fails with `incompatible-release`."

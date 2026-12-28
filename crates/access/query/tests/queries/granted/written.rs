@@ -115,6 +115,8 @@ fn everyone_changes_what_is_their_own() {
     });
 }
 
+//= docs/queries.md#changing-the-graph
+//# A statement changes nothing at all if any part of it was not granted.
 #[test]
 fn who_was_granted_nothing_of_the_kind_changes_nothing() {
     SimRuntime::with_seed(162).block_on(async {
@@ -333,6 +335,8 @@ fn nobody_changes_anything_once_they_may_not() {
     }
 }
 
+//= docs/queries.md#over-http
+//# Such a request takes effect once, however often it arrives.
 #[test]
 fn what_is_signed_is_done_once() {
     SimRuntime::with_seed(168).block_on(async {

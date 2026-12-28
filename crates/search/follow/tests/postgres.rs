@@ -121,6 +121,8 @@ fn rows(server: &Server, query: &str) -> BTreeMap<String, String> {
 /// Rows of `(id int, name text)` as documents.
 const NAMED: &str = "SELECT id, format('{\"id\":%s,\"name\":\"%s\"}', id, name) FROM t";
 
+//= docs/search-engine.md#from-postgresql
+//# All rows are copied first, without a lock, and then every change
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_are_copied_and_changes_follow() {
     let Some(server) = Server::start("") else {
@@ -197,6 +199,8 @@ async fn rows_are_copied_and_changes_follow() {
     assert_eq!(server.ask(left), "0");
 }
 
+//= docs/search-engine.md#from-postgresql
+//# A new column, or a change to this file, is copied by itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_what_is_asked_for_is_shown() {
     let Some(server) = Server::start("max_slot_wal_keep_size = 1GB") else {
@@ -261,6 +265,8 @@ async fn only_what_is_asked_for_is_shown() {
     );
 }
 
+//= docs/search-engine.md#from-postgresql
+//# A new column, or a change to this file, is copied by itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_table_that_is_altered_is_copied_again() {
     let Some(server) = Server::start("") else {
@@ -329,6 +335,8 @@ async fn another_database_is_copied_and_the_one_before_is_told_of() {
     assert_eq!(server.ask("SELECT count(*) FROM pg_replication_slots"), "2");
 }
 
+//= docs/search-engine.md#from-postgresql
+//# after a longer stop, everything is compared again
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_slot_is_made_again_and_what_is_gone_is_removed() {
     let Some(server) = Server::start("") else {
@@ -383,6 +391,9 @@ const CHURN: &str = "DO $$
         END LOOP;
     END $$";
 
+//= docs/search-engine.md#from-postgresql
+//# Either side may stop at any time. It goes on where it was, and the
+//# documents end up the same as the rows.
 #[tokio::test(flavor = "multi_thread")]
 async fn whichever_side_stops_the_documents_end_as_the_rows() {
     let Some(server) = Server::start("deadlock_timeout = 50ms") else {
@@ -616,6 +627,8 @@ async fn what_cannot_be_followed_is_told() {
     assert_eq!(shelf.documents(), map(&[("a", "{}")]));
 }
 
+//= docs/search-engine.md#from-postgresql
+//# rows that make no document, which `skipped` counts
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_that_no_document_can_be_is_counted() {
     let Some(server) = Server::start("") else {

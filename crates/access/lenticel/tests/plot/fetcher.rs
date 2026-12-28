@@ -165,6 +165,8 @@ fn an_app_of_another_space_gets_the_answer_of_a_daemon() {
     assert_eq!(runner.next(), None, "each came once");
 }
 
+//= docs/daemons.md#requests-from-a-bft-space
+//# the same promises hold
 #[test]
 fn a_runner_goes_on_wherever_one_stopped() {
     let (office, home) = (Office::new(), Cluster::new());
