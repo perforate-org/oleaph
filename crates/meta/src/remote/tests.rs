@@ -74,8 +74,8 @@ fn registry(
     for gateway in by_node.values() {
         gateway.encode(&mut out);
     }
-    // No judges, no keepers, and no layout ever.
-    out.extend_from_slice(&[0; 18]);
+    // No judges, no keepers, no layout ever, and nobody away.
+    out.extend_from_slice(&[0; 22]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 

@@ -3796,6 +3796,7 @@ dependencies = [
  "oleaph-wal",
  "oleaph-wasm",
  "parking_lot",
+ "proptest",
  "rcgen",
  "rustix",
  "rustls",

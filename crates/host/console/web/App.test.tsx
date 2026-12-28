@@ -44,3 +44,54 @@ test("an operator sees the nodes, the shards and the committee", async () => {
   await app.press("text:shop");
   await app.waitFor("text:Holds 2 of 2 shards");
 });
+
+test("an operator sees the apps of a space, and one of them", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("text:ledger");
+  // A BFT space has none, so the sidebar does not lead to them.
+  await app.press("label:Open the menu");
+  expect(app.texts()).not.toContain("Apps");
+  await app.press("label:Space ledger, BFT · 4 members");
+  await app.press("text:shop");
+  await app.press("label:Open the menu");
+  await app.press("label:Apps");
+  await app.waitFor("text:3 apps");
+  // The sidebar no longer covers them.
+  await app.waitFor("label:Shards", { state: "gone" });
+  expect(app.texts()).toContain("No version");
+  await app.press("label:storefront");
+  await app.waitFor("text:Versions");
+  for (const text of ["Candidate", "Controller xkbqi-2qaaa…", "6dcb09b", "Pull requests", "App of its own", "Switched to"]) {
+    expect(app.texts()).toContain(text);
+  }
+  await app.press("text:Show all 14");
+  expect(app.texts()).not.toContain("Show all 14");
+  await app.press("label:Back to Apps");
+  await app.waitFor("text:3 apps");
+});
+
+test("an operator links a repository to an app, and is told what to commit", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("text:ledger");
+  await app.press("label:Open the menu");
+  await app.press("label:Space ledger, BFT · 4 members");
+  await app.press("text:shop");
+  await app.press("label:Open the menu");
+  await app.press("label:Apps");
+  await app.waitFor("label:Shards", { state: "gone" });
+  await app.press("label:mailer");
+  await app.waitFor("text:Publishers");
+  await app.press("text:Link repository");
+  await app.type("label:URL", "https://github.com/octocat/none");
+  await app.type("label:Cluster URL", "https://db.example.com");
+  await app.press("text:Link");
+  await app.waitFor("text:https://github.com/octocat/none: the service knows no such repository");
+  await app.clear("label:URL");
+  await app.type("label:URL", "https://github.com/octocat/mailer");
+  await app.press("text:Link");
+  await app.waitFor("text:oleaph.toml");
+  expect(app.texts()).toContain("Add to the end");
+  expect(app.texts()).toContain("New file");
+  await app.press("text:Open mailer");
+  await app.waitFor("text:Publishers");
+});
