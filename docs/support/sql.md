@@ -1,0 +1,282 @@
+# What works in SQL
+
+What of PostgreSQL's SQL works for a [PostgreSQL client](../postgresql.md). [Tables](../tables.md)
+tells how declarations behave, and where they differ from PostgreSQL.
+
+A test runs every example of this page on its own, after these statements, on a simulated cluster
+of three nodes. So the page stays true: what it says works must not fail, and what it says does not
+must be refused. Nothing that is missing is ignored, unless a line says so.
+
+```sql
+CREATE TABLE team (id INT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE person (
+  id INT PRIMARY KEY, name TEXT NOT NULL, age INT, mail TEXT UNIQUE,
+  team INT REFERENCES team, tags TEXT[], doc JSONB
+);
+CREATE EDGE TABLE knows (FROM person TO person, since DATE);
+INSERT INTO team VALUES (1, 'Math'), (2, 'Art');
+INSERT INTO person VALUES
+  (1, 'Ada', 36, 'ada@example.org', 1, '{math,horses}', '{"home": {"city": "London"}}'),
+  (2, 'Bo', 28, NULL, 2, NULL, NULL),
+  (3, 'Cy', NULL, NULL, NULL, NULL, NULL);
+INSERT INTO knows (src, dst, since) VALUES (1, 2, DATE '2020-01-01');
+```
+
+## Queries
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| Columns, expressions and aliases | yes | `SELECT name AS who, age + 1 FROM person` |
+| `WHERE`, `ORDER BY`, `LIMIT` and `OFFSET` | yes | `SELECT name FROM person WHERE age > 30 ORDER BY age DESC NULLS LAST LIMIT 10 OFFSET 0` |
+| `FETCH FIRST` | yes | `SELECT name FROM person ORDER BY id FETCH FIRST 1 ROW ONLY` |
+| `FETCH … WITH TIES` | yes | `SELECT name FROM person ORDER BY age FETCH FIRST 1 ROW WITH TIES` |
+| `SELECT DISTINCT` | yes | `SELECT DISTINCT team FROM person` |
+| `DISTINCT ON` | yes | `SELECT DISTINCT ON (team) team, name FROM person ORDER BY team, age` |
+| `JOIN`, `LEFT JOIN`, `RIGHT JOIN` and `FULL JOIN` | yes | `SELECT p.name, t.name FROM person p JOIN team t ON t.id = p.team` `SELECT p.name, t.name FROM person p LEFT JOIN team t ON t.id = p.team` `SELECT p.name, t.name FROM person p RIGHT JOIN team t ON t.id = p.team` `SELECT p.name, t.name FROM person p FULL JOIN team t ON t.id = p.team` |
+| `CROSS JOIN`, and tables after a comma | yes | `SELECT p.name, t.name FROM person p CROSS JOIN team t` `SELECT p.name, t.name FROM person p, team t WHERE t.id = p.team` |
+| `USING` and `NATURAL JOIN` | yes | `SELECT id FROM person JOIN team USING (id)` `SELECT id FROM person NATURAL JOIN team` |
+| `LATERAL` | yes | `SELECT t.name, p.name FROM team t, LATERAL (SELECT name FROM person WHERE team = t.id ORDER BY age LIMIT 1) p` |
+| Subqueries in `FROM` | yes | `SELECT n FROM (SELECT count(*) AS n FROM person) c` |
+| Scalar subqueries, `EXISTS`, `IN`, `ANY` and `ALL` | yes | `SELECT (SELECT max(age) FROM person)` `SELECT name FROM team t WHERE EXISTS (SELECT 1 FROM person p WHERE p.team = t.id)` `SELECT name FROM team WHERE id IN (SELECT team FROM person)` `SELECT name FROM person WHERE age >= ALL (SELECT age FROM person WHERE age IS NOT NULL)` |
+| `GROUP BY` and `HAVING` | yes | `SELECT team, count(*) FROM person GROUP BY team HAVING count(*) > 0` |
+| `GROUP BY` a position or an alias | yes | `SELECT team AS t, count(*) FROM person GROUP BY 1` `SELECT team AS t, count(*) FROM person GROUP BY t` |
+| `GROUPING SETS`, `ROLLUP` and `CUBE` | yes | `SELECT team, count(*) FROM person GROUP BY ROLLUP (team)` `SELECT team, count(*) FROM person GROUP BY GROUPING SETS ((team), ())` |
+| `UNION`, `INTERSECT` and `EXCEPT`, with `ALL` | yes | `SELECT name FROM person UNION SELECT name FROM team` `SELECT name FROM person UNION ALL SELECT name FROM team` `SELECT id FROM person INTERSECT SELECT id FROM team` `SELECT id FROM person EXCEPT ALL SELECT id FROM team` |
+| `WITH` | yes | `WITH old AS (SELECT * FROM person WHERE age > 30) SELECT count(*) FROM old` |
+| `WITH RECURSIVE` | yes | `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5) SELECT sum(i) FROM n` |
+| `VALUES` as a query and as a table | yes | `VALUES (1, 'a'), (2, 'b')` `SELECT x FROM (VALUES (1), (2)) v (x)` |
+| Rows from a function | yes | `SELECT i FROM generate_series(1, 3) AS i` `SELECT tag FROM person, unnest(tags) AS tag` |
+| `WITH ORDINALITY` | yes | `SELECT x, n FROM unnest(ARRAY['a', 'b']) WITH ORDINALITY AS u (x, n)` |
+| `TABLESAMPLE` | yes | `SELECT * FROM person TABLESAMPLE BERNOULLI (100)` |
+| `FOR UPDATE` and `FOR SHARE`, which lock nothing | yes | `SELECT * FROM person WHERE id = 1 FOR UPDATE` `SELECT * FROM person WHERE id = 1 FOR SHARE` |
+| `FOR UPDATE SKIP LOCKED` and `NOWAIT`, which lock and skip nothing | yes | `SELECT * FROM person WHERE id = 1 FOR UPDATE SKIP LOCKED` `SELECT * FROM person WHERE id = 1 FOR UPDATE NOWAIT` |
+| `SELECT INTO` | no | `SELECT * INTO copied FROM person` |
+| Whole rows as values | yes | `SELECT p FROM person p` `SELECT row_to_json(p) FROM person p` |
+| `TABLE` | yes | `TABLE person` |
+
+Transactions are serializable, so a read needs no lock to stay true until `COMMIT`. If another
+transaction changes the row first, this one fails with `40001`, to be run again. A queue that relies
+on `SKIP LOCKED` still hands each job out once, but its workers get in each other's way.
+
+## Expressions
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| Arithmetic | yes | `SELECT 7 / 2, 7 % 2, 2 ^ 10, -age FROM person` |
+| Bit operators | yes | `SELECT 5 & 3, 5 \| 3, 5 # 3, ~5, 1 << 4` |
+| Comparison, `BETWEEN` and `IS DISTINCT FROM` | yes | `SELECT age BETWEEN 1 AND 40, age IS DISTINCT FROM 3 FROM person` |
+| `IN` a list | yes | `SELECT name FROM person WHERE id IN (1, 2)` |
+| `LIKE` and `ILIKE` | yes | `SELECT name FROM person WHERE name LIKE 'A%'` `SELECT name FROM person WHERE name ILIKE 'a%'` |
+| `SIMILAR TO` | yes | `SELECT 'abc' SIMILAR TO 'a(b\|c)+'` |
+| Regular expressions | yes | `SELECT 'abc' ~ '^a', 'ABC' ~* '^a', 'abc' !~ 'x'` |
+| `CASE`, `COALESCE`, `NULLIF`, `GREATEST` and `LEAST` | yes | `SELECT CASE WHEN age > 30 THEN 'old' ELSE 'young' END FROM person` `SELECT coalesce(age, 0), nullif(age, 36), greatest(1, 2), least(1, 2) FROM person` |
+| `CAST` and `::` | yes | `SELECT CAST('1' AS INT), '2.5'::numeric, age::text FROM person` |
+| `IS TRUE`, `IS UNKNOWN` | yes | `SELECT (age > 3) IS TRUE, (age > 3) IS UNKNOWN FROM person` |
+| Joining texts | yes | `SELECT name \|\| '!' FROM person` |
+| Rows as values | yes | `SELECT ROW(1, 'a')` `SELECT (1, 2) < (1, 3)` |
+| Row comparison for paging | yes | `SELECT id FROM person WHERE (age, id) > (30, 1) ORDER BY age, id LIMIT 10` |
+| Arrays: making, indexing, slicing | yes | `SELECT ARRAY[1, 2, 3], tags[1], tags[1:2] FROM person` |
+| Arrays: `ANY`, `ALL`, `@>`, `&&` | yes | `SELECT name FROM person WHERE 'math' = ANY (tags)` `SELECT tags @> ARRAY['math'], tags && ARRAY['x'] FROM person` |
+| Arrays of a query, which come as `jsonb` | yes | `SELECT ARRAY(SELECT id FROM person ORDER BY id)` |
+| Arrays of several dimensions, which come as `jsonb` | yes | `SELECT ARRAY[[1, 2], [3, 4]]` |
+| `COLLATE` | yes | `SELECT name FROM person ORDER BY name COLLATE "C"` |
+| A named collation | no | `SELECT name FROM person ORDER BY name COLLATE "ja-JP-x-icu"` |
+| `OVERLAPS` | yes | `SELECT (DATE '2026-01-01', DATE '2026-02-01') OVERLAPS (DATE '2026-01-15', DATE '2026-03-01')` |
+
+## Aggregates and windows
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| `count`, `sum`, `avg`, `min` and `max` | yes | `SELECT count(*), count(DISTINCT team), sum(age), avg(age), min(age), max(age) FROM person` |
+| `array_agg` and `string_agg`, with `ORDER BY` | yes | `SELECT array_agg(name ORDER BY id) FROM person` `SELECT string_agg(name, ', ' ORDER BY id) FROM person` |
+| `json_agg` and `jsonb_object_agg` | yes | `SELECT json_agg(name), jsonb_object_agg(name, age) FROM person` |
+| `bool_and`, `bool_or`, `bit_and`, `bit_or` | yes | `SELECT bool_and(age > 1), bool_or(age > 1), bit_and(age), bit_or(age) FROM person` |
+| `stddev` and `variance` | yes | `SELECT stddev(age), stddev_pop(age), variance(age), var_pop(age) FROM person` |
+| `corr`, `covar_pop`, `regr_slope` | yes | `SELECT corr(age, id) FROM person` `SELECT covar_pop(age, id) FROM person` `SELECT regr_slope(age, id) FROM person` |
+| `percentile_cont` and `percentile_disc` | yes | `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY age) FROM person` `SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY age) FROM person` |
+| `mode` | yes | `SELECT mode() WITHIN GROUP (ORDER BY team) FROM person` |
+| `FILTER` | yes | `SELECT count(*) FILTER (WHERE age > 30) FROM person` |
+| `row_number`, `rank`, `dense_rank`, `ntile`, `percent_rank`, `cume_dist` | yes | `SELECT row_number() OVER (ORDER BY id), rank() OVER (ORDER BY team), dense_rank() OVER (ORDER BY team), ntile(2) OVER (ORDER BY id), percent_rank() OVER (ORDER BY id), cume_dist() OVER (ORDER BY id) FROM person` |
+| `lag`, `lead`, `first_value`, `last_value`, `nth_value` | yes | `SELECT lag(age) OVER (ORDER BY id), lead(age, 1, 0) OVER (ORDER BY id), first_value(age) OVER (ORDER BY id), last_value(age) OVER (ORDER BY id), nth_value(age, 2) OVER (ORDER BY id) FROM person` |
+| Aggregates over a window | yes | `SELECT name, avg(age) OVER (PARTITION BY team) FROM person` |
+| `ROWS`, `RANGE` and `GROUPS` frames | yes | `SELECT sum(age) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM person` `SELECT sum(age) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM person` `SELECT sum(age) OVER (ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM person` |
+| `EXCLUDE` in a frame | yes | `SELECT sum(age) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM person` |
+| `WINDOW` | yes | `SELECT sum(age) OVER w FROM person WINDOW w AS (ORDER BY id)` |
+
+## Functions
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| Numbers: `abs`, `round`, `ceil`, `floor`, `trunc`, `mod`, `power`, `sqrt`, `ln`, `log`, `exp`, `sign` | yes | `SELECT abs(-1), round(2.55, 1), ceil(1.2), floor(1.8), trunc(1.29, 1), mod(7, 2), power(2, 3), sqrt(9), ln(2.0), log(100), exp(1.0), sign(-3)` |
+| Numbers: `sin`, `atan2`, `degrees`, `pi` | yes | `SELECT sin(1), atan2(1, 2), degrees(1), pi()` |
+| `random` | yes | `SELECT random()` |
+| `setseed` | no | `SELECT setseed(0.5)` |
+| `random` between two numbers | no | `SELECT random(1, 6)` |
+| `width_bucket` | yes | `SELECT width_bucket(5.3, 0, 10, 5)` |
+| `gcd`, `lcm`, `factorial` | yes | `SELECT gcd(12, 18)` `SELECT lcm(4, 6)` `SELECT factorial(5)` |
+| Texts: `length`, `upper`, `lower`, `trim`, `substring`, `left`, `right`, `lpad`, `rpad`, `replace`, `position`, `strpos`, `reverse`, `repeat` | yes | `SELECT length('ab'), upper('a'), lower('A'), trim(' a '), substring('abc' FROM 2 FOR 1), left('abc', 2), right('abc', 2), lpad('1', 3, '0'), rpad('1', 3, '0'), replace('aa', 'a', 'b'), position('b' IN 'abc'), strpos('abc', 'b'), reverse('abc'), repeat('a', 3)` |
+| Texts: `split_part`, `concat`, `concat_ws`, `initcap`, `translate`, `starts_with`, `overlay`, `chr`, `ascii` | yes | `SELECT split_part('a,b', ',', 2), concat('a', 1), concat_ws('-', 'a', 'b'), initcap('ab cd'), translate('abc', 'ab', 'xy'), starts_with('abc', 'a'), overlay('abcd' PLACING 'x' FROM 2), chr(65), ascii('A')` |
+| `format`, `quote_ident`, `quote_literal` | yes | `SELECT format('%s is %L', 'a', 'b')` `SELECT quote_ident('a b'), quote_literal('a')` |
+| `regexp_replace`, `regexp_match`, `regexp_split_to_array` | yes | `SELECT regexp_replace('abc', 'b', 'x')` `SELECT regexp_match('abc', 'b(.)')` `SELECT regexp_split_to_array('a,b', ',')` |
+| `regexp_matches`, `regexp_split_to_table`, `string_to_table` | yes | `SELECT regexp_matches('abab', 'a', 'g')` `SELECT regexp_split_to_table('a,b', ',')` `SELECT string_to_table('a,b', ',')` |
+| `md5`, `sha256` | yes | `SELECT md5('a')` `SELECT sha256('a')` |
+| `encode` and `decode` | yes | `SELECT encode('\x01', 'hex'), decode('AQ==', 'base64')` |
+| `to_char` | yes | `SELECT to_char(DATE '2026-12-28', 'YYYY-MM-DD')` `SELECT to_char(1234.5, '9,999.00')` |
+| `to_date`, `to_timestamp`, `to_number` | yes | `SELECT to_date('28 12 2026', 'DD MM YYYY')` `SELECT to_timestamp(0)` `SELECT to_number('1,234', '9,999')` |
+| Dates: `now`, `current_date`, `extract`, `date_part`, `date_trunc`, `age`, `make_date` | yes | `SELECT now(), current_date, extract(year FROM DATE '2026-12-28'), date_part('month', DATE '2026-12-28'), date_trunc('month', TIMESTAMP '2026-12-28 01:02:03'), make_date(2026, 12, 28)` `SELECT age(DATE '2026-12-28', DATE '2000-01-01')` |
+| Dates: arithmetic, `AT TIME ZONE` | yes | `SELECT DATE '2026-12-28' + 1, TIMESTAMP '2026-12-28 00:00' + INTERVAL '1 month', DATE '2026-12-28' - DATE '2026-12-01'` `SELECT TIMESTAMPTZ '2026-12-28 00:00Z' AT TIME ZONE 'Asia/Tokyo'` |
+| `date_bin`, `make_interval`, `justify_days` | yes | `SELECT date_bin('15 minutes', TIMESTAMP '2026-12-28 01:02', TIMESTAMP '2026-01-01')` `SELECT make_interval(days => 3)` `SELECT justify_days(INTERVAL '35 days')` |
+| Arrays: `array_length`, `cardinality`, `array_append`, `array_remove`, `array_position`, `array_to_string`, `string_to_array` | yes | `SELECT array_length(tags, 1), cardinality(tags), array_append(tags, 'x'), array_remove(tags, 'math'), array_position(tags, 'math'), array_to_string(tags, ','), string_to_array('a,b', ',') FROM person` |
+| `gen_random_uuid`, `uuidv7` | yes | `SELECT gen_random_uuid(), uuidv7()` |
+| `pg_sleep` | no | `SELECT pg_sleep(0)` |
+| Your own functions | no | `CREATE FUNCTION one() RETURNS INT LANGUAGE sql AS 'SELECT 1'` |
+| `DO` blocks | no | `DO $$ BEGIN END $$` |
+| `CREATE PROCEDURE` and `CALL` | no | `CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1'` `CALL p()` |
+
+These are the ones people look for first. A function that is missing here may still be there: an
+unknown one is refused with `0A000`.
+
+## JSON
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| `->`, `->>`, `#>`, `#>>` | yes | `SELECT doc -> 'home', doc ->> 'home', doc #> '{home,city}', doc #>> '{home,city}' FROM person` |
+| `@>`, `<@`, `?`, `?\|`, `?&` | yes | `SELECT doc @> '{"a": 1}', doc <@ '{}', doc ? 'home', doc ?\| ARRAY['home'], doc ?& ARRAY['home'] FROM person` |
+| Subscripts | no | `SELECT doc['home']['city'] FROM person` |
+| `\|\|`, `-` and `#-` | yes | `SELECT doc \|\| '{"b": 2}', doc - 'home', doc #- '{home,city}' FROM person` |
+| `jsonb_set`, `jsonb_insert`, `jsonb_strip_nulls` | yes | `SELECT jsonb_set(doc, '{home,city}', '"Paris"'), jsonb_insert(doc, '{x}', '1'), jsonb_strip_nulls(doc) FROM person` |
+| `jsonb_build_object`, `jsonb_build_array`, `to_jsonb`, `row_to_json` | yes | `SELECT jsonb_build_object('a', 1), jsonb_build_array(1, 'a'), to_jsonb(name) FROM person` `SELECT row_to_json(p) FROM person p` |
+| `jsonb_each`, `jsonb_array_elements`, `jsonb_object_keys` | yes | `SELECT key, value FROM jsonb_each('{"a": 1}')` `SELECT value FROM jsonb_array_elements('[1, 2]')` `SELECT jsonb_object_keys('{"a": 1}')` |
+| `jsonb_to_recordset` | yes | `SELECT a FROM jsonb_to_recordset('[{"a": 1}]') AS r (a INT)` |
+| `jsonb_populate_record` | no | `SELECT name FROM jsonb_populate_record(NULL::person, '{"name": "Al"}')` |
+| `jsonpath`: `@?`, `@@`, `jsonb_path_query`, `jsonb_path_exists` | yes | `SELECT doc @? '$.home.city' FROM person` `SELECT doc @@ '$.home.city == "London"' FROM person` `SELECT jsonb_path_query('[1, 2]', '$[*]')` `SELECT jsonb_path_exists(doc, '$.home') FROM person` |
+| `JSON_VALUE`, `JSON_QUERY`, `JSON_EXISTS` | yes | `SELECT JSON_VALUE(doc, '$.home.city') FROM person` `SELECT JSON_QUERY(doc, '$.home') FROM person` `SELECT JSON_EXISTS(doc, '$.home') FROM person` |
+| `JSON_TABLE` | yes | `SELECT * FROM JSON_TABLE('[1, 2]', '$[*]' COLUMNS (x INT PATH '$')) t` |
+| `IS JSON` | yes | `SELECT '{}' IS JSON` |
+
+## Changes
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| `INSERT` of one or more rows | yes | `INSERT INTO team (id, name) VALUES (3, 'c'), (4, 'd')` |
+| `INSERT` without the names of columns | yes | `INSERT INTO team VALUES (3, 'c')` |
+| `INSERT … SELECT` | yes | `INSERT INTO team (id, name) SELECT id + 10, name FROM person` |
+| `DEFAULT` as a value, and `DEFAULT VALUES` | yes | `INSERT INTO person (id, name, age) VALUES (9, 'x', DEFAULT)` `CREATE TABLE auto (id SERIAL PRIMARY KEY); INSERT INTO auto DEFAULT VALUES` |
+| `ON CONFLICT DO NOTHING` and `DO UPDATE` | yes | `INSERT INTO team VALUES (1, 'x') ON CONFLICT DO NOTHING` `INSERT INTO team VALUES (1, 'x') ON CONFLICT (id) DO UPDATE SET name = excluded.name` |
+| `ON CONFLICT ON CONSTRAINT` | no | `INSERT INTO team VALUES (1, 'x') ON CONFLICT ON CONSTRAINT team_pkey DO NOTHING` |
+| `UPDATE` and `UPDATE … FROM` | yes | `UPDATE person SET age = age + 1 WHERE id = 1` `UPDATE person SET name = t.name FROM team t WHERE t.id = person.team` |
+| `UPDATE` of several columns at once | yes | `UPDATE person SET (name, age) = ('x', 1) WHERE id = 1` `UPDATE person SET (name, age) = (SELECT 'x', 1) WHERE id = 1` |
+| `UPDATE` of one element of an array or a document | no | `UPDATE person SET tags[1] = 'x' WHERE id = 1` `UPDATE person SET doc['a'] = '1' WHERE id = 1` |
+| `DELETE` and `DELETE … USING` | yes | `DELETE FROM person WHERE id = 3` `DELETE FROM person USING team t WHERE t.id = person.team AND t.name = 'none'` |
+| `RETURNING` | yes | `INSERT INTO team VALUES (3, 'c') RETURNING *` `UPDATE person SET age = 1 WHERE id = 1 RETURNING age` `DELETE FROM person WHERE id = 3 RETURNING name` |
+| `RETURNING old.…, new.…` | no | `UPDATE person SET age = 1 WHERE id = 1 RETURNING old.age, new.age` |
+| `WITH` that changes data | yes | `WITH gone AS (DELETE FROM person WHERE id = 3 RETURNING *) SELECT count(*) FROM gone` |
+| `MERGE` | no | `MERGE INTO team t USING person p ON t.id = p.id WHEN MATCHED THEN UPDATE SET name = p.name` |
+| `TRUNCATE` | no | `TRUNCATE person` |
+| `COPY … FROM STDIN` and `COPY … TO STDOUT` | yes | `COPY person TO STDOUT` `COPY (SELECT name FROM person) TO STDOUT WITH (FORMAT csv, HEADER)` |
+| `COPY` from or to a file on the server | no | `COPY person TO '/tmp/person'` |
+
+## Tables
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| `CREATE TABLE` and `IF NOT EXISTS` | yes | `CREATE TABLE city (id BIGINT PRIMARY KEY, name TEXT)` `CREATE TABLE IF NOT EXISTS team (id INT PRIMARY KEY)` |
+| `CREATE TABLE … AS` | no | `CREATE TABLE copied AS SELECT * FROM person` |
+| `CREATE TABLE … (LIKE …)` and `INHERITS` | no | `CREATE TABLE copied (LIKE person)` `CREATE TABLE copied (age INT) INHERITS (person)` |
+| `CREATE TEMPORARY TABLE` and `UNLOGGED` | no | `CREATE TEMPORARY TABLE scratch (id INT PRIMARY KEY)` `CREATE UNLOGGED TABLE scratch (id INT PRIMARY KEY)` |
+| `PRIMARY KEY` and `UNIQUE`, over several columns | yes | `CREATE TABLE line (book INT, nth INT, note TEXT UNIQUE, PRIMARY KEY (book, nth))` |
+| A table without a primary key | yes | `CREATE TABLE log (line TEXT)` |
+| `NOT NULL`, `DEFAULT` and `CHECK` | yes | `CREATE TABLE item (id INT PRIMARY KEY, price INT NOT NULL DEFAULT 1 CHECK (price > 0))` |
+| `REFERENCES` with `ON DELETE` and `ON UPDATE` | yes | `CREATE TABLE seat (id INT PRIMARY KEY, team INT REFERENCES team ON DELETE CASCADE ON UPDATE CASCADE)` |
+| `DEFERRABLE` | yes | `CREATE TABLE seat (id INT PRIMARY KEY, team INT REFERENCES team DEFERRABLE INITIALLY DEFERRED)` |
+| `EXCLUDE` constraints | no | `CREATE TABLE booking (id INT PRIMARY KEY, room INT, EXCLUDE USING gist (room WITH =))` |
+| `SERIAL` and `GENERATED … AS IDENTITY` | yes | `CREATE TABLE a (id SERIAL PRIMARY KEY)` `CREATE TABLE a (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY)` |
+| Generated columns | no | `CREATE TABLE a (id INT PRIMARY KEY, two INT GENERATED ALWAYS AS (id * 2) STORED)` |
+| `ALTER TABLE`: adding and dropping columns | yes | `ALTER TABLE person ADD COLUMN phone TEXT` `ALTER TABLE person DROP COLUMN age` |
+| Renaming a column or a table | no | `ALTER TABLE person RENAME COLUMN age TO years` `ALTER TABLE person RENAME TO people` |
+| `ALTER COLUMN`: type, `NOT NULL` and `DEFAULT` | yes | `ALTER TABLE person ALTER COLUMN age TYPE BIGINT` `ALTER TABLE person ALTER COLUMN name DROP NOT NULL` `ALTER TABLE person ALTER COLUMN age SET DEFAULT 1` |
+| `ALTER COLUMN … TYPE … USING`, with a plain cast | yes | `ALTER TABLE person ALTER COLUMN age TYPE TEXT USING age::text` |
+| `ALTER COLUMN … TYPE … USING`, with anything else | no | `ALTER TABLE person ALTER COLUMN age TYPE BIGINT USING age * 2` |
+| `ADD CONSTRAINT` and `DROP CONSTRAINT` | yes | `ALTER TABLE person ADD CONSTRAINT grown CHECK (age > 0)` `ALTER TABLE person ADD CONSTRAINT names UNIQUE (name)` `ALTER TABLE person DROP CONSTRAINT person_mail_key` |
+| `DROP TABLE` of an empty table | yes | `CREATE TABLE a (id INT PRIMARY KEY); DROP TABLE a` |
+| `DROP TABLE` of a table with rows | no | `DROP TABLE knows` `DROP TABLE person CASCADE` |
+| `CREATE EDGE TABLE` | yes | `CREATE EDGE TABLE likes (FROM person TO team, since DATE)` |
+| `CREATE INDEX`, over several columns | yes | `CREATE INDEX ON person (team, age DESC)` `CREATE UNIQUE INDEX one ON person (name)` `DROP INDEX IF EXISTS one` |
+| `CREATE INDEX CONCURRENTLY` | yes | `CREATE INDEX CONCURRENTLY ages ON person (age)` |
+| Indexes on expressions | no | `CREATE INDEX ON person (lower(name))` |
+| Indexes on some of the rows | no | `CREATE INDEX ON person (name) WHERE age > 30` |
+| `INCLUDE` | no | `CREATE INDEX ON person (age) INCLUDE (name)` |
+| `USING btree` and `USING hash`, which make the same index | yes | `CREATE INDEX ON person USING btree (age)` `CREATE INDEX ON person USING hash (age)` |
+| `USING gin`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING brin (age)` |
+| `CREATE SEQUENCE`, `nextval`, `setval` | yes | `CREATE SEQUENCE nr; SELECT nextval('nr'), setval('nr', 10)` |
+| `CREATE VIEW` | yes | `CREATE VIEW old AS SELECT * FROM person WHERE age > 30; SELECT name FROM old` `CREATE OR REPLACE VIEW old AS SELECT name FROM person; DROP VIEW old` |
+| `CREATE MATERIALIZED VIEW` | no | `CREATE MATERIALIZED VIEW old AS SELECT * FROM person` |
+| `CREATE TYPE … AS ENUM` | yes | `CREATE TYPE mood AS ENUM ('ok', 'bad'); CREATE TABLE day (at DATE PRIMARY KEY, how mood)` `CREATE TYPE mood AS ENUM ('ok'); ALTER TYPE mood ADD VALUE 'bad'` |
+| `CREATE DOMAIN` | no | `CREATE DOMAIN age AS INT CHECK (VALUE > 0)` |
+| `CREATE SCHEMA` | no | `CREATE SCHEMA shop` |
+| `CREATE TRIGGER` | no | `CREATE TRIGGER t BEFORE INSERT ON person EXECUTE FUNCTION f()` |
+| `CREATE EXTENSION` | no | `CREATE EXTENSION pgcrypto` |
+| `COMMENT ON` | yes | `COMMENT ON TABLE person IS 'people'` `COMMENT ON COLUMN person.age IS 'in years'` |
+| Partitions | no | `CREATE TABLE m (id INT, at DATE) PARTITION BY RANGE (at)` |
+| Row security | no | `ALTER TABLE person ENABLE ROW LEVEL SECURITY` |
+| `GRANT` and `REVOKE` | yes | `GRANT SELECT ON person TO PUBLIC` `GRANT INSERT, UPDATE (age), DELETE ON person TO PUBLIC` `REVOKE SELECT ON person FROM PUBLIC` |
+| `GRANT … WHERE`, [for some of the rows](../queries.md#granting-in-sql) | yes | `GRANT SELECT ON person WHERE name = current_user TO PUBLIC` |
+| Who was granted what, in the catalog | yes | `SELECT grantee, table_name, privilege_type FROM information_schema.table_privileges` `SELECT policyname, roles, cmd, qual FROM pg_policies` `SELECT has_table_privilege('public', 'person', 'SELECT')` |
+| `CREATE ROLE` | no | `CREATE ROLE me` |
+
+## Types
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| `smallint`, `integer`, `bigint` | yes | `SELECT 1::smallint, 1::integer, 1::bigint` |
+| `numeric`, up to 38 digits | yes | `SELECT 1.5::numeric(10, 2), '12345678901234567890123456789012345678'::numeric` |
+| `numeric` of more than 38 digits | no | `SELECT '1234567890123456789012345678901234567890'::numeric` |
+| `real`, `double precision` | yes | `SELECT 1.5::real, 1.5::double precision` |
+| `money` | no | `SELECT 1::money` |
+| `text`, `varchar(n)` | yes | `SELECT 'a'::text, 'abc'::varchar(2)` |
+| `char(n)`, which keeps no spaces at the end | yes | `SELECT 'a'::char(3)` |
+| `boolean`, `bytea`, `uuid` | yes | `SELECT true, '\x01'::bytea, '00000000-0000-0000-0000-000000000001'::uuid` |
+| `date`, `time`, `timestamp`, `timestamptz`, `interval` | yes | `SELECT DATE '2026-12-28', TIME '01:02', TIMESTAMP '2026-12-28 01:02', TIMESTAMPTZ '2026-12-28 01:02+09', INTERVAL '1 day'` |
+| `timetz` | yes | `SELECT TIMETZ '01:02+09'` |
+| `json` and `jsonb`, which are one type | yes | `SELECT '{"a": 1}'::json, '{"a": 1}'::jsonb` |
+| Arrays | yes | `SELECT '{1,2}'::int[]` |
+| Ranges | no | `SELECT int4range(1, 3)` `SELECT '[1,3)'::int4range` |
+| `inet`, `cidr` | no | `SELECT '127.0.0.1'::inet` |
+| `xml` | no | `SELECT '<a/>'::xml` |
+| `point` and other shapes | no | `SELECT '(1,2)'::point` |
+| `bit` | no | `SELECT B'101'` |
+| `tsvector`, `tsquery` | no | `SELECT to_tsvector('a b')` `to_tsquery('a')` |
+| `citext`, `hstore`, `vector` | no | `SELECT 'a'::citext` `SELECT 'a=>1'::hstore` `SELECT '[1,2]'::vector` |
+
+## Transactions and sessions
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| `BEGIN`, `COMMIT` and `ROLLBACK`, for declarations too | yes | `BEGIN; UPDATE person SET age = 1 WHERE id = 1; COMMIT` `BEGIN; CREATE TABLE a (id INT PRIMARY KEY); ROLLBACK` |
+| `SAVEPOINT` | yes | `BEGIN; SAVEPOINT s; ROLLBACK TO SAVEPOINT s; RELEASE SAVEPOINT s; COMMIT` |
+| `BEGIN READ ONLY` | yes | `BEGIN READ ONLY; SELECT 1; COMMIT` |
+| `SET TRANSACTION` | yes | `BEGIN; SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; COMMIT` |
+| `SET CONSTRAINTS` | no | `BEGIN; SET CONSTRAINTS ALL DEFERRED` |
+| `PREPARE TRANSACTION` | no | `BEGIN; PREPARE TRANSACTION 'a'` |
+| `SET`, `SHOW` and `RESET` | yes | `SET TimeZone = 'Asia/Tokyo'; SHOW TimeZone; RESET TimeZone` |
+| `SET LOCAL` | yes | `BEGIN; SET LOCAL TimeZone = 'Asia/Tokyo'; COMMIT` |
+| `set_config` and `current_setting` | yes | `SELECT set_config('TimeZone', 'Asia/Tokyo', false), current_setting('TimeZone')` |
+| What a pool sends between two uses | yes | `DISCARD ALL` `UNLISTEN *` `CLOSE ALL` `DEALLOCATE ALL` |
+| `PREPARE` and `EXECUTE` as statements (prepared statements of a driver work) | no | `PREPARE q AS SELECT 1` |
+| `DECLARE CURSOR` | no | `BEGIN; DECLARE c CURSOR FOR SELECT 1` |
+| `LISTEN` and `NOTIFY` | no | `LISTEN news` `NOTIFY news` `SELECT pg_notify('news', 'a')` |
+| `LOCK TABLE` | no | `BEGIN; LOCK TABLE person` |
+| Advisory locks | yes | `SELECT pg_advisory_lock(7); SELECT pg_advisory_unlock(7)` `BEGIN; SELECT pg_advisory_xact_lock(7); COMMIT` |
+| `EXPLAIN` | no | `EXPLAIN SELECT * FROM person` |
+| `ANALYZE` and `VACUUM` | no | `ANALYZE` `VACUUM` |
+| `pg_catalog` and `information_schema` | yes | `SELECT relname FROM pg_catalog.pg_class WHERE relkind = 'r'` `SELECT column_name FROM information_schema.columns WHERE table_name = 'person'` |
+| `version`, `current_user` and `current_database` | yes | `SELECT version(), current_user, current_database()` |
+
+## Graph
+
+| Feature | Works | Example |
+| --- | --- | --- |
+| Patterns with `GRAPH_TABLE` | yes | `SELECT who, whom FROM GRAPH_TABLE (MATCH (a:person)-[:knows]->(b:person) COLUMNS (a.name AS who, b.name AS whom))` |
+| The name of a graph in `GRAPH_TABLE` | no | `SELECT who FROM GRAPH_TABLE (social MATCH (a:person) COLUMNS (a.name AS who))` |
+| Edges as a table | yes | `SELECT a.name, b.name FROM knows k JOIN person a ON a.id = k.src JOIN person b ON b.id = k.dst` |
+| Adding and removing edges | yes | `INSERT INTO knows (src, dst, since) VALUES (3, 1, DATE '2026-01-01')` `DELETE FROM knows WHERE src = 1` |
