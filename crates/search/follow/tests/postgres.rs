@@ -22,7 +22,7 @@ use server::Server;
 use shelf::Shelf;
 
 /// The longest that anything may take.
-const LONG: Duration = Duration::from_secs(60);
+const LONG: Duration = Duration::from_secs(30);
 
 /// Following a table, until it drops.
 struct Follower {
@@ -40,20 +40,35 @@ impl Follower {
 
     /// Waits until its status is as `wanted`.
     async fn until(&mut self, wanted: impl Fn(&Status) -> bool + Send + Sync) -> Status {
-        let status = self.status.wait_for(|status| wanted(status));
-        if let Ok(status) = tokio::time::timeout(LONG, status).await {
-            return status.unwrap().clone();
+        let ends = |status: &Status| wanted(status) || is_failing(status);
+        let reached = async { self.status.wait_for(ends).await.unwrap().clone() };
+        if let Ok(status) = tokio::time::timeout(LONG, reached).await {
+            assert!(wanted(&status), "{status:?}");
+            return status;
         }
         panic!("{:?}", self.status.borrow())
     }
 
+    /// Waits until the documents of `place` are `wanted`, and nothing fails
+    /// before.
+    async fn fill(&self, place: &Shelf, wanted: impl Fn() -> BTreeMap<String, String> + Sync) {
+        let mut progress = self.status.clone();
+        tokio::select! {
+            () = until(place, wanted) => {}
+            failed = progress.wait_for(is_failing) => panic!("{:?}", *failed.unwrap()),
+        }
+    }
+
     async fn error(&mut self) -> String {
-        let failing = |status: &Status| matches!(status.state, State::Failing { .. });
-        let State::Failing { error } = self.until(failing).await.state else {
+        let State::Failing { error } = self.until(is_failing).await.state else {
             panic!("it works");
         };
         error
     }
+}
+
+const fn is_failing(status: &Status) -> bool {
+    matches!(status.state, State::Failing { .. })
 }
 
 impl Drop for Follower {
@@ -132,7 +147,9 @@ async fn rows_are_copied_and_changes_follow() {
             r#"{{"id":{id},"ok":null,"cost":null,"tags":null,"moods":null,"doc":null,"at":null,"long":null}}"#
         )
     };
-    until(&shelf, || map(&[("1", &one), ("2", &none(2))])).await;
+    follower
+        .fill(&shelf, || map(&[("1", &one), ("2", &none(2))]))
+        .await;
     let status = follower
         .until(|status| status.state == State::Following)
         .await;
@@ -143,24 +160,29 @@ async fn rows_are_copied_and_changes_follow() {
     // The long value does not change and is not told.
     server.tell("UPDATE t SET ok = false WHERE id = 1;; INSERT INTO t VALUES (3);; DELETE FROM t WHERE id = 2");
     let one = one.replace("\"ok\":true", "\"ok\":false");
-    until(&shelf, || map(&[("1", &one), ("3", &none(3))])).await;
+    follower
+        .fill(&shelf, || map(&[("1", &one), ("3", &none(3))]))
+        .await;
     // Nor is it where the key changes, under which it is not known.
     server.tell("UPDATE t SET id = 4 WHERE id = 1;; UPDATE t SET id = 5 WHERE id = 3");
     let four = one.replace("\"id\":1", "\"id\":4");
-    until(&shelf, || map(&[("4", &four), ("5", &none(5))])).await;
+    follower
+        .fill(&shelf, || map(&[("4", &four), ("5", &none(5))]))
+        .await;
     // Nor within one transaction.
     server.tell("INSERT INTO t (id, long) VALUES (6, repeat('x', 5000)); UPDATE t SET ok = true WHERE id = 6");
     let six = none(6)
         .replace("\"ok\":null", "\"ok\":true")
         .replace("\"long\":null", &format!("\"long\":\"{long}\""));
-    until(&shelf, || {
-        map(&[("4", &four), ("5", &none(5)), ("6", &six)])
-    })
-    .await;
+    follower
+        .fill(&shelf, || {
+            map(&[("4", &four), ("5", &none(5)), ("6", &six)])
+        })
+        .await;
     assert_eq!(follower.until(|now| now.changes >= 7).await.changes, 7);
 
     server.tell("BEGIN; INSERT INTO t VALUES (7); TRUNCATE t; INSERT INTO t VALUES (8); COMMIT");
-    until(&shelf, || map(&[("8", &none(8))])).await;
+    follower.fill(&shelf, || map(&[("8", &none(8))])).await;
 
     // All of the log is told to be done, so the database lets go of it.
     let rested = follower.until(|now| now.behind == 0).await;
@@ -198,7 +220,9 @@ async fn only_what_is_asked_for_is_shown() {
     };
     let all =
         |documents: &[(String, String)]| documents.iter().cloned().collect::<BTreeMap<_, _>>();
-    until(&shelf, || all(&[document("a", 1, "one")])).await;
+    follower
+        .fill(&shelf, || all(&[document("a", 1, "one")]))
+        .await;
     assert_eq!(
         follower
             .until(|status| status.state == State::Following)
@@ -207,25 +231,30 @@ async fn only_what_is_asked_for_is_shown() {
         None
     );
     server.tell("UPDATE t SET hidden = NOT hidden;; INSERT INTO t VALUES ('b\"', 3, 'x', true), ('b', 4, 'x', false)");
-    until(&shelf, || {
-        all(&[document("a", 2, "two"), document("b", 4, "x")])
-    })
-    .await;
+    follower
+        .fill(&shelf, || {
+            all(&[document("a", 2, "two"), document("b", 4, "x")])
+        })
+        .await;
     server.tell("DELETE FROM t WHERE no > 2;; UPDATE t SET shop = 'c' WHERE no = 2");
-    until(&shelf, || all(&[document("c", 2, "two")])).await;
+    follower
+        .fill(&shelf, || all(&[document("c", 2, "two")]))
+        .await;
     // Of a change of what is not shown, nobody hears.
     let changes = shelf.changes();
     server.tell("ALTER TABLE t ADD unseen int;; UPDATE t SET unseen = 1;; UPDATE t SET name = 'z' WHERE no = 2");
-    until(&shelf, || all(&[document("c", 2, "z")])).await;
+    follower
+        .fill(&shelf, || all(&[document("c", 2, "z")]))
+        .await;
     assert_eq!(shelf.changes(), changes + 1);
     drop(follower);
 
     // Another condition is another set of rows, by the same slot.
     let slot = server.ask("SELECT slot_name FROM pg_replication_slots");
-    let _follower = Follower::new(&source(&server, r#", "where": "hidden""#), &shelf);
+    let next = Follower::new(&source(&server, r#", "where": "hidden""#), &shelf);
     let id = r#"["a","1"]"#;
     let json = r#"{"id":"[\"a\",\"1\"]","shop":"a","no":1,"name":"one","hidden":true,"unseen":1}"#;
-    until(&shelf, || map(&[(id, json)])).await;
+    next.fill(&shelf, || map(&[(id, json)])).await;
     assert_eq!(
         server.ask("SELECT slot_name FROM pg_replication_slots"),
         slot
@@ -241,14 +270,15 @@ async fn a_table_that_is_altered_is_copied_again() {
     let shelf = Shelf::default();
     let ours = source(&server, "");
     let mut follower = Follower::new(&ours, &shelf);
-    until(&shelf, || rows(&server, NAMED)).await;
+    follower.fill(&shelf, || rows(&server, NAMED)).await;
     let _following = follower
         .until(|status| status.state == State::Following)
         .await;
     // The first row that changes says that the others are not as they were.
     server.tell("ALTER TABLE t ADD more int DEFAULT 7;; INSERT INTO t VALUES (0, 'new', 8)");
     let with_more = NAMED.replace("}', id, name", ",\"more\":%s}', id, name, more");
-    until(&shelf, || rows(&server, &with_more)).await;
+    follower.fill(&shelf, || rows(&server, &with_more)).await;
+    // What it was told to read is gone, which it has to find out by failing.
     server.tell("ALTER TABLE t DROP more;; UPDATE t SET name = 'last' WHERE id = 0");
     until(&shelf, || rows(&server, NAMED)).await;
     // The key has another type: documents may be called otherwise.
@@ -260,8 +290,9 @@ async fn a_table_that_is_altered_is_copied_again() {
     // Another table of its name.
     drop(follower);
     server.tell("DROP TABLE t;; CREATE TABLE t (id text PRIMARY KEY, name text);; INSERT INTO t VALUES ('k1', 'other')");
-    let _follower = Follower::new(&ours, &shelf);
-    until(&shelf, || map(&[("k1", r#"{"id":"k1","name":"other"}"#)])).await;
+    let next = Follower::new(&ours, &shelf);
+    next.fill(&shelf, || map(&[("k1", r#"{"id":"k1","name":"other"}"#)]))
+        .await;
     let made =
         "SELECT (SELECT count(*) FROM pg_replication_slots), (SELECT count(*) FROM pg_publication)";
     assert_eq!(server.ask(made), "1|1", "the old ones are gone");
@@ -289,7 +320,7 @@ async fn a_lost_slot_is_made_again_and_what_is_gone_is_removed() {
     );
     let changes = shelf.changes();
     let mut later = Follower::new(&ours, &shelf);
-    until(&shelf, || rows(&server, NAMED)).await;
+    later.fill(&shelf, || rows(&server, NAMED)).await;
     assert_eq!(
         shelf.changes(),
         changes + 2000,
@@ -297,7 +328,7 @@ async fn a_lost_slot_is_made_again_and_what_is_gone_is_removed() {
     );
     let _again = later.until(|status| status.state == State::Following).await;
     server.tell("INSERT INTO t VALUES (0, 'new')");
-    until(&shelf, || rows(&server, NAMED)).await;
+    later.fill(&shelf, || rows(&server, NAMED)).await;
 }
 
 /// Changes at random, of which some are held open and some are undone.
@@ -375,7 +406,7 @@ async fn a_change_that_others_do_not_see_yet_is_not_undone() {
     let shelf = Shelf::default();
     let ours = source(&server, "");
     let mut follower = Follower::new(&ours, &shelf);
-    until(&shelf, || rows(&server, NAMED)).await;
+    follower.fill(&shelf, || rows(&server, NAMED)).await;
     let _following = follower
         .until(|status| status.state == State::Following)
         .await;
@@ -401,7 +432,7 @@ async fn a_change_that_others_do_not_see_yet_is_not_undone() {
             ("3", r#"{"id":3,"name":"more"}"#),
         ])
     };
-    until(&shelf, new).await;
+    follower.fill(&shelf, new).await;
     assert_eq!(server.ask("SELECT name FROM t WHERE id = 1"), "old");
     // Now all is read again, as it was before.
     drop(follower);
@@ -426,7 +457,7 @@ async fn a_change_that_others_do_not_see_yet_is_not_undone() {
     for mut change in waiting {
         assert!(change.wait().unwrap().success());
     }
-    until(&shelf, new).await;
+    later.fill(&shelf, new).await;
     let _done = later.until(|status| status.behind == 0).await;
     assert_eq!(shelf.documents(), new());
 }
@@ -457,10 +488,16 @@ async fn who_enters_proves_it_over_tls() {
         at(&format!("{}?{rest}", server.address(&who)), "")
     };
     let trusted = format!("sslrootcert={root}");
-    for user in ["scram", "hashed", "clear"] {
+    // Without TLS, a database offers one way to prove it less.
+    for (user, rest) in [
+        ("scram", trusted.as_str()),
+        ("scram", ""),
+        ("hashed", &trusted),
+        ("clear", &trusted),
+    ] {
         let shelf = Shelf::default();
-        let _follower = Follower::new(&entering(user, ":p%40ss", &trusted), &shelf);
-        until(&shelf, || rows(&server, NAMED)).await;
+        let follower = Follower::new(&entering(user, ":p%40ss", rest), &shelf);
+        follower.fill(&shelf, || rows(&server, NAMED)).await;
     }
     for (password, rest, why) in [
         (":wrong", trusted.as_str(), "password authentication failed"),
@@ -493,14 +530,14 @@ async fn a_publication_that_is_there_is_used_and_left() {
     let ours = source(&server, r#", "publication": "p""#);
     let follower = Follower::new(&ours, &shelf);
     let shown = format!("{NAMED} WHERE id <> 5");
-    until(&shelf, || rows(&server, &shown)).await;
+    follower.fill(&shelf, || rows(&server, &shown)).await;
     server.tell("INSERT INTO other VALUES (1);; UPDATE t SET id = id + 1;; TRUNCATE other");
-    until(&shelf, || rows(&server, &shown)).await;
+    follower.fill(&shelf, || rows(&server, &shown)).await;
     drop(follower);
     // One of its own instead.
-    let _follower = Follower::new(&source(&server, ""), &shelf);
+    let next = Follower::new(&source(&server, ""), &shelf);
     let whole = NAMED.replace("}', id, name", ",\"more\":%s}', id, name, more");
-    until(&shelf, || rows(&server, &whole)).await;
+    next.fill(&shelf, || rows(&server, &whole)).await;
     assert_eq!(server.ask("SELECT count(*) FROM pg_publication"), "2");
     assert_eq!(server.ask("SELECT count(*) FROM pg_replication_slots"), "1");
 }
