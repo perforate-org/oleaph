@@ -191,7 +191,10 @@ fn the_system_tells_of_labels() {
         for statement in [
             "CREATE TYPE \"Size\" AS ENUM ('s')",
             "COMMENT ON TYPE mood IS 'how one is'",
+            "CREATE TABLE felt (id INT PRIMARY KEY, m mood NOT NULL)",
             "CREATE VIEW moods AS SELECT m, id FROM person",
+            "CREATE VIEW told AS SELECT 'ok'::mood AS m, ARRAY[m] AS ms, ARRAY[id] AS ids, \
+             ARRAY[to_jsonb(id)] AS js FROM felt",
         ] {
             asked.does(statement).await;
         }
@@ -202,23 +205,28 @@ fn the_system_tells_of_labels() {
                 vec!["Size 1 s", "mood 1 sad", "mood 2 ok", "mood 3 happy"],
             ),
             (
-                "SELECT t.typname, t.typtype, a.typname, n.nspname FROM pg_type t \
+                "SELECT t.typname, t.typtype, a.typname, n.nspname, t.typlen, a.typlen \
+                 FROM pg_type t \
                  JOIN pg_type a ON a.oid = t.typarray JOIN pg_namespace n ON \
                  n.oid = t.typnamespace WHERE t.typtype = 'e' ORDER BY 1",
-                vec!["Size e _Size public", "mood e _mood public"],
+                vec!["Size e _Size public 4 -1", "mood e _mood public 4 -1"],
             ),
             (
                 "SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), \
                  pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute a \
                  JOIN pg_class c ON c.oid = a.attrelid \
                  LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum \
-                 WHERE c.relname IN ('person', 'moods') ORDER BY 1, a.attnum",
+                 WHERE c.relname IN ('person', 'moods', 'told') ORDER BY 1, a.attnum",
                 vec![
                     "moods m mood -",
                     "moods id integer -",
                     "person id integer -",
                     "person m mood 'ok'::mood",
                     "person each mood[] '{ok,sad}'::mood[]",
+                    "told m mood -",
+                    "told ms mood[] -",
+                    "told ids integer[] -",
+                    "told js jsonb[] -",
                 ],
             ),
             (
@@ -234,6 +242,10 @@ fn the_system_tells_of_labels() {
                 "SELECT obj_description('mood'::regtype, 'pg_type'), 'mood[]'::regtype::text, \
                  '\"Size\"'::regtype::text, 'public._mood'::regtype::text",
                 vec!["how one is mood[] \"Size\" mood[]"],
+            ),
+            (
+                "SELECT pg_char_to_encoding('UTF8'), pg_char_to_encoding('latin1')",
+                vec!["6 -1"],
             ),
         ] {
             assert_eq!(told(&asked, query).await, wanted, "{query}");
