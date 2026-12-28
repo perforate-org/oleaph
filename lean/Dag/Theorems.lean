@@ -21,6 +21,8 @@ variable {faulty : Fin K.n → Bool} {S T : State K B}
 
 --= docs/bft.md#byzantine-fault-tolerant-spaces
 --# With `3f + 1` members, the data stays correct
+--= docs/apps.md#install-an-app
+--# all switch at the same height
 --= docs/architecture.md#consensus
 --# With `3f + 1` members, the shard stays correct even if `f` of them fail or
 --# lie.
