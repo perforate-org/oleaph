@@ -26,8 +26,8 @@ use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
 use crate::rejection::{Fault, Undone};
 use crate::replica::{
-    Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting, Terms,
-    Turn, Unbrought, Unlisted, moment,
+    Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Report, Rollout,
+    Sitting, Terms, Turn, Unbrought, Unlisted, moment,
 };
 use crate::view::Time;
 
@@ -264,6 +264,27 @@ impl Holding {
     /// The requests to the web the member is to send for the shard's apps.
     pub(super) fn requests(&self, silent: &BTreeSet<NodeId>) -> Vec<(OutcallId, Request, Turn)> {
         self.at_seat(silent, Ledger::requests)
+    }
+
+    /// The last version of each app that some people got before everybody
+    /// did.
+    pub(super) fn rollouts(&self) -> Vec<(AppName, Rollout)> {
+        let ledger = self.ledger();
+        let rollouts = ledger.rollouts();
+        rollouts
+            .map(|(app, rollout)| (app.clone(), rollout.clone()))
+            .collect()
+    }
+
+    /// The last such version of `app`.
+    pub(super) fn rollout(&self, app: &AppName) -> Option<Rollout> {
+        self.ledger().rollout(app).cloned()
+    }
+
+    /// Whether this member made `report`.
+    pub(super) fn reported(&self, report: &Report) -> bool {
+        let runner = self.runner.read();
+        runner.ledger().knows(runner.config().node(), report)
     }
 
     /// Which of the messages `ids`, sent to apps of the shard, came to

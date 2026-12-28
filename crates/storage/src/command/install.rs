@@ -30,6 +30,7 @@ mod parts;
 mod searchable;
 mod settings;
 mod sizes;
+mod steer;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
@@ -43,6 +44,7 @@ pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
+pub use steer::Steer;
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
@@ -481,6 +483,15 @@ pub enum Install {
         /// The digest of its body.
         digest: Digest,
     },
+    /// What becomes of a version of the app that some people get before
+    /// everybody does, in a Byzantine fault tolerant shard. Any other goes by
+    /// the meta shard's record, and takes no notice.
+    Steer {
+        /// Its name.
+        app: AppName,
+        /// What becomes of the version.
+        steer: Steer,
+    },
 }
 
 /// The tag of [`Install::App`].
@@ -523,6 +534,8 @@ const TRIAL: u8 = 17;
 const SWITCH: u8 = 18;
 /// The tag of [`Install::Erasure`].
 const ERASURE: u8 = 19;
+/// The tag of [`Install::Steer`].
+const STEER: u8 = 20;
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
@@ -539,8 +552,8 @@ impl Install {
     /// bodies of requests and responses may be, `15 | name | versions` for
     /// an app whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
-    /// to try, or `18 | name | digest` for one to switch to, the name and the body length
-    /// prefixed.
+    /// to try, `18 | name | digest` for one to switch to, or `20 | name | steer`
+    /// for one on its way to everybody, the name and the body length prefixed.
     ///
     /// # Errors
     ///
@@ -640,6 +653,11 @@ impl Install {
                 app.encode(out)?;
                 digest.encode(out);
             }
+            Self::Steer { app, steer } => {
+                out.push(STEER);
+                app.encode(out)?;
+                steer.encode(out);
+            }
         }
         Ok(())
     }
@@ -695,6 +713,10 @@ impl Install {
             SWITCH => Ok(Self::Switch {
                 app: AppName::decode(reader)?,
                 digest: Digest::decode(reader)?,
+            }),
+            STEER => Ok(Self::Steer {
+                app: AppName::decode(reader)?,
+                steer: Steer::decode(reader)?,
             }),
             other => Err(DecodeError::Tag(other)),
         }

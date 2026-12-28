@@ -3,10 +3,8 @@
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_cohort::Share;
+use oleaph_cohort::{Plan, Share, Step};
 use oleaph_storage::Deadline;
-
-use crate::plan::{Plan, Step};
 
 /// Whether a version goes on to its next step by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,15 +112,20 @@ impl Underway {
         Self { pace, ..self }
     }
 
+    /// When its step's time is over: `None` for one that is held.
+    #[must_use]
+    pub fn over(&self) -> Option<Deadline> {
+        match self.pace {
+            Pace::Going => Some(self.since.after(self.at.lasts())),
+            Pace::Held => None,
+        }
+    }
+
     /// How long its step has left at `now`: nothing, once its time is over.
     /// `None` for one that is held.
     #[must_use]
     pub fn left(&self, now: Deadline) -> Option<Duration> {
-        let left = self.since.after(self.at.lasts()).since(now);
-        match self.pace {
-            Pace::Going => Some(left),
-            Pace::Held => None,
-        }
+        self.over().map(|over| over.since(now))
     }
 
     /// Takes the step after the one of the number `named` at `now`, held or

@@ -439,6 +439,7 @@ impl Procedures {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
+            | Install::Steer { .. }
             | Install::Versions { .. } => true,
         }
     }
@@ -495,7 +496,8 @@ impl Procedures {
             | Install::Sizes(_)
             | Install::Part(_)
             | Install::Assembly { .. }
-            | Install::Preparation(_) => {}
+            | Install::Preparation(_)
+            | Install::Steer { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::ReadFuel(_)

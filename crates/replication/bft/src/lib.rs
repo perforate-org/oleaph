@@ -73,7 +73,10 @@ pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
-pub use replica::{Disallowed, Due, Handler, Letter, Posted, Proofs, Reaps, Rules, Sight, Turn};
+pub use replica::{
+    Disallowed, Due, Elsewhere, Finding, Handler, Letter, Phase, Posted, Proofs, Reaps, Report,
+    Rollout, Rules, Sight, Turn,
+};
 pub use replica::{KeysIn, Slack};
 pub use view::{Epoch, Pace, Rank, Time};
 
