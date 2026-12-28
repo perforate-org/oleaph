@@ -178,6 +178,21 @@ deploy:
 A GitLab of your own works like gitlab.com. If its certificate is from an authority of your own too,
 start the nodes with `--http-publish-ca <pem>`, a file with that authority's certificate.
 
+### See who published what
+
+`history <space> <app>` at the console, or `oleaph apps history <app>` as a controller, tells which
+versions a `cft` space's app was given, the newest first:
+
+```text
+2026-12-27T22:34:00Z live 3fa85f64a1b2 publisher 8d5e… github https://token.actions.githubusercontent.com 1296269 octocat/shop branch:main 6dcb09b5… 1296 583231
+2026-12-26T09:12:41Z switched 0b9c2d7e44f1 operator
+```
+
+Each line says when, whether the version was put live, put to be `tried` or `switched` to, which one
+it is, and who did it. For a job that is the number of its publisher, then the service, the
+repository's number and name, the branch, tag or pull request, the commit, and the numbers of the run
+and of the account that started it. The last 100 are kept, until the app is uninstalled.
+
 ### Show a pull request
 
 `oleaph deploy shop --pr 12` puts the build in place as an app of its own, `shop-pr-12`, with a URL

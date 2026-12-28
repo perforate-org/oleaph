@@ -12,14 +12,12 @@
 //! the names a space, a control character and `%` are written as `%` and two
 //! digits for each of their bytes, so that a word is a word.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::str::FromStr;
 
 use super::{Grant, Publisher, Right, Source};
-use crate::{Issuer, Service};
+use crate::word::{Issuing, Word, issuer, name};
 
-const GITHUB: &str = "github";
-const GITLAB: &str = "gitlab";
 const PULL_REQUESTS: &str = "pr";
 const CANDIDATE: &str = "candidate";
 const LIVE: &str = "live";
@@ -81,43 +79,12 @@ impl FromStr for Right {
     }
 }
 
-/// A name as a word.
-struct Word<'name>(&'name str);
-
-impl fmt::Display for Word<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for c in self.0.chars() {
-            if c == '%' || c.is_whitespace() || c.is_control() {
-                let mut bytes = [0; 4];
-                let mut bytes = c.encode_utf8(&mut bytes).bytes();
-                bytes.try_for_each(|byte| write!(f, "%{byte:02X}"))?;
-            } else {
-                f.write_char(c)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The name that `word` writes, when it is written as [`Word`] would.
-fn name(word: &str) -> Option<String> {
-    let mut parts = word.split('%');
-    let mut bytes = parts.next()?.as_bytes().to_vec();
-    for part in parts {
-        let (digits, rest) = part.split_at_checked(2)?;
-        bytes.push(u8::from_str_radix(digits, 16).ok()?);
-        bytes.extend_from_slice(rest.as_bytes());
-    }
-    let name = String::from_utf8(bytes).ok()?;
-    (Word(&name).to_string() == word).then_some(name)
-}
-
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Branch(name) => write!(f, "{BRANCH}{}", Word(name)),
+            Self::Branch(name) => write!(f, "{BRANCH}{}", Word::of(name)),
             Self::Tags => f.write_str(TAGS),
-            Self::Environment(name) => write!(f, "{ENVIRONMENT}{}", Word(name)),
+            Self::Environment(name) => write!(f, "{ENVIRONMENT}{}", Word::of(name)),
         }
     }
 }
@@ -134,17 +101,13 @@ impl fmt::Display for Grant {
 
 impl fmt::Display for Publisher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let service = match self.issuer.service() {
-            Service::GitHub => GITHUB,
-            Service::GitLab => GITLAB,
-        };
         write!(
             f,
-            "{service} {} {} {} {} {}",
-            self.issuer.url(),
+            "{} {} {} {} {}",
+            Issuing::of(&self.issuer),
             self.repository,
             self.owner,
-            Word(&self.workflow),
+            Word::of(&self.workflow),
             self.grant
         )
     }
@@ -167,15 +130,6 @@ fn grant(words: &[&str]) -> Option<Grant> {
         [LIVE, code] => source(code).map(Grant::Live),
         _ => None,
     }
-}
-
-fn issuer(service: &str, url: &str) -> Option<Issuer> {
-    let service = match service {
-        GITHUB => Service::GitHub,
-        GITLAB => Service::GitLab,
-        _ => return None,
-    };
-    Issuer::new(url, service).ok()
 }
 
 impl FromStr for Publisher {
@@ -202,6 +156,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::{Issuer, Service};
 
     fn sources() -> impl Strategy<Value = Source> {
         prop_oneof![

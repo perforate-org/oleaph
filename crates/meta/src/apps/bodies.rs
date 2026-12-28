@@ -27,6 +27,7 @@ use oleaph_storage::{
 };
 
 use super::Installing;
+use super::history::Act;
 use super::stand_ins::{self, Tenure};
 use crate::{MetaError, Result, Space};
 
@@ -229,8 +230,8 @@ impl Consignment {
     }
 
     /// Records in `txn` that the app of `space` has this version, whose parts
-    /// [`keep_part`] kept, and is there for what `held` says of its tenure as of
-    /// then: whether it does.
+    /// [`keep_part`] kept, by `act`, and is there from then on for what `tenure`
+    /// says: whether it does.
     ///
     /// # Errors
     ///
@@ -239,13 +240,14 @@ impl Consignment {
         &self,
         txn: &mut impl Transaction,
         space: Space,
-        held: (Tenure, u64),
+        tenure: Tenure,
+        act: &Act,
     ) -> Result<Installing> {
         let id = space.id();
-        if !stand_ins::hold(txn, id, &self.app, held)? {
+        if !stand_ins::hold(txn, id, &self.app, (tenure, act.at()))? {
             return Ok(Installing::Lent(space));
         }
-        let kept = super::record_version(txn, (id, &self.app), &self.manifest, self.debut)?;
+        let kept = super::record_version(txn, (id, &self.app), (&self.manifest, self.debut), act)?;
         Ok(if kept {
             Installing::Installed(space)
         } else {
