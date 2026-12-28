@@ -25,6 +25,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`attest`](attest/README.md) | When can a client believe what one `bft` member says about the shard's state? |
 | [`tenure`](tenure/README.md) | Can keys stolen from an old `bft` committee be used to rewrite history? |
 | [`settle`](settle/README.md) | Can a `bft` member that fell behind always get what it is missing? |
+| [`consent`](consent/README.md) | Does a change of a `bft` committee always complete, though some members lie and others are far away? |
 
 ### Transactions and reads across shards
 
