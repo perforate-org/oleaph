@@ -130,6 +130,12 @@ function readEscaped(reader: Reader): Uint8Array {
 const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder("utf-8", { fatal: true });
 
+/** Nothing, as no bytes: the key of a map that holds one value. */
+export const empty: PartLayout<true> = part(
+  () => undefined,
+  () => true,
+);
+
 /** Text, as UTF-8. */
 export const text: PartLayout<string> = part(
   (value, out) => putEscaped(utf8.encode(value), out),

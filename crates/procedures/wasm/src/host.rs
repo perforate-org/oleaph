@@ -137,6 +137,12 @@ impl Host {
             .await
     }
 
+    async fn remove_entries_as(&self, naming: Naming, within: Within) -> Result<u32, Refusal> {
+        self.mailbox
+            .ask(move |session, call| serve::remove_entries(session, call, naming, &within))
+            .await
+    }
+
     async fn entries_as(
         &self,
         naming: Naming,
@@ -199,6 +205,16 @@ impl oleaph::db::keys::Host for Host {
         self.entries_as(Naming::Own, Order::Descending, within)
             .await
     }
+
+    async fn remove_entries(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<u32, Refusal> {
+        let within = Within::new(start, end, limit);
+        self.remove_entries_as(Naming::Own, within).await
+    }
 }
 
 impl oleaph::db::shared::Host for Host {
@@ -248,6 +264,16 @@ impl oleaph::db::shared::Host for Host {
         let within = Within::new(start, end, limit);
         self.entries_as(Naming::Shared, Order::Descending, within)
             .await
+    }
+
+    async fn remove_entries(
+        &mut self,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        limit: u32,
+    ) -> Result<u32, Refusal> {
+        let within = Within::new(start, end, limit);
+        self.remove_entries_as(Naming::Shared, within).await
     }
 }
 

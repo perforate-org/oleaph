@@ -144,6 +144,36 @@ pub(crate) fn entries(
     Ok(Ok(entries))
 }
 
+/// Removes the first keys that `within` asks for: how many held a value.
+pub(crate) fn remove_entries(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    naming: Naming,
+    within: &Within,
+) -> Served<u32> {
+    let Some(area) = Area::of(call, naming) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
+    let first = area.rooted(&within.start);
+    let past = area.end(within.end.as_deref());
+    let (start, end) = (Bound::Included(first.as_slice()), past.bound());
+    if !call.declares_between(start, end) {
+        return Ok(Err(Refusal::Undeclared));
+    }
+    // Refused also where there is nothing to remove.
+    if call.access() == Access::Read {
+        return Ok(Err(Refusal::ReadOnly));
+    }
+    let mut removed = 0_u32;
+    for key in session.keys(start, end, 0, u64::from(within.limit))? {
+        match run(session, call, &Op::Take { key })? {
+            Ok(answer) => removed = removed.saturating_add(held(answer).map_or(0, |_| 1)),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+    }
+    Ok(Ok(removed))
+}
+
 /// What `query` finds, best first, among the keys `within` names from the
 /// call's area.
 pub(crate) fn find(
