@@ -896,13 +896,12 @@ impl crate::replica::Haul {
     /// It, as one that kept it at `height` finds it: all of its keys are at
     /// hand.
     pub(crate) fn stored(&self, height: Height) -> Stored {
-        let (keys, _) = self.given(Fielded::default(), |_| true, |_| false).unwrap();
         let none = Milestone::NONE.root();
         let root = self.manifest().map_or(none, |manifest| manifest.root());
         Stored {
             milestone: Milestone::new(height, root),
             framed: self.framed().to_vec(),
-            keys,
+            keys: self.all(),
         }
     }
 }

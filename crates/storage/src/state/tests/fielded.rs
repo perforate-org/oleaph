@@ -670,7 +670,7 @@ proptest! {
         let labels: Vec<Vec<u8>> = pair.memory.all_versions()
             .map(|record| Fielded::label(&record.sure().0)).collect();
         let part = |label: &Vec<u8>| cuts.iter().filter(|cut| **cut <= label[1]).count();
-        let mut parts = Vec::new();
+        let (mut parts, mut before) = (Vec::new(), None);
         for labels in labels.chunk_by(|one, next| part(one) == part(next)) {
             let ends = (labels.first().unwrap().as_slice(), labels.last().unwrap().as_slice());
             let now = leaves_of(&pair.memory, ends);
@@ -680,8 +680,17 @@ proptest! {
                 let again = Stock::open(dir.path(), shelved.shelf()).unwrap();
                 prop_assert_eq!(&again.leaves(ends.0, ends.1).unwrap(), &now);
             }
+            // None of the old between the part before and this one.
+            let adjoins = before.replace(ends.1.to_vec()).is_some_and(|before| {
+                let between = leaves_of(&old_memory, (&before, ends.0));
+                between.iter().all(|(label, _)| *label == before || label == ends.0)
+            });
             parts.push(if leaves_of(&old_memory, ends) == now {
-                Mend::Stay(ends.0.to_vec(), ends.1.to_vec())
+                if adjoins {
+                    Mend::Further(ends.1.to_vec())
+                } else {
+                    Mend::Stay(ends.0.to_vec(), ends.1.to_vec())
+                }
             } else {
                 Mend::Are(now)
             });
@@ -706,6 +715,8 @@ proptest! {
                 Altered::Many => home == Home::Fields && bulk < u64::MAX,
             };
             prop_assert!(same || is_told, "{:?} changed", key);
+            let is_same_told = same && altered != Altered::Many && is_told;
+            prop_assert!(!is_same_told, "{:?} did not", key);
         }
     }
 }
@@ -730,6 +741,9 @@ fn the_keys_of_a_state_are_mended_in_order() {
     assert!(after(stay(0, 2), one(3)));
     assert!(!after(stay(0, 3), one(3)), "within");
     assert!(!after(one(1), stay(1, 2)), "from it on");
+    let further = |last: usize| Mend::Further(label(last));
+    assert!(after(one(1), further(2)));
+    assert!(!after(one(1), further(1)) && !after(one(1), further(0)));
     let mut backwards = all.clone();
     backwards.swap(1, 2);
     assert!(mending().take(Mend::Are(backwards)).is_err());

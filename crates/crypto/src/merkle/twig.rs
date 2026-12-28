@@ -383,6 +383,11 @@ mod tests {
             }
             prop_assert_eq!(tree.twigs((&[9], &[9]), |_, _| false), None);
             prop_assert_eq!(Twig::root(&twigs), Some(tree.root()));
+            let near = leaves.iter().flat_map(|(key, _)| [key.clone(), [key, &[0][..]].concat()]);
+            for key in near.chain([Vec::new(), vec![9]]) {
+                let next = leaves.iter().map(|(next, _)| next.as_slice()).find(|next| key[..] < **next);
+                prop_assert_eq!(tree.after(&key), next, "after {:?}", key);
+            }
             for prefix in [&[][..], &[0], &[1], &[2], &[1, 0], &[2, 2], &[9]] {
                 let under = leaves.iter().map(|(key, _)| key.as_slice());
                 let mut under = under.filter(|key| key.starts_with(prefix));
