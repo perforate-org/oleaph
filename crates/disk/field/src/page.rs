@@ -423,13 +423,13 @@ impl Page {
 
     /// The place of the leaf of `key`.
     pub(crate) fn place(&self, key: &[u8]) -> Option<usize> {
-        let (mut from, mut to) = (0, self.spots.len());
-        while from < to {
-            let at = from.midpoint(to);
+        let mut among = self.places();
+        while !among.is_empty() {
+            let at = among.start.midpoint(among.end);
             match self.leaf(at)?.0.cmp(key) {
-                Ordering::Less => from = at.saturating_add(1),
+                Ordering::Less => among.start = at.saturating_add(1),
                 Ordering::Equal => return Some(at),
-                Ordering::Greater => to = at,
+                Ordering::Greater => among.end = at,
             }
         }
         None

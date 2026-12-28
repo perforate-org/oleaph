@@ -319,6 +319,19 @@ mod tests {
     }
 
     #[test]
+    fn only_groups_with_a_leaf_among_them_are_of_some_places() {
+        let page = page();
+        let ends = |places| {
+            page.groups(places)
+                .map(|(run, _)| run.end)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ends(0..8), [8]);
+        assert_eq!(ends(7..17), [8, 16, 24]);
+        assert_eq!(ends(56..64), [64]);
+    }
+
+    #[test]
     fn a_group_that_is_not_all_there_is_drawn_leaf_by_leaf() {
         let page = page();
         let mut drawing = Drawing::new(std::iter::empty());
