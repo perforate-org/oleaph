@@ -17,6 +17,7 @@ use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
+pub(crate) mod publishing;
 pub(super) mod query;
 pub(super) mod rehearse;
 mod writers;
@@ -75,6 +76,9 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         // The meta shard has the bodies of a shard that tolerates only crashes.
         Call::Parting(_) => {
             Reply::Failed("a committee's member tells of the parts of apps".to_owned())
+        }
+        Call::Publish(_) => {
+            Reply::Failed("the meta shard has the publishers of a shard's apps".to_owned())
         }
         Call::Scan { at, window } => scan(replica, at, &window).await,
         Call::Parcel { at, span } => parcel(replica, at, &span).await,

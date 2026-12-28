@@ -41,7 +41,8 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    self, Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
+    self, Approved, Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn,
+    Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -1547,7 +1548,10 @@ impl Ledger {
             Ok(command) => command,
             Err(ungrounded) => return Ok(Settled::Ungrounded(ungrounded)),
         };
-        let installs = matches!(command, Command::Install(_));
+        let approved = match &command {
+            Command::Install(install) => Some(Approved::of(install)),
+            Command::Tick | _ => None,
+        };
         // The rules let no request pass that its user did not sign.
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
@@ -1576,8 +1580,8 @@ impl Ledger {
         if is_shown {
             self.record_moved()?;
         }
-        if installs {
-            self.apps.installed(self.state.kv());
+        if let Some(approved) = approved {
+            self.apps.installed(self.state.kv(), &approved);
         }
         self.keep(id, expiry, &Receipt::of(&applied));
         Ok(Settled::Applied(applied))
@@ -1606,7 +1610,7 @@ impl Ledger {
             Err(settled) => return Ok(settled),
         };
         let applied = self.write(version)?;
-        self.apps.installed(self.state.kv());
+        self.apps.installed(self.state.kv(), &Approved::default());
         Ok(applied.map_or(Settled::Exhausted, Settled::Applied))
     }
 

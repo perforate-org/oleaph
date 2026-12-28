@@ -245,6 +245,8 @@ fn refused(settled: &Settled, word: &str) {
     assert!(why.to_string().contains(word), "{why}, not {word}");
 }
 
+//= docs/apps.md#show-a-pull-request
+//# its version waits until a controller makes it live, which signs for exactly that version.
 #[test]
 fn a_job_puts_a_candidate_that_a_controller_makes_live() {
     let mut desk = Desk::new();
@@ -281,6 +283,19 @@ fn a_job_puts_a_candidate_that_a_controller_makes_live() {
     refused(&desk.asks(Desk::approval(b"one", 1)), "changed 2 times");
 }
 
+/// The shards of a space may count apart, as when a controller's install broke
+/// off: what it approves next has them count alike again.
+#[test]
+fn an_approval_brings_a_shard_that_missed_changes_up_to_date() {
+    let mut desk = Desk::new();
+    let one = Digest::component(b"one");
+    let _live = desk.asks(Desk::approval(b"one", 4));
+    assert_eq!((desk.live(), desk.turn()), (one, 5), "the same version");
+    let unkept = desk.asks(Desk::approval(b"two", 9));
+    assert!(!matches!(unkept, Settled::Disallowed(_)), "{unkept:?}");
+    assert_eq!((desk.live(), desk.turn()), (one, 5), "there is no such one");
+}
+
 #[test]
 fn a_version_is_made_ready_before_it_is_put_in_place() {
     interpreting();
@@ -306,6 +321,8 @@ fn only_a_controller_approves_and_registers() {
     assert_eq!(*desk.ledger.apps().publishing(), before);
 }
 
+//= docs/apps.md#show-a-pull-request
+//# reads the service's keys from the service
 #[test]
 fn a_key_counts_once_a_quorum_saw_it_lately() {
     let mut desk = Desk::trusting(Trust::keys_only());
@@ -505,6 +522,8 @@ fn a_pass_holds_for_a_while_and_with_its_publisher() {
     assert_eq!(desk.ledger.apps().publishing().issuers(), []);
 }
 
+//= docs/apps.md#show-a-pull-request
+//# A quantum computer could forge the signature of such a service, so `live` is for
 #[test]
 fn a_shard_registers_only_whom_it_can_take_at_their_word() {
     let mut desk = Desk::new();

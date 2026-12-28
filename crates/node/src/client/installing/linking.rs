@@ -12,6 +12,7 @@ use crate::NodeError;
 use crate::args::Joining;
 use crate::args::project::linking::Linking;
 use crate::args::project::settings::Settings;
+use crate::chores::install::Unrecorded;
 
 use super::{Joined, SETTINGS, checkout};
 
@@ -64,6 +65,9 @@ pub async fn link(joining: &Joining, linking: &Linking) -> Result<String, NodeEr
         return Err(Unlinked::File { file: kept, error }.into());
     }
     let joined = Joined::to(joining).await?;
+    if !joined.shows_pulls() {
+        return Err(Unrecorded::Pullless(joined.name.clone()).into());
+    }
     let [branch, pulls] = wish.enrol(&pipeline, &joined).await?;
     let section = linking.section([branch, pulls]);
     let mut said = vec![format!("publishers of {app}: {branch} and {pulls}")];

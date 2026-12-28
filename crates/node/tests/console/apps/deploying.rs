@@ -330,6 +330,88 @@ fn a_machine_puts_an_app_with_a_key_of_its_own() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+#[test]
+fn a_machine_puts_an_app_on_a_bft_space_whose_controller_approves() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, charter) = committee_of_one(dir.path(), (afar.path(), afar.path()));
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+    console.after("record");
+    let folder = tempfile::tempdir().unwrap();
+    let first = unchanged(folder.path());
+    let script = built(folder.path(), &first, "// one");
+    let _commit = checkout(folder.path());
+    let key = |whose: &str| {
+        let at = folder.path().join(whose);
+        let (told, principal) = once("key", &[at.to_str().unwrap(), "--publisher"]);
+        assert!(told, "{principal}");
+        principal
+    };
+    let (mine, _other) = (key("mine"), key("other"));
+    let on = |command: &str, rest: &[&str]| on_ledger((command, afar.path(), &charter), rest);
+    let enrol = |right: &str| {
+        let whom = ["publishers", "add", "site", "bucket:pages", "key", &mine];
+        let (done, listed) = on("apps", &[whom.as_slice(), &[right]].concat());
+        assert!(done, "{listed}");
+        let added = listed.lines().find(|line| line.ends_with(right));
+        added.unwrap().split(' ').next().unwrap().to_owned()
+    };
+    let (candidate, live) = (enrol("candidate"), enrol("live"));
+    let node = format!("http://{web}");
+    let deploy = |publisher: &str, rest: &[&str]| {
+        let to = [
+            "site",
+            "--space",
+            "ledger",
+            "--to",
+            &node,
+            "--publisher",
+            publisher,
+        ];
+        let mut deploy = Command::new(OLEAPH);
+        let deploy = deploy.current_dir(folder.path()).arg("deploy");
+        let ran = deploy.args(to).args(["--from", "."]).args(rest).output();
+        let ran = ran.unwrap();
+        let said = [ran.stdout, ran.stderr].concat();
+        (ran.status.success(), String::from_utf8(said).unwrap())
+    };
+    let puts = |publisher: &str, rest: &[&str]| {
+        let (done, said) = deploy(publisher, &[&["--key", "mine"], rest].concat());
+        assert!(done, "{said}");
+        said
+    };
+    for (publisher, whose, why) in [
+        (&live, "other", "answered 40"),
+        (&candidate, "mine", "answered 403"),
+    ] {
+        let (done, said) = deploy(publisher, &["--key", whose]);
+        assert!(!done && said.contains(why), "{said}");
+    }
+
+    // One that may put it live needs no one else.
+    let _live = puts(&live, &[]);
+    let site = (web.as_str(), "/ledger/site");
+    answers(&mut console, "send", site, ("echo?arg=a", "a"));
+    let (_, kept) = on("client", &["get", &format!("objects/pages/k/{script}")]);
+    assert!(!kept.is_empty() && !kept.starts_with("error"), "{kept}");
+
+    // A committee has no steps by which some people get a version first.
+    let _next = built(folder.path(), WEB_GUEST, "// two");
+    let (gradual, why) = deploy(&live, &["--key", "mine", "--gradual"]);
+    assert!(!gradual && why.contains("ask without a plan"), "{why}");
+
+    // A candidate is kept, and shown to all once the controller approves it.
+    let _kept = puts(&candidate, &["--preview"]);
+    answers(&mut console, "send", site, ("echo?arg=a", "a"));
+    let edition = edition_of(WEB_GUEST).to_string();
+    let (switched, shown) = on("apps", &["switch", "site", &edition]);
+    assert!(switched, "{shown}");
+    let answered = console.rounds_within("send", 100, |_| {
+        http(&web, "GET", "/ledger/site/", "").starts_with("HTTP/1.1 200 ")
+    });
+    assert!(answered, "the next version");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// What a Radicle node's CI broker reads and logs of `oleaph radicle site` in
 /// `dir`, which has another adapter do the build, for telling it `told` of the
 /// repository `rad:z1`: whether all went well comes first. Each of `env` is

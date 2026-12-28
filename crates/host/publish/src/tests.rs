@@ -17,10 +17,10 @@ use hyper::header::CONTENT_TYPE;
 use oleaph_codec::put_bytes;
 use oleaph_data::Format;
 use oleaph_doors::senders::{Act, Senders};
-use oleaph_jobs::{Grant, Issuer, Publisher, Source};
-use oleaph_meta::{Enrolment, Installing, Space, Unreadable};
-use oleaph_objects::Memory;
-use oleaph_storage::{Digest, Lacked, Manifest, Unadmitted};
+use oleaph_jobs::{Grant, Issuer, Publisher, ServiceKey, Source};
+use oleaph_meta::{Enrolment, Installing, Publication, Published, Space, Unreadable};
+use oleaph_objects::{Catalog, Memory, Store};
+use oleaph_storage::{AppName, Digest, Editions, Lacked, Manifest, Unadmitted};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -68,9 +68,9 @@ impl Pages for Arc<Site> {
 /// at first and then, and what was published.
 #[derive(Debug)]
 struct Book {
-    comes: Mutex<Result<Published, MetaError>>,
-    then: Mutex<Option<Published>>,
-    published: Mutex<Vec<Publication>>,
+    comes: Mutex<Result<Came, Unpublished>>,
+    then: Mutex<Option<Came>>,
+    published: Mutex<Vec<(Publication, Warrant)>>,
     /// What the space keeps, and the versions of the shop.
     objects: Memory,
     kept: Mutex<Option<Editions>>,
@@ -91,9 +91,9 @@ fn main() -> Source {
 impl Ledger for Arc<Book> {
     async fn standing(
         &self,
-        space: SpaceName,
+        space: &SpaceName,
         id: PublisherId,
-    ) -> Result<Option<Standing>, MetaError> {
+    ) -> Result<Option<Standing>, Unpublished> {
         let grant = match space.as_str() {
             "games" | "starts" => Grant::Live(main()),
             "waits" => Grant::Candidates(main()),
@@ -103,7 +103,7 @@ impl Ledger for Arc<Book> {
                 let enrolment = Enrolment::new(app, machine::publisher());
                 return Ok((id == ID).then(|| Standing::new(enrolment, 3)));
             }
-            "broken" => return Err(MetaError::NoLeader),
+            "broken" => return Err(Unpublished::unasked("no leader")),
             _ => return Ok(None),
         };
         let mut enrolment = enrolment(grant);
@@ -117,11 +117,13 @@ impl Ledger for Arc<Book> {
 
     async fn publish(
         &self,
-        _: SpaceName,
+        _: &SpaceName,
         publication: Publication,
-    ) -> Result<Published, MetaError> {
-        self.published.lock().push(publication);
-        let then = self.then.lock().take().ok_or(MetaError::Contended);
+        warrant: Warrant,
+    ) -> Result<Came, Unpublished> {
+        self.published.lock().push((publication, warrant));
+        let then = self.then.lock().take();
+        let then = then.ok_or_else(|| Unpublished::unasked("contended"));
         std::mem::replace(&mut *self.comes.lock(), then)
     }
 
@@ -129,9 +131,13 @@ impl Ledger for Arc<Book> {
         Some(Catalog::new(self.objects.clone()))
     }
 
-    fn editions(&self, _: &SpaceName, app: &AppName) -> Option<Editions> {
+    async fn editions(
+        &self,
+        _: &SpaceName,
+        app: &AppName,
+    ) -> Result<Option<Editions>, Unpublished> {
         let kept = self.kept.lock().clone();
-        kept.filter(|_| app.as_str() == "shop")
+        Ok(kept.filter(|_| app.as_str() == "shop"))
     }
 }
 
@@ -227,8 +233,10 @@ fn entrance() -> Entrance {
     }
 }
 
-const fn placed() -> Published {
-    Published::Installing(Installing::Installed(Space::founding()))
+const fn placed() -> Came {
+    Came::Recorded(Published::Installing(Installing::Installed(
+        Space::founding(),
+    )))
 }
 
 /// `request`, as one that comes from this machine.
@@ -446,7 +454,7 @@ async fn a_job_learns_what_came_of_its_version() {
     ] {
         let entrance = entrance();
         let came = came.map_or_else(|other| other, Published::Installing);
-        *entrance.book.comes.lock() = Ok(came);
+        *entrance.book.comes.lock() = Ok(Came::Recorded(came));
         let (answered, told) = entrance.put("one").await;
         assert_eq!(answered, status, "{told}");
         assert!(told.contains(says), "{told}");
@@ -455,8 +463,46 @@ async fn a_job_learns_what_came_of_its_version() {
         }
     }
     let entrance = entrance();
-    *entrance.book.comes.lock() = Err(MetaError::NoLeader);
+    *entrance.book.comes.lock() = Err(Unpublished::unasked("no leader"));
     assert_eq!(entrance.put("one").await.0, 503);
+}
+
+/// The shards of a space that take nobody's word are given what the job
+/// showed, and say themselves what came of it.
+#[tokio::test]
+async fn a_committee_is_shown_what_the_job_brought() {
+    let part = Digest::component(b"one");
+    let lacking = Came::Lacking(vec![Lacked::new(part, None)]);
+    let refused = Unpublished::Refused("no such publisher".to_owned());
+    for (came, status, says) in [
+        (Ok(Came::Placed), 200, r#"{"done":"live"}"#),
+        (Ok(lacking), 202, r#"{"lacking":[""#),
+        (Ok(Came::Overtaken(5)), 409, "turn 5"),
+        (Err(refused), 403, "no such publisher"),
+    ] {
+        let entrance = entrance();
+        *entrance.book.comes.lock() = came;
+        let ask = ask(Right::Live);
+        let token = token("one", "main", &ask);
+        let (path, body) = (path("games", "live"), version(b"one", 0));
+        let (answered, told) = entrance.sent(&path, &token, body).await;
+        assert_eq!(answered, status, "{told}");
+        assert!(told.contains(says), "{told}");
+        let published = std::mem::take(&mut *entrance.book.published.lock());
+        let [(publication, warrant)] = published.as_slice() else {
+            panic!("{published:?}");
+        };
+        assert_eq!((warrant.token(), warrant.ask()), (&*token, &ask));
+        assert_eq!(warrant.key(), None);
+        let key = ServiceKey::new("one".to_owned(), modulus()).unwrap();
+        let read = Token::read(&token).unwrap();
+        let vouched = read.check(&Issuer::github(), &key).unwrap();
+        assert_eq!(*publication.fingerprint(), vouched.fingerprint());
+        let brought = publication.consignment().unwrap();
+        assert_eq!((brought.app().as_str(), brought.body()), ("shop", part));
+        assert_eq!(brought.debut(), Debut::Live);
+        assert_eq!(*brought.manifest(), Manifest::of(b"one").0);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -577,4 +623,32 @@ async fn a_page_is_what_its_server_gives_for_it() {
     let lacks = serves("HTTP/1.1 404 No\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello");
     let refused = web.page(lacks).await.unwrap_err().to_string();
     assert_eq!(refused, "it answered 404 Not Found");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_member_reads_the_list_of_a_service_every_few_minutes() {
+    let site = entrance().site;
+    let keys = Keys::listed_in(Arc::clone(&site));
+    let github = Issuer::github();
+    let asked = || site.asked.lock().len();
+    let current = async || {
+        let listed = keys.current(&github).await.ok()?;
+        Some(listed.iter().map(|key| key.id().to_owned()).collect())
+    };
+    let one: Option<Vec<_>> = Some(vec!["one".to_owned()]);
+    assert_eq!((current().await, asked()), (one.clone(), 2));
+    *site.keys.lock() = vec!["two"];
+    tokio::time::advance(FRESH.saturating_sub(AGAIN)).await;
+    assert_eq!((current().await, asked()), (one, 2), "it is kept");
+    tokio::time::advance(AGAIN).await;
+    let two = Some(vec!["two".to_owned()]);
+    assert_eq!((current().await, asked()), (two, 4));
+    site.keys.lock().clear();
+    tokio::time::advance(FRESH).await;
+    assert_eq!((current().await, asked()), (None, 5));
+    assert_eq!(
+        (current().await, asked()),
+        (None, 5),
+        "it was asked just now"
+    );
 }

@@ -190,6 +190,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Editions(..)
         | Reply::Readiness(_)
         | Reply::Parted(_)
+        | Reply::Noted(_)
         | Reply::Ran(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)

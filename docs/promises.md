@@ -84,6 +84,9 @@ below are covered so far.
 | good for one version and its files | Model: [`once`](../specs/publish/publish.qnt); Test: [`a_job_puts_its_version_once`](../crates/meta/src/apps/publications/tests.rs) |
 | A job is refused when the live version changed after the job looked, so a slow job does not undo a newer one or a rollback. | Model: [`meant`](../specs/publish/publish.qnt); Test: [`a_job_that_knew_of_fewer_changes_changes_nothing`](../crates/meta/src/apps/publications/tests.rs) |
 | The node keeps a file only if it is what its name says | Test: [`the_entrance_takes_no_file_that_is_not_what_it_says`](../crates/host/publish/src/tests/files.rs) |
+| reads the service's keys from the service | Test: [`a_key_counts_once_a_quorum_saw_it_lately`](../crates/replication/bft/src/replica/rules/apps/publishing/tests.rs) |
+| its version waits until a controller makes it live, which signs for exactly that version. | Test: [`a_job_puts_a_candidate_that_a_controller_makes_live`](../crates/replication/bft/src/replica/rules/apps/publishing/tests.rs) |
+| A quantum computer could forge the signature of such a service, so `live` is for | Test: [`a_shard_registers_only_whom_it_can_take_at_their_word`](../crates/replication/bft/src/replica/rules/apps/publishing/tests.rs) |
 | Once requests of 3 people do, the new version is taken back. | Test: [`one_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it`](../crates/meta/src/apps/rollouts/tests.rs); Test: [`three_in_the_shadow_stop_one`](../crates/procedures/rollout/src/evidence.rs) |
 | One request in 20 is tried, and at least one a second when there are fewer. | Test: [`some_requests_are_taken_to_be_tried_on`](../crates/storage/src/command/kept/shadow.rs) |
 | the next version starts with other people | Test: [`another_rollout_starts_with_other_people`](../crates/procedures/cohort/src/cohort.rs) |

@@ -5,12 +5,12 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use oleaph_client::{Client, Controller, Shards as _};
+use oleaph_client::{Client, Controller, Error, Shards as _};
 use oleaph_crypto::KeyPurpose;
 use oleaph_deploy::{
     Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
 };
-use oleaph_jobs::{Machine, Right, Work};
+use oleaph_jobs::{Machine, Reach, Right, Work};
 use oleaph_join::resolve;
 use oleaph_join::secret::SecretFile;
 use oleaph_link::Roll;
@@ -19,7 +19,7 @@ use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
 use oleaph_publish::Pass;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, AppName, Config, Debut, Digest, Edition, Editions, Install};
+use oleaph_storage::{Abort, AppName, Barred, Config, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
 use crate::args::installation::{Inquiry, Steer, Untold};
@@ -95,9 +95,11 @@ impl<'a> Joined<'a> {
             }
             return Ok(told);
         }
-        Controller::new(&self.client)
-            .install(self.id, &install)
-            .await?;
+        let controller = Controller::new(&self.client);
+        match install {
+            Install::Switch { app, digest } => controller.approve(self.id, app, digest).await?,
+            other @ (Install::App { .. } | _) => controller.install(self.id, &other).await?,
+        }
         Ok(format!("ok: {}'s shards installed it{named}", self.name))
     }
 
@@ -125,6 +127,50 @@ impl<'a> Joined<'a> {
             }
             tokio::time::sleep(ASKED_EVERY).await;
         }
+    }
+
+    /// Whether it has apps that stand in for others for pull requests.
+    fn shows_pulls(&self) -> bool {
+        self.client.assurance(self.id) == Some(Assurance::Cft)
+    }
+
+    /// Asks or changes who puts versions of the apps of a BFT one, which its
+    /// shards keep.
+    async fn enrol_there(&self, enrolling: Enrolling) -> Result<Publishers, NodeError> {
+        let controller = Controller::new(&self.client);
+        match enrolling {
+            Enrolling::Add(id, enrolment) => {
+                let publisher = enrolment.publisher();
+                let live = match (publisher.reach(), publisher.issuer()) {
+                    (Reach::PullRequests, _) => {
+                        return Err(Unrecorded::Pullless(self.name.clone()).into());
+                    }
+                    (Reach::Live, Some(_)) => Some(Unrecorded::Forgeable(self.name.clone())),
+                    _ => None,
+                };
+                let install = Install::Enrolment {
+                    app: enrolment.app().clone(),
+                    publisher: *id.as_bytes(),
+                    bucket: enrolment.bucket().cloned(),
+                    line: publisher.to_string().into(),
+                };
+                let ended = controller.install(self.id, &install).await;
+                match (ended, live) {
+                    (Err(Error::Refused(Abort::Barred(Barred::Unallowed))), Some(why)) => {
+                        return Err(why.into());
+                    }
+                    (ended, _) => ended?,
+                }
+            }
+            Enrolling::Remove(id) => {
+                let install = Install::Dismissal(*id.as_bytes());
+                controller.install(self.id, &install).await?;
+            }
+            Enrolling::List | _ => {}
+        }
+        let publishers = controller.publishers(self.id, None).await?.into_iter();
+        let publishers = publishers.map(|(id, standing)| (id, standing.enrolment().clone()));
+        Ok(Publishers::of(publishers))
     }
 
     /// Tells which versions `app` was given, when, and by whom.
@@ -196,7 +242,7 @@ impl<'a> Joined<'a> {
         }
         match Controller::new(&self.client).versions(self.id, app).await {
             Ok(kept) => Ok(Some(kept)),
-            Err(oleaph_client::Error::Refused(Abort::Uninstalled)) => Ok(None),
+            Err(Error::Refused(Abort::Uninstalled)) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -206,6 +252,9 @@ impl Roll for Joined<'_> {
     type Error = NodeError;
 
     async fn enrol(&self, enrolling: Enrolling) -> Result<Publishers, NodeError> {
+        if self.client.assurance(self.id) == Some(Assurance::Bft) {
+            return self.enrol_there(enrolling).await;
+        }
         let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
         let ask = Outside::new(&nodes, &ask);
         let enrolled = ask.enrol(self.name.clone(), enrolling).await?;

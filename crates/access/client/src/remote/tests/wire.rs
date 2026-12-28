@@ -25,7 +25,7 @@ use super::super::{Chunk, ChunkName, Part, Proof, Share, Sharing};
 use super::super::{DIGESTED, MAX_DIGESTS};
 use super::super::{Depth, Hit, Search};
 use super::super::{Known, Slicing};
-use super::super::{Parted, Parting};
+use super::super::{Noted, Parted, Parting, Publishing};
 use super::{left, neighbors_of, vertex};
 
 fn depth() -> impl Strategy<Value = Depth> {
@@ -347,7 +347,7 @@ fn call() -> impl Strategy<Value = Call> {
         rehearse(),
         of_apps(),
         any::<[u8; 20]>().prop_map(|digest| Call::Readiness(Digest::new(digest))),
-        parting(),
+        prop_oneof![parting(), publishing()],
         bytes().prop_map(Call::Run),
         any::<u64>().prop_map(|at| Call::Parcel {
             at: Version::new(at),
@@ -524,6 +524,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         ])
         .prop_map(Reply::Readiness),
         parted(),
+        noted(),
         bytes().prop_map(Reply::Ran),
         proptest::collection::vec((bytes(), bytes()), 0..3)
             .prop_map(|entries| Reply::Parcel(parcel_of(&entries))),
@@ -885,4 +886,39 @@ fn parted() -> impl Strategy<Value = Reply> {
             .prop_map(|part| Parted::Held(part.map(|part| oleaph_storage::Packed::kept(&part)))),
     ]
     .prop_map(Reply::Parted)
+}
+
+/// Asks for the jobs that put versions of apps.
+fn publishing() -> impl Strategy<Value = Call> {
+    let ids = || any::<[u8; 16]>().prop_map(oleaph_jobs::PublisherId::new);
+    prop_oneof![
+        proptest::option::of(ids()).prop_map(Publishing::Publishers),
+        Just(Publishing::Turn(crate::fixture::shop())),
+        any::<[u8; 32]>().prop_map(Publishing::Lacking),
+        bytes().prop_map(Publishing::Delivery),
+    ]
+    .prop_map(Call::Publish)
+}
+
+/// The answers to those.
+fn noted() -> impl Strategy<Value = Reply> {
+    let github = "shop bucket:site github https://token.actions.githubusercontent.com 1 2 \
+                  .github/workflows/deploy.yml candidate branch:main";
+    let standing = (any::<[u8; 16]>(), any::<u64>()).prop_map(move |(id, turn)| {
+        let enrolment = github.parse().expect("an enrolment");
+        let standing = oleaph_meta::Standing::new(enrolment, turn);
+        (oleaph_jobs::PublisherId::new(id), standing)
+    });
+    let lacked = app_parts().prop_map(|parts| {
+        let lacked = |part| oleaph_storage::Lacked::new(part, None);
+        parts.into_iter().map(lacked).collect()
+    });
+    prop_oneof![
+        proptest::collection::vec(standing, 0..3).prop_map(Noted::Publishers),
+        any::<u64>().prop_map(Noted::Turn),
+        proptest::option::of(lacked).prop_map(Noted::Lacking),
+        Just(Noted::Taken),
+        ".{0,16}".prop_map(Noted::Refused),
+    ]
+    .prop_map(Reply::Noted)
 }

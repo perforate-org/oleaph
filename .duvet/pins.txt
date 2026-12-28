@@ -458,6 +458,9 @@ d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_
 bc1a629925fdbc66 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_waits_for_the_silent_only_so_long
 ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a_body_is_made_ready_before_it_is_put_together
 7f15ad7a7a17a2c1 crates/replication/bft/src/replica/rules/apps/letters/tests.rs a_message_runs_once_on_the_shard_of_its_keys_and_its_reply_is_handed_on
+07bfc82798e1bd43 crates/replication/bft/src/replica/rules/apps/publishing/tests.rs a_job_puts_a_candidate_that_a_controller_makes_live
+644788a9984d6d6f crates/replication/bft/src/replica/rules/apps/publishing/tests.rs a_key_counts_once_a_quorum_saw_it_lately
+52b8e9788fb9abf6 crates/replication/bft/src/replica/rules/apps/publishing/tests.rs a_shard_registers_only_whom_it_can_take_at_their_word
 52d60bbe356c6cb8 crates/replication/bft/src/replica/rules/calls/tests.rs a_call_across_shards_burns_its_height_s_fuel
 e601f57525575e6e crates/replication/bft/src/replica/rules/calls/tests.rs a_call_is_whose_signed_request_it_carries_whoever_hands_it_over
 37cd3a251c6f4847 crates/replication/bft/src/replica/rules/calls/tests.rs a_controller_lets_no_call_burn_more_than_a_height

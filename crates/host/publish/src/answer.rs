@@ -7,8 +7,11 @@ use hyper::body::Bytes;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_jobs::Right;
-use oleaph_meta::{Installing, MetaError, Published, Standing};
+use oleaph_meta::{Installing, Published, Standing};
+use oleaph_storage::Lacked;
 use serde_json::{Value, json};
+
+use crate::ledger::{Came, Unpublished};
 
 /// What a job is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,9 +70,35 @@ impl Answer {
         }
     }
 
-    /// The records could not be read or written.
-    pub(crate) fn unasked(error: &MetaError) -> Self {
-        Self::why(StatusCode::SERVICE_UNAVAILABLE, error)
+    /// The records could not be read or written, or refused.
+    pub(crate) fn unasked(error: &Unpublished) -> Self {
+        let status = match error {
+            Unpublished::Refused(_) => StatusCode::FORBIDDEN,
+            Unpublished::Unasked(_) => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        Self::why(status, error)
+    }
+
+    /// The token is not believed, for the reason `why`.
+    pub(crate) fn distrusted(why: &dyn Display) -> Self {
+        Self::why(StatusCode::UNAUTHORIZED, why)
+    }
+
+    /// The live version changed since the job asked how it stands.
+    fn overtaken(turn: u64) -> Self {
+        let why = format!("the live version has changed since: this is turn {turn}");
+        Self::why(StatusCode::CONFLICT, why)
+    }
+
+    /// What the job had the `right` to is done.
+    fn done(right: Right) -> Self {
+        Self::good(json!({"done": right.to_string()}))
+    }
+
+    /// The version came without these parts.
+    fn lacking(parts: &[Lacked]) -> Self {
+        let parts: Vec<String> = parts.iter().map(|it| it.part().hex()).collect();
+        Self::told(StatusCode::ACCEPTED, json!({"lacking": parts}))
     }
 
     /// What a job is to know before it asks.
@@ -82,17 +111,24 @@ impl Answer {
     }
 
     /// What came of what a job had the `right` to.
-    pub(crate) fn published(published: &Published, right: Right) -> Self {
+    pub(crate) fn published(came: &Came, right: Right) -> Self {
+        match came {
+            Came::Recorded(published) => Self::recorded(published, right),
+            Came::Placed => Self::done(right),
+            Came::Lacking(parts) => Self::lacking(parts),
+            Came::Overtaken(turn) => Self::overtaken(*turn),
+        }
+    }
+
+    /// What the meta shard's records say of it.
+    fn recorded(published: &Published, right: Right) -> Self {
         let came = match published {
             Published::Installing(came) => came,
             Published::Struck => {
                 return Self::why(StatusCode::FORBIDDEN, "the publisher was removed");
             }
             Published::Expired => return Self::expired(),
-            Published::Overtaken(turn) => {
-                let why = format!("the live version has changed since: this is turn {turn}");
-                return Self::why(StatusCode::CONFLICT, why);
-            }
+            Published::Overtaken(turn) => return Self::overtaken(*turn),
             Published::Crowded => {
                 let why = "the app has as many stand-ins for pull requests as it may: close some";
                 return Self::why(StatusCode::CONFLICT, why);
@@ -104,13 +140,8 @@ impl Answer {
             _ => return Self::unknown(),
         };
         match came {
-            Installing::Installed(_) => {
-                Self::told(StatusCode::OK, json!({"done": right.to_string()}))
-            }
-            Installing::Lacking(parts) => {
-                let parts: Vec<String> = parts.iter().map(|it| it.part().hex()).collect();
-                Self::told(StatusCode::ACCEPTED, json!({"lacking": parts}))
-            }
+            Installing::Installed(_) => Self::done(right),
+            Installing::Lacking(parts) => Self::lacking(parts),
             Installing::Unadmitted(_, why) => Self::why(StatusCode::UNPROCESSABLE_ENTITY, why),
             Installing::Unkept(_) => {
                 let why = "there is no such app yet: its first version goes live";

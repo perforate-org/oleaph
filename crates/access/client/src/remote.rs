@@ -72,6 +72,7 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::publishing::{Noted, Publishing};
 use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
@@ -143,6 +144,7 @@ pub(in crate::remote) const LOCKED: u8 = 40;
 const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
 const WORDS: u8 = 43;
+const PUBLISH: u8 = 44;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -192,6 +194,7 @@ const PARTED: u8 = 46;
 const KEPT: u8 = 47;
 const TOO_LARGE: u8 = 48;
 const WORDED: u8 = 49;
+const NOTED: u8 = 50;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -470,6 +473,9 @@ pub enum Call {
     /// fault tolerant shard answers, by its state: the shard itself says when
     /// a part is missing.
     Parting(Parting),
+    /// What the jobs that put versions of apps need of a Byzantine fault
+    /// tolerant shard: a [`Reply::Noted`]. Its members answer.
+    Publish(Publishing),
     /// Runs a query that changes the shard's space, once, inside the
     /// node of the shard's leader, near what it reads: a [`Reply::Ran`].
     /// The query, as `oleaph-query` writes it, is run outside the shard's
@@ -646,6 +652,8 @@ pub enum Reply {
     Readiness(Option<Readiness>),
     /// The answer to [`Call::Parting`].
     Parted(Parted),
+    /// The answer to [`Call::Publish`].
+    Noted(Noted),
     /// The answer to [`Call::Run`]: what became of the query, as
     /// `oleaph-query` writes it.
     Ran(Vec<u8>),
@@ -841,6 +849,7 @@ impl Call {
             | Self::Editions(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Publish(_)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -912,6 +921,7 @@ impl Call {
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
+            Self::Publish(asked) => asked.encode(out)?,
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
                 out.push(SHARED);
@@ -938,14 +948,7 @@ impl Call {
                 out.extend_from_slice(&id.get().to_le_bytes());
                 out.push(progress.tag());
             }
-            Self::Deliver(ids, proof) => {
-                out.push(DELIVER);
-                put_count(out, ids.len())?;
-                for id in ids {
-                    out.extend_from_slice(id.bytes());
-                }
-                put_bytes(out, proof)?;
-            }
+            Self::Deliver(ids, proof) => put_delivery(out, ids, proof)?,
             Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
             Self::Listed(windows, since) => put_listed(out, windows, *since)?,
             Self::Successions(epoch) => {
@@ -1017,6 +1020,7 @@ impl Call {
             | Self::Editions(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Publish(_)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -1078,6 +1082,7 @@ impl Call {
             FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
+            PUBLISH => Publishing::decode(reader).map(Self::Publish),
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -1181,6 +1186,7 @@ impl Reply {
             | Self::Editions(..)
             | Self::Readiness(_)
             | Self::Parted(_)
+            | Self::Noted(_)
             | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
@@ -1245,14 +1251,7 @@ impl Reply {
                 out.push(VALUE);
                 put_value(&mut out, value.as_deref())?;
             }
-            Self::Values(at, values) => {
-                out.push(VALUES);
-                out.extend_from_slice(&at.get().to_le_bytes());
-                put_count(&mut out, values.len())?;
-                values
-                    .iter()
-                    .try_for_each(|value| put_value(&mut out, value.as_deref()))?;
-            }
+            Self::Values(at, values) => put_values(&mut out, *at, values)?,
             Self::Entries(entries) => put_entries(&mut out, entries)?,
             Self::Applied(outcome) => {
                 out.push(APPLIED);
@@ -1298,6 +1297,7 @@ impl Reply {
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
+            Self::Noted(told) => told.encode(&mut out)?,
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1399,6 +1399,7 @@ impl Reply {
             }
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
             PARTED => Self::Parted(Parted::decode(&mut reader)?),
+            NOTED => Self::Noted(Noted::decode(&mut reader)?),
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
@@ -1656,6 +1657,17 @@ impl Status {
     }
 }
 
+/// Writes a [`Call::Deliver`]: the messages asked about, then `proof` of who
+/// asks.
+fn put_delivery(out: &mut Vec<u8>, ids: &BTreeSet<MessageId>, proof: &[u8]) -> io::Result<()> {
+    out.push(DELIVER);
+    put_count(out, ids.len())?;
+    for id in ids {
+        out.extend_from_slice(id.bytes());
+    }
+    put_bytes(out, proof)
+}
+
 /// Writes `tag`, then the write `id` on the fast path: its gateway and
 /// number, `u64` each, then `batch` as a command.
 fn put_fast(out: &mut Vec<u8>, tag: u8, id: FastId, batch: &WriteBatch) -> io::Result<()> {
@@ -1790,6 +1802,16 @@ pub(crate) fn put_count(out: &mut Vec<u8>, len: usize) -> io::Result<()> {
 fn put_tagged(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) -> io::Result<()> {
     out.push(tag);
     put_bytes(out, bytes)
+}
+
+/// Writes a [`Reply::Values`]: the version read at, then what each key held.
+fn put_values(out: &mut Vec<u8>, at: Version, values: &[Option<Vec<u8>>]) -> io::Result<()> {
+    out.push(VALUES);
+    out.extend_from_slice(&at.get().to_le_bytes());
+    put_count(out, values.len())?;
+    values
+        .iter()
+        .try_for_each(|value| put_value(out, value.as_deref()))
 }
 
 /// Writes a value that may be absent.
