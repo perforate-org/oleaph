@@ -6,6 +6,8 @@ use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds};
 
 use crate::error::Malformed;
+use crate::format::Format;
+use crate::history::History;
 use crate::key::{Key, put_escaped};
 use crate::value::Value;
 
@@ -22,12 +24,16 @@ const PLOT: u8 = 0xFF;
 /// code, declares once.
 pub struct Map<K, V> {
     prefix: Vec<u8>,
-    types: PhantomData<fn() -> (K, V)>,
+    history: History<V>,
+    types: PhantomData<fn() -> K>,
 }
 
 impl<K, V> fmt::Debug for Map<K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Map").field("prefix", &self.prefix).finish()
+        f.debug_struct("Map")
+            .field("prefix", &self.prefix)
+            .field("history", &self.history)
+            .finish_non_exhaustive()
     }
 }
 
@@ -35,6 +41,7 @@ impl<K, V> Clone for Map<K, V> {
     fn clone(&self) -> Self {
         Self {
             prefix: self.prefix.clone(),
+            history: self.history.clone(),
             types: PhantomData,
         }
     }
@@ -49,6 +56,7 @@ impl<K: Key, V: Value> Map<K, V> {
         put_escaped(name.as_bytes(), &mut prefix);
         Self {
             prefix,
+            history: History::First,
             types: PhantomData,
         }
     }
@@ -60,6 +68,18 @@ impl<K: Key, V: Value> Map<K, V> {
     pub const fn under(prefix: Vec<u8>) -> Self {
         Self {
             prefix,
+            history: History::First,
+            types: PhantomData,
+        }
+    }
+
+    /// The map whose keys begin with `prefix`, as those that [`under`](Self::under)
+    /// gives do, and whose values are kept as this one's: in the same formats.
+    #[must_use]
+    pub fn moved(&self, prefix: Vec<u8>) -> Self {
+        Self {
+            prefix,
+            history: self.history.clone(),
             types: PhantomData,
         }
     }
@@ -70,6 +90,7 @@ impl<K: Key, V: Value> Map<K, V> {
     pub const fn whole() -> Self {
         Self {
             prefix: Vec::new(),
+            history: History::Whole,
             types: PhantomData,
         }
     }
@@ -87,8 +108,56 @@ impl<K: Key, V: Value> Map<K, V> {
         prefix.extend_from_slice(&self.prefix);
         Self {
             prefix,
+            history: self.history.clone(),
             types: PhantomData,
         }
+    }
+
+    /// The same keys, all of whose values are in the format that the change
+    /// `number` of the app made, or in one that a later change here makes.
+    ///
+    /// What is left of a [`change`](Self::change) once no value from before it
+    /// is: how to read those can go, and the number stays.
+    #[must_use]
+    pub fn settled(self, number: u32) -> Self {
+        Self {
+            history: History::settled(Format::new(number)),
+            ..self
+        }
+    }
+
+    /// The value that an app's area keeps as `kept`, in whichever of the
+    /// map's formats it is.
+    ///
+    /// # Errors
+    ///
+    /// [`Malformed::Format`] when it is in none of them, and as
+    /// [`Value::from_bytes`] when it is no value of its format.
+    pub fn read(&self, kept: &[u8]) -> Result<V, Malformed> {
+        self.history.read(kept)
+    }
+
+    /// What an app's area keeps of `value` while the app writes `format`:
+    /// the value in the map's newest format up to that one.
+    ///
+    /// # Errors
+    ///
+    /// [`Malformed::Format`] when a change since then has no way back.
+    pub fn write(&self, value: &V, format: Format) -> Result<Vec<u8>, Malformed> {
+        self.history.write(value, format)
+    }
+
+    /// The format its values are written in, unless the app is to write an
+    /// older one.
+    #[must_use]
+    pub fn newest(&self) -> Format {
+        self.history.newest()
+    }
+
+    /// Whether a change made its values what they are.
+    #[must_use]
+    pub const fn is_changed(&self) -> bool {
+        self.history.is_changed()
     }
 
     /// The bytes every key of the map begins with: what a procedure that
@@ -143,6 +212,61 @@ impl<K: Key, V: Value> Map<K, V> {
         let mut bytes = self.key(key);
         bytes.push(0);
         bytes
+    }
+}
+
+impl<K: Key, V: Value + 'static> Map<K, V> {
+    /// The same keys, whose values the change `number` of the app gives another
+    /// format: `up` makes a new value of an old one, and `down` the old one of
+    /// a new one.
+    ///
+    /// The app reads and writes new values alone. A value that is still in the
+    /// old format goes through `up` as it is read. While the version of the app
+    /// from before may run, new values go through `down` as they are written, so
+    /// that it can read them.
+    ///
+    /// ```
+    /// use oleaph_data::{Format, Map};
+    ///
+    /// // Seconds, and then milliseconds.
+    /// let waits: Map<String, u64> = Map::<String, u32>::named("waits").change(
+    ///     2,
+    ///     |seconds| u64::from(seconds) * 1000,
+    ///     |ms| u32::try_from(ms / 1000).unwrap_or(u32::MAX),
+    /// );
+    /// assert_eq!(waits.read(b"3"), Ok(3000), "one from before");
+    /// assert_eq!(waits.write(&3000, Format::FIRST)?, b"3");
+    /// assert_eq!(waits.write(&3000, Format::new(2))?, b"\xC1\x023000");
+    /// # Ok::<(), oleaph_data::Malformed>(())
+    /// ```
+    #[must_use]
+    pub fn change<W: Value + 'static>(
+        self,
+        number: u32,
+        up: fn(V) -> W,
+        down: fn(&W) -> V,
+    ) -> Map<K, W> {
+        self.changed(number, up, Some(down))
+    }
+
+    /// The same as [`change`](Self::change), with no way back: the version of
+    /// the app from before cannot run once this one does.
+    #[must_use]
+    pub fn change_for_good<W: Value + 'static>(self, number: u32, up: fn(V) -> W) -> Map<K, W> {
+        self.changed(number, up, None)
+    }
+
+    fn changed<W: Value + 'static>(
+        self,
+        number: u32,
+        up: fn(V) -> W,
+        down: Option<fn(&W) -> V>,
+    ) -> Map<K, W> {
+        Map {
+            prefix: self.prefix,
+            history: self.history.changed(Format::new(number), up, down),
+            types: PhantomData,
+        }
     }
 }
 
@@ -204,7 +328,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::Map;
+    use crate::error::Malformed;
+    use crate::format::Format;
     use crate::key::Raw;
+    use crate::mark::marked;
 
     fn users() -> Map<u32, String> {
         Map::named("users")
@@ -263,6 +390,9 @@ mod tests {
         assert!(every.contains(b"\xff"), "every key");
         assert_eq!(every.clone().into_parts(), (Vec::new(), None));
         assert_eq!((every.start(), every.end()), (b"".as_slice(), None));
+        let kept = b"\xC1\x02ann";
+        assert_eq!(map.read(kept).unwrap(), kept, "a value as it is");
+        assert_eq!(map.write(&kept.to_vec(), Format::FIRST).unwrap(), kept);
         assert_eq!(
             map.read_key(b"a\x00b").unwrap(),
             Raw::new(*b"a\x00b"),
@@ -270,9 +400,95 @@ mod tests {
         );
     }
 
+    fn count(bytes: &[u8]) -> u64 {
+        u64::try_from(bytes.len()).unwrap()
+    }
+
+    #[test]
+    fn a_map_reads_each_of_its_formats_and_writes_the_one_asked_for() {
+        let first: Map<u32, String> = Map::named("users");
+        let users = first
+            .clone()
+            .change(3, String::into_bytes, |name| {
+                String::from_utf8_lossy(name).to_uppercase()
+            })
+            .change(
+                5,
+                |name| count(&name),
+                |length| vec![b'x'; usize::try_from(*length).unwrap()],
+            );
+        assert_eq!(
+            (first.newest(), users.newest()),
+            (Format::FIRST, Format::new(5))
+        );
+        assert!(!first.is_changed() && users.is_changed());
+        assert!(
+            first
+                .read(&first.write(&"ann".to_owned(), Format::new(9)).unwrap())
+                .is_ok()
+        );
+        let raw: Map<u32, Vec<u8>> = Map::named("raw");
+        assert_eq!(
+            raw.write(&vec![0xC1], Format::FIRST).unwrap(),
+            [0xC1, 1, 0xC1]
+        );
+        assert_eq!(users.key(&1), first.key(&1), "the same keys");
+        assert_eq!(users.read(b"ann"), Ok(3));
+        assert_eq!(users.read(b"\xC1\x03\xFF\xFF"), Ok(2), "bytes, not text");
+        assert_eq!(users.read(b"\xC1\x0520"), Ok(20));
+        for unknown in [4, 6] {
+            let format = Format::new(unknown);
+            assert_eq!(
+                users.read(&marked(format, b"1".to_vec())),
+                Err(Malformed::Format(format))
+            );
+        }
+        let written = |format| users.write(&2, Format::new(format)).unwrap();
+        assert_eq!(written(1), b"XX", "through each step");
+        assert_eq!(written(2), b"XX", "a change of another map");
+        assert_eq!(written(3), b"\xC1\x03xx");
+        assert_eq!(
+            (written(4), written(5)),
+            (written(3), b"\xC1\x052".to_vec())
+        );
+        assert_eq!(written(9), written(5), "what later changes left as it was");
+        assert_eq!(
+            users.in_plot(&1_u32).read(b"ann"),
+            Ok(3),
+            "in a plot as elsewhere"
+        );
+    }
+
+    #[test]
+    fn a_change_without_a_way_back_writes_no_older_format() {
+        let counts =
+            Map::<u32, String>::named("counts").change_for_good(4, |text| count(text.as_bytes()));
+        assert_eq!(counts.read(b"four"), Ok(4));
+        assert_eq!(counts.write(&4, Format::new(4)).unwrap(), b"\xC1\x044");
+        let before = Format::new(3);
+        assert_eq!(counts.write(&4, before), Err(Malformed::Format(before)));
+    }
+
+    #[test]
+    fn a_settled_map_reads_nothing_from_before() {
+        let users = users().settled(2);
+        assert_eq!(users.read(b"\xC1\x02ann"), Ok("ann".to_owned()));
+        assert_eq!(users.read(b"ann"), Err(Malformed::Format(Format::FIRST)));
+        let one = Format::FIRST;
+        assert_eq!(
+            users.write(&"ann".to_owned(), one),
+            Err(Malformed::Format(one))
+        );
+        let later = users.change(3, |name| count(name.as_bytes()), |_| "x".to_owned());
+        assert_eq!(later.read(b"\xC1\x02ann"), Ok(3));
+        assert_eq!(later.write(&1, Format::new(2)).unwrap(), b"\xC1\x02x");
+    }
+
     #[test]
     fn a_key_outside_the_map_does_not_read_and_an_empty_range_is_none() {
-        assert!(format!("{:?}", users()).starts_with("Map {"), "debug");
+        let shown = format!("{:?}", users().settled(2));
+        assert!(shown.starts_with("Map {"), "{shown}");
+        assert!(shown.contains("Format(2)"), "{shown}");
         assert_eq!(users().prefix(), b"users\x00\x01", "the name as a part");
         let other: Map<u32, String> = Map::named("posts");
         assert!(users().read_key(&other.key(&1)).is_err(), "outside");
