@@ -420,7 +420,7 @@ below are covered so far.
 | --- | --- |
 | A space can index the text of its values and answer searches by words, in Japanese and English, and by meaning. | Test: [`a_document_is_found_by_its_words_until_it_changes`](../crates/search/index/tests/index.rs); Test: [`embeddings_find_passages_that_share_no_word_with_the_query`](../crates/search/index/tests/index.rs) |
 | has a model read the best results again and order them | Test: [`a_node_with_a_reranker_reads_what_a_reranked_search_found`](../crates/node/tests/console/search.rs) |
-| Properties of the graph's nodes and edges are not searched. | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
+| Properties of the graph's nodes and edges are not searched | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
 | a node answers only for the spaces that a `--http-search` names, and `403` for others | Test: [`a_node_answers_searches_over_http`](../crates/node/tests/console/search.rs) |
 
 ## [Sharing a shard](shared-shards.md)
