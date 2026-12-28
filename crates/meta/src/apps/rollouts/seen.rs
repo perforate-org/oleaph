@@ -5,8 +5,8 @@
 //! seen/<space u32 BE><app>  bytes as [`Seen::encode`] says
 //! ```
 //!
-//! Every replica tells whom it failed, as each answers requests, and the
-//! leader of a shard also the share of the people that the shard goes by. The
+//! Every replica tells whom it failed, as each answers requests, and the share
+//! of the people that its shard goes by, as far as it has applied that. The
 //! meta shard adds up what they tell, so whoever leads it next knows as much.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,14 +31,19 @@ pub struct Sighting {
     failing: Failing,
     others: Others,
     /// The shard, and the share of the people that it goes by.
-    at: Option<(ShardId, Share)>,
+    at: (ShardId, Share),
 }
 
 impl Sighting {
-    /// What a replica of a shard of the space saw of `candidate` of the app, by
-    /// what it `told` of the app.
+    /// What a replica of `shard` of the space saw of `candidate` of the app,
+    /// which that goes by, as it `told` of the app.
     #[must_use]
-    pub fn new((space, app): (SpaceId, AppName), candidate: &Candidate, told: &Told) -> Self {
+    pub fn new(
+        shard: ShardId,
+        (space, app): (SpaceId, AppName),
+        candidate: &Candidate,
+        told: &Told,
+    ) -> Self {
         let turn = candidate.cohort().turn();
         // Until this one fails anybody, those of the one before are told.
         let failing = told.failing().filter(|failing| failing.turn() == turn);
@@ -47,17 +52,7 @@ impl Sighting {
             app,
             others: failing.map_or(Others::AsBefore, |_| told.others()),
             failing: failing.cloned().unwrap_or_else(|| Failing::new(turn)),
-            at: None,
-        }
-    }
-
-    /// The same, as the leader of the shard `led` tells it, which goes by
-    /// `share`.
-    #[must_use]
-    pub fn leading(self, led: ShardId, share: Share) -> Self {
-        Self {
-            at: Some((led, share)),
-            ..self
+            at: (shard, candidate.cohort().share()),
         }
     }
 
@@ -73,21 +68,15 @@ impl Sighting {
         self.failing.turn()
     }
 
-    /// Appends `space u32 | bytes(app) | failing | others | 0`, or `1 | shard
-    /// u64 | share` instead of the `0`.
+    /// Appends `space u32 | bytes(app) | failing | others | shard u64 | share`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.extend_from_slice(&self.space.get().to_le_bytes());
         put_bytes(out, self.app.as_str().as_bytes())?;
         self.failing.encode(out);
         self.others.encode(out);
-        match self.at {
-            None => out.push(0),
-            Some((led, share)) => {
-                out.push(1);
-                out.extend_from_slice(&led.get().to_le_bytes());
-                share.encode(out);
-            }
-        }
+        let (at, share) = self.at;
+        out.extend_from_slice(&at.get().to_le_bytes());
+        share.encode(out);
         Ok(())
     }
 
@@ -98,11 +87,7 @@ impl Sighting {
             app: crate::apps::spelled(reader.bytes()?)?,
             failing: Failing::decode(reader)?,
             others: Others::decode(reader)?,
-            at: match reader.read::<u8>()? {
-                0 => None,
-                1 => Some((ShardId::new(reader.read()?), Share::decode(reader)?)),
-                other => return Err(DecodeError::Tag(other)),
-            },
+            at: (ShardId::new(reader.read()?), Share::decode(reader)?),
         })
     }
 }
@@ -130,12 +115,11 @@ impl Seen {
     pub(super) fn join(&mut self, sighting: &Sighting) {
         self.failing.join(&sighting.failing);
         self.others = self.others.max(sighting.others);
-        if let Some((shard, share)) = sighting.at {
-            // What a leader told before another took over may come later, and a
-            // shard goes by no smaller share again.
-            let had = self.at.entry(shard).or_insert(share);
-            *had = (*had).max(share);
-        }
+        // A replica that is behind tells of less, and a shard goes by no smaller
+        // share again.
+        let (at, share) = sighting.at;
+        let had = self.at.entry(at).or_insert(share);
+        *had = (*had).max(share);
     }
 
     /// Whom each version failed.
