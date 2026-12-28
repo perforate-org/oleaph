@@ -140,6 +140,12 @@ below are covered so far.
 | Shards that [spaces share](shared-shards.md) are taken out one by one. | Test: [`shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one`](../crates/node/tests/console/tenants.rs) |
 | It works for any moment at which that shard already knew the other. | Test: [`shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one`](../crates/node/tests/console/tenants.rs) |
 | If the space had split and one member's archive does not cover all of it, pass the archives of several. | **Nothing yet.** A test starts a space that had split again from one archive that covers all of it, and none from the archives of several. |
+| Clients need no change, and the owners of the spaces do nothing. | Test: [`a_client_goes_on_where_its_shard_is_gone`](../crates/access/client/src/client/tenant/tests.rs); Test: [`spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs`](../crates/node/tests/console/tenants.rs) |
+| A space that was on shard 91 is as it was at the moment you chose. What was written later is lost. | Model: [`whole`](../specs/restoring/restoring.qnt); Test: [`a_space_stays_where_the_directory_leads_with_what_the_archive_held`](../crates/meta/tests/global/heirs.rs) |
+| One that was opened later is there, but empty. | Test: [`a_space_opened_since_the_moment_is_opened_again`](../crates/meta/tests/global/heirs.rs) |
+| One that had moved to shard 91 later is `lost`. Its owner can erase it and open it again. | Test: [`a_space_that_came_since_the_moment_is_lost_and_its_owner_erases_it`](../crates/meta/tests/global/heirs.rs) |
+| One that had left is untouched, and its old copy on shard 93 is deleted. | Test: [`what_left_before_is_erased_where_the_shard_goes_on`](../crates/access/client/src/client/tenant/tests.rs); Test: [`spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs`](../crates/node/tests/console/tenants.rs) |
+| A replacement cannot be taken back, and the id 91 cannot be used again. | Test: [`another_goes_on_only_as_the_operators_of_the_directory_said`](../crates/meta/tests/global/heirs.rs) |
 
 ## [Byzantine fault tolerant spaces](bft.md)
 

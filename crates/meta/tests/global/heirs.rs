@@ -507,6 +507,9 @@ fn stage(world: &World) -> (ShardId, Phase) {
     (entry.shard(), entry.phase())
 }
 
+//= docs/backup.md#replace-a-shared-shard
+//# A space that was on shard 91 is as it was at the moment you chose. What
+//# was written later is lost.
 #[test]
 fn a_space_stays_where_the_directory_leads_with_what_the_archive_held() {
     let (mut world, _) = shop();
@@ -543,6 +546,8 @@ fn a_space_stays_where_the_directory_leads_with_what_the_archive_held() {
     assert_eq!(stage(&world), (WEST, Phase::Open));
 }
 
+//= docs/backup.md#replace-a-shared-shard
+//# One that was opened later is there, but empty.
 #[test]
 fn a_space_opened_since_the_moment_is_opened_again() {
     let (mut world, before) = shop();
@@ -554,6 +559,9 @@ fn a_space_opened_since_the_moment_is_opened_again() {
     assert!(world.write((SHOP, NEAR), "on"));
 }
 
+//= docs/backup.md#replace-a-shared-shard
+//# One that had moved to shard 91 later is `lost`. Its owner can erase it and
+//# open it again.
 #[test]
 fn a_space_that_came_since_the_moment_is_lost_and_its_owner_erases_it() {
     let (mut world, _) = shop();
@@ -704,6 +712,8 @@ fn a_space_is_kept_though_its_shard_is_gone_after_it_was_asked_for_it_twice() {
     is_kept_and_leaves(world);
 }
 
+//= docs/backup.md#replace-a-shared-shard
+//# A replacement cannot be taken back, and the id 91 cannot be used again.
 #[test]
 fn another_goes_on_only_as_the_operators_of_the_directory_said() {
     let (mut world, _) = shop();
