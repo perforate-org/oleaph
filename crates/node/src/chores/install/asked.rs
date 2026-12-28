@@ -8,7 +8,7 @@ use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent};
 
-use super::versions::{listed, naming, rolled};
+use super::versions::{listed, naming, steered};
 use super::{Unrecorded, enlisted, publishers_told, recounted, told};
 use crate::NodeError;
 use crate::args::installation::publishing::Publishing;
@@ -65,11 +65,10 @@ impl<'node> Operated<'node> {
     /// everybody.
     async fn steer(self, app: AppName, steer: Steer) -> Result<String, NodeError> {
         let send = async |steering| {
-            let steered = self.meta.steer(self.space.clone(), app.clone(), steering);
-            steered.await
+            let asked = self.meta.steer(self.space.clone(), app.clone(), steering);
+            asked.await.map_err(NodeError::from)
         };
-        let rolling = Box::pin(steer.ask(send)).await?;
-        Ok(rolled((&self.space, &app), rolling)?)
+        Box::pin(steered((&self.space, &app), steer, send)).await
     }
 }
 

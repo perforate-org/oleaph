@@ -10,7 +10,7 @@ use super::apps::{
 };
 use super::deploying::{built, patched};
 use super::ledger::split_ledger;
-use super::{ANSWER_TIMEOUT, Console, ROUNDS, ask_for, key_of, once};
+use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
 
 /// Those who use the app.
 const PEOPLE: usize = 24;
@@ -37,37 +37,52 @@ fn is_greeted_in(space: &str, addr: &str, named: usize) -> bool {
     response.starts_with("HTTP/1.1 200 ") && response.ends_with("\r\n\r\nhello")
 }
 
+/// One who controls the space of a node, where `peer` listens, from afar.
+struct Afar {
+    dir: tempfile::TempDir,
+    peer: String,
+}
+
+impl Afar {
+    /// What has a command join the cluster as who controls the space.
+    fn joins(&self) -> [&str; 4] {
+        let dir = self.dir.path().to_str().unwrap();
+        ["--dir", dir, "--peer", &self.peer]
+    }
+
+    /// Steers the version of `site` that is on its way, by `words`: whether it
+    /// did what it was to, and what was said.
+    fn steers(&self, words: &[&str]) -> (bool, String) {
+        once(
+            "apps",
+            &[&self.joins(), ["rollout", "site"].as_slice(), words].concat(),
+        )
+    }
+}
+
 /// A node with the app `site`, which one who controls its space from afar
 /// deploys.
 struct Site {
     console: Console,
     web: String,
-    peer: String,
     dir: tempfile::TempDir,
-    afar: tempfile::TempDir,
+    afar: Afar,
     folder: tempfile::TempDir,
 }
 
 impl Site {
     fn new() -> Self {
-        let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (mut console, web, peer) = controlled_from(dir.path(), afar.path());
-        let named = format!("controllers default {}", key_of(afar.path()));
+        let (dir, its) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (mut console, web, peer) = controlled_from(dir.path(), its.path());
+        let named = format!("controllers default {}", key_of(its.path()));
         drop(ask_for(&mut console, &named, 1, "ok: "));
         Self {
             console,
             web,
-            peer,
             dir,
-            afar,
+            afar: Afar { dir: its, peer },
             folder: tempfile::tempdir().unwrap(),
         }
-    }
-
-    /// What has a command join the cluster as who controls the space.
-    fn joins(&self) -> [&str; 4] {
-        let dir = self.afar.path().to_str().unwrap();
-        ["--dir", dir, "--peer", &self.peer]
     }
 
     /// Deploys the component `app` by steps: what was said.
@@ -75,18 +90,9 @@ impl Site {
         let _script = built(self.folder.path(), app, "// a script");
         let from = self.folder.path().to_str().unwrap();
         let line = ["site", "--gradual", "--from", from];
-        let (done, said) = once("deploy", &[line, self.joins()].concat());
+        let (done, said) = once("deploy", &[line, self.afar.joins()].concat());
         assert!(done, "{said}");
         said
-    }
-
-    /// Steers what is on its way from afar, by `words`: whether it did what
-    /// it was to, and what was said.
-    fn steers(&self, words: &[&str]) -> (bool, String) {
-        once(
-            "apps",
-            &[&self.joins(), ["rollout", "site"].as_slice(), words].concat(),
-        )
     }
 
     /// Goes to the steps of 5%, 25% and 50%.
@@ -116,14 +122,14 @@ impl Site {
         told.lines().map(str::to_owned).collect()
     }
 
-    /// Whether [`WEB_GUEST`] is what everybody gets again, once the node had
-    /// some rounds after each time that people `ask` at the address given.
+    /// Whether [`WEB_GUEST`] is what everybody gets again, through rounds of
+    /// the node's `beat`, before each of which people `ask` at the address
+    /// given.
     fn stops_by_itself(&mut self, mut ask: impl FnMut(&str)) -> bool {
         let settled = everybody(edition_of(WEB_GUEST));
-        (0..ROUNDS).any(|_| {
+        self.console.rounds_until("beat", |_| {
             ask(&self.web);
-            self.console.after("beat");
-            self.steers(&[]).1.trim() == settled
+            self.afar.steers(&[]).1.trim() == settled
         })
     }
 
@@ -163,12 +169,12 @@ fn some_people_get_a_version_before_everybody_does() {
         assert!(is_greeted(&site.web, *person), "whoever got it keeps it");
     }
     for words in [["hold"].as_slice(), &[]] {
-        let (is_held, held) = site.steers(words);
+        let (is_held, held) = site.afar.steers(words);
         assert!(is_held && held.contains("\nheld, by "), "{held}");
     }
-    let (is_over, stopped) = site.steers(&["abort"]);
+    let (is_over, stopped) = site.afar.steers(&["abort"]);
     assert!(is_over && stopped.trim() == everybody(old), "{stopped}");
-    let (is_done, none) = site.steers(&["abort"]);
+    let (is_done, none) = site.afar.steers(&["abort"]);
     assert!(
         !is_done && none.contains("no version of site is on"),
         "{none}"
@@ -206,7 +212,7 @@ fn a_version_that_fails_people_is_stopped_by_itself() {
     let _all = site.greeted(|count| count == PEOPLE);
     // Two of its pages have one name, on which it gives up whatever it is
     // asked.
-    let broken = site.afar.path().join("broken");
+    let broken = site.afar.dir.path().join("broken");
     patched(b"/add", b"/big", &broken);
     let _begun = site.deploys(broken.to_str().unwrap());
     site.goes_on();
@@ -231,7 +237,7 @@ fn a_version_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it() {
     let mut site = Site::new();
     let _first = site.deploys(WEB_GUEST);
     let _all = site.greeted(|count| count == PEOPLE);
-    let broken = site.afar.path().join("broken");
+    let broken = site.afar.dir.path().join("broken");
     patched(b"/add", b"/big", &broken);
     let _begun = site.deploys(broken.to_str().unwrap());
     let mut asked = 0..;
@@ -297,10 +303,10 @@ fn a_version_goes_to_everybody_on_every_shard_of_a_bft_space() {
 
     let (_, again) = steers(&["begin", &version, "50% 1s"]);
     assert!(again.starts_with(&half_of_them), "{again}");
-    let is_through = console.rounds_within("send", 100, |_| steers(&[]).1 == everybody(new));
+    let is_through = console.rounds_until("send", |_| steers(&[]).1 == everybody(new));
     assert!(is_through, "{:?}", steers(&[]));
     // The node asks once a second how the version that runs meets the web.
-    let is_greeting = console.rounds_within("send", 100, |_| greeted_in_ledger(&web) == PEOPLE);
+    let is_greeting = console.rounds_until("send", |_| greeted_in_ledger(&web) == PEOPLE);
     assert!(is_greeting, "{} of them", greeted_in_ledger(&web));
     assert!(console.quit().is_empty(), "nothing more");
 }
@@ -346,7 +352,7 @@ fn a_committee_stops_a_version_that_fails_people() {
             assert!(said.starts_with(&format!("ok: {share} of the ")), "{said}");
         }
         let mut asked = 0..;
-        let is_stopped = (0..ROUNDS).any(|_| {
+        let is_stopped = console.rounds_until("beat", |_| {
             for person in asked
                 .by_ref()
                 .take(if steps.is_empty() { 1 } else { PEOPLE })
@@ -354,7 +360,6 @@ fn a_committee_stops_a_version_that_fails_people() {
                 let is_served = is_greeted_in("ledger", &web, person);
                 assert!(is_served || !steps.is_empty(), "it fails nobody yet");
             }
-            console.after("beat");
             steers(&[]) == (true, everybody(version))
         });
         assert!(is_stopped, "{:?}", steers(&[]));

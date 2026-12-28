@@ -18,7 +18,7 @@ mod archive;
 mod browser;
 #[path = "console/daemon.rs"]
 mod daemon;
-#[path = "console/deploying.rs"]
+#[path = "console/apps/deploying.rs"]
 mod deploying;
 #[path = "console/doors/edge.rs"]
 mod edge;
@@ -42,7 +42,7 @@ mod postgres;
 mod quorum;
 #[path = "console/doors/redis.rs"]
 mod redis;
-#[path = "console/rollout.rs"]
+#[path = "console/apps/rollout.rs"]
 mod rollout;
 #[path = "console/search.rs"]
 mod search;
