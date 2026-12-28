@@ -33,6 +33,9 @@ source = "docs/https.md"
 source = "docs/postgresql.md"
 
 [[specification]]
+source = "docs/protection.md"
+
+[[specification]]
 source = "docs/queries.md"
 
 [[specification]]

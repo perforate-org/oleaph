@@ -1,0 +1,18 @@
+# What docs/protection.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/protection.md#connections"
+quote = "An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of those connections: 32 at least and 1,024 at most."
+
+[[spec]]
+target = "docs/protection.md#connections"
+quote = "**A proxy on the same machine has no such limit,** nor has any other connection from there."
+
+[[spec]]
+target = "docs/protection.md#connections"
+quote = "**Every port keeps some connections for its own clients**, 64 at most"
+
+[[spec]]
+target = "docs/protection.md#connections"
+quote = "**Clients that stand still are let go.**"

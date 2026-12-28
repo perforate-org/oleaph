@@ -189,6 +189,8 @@ fn listeners_hear_what_is_published_as_it_is() {
     assert!(served.is_ok(), "heard in time");
 }
 
+//= docs/protection.md#connections
+//# **Clients that stand still are let go.**
 #[tokio::test(start_paused = true)]
 async fn a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

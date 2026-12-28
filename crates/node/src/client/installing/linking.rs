@@ -166,6 +166,9 @@ mod tests {
         Page::new(path.to_owned(), text.to_owned())
     }
 
+    //= docs/apps.md#link-a-repository
+    //# No file is written over, and a publisher that is there already is not
+    //# added again.
     #[test]
     fn what_a_project_has_is_not_written_over() {
         let folder = tempfile::tempdir().unwrap();
