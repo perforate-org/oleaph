@@ -140,9 +140,11 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_data::PropertyId;
 
-    use super::{Comparison, Criterion, Fact, LONGEST, is_told};
+    use super::{Comparison, Criterion, Fact, LONGEST, Rule, is_told};
     use crate::catalog::by::{By, Sorted};
-    use crate::catalog::permit::condition::Kept;
+    use crate::catalog::name::Name;
+    use crate::catalog::numbers::{Kind, Numbers};
+    use crate::catalog::permit::condition::{Heading, Kept, Leg, Proviso, Test, Tip, Trail};
 
     /// That what is under `property` compares so with one of `values`.
     fn fact(property: u16, comparison: Comparison, values: &[Value]) -> Fact {
@@ -182,6 +184,42 @@ mod tests {
         assert!(!is_told(&fact(1, Equal, one), &by), "only its words");
         let some = fact(2, Equal, &[whole, Value::Float64(1.5)]);
         assert!(!is_told(&some, &by), "not of each");
+    }
+
+    #[test]
+    fn an_index_tells_nothing_of_what_edges_lead_to() {
+        let a = || Name::new("a").unwrap();
+        let learned = |kind| {
+            let mut numbers = Numbers::new(kind);
+            assert_eq!(numbers.learn(&a()), Ok(true));
+            numbers
+        };
+        let [nodes, edges, properties] =
+            [Kind::NodeLabel, Kind::EdgeLabel, Kind::Property].map(learned);
+        let test = || Test::new(a(), Comparison::Equal, &Value::Int64(3)).unwrap();
+        let leg = Leg {
+            edge: a(),
+            heading: Heading::Onward,
+            to: a(),
+        };
+        let trail = Trail::new(vec![leg], vec![test()]).unwrap();
+        let end = Tip {
+            label: a(),
+            tests: Vec::new(),
+        };
+        let kept = PropertyId::new(properties.number(&a()).unwrap());
+        let by = By::new([Sorted::from(PropertyId::new(u16::MAX))]).unwrap();
+        let by = by.keeping([kept]).unwrap();
+        for (condition, wanted) in [
+            (Proviso::new(vec![test()], None), true),
+            (Proviso::new(vec![test()], Some(trail)), false),
+            (Proviso::between(vec![test()], [None, Some(end)]), false),
+        ] {
+            let condition = condition.unwrap();
+            let rule = Rule::of(&condition, [&nodes, &edges, &properties]).unwrap();
+            let is_told = Criterion::of(&rule, &by).is_some();
+            assert_eq!(is_told, wanted, "{condition:?}");
+        }
     }
 
     #[test]
