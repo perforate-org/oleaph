@@ -42,7 +42,7 @@ impl<P> Default for Table<P> {
 /// The block that `vgp` lies in, and its place there.
 fn place(vgp: Vgp) -> (usize, usize) {
     let number = usize::from(vgp.get());
-    (number / BLOCK, number % BLOCK)
+    (number >> BLOCK.ilog2(), number % BLOCK)
 }
 
 /// The partition at `number`.
@@ -76,7 +76,7 @@ impl<P> Table<P> {
     ) -> impl Iterator<Item = (Vgp, &P)> + use<'_, P> {
         let (first, last) = (vgps.start().get(), vgps.end().get());
         let (first, last) = (usize::from(first), usize::from(last));
-        let skipped = first / BLOCK;
+        let (skipped, _) = place(*vgps.start());
         let blocks = (0_usize..).step_by(BLOCK).zip(&self.blocks);
         let blocks = blocks.skip(skipped);
         let blocks = blocks.take_while(move |(from, _)| *from <= last);
@@ -241,8 +241,8 @@ mod tests {
                         let _before = model.insert(vgp, value);
                     }
                     Op::Change(vgp, value) => {
-                        let there = held.get_mut(Vgp::new(vgp)).map(|there| *there = value);
-                        let wanted = model.get_mut(&vgp).map(|there| *there = value);
+                        let there = held.get_mut(Vgp::new(vgp)).map(|kept| *kept = value);
+                        let wanted = model.get_mut(&vgp).map(|kept| *kept = value);
                         prop_assert_eq!(there, wanted);
                     }
                     Op::Remove(vgp) => {

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use super::packed::Packed;
 use super::values::{Lent, Pack};
-use super::{CowMap, Leaf, Node};
+use super::{Leaf, Node};
 
 /// Which of `keys` at `within`, which ascend, is the first at or past `low`:
 /// the end of `within`, if none is.
@@ -21,65 +21,42 @@ fn first_at(keys: &Packed, within: &Range<usize>, low: &[u8]) -> usize {
     from
 }
 
-impl<V: Pack> CowMap<V> {
-    /// Has `see` see the value of each of `keys`, with its place among them.
-    /// Of keys that ascend it looks at each node once, however many of them
-    /// lie there.
-    pub fn each<'a>(&'a self, keys: &Packed, mut see: impl FnMut(usize, Option<Lent<'a, V>>)) {
-        if keys.iter().is_sorted() {
-            self.root.each(keys, 0..keys.len(), &mut see);
-        } else {
-            for (place, key) in keys.iter().enumerate() {
-                see(place, self.get(key));
-            }
+/// Has `see` see the value of each of `keys` at `within`, which ascend and are
+/// all below `node` if they are anywhere, with its place among them.
+pub(super) fn below<'a, V: Pack>(
+    node: &'a Node<V>,
+    (keys, mut within): (&Packed, Range<usize>),
+    see: &mut impl FnMut(usize, Option<Lent<'a, V>>),
+) {
+    let branch = match node {
+        Node::Leaf(leaf) => return inside(leaf, (keys, within), see),
+        Node::Branch(branch) => branch,
+    };
+    while let Some(key) = keys.get(within.start).filter(|_| !within.is_empty()) {
+        let at = branch.child_for(key);
+        let low = branch.lows.get(at);
+        let end = low.map_or(within.end, |low| first_at(keys, &within, low));
+        if let Some(child) = branch.children.get(at) {
+            below(child, (keys, within.start..end), see);
         }
+        within.start = end;
     }
 }
 
-impl<V: Pack> Node<V> {
-    /// As [`CowMap::each`], of the keys at `within`, which are all below this
-    /// node if they are anywhere.
-    fn each<'a>(
-        &'a self,
-        keys: &Packed,
-        mut within: Range<usize>,
-        see: &mut impl FnMut(usize, Option<Lent<'a, V>>),
-    ) {
-        let branch = match self {
-            Self::Leaf(leaf) => return leaf.each(keys, within, see),
-            Self::Branch(branch) => branch,
+/// As [`below`], of the keys that are in `leaf` if they are anywhere.
+fn inside<'a, V: Pack>(
+    leaf: &'a Leaf<V>,
+    (keys, within): (&Packed, Range<usize>),
+    see: &mut impl FnMut(usize, Option<Lent<'a, V>>),
+) {
+    let mut kept = leaf.keys.iter().enumerate().peekable();
+    for place in within {
+        let Some(key) = keys.get(place) else {
+            return;
         };
-        while let Some(key) = keys.get(within.start).filter(|_| !within.is_empty()) {
-            let at = branch.child_for(key);
-            let end = match branch.lows.get(at) {
-                Some(low) => first_at(keys, &within, low),
-                None => within.end,
-            };
-            if let Some(child) = branch.children.get(at) {
-                child.each(keys, within.start..end, see);
-            }
-            within.start = end;
-        }
-    }
-}
-
-impl<V: Pack> Leaf<V> {
-    /// As [`CowMap::each`], of the keys at `within`.
-    fn each<'a>(
-        &'a self,
-        keys: &Packed,
-        within: Range<usize>,
-        see: &mut impl FnMut(usize, Option<Lent<'a, V>>),
-    ) {
-        let mut kept = self.keys.iter().enumerate().peekable();
-        for place in within {
-            let Some(key) = keys.get(place) else {
-                return;
-            };
-            while kept.next_if(|(_, kept)| *kept < key).is_some() {}
-            let there = kept.peek().filter(|(_, kept)| *kept == key);
-            see(place, there.and_then(|(at, _)| self.values.get(*at)));
-        }
+        while kept.next_if(|(_, kept)| *kept < key).is_some() {}
+        let there = kept.peek().filter(|(_, kept)| *kept == key);
+        see(place, there.and_then(|(at, _)| leaf.values.get(*at)));
     }
 }
 

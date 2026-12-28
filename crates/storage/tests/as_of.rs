@@ -58,8 +58,8 @@ impl Shard {
         let view = self.state.as_of(moment(at)).unwrap();
         let value = view.get(key.as_bytes()).sure();
         let mut keys = KeyRow::new();
-        for key in ["", key, key, "~"] {
-            keys.push(key.as_bytes());
+        for one in ["", key, key, "~"] {
+            keys.push(one.as_bytes());
         }
         let mut together = vec![None; keys.len()];
         view.get_each(&keys, |place, found| {

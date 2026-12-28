@@ -187,8 +187,8 @@ const TABLES: [&str; 4] = [
 fn tidy(mut drawing: Drawing) -> Drawing {
     for (from, label, to) in &drawing.lines {
         let ends = [(from, "A"), (to, if *label == "R" { "A" } else { "B" })];
-        for (end, label) in ends {
-            let _is_new = drawing.spots[*end].labels.insert(label);
+        for (end, carried) in ends {
+            let _is_new = drawing.spots[*end].labels.insert(carried);
         }
     }
     drawing
@@ -199,7 +199,8 @@ fn tidy(mut drawing: Drawing) -> Drawing {
 fn check_declared(drawing: &Drawing, all: &[Asked]) -> Result<(), TestCaseError> {
     let mut held = held(drawing);
     for table in TABLES {
-        held.define(table).unwrap();
+        let declared = held.define(table);
+        declared.map_err(|error| TestCaseError::fail(format!("{table}: {error}")))?;
     }
     for asked in all {
         if asked.most_matches(drawing) <= MOST_MATCHES {

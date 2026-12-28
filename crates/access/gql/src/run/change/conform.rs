@@ -42,10 +42,14 @@ pub(in crate::run) async fn conform<G: Graph>(
         .await?;
     let added = known.facts_mut().added();
     let keeps = |sight: &Sight<'_>| {
-        let added = added.iter().map(|edge| Ok(joins(sight, *edge)??));
         // Every edge has its turn, also after one that seems not to join: all
         // that is not known yet is then read at once.
-        added.fold(Ok(()), |kept: Result<(), Fault>, one| kept.and(one))
+        let mut kept = Ok(());
+        for edge in &added {
+            let joined = joins(sight, *edge).and_then(|joined| Ok(joined?));
+            kept = kept.and(joined);
+        }
+        kept
     };
     known.settle(keeps).await
 }

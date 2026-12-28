@@ -8,17 +8,16 @@ use oleaph_data::PropertyId;
 
 use super::Once;
 use super::column::{Batch, Column};
-use super::nodes::Nodes;
 use crate::plan::Slot;
 use crate::plan::early::reads;
 use crate::plan::expr::{Expr, Labels};
 use crate::row::{Held, Row};
+use crate::run::Broken;
 use crate::run::eval::Sight;
 use crate::run::eval::known::Known;
-use crate::run::facts::Facts;
+use crate::run::facts::{Facts, together};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::{Broken, Run};
 
 /// What was `made`, or nothing when it is for whoever takes rows one by one to
 /// say why not. Only a graph that is not read stops both.
@@ -139,18 +138,18 @@ impl Told {
             };
             let numbers: Vec<_> = properties.keys().copied().collect();
             let values = match &**column {
-                Column::Nodes(nodes) => of_nodes(known, nodes, &numbers).await,
+                Column::Nodes(nodes) => nodes.has(known, &numbers).await,
                 Column::Edges(edges) => {
                     let (graph, facts) = known.parts();
-                    facts.of_edges(graph, edges, &numbers).await
+                    together::of_edges((graph, facts), edges, &numbers).await
                 }
                 Column::Counts(_) | Column::Beside(_) | Column::Mixed(_) => return Ok(None),
             };
             let Some(values) = or_apart(values)? else {
                 return Ok(None);
             };
-            for (slot, values) in properties.values().zip(values) {
-                told.batch.put(*slot, Column::of(values));
+            for (slot, held) in properties.values().zip(values) {
+                told.batch.put(*slot, Column::of(held));
             }
         }
         for (of, labels, slot) in &wants.labels {
@@ -168,17 +167,17 @@ impl Told {
     /// it is nothing; `None` when that is for whoever takes them one by one to
     /// say.
     pub(super) fn columns(&self, facts: &Facts) -> Option<Vec<Option<Arc<Column>>>> {
-        let columns = self.exprs.iter().map(|expr| self.column(facts, expr));
-        columns.collect()
-    }
-
-    fn column(&self, facts: &Facts, expr: &Expr) -> Option<Option<Arc<Column>>> {
-        if let Expr::Bound(slot) = expr {
-            return Some(self.batch.column(*slot).cloned());
+        let value =
+            |expr| move |sight: &Sight<'_>, row: &Row| sight.eval(expr, row).map(Held::from);
+        let mut columns = Vec::with_capacity(self.exprs.len());
+        for expr in &self.exprs {
+            columns.push(if let Expr::Bound(slot) = expr {
+                self.batch.column(*slot).cloned()
+            } else {
+                Some(Arc::new(Column::of(self.each(facts, expr, value(expr))?)))
+            });
         }
-        let value = |sight: &Sight<'_>, row: &Row| sight.eval(expr, row).map(Held::from);
-        let values = self.each(facts, expr, value)?;
-        Some(Some(Arc::new(Column::of(values))))
+        Some(columns)
     }
 
     /// Whether each of the rows is such that the first of the expressions is
@@ -225,19 +224,6 @@ pub(super) fn places_of<'e>(exprs: impl IntoIterator<Item = &'e Expr>) -> BTreeS
     places
 }
 
-/// What each of `nodes` has under each of `properties`.
-async fn of_nodes<G: Graph>(
-    known: &mut Known<'_, G>,
-    nodes: &Nodes,
-    properties: &[PropertyId],
-) -> Result<Vec<Vec<Held>>, Broken<G::Error>> {
-    let distinct = nodes.distinct();
-    let (graph, facts) = known.parts_mut();
-    let values = facts.of_vertices(graph, &distinct.vertices, properties);
-    let values = values.await?.into_iter();
-    Ok(values.map(|values| distinct.spread(values)).collect())
-}
-
 /// Whether the vertex that each row of `batch` has in the place `of` fits
 /// `labels`; `None` when that is not to be told so.
 pub(super) async fn fits<G: Graph>(
@@ -257,58 +243,55 @@ pub(super) async fn fits<G: Graph>(
     };
     let distinct = nodes.distinct();
     let (graph, _) = known.parts();
-    let carry = graph.labeled(&distinct.vertices, *label).await?;
+    let carry = graph.labeled(distinct.vertices(), *label).await?;
     Ok(carry.map(|carry| distinct.spread(carry)))
 }
 
-impl<G: Graph> Run<'_, G> {
-    /// What each of `exprs` is for the rows of `batch`, as
-    /// [`Told::columns`] says.
-    pub(super) async fn columns(
-        &mut self,
-        batch: &Batch,
-        exprs: impl IntoIterator<Item = &Expr>,
-    ) -> Result<Option<Vec<Option<Arc<Column>>>>, G::Error> {
-        let exprs: Vec<_> = exprs.into_iter().collect();
-        let mut columns = vec![None; exprs.len()];
-        // By what they are of: what is of one vertex is worked out once for
-        // each that there is.
-        let mut apart: Vec<(Option<&Arc<Column>>, Vec<usize>)> = Vec::new();
-        for (nth, (expr, column)) in exprs.iter().zip(&mut columns).enumerate() {
-            if let Expr::Bound(slot) = expr {
-                *column = batch.column(*slot).cloned();
-                continue;
-            }
-            let base = batch.base(&places_of([*expr]));
-            let is_same = |(other, _): &&mut (Option<&Arc<Column>>, _)| match (*other, base) {
-                (Some(one), Some(other)) => Arc::ptr_eq(one, other),
-                (None, None) => true,
-                _ => false,
-            };
-            if let Some((_, alike)) = apart.iter_mut().find(is_same) {
-                alike.push(nth);
-            } else {
-                apart.push((base, vec![nth]));
-            }
+/// What each of `exprs` is for the rows of `batch`, as
+/// [`Told::columns`] says.
+pub(super) async fn columns_of<G: Graph>(
+    known: &mut Known<'_, G>,
+    batch: &Batch,
+    exprs: impl IntoIterator<Item = &Expr>,
+) -> Result<Option<Vec<Option<Arc<Column>>>>, G::Error> {
+    let exprs: Vec<_> = exprs.into_iter().collect();
+    let mut columns = vec![None; exprs.len()];
+    // By what they are of: what is of one vertex is worked out once for
+    // each that there is.
+    let mut apart: Vec<(Option<&Arc<Column>>, Vec<usize>)> = Vec::new();
+    for (nth, (expr, column)) in exprs.iter().zip(&mut columns).enumerate() {
+        if let Expr::Bound(slot) = expr {
+            *column = batch.column(*slot).cloned();
+            continue;
         }
-        for (base, alike) in apart {
-            let once = base.and_then(|base| Once::of(batch, base));
-            let few = once.as_ref().map_or(batch, |once| &once.rows);
-            let asked = alike.iter().filter_map(|nth| exprs.get(*nth).copied());
-            let told = Told::of(&mut self.known, few, asked).await?;
-            let Some(made) = told.and_then(|told| told.columns(self.known.facts())) else {
-                return Ok(None);
-            };
-            for (nth, made) in alike.into_iter().zip(made) {
-                let made = made.map(|made| match &once {
-                    Some(once) => once.beside(made),
-                    None => made,
-                });
-                if let Some(column) = columns.get_mut(nth) {
-                    *column = made;
-                }
-            }
+        let base = batch.base(&places_of([*expr]));
+        let is_same = |(other, _): &&mut (Option<&Arc<Column>>, _)| match (*other, base) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            (None, None) => true,
+            _ => false,
+        };
+        if let Some((_, alike)) = apart.iter_mut().find(is_same) {
+            alike.push(nth);
+        } else {
+            apart.push((base, vec![nth]));
         }
-        Ok(Some(columns))
     }
+    for (base, alike) in apart {
+        let once = base.and_then(|base| Once::of(batch, base));
+        let few = Once::few(once.as_ref(), batch);
+        let asked = alike.iter().filter_map(|nth| exprs.get(*nth).copied());
+        let told = Told::of(known, few, asked).await?;
+        let Some(made) = told.and_then(|told| told.columns(known.facts())) else {
+            return Ok(None);
+        };
+        for (nth, one) in alike.into_iter().zip(made) {
+            if let Some(column) = columns.get_mut(nth) {
+                *column = one.map(|each| match &once {
+                    Some(once) => once.beside(each),
+                    None => each,
+                });
+            }
+        }
+    }
+    Ok(Some(columns))
 }

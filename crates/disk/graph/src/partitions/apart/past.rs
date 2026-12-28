@@ -19,10 +19,10 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_cow::{Id, Sharing};
 
 use crate::change::Change;
+use crate::found::Fans;
 use crate::found::{Finding, Found};
 use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent};
-use crate::partitions::reads::fans::Fans;
 use crate::partitions::removal::{Lost, Side, Vanished};
 use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
 use crate::read::Roster;
@@ -422,7 +422,7 @@ impl Past {
             let read = GraphRead::Labels(*vertex);
             self.then(&read, graph.read(&read), &sees)
         });
-        let carries = |found| matches!(found, Ok(Found::Labels(labels)) if labels.contains(&label));
+        let carries = |found| matches!(found, Ok(Found::Labels(those)) if those.contains(&label));
         labels.map(carries).collect()
     }
 

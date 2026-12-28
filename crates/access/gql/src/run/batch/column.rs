@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use leaph_gql::Value;
 
+use super::alike::picked;
 use super::nodes::{Distinct, Nodes};
 use crate::plan::Slot;
 use crate::row::element::{Edge, Element};
@@ -45,14 +46,6 @@ impl Beside {
     }
 }
 
-/// The entries of `from` at `places`.
-fn picked<T: Clone>(from: &[T], places: &[u32]) -> Vec<T> {
-    let at = |place: &u32| from.get(usize::try_from(*place).ok()?).cloned();
-    let mut picked = Vec::with_capacity(places.len());
-    picked.extend(places.iter().filter_map(at));
-    picked
-}
-
 /// What `held` holds, all of it by `of`, if that is so of each.
 fn all<T>(held: &[Held], of: impl Fn(&Held) -> Option<T>) -> Option<Vec<T>> {
     // Most columns that are none of these say so at once.
@@ -63,32 +56,27 @@ fn all<T>(held: &[Held], of: impl Fn(&Held) -> Option<T>) -> Option<Vec<T>> {
 impl Column {
     /// `held` as it is kept best.
     pub(super) fn of(held: Vec<Held>) -> Self {
-        let edge = |held: &Held| match held {
+        let edge = |one: &Held| match one {
             Held::Element(Element::Edge(edge)) => Some(*edge),
             Held::Element(_) | Held::Value(_) => None,
         };
-        let count = |held: &Held| match held {
+        let count = |one: &Held| match one {
             Held::Value(Value::Uint64(count)) => Some(*count),
             Held::Element(_) | Held::Value(_) => None,
         };
         if let Some(nodes) = all(&held, Held::vertex) {
-            Self::Nodes(nodes.into())
-        } else if let Some(edges) = all(&held, edge) {
-            Self::Edges(edges)
-        } else if let Some(counts) = all(&held, count) {
-            Self::Counts(counts)
-        } else {
-            Self::Mixed(held)
+            return Self::Nodes(nodes.into());
         }
+        if let Some(edges) = all(&held, edge) {
+            return Self::Edges(edges);
+        }
+        all(&held, count).map_or(Self::Mixed(held), Self::Counts)
     }
 
     /// What the row at `place` holds.
     pub(super) fn held(&self, place: usize) -> Held {
         let held = match self {
-            Self::Nodes(nodes) => nodes
-                .each()
-                .get(place)
-                .map(|node| Element::Node(*node).into()),
+            Self::Nodes(nodes) => nodes.of(place).map(|node| Element::Node(node).into()),
             Self::Edges(edges) => edges.get(place).map(|edge| Element::Edge(*edge).into()),
             Self::Counts(counts) => counts.get(place).map(|count| Value::Uint64(*count).into()),
             Self::Beside(beside) => beside.of(place, Self::held),
@@ -109,7 +97,7 @@ impl Column {
     /// What the rows at `places` hold, in the order of these.
     pub(super) fn at(&self, places: &[u32]) -> Self {
         match self {
-            Self::Nodes(nodes) => Self::Nodes(picked(nodes.each(), places).into()),
+            Self::Nodes(nodes) => Self::Nodes(nodes.at(places)),
             Self::Edges(edges) => Self::Edges(picked(edges, places)),
             Self::Counts(counts) => Self::Counts(picked(counts, places)),
             Self::Beside(_) => {
@@ -145,8 +133,9 @@ impl Batch {
     /// `rows`.
     pub(super) fn of(rows: Vec<Row>) -> Self {
         let mut batch = Self::empty(rows.len());
-        let widest = rows.iter().map(Row::width).max().unwrap_or_default();
-        let mut rows: Vec<_> = rows.into_iter().map(Row::into_held).collect();
+        let mut rows: Vec<_> = rows.into_iter().map(Row::into_iter).collect();
+        let widest = rows.iter().map(ExactSizeIterator::len).max();
+        let widest = widest.unwrap_or_default();
         for slot in places().take(widest) {
             let held: Vec<_> = rows
                 .iter_mut()
@@ -204,9 +193,10 @@ impl Batch {
             if !Column::base(column).is_some_and(|of| Arc::ptr_eq(of, base)) {
                 return Arc::new(column.at(firsts));
             }
-            match &**column {
-                Column::Beside(beside) => Arc::clone(&beside.each),
-                _ => Arc::new(Column::Nodes(distinct.vertices.clone().into())),
+            if let Column::Beside(beside) = &**column {
+                Arc::clone(&beside.each)
+            } else {
+                Arc::new(Column::Nodes(distinct.nodes()))
             }
         };
         let columns = self.columns.iter().map(|column| column.as_ref().map(first));
@@ -314,8 +304,7 @@ mod tests {
             [node(3), edge(2), count(3), text("c"), edge(6)],
         ];
         let first = Slot::FIRST;
-        let slots = [first.next(), first.next().next()];
-        let [one, two] = slots;
+        let (one, two) = (first.next(), first.next().next());
         let slots = [first, one, two, two.next().next(), two.next()];
         let rows = rows.map(|held| Row::of(slots.into_iter().zip(held)));
         let batch = Batch::of(rows.to_vec());

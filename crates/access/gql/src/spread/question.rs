@@ -5,7 +5,9 @@
 //! the rows column by column, and hands back the last rows alone.
 //!
 //! ```text
-//! question = asked visible?
+//! question = asked seen
+//! seen     = u8                  whether that is not all of the graph
+//!            visible?
 //! ```
 
 use std::error::Error;
@@ -17,13 +19,13 @@ use crate::catalog::permit::visible::Visible;
 use crate::parsed::Unfit;
 use crate::plan::lower::Lowered;
 use crate::row::Row;
-use crate::run::batch::Effort;
+use crate::run::batch::{Effort, batched};
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
 use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
+use crate::spread::carried::Carried;
 use crate::spread::details::Details;
-use crate::spread::fragment::{Carried, decode_seen, encode_seen};
 use crate::spread::viewed::{Known, Viewed};
 
 /// A query, for whoever holds all of the graph.
@@ -54,8 +56,7 @@ impl Question {
     /// bytes.
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
-        self.asked.encode(&mut out)?;
-        encode_seen(self.seen.as_ref(), &mut out)?;
+        self.write(&mut out)?;
         Ok(out)
     }
 
@@ -66,24 +67,43 @@ impl Question {
     /// [`DecodeError`] when they are none.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
-        let asked = Asked::decode(&mut reader)?;
-        let seen = decode_seen(&mut reader)?;
+        let question = Self::read(&mut reader)?;
         reader.finish()?;
+        Ok(question)
+    }
+
+    /// Appends its bytes.
+    pub(super) fn write(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        self.asked.encode(out)?;
+        out.push(u8::from(self.seen.is_some()));
+        if let Some(seen) = &self.seen {
+            seen.encode(out)?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Self::write`] wrote.
+    pub(super) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let asked = Asked::decode(reader)?;
+        let seen = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(Visible::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
         Ok(Self { asked, seen })
     }
 
-    /// It, ready to be answered.
+    /// Its plan, and what is seen of the graph, if not all of it, with what the
+    /// query goes by there.
     ///
     /// # Errors
     ///
     /// [`Unfit`] when it cannot be asked.
-    pub fn posed(self) -> Result<Posed, Unfit> {
+    pub(super) fn lowered(self) -> Result<(Lowered, Option<(Visible, Known)>), Unfit> {
         let lowered = self.asked.lowered()?;
-        let known = Known::new(self.asked.mark(), lowered.layouts.clone());
-        Ok(Posed {
-            seen: self.seen.map(|visible| (visible, known)),
-            lowered,
-        })
+        let known = || Known::new(self.asked.mark(), lowered.layouts.clone());
+        let seen = self.seen.map(|visible| (visible, known()));
+        Ok((lowered, seen))
     }
 }
 
@@ -107,6 +127,16 @@ pub enum Told {
 }
 
 impl Posed {
+    /// `question`, ready to be answered.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`] when it cannot be asked.
+    pub fn new(question: Question) -> Result<Self, Unfit> {
+        let (lowered, seen) = question.lowered()?;
+        Ok(Self { lowered, seen })
+    }
+
     /// Its answer in `graph`, all of which is there, for no more than
     /// `effort`.
     ///
@@ -152,9 +182,8 @@ impl Posed {
     {
         let Lowered { plan, layouts, .. } = &self.lowered;
         let mut run = Run::new(graph, layouts.clone());
-        let rows = run
-            .batched(&plan.steps, vec![Row::default()], &effort)
-            .await?;
+        let began = vec![Row::default()];
+        let rows = batched(&mut run, &plan.steps, began, &effort).await?;
         // Whoever goes by an old catalog is to learn of it.
         let mark = match run.mark() {
             Some(mark) => mark,

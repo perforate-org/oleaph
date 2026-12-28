@@ -215,14 +215,11 @@ pub trait Graph: Sync {
             let asks = vertices.iter();
             let asks = asks.map(|vertex| Neighbors::new(*vertex, label, direction));
             let asks: Vec<_> = asks.collect();
-            let mut fans = Fans::of(asks.len());
-            for others in self.read(&asks).await? {
-                let Ok(others) = others else {
-                    return Ok(None);
-                };
-                fans.push(others);
-            }
-            Ok(Some(fans))
+            let mut others = self.read(&asks).await?.into_iter();
+            Ok(others.try_fold(Fans::of(asks.len()), |mut fans, some| {
+                fans.push(some.ok()?);
+                Some(fans)
+            }))
         }
     }
 
@@ -266,8 +263,8 @@ pub trait Graph: Sync {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         async move {
             let held = self.records(records).await?;
-            for (place, held) in held.iter().enumerate() {
-                see(place, held.as_deref());
+            for (place, one) in held.iter().enumerate() {
+                see(place, one.as_deref());
             }
             Ok(())
         }
