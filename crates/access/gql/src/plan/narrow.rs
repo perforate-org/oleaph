@@ -292,8 +292,10 @@ mod tests {
     use lara_graph::EdgeLabel;
     use leaph_gql::ast::AggregateFunc;
 
-    use super::counting_rows;
+    use super::{counting_rows, turned};
     use crate::catalog::Catalog;
+    use crate::catalog::name::Name;
+    use crate::catalog::table::tests::done;
     use crate::plan::expr::{Expr, Fold};
     use crate::plan::{
         Along, Branch, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken, Walks,
@@ -486,6 +488,35 @@ mod tests {
             closing: Vec::new(),
             toward: None,
         }
+    }
+
+    #[test]
+    fn what_a_table_leads_to_is_counted_from_there() {
+        let person = "CREATE TABLE person (id INTEGER PRIMARY KEY)";
+        let knows = "CREATE EDGE TABLE knows (FROM person TO person)";
+        let (catalog, _) = done(&Catalog::default(), person);
+        let (catalog, _) = done(&catalog, knows);
+        let person = catalog.node_label(&Name::new("person").unwrap()).unwrap();
+        let hop = |from, to, along| {
+            Step::Hop(Hop {
+                from: slot(from),
+                to: Landing::Fill(slot(to)),
+                edge: None,
+                along,
+                taken: Taken::Of(catalog.edge_label(&Name::new("knows").unwrap()).unwrap()),
+                ..labeled()
+            })
+        };
+        let from = |at, hop| {
+            let scan = Step::Scan(slot(at), Listed::With(person));
+            vec![scan, hop, project(&[1], Repeats::Kept)]
+        };
+        let ahead = from(0, hop(0, 1, Along::Out));
+        let back = from(1, hop(1, 0, Along::In));
+        let shown = |steps: &[Step]| format!("{steps:?}");
+        assert_eq!(shown(&turned(ahead.clone(), &catalog)), shown(&back));
+        let untold = turned(ahead.clone(), &Catalog::default());
+        assert_eq!(shown(&untold), shown(&ahead), "it may lead to others");
     }
 
     #[test]

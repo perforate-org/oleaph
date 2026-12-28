@@ -196,43 +196,89 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
 #[cfg(test)]
 mod tests {
     use futures_util::FutureExt as _;
-    use lara_graph::NodeLabel;
-    use oleaph_gql::Graph as _;
-    use oleaph_graph::{Answer, Applied as Changed, Change, Vgp};
+    use lara_graph::{Direction, EdgeLabel, NodeLabel};
+    use oleaph_gql::{Apart, Graph as _, RecordOf, Stretch};
+    use oleaph_graph::{Answer, Applied as Changed, Change, Ends, GlobalVertexId, Vgp};
     use oleaph_shard::{Applied, ShardState};
-    use oleaph_storage::{Command, Deadline, Outcome, Sure as _, Version};
+    use oleaph_storage::{Command, Deadline, Outcome, Sure as _, Version, WriteBatch};
 
-    use super::super::part::Part;
+    use super::super::part::{Part, Unread};
     use super::Whole;
 
-    #[test]
-    fn the_whole_graph_tells_of_many_vertices_at_once_which_carry_a_label() {
+    const LABEL: NodeLabel = NodeLabel::new(0);
+    const LEADS: EdgeLabel = EdgeLabel::new(0);
+    const THEN: Deadline = Deadline::from_millis(10);
+
+    /// Three vertices, of which the first and the last carry [`LABEL`], and
+    /// the first leads to both others; the last has a record. The keys `a` and
+    /// `b` lie beside them.
+    fn held() -> (ShardState, [GlobalVertexId; 3]) {
         let mut state = ShardState::default();
-        let now = Deadline::from_millis(10);
-        let label = NodeLabel::new(0);
-        let vertices = [(1, vec![label]), (2, Vec::new()), (3, vec![label])].map(|(at, labels)| {
+        let mut versions = (1..).map(Version::new);
+        let mut apply = |moment, command| {
+            let version = versions.next().unwrap();
+            state.apply_noting(version, moment, command, |_| {}).sure()
+        };
+        let vertices = [vec![LABEL], Vec::new(), vec![LABEL]].map(|labels| {
             let vgp = Vgp::new(7);
-            let command = Command::Graph(Change::AddNode { vgp, labels });
-            let applied = state.apply_noting(Version::new(at), now, command, |_| {});
-            match applied.sure() {
+            let added = apply(THEN, Command::Graph(Change::AddNode { vgp, labels }));
+            match added {
                 Applied::Data(Outcome::Graphed {
                     answer: Answer::Applied(Changed::Added(vertex)),
                     ..
                 }) => vertex,
-                applied => panic!("a vertex is added: {applied:?}"),
+                added => panic!("a vertex is added: {added:?}"),
             }
         });
-        let later = Command::Kv(oleaph_storage::WriteBatch::new());
-        let after = Deadline::from_millis(20);
-        let _later = state
-            .apply_noting(Version::new(4), after, later, |_| {})
-            .sure();
-        let part = Part::new((&state).into(), now);
+        let [first, second, last] = vertices;
+        for to in [second, last] {
+            let edge = Change::AddEdge(Ends::new(first, LEADS, to));
+            let _added = apply(THEN, Command::Graph(edge));
+        }
+        let kept = WriteBatch::new().put("a", "1").put("b", "2");
+        let kept = kept.put(RecordOf::vertex(last).key(), "record");
+        let _kept = apply(THEN, Command::Kv(kept));
+        let later = Deadline::from_millis(20);
+        let _later = apply(later, Command::Kv(WriteBatch::new()));
+        (state, vertices)
+    }
+
+    #[test]
+    fn the_whole_graph_tells_of_many_vertices_at_once() {
+        let (state, vertices) = held();
+        let part = Part::new((&state).into(), THEN);
         let whole = Whole {
             part: &part,
             most: 9,
         };
-        let carry = whole.labeled(&vertices, label).now_or_never().unwrap();
+        let carry = whole.labeled(&vertices, LABEL).now_or_never().unwrap();
         assert_eq!(carry.unwrap(), Some(vec![true, false, true]));
+        let degrees = whole.degrees(&vertices, LEADS, Direction::Outgoing);
+        let degrees = degrees.now_or_never().unwrap();
+        assert_eq!(degrees.unwrap(), Some(vec![2, 0, 0]));
+        let records = whole
+            .records(&vertices.map(RecordOf::vertex))
+            .now_or_never();
+        let record = Some(b"record".to_vec());
+        assert_eq!(records.unwrap().unwrap(), [None, None, record]);
+    }
+
+    #[test]
+    fn the_whole_graph_lists_as_many_entries_as_it_may_and_no_more() {
+        let (state, _) = held();
+        let part = Part::new((&state).into(), THEN);
+        let mut stretch = Stretch::default();
+        stretch.start = b"a".to_vec();
+        stretch.end = b"c".to_vec();
+        let listing = |most| {
+            let whole = Whole { part: &part, most };
+            let listing = whole.listing(&[stretch.clone()]).now_or_never().unwrap();
+            listing.map(|listing| listing.entries)
+        };
+        let entry = |key: &str, value: &str| (key.into(), value.into());
+        assert_eq!(listing(2).unwrap(), [[entry("a", "1"), entry("b", "2")]]);
+        let more = listing(1);
+        let is_too_much = matches!(more, Err(Apart::Unread(Unread::TooMuch)));
+        assert!(is_too_much, "{more:?}");
     }
 }

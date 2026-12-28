@@ -357,6 +357,13 @@ exclude_re = [
     "edit\\.rs.*replace <impl Graph for Beside<.*>>::(vertices|paged)",
     # Without keepers there is no layout: `Arc::default()` is the same one.
     "replace Shards::layouts -> Arc<Layouts> with Arc::new\\(Default::default\\(\\)\\)",
+    # A batch that does not count what is there, or does not read labels, for
+    # all of its rows at once does so row by row, and comes to the same.
+    "delete match arm \\(AggregateFunc::Count, Repeats::Kept\\) in Grouped<'_>::folded",
+    "delete match arm \\(Expr::Labeled\\(_, labels\\), Column::Nodes\\(_\\)\\) in Wants::place",
+    # Rows that are only counted are not told apart first, which would take
+    # longer than to count them: told apart, they are as many.
+    "gql/src/run/batch/fold.rs.*delete ! in fold$",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
