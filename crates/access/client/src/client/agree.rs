@@ -460,7 +460,8 @@ mod tests {
 
     use super::super::tests::{Stopped, node, peer};
     use super::{
-        Asks, BTreeSet, CATCHES_UP, Canvass, LULLS, Missed, NodeId, Peer, Request, Tally, agree,
+        Asks, BTreeSet, CATCHES_UP, Canvass, LULLS, Missed, NodeId, Peer, REPEATS, Request, Tally,
+        agree,
     };
     use crate::remote::{Call, Query, Reply};
 
@@ -569,8 +570,8 @@ mod tests {
         );
     }
 
-    /// Members of which the first is down, and the second behind until it was
-    /// asked so many times.
+    /// Members of which the first is down, which it takes [`REPEATS`] more asks to
+    /// give up on, and the second behind until it was asked so many times.
     #[derive(Debug)]
     struct Behind {
         until: usize,
@@ -633,16 +634,18 @@ mod tests {
         let told = begun(&Shard::first(), 5);
         assert_eq!(
             Behind::begins(3, told.clone()),
-            (Some(told.clone()), vec![1, 2, 3, 4, 2, 2], 2),
+            (Some(told.clone()), vec![1, 2, 3, 4, 1, 1, 1, 2, 2], 2),
             "with another down it takes this one"
         );
         let tries = usize::from(CATCHES_UP);
         let (agreed, asked, pauses) = Behind::begins(tries + 2, told);
-        assert_eq!((agreed, asked.len()), (None, 4 + tries), "not for good");
+        let repeats = usize::from(REPEATS);
+        let asks = 4 + repeats + tries;
+        assert_eq!((agreed, asked.len()), (None, asks), "not for good");
         assert_eq!(pauses, u32::from(CATCHES_UP));
         assert_eq!(
             Behind::begins(2, Reply::NoReplica),
-            (None, vec![1, 2, 3, 4], 0),
+            (None, vec![1, 2, 3, 4, 1, 1, 1], 0),
             "where none keeps the shard there is nothing to wait for"
         );
     }
