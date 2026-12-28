@@ -144,6 +144,9 @@ mod tests {
         told.machine()
     }
 
+    //= docs/apps.md#publish-from-a-machine-of-your-own
+    //# It reads them from the checkout that it runs in, or takes them from
+    //# `--repository <name>` and `--branch <name>`.
     #[test]
     fn a_machine_says_what_it_built_or_the_checkout_does() {
         let work = |line: &str, right| {

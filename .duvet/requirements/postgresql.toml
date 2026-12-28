@@ -1,0 +1,86 @@
+# What docs/postgresql.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/postgresql.md#say-who-may-connect"
+quote = "a text that your key signed, for one database and for a time"
+
+[[spec]]
+target = "docs/postgresql.md#say-who-may-connect"
+quote = "Only post-quantum keys are taken."
+
+[[spec]]
+target = "docs/postgresql.md#say-who-may-connect"
+quote = "What was not granted fails with `42501`."
+
+[[spec]]
+target = "docs/postgresql.md#say-who-may-connect"
+quote = "Hidden tables and columns are missing from `pg_catalog` too."
+
+[[spec]]
+target = "docs/postgresql.md#say-who-may-connect"
+quote = "Passes are taken over TLS or from the same machine only."
+
+[[spec]]
+target = "docs/postgresql.md#say-who-may-connect"
+quote = "so a renewed one needs no restart"
+
+[[spec]]
+target = "docs/postgresql.md#transactions"
+quote = "One that lost to another fails with `40001`"
+
+[[spec]]
+target = "docs/postgresql.md#transactions"
+quote = "A `READ ONLY` transaction reads one moment, and does not fail because of other writes."
+
+[[spec]]
+target = "docs/postgresql.md#transactions"
+quote = "If permissions change while someone other than a writer has one open, it fails with `40001`."
+
+[[spec]]
+target = "docs/postgresql.md#transactions"
+quote = "`CREATE TABLE`, `CREATE INDEX` and other declarations can be part of a transaction, and roll back with it."
+
+[[spec]]
+target = "docs/postgresql.md#transactions"
+quote = "`ALTER TABLE` takes several changes separated by commas, all or none."
+
+[[spec]]
+target = "docs/postgresql.md#types-and-functions"
+quote = "Such a column cannot be `UNIQUE`."
+
+[[spec]]
+target = "docs/postgresql.md#time"
+quote = "`SET TimeZone = 'Asia/Tokyo'` changes how a connection shows and reads `timestamptz`."
+
+[[spec]]
+target = "docs/postgresql.md#locks"
+quote = "hold across all nodes"
+
+[[spec]]
+target = "docs/postgresql.md#locks"
+quote = "A connection whose node dies or is cut off loses its locks 20 seconds later at most."
+
+[[spec]]
+target = "docs/postgresql.md#locks"
+quote = "a transaction that it began while it held a lock is not committed"
+
+[[spec]]
+target = "docs/postgresql.md#locks"
+quote = "`lock_timeout` bounds the wait."
+
+[[spec]]
+target = "docs/postgresql.md#locks"
+quote = "one of them is told `40P01`"
+
+[[spec]]
+target = "docs/postgresql.md#copy"
+quote = "All rows that a `COPY` brings are added, or none."
+
+[[spec]]
+target = "docs/postgresql.md#copy"
+quote = "The error for a bad row names its line and column."
+
+[[spec]]
+target = "docs/postgresql.md#copy"
+quote = "`src` and `dst` of an edge table are given as the primary keys of the rows at the ends."

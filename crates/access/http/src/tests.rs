@@ -518,6 +518,9 @@ async fn what_cannot_be_called_answers_why() {
     }
 }
 
+//= docs/protection.md#memory-for-requests
+//# **What the head of an HTTP request shows to be in vain is refused
+//# without its body**
 #[tokio::test]
 async fn a_body_that_would_be_read_in_vain_is_not_waited_for() {
     let apps = Arc::new(Echo::default());
@@ -720,6 +723,8 @@ async fn a_signed_update_calls_as_its_signer_and_is_delivered_once() {
     assert_ne!(theirs.delivery(), Some(delivery));
 }
 
+//= docs/apps.md#who-calls
+//# the app then sees who made it. Without one, the caller is nobody.
 #[tokio::test]
 async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
     use hyper::Method;

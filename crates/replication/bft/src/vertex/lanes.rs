@@ -785,6 +785,9 @@ mod tests {
         lanes.give(Laned::new(lane, given).until(Some(Time::new(until))));
     }
 
+    //= docs/protection.md#writes-that-wait-for-a-committee
+    //# **A write that expired as it waited is dropped**, and takes no room
+    //# in a block.
     #[test]
     fn what_waited_for_too_long_goes_with_no_block() {
         let mut lanes = Lanes::default();

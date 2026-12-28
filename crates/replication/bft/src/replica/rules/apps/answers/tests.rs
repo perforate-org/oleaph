@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardState;
@@ -6,7 +8,7 @@ use oleaph_storage::{
 };
 
 use super::super::super::fixture::{installed, seated, shop};
-use super::{Answers, MOST, Turn, WAITS, given, requests, statement};
+use super::{Answers, MOST, Turn, given, requests, statement};
 use crate::committee::Endorsement;
 use crate::fixture::{DOMAIN, Tick, committee, key, tick, vouchers};
 use crate::order::Order;
@@ -67,6 +69,8 @@ fn untold(id: OutcallId, why: Unanswered) -> Vec<u8> {
     told(&ledger).unwrap()
 }
 
+//= docs/apps.md#call-out-over-http
+//# the app gets the response that `f + 1` of them agree on
 #[test]
 fn an_app_is_told_what_one_more_than_the_faults_say_alike() {
     let (mut ledger, id) = asking();
@@ -120,12 +124,14 @@ fn an_app_is_told_at_once_when_no_answer_can_reach_enough() {
     assert_eq!(told(&ledger), Some(untold(id, Unanswered::Disagreed)));
 }
 
+//= docs/apps.md#call-out-over-http
+//# or `Disagreed` after 30 seconds
 #[test]
 fn an_app_waits_for_the_silent_only_so_long() {
     let (mut ledger, id) = asking();
     assert_eq!(ledger.errand(&committee()), None, "no one answered");
     let _first = answered(&mut ledger, 5, (1, 1), &ok(id, "42"));
-    let until = Deadline::from_millis(5).after(WAITS);
+    let until = Deadline::from_millis(5).after(Duration::from_secs(30));
     assert_eq!(ledger.errand(&committee()), Some(until));
     let _none = ledger.apply(&Tick::at(Time::at(until.before()), Vec::new()), &vouchers());
     assert_eq!(told(&ledger), None);
