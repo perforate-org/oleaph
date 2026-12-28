@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_bft::{Grounds, Listed, Vouchers};
+use oleaph_bft::{Entries, Grounds, Listed, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
@@ -89,16 +89,23 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         }
     }
 
-    async fn proof(&self, shard: ShardId, window: Window) -> Option<Grounds> {
+    async fn proven(
+        &self,
+        shard: ShardId,
+        windows: Vec<Window>,
+        shows: impl Fn(&Entries) -> bool + Send + Sync,
+    ) -> Option<(Grounds, Entries)> {
         let anchor = self.sitting(shard).await?;
-        let windows = [window];
-        let shows = |listed: &Listed| {
-            let entries = listed.entries(shard, anchor.vouchers(), &windows);
-            entries.is_ok_and(|entries| !entries.is_empty())
+        let entries = |listed: &Listed| {
+            let entries = listed.entries(shard, anchor.vouchers(), &windows).ok();
+            entries.filter(&shows)
         };
         let members = anchor.committee();
-        let listed = self.listed(shard, members, (windows.to_vec(), Deadline::ZERO), shows);
-        listed.await?.into_grounds()
+        let asked = (windows.clone(), Deadline::ZERO);
+        let listed = self.listed(shard, members, asked, |listed| entries(listed).is_some());
+        let listed = listed.await?;
+        let held = entries(&listed)?;
+        Some((listed.into_grounds()?, held))
     }
 
     async fn submit(
