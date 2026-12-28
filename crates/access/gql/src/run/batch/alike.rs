@@ -103,7 +103,7 @@ mod tests {
     use std::collections::HashSet;
     use std::hash::BuildHasher as _;
 
-    use super::Spread;
+    use super::{FACTOR, Spread};
 
     #[test]
     fn numbers_that_differ_in_any_bit_are_spread_apart() {
@@ -112,5 +112,13 @@ mod tests {
         assert_eq!(long.collect::<HashSet<_>>().len(), 64);
         let short = (0..32).map(|bit| spread.hash_one(1_u32.rotate_left(bit)));
         assert_eq!(short.collect::<HashSet<_>>().len(), 32);
+    }
+
+    #[test]
+    fn numbers_are_spread_apart_by_whatever_number_a_map_has() {
+        for own in [0, 1, FACTOR] {
+            let spread = (0..64_u64).map(|number| Spread(own).hash_one(number));
+            assert_eq!(spread.collect::<HashSet<_>>().len(), 64, "{own:x}");
+        }
     }
 }
