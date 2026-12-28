@@ -392,6 +392,8 @@ async fn a_handler_points_to_an_object_the_server_answers_with() {
     assert!(!denied.contains("_objects"), "{denied}");
 }
 
+//= docs/apps.md#files-from-oleaph-storage
+//# sends the best one that the browser reads
 #[tokio::test]
 async fn an_object_goes_in_the_smallest_form_the_browser_reads() {
     let apps = vouched(bearer(Access::Read)).await;
@@ -475,6 +477,9 @@ pub(super) fn left(edition: Option<Edition>, args: &[u8]) -> Option<Response> {
     }
 }
 
+//= docs/apps.md#files-from-oleaph-storage
+//# So a page that is open while a new version takes over still finds the
+//# scripts it loads later.
 #[tokio::test]
 async fn a_version_that_ran_before_still_has_its_files() {
     let apps = Arc::new(Echo::default());

@@ -1,0 +1,50 @@
+# What docs/storage.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/storage.md#oleaph-storage"
+quote = "an app can change it in the same transaction as the rest of its data"
+
+[[spec]]
+target = "docs/storage.md#oleaph-storage"
+quote = "The bodies of larger ones are cut into chunks of 1 MiB, which are stored separately"
+
+[[spec]]
+target = "docs/storage.md#where-chunks-are-stored-in-a-cft-space"
+quote = "The leader picks a code by the number of such nodes"
+
+[[spec]]
+target = "docs/storage.md#where-chunks-are-stored-in-a-cft-space"
+quote = "no more of them share a region or a data center than may be lost"
+
+[[spec]]
+target = "docs/storage.md#where-chunks-are-stored-in-a-cft-space"
+quote = "A write returns once enough pieces are on disk to make the chunk again after a minority of the shard's replicas is lost."
+
+[[spec]]
+target = "docs/storage.md#where-chunks-are-stored-in-a-cft-space"
+quote = "the replicas keep the chunk whole and the pieces are made later"
+
+[[spec]]
+target = "docs/storage.md#where-chunks-are-stored-in-a-cft-space"
+quote = "pieces move to their new places first, and the old ones are deleted once everyone holds theirs"
+
+[[spec]]
+target = "docs/storage.md#where-chunks-are-stored-in-a-cft-space"
+quote = "`dismiss <id>` gives up a node that is gone for good"
+
+[[spec]]
+target = "docs/storage.md#where-chunks-are-stored-in-a-bft-space"
+quote = "Each member then cuts its own piece, and deletes the whole chunk once all members have theirs."
+
+[[spec]]
+target = "docs/storage.md#where-chunks-are-stored-in-a-bft-space"
+quote = "While a member is down, the whole chunks stay."
+
+[[spec]]
+target = "docs/storage.md#audits"
+quote = "Nodes check that the others still have their pieces."
+
+[[spec]]
+target = "docs/storage.md#audits"
+quote = "A piece that could not be shown twice, a day or more apart, counts as failing."

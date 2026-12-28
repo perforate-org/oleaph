@@ -366,6 +366,8 @@ module tenures {
   //= docs/bft.md#read-and-write
   //# It starts from the first committee in the charter, and follows the changes
   //# that each committee signed over to the next.
+  //= docs/architecture.md#consensus
+  //# Vote keys change every epoch and the old ones are deleted.
   /// Nobody is ever shown that an epoch ended with a change its committee
   /// did not make: neither one it consented to, nor (`Map()`) any other.
   val oneLine: bool = epochs.forall(e =>

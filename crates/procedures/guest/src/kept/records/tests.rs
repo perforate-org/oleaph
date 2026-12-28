@@ -33,6 +33,8 @@ fn keys(db: &TestDb) -> usize {
         .len()
 }
 
+//= docs/app-data.md#journal
+//# A number is never used again
 #[test]
 fn a_journal_numbers_what_it_is_given() {
     let mut db = TestDb::new();
@@ -118,6 +120,9 @@ fn the_page_is_found_that_a_record_begins_in() {
     });
 }
 
+//= docs/app-data.md#journal
+//# It keeps every record, or the last `maxLength` (`max_len`), or each for
+//# `maxAge` milliseconds
 #[test]
 fn a_journal_keeps_as_many_as_it_is_told() {
     let mut db = TestDb::new();
@@ -154,6 +159,9 @@ fn a_journal_told_to_keep_less_shrinks_as_it_is_written() {
     assert!(keys(&db) <= 4, "{}", keys(&db));
 }
 
+//= docs/app-data.md#journal
+//# It keeps every record, or the last `maxLength` (`max_len`), or each for
+//# `maxAge` milliseconds
 #[test]
 fn a_journal_keeps_each_as_long_as_it_is_told() {
     let mut db = TestDb::new();
@@ -192,6 +200,8 @@ fn a_journal_told_an_age_later_lets_go_of_what_is_older() {
     assert!(keys(&db) <= 4, "{}", keys(&db));
 }
 
+//= docs/app-data.md#queue
+//# Values leave in the order they came.
 #[test]
 fn a_queue_gives_back_in_order() {
     let mut db = TestDb::new();
