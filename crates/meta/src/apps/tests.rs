@@ -378,6 +378,8 @@ fn each_shard_reports_in_place_of_before_and_spaces_sum_their_shards() {
     assert_eq!(left.spent(SpaceId::new(3)).count(), 1, "3 is left");
 }
 
+//= docs/apps.md#limits
+//# what one app stores, and burns a day
 #[test]
 fn an_app_over_its_limits_is_curbed_until_its_day_is_over() {
     let mut kv = KvState::default();

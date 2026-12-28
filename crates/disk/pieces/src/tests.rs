@@ -181,6 +181,8 @@ fn what_is_no_piece_counts_for_nothing() {
 }
 
 proptest! {
+    //= docs/storage.md#where-chunks-are-stored-in-a-cft-space
+    //# The leader picks a code by the number of such nodes
     #[test]
     fn a_chunk_outlasts_the_loss_of_its_spare_pieces(
         chunk in prop::collection::vec(any::<u8>(), 1..20_000),

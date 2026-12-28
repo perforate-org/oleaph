@@ -13,10 +13,9 @@ use oleaph_client::{Client, Error};
 use oleaph_consensus::Replicated as _;
 use oleaph_lenticel::{Courier, DaemonName, OleaphMailbox, Outbox, Round, Told};
 use oleaph_net::{Near, Replica, Wall};
-use oleaph_shard::{ShardId, SpaceId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{AnyMedium, Deadline, KvStateOn, MailId, OutcallId, Outcalled, Sent};
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 
 use super::{EVERY, hand};
 
@@ -30,19 +29,10 @@ type Mails = BTreeSet<OutcallId>;
 #[derive(Debug, Default)]
 pub(super) struct Couriers(BTreeMap<(ShardId, DaemonName), Carrying>);
 
-/// A courier's task, which stops when this is dropped.
+/// A courier at work, which stops after its round once this is dropped: it
+/// hears no more of the mails its shard awaits answers to.
 #[derive(Debug)]
-struct Carrying {
-    task: JoinHandle<()>,
-    /// The mails its shard awaits answers to.
-    mails: watch::Sender<Mails>,
-}
-
-impl Drop for Carrying {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
+struct Carrying(watch::Sender<Mails>);
 
 impl Couriers {
     /// Has a courier carry the mails of each shard of `led` to each daemon
@@ -81,6 +71,20 @@ fn mails(kv: &KvStateOn<AnyMedium>) -> BTreeMap<DaemonName, Mails> {
     asked
 }
 
+/// Which of `mails`, each with the key its handler is at, the `shard` whose
+/// keys are `kv` awaits no answers to, though it would if anybody did.
+fn settled(
+    (shard, kv): (&Shard, &KvStateOn<AnyMedium>),
+    mails: &[(MailId, Vec<u8>)],
+) -> Vec<MailId> {
+    let numbered = |sent: &Sent| Some(sent.outcall().mail()?.posted()?.id());
+    let awaited = kv.outbox().filter_map(|(_, sent)| numbered(sent));
+    let awaited: BTreeSet<_> = awaited.collect();
+    let here = mails.iter().filter(|(_, home)| shard.keys().contains(home));
+    let ids = here.map(|(id, _)| *id);
+    ids.filter(|id| !awaited.contains(id)).collect()
+}
+
 impl Carrying {
     /// Starts carrying the mails of the shard of `replica` to `daemon`, whose
     /// mailbox `client` reaches.
@@ -94,18 +98,18 @@ impl Carrying {
         };
         let (mails, awaited) = watch::channel(Mails::new());
         let mailbox = OleaphMailbox::new(Arc::clone(&post.client), post.space(), daemon);
-        let task = tokio::spawn(carry(
+        let _detached = tokio::spawn(carry(
             Arc::clone(client),
             Courier::new(mailbox, post),
             awaited,
         ));
-        Self { task, mails }
+        Self(mails)
     }
 
     /// Tells the courier of the `mails` its shard awaits answers to, if they
     /// changed.
     fn awaits(&self, mails: Mails) {
-        let _changed = self.mails.send_if_modified(|known| {
+        let _changed = self.0.send_if_modified(|known| {
             let changed = *known != mails;
             *known = mails;
             changed
@@ -113,7 +117,8 @@ impl Carrying {
     }
 }
 
-/// Has `courier` carry the mails `awaited` tells of, for good.
+/// Has `courier` carry the mails that `awaited` tells of, until nobody tells
+/// more.
 async fn carry(
     client: Arc<Client<Near, Wall>>,
     mut courier: Courier<Client<Near, Wall>, Post>,
@@ -168,16 +173,9 @@ impl Outbox for Post {
     }
 
     async fn settled(&self, mails: &[(MailId, Vec<u8>)]) -> Result<Vec<MailId>, Error> {
-        let settled = self.replica.read(|reading| {
-            let outbox = reading.kv().outbox();
-            let awaited =
-                outbox.filter_map(|(_, sent)| Some(sent.outcall().mail()?.posted()?.id()));
-            let awaited: BTreeSet<_> = awaited.collect();
-            let held = reading.shard().keys();
-            let here = mails.iter().filter(|(_, home)| held.contains(home));
-            let ids = here.map(|(id, _)| *id);
-            ids.filter(|id| !awaited.contains(id)).collect()
-        });
+        let settled = self
+            .replica
+            .read(|reading| settled((reading.shard(), reading.kv()), mails));
         settled.await.map_err(|_| Error::Uncertain)
     }
 
@@ -189,7 +187,79 @@ impl Outbox for Post {
 
 #[cfg(test)]
 mod tests {
-    use super::{EVERY, SLOWEST, slower};
+    use super::*;
+
+    #[test]
+    #[cfg(feature = "wasm")]
+    fn a_shard_awaits_answers_to_the_mails_that_got_none() {
+        use oleaph_shard::{Epoch, ShardState};
+        use oleaph_storage::{
+            Call, Command, End, Install, KvState, Language, Outcome, Span, Sure as _, Unanswered,
+            Version, interpret_with,
+        };
+        /// An app whose procedure `mail` asks something of a daemon.
+        const SHOP: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../procedures/wasm/tests/guest.wasm"
+        ));
+
+        let wasm = Arc::new(oleaph_wasm::Wasm::new(oleaph_wasm::Limits::default()).unwrap());
+        let _already = interpret_with(Language::Wasm, wasm);
+        let mut kv = KvState::default();
+        let shop = Install::App {
+            app: "shop".parse().unwrap(),
+            body: SHOP.to_vec(),
+        };
+        let _installed = kv.apply(Version::new(1), Command::Install(shop)).sure();
+        for (version, daemon) in [(2, "bot"), (3, "clerk"), (4, "bot")] {
+            let args = [daemon, "/", ""].map(|arg| arg.as_bytes().to_vec());
+            let call = Call::app(
+                "shop".parse().unwrap(),
+                b"mail".to_vec(),
+                vec![b"a".to_vec()],
+                args.into(),
+            );
+            let asked = kv.apply(Version::new(version), Command::Call(call)).sure();
+            assert!(matches!(asked, Outcome::Called { .. }), "{asked:?}");
+        }
+        let of_clerk = OutcallId::new(Version::new(3), 0);
+        let given_up = Command::Outcalled(Outcalled::new(of_clerk, Err(Unanswered::GivenUp)));
+        let numbers = kv.outbox().map(|(_, sent)| {
+            let posted = sent.outcall().mail().unwrap().posted().unwrap();
+            (posted.id(), b"app/shop/a".to_vec())
+        });
+        let numbers: Vec<_> = numbers.collect();
+        let _answered = kv.apply(Version::new(5), given_up).sure();
+        let shard = Shard::whole(SpaceId::DEFAULT, ShardId::FIRST);
+        let state = ShardState::new(shard, kv).into_medium();
+        let of_bot = [2, 4].map(|version| OutcallId::new(Version::new(version), 0));
+        let expected = [
+            ("bot".parse().unwrap(), Mails::from(of_bot)),
+            ("clerk".parse().unwrap(), Mails::new()),
+        ];
+        assert_eq!(mails(state.kv()), BTreeMap::from(expected));
+
+        let (id, _) = numbers[1];
+        assert_eq!(settled((state.shard(), state.kv()), &numbers), [id]);
+        let span = Span::new("b", End::Unbounded).unwrap();
+        let other = Shard::new(SpaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO);
+        let elsewhere = settled((&other, state.kv()), &numbers);
+        assert_eq!(elsewhere, [], "another shard knows");
+    }
+
+    #[test]
+    fn a_courier_is_told_of_the_mails_once() {
+        let (telling, mut told) = watch::channel(Mails::new());
+        let carrying = Carrying(telling);
+        carrying.awaits(Mails::new());
+        assert!(!told.has_changed().unwrap(), "none still");
+        let one = Mails::from([OutcallId::new(oleaph_storage::Version::new(1), 0)]);
+        carrying.awaits(one.clone());
+        assert!(told.has_changed().unwrap());
+        assert_eq!(*told.borrow_and_update(), one);
+        carrying.awaits(one);
+        assert!(!told.has_changed().unwrap(), "the same");
+    }
 
     #[test]
     fn a_courier_looks_less_often_the_longer_nothing_comes() {

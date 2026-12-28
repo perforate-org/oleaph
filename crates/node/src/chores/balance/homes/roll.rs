@@ -118,6 +118,9 @@ mod tests {
         Roll::new(recorded, [1, 3, 5, 7].map(node).into(), now)
     }
 
+    //= docs/cluster.md#where-replicas-are
+    //# Once it has not answered for 30 minutes, the other nodes copy its
+    //# shards from the replicas that are left.
     #[test]
     fn a_node_is_lost_once_it_is_silent_for_long_or_drained() {
         let recorded = recorded();

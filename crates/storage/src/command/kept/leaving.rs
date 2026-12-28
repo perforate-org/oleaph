@@ -173,8 +173,8 @@ impl Leaving {
 
 /// Whether a call of `app` that asked for `asked` leaves each outcall on the
 /// shard that holds `keys`, its handler's first among them, if it runs on
-/// one: a call that does not runs again
-/// across shards, to leave it on the one that does.
+/// one: a call that does not runs again across shards, to leave it on the
+/// one that does.
 pub(crate) fn stays(app: &AppName, asked: &Asked, keys: Option<&Spans>) -> bool {
     let holds = |key: Vec<u8>| keys.is_none_or(|keys| keys.contains(&key));
     let mut sent = asked.outcalls().iter();
@@ -190,8 +190,11 @@ fn put_count(out: &mut Vec<u8>, count: usize) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::Leaving;
-    use crate::command::script::asked::{Published, Said};
+    use super::{Leaving, stays};
+    use crate::across::Deadline;
+    use crate::command::outcall::{Outcall, Recipient, Sent};
+    use crate::command::script::asked::{Asked, Published, Said};
+    use crate::span::{End, Span, Spans};
 
     #[test]
     fn a_part_that_leaves_nothing_says_so_in_a_byte() {
@@ -206,5 +209,24 @@ mod tests {
             ..Leaving::default()
         };
         assert_eq!(encoded(&left).first(), Some(&1));
+    }
+
+    #[test]
+    fn an_outcall_stays_where_its_handler_first_key_is() {
+        let shop = "shop".parse().unwrap();
+        let timer = Outcall::to(Recipient::Later(Deadline::ZERO), b"rang");
+        let timer = timer.with_prefixes(vec![b"m".to_vec()]);
+        let left = Leaving {
+            sent: vec![Sent::new("shop".parse().unwrap(), timer.clone())],
+            ..Leaving::default()
+        };
+        assert_eq!(left.outcalls().collect::<Vec<_>>(), [&timer]);
+
+        let mut asked = Asked::nothing();
+        asked.call_out(timer);
+        let from = |start: &str| Spans::from(Span::new(start, End::Unbounded).unwrap());
+        assert!(stays(&shop, &asked, None), "no shards");
+        assert!(stays(&shop, &asked, Some(&from("app/shop/m"))));
+        assert!(!stays(&shop, &asked, Some(&from("app/shop/n"))));
     }
 }

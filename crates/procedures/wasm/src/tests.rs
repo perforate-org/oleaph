@@ -125,6 +125,8 @@ fn replied(state: &mut KvState, (version, moment): (u64, u64), call: Call) -> Ve
     reply
 }
 
+//= docs/app-data.md#values-that-expire
+//# After that time the key holds nothing
 #[test]
 fn a_value_put_to_expire_lives_until_then() {
     let mut state = KvState::default();
@@ -148,6 +150,8 @@ fn told(state: &mut KvState, at: (u64, u64), call: Call) -> String {
     String::from_utf8(replied(state, at, call)).unwrap()
 }
 
+//= docs/app-data.md#set
+//# each post has a set of its own
 #[test]
 fn a_set_holds_each_thing_once_and_apart_for_each_key() {
     let mut state = KvState::default();
@@ -196,6 +200,9 @@ fn a_cell_holds_one_value_for_each_key() {
     assert_eq!(views(50, "a", ["-1", ""]), "None");
 }
 
+//= docs/app-data.md#map
+//# A map is sorted by its keys, so it also gives its two ends and clears a
+//# part of itself
 #[test]
 fn a_map_gives_its_ends_and_removes_a_range() {
     let ends = |args: &[&str]| told(&mut KvState::default(), (1, 0), call("ends", &[""], args));
@@ -384,6 +391,12 @@ fn an_app_reaches_keys_outside_its_area_as_its_space_grants() {
     );
 }
 
+//= docs/app-data.md#what-an-app-keeps
+//# Everything a call writes applies together, or not at all when it fails.
+//= docs/storage.md#oleaph-storage
+//# an app can change it in the same transaction as the rest of its data
+//= docs/apps.md#call-an-app-over-http
+//# `422` when it fails, in which case nothing is written
 #[test]
 fn a_failed_procedure_writes_nothing() {
     let mut state = KvState::default();
@@ -398,6 +411,8 @@ fn a_failed_procedure_writes_nothing() {
     );
 }
 
+//= docs/apps.md#call-an-app-over-http
+//# `key` is a prefix of the keys that the call may touch
 #[test]
 fn a_procedure_reaches_only_the_prefixes_it_declares() {
     assert_eq!(run("stray", &["k"], &[]), called(0, b"refused: undeclared"));
@@ -651,6 +666,8 @@ fn an_app_reads_the_format_from_before_and_writes_its_newest() {
     assert_eq!(held.as_deref(), Some(b"\xC1\x0212000".as_slice()));
 }
 
+//= docs/app-data.md#what-an-app-keeps
+//# both lay it out in the same bytes
 #[test]
 fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
     let stamina: oleaph_data::Map<String, i64> = oleaph_data::Map::named("stamina");
@@ -1245,6 +1262,8 @@ fn an_apps_calls_count_the_fuel_they_burn() {
     assert_eq!(stored, Some(0), "it wrote nothing");
 }
 
+//= docs/apps.md#limits
+//# what one app stores, and burns a day
 #[test]
 fn a_curbed_app_runs_only_what_its_curb_lets_it() {
     use oleaph_storage::{Abort, AppName, Curb, Install};

@@ -28,6 +28,8 @@ fn check(memory: &Memory, lines: &[(&str, &str)]) {
     }
 }
 
+//= docs/redis.md#redis-cluster
+//# For a key that another node leads it answers `MOVED <slot> <addr>`
 #[test]
 fn a_key_of_another_gateway_s_slot_is_moved() {
     // `foo` is in slot 12182, `bar` in 5061, `{b}...` in 3300.
