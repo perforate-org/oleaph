@@ -40,10 +40,10 @@ pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, rep
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
 pub(crate) use self::sitting::Sitting;
-pub(crate) use self::versions::{Approved, Publishing, Rollouts};
 pub use self::versions::{
     Commission, Delivered, Delivery, Enrolled, Finding, Pass, Report, Sighting,
 };
+pub(crate) use self::versions::{Publishing, Putting, Rollouts};
 
 mod answers;
 mod bodies;
@@ -445,7 +445,7 @@ impl Apps {
         &mut self,
         delivery: Delivery,
         by: (&Committee, Time),
-    ) -> Result<Option<Command>, Disallowed> {
+    ) -> Result<Option<(Command, Option<Putting>)>, Disallowed> {
         self.publishing.deliver(&mut self.bodies, delivery, by)
     }
 
@@ -524,12 +524,12 @@ impl Apps {
 
     /// Drops the bodies of no version of an app that `kv` keeps, ends the
     /// rollouts that `kv` ended, and counts the changes of the live versions,
-    /// as `approved` says for one that a controller approved.
-    pub(crate) fn installed(&mut self, kv: &FieldedState, approved: &Approved) {
+    /// of which `putting` made the last.
+    pub(crate) fn installed(&mut self, kv: &FieldedState, putting: Option<&Putting>) {
         self.rollouts.installed(kv);
         let versions: Vec<_> = kv.apps().flat_map(|(_, kept)| kept.all()).collect();
         self.bodies.clear_but(None, &versions);
-        self.publishing.installed(kv, approved);
+        self.publishing.installed(kv, putting);
     }
 
     /// The same, once what the apps of `tenant` are has changed: what writes

@@ -465,3 +465,7 @@ quote = "Pull requests are shown as in a `cft` space."
 [[spec]]
 target = "docs/apps.md#set-an-app-up-once"
 quote = "In a `bft` space its job says why that failed, if it did."
+
+[[spec]]
+target = "docs/apps.md#see-who-published-what"
+quote = "The shards of a `bft` space keep the last 32 themselves."

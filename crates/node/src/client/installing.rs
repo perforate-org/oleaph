@@ -176,8 +176,9 @@ impl<'a> Joined<'a> {
 
     /// Tells which versions `app` was given, when, and by whom.
     async fn history(&self, app: AppName) -> Result<String, NodeError> {
-        if self.client.assurance(self.id) != Some(Assurance::Cft) {
-            return Err(Unrecorded::Untold(self.name.clone()).into());
+        if self.client.assurance(self.id) == Some(Assurance::Bft) {
+            let told = Controller::new(&self.client).history(self.id, &app).await?;
+            return Ok(recounted(&app, &told));
         }
         let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
         let told = Outside::new(&nodes, &ask)

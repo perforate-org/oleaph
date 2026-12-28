@@ -31,11 +31,12 @@ use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
+use oleaph_changes::{Author, History};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Callers;
 use oleaph_jobs::{
-    Issuer, Publisher, PublisherId, Reach, Right, ServiceKey, Shown, Token, Vouched,
+    Issuer, Origin, Publisher, PublisherId, Reach, Right, ServiceKey, Shown, Token, Vouched,
 };
 use oleaph_storage::{
     AppName, BucketName, Command, Deadline, Debut, Digest, FieldedState, Install, Lacked, Manifest,
@@ -47,10 +48,13 @@ use crate::committee::Committee;
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
+mod chronicle;
 mod delivery;
 mod sightings;
 mod stand_ins;
 
+use self::chronicle::Chronicle;
+pub(crate) use self::chronicle::Putting;
 pub use self::delivery::{Commission, Delivered, Delivery, Pass};
 use self::delivery::{put_right, read_right, text};
 pub use self::sightings::Sighting;
@@ -104,13 +108,15 @@ struct Awaited {
     /// After how many changes of the live version it was meant to come.
     turn: u64,
     manifest: Manifest,
+    /// Where it comes from.
+    from: Origin,
     until: Time,
 }
 
 /// What the token of a commission lets its bringer do.
 enum Let {
     /// Bring this.
-    Version(Awaited),
+    Version(Box<Awaited>),
     /// Have this app go, which stands in for another one.
     Closing(AppName),
 }
@@ -120,27 +126,6 @@ enum Let {
 struct Standing {
     live: Digest,
     turn: u64,
-}
-
-/// What a controller approved by an install, if that is what it did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Approved(Option<(AppName, Digest, u64)>);
-
-impl Approved {
-    /// That of `install`.
-    pub(crate) fn of(install: &Install) -> Self {
-        Self(match install {
-            Install::Approval { app, digest, turn } => Some((app.clone(), *digest, *turn)),
-            Install::App { .. } | _ => None,
-        })
-    }
-
-    /// How often the live version of `app` has changed now that it is `live`,
-    /// if this says so.
-    fn turn(&self, app: &AppName, live: Digest) -> Option<u64> {
-        let (approved, digest, turn) = self.0.as_ref()?;
-        (approved == app && *digest == live).then(|| turn.saturating_add(1))
-    }
 }
 
 /// What a shard keeps to let jobs put versions of its apps.
@@ -153,6 +138,7 @@ pub(crate) struct Publishing {
     passes: BTreeMap<Pass, Awaited>,
     standings: BTreeMap<AppName, Standing>,
     stand_ins: StandIns,
+    chronicle: Chronicle,
 }
 
 impl Publishing {
@@ -165,6 +151,7 @@ impl Publishing {
             passes: BTreeMap::new(),
             standings: BTreeMap::new(),
             stand_ins: StandIns::new(),
+            chronicle: Chronicle::new(),
         }
     }
 
@@ -183,6 +170,7 @@ impl Publishing {
         let here = |app: &AppName| self.standings.contains_key(app);
         let there = |app: &AppName| other.standings.contains_key(app);
         self.stand_ins.join(&other.stand_ins, here, there);
+        self.chronicle.join(&other.chronicle);
     }
 
     /// Forgets what holds no more at `now`.
@@ -338,10 +326,16 @@ impl Publishing {
         self.standings.get(app).map_or(0, |standing| standing.turn)
     }
 
+    /// The newest changes of the versions of `app`.
+    pub(crate) fn history(&self, app: &AppName) -> History {
+        self.chronicle.of(app)
+    }
+
     /// Counts the changes that made the versions that `kv` keeps, one for
-    /// each app at most, or as `approved` says, and forgets the apps that went,
-    /// with their publishers.
-    pub(crate) fn installed(&mut self, kv: &FieldedState, approved: &Approved) {
+    /// each app at most, or as a controller approved by `putting`, notes that,
+    /// and forgets the apps that went, with their publishers.
+    pub(crate) fn installed(&mut self, kv: &FieldedState, putting: Option<&Putting>) {
+        self.chronicle.note(kv, putting);
         let mut standings = BTreeMap::new();
         for (app, kept) in kv.apps() {
             let live = kept.live();
@@ -350,7 +344,8 @@ impl Publishing {
                 Some(standing) => standing.turn.saturating_add(1),
                 None => 1,
             };
-            let turn = approved.turn(app, live).unwrap_or(counted);
+            let approved = putting.and_then(|putting| putting.turn(app, live));
+            let turn = approved.unwrap_or(counted);
             let _none = standings.insert(app.clone(), Standing { live, turn });
         }
         let before = std::mem::replace(&mut self.standings, standings);
@@ -421,9 +416,9 @@ impl Publishing {
     }
 
     /// Takes in `delivery` at `now`, and tells what the shard applies for it,
-    /// if it is the last of its steps: the version it puts in place. The
-    /// parts go to `bodies`, which begins to make the body once it has them
-    /// all.
+    /// if it is the last of its steps: the version it puts in place, and what
+    /// that does. The parts go to `bodies`, which begins to make the body once
+    /// it has them all.
     ///
     /// # Errors
     ///
@@ -434,14 +429,14 @@ impl Publishing {
         bodies: &mut Bodies,
         delivery: Delivery,
         (committee, now): (&Committee, Time),
-    ) -> Result<Option<Command>, Disallowed> {
+    ) -> Result<Option<(Command, Option<Putting>)>, Disallowed> {
         match delivery {
             Delivery::Token(commission) => {
                 let (pass, lets, until) = self.admitted(&commission, committee, now)?;
                 match lets {
                     Let::Version(awaited) => {
                         make_ready(bodies, &awaited.manifest, now)?;
-                        let _none = self.passes.insert(pass, awaited);
+                        let _none = self.passes.insert(pass, *awaited);
                     }
                     Let::Closing(name) => self.close(&name, now),
                 }
@@ -459,12 +454,14 @@ impl Publishing {
                 let app = self.app_for(awaited.publisher, awaited.right)?;
                 let stands = matches!(awaited.right, Right::PullRequest(_));
                 let assembly = self.assembly(awaited, app.clone(), now)?;
+                let by = Author::Publisher(awaited.publisher, awaited.from.clone());
+                let putting = Putting::of(&assembly, by, now);
                 let whole = bodies.read(Command::Install(assembly), now)?;
                 if stands {
                     self.stand_ins.put(app, now);
                 }
                 let _used = self.passes.remove(&pass);
-                Ok(Some(whole))
+                Ok(Some((whole, putting)))
             }
         }
     }
@@ -573,13 +570,14 @@ impl Publishing {
                 if matches!(right, Right::PullRequest(_)) {
                     self.has_room(&enrolled.app, &app, now)?;
                 }
-                Let::Version(Awaited {
+                Let::Version(Box::new(Awaited {
                     publisher: ask.publisher(),
                     right,
                     turn: ask.turn(),
                     manifest: manifest.clone(),
+                    from: Origin::of(&vouched),
                     until: now.after(LIFE),
-                })
+                }))
             }
         };
         let until = Time::new(vouched.until().saturating_mul(SECOND));
@@ -627,8 +625,8 @@ impl Publishing {
     }
 
     /// Writes the publishers, what the members saw, the tokens taken, the
-    /// passes, the standings and the stand-ins, each as a count and as many
-    /// entries.
+    /// passes, the standings, the stand-ins and the history, each as a count
+    /// and as many entries.
     ///
     /// # Errors
     ///
@@ -655,6 +653,7 @@ impl Publishing {
             put_right(out, awaited.right)?;
             out.extend_from_slice(&awaited.turn.to_le_bytes());
             awaited.manifest.encode(out).map_err(io::Error::other)?;
+            put_bytes(out, awaited.from.to_string().as_bytes())?;
             out.extend_from_slice(&awaited.until.get().to_le_bytes());
         }
         put_count(out, self.standings.len())?;
@@ -663,7 +662,8 @@ impl Publishing {
             standing.live.encode(out);
             out.extend_from_slice(&standing.turn.to_le_bytes());
         }
-        self.stand_ins.encode(out)
+        self.stand_ins.encode(out)?;
+        self.chronicle.encode(out)
     }
 
     /// Reads what [`Publishing::encode`] wrote off the front of `reader`.
@@ -699,6 +699,7 @@ impl Publishing {
                     right: read_right(reader)?,
                     turn: reader.read()?,
                     manifest: Manifest::decode(reader)?,
+                    from: text(reader)?.parse().map_err(|_| DecodeError::Invalid)?,
                     until: Time::new(reader.read()?),
                 };
                 Ok((pass, awaited))
@@ -710,6 +711,7 @@ impl Publishing {
                 Ok((app, Standing { live, turn }))
             })?,
             stand_ins: StandIns::decode(reader)?,
+            chronicle: Chronicle::decode(reader)?,
         })
     }
 }

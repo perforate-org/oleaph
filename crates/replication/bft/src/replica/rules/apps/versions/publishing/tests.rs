@@ -11,10 +11,11 @@ use aws_lc_rs::rsa::{KeyPair, KeySize};
 use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use oleaph_changes::Entry;
 use oleaph_crypto::{Algorithm, Principal, ResistantKey, SigningKey, Trust};
 use oleaph_jobs::{Ask, Contents, Grant, Machine, Service, Source, Trigger, Work};
 use oleaph_shard::ShardState;
-use oleaph_storage::{Editions, Packed};
+use oleaph_storage::{Edition, Editions, Packed};
 
 use super::super::super::super::fixture::{controlled, interpreting, prepared, shop};
 use super::*;
@@ -26,6 +27,7 @@ use crate::replica::ledger::{Ledger, Settled};
 
 use super::sightings::{FRESH, MOST};
 
+mod chronicle;
 mod stand_ins;
 
 /// When the tests begin, in seconds since 1970.

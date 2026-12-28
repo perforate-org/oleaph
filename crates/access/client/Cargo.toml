@@ -31,6 +31,7 @@ getrandom.workspace = true
 lara-graph.workspace = true
 leaph-gql.workspace = true
 oleaph-bft = { workspace = true, optional = true }
+oleaph-changes.workspace = true
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 oleaph-data.workspace = true

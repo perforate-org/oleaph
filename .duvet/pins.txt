@@ -509,6 +509,7 @@ ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a
 07bfc82798e1bd43 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_job_puts_a_candidate_that_a_controller_makes_live
 644788a9984d6d6f crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_key_counts_once_a_quorum_saw_it_lately
 240f71b884fa2336 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_shard_registers_only_whom_it_can_take_at_their_word
+ae6a669c3be6b3ba crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/chronicle.rs the_newest_changes_are_told_until_the_app_goes
 07ffb02a171dbf21 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/stand_ins.rs it_is_set_up_with_the_config_of_the_app_itself
 a4cd7a742533e392 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/stand_ins.rs none_comes_back_before_all_that_it_kept_went
 cf3c3477fdc1fe8e crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs a_version_goes_on_once_its_time_is_over_and_enough_members_say_so

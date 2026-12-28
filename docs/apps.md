@@ -411,7 +411,7 @@ anybody can propose a patch to that.
 ### See who published what
 
 `history <space> <app>` at the console, or `oleaph apps history <app>` as a controller, tells which
-versions a `cft` space's app was given, the newest first:
+versions an app was given, the newest first:
 
 ```text
 2026-12-27T22:34:00Z live 3fa85f64a1b2 publisher 8d5e… github https://token.actions.githubusercontent.com 1296269 octocat/shop branch:main 6dcb09b5… 1296 583231
@@ -428,6 +428,9 @@ commit, and the numbers of the run and of the account that started it. For a [ma
 key](#publish-from-a-machine-of-your-own) it is its principal in place of the service, and what it
 says of the repository, the branch and the commit. The last 100 are kept, until the app is
 uninstalled.
+
+The shards of a `bft` space keep the last 32 themselves. Only `oleaph apps history <app>` asks them,
+and tells what enough of their members agree on.
 
 ### Link a repository
 
@@ -520,7 +523,7 @@ A quantum computer could forge the signature of such a service, so `live` is for
 `callers classical`. `oleaph link` registers a repository with the right `candidate`, as a
 controller: name yourself with `--dir`.
 
-Pull requests are shown as in a `cft` space. The `history` of an app is for `cft` spaces only.
+Pull requests are shown as in a `cft` space.
 
 ## Give a new version to some people first
 

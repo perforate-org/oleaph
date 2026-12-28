@@ -9,6 +9,7 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use futures_util::future::join_all;
+use oleaph_changes::History;
 use oleaph_consensus::Tolerance;
 use oleaph_jobs::PublisherId;
 use oleaph_meta::{Assurance, Left, Standing};
@@ -275,6 +276,24 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             }
         }
         Ok(publishers)
+    }
+
+    /// The newest changes of the versions of `app` in `space`, as the shard
+    /// tells that knows of the most: one that came to be since may know of
+    /// fewer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Controller::publishers`].
+    pub async fn history(&self, space: SpaceId, app: &AppName) -> Result<History, Error> {
+        let mut most = History::default();
+        for reply in self.noted(space, &Publishing::History(app.clone())).await? {
+            let Reply::Noted(Noted::History(told)) = reply else {
+                return Err(Error::of(reply));
+            };
+            most = std::cmp::max_by_key(most, told, |told| told.iter().len());
+        }
+        Ok(most)
     }
 
     /// How often the live version of `app` has changed in `space`: as the shard
