@@ -228,7 +228,7 @@ fn in_order<T: Ord>(last: Option<&T>, next: &T) -> Result<(), DecodeError> {
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
-    use super::{Heard, MOST};
+    use super::Heard;
     use crate::command::outcall::daemon::{DaemonCall, DaemonTurn, Served};
     use crate::outcome::{Abort, Interpreted};
     use crate::span::{End, Span};
@@ -310,13 +310,15 @@ mod tests {
         assert_eq!(none, half);
     }
 
+    //= docs/daemons.md#calling-an-app
+    //# The replies of the calls that write may take 16 MiB for one message.
     #[test]
     fn a_turn_has_its_bytes() {
         let mut heard = Heard::default();
         let one = call("bot", (1, 1, 1), 1);
         let large = |bytes| Interpreted::Replied(vec![0; bytes]);
         let app = || "shop".parse().unwrap();
-        let ran = Served::new(one, app(), large(MOST - 1));
+        let ran = Served::new(one, app(), large((16 << 20) - 1));
         heard.served(ran, Version::new(1));
         let two = call("bot", (1, 1, 1), 2);
         assert_eq!(heard.admit(&two), Ok(None));

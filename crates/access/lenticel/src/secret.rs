@@ -93,6 +93,9 @@ mod tests {
     }
 
     /// Spaces let the daemon in by it: it must never change.
+    //= docs/daemons.md#apps-of-a-bft-space
+    //# Every
+    //# machine that runs the daemon signs as the same one
     #[test]
     fn a_daemon_signs_as_the_same_one_forever() {
         let first = "3begp-ee3g7-gcoga-wymxt-jcveg-ioysc-m2ja2-g7ppa-ford3-aurzw-zae";

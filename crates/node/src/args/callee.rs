@@ -66,6 +66,8 @@ impl fmt::Display for Callee {
 mod tests {
     use super::{BadCallee, Callee};
 
+    //= docs/daemons.md#calling-an-app
+    //# The address is `http://`, the app's name, then `.oleaph.internal`.
     #[test]
     fn an_app_is_at_a_host_of_its_own() {
         for (text, host) in [
