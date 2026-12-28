@@ -28,6 +28,7 @@ use oleaph_shard::ShardId;
 use tokio::sync::mpsc;
 
 use super::BftReplica;
+use super::backlog::{Backlog, Stay};
 use super::share::Room;
 
 /// How many messages wait for the replica before a stream waits too.
@@ -46,12 +47,11 @@ const AHEAD: usize = 8;
 /// A message for the replica, as the transport authenticated its sender.
 type Mail = (NodeId, Message);
 
-/// A message on its way to the replica, with the room it takes in its
-/// sender's share until the replica takes it in.
-type Waiting = (Mail, Room);
+/// A message on its way to the replica, with its stay in the backlog.
+type Waiting = (Mail, Stay);
 
-/// Messages that were checked together, as `T`, with the room they take.
-type Checked<T> = (T, Vec<Room>);
+/// Messages that were checked together, as `T`, with their stays.
+type Checked<T> = (T, Vec<Stay>);
 
 /// How many [`Checked`] were passed on that the replica is yet to take in.
 type Behind = Arc<AtomicUsize>;
@@ -62,6 +62,7 @@ type Behind = Arc<AtomicUsize>;
 #[derive(Debug)]
 pub(super) struct Inlet {
     queue: Option<mpsc::Sender<Waiting>>,
+    backlog: Arc<Backlog>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -73,17 +74,19 @@ impl Inlet {
     /// When a thread does not start.
     pub(super) fn open(shard: ShardId, replica: Arc<BftReplica>) -> io::Result<Self> {
         let checks = Arc::clone(&replica);
+        let hears = Arc::clone(&replica);
+        let backlog = Backlog::open(move |standing| hears.hears(standing));
         Self::taking(
-            shard,
+            (shard, Arc::new(backlog)),
             move |gathered| checks.foresee(gathered),
             move |foreseen| replica.receive_all(foreseen),
         )
     }
 
     /// Starts an inlet that has `check` check what it gathers, and hands
-    /// that on to `take`.
+    /// that on to `take`. What waits meanwhile is in `backlog`.
     fn taking<T: Send + 'static>(
-        shard: ShardId,
+        (shard, backlog): (ShardId, Arc<Backlog>),
         check: impl FnMut(Vec<Mail>) -> T + Send + 'static,
         take: impl Fn(Vec<T>) + Send + Sync + 'static,
     ) -> io::Result<Self> {
@@ -96,12 +99,15 @@ impl Inlet {
             take: Arc::clone(&take),
             passes,
             behind: Arc::clone(&behind),
+            backlog: Arc::clone(&backlog),
         };
         // Were the second not to start, the first would end with its queue.
-        let takes = named("bft").spawn(move || take_in(&*take, &checked, &behind))?;
+        let leaves = Arc::clone(&backlog);
+        let takes = named("bft").spawn(move || take_in(&*take, &checked, (&behind, &leaves)))?;
         let checks = named("bft-eye").spawn(move || look_over(check, waiting, &way))?;
         Ok(Self {
             queue: Some(queue),
+            backlog,
             threads: vec![checks, takes],
         })
     }
@@ -113,7 +119,9 @@ impl Inlet {
     pub(super) async fn send(&self, sender: NodeId, message: Message, room: Room) {
         if let Some(queue) = &self.queue {
             // A replica that panicked takes nothing more in.
-            let _queued = queue.send(((sender, message), room)).await;
+            let _queued = queue
+                .send(((sender, message), self.backlog.enter(room)))
+                .await;
         }
     }
 }
@@ -139,17 +147,18 @@ struct Way<T, F> {
     take: Arc<F>,
     passes: SyncSender<Checked<T>>,
     behind: Behind,
+    backlog: Arc<Backlog>,
 }
 
 impl<T, F: Fn(Vec<T>)> Way<T, F> {
     /// Has the replica take in `checked` before it returns, if it took in
     /// all that was passed on.
-    fn walk(&self, (one, rooms): Checked<T>) -> Result<(), SendError<Checked<T>>> {
+    fn walk(&self, (one, stays): Checked<T>) -> Result<(), SendError<Checked<T>>> {
         if self.behind.load(Ordering::Acquire) > 0 {
-            return self.pass((one, rooms));
+            return self.pass((one, stays));
         }
         (self.take)(vec![one]);
-        drop(rooms);
+        self.backlog.leave(stays);
         Ok(())
     }
 
@@ -172,8 +181,8 @@ fn look_over<T>(
         if waiting.blocking_recv_many(&mut gathered, GATHER) == 0 {
             return;
         }
-        let (mail, rooms): (Vec<Mail>, Vec<Room>) = gathered.into_iter().unzip();
-        let checked = (check(mail), rooms);
+        let (mail, stays): (Vec<Mail>, Vec<Stay>) = gathered.into_iter().unzip();
+        let checked = (check(mail), stays);
         let gone = if waiting.is_empty() {
             way.walk(checked)
         } else {
@@ -187,15 +196,22 @@ fn look_over<T>(
 }
 
 /// Hands `take` what was `checked` until no more comes, what came while it was
-/// busy all at once, and counts it off what the replica is `behind`.
-fn take_in<T>(take: impl Fn(Vec<T>), checked: &Receiver<Checked<T>>, behind: &Behind) {
+/// busy all at once, and counts it off what the replica is `behind` and off the
+/// `backlog`.
+fn take_in<T>(
+    take: impl Fn(Vec<T>),
+    checked: &Receiver<Checked<T>>,
+    (behind, backlog): (&Behind, &Backlog),
+) {
     while let Ok(first) = checked.recv() {
         let more = checked.try_iter();
-        let (all, rooms): (Vec<T>, Vec<Vec<Room>>) =
+        let (all, stays): (Vec<T>, Vec<Vec<Stay>>) =
             iter::once(first).chain(more).take(AHEAD).unzip();
         take(all);
-        let _before = behind.fetch_sub(rooms.len(), Ordering::AcqRel);
-        drop(rooms);
+        let count = stays.len();
+        // Before the other thread may find the replica took in all.
+        backlog.leave(stays.into_iter().flatten());
+        let _before = behind.fetch_sub(count, Ordering::AcqRel);
     }
 }
 
@@ -206,10 +222,16 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_bft::Epoch;
+    use oleaph_bft::dag::Standing;
     use parking_lot::Mutex;
 
     use super::super::share::Share;
     use super::*;
+
+    /// A shard, and that nothing waits for its replica yet.
+    fn alone() -> (ShardId, Arc<Backlog>) {
+        (ShardId::new(1), Arc::new(Backlog::open(drop)))
+    }
 
     /// Sends `mail` to `inlet`, with room of `share`.
     async fn post(inlet: &Inlet, share: &Share, (sender, message): Mail) {
@@ -226,7 +248,7 @@ mod tests {
             assert!(gathered.len() <= GATHER, "more than it checks at once");
             gathered
         };
-        let inlet = Inlet::taking(ShardId::new(1), check, move |checked: Vec<Vec<Mail>>| {
+        let inlet = Inlet::taking(alone(), check, move |checked: Vec<Vec<Mail>>| {
             assert!(!checked.is_empty(), "nothing checked");
             assert!(checked.len() <= AHEAD, "more than it takes at once");
             taken.send(checked.concat()).unwrap();
@@ -266,7 +288,7 @@ mod tests {
             gathered
         };
         // It takes in none until told to go on.
-        let inlet = Inlet::taking(ShardId::new(1), check, move |checked: Vec<Vec<Mail>>| {
+        let inlet = Inlet::taking(alone(), check, move |checked: Vec<Vec<Mail>>| {
             let _told = goes.lock().recv();
             taken.send(checked.concat()).unwrap();
         })
@@ -286,11 +308,33 @@ mod tests {
         assert_eq!(order, vec![mail(1), mail(2)]);
     }
 
+    #[test]
+    fn what_was_checked_waits_behind_what_was_passed_on() {
+        let (passes, waiting) = sync_channel(AHEAD);
+        let (taken, took) = std_mpsc::channel();
+        let (_, backlog) = alone();
+        let way = Way {
+            take: Arc::new(move |checked: Vec<u8>| taken.send(checked).unwrap()),
+            passes,
+            behind: Behind::default(),
+            backlog,
+        };
+        way.walk((1, Vec::new())).unwrap();
+        assert_eq!(took.try_recv(), Ok(vec![1]), "nothing is before it");
+        way.pass((2, Vec::new())).unwrap();
+        way.walk((3, Vec::new())).unwrap();
+        assert!(took.try_recv().is_err(), "it overtook the one before");
+        let order: Vec<u8> = waiting.try_iter().map(|(one, _)| one).collect();
+        assert_eq!(order, vec![2, 3]);
+    }
+
     #[tokio::test]
     async fn a_lone_message_wakes_no_other_thread() {
         let (taken, took) = std_mpsc::channel();
+        let (tell, told) = std_mpsc::channel();
+        let backlog = Backlog::open(move |standing| tell.send(standing).unwrap());
         let inlet = Inlet::taking(
-            ShardId::new(1),
+            (ShardId::new(1), Arc::new(backlog)),
             |_: Vec<Mail>| thread::current().id(),
             move |checked: Vec<ThreadId>| {
                 taken.send((checked, thread::current().id())).unwrap();
@@ -303,6 +347,8 @@ mod tests {
             post(&inlet, &share, mail).await;
             let (checked, taking) = took.recv_timeout(Duration::from_secs(10)).unwrap();
             assert_eq!(checked, vec![taking]);
+            let standing = told.recv_timeout(Duration::from_secs(10));
+            assert_eq!(standing, Ok(Standing::Abreast), "nothing else waits");
         }
     }
 }
