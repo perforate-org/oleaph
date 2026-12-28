@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use super::archive::{rewind, shard_past, tells};
 use super::{
@@ -896,6 +897,22 @@ fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
     }
 }
 
+/// Has the directory begin `step` once no step before it is still going on: a
+/// space is open where it came to a little before the shard that it left has
+/// erased it.
+fn sets_off(console: &mut Console, step: &str) {
+    let mut answer = String::new();
+    let has_begun = console.rounds_until("errand", |console| {
+        answer = console.ask(&format!("tenant 90 {step}"), 1);
+        answer == "ok"
+    });
+    assert!(has_begun, "{step}: {answer}");
+}
+
+/// How long the directory may take to have a restored shard erase what had left
+/// before, which it sees to about once a second.
+const CLEARS_IN: Duration = Duration::from_secs(120);
+
 #[test]
 fn spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs() {
     let [node, states] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -936,11 +953,16 @@ fn spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs() {
 
     // One is changed since, one leaves, and one comes.
     puts("shop", "pear");
-    assert_eq!(console.ask("tenant 90 move 2 92", 1), "ok");
-    assert_eq!(console.ask("tenant 90 move 3 91", 1), "ok");
+    sets_off(&mut console, "move 2 92");
+    sets_off(&mut console, "move 3 91");
     let since = listed(["s91 open", "s92 open", "s91 open"]);
     comes_to(&mut console, ("tenants 90", 3), &since);
     puts("game", "plum");
+    // The directory hears that s91 erased the one that left: otherwise s93 is
+    // told so with the rest that s91 was asked, and there is nothing to clear.
+    for chore in ["errand", "errand"] {
+        console.after(chore);
+    }
     let _until = shard_past(&mut console, &[archive], ("s91", &then));
     assert!(console.quit().is_empty(), "nothing more");
 
@@ -981,7 +1003,9 @@ fn spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs() {
     assert_eq!(shown, "s92 epoch 0 shared\ns93 epoch 0 shared");
     // The directory had it erase what it held of the one that left.
     let mut until = String::new();
-    let is_cleared = (0..SLOW_ROUNDS).any(|round| {
+    let began = Instant::now();
+    let mut looks = (0..).take_while(|_| began.elapsed() < CLEARS_IN);
+    let is_cleared = looks.any(|round| {
         until = shard_past(&mut later, &[archive], ("s90", &until));
         let to = states.path().join(format!("directory-{round}"));
         let (was_taken, said) = rewind(&[archive], &charters[0], (&until, &to), &[]);
@@ -990,7 +1014,7 @@ fn spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs() {
     });
     assert!(is_cleared, "s93 keeps what left before");
     // That can come back.
-    assert_eq!(later.ask("tenant 90 move 2 93", 1), "ok");
+    sets_off(&mut later, "move 2 93");
     let back = listed(["s93 open", "s93 open", "s93 lost"]);
     comes_to(&mut later, ("tenants 90", 3), &back);
     holds("game", "fig");
