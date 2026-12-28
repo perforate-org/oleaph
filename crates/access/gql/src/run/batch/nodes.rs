@@ -1,10 +1,10 @@
 //! Vertices that rows have in one place.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
 
 use oleaph_data::PropertyId;
-use oleaph_graph::GlobalVertexId;
+use oleaph_graph::{GlobalVertexId, Vgp};
 
 use super::alike::{Alike, Spread, picked};
 use crate::row::Held;
@@ -41,6 +41,11 @@ impl Nodes {
     /// That of each row.
     pub(super) fn each(&self) -> &[GlobalVertexId] {
         &self.each
+    }
+
+    /// The pages of the graph that they lie in.
+    pub(super) fn pages(&self) -> BTreeSet<Vgp> {
+        self.each.iter().map(|vertex| vertex.vgp()).collect()
     }
 
     /// That of the row at `row`.

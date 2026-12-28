@@ -200,11 +200,11 @@ mod tests {
     fn the_integers_of_each_group_are_told_apart_once() {
         let groups = Likeness::Equal.alike(&[Some(column([7, 7, 8, 7, 8].map(Value::Int64)))], 5);
         let numbers = [1, 2, 1, 1, 1];
-        for numbers in [
+        for held in [
             numbers.map(Value::Int32),
             numbers.map(|n| Value::Int64(n.into())),
         ] {
-            let (alike, of) = with_integers(&groups, &column(numbers)).unwrap();
+            let (alike, of) = with_integers(&groups, &column(held)).unwrap();
             assert_eq!(alike.groups, [0, 1, 2, 0, 2]);
             assert_eq!(alike.firsts, [0, 1, 2]);
             assert_eq!(of, [0, 0, 1]);
