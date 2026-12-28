@@ -86,7 +86,15 @@ enum Op {
     Split { at: Vec<u8>, right: ShardId },
     AddLearner(ShardId, NodeId, Peer),
     Promote(ShardId, NodeId),
+    Replace(ShardId, Moving),
     Remove(ShardId, NodeId),
+}
+
+/// The voter that leaves a shard, and the learner that votes in its place.
+#[derive(Debug, Clone, Copy)]
+struct Moving {
+    gone: NodeId,
+    by: NodeId,
 }
 
 /// Why an attempt did not settle a request.
@@ -513,10 +521,11 @@ impl Cluster {
     }
 
     /// Moves the replica of `shard` on `from` to `to`, a node already in
-    /// the cluster, the way an operator would: `to` joins the shard as a
-    /// learner, is promoted once it caught up, and `from` is taken out.
-    /// `from`'s replica stays behind, unused. `Rejected` when `to` is in
-    /// the shard's membership already, or the shard has no leader.
+    /// the cluster, the way the nodes themselves do: `to` joins the shard as
+    /// a learner, and votes in place of `from` once it caught up, in one
+    /// change. `from`'s replica stays behind until it hears that it was left
+    /// out ([`Cluster::inquire`]). `Rejected` when `to` is in the shard's
+    /// membership already, or the shard has no leader.
     pub async fn move_replica(&self, shard: ShardId, from: NodeId, to: NodeId) -> Outcome {
         let held = self
             .leader_replica(shard)
@@ -530,18 +539,37 @@ impl Cluster {
         if added != Outcome::Acked {
             return added;
         }
-        let promoted = SimRuntime::timeout(CATCH_UP_TIMEOUT, async {
+        let replace = Op::Replace(shard, Moving { gone: from, by: to });
+        let replaced = SimRuntime::timeout(CATCH_UP_TIMEOUT, async {
             loop {
-                match self.submit(Op::Promote(shard, to)).await {
+                match self.submit(replace.clone()).await {
                     Outcome::Rejected => SimRuntime::sleep(CATCH_UP_POLL).await,
                     other @ (Outcome::Acked | Outcome::Unknown) => return other,
                 }
             }
         });
-        match promoted.await.unwrap_or(Outcome::Rejected) {
-            Outcome::Acked => self.submit(Op::Remove(shard, from)).await,
-            other @ (Outcome::Rejected | Outcome::Unknown) => other,
+        replaced.await.unwrap_or(Outcome::Rejected)
+    }
+
+    /// Has every replica that is up ask whether its shard left it out, as a
+    /// node does for those it suspects: one that was drops its state, and
+    /// the others go on.
+    pub fn inquire(&self) {
+        let peers = self.members.keys().map(|id| (*id, peer(&member(*id))));
+        let peers: Vec<(NodeId, Peer)> = peers.collect();
+        for replica in self.up.values().flat_map(Store::replicas) {
+            replica.inquire(peers.clone());
         }
+    }
+
+    /// The nodes up whose replica of `shard` holds a state, members of the
+    /// shard or not.
+    #[must_use]
+    pub fn keepers_of(&self, shard: ShardId) -> BTreeSet<NodeId> {
+        let held = self
+            .replicas(shard)
+            .filter(|(_, replica)| replica.is_initialized());
+        held.map(|(id, _)| id).collect()
     }
 
     /// Takes `id` out of every shard that holds it, the meta shard among
@@ -759,6 +787,7 @@ impl Cluster {
             self.remove_strays().await;
             self.forget_outsiders()?;
             self.resolve().await;
+            self.inquire();
             if self.converged() && self.unlocked() {
                 return Ok(());
             }
@@ -1280,7 +1309,10 @@ impl Cluster {
     /// space. The simulated client splits in the default space.
     fn shard_of(&self, op: &Op) -> Option<ShardId> {
         let (space, key) = match op {
-            Op::AddLearner(shard, ..) | Op::Promote(shard, _) | Op::Remove(shard, _) => {
+            Op::AddLearner(shard, ..)
+            | Op::Promote(shard, _)
+            | Op::Replace(shard, _)
+            | Op::Remove(shard, _) => {
                 return Some(*shard);
             }
             Op::Write(space, batch) => (*space, batch.ops().first().map_or(&[][..], KvOp::key)),
@@ -1368,6 +1400,7 @@ impl Cluster {
             },
             Op::AddLearner(_, node, peer) => replica.add_learner(node, peer).await.map(drop),
             Op::Promote(_, node) => replica.promote(node).await.map(drop),
+            Op::Replace(_, Moving { gone, by }) => replica.replace(gone, by).await.map(drop),
             Op::Remove(_, node) => replica.remove(node).await.map(drop),
         };
         match result {

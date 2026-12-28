@@ -117,7 +117,7 @@ impl Clerk {
         });
         // It goes on to say things, which are to go somewhere.
         let _reading = std::thread::spawn(move || said.for_each(drop));
-        (clerk, principal.expect("it says who it is"))
+        (clerk, principal.unwrap())
     }
 }
 
@@ -138,12 +138,12 @@ fn a_daemon_answers_an_app_with_what_one_of_a_bft_space_says() {
     let joining = ["--peer", &peer, "--charter", &charter];
     let (_clerk, principal) = Clerk::start(ours, &joining, &["--serve"]);
     assert!(ledger(&["daemons", &format!("clerk={principal}")]), "in");
-    let answered = |console: &mut Console, space: &str, body: &str| {
+    let answered = |node: &mut Console, space: &str, body: &str| {
         let target = |rest: &str| format!("/{space}/shop/{rest}");
         let mail = target(&format!("mail?key=k&arg=clerk&arg=/count&arg={body}"));
-        let _asked = http_until(console, (&addr, "POST", &mail), "HTTP/1.1 200 ");
+        let _asked = http_until(node, (&addr, "POST", &mail), "HTTP/1.1 200 ");
         let mut taken = String::new();
-        let _came = console.rounds_until("send", |_| {
+        let _came = node.rounds_until("send", |_| {
             let got = http(&addr, "POST", &target("take?key=k"), "");
             taken = got.rsplit("\r\n").next().unwrap().to_owned();
             !taken.is_empty()
