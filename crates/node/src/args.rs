@@ -4,7 +4,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--bft-memory <MiB>] [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -310,6 +310,11 @@
 //! `<gguf>` (a Clef-Flash-class model) on a local port, once its bytes
 //! hash to `<sha256>`. The node starts it again whenever it stops, and
 //! stops it as the node stops. Unless given, the node judges no search.
+//!
+//! `--bft-memory` says how many MiB of memory the keys of the BFT shards of
+//! this node may take together: past that, the shard that takes the most
+//! writes some into files, those that changed lately last. Unless given,
+//! half the memory the node may use.
 //!
 //! `--awake` keeps a task that awaits a CFT replica's answer awake for
 //! up to that many microseconds, while no other task awaits one, before
@@ -812,7 +817,7 @@ pub struct Settings {
     peers: Vec<(NodeId, Peer)>,
     callers: Callers,
     founding: usize,
-    charters: Vec<PathBuf>,
+    seated: Seated,
     trusted: Vec<PathBuf>,
     ceilings: Ceilings,
     shown: Shown,
@@ -896,6 +901,34 @@ impl Callers {
                 let most = value("--connections-each")?;
                 let most = read("--connections-each", &most, |text| text.parse().ok())?;
                 self.each = Some(most);
+            }
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
+    }
+}
+
+/// The BFT shards a node is seated at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Seated {
+    /// The files of their charters.
+    charters: Vec<PathBuf>,
+    /// How many bytes of memory their keys may take together, if told.
+    memory: Option<NonZeroU64>,
+}
+
+impl Seated {
+    /// Notes the `value` of `option`, `--bft` or `--bft-memory`.
+    fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--bft" => self.charters.push(PathBuf::from(value("--bft")?)),
+            "--bft-memory" => {
+                let memory = value("--bft-memory")?;
+                self.memory = Some(read("--bft-memory", &memory, mib)?);
             }
             other => return Err(UsageError::Option(other.to_owned())),
         }
@@ -1058,7 +1091,7 @@ impl Settings {
     /// The charters of the BFT shards it holds a replica of.
     #[must_use]
     pub fn charters(&self) -> &[PathBuf] {
-        &self.charters
+        &self.seated.charters
     }
 
     /// How large a shard it leads grows before it splits it.
@@ -1125,6 +1158,13 @@ impl Settings {
     #[must_use]
     pub const fn judge(&self) -> Option<&Launch> {
         self.judge.as_ref()
+    }
+
+    /// How many bytes of memory the keys of its BFT shards may take
+    /// together, if it is told.
+    #[must_use]
+    pub const fn bft_memory(&self) -> Option<NonZeroU64> {
+        self.seated.memory
     }
 
     /// How a task that awaits a CFT replica's answer waits.
@@ -1277,7 +1317,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut peers = Vec::new();
     let mut callers = Callers::default();
     let mut founding = 0;
-    let mut charters = Vec::new();
+    let mut seated = Seated::default();
     let mut trusted = Vec::new();
     let mut ceilings = Ceilings::DEFAULT;
     let mut shown = Shown::default();
@@ -1302,7 +1342,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
             "--client" | "--guests" | "--connections-each" => callers.note(&arg, value)?,
             "--founding" => founding = read("--founding", &value("--founding")?, count)?,
-            "--bft" => charters.push(PathBuf::from(value("--bft")?)),
+            "--bft" | "--bft-memory" => seated.note(&arg, value)?,
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),
             "--split-above" | "--split-above-in-pages" | "--split-busier" => {
                 ceilings.note(&arg, value)?;
@@ -1352,7 +1392,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         peers,
         callers,
         founding,
-        charters,
+        seated,
         trusted,
         ceilings,
         shown,
@@ -1659,6 +1699,12 @@ fn read<T>(
 
 pub(crate) fn addr(text: &str) -> Option<SocketAddr> {
     text.parse().ok()
+}
+
+/// Some MiB, one at least, in bytes.
+fn mib(text: &str) -> Option<NonZeroU64> {
+    let mib: NonZeroU64 = text.parse().ok()?;
+    mib.checked_mul(NonZeroU64::new(1 << 20)?)
 }
 
 /// A ceiling: a positive number of bytes.

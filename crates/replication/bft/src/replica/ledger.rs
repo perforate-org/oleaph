@@ -24,6 +24,7 @@ use oleaph_storage::{
     End, Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Window,
 };
 
+pub use self::allowance::{Allowance, Share};
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
 use self::parting::part;
@@ -58,6 +59,7 @@ use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
+mod allowance;
 mod course;
 mod group;
 mod parting;
@@ -67,6 +69,11 @@ mod runs;
 mod settled;
 mod slack;
 mod tries;
+
+/// About how many bytes a key in memory takes beside what
+/// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
+/// part of the branches above that, and what is left free around both.
+const BESIDE_KEY: u64 = 128;
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order.
@@ -109,6 +116,8 @@ pub struct Ledger {
     /// Its space's name, if its charter gives it one.
     name: Option<Arc<str>>,
     keeping_in: KeysIn,
+    /// What its keys take of the memory its node allows.
+    share: Share,
     terms: Terms,
     commands: Commands,
     directing: Directing,
@@ -183,6 +192,7 @@ impl Ledger {
             trust: Trust::keys_only(),
             name: None,
             keeping_in: KeysIn::Memory,
+            share: Share::default(),
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
@@ -253,6 +263,14 @@ impl Ledger {
     #[must_use]
     pub fn keeping_in(self, keeping_in: KeysIn) -> Self {
         Self { keeping_in, ..self }
+    }
+
+    /// The same ledger, whose keys take `share` of its node's memory: while
+    /// the node's ledgers take more than it allows, the one that takes the
+    /// most writes keys into files, wherever it keeps the rest.
+    #[must_use]
+    pub fn within(self, share: Share) -> Self {
+        Self { share, ..self }
     }
 
     /// The same ledger, which applies a height in up to `hands` threads from
@@ -768,19 +786,34 @@ impl Ledger {
         self.state.shelved(shelved);
     }
 
-    /// The keys to write into files next, if it keeps them there and enough
-    /// changed since they last were.
+    /// The keys to write into files next, if it is due: it keeps them there
+    /// and enough changed since they last were, or it is to let some go from
+    /// its node's memory ([`Ledger::within`]).
     ///
     /// # Errors
     ///
     /// When a key cannot be read.
     pub(crate) fn gathering(&self) -> Result<Option<Gathering>, Fault> {
+        let is_due = self.share.owes(self.in_memory()) || self.is_slack()?;
+        Ok(is_due.then(|| self.state.gathering()).flatten())
+    }
+
+    /// Whether more changed than may wait for the files it keeps keys in.
+    fn is_slack(&self) -> Result<bool, Fault> {
         let KeysIn::Files(slack) = self.keeping_in else {
-            return Ok(None);
+            return Ok(false);
         };
         let held = self.state.kv().footprint()?;
-        let is_due = self.state.changed().bytes() > slack.of(held.bytes());
-        Ok(is_due.then(|| self.state.gathering()).flatten())
+        Ok(self.state.changed().bytes() > slack.of(held.bytes()))
+    }
+
+    /// About how many bytes the keys in memory take there, with what the
+    /// tree has of each. The rest of what it holds, which writing keys into
+    /// files makes no less, does not count.
+    fn in_memory(&self) -> u64 {
+        let keys = u64::try_from(self.state.waiting()).unwrap_or(u64::MAX);
+        let beside = keys.saturating_mul(BESIDE_KEY);
+        self.state.changed().bytes().saturating_add(beside)
     }
 
     /// Goes by the files `gathered` for the keys they took, unless the shard

@@ -202,6 +202,10 @@ impl<M: Gathers> Gathers for KvStateOn<M> {
         self.keys.changed()
     }
 
+    fn waiting(&self) -> usize {
+        self.keys.waiting()
+    }
+
     fn gathering(&self) -> Option<Gathering> {
         self.keys.gathering()
     }

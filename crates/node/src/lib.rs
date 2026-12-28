@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use oleaph_bft::{Directory as _, Listed};
+use oleaph_bft::{Allowance, Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_http::Views;
 use oleaph_meta::global::Listings;
@@ -1329,6 +1329,7 @@ async fn open(
         &hearers,
     ));
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
+    let allowance = charter::allowance(settings.bft_memory());
     let mut kin = BTreeMap::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
     if let Some(told) = told_of_room(settings.charters(), endpoint.cramped()) {
@@ -1336,7 +1337,8 @@ async fn open(
     }
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
-        let started = bft(path, settings, credentials.clone(), quic.clone(), &tidings).await?;
+        let within = (&tidings, &allowance);
+        let started = bft(path, settings, credentials.clone(), quic.clone(), within).await?;
         let _taken = replicas.insert(started.shard, started.replica)?;
         drop(kin.insert(started.shard, started.kin));
         chartered.extend(started.chartered);
@@ -1452,14 +1454,14 @@ struct Started {
 }
 
 /// Starts this node's replica of the BFT shard the charter at `path`
-/// names, reaching the committee through `quic`, and telling
-/// `tidings` what its heights did.
+/// names, reaching the committee through `quic`, telling `tidings` what its
+/// heights did, and keeping in memory what `allowance` allows.
 async fn bft(
     path: &Path,
     settings: &Settings,
     credentials: Credentials,
     quic: Quic,
-    tidings: &Tidings,
+    (tidings, allowance): (&Tidings, &Allowance),
 ) -> Result<Started, NodeError> {
     let charter = |error| oleaph_charter::Error::Charter {
         path: path.to_owned(),
@@ -1485,6 +1487,7 @@ async fn bft(
     };
     let seat = Seat::new(parsed, credentials).map_err(charter)?;
     let seat = seat.from(founding).trailing(trail);
+    let seat = seat.within(allowance.clone());
     let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
     Ok(Started {
         shard,
