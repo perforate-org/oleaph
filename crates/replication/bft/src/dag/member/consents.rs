@@ -288,10 +288,10 @@ impl Consent<'_> {
         self.annals.reshapes(self.config.node(), reshaping)
     }
 
-    /// The split of `shard`, as it is, the handover of its keys and the
+    /// Each split of `shard`, as it is, each handover of its keys and each
     /// shard to found beside it that a quorum of the committee endorsed in
-    /// the heights, if any, each with their signatures: what the registry,
-    /// or the directory, takes to record it.
+    /// the heights, with their signatures: what the registry, or the
+    /// directory, takes to record it.
     #[must_use]
     pub fn reshaped(&self, shard: &Shard) -> Vec<Consented> {
         let committee = self.config.vouchers().committee();

@@ -1134,9 +1134,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         Vec::new()
     }
 
-    /// The split of `shard`, which `standing` says where it stands, and
-    /// the handover of its keys that a quorum of its committee there
-    /// endorsed, each with their signatures, as one of its members tells:
+    /// The splits of `shard`, which `standing` says where it stands, the
+    /// handovers of its keys and the shards to found beside it that quorums
+    /// of its committee there endorsed, each with their signatures, as one
+    /// of its members tells:
     /// it asks one member after another until one tells any whose
     /// signatures check, and returns none when none does.
     #[cfg(feature = "bft")]
