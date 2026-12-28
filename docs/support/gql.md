@@ -146,7 +146,8 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `CREATE INDEX` and `DROP INDEX` | yes | `CREATE INDEX ages FOR (n:Person) ON (n.age)` `CREATE INDEX since FOR ()-[k:KNOWS]->() ON (k.since)` |
 | `CREATE CONSTRAINT … IS UNIQUE` | yes | `CREATE CONSTRAINT names FOR (n:Person) REQUIRE n.name IS UNIQUE` |
 | `GRANT` and `REVOKE` to read | yes | `GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC` |
-| `GRANT` to write | no | `GRANT CREATE ON GRAPH CURRENT_GRAPH NODES Person {name} TO PUBLIC` |
+| `GRANT` and `REVOKE` to write | yes | `GRANT CREATE ON GRAPH CURRENT_GRAPH NODES Person {name} TO PUBLIC` `GRANT UPDATE ON GRAPH CURRENT_GRAPH NODES Person {age} TO PUBLIC` `GRANT DELETE ON GRAPH CURRENT_GRAPH EDGES KNOWS TO PUBLIC` |
+| `GRANT` with a condition | yes | `GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person FOR (p:Person) WHERE p.name = MSG_CALLER() TO PUBLIC` |
 | `CREATE GRAPH` and `CREATE GRAPH TYPE` | no | `CREATE GRAPH g ANY` `CREATE GRAPH TYPE t { NODE Person }` |
 | `CREATE SCHEMA` | no | `CREATE SCHEMA /a` |
 | `SESSION SET` | no | `SESSION SET TIME ZONE 'UTC'` |
