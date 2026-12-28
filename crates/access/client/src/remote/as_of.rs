@@ -42,6 +42,7 @@ const START: u8 = 5;
 const WALK: u8 = 6;
 const COMMON: u8 = 7;
 const SWEEP: u8 = 8;
+const COUNT: u8 = 9;
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
@@ -72,6 +73,9 @@ pub enum Look {
     /// Of the entries of a span, the first of whose keys the shard holds: a
     /// [`Sight::Swept`].
     Sweep(Window),
+    /// Of how many vertices there are, all that the roster would list a page
+    /// after another: a [`Sight::Count`].
+    Count(Roster),
 }
 
 /// Hops one after another, from some vertices on.
@@ -230,6 +234,8 @@ pub enum Sight {
     Walked(Walked),
     /// The entries, and where the rest is.
     Swept(Swept),
+    /// How many vertices there are.
+    Count(u64),
 }
 
 impl Look {
@@ -267,6 +273,10 @@ impl Look {
                 out.push(SWEEP);
                 window.encode(out)?;
             }
+            Self::Count(roster) => {
+                out.push(COUNT);
+                roster.encode(out);
+            }
         }
         Ok(())
     }
@@ -281,6 +291,7 @@ impl Look {
             WALK => Ok(Self::Walk(Walk::decode(reader)?)),
             COMMON => Ok(Self::Common(Common::decode(reader)?)),
             SWEEP => Ok(Self::Sweep(Window::decode(reader)?)),
+            COUNT => Ok(Self::Count(Roster::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -319,6 +330,11 @@ impl Sight {
                 out.push(SWEEP);
                 swept.encode(out)
             }
+            Self::Count(count) => {
+                out.push(COUNT);
+                out.extend_from_slice(&count.to_le_bytes());
+                Ok(())
+            }
         }
     }
 
@@ -334,6 +350,7 @@ impl Sight {
             }),
             WALK => Ok(Self::Walked(Walked::decode(reader)?)),
             SWEEP => Ok(Self::Swept(Swept::decode(reader)?)),
+            COUNT => Ok(Self::Count(reader.read()?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
