@@ -31,6 +31,7 @@ of them cheat. Both kinds live in the same database, side by side.
 ## Quick start
 
 You need Rust, which `rustup` sets up as this repository asks. The first build takes a while.
+[Getting a node](docs/install.md) says what else there is.
 
 ```sh
 git clone https://github.com/perforate-org/oleaph
@@ -114,8 +115,9 @@ Oleaph DB is the base. The services keep their state in its spaces.
 
 ## Documentation
 
-- **Use it**: [cluster](docs/cluster.md) · [Redis](docs/redis.md) · [GQL and SQL](docs/queries.md)
-  · [tables](docs/tables.md) · [PostgreSQL](docs/postgresql.md) · [search](docs/search.md) ·
+- **Use it**: [getting a node](docs/install.md) · [cluster](docs/cluster.md) ·
+  [Redis](docs/redis.md) · [GQL and SQL](docs/queries.md) · [tables](docs/tables.md) ·
+  [PostgreSQL](docs/postgresql.md) · [search](docs/search.md) ·
   [AI assistants](docs/assistants.md) · [every command and option](docs/commands.md)
 - **Operate it**: [HTTPS](docs/https.md) · [backup and restore](docs/backup.md) ·
   [copies elsewhere](docs/copies.md) · [`bft` committees](docs/bft.md) ·

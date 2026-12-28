@@ -25,6 +25,7 @@ async fn main() -> ExitCode {
 async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
     let shown = match invocation {
         Invocation::Key(dir, purpose) => oleaph_node::key(&dir, purpose)?.to_string(),
+        Invocation::Version => format!("oleaph {}", env!("CARGO_PKG_VERSION")),
         Invocation::Vote(dir, seating) => oleaph_node::vote(&dir, seating)?.to_string(),
         Invocation::Caller(dir) => oleaph_node::caller(&dir)?.to_string(),
         Invocation::Pass(passing) => passing.sign()?,

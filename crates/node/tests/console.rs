@@ -80,6 +80,13 @@ fn key_prints_the_same_key_every_time() {
 }
 
 #[test]
+fn the_program_says_its_version() {
+    let (went, said) = once("--version", &[]);
+    assert!(went);
+    assert_eq!(said, concat!("oleaph ", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
 fn a_bad_command_line_fails_with_a_message() {
     let output = Command::new(OLEAPH).arg("serve").output().unwrap();
     assert!(!output.status.success(), "fails");
