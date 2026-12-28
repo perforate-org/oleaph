@@ -15,6 +15,7 @@ use self::steering::Steer;
 
 pub mod deploying;
 pub mod job;
+pub mod linking;
 pub mod publishing;
 pub(crate) mod settings;
 pub mod steering;
