@@ -10,6 +10,7 @@ In a command, `…` stands for the options that you already start the node with.
 
 | Page | About |
 | --- | --- |
+| [Getting a node](install.md) | downloading or building it, and which versions go together |
 | [Running a cluster](cluster.md) | nodes, the console, spaces, durability, clients |
 | [Redis clients](redis.md) | the commands, and what differs from Redis |
 | [GQL and SQL](queries.md) | querying the graph, indexes, permissions |
