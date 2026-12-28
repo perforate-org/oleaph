@@ -233,3 +233,46 @@ proptest! {
         prop_assert!(done.is_ok());
     }
 }
+
+#[test]
+fn a_cell_and_a_map_of_a_scope_change_their_formats_wherever_they_lie() {
+    let first = Cell::<u32>::named("open");
+    let waits = Scope::named("game").of("lobby").map::<u8, u32>("waits");
+    let mut db = TestDb::new();
+    let held = db.update(|update| {
+        let held = first.of("lobby").set(update, &3)?;
+        Ok::<_, Error>((held, update.put(&waits, &1, &4)?))
+    });
+    assert_eq!(held.unwrap(), (None, None));
+
+    let more = |seconds| u64::from(seconds) * 1000;
+    let open = first.change_for_good(2, more);
+    let waits = waits.change_for_good(3, more);
+    let read = |from: &TestDb| {
+        from.query(|query| {
+            let room = open.of("lobby").get(query)?;
+            Ok::<_, Error>((room, query.range(&waits, &.., 9)?))
+        })
+        .unwrap()
+    };
+    assert_eq!(read(&db), (Some(3000), vec![(1, 4000)]));
+    let was = db.update(|update| {
+        let _held = update.put(&waits, &2, &5)?;
+        open.of("lobby").set(update, &7)
+    });
+    assert_eq!(was.unwrap(), Some(3000));
+    assert_eq!(read(&db), (Some(7), vec![(1, 4000), (2, 5)]));
+
+    let settled = Cell::<u64>::named("open").settled(2);
+    let get = |cell: &Cell<u64>| db.query(|query| cell.get(query));
+    assert_eq!(get(&settled.of("lobby")).unwrap(), Some(7));
+    assert!(get(&Cell::named("open").of("lobby")).is_err());
+    let back = Cell::<u32>::named("shut")
+        .change(2, more, |ms| u32::try_from(ms / 1000).unwrap_or(u32::MAX))
+        .in_plot(&7_u8);
+    let kept = db.update(|update| {
+        let _held = back.set(update, &2000)?;
+        back.get(update)
+    });
+    assert_eq!(kept.unwrap(), Some(2000));
+}

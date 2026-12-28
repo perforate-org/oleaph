@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use oleaph_jobs::{Origin, Publisher};
 use oleaph_meta::{Author, Change, Enrolment, Entry, History, Publishers, Registry};
-use oleaph_net::Inbox;
-use oleaph_shard::{ShardId, SpaceId};
+use oleaph_net::Replica;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{Digest, Edition};
 use serde::Serialize;
 
@@ -94,11 +94,10 @@ impl From<&Entry> for Changed {
     }
 }
 
-/// The apps of `space` that the replica of the meta shard that `inbox` reaches
-/// knows, if there is one that knows the space.
-pub(super) fn seen(inbox: &Inbox, space: u64) -> Option<Apps> {
+/// The apps of `space`, as `meta`, a replica of the meta shard, knows them, if
+/// it knows the space.
+pub(super) fn seen(meta: &Replica, space: u64) -> Option<Apps> {
     let space = SpaceId::new(space.try_into().ok()?);
-    let meta = inbox.replica(ShardId::META)?;
     meta.read_local(|state| {
         let registry = Registry::read(state.kv()).ok()?;
         let mut spaces = registry.spaces();

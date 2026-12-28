@@ -90,6 +90,9 @@ A member that starts again first catches up with the others, which takes some se
 Until then it counts as one that failed: of four members, stop the next only once it caught up. Its
 `--metrics` page says `oleaph_committee_member_behind{shard="<id>"} 0` from then on.
 
+A member on a slower machine may fall behind under load as well. It then hands the writes it is given
+to the others, and the page says `1` until it caught up. If that lasts, move it to a faster machine.
+
 ## Change the committee
 
 1. A member runs `renew <shard>` in the console. Each member posts its next vote key, and the
@@ -179,7 +182,8 @@ same members only change their keys.
 Members of a shard that follows the registry look every ten seconds for one that stopped while the
 others kept up. They draw the successor from the standby nodes that meet the requirements, have a
 `listen` record and posted a vote key, endorse the change, and carry it out once a quorum agrees.
-The registry records the change. In the same way the members renew their keys when the key period
+The registry records the change. It completes even if up to `f` members stop or lie, as long as the
+others can reach each other in time. In the same way the members renew their keys when the key period
 ends. The registry's own committee is kept up like any other.
 
 - `replacements <shard>` shows who stopped (`stopped`) or lags (`lapsed`), and who would follow.
