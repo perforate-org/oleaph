@@ -275,8 +275,8 @@ mod tests {
         let has = [6, 7].map(|vgp| part.has(Vgp::new(vgp)));
         assert_eq!(has, [true, false]);
         let all = [&whole, halves.left(), halves.right()].map(|shard| {
-            let state = ShardState::new(shard.clone(), KvState::default());
-            Part::new((&state).into(), Deadline::from_millis(10)).holds_graph()
+            let held = ShardState::new(shard.clone(), KvState::default());
+            Part::new((&held).into(), Deadline::from_millis(10)).holds_graph()
         });
         assert_eq!(all, [true, false, false], "half a graph is not all of it");
     }

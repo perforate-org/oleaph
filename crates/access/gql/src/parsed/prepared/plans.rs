@@ -20,7 +20,7 @@ type Made<P> = (Catalog, Arc<P>);
 
 /// Plans of one text, the last one first.
 #[derive(Debug)]
-pub(super) struct Plans<P>(RwLock<Vec<Made<P>>>);
+pub(in crate::parsed) struct Plans<P>(RwLock<Vec<Made<P>>>);
 
 impl<P> Default for Plans<P> {
     fn default() -> Self {
@@ -30,7 +30,7 @@ impl<P> Default for Plans<P> {
 
 impl<P> Plans<P> {
     /// The plan by `catalog`, which `make` makes if there is none yet.
-    pub(super) fn by<E>(
+    pub(in crate::parsed) fn by<E>(
         &self,
         catalog: &Catalog,
         make: impl FnOnce() -> Result<P, E>,
@@ -44,7 +44,11 @@ impl<P> Plans<P> {
     }
 
     /// The last plan by `catalog` that `fits`, if there is one.
-    pub(super) fn find(&self, catalog: &Catalog, fits: impl Fn(&P) -> bool) -> Option<Arc<P>> {
+    pub(in crate::parsed) fn find(
+        &self,
+        catalog: &Catalog,
+        fits: impl Fn(&P) -> bool,
+    ) -> Option<Arc<P>> {
         let fits = |(of, plan): &&Made<P>| of == catalog && fits(plan);
         self.0
             .read()
@@ -55,7 +59,7 @@ impl<P> Plans<P> {
     }
 
     /// Keeps `plan`, which is by `catalog`.
-    pub(super) fn keep(&self, catalog: &Catalog, plan: &Arc<P>) {
+    pub(in crate::parsed) fn keep(&self, catalog: &Catalog, plan: &Arc<P>) {
         let first = (catalog.clone(), Arc::clone(plan));
         let mut kept = self.0.write().unwrap_or_else(PoisonError::into_inner);
         // One that somebody else made by now is there twice, until it is forgotten.

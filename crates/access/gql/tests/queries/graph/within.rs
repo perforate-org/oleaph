@@ -87,7 +87,7 @@ impl Within<'_> {
     }
 
     fn change(&mut self, piece: &Piece<'_>) -> Result<(), Failed> {
-        match piece.change(&self.catalog).map_err(Unfit::from)? {
+        match piece.change(&self.catalog)? {
             TableChange::Make(rows, table, _) => {
                 self.catalog = self.catalog.declare(rows, &table)?;
                 self.settle(rows, table.keys())
@@ -115,9 +115,24 @@ impl Within<'_> {
                 let (of, by) = numbered(&self.catalog, &of, &by);
                 self.index(&name, (of, &by), sharing)
             }
-            TableChange::Count(..)
+            TableChange::Show(name, view, instead) => {
+                self.catalog = self.catalog.show(&name, &view, instead)?;
+                Ok(())
+            }
+            TableChange::Unshow(name, ..) => {
+                self.catalog = self.catalog.unshow(&name)?;
+                Ok(())
+            }
+            TableChange::Enumerate(name, labels) => {
+                self.catalog = self.catalog.enumerate(&name, &labels)?;
+                Ok(())
+            }
+            TableChange::Relabel(_)
+            | TableChange::Unenumerate(..)
+            | TableChange::Count(..)
             | TableChange::Own(..)
             | TableChange::Restart(..)
+            | TableChange::Remark(..)
             | TableChange::Uncount(..)
             | TableChange::Narrow(..)
             | TableChange::Alter(..)

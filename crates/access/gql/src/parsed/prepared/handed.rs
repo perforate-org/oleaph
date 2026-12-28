@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::DecodeError;
 
-use super::kept::Kept;
 use crate::catalog::Catalog;
+use crate::parsed::kept::Kept;
 
 /// Those read last. Queries of one text come with the same bytes each time.
 static READ: Kept<Vec<u8>, Arc<Handed>> = Kept::new();

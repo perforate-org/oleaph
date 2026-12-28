@@ -32,7 +32,7 @@ const MOST: usize = 4096;
 /// What tells the lanes of a shard's commands apart.
 #[derive(Debug)]
 pub(super) enum Usher {
-    /// Nobody shares the shard: all wait together.
+    /// Nobody shares the shard: all clients send waits together.
     Alone,
     /// Spaces share it. These writers were lately found to be ones, at
     /// these times.
@@ -57,9 +57,6 @@ impl Usher {
         (gist, now): (&Gist, Time),
         good: impl FnOnce() -> bool,
     ) -> Lane {
-        let Self::Shared(known) = self else {
-            return Lane::Node;
-        };
         match **gist {
             Order::Change(_)
             | Order::Endorse(..)
@@ -78,6 +75,9 @@ impl Usher {
             | Order::Succeed(_)
             | Order::Carry(_) => {}
         }
+        let Self::Shared(known) = self else {
+            return Lane::Node;
+        };
         // One key signed all a batch holds: what it may write to first
         // answers for the rest.
         gist.leading()

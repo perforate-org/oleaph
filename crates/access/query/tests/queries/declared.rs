@@ -2,13 +2,16 @@
 //! to them, in either language, and what was there before is made to.
 
 mod altered;
+mod comments;
 mod conditions;
 mod earlier;
+mod enums;
 mod inline;
 mod keys;
 mod references;
 mod sequences;
 mod together;
+mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
 

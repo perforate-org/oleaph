@@ -6,8 +6,8 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 use crate::catalog::mark::Mark;
-use crate::parsed::handed::Handed;
 use crate::parsed::prepared::Prepared;
+use crate::parsed::prepared::handed::Handed;
 use crate::parsed::text::Text;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::given::Given;

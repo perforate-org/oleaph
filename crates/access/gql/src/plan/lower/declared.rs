@@ -13,7 +13,7 @@ use leaph_gql::ast::AggregateFunc;
 
 use crate::catalog::Catalog;
 use crate::catalog::index::End;
-use crate::catalog::table::told::{Said, Told};
+use crate::catalog::table::rows::told::{Said, Told};
 use crate::plan::expr::{Expr, Fold, Labels};
 use crate::plan::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 
