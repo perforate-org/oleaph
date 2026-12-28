@@ -57,6 +57,12 @@ struct Slip {
     until: u64,
 }
 
+impl Slip {
+    const fn holds_at(&self, now: u64) -> bool {
+        self.from <= now && now < self.until
+    }
+}
+
 /// Why a job may not put a version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -117,6 +123,12 @@ impl Admission {
             debut,
             body: *ask.contents().body(),
         })
+    }
+
+    /// Whether the token holds at `now`.
+    #[must_use]
+    pub fn holds_at(&self, now: SystemTime) -> bool {
+        self.token.holds_at(seconds(now))
     }
 
     /// The version it is of, that `consignment` brings.
@@ -322,15 +334,14 @@ pub(crate) fn redeem(
         Some(pass) if now < pass.until => {}
         Some(_) => return Ok(Due::Settled(Published::Expired)),
         None => {
-            let Slip { from, until, .. } = publication.token;
-            if now < from || until <= now {
+            if !publication.token.holds_at(now) {
                 return Ok(Due::Settled(Published::Expired));
             }
             sweep(txn, id, now)?;
             let holds = now.saturating_add(LIFE);
             let pass = Pass {
                 until: holds,
-                kept: until.max(holds),
+                kept: publication.token.until.max(holds),
                 stage: Stage::Open,
             };
             txn.put(key, pass.encode());

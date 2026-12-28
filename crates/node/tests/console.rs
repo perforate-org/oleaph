@@ -28,6 +28,8 @@ mod elsewhere;
 mod engine;
 #[path = "console/gql.rs"]
 mod gql;
+#[path = "console/doors/jobs.rs"]
+mod jobs;
 #[path = "console/lasting.rs"]
 mod lasting;
 #[path = "console/ledger.rs"]

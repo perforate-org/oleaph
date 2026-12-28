@@ -3,10 +3,11 @@
 use std::num::NonZeroU16;
 
 use oleaph_client::{Chunk, ChunkName};
+use oleaph_storage::BucketName;
 
 use crate::catalog::{Catalog, Refused, keys_of, next_key, past};
 use crate::entry::{Body, Entry};
-use crate::name::{BucketName, ObjectKey};
+use crate::name::ObjectKey;
 use crate::store::{PAGE, Store};
 
 /// What the buckets of a [`Catalog`] hold, whoever owns them: whoever runs

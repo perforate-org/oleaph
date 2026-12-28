@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::args::archival::{Archival, Place};
+use crate::args::installation::deploying::{Doing, Way};
 use crate::args::installation::{Inquiry, Installation};
 use crate::args::platform::Platform;
 use crate::args::seating::Seating;
@@ -694,7 +695,10 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
     };
     let built = read(common);
     assert_eq!(built.app().as_str(), "site", "app");
-    assert_eq!(built.joining().space().as_str(), "ledger", "space");
+    let Way::Joining(joining) = built.way() else {
+        panic!("it joins the cluster");
+    };
+    assert_eq!(joining.space().as_str(), "ledger", "space");
     assert_eq!(built.debut(), Debut::Live, "it is to run");
     assert_eq!(built.folder(), Path::new("dist/oleaph"), "a build's own");
     let tried = read(&format!("{common} --preview --from out"));
@@ -713,6 +717,67 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
         ),
     ] {
         assert_eq!(parse(args(bad)), Err(error), "{bad}");
+    }
+}
+
+#[test]
+fn a_ci_job_deploys_without_a_key() {
+    let id = "0123456789abcdef".repeat(2);
+    let job = |line: &str| {
+        let Ok(Invocation::Deploy(deploying)) = parse(args(line)) else {
+            panic!("parses: {line}");
+        };
+        let Way::Job(job) = deploying.way() else {
+            panic!("a job: {line}");
+        };
+        job.clone()
+    };
+    let common = format!("deploy site --publisher {id} --to");
+    let puts = job(&format!("{common} https://db.example/"));
+    assert_eq!(puts.node(), "https://db.example");
+    assert_eq!(puts.space(), &SpaceName::default_name());
+    assert_eq!(puts.publisher().to_string(), id);
+    assert_eq!(puts.doing(), Doing::Putting);
+    let tells = job(&format!(
+        "{common} http://127.0.0.1:80 --space games --audience"
+    ));
+    assert_eq!(tells.space().as_str(), "games");
+    assert_eq!(tells.doing(), Doing::Telling);
+    for here in ["http://localhost:1", "http://[::1]:1"] {
+        assert_eq!(job(&format!("{common} {here}")).node(), here);
+    }
+    for clear in [
+        "http://db.example",
+        "http://10.0.0.1",
+        "ftp://localhost",
+        "db.example",
+        "https://db.example/path",
+        "https://db.example/?a",
+    ] {
+        let line = format!("{common} {clear}");
+        let value = clear.to_owned();
+        let option = "--to";
+        assert_eq!(parse(args(&line)), Err(UsageError::Value { option, value }));
+    }
+    let to = "--to https://db.example";
+    for (bad, error) in [
+        (to.to_owned(), UsageError::Without("--to", "--publisher")),
+        (
+            format!("--publisher {id}"),
+            UsageError::Without("--publisher", "--to"),
+        ),
+        (
+            "--dir c --charter r --audience".to_owned(),
+            UsageError::Without("--audience", "--publisher"),
+        ),
+        (
+            format!("{to} --publisher {id} --dir c"),
+            UsageError::Both("--publisher", "--dir"),
+        ),
+        ("--to".to_owned(), UsageError::Missing("--to")),
+        ("--publisher".to_owned(), UsageError::Missing("--publisher")),
+    ] {
+        assert_eq!(parse(args(&format!("deploy site {bad}"))), Err(error));
     }
 }
 

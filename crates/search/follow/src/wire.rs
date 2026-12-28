@@ -4,6 +4,7 @@ pub(crate) mod address;
 pub(crate) mod change;
 pub(crate) mod log;
 
+use std::fmt::Display;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,14 +12,14 @@ use std::time::{Duration, SystemTime};
 
 use bytes::BytesMut;
 use fallible_iterator::FallibleIterator as _;
+use oleaph_fetch::Authorities;
 use postgres_protocol::authentication::md5_hash;
 use postgres_protocol::authentication::sasl::{ChannelBinding, SCRAM_SHA_256, ScramSha256};
 use postgres_protocol::message::backend::{
     AuthenticationSaslBody, DataRowBody, ErrorFields, Header, Message,
 };
 use postgres_protocol::message::frontend;
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -329,8 +330,8 @@ async fn reach(address: &Address) -> Result<Box<dyn Stream>, Trouble> {
             "the database speaks no TLS; sslmode=disable goes without".to_owned(),
         ));
     }
-    let roots = root.as_deref().map(certificates).transpose()?;
-    let tls = oleaph_fetch::tls_trusting(roots.unwrap_or_default())?;
+    let trusted = root.as_deref().map(authorities).transpose()?;
+    let tls = trusted.unwrap_or_default().tls()?;
     let name = ServerName::try_from(address.host().to_owned())
         .map_err(|error| Trouble::Unfit(error.to_string()))?;
     let stream = TlsConnector::from(Arc::new(tls))
@@ -366,12 +367,13 @@ fn begins(inbound: &mut BytesMut) -> io::Result<Option<Begins>> {
     Ok(Some(Begins::Both))
 }
 
-/// The certificates in the file `path`.
-fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, Trouble> {
-    let unread = |error| Trouble::Unfit(format!("{}: {error}", path.display()));
-    CertificateDer::pem_file_iter(path)
-        .and_then(Iterator::collect)
-        .map_err(unread)
+/// The authorities that are trusted besides those of the web: those of the
+/// file at `path`.
+fn authorities(path: &Path) -> Result<Authorities, Trouble> {
+    let unread = |error: &dyn Display| Trouble::Unfit(format!("{}: {error}", path.display()));
+    let pem = std::fs::read(path).map_err(|error| unread(&error))?;
+    let known = Authorities::default().and(&pem);
+    known.map_err(|error| unread(&error))
 }
 
 fn values(row: &DataRowBody) -> io::Result<Vec<Option<String>>> {

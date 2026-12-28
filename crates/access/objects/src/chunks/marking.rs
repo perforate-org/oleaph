@@ -14,10 +14,10 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_client::{ChunkName, Shards};
 use oleaph_shard::SpaceId;
+use oleaph_storage::BucketName;
 
 use crate::catalog::{Catalog, Refused, keys_of, uploads_of};
 use crate::entry::{Body, Entry, Moment};
-use crate::name::BucketName;
 use crate::store::Store;
 use crate::store::keys::Keys;
 use crate::upload::UploadId;

@@ -14,11 +14,11 @@ use std::io;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_storage::OBJECTS;
+use oleaph_storage::{BucketName, OBJECTS};
 
 use crate::catalog::{COPIED, Catalog, PLACES, Refused, copied_of, next_key, past, places_of};
 use crate::entry::Moment;
-use crate::name::{BucketName, PlaceName};
+use crate::name::PlaceName;
 use crate::store::{PAGE, Put, Store, When};
 
 /// The byte a [`Copied`]'s encoding starts with: the version of its format.
@@ -227,7 +227,8 @@ pub fn standings<E>(
         let name = under.split(|byte| *byte == b'/').next().unwrap_or(under);
         let rest = under.strip_prefix(name).unwrap_or_default();
         let whole = past(&[OBJECTS, name, b"/"].concat());
-        let Ok(bucket) = BucketName::of_bytes(name) else {
+        let name = std::str::from_utf8(name).ok();
+        let Some(bucket) = name.and_then(|name| name.parse::<BucketName>().ok()) else {
             from = whole;
             continue;
         };
