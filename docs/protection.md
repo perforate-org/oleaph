@@ -33,6 +33,8 @@ share 512 MiB for that; change it with `--unanswered <MiB>`.
   of 4 KiB a second. One that comes more slowly than that is given up, with `408` over HTTP.
 - **What the head of an HTTP request shows to be in vain is refused without its body**: one that says
   it is too long, one to a space that is not there, and one whose signature expired.
+- **A client that is refused while it is still sending** may go on for up to 30 seconds, of which the
+  node keeps nothing, so that it gets to read the answer.
 
 ## Around the node
 
