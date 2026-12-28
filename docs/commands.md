@@ -13,6 +13,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph apps` | installs and changes [apps](apps.md#install-an-app) from another machine |
 | `oleaph deploy` | puts [an app and its files](apps.md#deploy-a-site) in place |
 | `oleaph link <app>` | has [the CI jobs of a repository](apps.md#link-a-repository) deploy an app from then on |
+| `oleaph radicle <app>` | puts what [a Radicle node's CI broker](apps.md#publish-from-radicle) tells of in place |
 | `oleaph daemon` | runs [a program that stays up](daemons.md) |
 | `oleaph redis` | serves a space to [Redis clients](redis.md) from outside the nodes |
 | `oleaph pass <dir> <database>` | signs a password for [PostgreSQL clients](postgresql.md#say-who-may-connect) |
