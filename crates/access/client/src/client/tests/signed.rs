@@ -232,6 +232,8 @@ fn members_that_differ_on_a_write_leave_it_to_the_next() {
     assert_eq!(client.reach.calls(), [3, 4], "nor another");
 }
 
+//= docs/bft.md#read-and-write
+//# When a member stops, the writes it held go to another
 #[test]
 fn a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then() {
     let committed = Outcome::Committed(Version::new(5));
@@ -343,6 +345,9 @@ fn statuses_that_do_not_match_the_batch_are_asked_after() {
     );
 }
 
+//= docs/bft.md#read-and-write
+//# hands it to `f + 1` members, so that no single one can change it or make up
+//# the answer
 #[test]
 fn a_member_cannot_lie_about_a_write() {
     let committed = Outcome::Committed(Version::new(5));
