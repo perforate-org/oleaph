@@ -18,6 +18,7 @@ import * as sharedHost from "oleaph:db/shared@0.1.0";
 import { type Bounds, type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
 import { Reader, Writer } from "@oleaph/data/wire";
 import { hosted } from "./build.ts";
+import { items } from "./items.ts";
 import { asking } from "./refused.ts";
 import type { Said } from "./socket.ts";
 import { handled, type Message, type Request, type Timer } from "./outcalls.ts";
@@ -104,9 +105,7 @@ export function put<K, V>(map: Placed<K, V>, key: K, value: V, { expiresIn }: Pu
 export function getMany<K, V>(map: Placed<K, V>, keys: Iterable<K>): Array<V | undefined> {
   const [typed, held] = place(map);
   const asked = new Writer();
-  for (const key of keys) {
-    typed.putKey(key, asked);
-  }
+  items(keys).forEach((key) => typed.putKey(key, asked));
   const packed = new Reader(asking(() => held.getPacked(asked.frame)));
   const values: Array<V | undefined> = [];
   while (packed.more) {
@@ -130,9 +129,7 @@ export function putMany<K, V>(
 ): void {
   const [typed, keys] = place(map);
   const packed = new Writer();
-  for (const [key, value] of entries) {
-    typed.putEntry(key, value, packed);
-  }
+  items(entries).forEach(([key, value]) => typed.putEntry(key, value, packed));
   const lives = expiresIn === undefined ? undefined : milliseconds(expiresIn);
   asking(() => keys.putPacked(packed.frame, lives));
 }

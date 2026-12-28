@@ -4,7 +4,7 @@
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Scope, Set, Shared, Timer, Upload, Volume, Voucher, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Journal, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Queue, Raw, Refusal, Reply, Request, Returned, Scope, Set, Shared, Timer, Upload, Volume, Voucher, When};
 
 struct Guest;
 
@@ -265,6 +265,22 @@ impl Procedures for Guest {
                     Ok(read)
                 })());
                 if fails { Err(Failed::with("it is to fail")) } else { read }
+            }
+            // Adds what follows the first argument to a journal that keeps its
+            // last four and to a queue, and takes as many from the queue as
+            // that says: the journal, what was taken and how many are left.
+            "records" => {
+                let (journal, queue) = (Journal::named("journal").max_len(4), Queue::named("queue"));
+                let limit = u32::try_from(integer(&call, 0, 0)).unwrap_or(0);
+                let said = call.args().iter().skip(1).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>();
+                let mut update = call.update();
+                replied((|| {
+                    let numbers = journal.extend(&mut update, &said)?;
+                    queue.extend(&mut update, &said)?;
+                    let taken = queue.pop_many(&mut update, limit)?;
+                    let kept = journal.range(&update, &.., 9)?;
+                    Ok(format!("{numbers:?} {kept:?} {taken:?} {}", queue.len(&update)?).into_bytes())
+                })())
             }
             // Puts its arguments in a map of a scope and takes the first and
             // the last out, then the first two of those left: what it took.

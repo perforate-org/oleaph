@@ -93,10 +93,12 @@ impl Place {
         }
     }
 
-    /// Puts each of `entries`, telling nothing of what they held.
+    /// Puts each of `entries`, telling nothing of what they held: to expire
+    /// after `lives`, or to last.
     pub(crate) fn put_all<'held>(
         self,
         entries: impl IntoIterator<Item = (Vec<u8>, &'held [u8])>,
+        lives: Option<Duration>,
     ) -> Answered<()> {
         let mut packed = Vec::new();
         for (key, value) in entries {
@@ -107,9 +109,10 @@ impl Place {
                 packed.extend_from_slice(part);
             }
         }
+        let lives = lives.map(millis);
         match self {
-            Self::Own => keys::put_packed(&packed, None),
-            Self::Shared => shared::put_packed(&packed, None),
+            Self::Own => keys::put_packed(&packed, lives),
+            Self::Shared => shared::put_packed(&packed, lives),
         }
     }
 

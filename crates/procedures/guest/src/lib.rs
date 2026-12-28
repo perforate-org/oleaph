@@ -43,13 +43,14 @@
 //! Build it for `wasm32-unknown-unknown` as a `cdylib`, and make the
 //! module a component with `wasm-tools component new`.
 //!
-//! # Sets, cells, volumes and types of an app's own
+//! # Sets, cells, journals, queues, volumes and types of an app's own
 //!
-//! A [`Set`] is whether something is there, a [`Cell`] is one value, and a
-//! [`Volume`] is bytes that an app lays out itself. `of` gives one of each for
-//! every key: `likes.of(&post)`. An app makes types of its own of these with
-//! [`Structure`]. The feature `testing` has a
-//! database in memory for its tests.
+//! A [`Set`] is whether something is there and a [`Cell`] is one value. A
+//! [`Journal`] is records that are only ever added, a [`Queue`] is values in
+//! line, and a [`Volume`] is bytes that an app lays out itself. `of` gives one
+//! of each for every key: `likes.of(&post)`. An app makes types of its own of
+//! these with [`Structure`]. The feature `testing` has a database in memory for
+//! its tests.
 //!
 //! # The graph
 //!
@@ -214,6 +215,8 @@ pub use kept::cell::Cell;
 pub use kept::every::{Due, Every};
 pub use kept::objects::{Bucket, Fault, Object, Upload, Voucher, When};
 pub use kept::path::{ScopeKey, ScopePart};
+pub use kept::records::journal::Journal;
+pub use kept::records::queue::Queue;
 pub use kept::scope::{Scope, Structure};
 pub use kept::set::Set;
 pub use kept::volume::Volume;

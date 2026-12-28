@@ -37,6 +37,8 @@ export type {
 export { type Of, Scope, type ScopeKey } from "./scope.ts";
 export { defineSet, TypedSet } from "./set.ts";
 export { defineCell, TypedCell } from "./cell.ts";
+export { defineJournal, type JournalOptions, TypedJournal } from "./journal.ts";
+export { defineQueue, TypedQueue } from "./queue.ts";
 export { defineVolume, Volume } from "./volume.ts";
 export { defineType, type Defined } from "./structure.ts";
 export { Call, Failed } from "./call.ts";

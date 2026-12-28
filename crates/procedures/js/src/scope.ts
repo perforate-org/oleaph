@@ -5,6 +5,8 @@
 
 import { type KeyType, t, TypedMap, type ValueType } from "@oleaph/data";
 import { TypedCell } from "./cell.ts";
+import { TypedJournal, type JournalOptions } from "./journal.ts";
+import { TypedQueue } from "./queue.ts";
 import { TypedSet } from "./set.ts";
 import { Volume } from "./volume.ts";
 
@@ -15,7 +17,7 @@ const SCOPE = 0xfe;
 const Step = { name: 1, text: 2, integer: 3, bytes: 4, kind: 5 } as const;
 
 /** What a structure is, of those the SDK has: the byte its keys follow. */
-export const Standard = { map: 0x10, set: 0x11, cell: 0x12, volume: 0x13 } as const;
+export const Standard = { map: 0x10, set: 0x11, cell: 0x12, volume: 0x13, journal: 0x14, queue: 0x15 } as const;
 
 /** What a scope may be split by: text, integers and bytes. */
 export type ScopeKey = string | number | bigint | Uint8Array;
@@ -102,6 +104,16 @@ export class Scope implements Of<Scope> {
   /** The volume `name` of the scope. */
   volume(name: string): Volume {
     return new Volume(this.scope(name));
+  }
+
+  /** The journal `name` of the scope. */
+  journal<V>(name: string, type: ValueType<V>, options?: JournalOptions): TypedJournal<V> {
+    return new TypedJournal(this.scope(name), type, options);
+  }
+
+  /** The queue `name` of the scope. */
+  queue<V>(name: string, type: ValueType<V>): TypedQueue<V> {
+    return new TypedQueue(this.scope(name), type);
   }
 
   /** @internal The keys of the structure `standard` over the scope. */

@@ -387,6 +387,22 @@ fn a_volume_is_read_and_written_at_any_byte() {
 }
 
 #[test]
+fn a_journal_and_a_queue_go_on_from_call_to_call() {
+    let mut state = installed();
+    let mut post =
+        |version, path, body| visit(&mut state, (version, 1_000), (Method::Post, path, body));
+    let said = |said: &str| (200, said.to_owned());
+    assert_eq!(
+        post(2, "/records/1", r#"["a","b","c"]"#),
+        said(r#"[0,[[0,"a"],[1,"b"],[2,"c"]],["a"],2]"#)
+    );
+    assert_eq!(
+        post(3, "/records/9", r#"["d","e"]"#),
+        said(r#"[3,[[1,"b"],[2,"c"],[3,"d"],[4,"e"]],["b","c","d","e"],0]"#)
+    );
+}
+
+#[test]
 fn a_value_put_to_expire_lives_until_then() {
     let mut state = installed();
     let mut post = |at, body| visit(&mut state, at, (Method::Post, "/lend", body));

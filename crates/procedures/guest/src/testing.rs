@@ -19,8 +19,8 @@
 //! # }
 //! ```
 //!
-//! It holds keys and values, so maps, sets, cells, volumes and what is made of them
-//! work. The graph, search, files and what an app sends are not there.
+//! It holds keys and values, so maps, sets, cells, journals, queues, volumes
+//! and what is made of them work. The graph, search, files and what an app sends are not there.
 
 use std::time::Duration;
 
