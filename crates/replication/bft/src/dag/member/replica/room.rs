@@ -21,11 +21,11 @@ use oleaph_shares::{Load, Portion, Store};
 
 use crate::dag::Lane;
 
-/// How many bytes the commands take in that are yet to run on a node: those
-/// of one lane alone, half. That is some 13,000 signed writes, of which a shard
+/// How many bytes the commands take in that are yet to run on a node, 256 MiB:
+/// those of one lane alone, half. That is some 13,000 signed writes, of which a shard
 /// runs thousands a second: who comes last waits for seconds, not until the
 /// command expires.
-const MOST: usize = 256 << 20;
+const MOST: usize = 0x1000_0000;
 
 /// How many bytes a command takes besides its own: what was read of it, and
 /// who waits for it.
