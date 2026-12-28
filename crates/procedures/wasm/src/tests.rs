@@ -907,7 +907,7 @@ fn an_app_asks_a_daemon_of_its_space_and_takes_the_answer() {
         called(8, b"ctx 201 done"),
         "the handler takes the answer"
     );
-    assert_eq!(state.outbox().count(), 1, "the other waits on");
+    assert_eq!(state.outbox().count(), 2, "the others wait on");
 }
 
 #[test]
