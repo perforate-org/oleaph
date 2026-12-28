@@ -13,7 +13,7 @@ use oleaph_bft::{
 };
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{Listings, Standing};
-use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, standings};
+use oleaph_meta::tenants::{Ask, Listed, Phase, Taking, Tenants, standings};
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
     Command, Deadline, End, KvState, Lifetime, Outcome, Span, Window, WriteBatch,
@@ -22,6 +22,7 @@ use oleaph_storage::{
 use super::fixture::{attested_at, change, committee, key, listing, voting};
 use super::{closed, domain_of};
 
+mod emptying;
 mod founding;
 mod leaving;
 
@@ -715,7 +716,7 @@ fn a_shard_is_relieved_when_it_is_busy_and_that_helps() {
         assert_eq!(strains[0].1.strain().units(), all);
         assert_eq!(strains[0].1.strain().most(), Some((SHOP, most)));
         let sharers = Tenants::sharers(directory.ledger.kv()).unwrap();
-        assert_eq!(sharers, [(EAST, None), (WEST, None)]);
+        assert_eq!(sharers, [(EAST, Taking::Any), (WEST, Taking::Any)]);
         let relief = Tenants::relief(&strains);
         assert_eq!(relief, is_relieved.then_some((EAST, WEST)), "{shop} {game}");
         let settled = relieve(&mut directory, &east, &west);
@@ -1142,7 +1143,7 @@ fn a_space_has_the_shard_reserved_for_it_to_itself() {
         assert_eq!(opens(&mut directory, name), EAST, "{name}");
     }
     let sharers = Tenants::sharers(directory.ledger.kv()).unwrap();
-    assert_eq!(sharers, [(EAST, None), (WEST, Some(SHOP))]);
+    assert_eq!(sharers, [(EAST, Taking::Any), (WEST, Taking::Only(SHOP))]);
     let moved = Ask::Move(GAME, WEST).to_bytes().unwrap();
     let moved = directory.settle(&steward(), moved, None);
     assert_eq!(refusal(&moved), "s4 is reserved for t1");

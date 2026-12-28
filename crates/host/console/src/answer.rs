@@ -44,7 +44,9 @@ const POLICY: HeaderValue = HeaderValue::from_static(
 const BARE: &str = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n\
     <title>Oleaph console</title>\n\
     <h1>Oleaph console</h1>\n\
-    <p>This node was built without the web app. Its API answers under /api/.</p>\n</html>\n";
+    <h2>This node was built without the web app</h2>\n\
+    <p>Build it with the app, in the repository, and start it again:</p>\n\
+    <pre>crates/host/console/web/build.sh\ncargo build -p oleaph-node</pre>\n</html>\n";
 
 /// Whom an invitation made an operator.
 #[derive(Serialize)]

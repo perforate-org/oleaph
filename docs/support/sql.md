@@ -219,7 +219,8 @@ unknown one is refused with `0A000`.
 | `COMMENT ON` | no | `COMMENT ON TABLE person IS 'people'` |
 | Partitions | no | `CREATE TABLE m (id INT, at DATE) PARTITION BY RANGE (at)` |
 | Row security | no | `ALTER TABLE person ENABLE ROW LEVEL SECURITY` |
-| `GRANT` and `REVOKE` | no | `GRANT SELECT ON person TO PUBLIC` |
+| `GRANT` and `REVOKE` | yes | `GRANT SELECT ON person TO PUBLIC` `GRANT INSERT, UPDATE (age), DELETE ON person TO PUBLIC` `REVOKE SELECT ON person FROM PUBLIC` |
+| `GRANT … WHERE`, [for some of the rows](../queries.md#granting-in-sql) | yes | `GRANT SELECT ON person WHERE name = current_user TO PUBLIC` |
 | `CREATE ROLE` | no | `CREATE ROLE me` |
 
 ## Types

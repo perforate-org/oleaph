@@ -111,8 +111,8 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
   one that cannot be compared, does not meet it. A condition with `=` is faster with an index on
   that property.
 - Permissions go to `PUBLIC` or to a principal: whoever signed the HTTP request, or the pass of a
-  PostgreSQL connection. They add up. `REVOKE` takes back exactly what was granted, and fails if
-  there is no such grant.
+  PostgreSQL connection. They add up. `REVOKE` in GQL takes back exactly what was granted, and fails
+  if there is no such grant; [in SQL](#granting-in-sql) it takes back all that it covers.
 - **From the first `GRANT` on, a space shows only what is granted.** Revoking everything does
   not open it again: then nobody sees anything.
 - A query that starts after a `REVOKE` returned answers under the new permissions
@@ -147,3 +147,35 @@ that something is hidden.
   Person {name}` without a condition is enough, and does not show the nodes themselves.
 - In a `bft` space callers change the graph through an app only, so that no member has to
   believe the node that took the request.
+
+### Granting in SQL
+
+SQL grants the same permissions on tables. A `WHERE`, which PostgreSQL does not have here, limits
+them to some of the rows:
+
+```sql
+GRANT SELECT ON post WHERE public OR owner = current_user TO PUBLIC;
+GRANT INSERT, UPDATE (title), DELETE ON post WHERE owner = current_user TO PUBLIC;
+GRANT SELECT (id) ON post TO PUBLIC;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO "<principal>";
+REVOKE SELECT ON post FROM PUBLIC;
+```
+
+| SQL | GQL |
+| --- | --- |
+| `SELECT` | `MATCH` or `TRAVERSE`, and `READ`, as one permission |
+| `INSERT`, `UPDATE`, `DELETE` | `CREATE`, `UPDATE`, `DELETE` |
+| `ALL` | all of these |
+
+- A row is seen by anyone who may select any of its columns.
+- `WHERE` compares columns with constants or with `current_user`, joined by `AND`, `OR`, `NOT`, `IN`
+  and `BETWEEN`. It comes to at most 16 alternatives. A condition that looks at other rows
+  takes `EXISTS` in GQL's `GRANT`.
+- `SELECT … WHERE` on an edge table takes no list of columns. Where another permission shows all
+  edges of the table, it does not add their columns.
+- `REVOKE` takes back everything that it covers, also what GQL granted on that label: `REVOKE SELECT
+  ON post` takes back single columns and conditional permissions too. It does not fail if there was
+  nothing.
+- It leaves what GQL granted on all labels (`NODES *`). `ON ALL TABLES` takes that back as well.
+- `ON ALL TABLES` grants on the tables there are now, not on later ones.
+- `GRANT` and `REVOKE`, in either language, can be part of a transaction.

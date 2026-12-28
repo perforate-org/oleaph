@@ -37,6 +37,8 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   spaces that `--postgres-open` names, and see and change what [`GRANT`](queries.md#permissions)
   lets them. If nobody ever granted anything, they see everything and change nothing. What was not
   granted fails with `42501`. Hidden tables and columns are missing from `pg_catalog` too.
+- A `--postgres-writer` [grants in SQL](queries.md#granting-in-sql), and may limit it to some rows:
+  `GRANT SELECT ON post WHERE owner = current_user TO PUBLIC`. There is no `CREATE POLICY`.
 - Passes are taken over TLS or from the same machine only. Use `sslmode=verify-full`: with
   `require` the client hands its pass to whoever answers.
 - The node looks at the certificate files every ten seconds, so a renewed one needs no restart. The

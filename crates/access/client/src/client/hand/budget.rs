@@ -6,8 +6,13 @@
 //! slow to settle it. When few writes settle, the handing again it may
 //! do shrinks with them, so that a client does not feed the very
 //! overload that keeps its writes from settling.
+//!
+//! It fills by itself too, if slowly, as the retry budgets of Finagle do
+//! with their least of ten retries a second: when all that is under way
+//! waits to be handed again, nothing settles before it is.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use oleaph_storage::Deadline;
+use parking_lot::Mutex;
 
 /// What one hand more costs, in thousandths.
 const HAND: u64 = 1_000;
@@ -22,64 +27,91 @@ const SETTLED: u64 = 100;
 /// (`FLYING`): when it stands still, they all go to the others.
 const MOST: u64 = 32 * HAND;
 
-/// The hands more a client may still spend, in thousandths.
+/// What each millisecond earns, in thousandths: ten hands more a second,
+/// which is little beside what a committee takes.
+const MILLISECOND: u64 = 10;
+
+/// The hands more a client may still spend.
 #[derive(Debug)]
 pub(crate) struct Budget {
-    left: AtomicU64,
+    purse: Mutex<Purse>,
+}
+
+/// What is left of a budget.
+#[derive(Debug, Clone, Copy)]
+struct Purse {
+    /// In thousandths of a hand.
+    left: u64,
+    /// Until when time earned it something.
+    filled: Deadline,
 }
 
 impl Default for Budget {
     fn default() -> Self {
         Self {
-            left: AtomicU64::new(MOST),
+            purse: Mutex::new(Purse {
+                left: MOST,
+                filled: Deadline::ZERO,
+            }),
         }
     }
 }
 
 impl Budget {
-    /// Takes one hand more out of the budget: whether there was one.
-    pub(crate) fn spend(&self) -> bool {
-        self.change(|left| left.checked_sub(HAND))
+    /// Takes one hand more out of the budget at `now`: whether there was
+    /// one.
+    pub(crate) fn spend(&self, now: Deadline) -> bool {
+        self.purse.lock().spend(now)
     }
 
     /// Adds what a write that settled earns, up to the most it holds.
     pub(crate) fn earn(&self) {
-        let _earned = self.change(|left| Some(left.saturating_add(SETTLED).min(MOST)));
+        self.purse.lock().add(SETTLED);
+    }
+}
+
+impl Purse {
+    fn spend(&mut self, now: Deadline) -> bool {
+        self.fill(now);
+        let left = self.left.checked_sub(HAND);
+        self.left = left.unwrap_or(self.left);
+        left.is_some()
     }
 
-    /// Sets what is left to what `change` makes of it, unless it makes
-    /// nothing: whether it changed.
-    fn change(&self, change: impl Fn(u64) -> Option<u64>) -> bool {
-        let mut left = self.left.load(Ordering::Relaxed);
-        while let Some(then) = change(left) {
-            match self
-                .left
-                .compare_exchange_weak(left, then, Ordering::Relaxed, Ordering::Relaxed)
-            {
-                Ok(_) => return true,
-                Err(now) => left = now,
-            }
+    /// Adds what the time until `now` earned.
+    fn fill(&mut self, now: Deadline) {
+        let passed = u64::try_from(now.since(self.filled).as_millis()).unwrap_or(u64::MAX);
+        if passed > 0 {
+            self.add(passed.saturating_mul(MILLISECOND));
+            self.filled = now;
         }
-        false
+    }
+
+    fn add(&mut self, earned: u64) {
+        self.left = self.left.saturating_add(earned).min(MOST);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use oleaph_storage::Deadline;
+
     use super::Budget;
+
+    const START: Deadline = Deadline::ZERO;
 
     #[test]
     fn hands_more_run_out_and_ten_writes_settled_earn_one() {
         let budget = Budget::default();
-        assert_eq!((0..32).filter(|_| budget.spend()).count(), 32, "full");
-        assert!(!budget.spend(), "spent");
+        assert_eq!((0..32).filter(|_| budget.spend(START)).count(), 32, "full");
+        assert!(!budget.spend(START), "spent");
         for _ in 0..9 {
             budget.earn();
         }
-        assert!(!budget.spend(), "nine settled earn less than one");
+        assert!(!budget.spend(START), "nine settled earn less than one");
         budget.earn();
-        assert!(budget.spend(), "ten earn one");
-        assert!(!budget.spend(), "and only one");
+        assert!(budget.spend(START), "ten earn one");
+        assert!(!budget.spend(START), "and only one");
     }
 
     #[test]
@@ -88,7 +120,23 @@ mod tests {
         for _ in 0..400 {
             budget.earn();
         }
-        let spent = (0..100).filter(|_| budget.spend()).count();
+        let hour = Deadline::from_millis(3_600_000);
+        let spent = (0..100).filter(|_| budget.spend(hour)).count();
         assert_eq!(spent, 32, "capped");
+    }
+
+    #[test]
+    fn a_tenth_of_a_second_earns_one_hand_though_nothing_settles() {
+        let budget = Budget::default();
+        while budget.spend(START) {}
+        let spends = |millis| budget.spend(Deadline::from_millis(millis));
+        assert!(!spends(50), "half of one");
+        assert!(!spends(99), "not yet");
+        assert!(spends(100), "whole, however often it was asked");
+        assert!(!spends(100), "only one");
+        assert_eq!((0..50).filter(|_| spends(1_100)).count(), 10, "a second");
+        // A clock that went back earns nothing twice.
+        assert!(!spends(1_000));
+        assert!(!spends(1_100));
     }
 }

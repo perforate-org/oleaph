@@ -88,7 +88,7 @@ Not guaranteed:
 | Breaking real nodes ([`outside`](../outside/README.md)) | the `oleaph` binary under kills, pauses, cut networks and lying members, judged by Porcupine and a port of Elle |
 | Models in Quint ([`specs`](../specs)) | consensus, transactions across shards, membership and more, by simulation and model checking; some traces are replayed against the code |
 | Proofs in Verus ([`verus`](../verus/README.md)) and Kani | small functions, such as counting quorums, for all inputs or for bounded ones |
-| Proof in Lean ([`lean`](../lean/README.md)) | that the honest members of a `bft` shard never disagree, for committees of every size, runs of every length, and any number of changes of the committee |
+| Proof in Lean ([`lean`](../lean/README.md)) | that the honest members of a `bft` shard never disagree, for committees of every size, runs of every length, and any number of changes of the committee; and that they go on deciding once the network delivers in time |
 | The lists of [what works](README.md#look-up-what-works) | every example in them is run, and has to work or be refused as the list says |
 | Property tests and mutation tests | codecs and the database against a model; every pull request is tested with mutated code |
 
@@ -155,6 +155,7 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `deploy` | putting what a build left in place, an app and its files |
 | `guest`, `js`, `engine` | writing apps in Rust and JavaScript, and the GQL engine that a JavaScript app carries |
 
-`crates/search` holds the [search](search.md) index and its models, and `crates/host` what a
-process needs: threads, metrics, outgoing HTTP, [HTTPS](https.md) for clients, and the console
-that a node shows its operators in a browser.
+`crates/search` holds the [search](search.md) index, its models, and what follows a table of
+[PostgreSQL](search-engine.md#from-postgresql). `crates/host` holds what a process needs: threads,
+metrics, outgoing HTTP, [HTTPS](https.md) for clients, and the console that a node shows its
+operators in a browser.
