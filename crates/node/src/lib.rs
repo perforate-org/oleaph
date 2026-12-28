@@ -101,6 +101,9 @@ pub enum NodeError {
     /// A CI job did not put its version of an app in place.
     #[error(transparent)]
     Unsent(#[from] oleaph_publish::Unsent),
+    /// The project's settings do not say how to deploy an app.
+    #[error(transparent)]
+    Unsettled(#[from] args::installation::Unsettled),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
@@ -413,9 +416,9 @@ impl oleaph_storage::Modules for FromMeta {
 /// Keeps each replica `store` holds as its space's records say: how
 /// it syncs and protects its log, and the apps its shard installs. What is
 /// left as it was is kept on the next round.
-async fn keep_spaces(store: &Store) {
+async fn keep_spaces(store: &Store, ask: &Quic) {
     drop(space::keep(store));
-    let _applied = install::install(&store.inbox()).await;
+    let _applied = install::install(&store.inbox(), ask).await;
 }
 
 /// What embeds passages and queries for search, and what routes
@@ -590,7 +593,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 }
                 _ = keeps.tick() => {
                     turns.begin(Chore::Keep);
-                    keep_spaces(&store).await;
+                    keep_spaces(&store, &quic).await;
                     placing.next(&store);
                     flushes.next(&store, &quic, &anchors).await;
                     turns.end(Chore::Keep);
