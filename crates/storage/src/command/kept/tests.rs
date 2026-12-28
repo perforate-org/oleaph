@@ -4,14 +4,18 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use super::bucket::BucketName;
+use super::leaving::Leaving;
 use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
+use crate::command::call::Call;
 use crate::command::install::{
     Allowance, AppName, Bodies, Curb, Editions, Fuel, Heap, Install, ReadFuel, Searchable,
 };
+use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
+use crate::command::script::asked::Asked;
 use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
 
@@ -180,7 +184,7 @@ fn a_shard_allows_what_was_installed_last() {
     let mut reader = Reader::new(&out);
     assert_eq!(Procedures::decode(&mut reader), Ok(procedures.clone()));
     assert!(reader.finish().is_ok());
-    let call = crate::command::call::Call::procedure(
+    let call = Call::procedure(
         Digest::component(b"x"),
         b"p".to_vec(),
         Vec::new(),
@@ -522,4 +526,20 @@ fn a_bucket_is_named_as_s3_names_one() {
     ] {
         assert!(bad.parse::<BucketName>().is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_shard_takes_no_part_that_leaves_more_mails_than_there_is_room_for() {
+    let procedures = Procedures::default();
+    let asks = |bytes: usize| {
+        let request = Request::new(Method::Post, "", 1).with_body(vec![b'x'; bytes]);
+        let mail = Mail::new("bot".parse().unwrap(), request);
+        let mut asked = Asked::nothing();
+        asked.call_out(Outcall::to(Recipient::Daemon(mail), b""));
+        let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
+        Leaving::of(&call, &Interpreted::Replied(Vec::new()), asked)
+    };
+    assert_eq!(procedures.holds(&asks(1)), Ok(()));
+    let over = asks((64 << 20) + 1);
+    assert_eq!(procedures.holds(&over), Err(Abort::Overposted));
 }
