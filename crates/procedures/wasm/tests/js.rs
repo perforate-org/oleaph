@@ -296,6 +296,8 @@ fn a_page_says_which_tags_it_is_kept_by_and_what_they_hold() {
     assert_eq!(says(&mut state, 7, "?swr=30"), [None, None]);
 }
 
+//= docs/daemons.md#calling-an-app
+//# The app sees which daemon called
 #[test]
 fn a_hono_app_reads_who_called_and_the_calls_moment() {
     let mut state = installed();
@@ -303,13 +305,19 @@ fn a_hono_app_reads_who_called_and_the_calls_moment() {
         get(&mut state, 2, "/caller"),
         (200, r#"{"kind":"anonymous"}"#.to_owned())
     );
-    let incoming = Incoming::new(Method::Get, "/caller", Vec::new(), Vec::new());
-    let shard = Call::web(js(), &incoming).unwrap().by(Caller::Shard);
-    let Interpreted::Replied(bytes) = called(&mut state, (3, 1_000), shard) else {
-        panic!("no response");
-    };
-    let (_, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
-    assert_eq!(body, br#"{"kind":"shard"}"#);
+    let bot = Caller::Daemon("bot".parse().unwrap());
+    for (caller, said) in [
+        (Caller::Shard, r#"{"kind":"shard"}"#),
+        (bot, r#"{"kind":"daemon","daemon":"bot"}"#),
+    ] {
+        let incoming = Incoming::new(Method::Get, "/caller", Vec::new(), Vec::new());
+        let call = Call::web(js(), &incoming).unwrap().by(caller);
+        let Interpreted::Replied(bytes) = called(&mut state, (3, 1_000), call) else {
+            panic!("no response");
+        };
+        let (_, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
+        assert_eq!(body, said.as_bytes());
+    }
     assert_eq!(
         visit(&mut state, (4, 1_234_567), (Method::Get, "/now", "")),
         (200, "1234567 1234567".to_owned()),
@@ -364,6 +372,9 @@ fn a_range_reads_the_first_entries_from_either_end() {
     assert_eq!(list(3, "/list?reverse"), (200, "cat bob".to_owned()));
 }
 
+//= docs/app-data.md#map
+//# A map is sorted by its keys, so it also gives its two ends and clears a
+//# part of itself
 #[test]
 fn a_map_gives_its_ends_and_deletes_a_range() {
     let mut state = installed();
@@ -373,6 +384,9 @@ fn a_map_gives_its_ends_and_deletes_a_range() {
     assert_eq!(post(4, "/ends"), (200, ends.to_owned()));
 }
 
+//= docs/app-data.md#many-entries-at-once-in-javascript
+//# `getMany` and `putMany` do in one step what `get` and `put` would do once
+//# for each entry.
 #[test]
 fn many_entries_are_put_and_got_at_once() {
     let mut state = installed();
@@ -384,6 +398,8 @@ fn many_entries_are_put_and_got_at_once() {
     assert_eq!(expired, said(r#"["undefined","2"]"#));
 }
 
+//= docs/app-data.md#set
+//# each post has a set of its own
 #[test]
 fn a_set_and_a_cell_are_apart_for_each_key() {
     let mut state = installed();
@@ -404,6 +420,8 @@ fn a_set_and_a_cell_are_apart_for_each_key() {
     assert_eq!(ask(7, Method::Delete, bob), said("[false]"));
 }
 
+//= docs/app-data.md#values-that-expire
+//# After that time the key holds nothing
 #[test]
 fn a_value_put_to_expire_lives_until_then() {
     let mut state = installed();
@@ -656,6 +674,9 @@ fn a_js_app_meets_the_web_as_one_and_says_its_cards() {
     assert_eq!(names, ["rang"]);
 }
 
+//= docs/apps.md#oleaph-apps
+//# A call that writes runs on every replica alike, as part of applying the
+//# write.
 #[test]
 fn each_call_burns_the_same_fuel() {
     let burned = || {

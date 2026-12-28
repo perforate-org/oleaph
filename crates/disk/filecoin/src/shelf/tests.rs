@@ -266,6 +266,8 @@ fn a_file_that_the_provider_lost_is_not_there() {
     assert!(names(&world.open(), "a").is_empty());
 }
 
+//= docs/copies.md#copy-to-filecoin
+//# Without any key the place is read only.
 #[test]
 fn without_a_key_files_are_only_read() {
     let world = World::new(Chain::Quick);

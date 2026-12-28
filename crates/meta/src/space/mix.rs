@@ -2,8 +2,8 @@
 //! assurances, which the operator gives each pair explicitly.
 //!
 //! Such a transaction is only as safe as its weaker side: the crash fault
-//! tolerant side trusts its operator, so its part may be lost or forged
-//! by them, even as the Byzantine fault tolerant side decides it.
+//! tolerant side trusts its operator, who may lose or forge its part. That
+//! side decides the transaction, too.
 
 use std::fmt;
 
