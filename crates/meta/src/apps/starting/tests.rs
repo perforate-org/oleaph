@@ -1,5 +1,6 @@
 use futures_util::FutureExt as _;
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_consensus::Transaction as _;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Config, Install, KvState, Manifest, Start};
 use proptest::prelude::*;
@@ -10,6 +11,8 @@ use crate::apps::history::{Act, Author};
 use crate::apps::tests::{Applying, recording, shop};
 use crate::apps::{Apps, record_version};
 use crate::nodes::placement::Reported;
+use crate::registry::{Registry, space_key};
+use crate::space::{Assurance, Space, SpaceName};
 use crate::started;
 
 /// Has `meta` hear that the shop of `space`, which was installed once, is set
@@ -129,6 +132,23 @@ fn a_setup_that_failed_leaves_its_reason_until_the_next() {
     recording(&mut kv, GAMES, &Install::Removal(shop()));
     assert_eq!(read(&kv).failed(GAMES).count(), 0, "forgotten");
     assert_eq!(read(&kv).configs(GAMES).count(), 0);
+}
+
+#[test]
+fn a_registry_tells_why_an_app_is_not_there() {
+    let mut kv = KvState::default();
+    let name: SpaceName = "games".parse().unwrap();
+    let mut space = Vec::new();
+    Space::new(GAMES, Assurance::Cft)
+        .encode(&mut space)
+        .unwrap();
+    Applying::new(&mut kv).put(space_key(&name), space);
+    recording(&mut kv, GAMES, &version(b"one"));
+    assert!(hears(&mut kv, 1, Came::Failed("no currency".into())));
+    let registry = Registry::read(&kv).unwrap();
+    let failed: Vec<_> = registry.failed(GAMES).collect();
+    assert_eq!(failed, [(&shop(), "no currency")]);
+    assert_eq!(registry.failed(SpaceId::DEFAULT).count(), 0);
 }
 
 #[test]
