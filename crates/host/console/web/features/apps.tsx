@@ -88,13 +88,16 @@ function AppRow(props: { of: Named; now: number }) {
         <View class="flex-row flex-wrap items-center gap-2">
           <ItemTitle>{props.of.name}</ItemTitle>
           <Status tone={standing(props.of.app).tone}>{standing(props.of.app).word}</Status>
+          <If when={props.of.app.tried.length > 0}>
+            <Chip>{counted(props.of.app.tried.length, "candidate")}</Chip>
+          </If>
         </View>
-        <If when={props.of.last}>{(last) => <Small>{authorOf(last().by)}</Small>}</If>
+        <If when={props.of.since}>{(since) => <Small>{authorOf(since().by)}</Small>}</If>
       </ItemContent>
       <ItemActions>
         <View class="items-end">
           <If when={props.of.app.live}>{(live) => <Edition>{live()}</Edition>}</If>
-          <If when={props.of.last}>{(last) => <Small>{ago(last().at, props.now)}</Small>}</If>
+          <If when={props.of.since}>{(since) => <Small>{ago(since().at, props.now)}</Small>}</If>
         </View>
         <Icon icon={ChevronRight} size={16} tint={colors.mutedForeground} />
       </ItemActions>
