@@ -23,7 +23,15 @@
 //! GET  /api/history/<space>
 //!                       signed by an operator: what the node served of it, each
 //!                       minute of the last day, in JSON
+//! GET  /api/apps/<space>
+//!                       signed by an operator: the apps of it, with what puts
+//!                       their versions and what became of them, in JSON
+//! POST /api/links       signed by an operator, whose body names a repository
+//!                       in JSON: has its CI jobs put the versions of an app
 //! ```
+//!
+//! The last is the one that does more than look, and that waits for others: for
+//! the leader of the meta shard, and for the service that keeps the repository.
 //!
 //! | Status | Why |
 //! |--------|-----|
@@ -32,7 +40,8 @@
 //! | 404 | there is no such page |
 //! | 405 | another method |
 //! | 406 | the file is there only packed, as every browser takes it |
-//! | 413 | the body is longer than a secret |
+//! | 413 | the body is longer than a secret, or than what names a repository |
+//! | 422 | what was asked for makes no sense, or was not done |
 //! | 500 | the node's directory could not be read or written |
 //!
 //! A refusal says why, as `{"error": "…"}`. The secret of a link follows its
@@ -53,12 +62,12 @@ use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
-use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use oleaph_edge::Entrance;
 use oleaph_storage::Deadline;
 use parking_lot::Mutex;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
 
 pub use folder::{Folder, Unenrolled};
@@ -71,6 +80,9 @@ use crate::site::Site;
 
 /// The most bytes the body of a request may hold: a secret, and some.
 const MOST_BODY: usize = 256;
+
+/// The same, where it names a repository and how its app is built.
+const MOST_LINK: usize = 16 << 10;
 
 /// How often the node is measured.
 const MEASURED: Duration = Duration::from_secs(10);
@@ -87,6 +99,24 @@ pub trait Watched: Send + Sync + 'static {
     /// What the node serves now of each space that it leads a shard of,
     /// averaged over the ten seconds before.
     fn measures(&self) -> Measures;
+
+    /// The shape of what it tells of the apps of a space.
+    type Apps: Serialize;
+
+    /// The apps of the space with the id `space`, if the node knows one. It
+    /// answers from what the node holds, as [`overview`](Self::overview) does.
+    fn apps(&self, space: u64) -> Option<Self::Apps>;
+
+    /// The shape of what names a repository, and the app that its jobs are to
+    /// put versions of.
+    type Link: DeserializeOwned;
+
+    /// The shape of what the operator is to add to the repository.
+    type Linked: Serialize;
+
+    /// Has the jobs of the repository that `link` names put versions of its
+    /// app, or says why not.
+    fn link(&self, link: Self::Link) -> impl Future<Output = Result<Self::Linked, String>>;
 }
 
 /// A console: who may open it, and what it shows them.
@@ -117,17 +147,8 @@ pub async fn serve<W: Watched>(listener: TcpListener, folder: Folder, watched: W
 
 /// Answers each connection to `listener` with `console`.
 async fn accept<W: Watched>(listener: TcpListener, console: Arc<Console<W>>) -> Infallible {
-    loop {
-        let stream = oleaph_doors::next(&listener).await;
-        let console = Arc::clone(&console);
-        let service = service_fn(move |request| respond(Arc::clone(&console), request));
-        drop(tokio::spawn(async move {
-            // A connection that breaks ends; the others go on.
-            let _ended = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
-        }));
-    }
+    let each = move |request| respond(Arc::clone(&console), request);
+    Entrance::plain(listener).each(each).await
 }
 
 /// Measures what `console` watches, `every` so often, and keeps what each
@@ -152,13 +173,16 @@ where
 }
 
 /// The response of `console` to `request`, made on a thread that may wait
-/// for a disk.
+/// for a disk, and for others.
 async fn respond<W: Watched>(
     console: Arc<Console<W>>,
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = request.into_parts();
-    let Ok(body) = Limited::new(body, MOST_BODY).collect().await else {
+    let Ok(body) = Limited::new(body, answer::most(parts.uri.path()))
+        .collect()
+        .await
+    else {
         let refused = answer::refused(StatusCode::PAYLOAD_TOO_LARGE, "the body is too long");
         return Ok(refused);
     };

@@ -27,7 +27,7 @@ oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
-oleaph-doors.workspace = true
+oleaph-edge.workspace = true
 oleaph-fetch.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
@@ -39,6 +39,7 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
 oleaph-meta.workspace = true
 oleaph-raft.workspace = true
 oleaph-sim.workspace = true
+oleaph-support-pages.workspace = true
 openraft-rt-sim.workspace = true
 proptest.workspace = true
 tempfile.workspace = true

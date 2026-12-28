@@ -13,6 +13,9 @@
     reason = "test code: a failure should panic with context"
 )]
 
+#[path = "clients/granted.rs"]
+mod granted;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -22,7 +25,7 @@ use oleaph_gql::{
     By, Carriers, Catalog, Column, Definition, Direction, End, Name, Nulls, Parsed, Phase, Query,
     Rows, Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
 };
-use oleaph_system::{SETTINGS, Told};
+use oleaph_system::{SETTINGS, Standing, Told};
 
 /// The questions, each after who asks it.
 const QUESTIONS: &str = include_str!("clients/questions.sql");
@@ -153,6 +156,7 @@ fn shop() -> Catalog {
 struct Client {
     catalog: Catalog,
     session: BTreeMap<String, Value>,
+    standing: Standing,
 }
 
 impl Client {
@@ -172,6 +176,7 @@ impl Client {
         Self {
             catalog,
             session: session.into(),
+            standing: Standing::of_owner([]),
         }
     }
 
@@ -180,7 +185,7 @@ impl Client {
         let parsed = Parsed::of(Text::sql(text)).map_err(|error| error.to_string())?;
         match Query::new(&parsed, &self.catalog, &self.session) {
             Err(Unfit::System(query)) => {
-                let told = Arc::new(Told::new(&self.catalog, &self.session));
+                let told = Arc::new(Told::new(&self.catalog, &self.session, &self.standing));
                 let answer = tell(&query, told).now_or_never().unwrap();
                 let answer = answer.map_err(|error| error.to_string())?;
                 Ok(answer.rows().to_vec())

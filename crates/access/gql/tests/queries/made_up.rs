@@ -82,6 +82,8 @@ fn wants() -> impl Strategy<Value = Wanted> {
         2 => (order, 0_usize..3, 0_usize..6)
             .prop_map(|(order, skip, most)| Wanted::Ordered { order, skip, most }),
         2 => Just(Wanted::Grouped),
+        2 => Just(Wanted::Counted),
+        1 => Just(Wanted::CountedBy),
     ]
 }
 
@@ -93,6 +95,7 @@ fn chains() -> impl Strategy<Value = (usize, Shape)> {
         (2, Shape::Open),
         (1, Shape::Closed),
         (2, Shape::Closed),
+        (3, Shape::Closed),
     ])
 }
 
