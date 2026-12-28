@@ -59,6 +59,9 @@ impl Settings {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
+            | Install::Enrolment { .. }
+            | Install::Dismissal(_)
+            | Install::Approval { .. }
             | Install::Versions { .. }
             | Install::Trial { .. }
             | Install::Switch { .. } => {}

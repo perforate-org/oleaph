@@ -191,6 +191,16 @@ const fn of_another(code: &Trigger, right: Right) -> bool {
     }
 }
 
+/// The key that whoever brings a token is checked with.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum Shown<'key> {
+    /// One of the service that vouches for the job.
+    Service(&'key ServiceKey),
+    /// The machine's own.
+    Own(&'key ResistantKey),
+}
+
 /// Where the keys of services are found.
 pub trait Keyring: Sync {
     /// Why a service's keys are not to be had.
@@ -259,6 +269,25 @@ impl Publisher {
         Self(Who::Machine(principal, reach))
     }
 
+    /// The service that vouches for its jobs, unless this is a machine, which
+    /// speaks for itself.
+    #[must_use]
+    pub const fn issuer(&self) -> Option<&Issuer> {
+        match &self.0 {
+            Who::Jobs(jobs) => Some(&jobs.issuer),
+            Who::Machine(..) => None,
+        }
+    }
+
+    /// How far what it may do goes.
+    #[must_use]
+    pub const fn reach(&self) -> Reach {
+        match &self.0 {
+            Who::Jobs(jobs) => jobs.grant.reach(),
+            Who::Machine(_, reach) => *reach,
+        }
+    }
+
     /// What is said of whoever brings `token`, if the service that vouches for
     /// these jobs signed it with one of `keys`, or the machine this is with its
     /// own key, `shown`.
@@ -272,17 +301,32 @@ impl Publisher {
         keys: &K,
         shown: Option<&ResistantKey>,
     ) -> Result<Vouched, Unvouched<K::Error>> {
-        let issuer = match &self.0 {
-            Who::Jobs(jobs) => &jobs.issuer,
-            Who::Machine(principal, _) => {
-                let key = shown.ok_or(Unvouched::Keyless)?;
-                return Ok(token.check_own(principal, key)?);
-            }
+        let Some(issuer) = self.issuer() else {
+            let key = shown.ok_or(Unvouched::Keyless)?;
+            return Ok(self.believes(token, Shown::Own(key))?);
         };
         let key = keys.key(issuer, token.key_id()).await;
         let key = key.map_err(Unvouched::Unlisted)?;
         let key = key.ok_or(Unvouched::Unnamed)?;
-        Ok(token.check(issuer, &key)?)
+        Ok(self.believes(token, Shown::Service(&key))?)
+    }
+
+    /// What is said of whoever brings `token`, if it is signed with `key`,
+    /// which is the service's that vouches for these jobs, or is held against
+    /// what is known of the machine this is.
+    ///
+    /// # Errors
+    ///
+    /// When the token is not believed, or the key is not of the kind that is
+    /// asked for.
+    pub fn believes(&self, token: &Token, key: Shown<'_>) -> Result<Vouched, Untrusted> {
+        match (&self.0, key) {
+            (Who::Jobs(jobs), Shown::Service(key)) => token.check(&jobs.issuer, key),
+            (Who::Machine(principal, _), Shown::Own(key)) => token.check_own(principal, key),
+            (Who::Jobs(_), Shown::Own(_)) | (Who::Machine(..), Shown::Service(_)) => {
+                Err(Untrusted::OtherKey)
+            }
+        }
     }
 
     /// Whether whoever `vouched` tells of may do what `right` says.

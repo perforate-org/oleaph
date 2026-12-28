@@ -3059,6 +3059,8 @@ dependencies = [
 name = "oleaph-bft"
 version = "0.0.1"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "blake3",
  "criterion",
  "futures-channel",
@@ -3074,6 +3076,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-hands",
  "oleaph-itf",
+ "oleaph-jobs",
  "oleaph-shard",
  "oleaph-shares",
  "oleaph-storage",
