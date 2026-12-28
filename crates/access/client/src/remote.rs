@@ -46,7 +46,6 @@
 //! them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::io;
 use std::ops::Bound;
 use std::time::Duration;
@@ -68,7 +67,6 @@ mod chunk;
 #[cfg(feature = "json")]
 pub mod json;
 mod locked;
-mod mismatch;
 mod moving;
 mod places;
 mod procedure;
@@ -85,7 +83,6 @@ pub use self::chunk::sample::{Leaf, Proof};
 pub(crate) use self::chunk::share::Gathered;
 pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
-pub use self::mismatch::{Mismatch, Unheard};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
 pub use self::places::Swept;
@@ -1810,24 +1807,6 @@ fn read_node(reader: &mut Reader<'_>) -> Result<Option<NodeId>, DecodeError> {
         SOME => Ok(Some(NodeId::new(reader.read()?))),
         other => Err(DecodeError::Tag(other)),
     }
-}
-
-/// Sends a [`Request`] to a node and reads its [`Reply`]: the transport's
-/// side of a client.
-pub trait Reach: Sync {
-    /// Sends `request` to `node`, reached as `peer`, which answers it.
-    ///
-    /// # Errors
-    ///
-    /// Of kind [`io::ErrorKind::NotConnected`] when `node` did not get
-    /// `request`; of any other, it may have. One of a [`Mismatch`] says
-    /// why the two cannot talk.
-    fn reach(
-        &self,
-        node: NodeId,
-        peer: &Peer,
-        request: &Request,
-    ) -> impl Future<Output = io::Result<Reply>> + Send;
 }
 
 /// Appends `read`, tagged.
