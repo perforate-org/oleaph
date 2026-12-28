@@ -210,7 +210,11 @@ impl Opening {
         let after = after.to_vec();
         let (asking, upgrade) = (self.asking, self.upgrade);
         let grip = Grip::of(&headers);
-        let ears = channels.ears();
+        let mut ears = channels.ears();
+        // What is published once the client heard that it is open reaches it.
+        for channel in grip.iter().flat_map(|grip| grip.first_channels(&after)) {
+            ears.listen(asking.channel(&channel));
+        }
         drop(tokio::spawn(async move {
             if let Ok(upgraded) = upgrade.await {
                 let mut kept = Kept::new(socket(upgraded, MOST_MESSAGE).await, ears, grip);
