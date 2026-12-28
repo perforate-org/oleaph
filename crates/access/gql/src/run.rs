@@ -40,6 +40,7 @@ use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
 use crate::plan::change::Merge;
 use crate::plan::expr::{Expr, Fold, Order};
+use crate::plan::given::Given;
 use crate::plan::ranked::first_of;
 use crate::plan::{
     Around, Aside, Beside, Branch, Fixpoint, Hop, Leading, Listed, Lookup, Repeats, Sets, Slot,
@@ -145,6 +146,13 @@ impl<'run, G: Graph> Run<'run, G> {
         Self {
             known: Known::new(graph, layouts),
         }
+    }
+
+    /// It, for a query whose parameters have the values `given`.
+    pub(crate) fn given(self, given: Given) -> Self {
+        let (graph, _) = self.known.parts();
+        let facts = self.known.into_facts().for_given(given);
+        Self::resumed(graph, facts)
     }
 
     /// A query of `graph`, which is the system's tables, of which `lore` can

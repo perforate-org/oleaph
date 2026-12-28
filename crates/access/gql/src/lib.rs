@@ -20,6 +20,7 @@
 //! writes nothing itself: it says which [`Changes`] it comes to.
 
 mod catalog;
+mod kept;
 mod parsed;
 mod plan;
 mod query;

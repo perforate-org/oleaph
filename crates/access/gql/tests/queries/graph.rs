@@ -580,7 +580,7 @@ impl Held {
     pub(crate) fn seen(
         &self,
         allowed: &Allowed,
-        text: Text,
+        text: &Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Failed> {
         let view = View::new(allowed, &self.catalog);
@@ -596,7 +596,7 @@ impl Held {
     pub(crate) fn seen_apart(
         &self,
         allowed: &Allowed,
-        text: Text,
+        text: &Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Failed> {
         let view = View::new(allowed, &self.catalog);

@@ -1,6 +1,33 @@
 //! What a query asks that neither its parameters nor the graph say: what time
 //! it is, who asks, and where. Whoever runs it gives these as parameters too.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use leaph_gql::Value;
+
+/// The values of a query's parameters, by their names. All that carry the
+/// query out share them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Given(Arc<BTreeMap<String, Value>>);
+
+impl Given {
+    /// Those in `values`.
+    pub(crate) fn new(values: BTreeMap<String, Value>) -> Self {
+        Self(Arc::new(values))
+    }
+
+    /// That of the parameter `name`, if it has one.
+    pub(crate) fn get(&self, name: &str) -> Option<&Value> {
+        self.0.get(name)
+    }
+
+    /// All of them.
+    pub(crate) fn all(&self) -> &BTreeMap<String, Value> {
+        &self.0
+    }
+}
+
 /// The parameter that says what time it is, a time with its zone: a query
 /// that asks for it has one answer wherever parts of it run.
 pub const NOW: &str = "session.now";

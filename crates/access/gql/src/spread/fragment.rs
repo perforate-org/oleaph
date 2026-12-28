@@ -36,6 +36,7 @@ use crate::catalog::layout::Layouts;
 use crate::catalog::mark;
 use crate::catalog::permit::visible::Visible;
 use crate::parsed::Unfit;
+use crate::plan::given::Given;
 use crate::plan::lower::Lowered;
 use crate::plan::returned::before;
 use crate::plan::{Landing, Slot, Step};
@@ -50,7 +51,7 @@ use crate::spread::asked::Asked;
 use crate::spread::carried::{Carried, Mark, Placed, Standing};
 use crate::spread::details::Details;
 use crate::spread::list::Place;
-use crate::spread::question::Question;
+use crate::spread::question::{Posed, Question};
 use crate::spread::viewed::{Known, Viewed};
 
 /// What a row waits for that `broken` stopped. All but what this part of
@@ -651,6 +652,8 @@ pub struct Going {
 /// Rows on their way through steps, and what is told of them.
 #[derive(Debug)]
 struct Trail {
+    /// The values of the query's parameters.
+    given: Given,
     /// How what it meets has its properties with it.
     layouts: Layouts,
     steps: Vec<Step>,
@@ -673,7 +676,7 @@ impl Trail {
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
-        let run = Run::new(graph, self.layouts.clone());
+        let run = Run::new(graph, self.layouts.clone()).given(self.given.clone());
         let stage = self.way.go((run, doubted), &self.steps, most).await?;
         if stage == Stage::Over {
             self.way.choose(&self.steps);
@@ -698,10 +701,9 @@ impl Going {
             list,
             rows,
         } = fragment;
-        let (lowered, seen) = question.lowered()?;
-        let Lowered {
-            mut plan, layouts, ..
-        } = lowered;
+        let (prepared, given, seen) = Posed::new(question)?.into_parts();
+        let Lowered { plan, layouts, .. } = prepared.lowered();
+        let (mut plan, layouts) = (plan.clone(), layouts.clone());
         let columns = plan.columns.iter().map(|(_, slot)| *slot).collect();
         let returned = list.returned(&mut plan.steps, columns);
         let rows = rows.into_iter().map(|(_, placed)| placed).collect();
@@ -710,6 +712,7 @@ impl Going {
             indexes: None,
             seen,
             trail: Trail {
+                given,
                 layouts,
                 steps: list.of(plan.steps),
                 returned,
@@ -827,6 +830,7 @@ mod tests {
             indexes: Some(mark),
             seen: None,
             trail: Trail {
+                given: crate::plan::given::Given::default(),
                 layouts: Layouts::default(),
                 steps: Vec::new(),
                 returned: BTreeSet::new(),

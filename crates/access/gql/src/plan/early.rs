@@ -244,7 +244,7 @@ impl Lifted {
 
     /// Has `expr` read its value from where it is put early.
     fn lift(&mut self, expr: &mut Expr) {
-        if matches!(expr, Expr::Constant(_) | Expr::Bound(_)) {
+        if matches!(expr, Expr::Constant(_) | Expr::Given(_) | Expr::Bound(_)) {
             return;
         }
         if let Some(slot) = self.find(expr) {

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use crate::kept::Key;
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -20,6 +21,12 @@ use super::said;
 pub struct Text {
     language: Language,
     text: String,
+}
+
+impl Key for Text {
+    fn length(&self) -> usize {
+        self.text.len()
+    }
 }
 
 /// A language that queries are in. All of them ask the same graph and may

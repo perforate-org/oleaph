@@ -3,9 +3,9 @@
 pub(crate) mod defining;
 pub(crate) mod granting;
 pub(crate) mod indexing;
-mod kept;
 pub(crate) mod permitting;
 mod plans;
+pub(crate) mod prepared;
 mod returned;
 mod said;
 mod tables;
@@ -14,7 +14,7 @@ pub(crate) mod text;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::iter;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use leaph_gql::ast::{
@@ -27,16 +27,18 @@ use leaph_sql::{Effect, Lock, Recall, Set, Shape, Source, SqlError, Verb};
 
 use self::defining::Defining;
 use self::indexing::IndexChange;
-use self::kept::Kept;
 use self::permitting::Permitting;
 use self::plans::Plans;
+use self::prepared::Prepared;
 use self::returned::Scales;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::catalog::system::names;
+use crate::kept::Kept;
+use crate::kept::handed::Handed;
 use crate::plan::SystemQuery;
 use crate::plan::column::ResultColumn;
-use crate::plan::given::NOW;
+use crate::plan::given::{Given, NOW};
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
@@ -76,8 +78,8 @@ pub enum Unfit {
 /// What is refused where a transaction is declared `READ ONLY`.
 const READ_ONLY: &str = "a change in a READ ONLY transaction";
 
-/// The queries that were asked last. A panic leaves it whole.
-static KEPT: RwLock<Kept<Parsed>> = RwLock::new(Kept::new());
+/// The queries that were asked last.
+static KEPT: Kept<Text, Parsed> = Kept::new();
 
 /// A query that parsed, whose names may mean anything yet.
 #[derive(Debug, Clone)]
@@ -88,6 +90,8 @@ pub struct Parsed(Arc<Read>);
 struct Read {
     text: Text,
     body: Body,
+    /// Its plans, if it only reads.
+    prepared: Plans<Prepared>,
 }
 
 /// What a query is, by its language.
@@ -150,22 +154,8 @@ impl Parsed {
     /// # Errors
     ///
     /// [`Unfit`].
-    pub fn of(text: Text) -> Result<Self, Unfit> {
-        let old = {
-            let kept = KEPT.read().unwrap_or_else(PoisonError::into_inner);
-            if let Some(young) = kept.young(&text) {
-                return Ok(young);
-            }
-            kept.old(&text)
-        };
-        let parsed = match old {
-            Some(parsed) => parsed,
-            None => Self(Arc::new(Read::of(text)?)),
-        };
-        KEPT.write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keep(parsed.text(), parsed.clone());
-        Ok(parsed)
+    pub fn of(text: &Text) -> Result<Self, Unfit> {
+        KEPT.by(text, || Ok(Self(Arc::new(Read::of(text.clone())?))))
     }
 
     /// The query that `text`, which is GQL, is.
@@ -174,7 +164,7 @@ impl Parsed {
     ///
     /// [`Unfit`].
     pub fn gql(text: &str) -> Result<Self, Unfit> {
-        Self::of(Text::gql(text))
+        Self::of(&Text::gql(text))
     }
 
     /// The query that `text`, which is SQL, is.
@@ -184,7 +174,7 @@ impl Parsed {
     /// [`Unfit`]. What it says of a table or a column that is not there
     /// comes later, by a catalog.
     pub fn sql(text: &str) -> Result<Self, Unfit> {
-        Self::of(Text::sql(text))
+        Self::of(&Text::sql(text))
     }
 
     /// The text.
@@ -284,29 +274,31 @@ impl Parsed {
         }
     }
 
-    /// Its plan for `purpose` by the names in `catalog`, its parameters `$name` the values
-    /// of `parameters`.
-    pub(crate) fn lowered(
+    /// It, which only reads, planned by the names in `catalog` for `parameters`.
+    pub(crate) fn prepared(
         &self,
-        purpose: Purpose,
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
-    ) -> Result<Lowered, Unfit> {
-        Ok(match &self.0.body {
-            Body::Planned(gql) => lower::lower(&gql.plan, purpose, catalog, parameters)?,
-            Body::Keyed(gql) => {
-                let plan = gql.planned(catalog)?;
-                lower::lower(&plan, purpose, catalog, parameters)?
-            }
-            Body::Sql(sql) => {
-                let sql = sql.planned(catalog)?;
-                listed(&sql, purpose, catalog, parameters)?
-            }
-        })
+    ) -> Result<Arc<Prepared>, Unfit> {
+        let fits = |plan: &Prepared| plan.fits(parameters);
+        if let Some(prepared) = self.0.prepared.find(catalog, fits) {
+            return Ok(prepared);
+        }
+        let answered = self.answered(Purpose::Read, catalog, parameters)?;
+        // What a statement in SQL means is for the tables to say too.
+        let names = match self.0.text.language() {
+            Language::Gql => catalog.only_read(&answered.0.known),
+            Language::Sql | Language::Counted => catalog.only_tables(&answered.0.known),
+        };
+        let prepared = Arc::new(Prepared::new(answered, Handed::new(names), parameters));
+        if prepared.lasts() {
+            self.0.prepared.keep(catalog, &prepared);
+        }
+        Ok(prepared)
     }
 
-    /// As [`Self::lowered`], with the columns of the answer: those of the
-    /// plan, in their order.
+    /// Its plan for `purpose` by the names in `catalog`, its parameters `$name` the values
+    /// of `parameters`, and the columns of the answer: those of the plan, in their order.
     pub(crate) fn answered(
         &self,
         purpose: Purpose,
@@ -348,7 +340,11 @@ impl Read {
             Language::Sql => Body::sql(text.as_str())?,
             Language::Counted => Body::sql(text.as_str())?.by_row(),
         };
-        Ok(Self { text, body })
+        Ok(Self {
+            text,
+            body,
+            prepared: Plans::default(),
+        })
     }
 }
 
@@ -527,7 +523,12 @@ fn listed(
         Source::System => {
             let columns = sql.columns.iter().cloned();
             let columns = columns.map(ResultColumn::new).collect();
-            Err(Unfit::System(SystemQuery::new(lowered.plan, columns)))
+            let given = Given::new(parameters.clone());
+            Err(Unfit::System(SystemQuery::new(
+                lowered.plan,
+                columns,
+                given,
+            )))
         }
     }
 }

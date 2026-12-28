@@ -41,8 +41,8 @@ const fn read_all(of: Selected) -> Permit {
 
 fn gql(held: &Held, allowed: &[Permit], text: &str) -> Vec<Vec<Value>> {
     let allowed = allowed.iter().cloned().collect();
-    let answer = held.seen(&allowed, Text::gql(text), &BTreeMap::new());
-    let apart = held.seen_apart(&allowed, Text::gql(text), &BTreeMap::new());
+    let answer = held.seen(&allowed, &Text::gql(text), &BTreeMap::new());
+    let apart = held.seen_apart(&allowed, &Text::gql(text), &BTreeMap::new());
     let rows = answer.unwrap().rows().to_vec();
     let sorted = |told: &[Vec<Value>]| {
         let mut told: Vec<_> = told.iter().map(|row| format!("{row:?}")).collect();
@@ -55,7 +55,7 @@ fn gql(held: &Held, allowed: &[Permit], text: &str) -> Vec<Vec<Value>> {
 
 fn sql(held: &Held, allowed: &[Permit], text: &str) -> Result<Vec<Vec<Value>>, Failed> {
     let allowed = allowed.iter().cloned().collect();
-    let answer = held.seen(&allowed, Text::sql(text), &numbered([]))?;
+    let answer = held.seen(&allowed, &Text::sql(text), &numbered([]))?;
     Ok(answer.rows().to_vec())
 }
 
@@ -268,7 +268,7 @@ fn check(drawing: &Drawing, allowance: &Allowance, all: &[Asked]) -> Result<(), 
         let wanted = wanted.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
         for held in [&hidden, &indexed] {
             for tell in [Held::seen, Held::seen_apart] {
-                let told = tell(held, allowed, Text::gql(&text), &BTreeMap::new());
+                let told = tell(held, allowed, &Text::gql(&text), &BTreeMap::new());
                 let told = told.map_err(|error| TestCaseError::fail(format!("{text}: {error}")))?;
                 prop_assert_eq!(told.columns(), wanted.columns());
                 prop_assert_eq!(table(asked, &told), table(asked, &wanted), "{}", &text);
@@ -415,7 +415,7 @@ fn a_row_goes_as_far_on_a_shard_as_for_one_who_sees_all() {
         let open = held.spread(&text, &BTreeMap::new()).unwrap();
         let before = held.trips();
         let allowed = [see(nodes("N")), see(edges("R"))].into_iter().collect();
-        let seen = held.seen_apart(&allowed, Text::gql(&text), &BTreeMap::new());
+        let seen = held.seen_apart(&allowed, &Text::gql(&text), &BTreeMap::new());
         assert_eq!(open.rows(), one);
         assert_eq!(seen.unwrap().rows(), one);
         assert_eq!([before, held.trips() - before], trips, "{step} apart");
@@ -453,7 +453,7 @@ fn edges_are_counted_alone_only_where_each_end_is_seen() {
     let looked = |allowed: &[Permit]| {
         let allowed = allowed.iter().cloned().collect();
         let before = held.ends();
-        let answer = held.seen(&allowed, Text::gql(count), &BTreeMap::new());
+        let answer = held.seen(&allowed, &Text::gql(count), &BTreeMap::new());
         (answer.unwrap().rows().to_vec(), held.ends() - before)
     };
     let all = [see(Selected::AllNodes), see(edges("Knows"))];

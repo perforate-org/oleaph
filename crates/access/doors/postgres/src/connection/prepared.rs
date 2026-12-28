@@ -208,7 +208,7 @@ impl Prepared {
         text: Text,
         told: &[u32],
     ) -> Result<Self, Refusal> {
-        let parsed = match Parsed::of(text.clone()) {
+        let parsed = match Parsed::of(&text) {
             Err(Unfit::Defining(defining)) => return Ok(Self::silent(defining.verb(), text)),
             Err(Unfit::Granting(permitting)) => return Ok(Self::silent(permitting.verb(), text)),
             parsed => parsed?,
