@@ -34,7 +34,7 @@ mod sizes;
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
 pub use curb::{BadCurb, Curb};
-pub use daemons::{BadDaemons, Daemons};
+pub use daemons::{BadDaemonName, BadDaemons, DaemonName, Daemons};
 pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown};
 pub use grants::{BadGrant, Grant, Grants};

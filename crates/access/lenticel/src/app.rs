@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
 
-use crate::birth::Birth;
+use crate::claim::Birth;
 use crate::reached::Reached;
 
 /// How long a call is made again while no shard tells how it ended: enough

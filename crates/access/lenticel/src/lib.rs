@@ -81,25 +81,20 @@
 
 mod app;
 mod area;
-mod arrived;
-mod birth;
 mod board;
-mod courier;
-mod guard;
-mod lease;
-mod mailbox;
+mod claim;
+mod mail;
 mod names;
 mod owned;
 mod plot;
 mod reached;
-mod redis;
 mod secret;
+mod value;
 
 pub use app::{Abroad, OleaphApp};
 pub use board::OleaphBoard;
-pub use courier::{Courier, Outbox, Round, Told};
-pub use lease::OleaphLease;
-pub use mailbox::{Letter, OleaphMailbox};
+pub use claim::OleaphLease;
+pub use mail::{Courier, Letter, OleaphMailbox, Outbox, Round, Told};
 pub use oleaph_storage::{BadDaemonName, DaemonName};
 pub use plot::OleaphPlot;
 pub use secret::Secret;

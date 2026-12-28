@@ -13,7 +13,7 @@ use oleaph_cow::Sharing;
 
 use crate::across::Deadline;
 use crate::command::call::Call;
-use crate::command::outcall::caller::DaemonName;
+use crate::command::install::DaemonName;
 use crate::command::outcall::mail::{Line, MailId, Posted};
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::Abort;

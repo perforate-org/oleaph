@@ -18,15 +18,13 @@ use oleaph_storage::{
 use tokio::runtime::Handle;
 
 use crate::app::{Abroad, OleaphApp};
-use crate::area::Area;
-use crate::birth::Birth;
-use crate::guard::{Fence, Stand, failed, unexpected};
-use crate::lease::{OleaphLease, Tenant};
-use crate::mailbox::{OleaphMailbox, Waiting};
+use crate::area::{Area, Redis};
+use crate::claim::{Birth, Fence, OleaphLease, Stand, Tenant, failed, unexpected};
+use crate::mail::{OleaphMailbox, Waiting};
 use crate::names::{Names, Single, Slip};
-use crate::owned::{Owned, decoded, number};
+use crate::owned::Owned;
 use crate::reached::Reached;
-use crate::redis::Redis;
+use crate::value::{decoded, number};
 
 /// Version of the keys and of the `postcard` encoding of their values.
 const FORMAT: &[u8] = b"1";
@@ -366,7 +364,7 @@ impl<S: Shards + Send + 'static> PlotStore for OleaphPlot<S> {
 
     fn next_job(&mut self, generation: Generation) -> Result<Option<Job>, PlotError> {
         let mine = self.owned.as_mut().ok_or_else(not_owned)?;
-        let unfinished = mine.state().unfinished_job().cloned();
+        let unfinished = mine.unfinished_job().cloned();
         let found = match unfinished {
             Some(id) => self.waiting(&id)?,
             None => None,

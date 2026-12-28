@@ -24,9 +24,10 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::body::{Access, Card, Digest};
 use super::install::{
-    Allowance, AppName, Bodies, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown, Sizes,
+    Allowance, AppName, Bodies, DaemonName, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown,
+    Sizes,
 };
-use super::outcall::caller::{Caller, DaemonName};
+use super::outcall::caller::Caller;
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::daemon::{DaemonCall, Served};

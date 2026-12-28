@@ -8,14 +8,13 @@ use lenticel_http::{JobReply, JobRequest};
 use oleaph_client::{Direct, Error, Shards};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Answer, DaemonName, Ends, KeyValue, Line, Lives, MailId, Op, Request, Response, Script,
-    Unanswered, When,
+    Answer, DaemonName, KeyValue, Line, MailId, Op, Request, Response, Script, Unanswered,
 };
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::arrived::Arrived;
+use super::arrived::Arrived;
 use crate::names::{Names, Slip};
+use crate::value::{Damaged, decoded, encoded, put};
 
 /// How often a change of the mailbox starts over because another came first.
 const TRIES: usize = 10;
@@ -133,21 +132,14 @@ pub(crate) fn ended(
     (id, place): (&JobId, u64),
     end: &JobEnd,
     home: Vec<u8>,
-) -> Result<Vec<Op>, postcard::Error> {
+) -> Result<Vec<Op>, Damaged> {
     let end = End::Done(end.clone());
     ends(names, (id.as_bytes(), place), &Ended { end, home })
 }
 
-fn ends(
-    names: &Names,
-    (id, place): (&[u8], u64),
-    ended: &Ended,
-) -> Result<Vec<Op>, postcard::Error> {
+fn ends(names: &Names, (id, place): (&[u8], u64), ended: &Ended) -> Result<Vec<Op>, Damaged> {
     let mut ops = gone(names, (id, place));
-    ops.push(put(
-        names.mailbox(Slip::Ended(id)),
-        postcard::to_stdvec(ended)?,
-    ));
+    ops.push(put(names.mailbox(Slip::Ended(id)), encoded(ended)?));
     Ok(ops)
 }
 
@@ -222,7 +214,9 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
         let keys = lines.iter().map(|line| self.line(*line));
         let keys = std::iter::once(self.names.mailbox(Slip::Last)).chain(keys);
         self.change(keys.collect(), |held| {
-            let (last, held) = held.split_first().ok_or_else(|| damaged("no answer"))?;
+            let (last, held) = held
+                .split_first()
+                .ok_or_else(|| Damaged::new("no answer"))?;
             let arrived = held.iter().map(|held| numbers(held.as_deref()));
             let arrived = arrived.collect::<Result<Vec<_>, _>>()?;
             let arrived = lines.iter().copied().zip(arrived).collect();
@@ -264,7 +258,7 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
     /// Puts `waiting` at the place after `place`, which it returns.
     fn waits(&self, ops: &mut Vec<Op>, place: u64, waiting: &Waiting) -> Result<u64, Error> {
         // From 1, as a key that holds no place reads as 0.
-        let place = place.checked_add(1).ok_or_else(|| damaged("full"))?;
+        let place = place.checked_add(1).ok_or_else(|| Damaged::new("full"))?;
         let id = waiting.job.id().as_bytes();
         let slips = [
             (Slip::Place(id), place.to_string().into_bytes()),
@@ -321,7 +315,7 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
                 home: home.to_vec(),
             };
             let ops = ends(&self.names, (&id, place), &ended);
-            Ok(((), ops.map_err(|error| damaged(&error.to_string()))?))
+            Ok(((), ops?))
         })
         .await
     }
@@ -347,7 +341,7 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
     ///
     /// Without an answer from the shard of the mailbox.
     pub async fn untold(&self) -> Result<Vec<(MailId, Vec<u8>)>, Error> {
-        let span = self.names.ended().ok_or_else(|| damaged("no span"))?;
+        let span = self.names.ended().ok_or_else(|| Damaged::new("no span"))?;
         let entries = Direct::new(&*self.shards).range(self.space, &span).await?;
         let mails = entries.iter().map(|entry| self.untold_mail(entry));
         Ok(mails
@@ -372,7 +366,7 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
         let keys = slips.map(|slip| self.names.mailbox(slip));
         self.change(keys.into(), |held| {
             let [last, place, ended] = held else {
-                return Err(damaged("no answer"));
+                return Err(Damaged::new("no answer").into());
             };
             if let Some(state) = state(place.as_deref(), ended.as_deref())? {
                 return Ok((state, Vec::new()));
@@ -393,16 +387,16 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
     pub(crate) async fn find(&self, id: &JobId) -> Result<Option<JobState>, Error> {
         let held = self.read(self.job(id)).await?;
         let [place, ended] = held.as_slice() else {
-            return Err(damaged("no answer"));
+            return Err(Damaged::new("no answer").into());
         };
-        state(place.as_deref(), ended.as_deref())
+        Ok(state(place.as_deref(), ended.as_deref())?)
     }
 
     /// Removes the job `id`, and shows where it was.
     pub(crate) async fn remove(&self, id: &JobId) -> Result<Option<JobState>, Error> {
         self.change(self.job(id), |held| {
             let [place, ended] = held else {
-                return Err(damaged("no answer"));
+                return Err(Damaged::new("no answer").into());
             };
             let state = state(place.as_deref(), ended.as_deref())?;
             let mut ops = Vec::new();
@@ -437,7 +431,7 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
         let answers = Direct::new(&*self.shards).run(self.space, script).await?;
         let held = answers.into_iter().map(|answer| {
             let Answer::Value(value) = answer else {
-                return Err(damaged("no value"));
+                return Err(Damaged::new("no value").into());
             };
             Ok(value)
         });
@@ -470,7 +464,7 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
 }
 
 /// Where a job is whose place and end these are.
-fn state(place: Option<&[u8]>, ended: Option<&[u8]>) -> Result<Option<JobState>, Error> {
+fn state(place: Option<&[u8]>, ended: Option<&[u8]>) -> Result<Option<JobState>, Damaged> {
     if place.is_some() {
         return Ok(Some(JobState::Waiting));
     }
@@ -483,37 +477,15 @@ fn state(place: Option<&[u8]>, ended: Option<&[u8]>) -> Result<Option<JobState>,
     }))
 }
 
-/// Sets `key` to `value` for good.
-const fn put(key: Vec<u8>, value: Vec<u8>) -> Op {
-    Op::Put {
-        key,
-        value,
-        when: When::Always,
-        lives: Lives::Ending(Ends::Never),
-    }
-}
-
 /// The number that a key holds in decimal, none being 0.
-fn number(held: Option<&[u8]>) -> Result<u64, Error> {
-    let number = held.map(crate::owned::number).transpose();
-    Ok(number
-        .map_err(|error| damaged(&error.to_string()))?
+fn number(held: Option<&[u8]>) -> Result<u64, Damaged> {
+    Ok(held
+        .map(crate::value::number)
+        .transpose()?
         .unwrap_or_default())
 }
 
 /// The numbers of a line that a key says arrived.
-fn numbers(held: Option<&[u8]>) -> Result<Arrived, Error> {
+fn numbers(held: Option<&[u8]>) -> Result<Arrived, Damaged> {
     Ok(held.map(decoded).transpose()?.unwrap_or_default())
-}
-
-fn encoded(value: &impl Serialize) -> Result<Vec<u8>, Error> {
-    postcard::to_stdvec(value).map_err(|error| Error::Failed(error.to_string()))
-}
-
-fn decoded<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-    postcard::from_bytes(bytes).map_err(|error| damaged(&error.to_string()))
-}
-
-fn damaged(what: &str) -> Error {
-    Error::Failed(format!("the mailbox cannot be read: {what}"))
 }
