@@ -38,14 +38,17 @@ mod errand;
 mod issuer;
 mod job;
 mod key;
+mod origin;
 mod publisher;
 mod token;
+mod word;
 
 pub use ask::{Ask, BadPublisherId, Contents, PublisherId};
 pub use errand::Errand;
 pub use issuer::{InvalidConfiguration, InvalidIssuer, Issuer, Service};
 pub use job::{Job, Protection, Repository, Trigger, Untold};
 pub use key::{InvalidKeys, ServiceKey};
+pub use origin::{BadOrigin, Origin};
 pub use publisher::{
     BadPublisher, BadRight, Grant, Incomplete, Keyring, Publisher, Refused, Right, Source,
     Unvouched,
