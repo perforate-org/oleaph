@@ -84,11 +84,18 @@ impl<L: Site> Tabling<L> {
         change: &TableChange,
         together: &[TableChange],
     ) -> Result<(), Unanswered> {
+        let mut cleared = None;
         loop {
             let done = self.once(change).await;
             if let Some(first) = self.first(&done, together).await? {
                 Box::pin(self.one(first, together)).await?;
                 continue;
+            }
+            if let Err(Unanswered::Catalog(Error::Undeclared(why))) = &done
+                && cleared.replace(why.clone()).as_ref() == Some(why)
+            {
+                // It went already: whoever puts it back means to keep it.
+                return done;
             }
             match (done, change.dependents()) {
                 (
