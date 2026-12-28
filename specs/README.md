@@ -70,6 +70,8 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`publish`](publish/README.md) | Can a CI job put a new version of an app without keeping a key? |
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
 | [`disuse`](disuse/README.md) | When can the body of an old version of an app be deleted? |
+| [`setup`](setup/README.md) | Does the setup of an app run exactly once, before anything else of the app? |
+| [`shapes`](shapes/README.md) | Can an app change the format of its data while it runs, with a way back? |
 
 ### Files
 
