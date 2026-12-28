@@ -101,9 +101,9 @@ if changes_rust; then
   check "deslop-please" deslop-please deslop-please
   check "unused dependencies" cargo-machete cargo machete
   check "clippy" cargo cargo clippy --workspace --all-targets --locked -- -D warnings
-  # The workspace's features together hide what only a build with BFT compiles.
+  # Their tests turn BFT on, so not with `--all-targets`.
   check "clippy without BFT" cargo \
-    cargo clippy -p oleaph-net --all-targets --locked -- -D warnings
+    cargo clippy -p oleaph-net -p oleaph-client -p oleaph-meta --locked -- -D warnings
   check "documentation" cargo env RUSTDOCFLAGS="-D warnings" \
     cargo doc --workspace --no-deps --locked
   mapfile -t selected < <(packages)
