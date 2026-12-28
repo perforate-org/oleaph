@@ -302,6 +302,7 @@ fn keys_beside_the_graph_are_read_as_the_session_left_them() {
     let [a, b] = ["a", "b"].map(|value| Some(value.as_bytes().to_vec()));
     let before = vec![b.clone(), None, a];
     assert_eq!(session.read_beside(&keys), Ok(before));
+    assert_eq!(session.toll(), 2, "a byte of each it holds");
     let writes = [
         (b"a".to_vec(), None),
         (b"c".to_vec(), Some(b"new".to_vec())),
@@ -327,6 +328,9 @@ fn windows_beside_the_graph_are_read_as_the_session_left_them() {
     let both = [span("a", "c"), span("d", "f")].map(Window::from);
     let before = vec![vec![entry("a"), entry("b")], vec![entry("d")]];
     assert_eq!(session.windows_beside(&both, 3), Ok(Some(before)));
+    assert_eq!(session.toll(), 303, "three keys, and a byte of each");
+    session.burn(7);
+    assert_eq!((session.toll(), session.burned()), (303, 310));
     assert_eq!(session.windows_beside(&both, 2), Ok(None));
     let writes = [("b", None), ("e", Some(b"e".to_vec()))];
     let writes = writes.map(|(key, value)| (key.as_bytes().to_vec(), value));
