@@ -2,16 +2,18 @@
 
 use serde::{Serialize, Serializer};
 
-use super::{Grant, Publisher, Source};
+use super::{Grant, Publisher, Reach, Source, Who};
 use crate::shape::{Code, Home};
 
 #[derive(Serialize)]
 struct Told<'of> {
     #[serde(flatten)]
-    home: Home<'of>,
-    workflow: &'of str,
+    home: Home,
+    /// The file that tells the jobs what to do, if it is of a service's.
+    workflow: Option<&'of str>,
     may: May,
-    /// Whose code its jobs run, unless it is that of any pull request.
+    /// Whose code its jobs run, unless it is that of any pull request, or a
+    /// machine's own word.
     code: Option<Code<'of>>,
 }
 
@@ -22,6 +24,16 @@ enum May {
     Live,
     Candidate,
     Pull,
+}
+
+impl From<Reach> for May {
+    fn from(reach: Reach) -> Self {
+        match reach {
+            Reach::Live => Self::Live,
+            Reach::Candidates => Self::Candidate,
+            Reach::PullRequests => Self::Pull,
+        }
+    }
 }
 
 impl<'of> From<&'of Source> for Code<'of> {
@@ -36,19 +48,27 @@ impl<'of> From<&'of Source> for Code<'of> {
 
 /// As an object of `service`, `issuer`, `repository`, `workflow`, `may`, which
 /// is `live`, `candidate` or `pull`, and `code`, which has a `kind` and a
-/// `name`. The number of the owner is not told.
+/// `name`. The number of the owner is not told. A machine with a key of its own
+/// has the `service` `key`, its principal for the `issuer`, and neither
+/// `repository`, `workflow` nor `code`.
 impl Serialize for Publisher {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (may, code) = match &self.grant {
-            Grant::Live(source) => (May::Live, Some(source.into())),
-            Grant::Candidates(source) => (May::Candidate, Some(source.into())),
-            Grant::PullRequests => (May::Pull, None),
-        };
-        let told = Told {
-            home: Home::new(&self.issuer, self.repository),
-            workflow: &self.workflow,
-            may,
-            code,
+        let told = match &self.0 {
+            Who::Jobs(jobs) => Told {
+                home: Home::new(&jobs.issuer, jobs.repository),
+                workflow: Some(&jobs.workflow),
+                may: jobs.grant.reach().into(),
+                code: match &jobs.grant {
+                    Grant::Live(source) | Grant::Candidates(source) => Some(source.into()),
+                    Grant::PullRequests => None,
+                },
+            },
+            Who::Machine(principal, reach) => Told {
+                home: Home::machine(principal),
+                workflow: None,
+                may: (*reach).into(),
+                code: None,
+            },
         };
         told.serialize(serializer)
     }
@@ -86,5 +106,17 @@ mod tests {
             expected("live", json!({"kind": "environment", "name": "shop"}))
         );
         assert_eq!(told(Grant::PullRequests), expected("pull", json!(null)));
+    }
+
+    #[test]
+    fn a_page_is_told_which_machine_may_do_what() {
+        for (reach, may) in [("live", "live"), ("candidate", "candidate"), ("pr", "pull")] {
+            let publisher: Publisher = format!("key 2vxsx-fae {reach}").parse().unwrap();
+            let expected = json!({
+                "service": "key", "issuer": "2vxsx-fae", "repository": null, "workflow": null,
+                "may": may, "code": null,
+            });
+            assert_eq!(serde_json::to_value(publisher).unwrap(), expected);
+        }
     }
 }
