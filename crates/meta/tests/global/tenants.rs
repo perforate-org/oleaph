@@ -248,8 +248,8 @@ fn a_name_is_free_again_once_its_shard_is_proved_to_have_erased_it() {
     assert!(matches!(errand, Some(Errand::Open(..))), "{errand:?}");
 }
 
-//= docs/shared-shards.md#limits
-//# the write is refused, and works again the next second
+//= docs/shared-shards.md#tag-the-names
+//# No tag is ever given twice.
 #[test]
 fn a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does() {
     let (mut directory, mut east) = calling(Naming::Tagged);
@@ -269,6 +269,8 @@ fn a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does() {
     assert_eq!(names, ["shop-r6f6zyk", "shop-gbtczx4"]);
 }
 
+//= docs/shared-shards.md#limits
+//# the write is refused, and works again the next second
 #[test]
 fn a_space_past_its_share_writes_again_the_next_second() {
     let (mut directory, mut east) = sides();

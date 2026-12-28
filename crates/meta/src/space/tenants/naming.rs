@@ -220,6 +220,8 @@ mod tests {
         assert_eq!(sought, Sought::Under(b"tenants/name/shop".to_vec()));
     }
 
+    //= docs/shared-shards.md#tag-the-names
+    //# The name you ask for has at most 55 characters.
     #[test]
     fn a_name_leaves_room_for_its_tag() {
         let [most, more] = [55, 56].map(|length| name(&"a".repeat(length)));

@@ -1540,8 +1540,8 @@ mod tests {
         assert_eq!(Tenants::listed(&kv, SECOND).unwrap(), None, "none opened");
     }
 
-    //= docs/shared-shards.md#charge-for-it
-    //# It can neither write nor erase it afterwards.
+    //= docs/shared-shards.md#tag-the-names
+    //# Everybody can open a `shop`, and each gets a different tag.
     #[test]
     fn a_directory_that_tags_names_gives_each_owner_their_own() {
         let mut kv = directory();
@@ -1568,6 +1568,8 @@ mod tests {
         assert!(long.contains("too long"), "{long}");
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# It can neither write nor erase it afterwards.
     #[test]
     fn a_space_opened_for_another_is_theirs() {
         let mut kv = directory();
