@@ -175,7 +175,7 @@ fn is_made(made: &Change, members: &Members) -> bool {
     match made {
         Change::Learn(node, peer) => !members.votes(*node) && members.peer(*node) == Some(peer),
         Change::Vote(node) => members.votes(*node),
-        _ => false,
+        Change::Replace { .. } | Change::Leave(_) | _ => false,
     }
 }
 
