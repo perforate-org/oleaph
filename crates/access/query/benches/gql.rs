@@ -15,7 +15,8 @@
 //! at first; `load=0` asks the one that an earlier run added. Everyone
 //! follows `degree` others by edges without properties, and knows as many by
 //! edges with one. One client then asks one query after another, each of
-//! another person. `text` is one more query to ask, of `$a` and `$name`.
+//! another person. `Set`, `Link` and `Make` change the graph, and are asked where
+//! `only` names them. `text` is one more query to ask, of `$a` and `$name`.
 //! `grant` has the client ask as anyone may, who sees what was granted to
 //! everyone: nothing more when it is empty, and what it says, one permit after
 //! another, otherwise.
@@ -67,6 +68,16 @@ const HERE: SpaceId = SpaceId::DEFAULT;
 
 /// How many nodes, or edges with properties, one query adds.
 const AT_ONCE: usize = 500;
+
+/// The queries that change the graph, which are only asked by name.
+const EDITS: [(&str, &str); 3] = [
+    ("Set", "MATCH (a) WHERE ELEMENT_ID(a) = $a SET a.seen = 1"),
+    (
+        "Link",
+        "MATCH (a) WHERE ELEMENT_ID(a) = $a INSERT (a)-[:LIKES]->(a)",
+    ),
+    ("Make", "INSERT (:Note {of: $name})"),
+];
 
 /// How often a query is parsed and planned to tell how long that takes.
 const PLANS: u32 = 200;
@@ -376,11 +387,14 @@ async fn ask_queries(
         let granted = queries.gql(HERE, &grant, &BTreeMap::new()).await;
         let _nothing = granted.expect("a grant");
     }
-    for (name, text) in wanted.chain(more) {
+    let only = set("only").unwrap_or_default();
+    let edits = EDITS.into_iter();
+    let edits = edits.filter(|(name, _)| only.split(',').any(|one| one == *name));
+    for (name, text) in wanted.chain(edits).chain(more) {
         let ask = async |person: &(u64, Value)| {
             let given = given(person);
             let answer = if grants.is_some() {
-                queries.read_as(HERE, None, Text::gql(text), &given).await
+                queries.by(None).ask(HERE, Text::gql(text), &given).await
             } else {
                 queries.gql(HERE, text, &given).await
             };

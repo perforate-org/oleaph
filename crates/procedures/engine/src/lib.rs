@@ -56,7 +56,7 @@ impl Guest for Engine {
         let statement = statement.map_err(|error| failure(Cause::from(&error), &error))?;
         let answer = match eyes {
             Eyes::App => gql::write(&statement),
-            Eyes::Caller => gql::read_for_caller(&statement),
+            Eyes::Caller => gql::write_for_caller(&statement),
         };
         let answer = answer.map_err(|error| failure(error.why(), &error))?;
         frame::answer(&answer).map_err(|error| failure(Cause::Damaged, &error))

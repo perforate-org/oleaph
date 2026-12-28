@@ -15,7 +15,7 @@
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
-use super::{Grant, Publisher, Source};
+use super::{Grant, Publisher, Right, Source};
 use crate::{Issuer, Service};
 
 const GITHUB: &str = "github";
@@ -35,6 +35,51 @@ const ENVIRONMENT: &str = "environment:";
 )]
 #[non_exhaustive]
 pub struct BadPublisher;
+
+/// What the number of a pull request comes after.
+const PULL_REQUEST: &str = "pr-";
+const CLOSING: &str = "close-";
+
+/// The text is no right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a right is written `live|candidate|pr-<number>|close-<number>`")]
+#[non_exhaustive]
+pub struct BadRight;
+
+/// `live`, `candidate`, `pr-12` or `close-12`.
+impl fmt::Display for Right {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PullRequest(number) => write!(f, "{PULL_REQUEST}{number}"),
+            Self::Closing(number) => write!(f, "{CLOSING}{number}"),
+            Self::Candidate => f.write_str(CANDIDATE),
+            Self::Live => f.write_str(LIVE),
+        }
+    }
+}
+
+impl FromStr for Right {
+    type Err = BadRight;
+
+    fn from_str(text: &str) -> Result<Self, BadRight> {
+        let of = |prefix| text.strip_prefix(prefix)?.parse().ok();
+        let right = match text {
+            CANDIDATE => Self::Candidate,
+            LIVE => Self::Live,
+            _ => {
+                let closing = || of(CLOSING).map(Self::Closing);
+                let numbered = of(PULL_REQUEST).map(Self::PullRequest).or_else(closing);
+                numbered.ok_or(BadRight)?
+            }
+        };
+        // Each is written in one way: no `pr-+12`.
+        if right.to_string() == text {
+            Ok(right)
+        } else {
+            Err(BadRight)
+        }
+    }
+}
 
 /// A name as a word.
 struct Word<'name>(&'name str);
@@ -210,6 +255,22 @@ mod tests {
             Grant::Live(Source::Environment("100% real".to_owned()))
         );
         assert_eq!(publisher.to_string(), text);
+    }
+
+    #[test]
+    fn a_right_reads_as_it_is_written() {
+        for (right, text) in [
+            (Right::Live, "live"),
+            (Right::Candidate, "candidate"),
+            (Right::PullRequest(12), "pr-12"),
+            (Right::Closing(0), "close-0"),
+        ] {
+            assert_eq!(right.to_string(), text);
+            assert_eq!(text.parse(), Ok(right));
+        }
+        for bad in ["", "pr", "pr-", "pr-+1", "pr-01", "close-x", "Live"] {
+            assert_eq!(bad.parse::<Right>(), Err(BadRight), "{bad}");
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod json;
 pub(crate) mod recalled;
 pub(crate) mod statement;
 pub(crate) mod system;
+pub(crate) mod writer;
 
 use std::collections::BTreeMap;
 
