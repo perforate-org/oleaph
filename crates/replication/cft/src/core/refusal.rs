@@ -93,4 +93,8 @@ pub enum CompactError {
     /// Its disk does not hold the log up to there yet.
     #[error("the disk does not hold the log up to there yet")]
     Undurable,
+    /// The members left the replica out by there: should it come back, its
+    /// log must say so.
+    #[error("the members left the replica out by there")]
+    Left,
 }

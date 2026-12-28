@@ -24,10 +24,10 @@ use crate::args::installation::job::{Doing, Job};
 use crate::args::installation::steering::Steer;
 use crate::args::installation::{Inquiry, Untold};
 use crate::args::{Installing, Joining};
+use crate::chores::KEPT_EVERY;
 use crate::chores::install::asked::publishers;
 use crate::chores::install::versions::{listed, naming, steered};
 use crate::chores::install::{Unrecorded, enlisted, recounted, told};
-use crate::space::KEPT_EVERY;
 
 pub mod linking;
 
