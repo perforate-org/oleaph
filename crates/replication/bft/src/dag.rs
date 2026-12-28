@@ -243,6 +243,13 @@ impl Dag {
         self.depth.keeps(self.committed, round)
     }
 
+    /// The round of the last leader block its holder committed: 0 before
+    /// the first.
+    #[must_use]
+    pub const fn committed(&self) -> Round {
+        self.committed
+    }
+
     /// The first round the DAG's holder keeps blocks of
     /// ([`Self::keeps`]).
     #[must_use]
