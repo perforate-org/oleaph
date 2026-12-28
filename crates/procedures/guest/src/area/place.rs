@@ -3,9 +3,13 @@
 
 use std::time::Duration;
 
-use oleaph_data::{Key, Map, Value};
+use oleaph_data::{Key, Map, Range, Value};
 
+use crate::__bindings::oleaph::db::keys::Refusal;
+#[cfg(not(any(test, feature = "testing")))]
 use crate::__bindings::oleaph::db::{keys, shared};
+#[cfg(any(test, feature = "testing"))]
+use crate::area::memory::{keys, shared};
 
 /// A map a procedure reads and writes: a [`Map`] lies in its app's
 /// area; a [`Shared`] one lies outside it, among the keys the space
@@ -72,7 +76,7 @@ impl<K: Key, V: Value> Placed for Shared<'_, K, V> {
 
 /// What the host answers a key operation: what it did, or why it
 /// refused.
-pub(crate) type Answered<T> = Result<T, keys::Refusal>;
+pub(crate) type Answered<T> = Result<T, Refusal>;
 
 impl Place {
     pub(crate) fn get(self, key: &[u8]) -> Answered<Option<Vec<u8>>> {
@@ -99,6 +103,13 @@ impl Place {
         match self {
             Self::Own => keys::put_expiring(key, value, millis),
             Self::Shared => shared::put_expiring(key, value, millis),
+        }
+    }
+
+    pub(crate) fn remove_entries(self, range: &Range, limit: u32) -> Answered<u32> {
+        match self {
+            Self::Own => keys::remove_entries(range.start(), range.end(), limit),
+            Self::Shared => shared::remove_entries(range.start(), range.end(), limit),
         }
     }
 
