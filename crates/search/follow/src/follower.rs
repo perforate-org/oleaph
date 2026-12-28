@@ -58,22 +58,25 @@ const ROWS: (u32, u32) = (50, 20_000);
 pub async fn follow<S: Sink>(source: &Source, sink: &S, status: &watch::Sender<Status>) {
     let mut last = None;
     loop {
-        let before = status.borrow().clone();
         let Err(trouble) = attempt(source, sink, status).await;
         let error = trouble.to_string();
         status.send_modify(|status| status.state = State::Failing { error });
-        // It got somewhere, so this is another trouble.
-        last = last.filter(|_| !status.borrow().is_past(&before));
-        let pause = pause_after(last);
+        let now = status.borrow().clone();
+        let pause = pause_at(&now, last.as_ref());
         sleep(pause).await;
-        last = Some(pause);
+        last = Some((pause, now));
     }
 }
 
-/// How long to wait where the last wait for the same trouble was `last`.
-fn pause_after(last: Option<Duration>) -> Duration {
+/// How long to wait after a trouble at `now`, where the `last` wait was so
+/// long, and after a trouble then.
+fn pause_at(now: &Status, last: Option<&(Duration, Status)>) -> Duration {
     let (first, longest) = PAUSES;
-    last.map_or(first, |last| last.saturating_mul(2).min(longest))
+    match last {
+        // If it got somewhere, this is another trouble.
+        Some((last, then)) if !now.is_past(then) => last.saturating_mul(2).min(longest),
+        _ => first,
+    }
 }
 
 /// Nothing: it never ends well.
@@ -157,10 +160,15 @@ impl<'a, S: Sink> Follower<'a, S> {
             Phase::Copying { .. } | Phase::Sweeping { .. } => State::Copying,
             Phase::Following => State::Following,
         };
+        self.tell(|status| status.state = state);
+    }
+
+    /// Has the status change as `change` does, if that is a change.
+    fn tell(&self, change: impl FnOnce(&mut Status)) {
         let _changed = self.status.send_if_modified(|status| {
-            let differs = status.state != state;
-            status.state = state;
-            differs
+            let before = status.clone();
+            change(status);
+            *status != before
         });
     }
 
@@ -205,46 +213,15 @@ impl<'a, S: Sink> Follower<'a, S> {
         let stored = self.stored(ids).await?;
         let mut documents = Vec::new();
         for ((id, fate), before) in fates.into_iter().zip(stored) {
-            match self.fulfil(&id, fate, before.as_deref())? {
+            match fulfil(&mut self.again, (&id, before.as_deref()), fate)? {
                 Now::Gone => documents.push((id, None, before)),
                 Now::There(document) => documents.push((id, Some(document), before)),
                 Now::Unknown => {}
             }
         }
         self.write(documents).await?;
-        if changes > 0 {
-            self.status.send_modify(|status| {
-                status.changes = status.changes.saturating_add(changes);
-            });
-        }
+        self.tell(|status| status.changes = status.changes.saturating_add(changes));
         Ok(())
-    }
-
-    /// What `fate` has the document `id` be, which was `before`; unknown if
-    /// only the database can say.
-    fn fulfil(&mut self, id: &str, fate: Fate, before: Option<&str>) -> Result<Now, Trouble> {
-        let (key, mut row) = match fate {
-            Fate::Gone => {
-                let _known = self.again.remove(id);
-                return Ok(Now::Gone);
-            }
-            Fate::Unsaid(key) => {
-                let _known = self.again.insert(id.to_owned(), key);
-                return Ok(Now::Unknown);
-            }
-            Fate::Row(key, row) => (key, row),
-        };
-        // A document that is itself to be read again says nothing.
-        let before = before.filter(|_| !self.again.contains_key(id));
-        if let Some(before) = before.and_then(Row::read) {
-            row.fill(&before);
-        }
-        if row.told() == Told::InPart {
-            let _known = self.again.insert(id.to_owned(), key);
-            return Ok(Now::Unknown);
-        }
-        let _known = self.again.remove(id);
-        Ok(Now::There(row.document(id)?))
     }
 
     async fn stored(&self, ids: Vec<String>) -> Result<Vec<Option<String>>, Trouble> {
@@ -268,11 +245,7 @@ impl<'a, S: Sink> Follower<'a, S> {
             return Ok(());
         }
         let skipped = self.sink.apply(changed).await.map_err(Trouble::Shelf)?;
-        if skipped > 0 {
-            self.status.send_modify(|status| {
-                status.skipped = status.skipped.saturating_add(skipped);
-            });
-        }
+        self.tell(|status| status.skipped = status.skipped.saturating_add(skipped));
         Ok(())
     }
 
@@ -330,16 +303,9 @@ impl<'a, S: Sink> Follower<'a, S> {
         if self.again.is_empty() {
             self.log.finish(self.done);
         }
-        self.behind(end.since(self.log.done()));
+        let behind = end.since(self.log.done());
+        self.tell(|status| status.behind = behind);
         self.log.acknowledge().await
-    }
-
-    fn behind(&self, bytes: u64) {
-        let _changed = self.status.send_if_modified(|status| {
-            let differs = status.behind != bytes;
-            status.behind = bytes;
-            differs
-        });
     }
 
     /// Sees whether the table has other columns now.
@@ -408,7 +374,7 @@ impl<'a, S: Sink> Follower<'a, S> {
         let documents = ids.into_iter().zip(documents).zip(stored);
         let documents = documents.map(|((id, document), before)| (id, Some(document), before));
         self.write(documents.collect()).await?;
-        self.status.send_modify(|status| {
+        self.tell(|status| {
             let read = u64::try_from(read).unwrap_or(u64::MAX);
             status.copied = status.copied.saturating_add(read);
         });
@@ -439,6 +405,37 @@ impl<'a, S: Sink> Follower<'a, S> {
         }
         Ok(Phase::Sweeping { after: Some(last) })
     }
+}
+
+/// What `fate` has the document `id` be, which was `before`. It is unknown if
+/// only the database can say, and then among the rows to read `again`.
+fn fulfil(
+    again: &mut BTreeMap<String, Key>,
+    (id, before): (&str, Option<&str>),
+    fate: Fate,
+) -> Result<Now, Trouble> {
+    let (key, mut row) = match fate {
+        Fate::Gone => {
+            let _known = again.remove(id);
+            return Ok(Now::Gone);
+        }
+        Fate::Unsaid(key) => {
+            let _known = again.insert(id.to_owned(), key);
+            return Ok(Now::Unknown);
+        }
+        Fate::Row(key, row) => (key, row),
+    };
+    // A document that is itself to be read again says nothing.
+    let before = before.filter(|_| !again.contains_key(id));
+    if let Some(before) = before.and_then(Row::read) {
+        row.fill(&before);
+    }
+    if row.told() == Told::InPart {
+        let _known = again.insert(id.to_owned(), key);
+        return Ok(Now::Unknown);
+    }
+    let _known = again.remove(id);
+    Ok(Now::There(row.document(id)?))
 }
 
 /// How long to wait in `phase` for the log to go on, where `touched` is what
@@ -473,10 +470,42 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Key, Lsn, PART, Phase, QUIET, ROWS, SOON, Snapshot, Touched, more, patience, pause_after,
+        Fate, Key, Lsn, Now, PART, Phase, QUIET, ROWS, Row, SOON, Snapshot, Status, Touched,
+        fulfil, more, patience, pause_at,
     };
+    use crate::rows::value::Kind;
+    use crate::wire::change::Cell;
 
     const HALF: usize = PART >> 1;
+
+    #[test]
+    fn what_the_log_leaves_out_is_as_before_unless_that_is_old() {
+        let columns = [("id", Kind::Number), ("long", Kind::Text)];
+        let columns = columns.map(|(name, kind)| (name.to_owned(), kind));
+        let cells = [Cell::Text("1".to_owned()), Cell::Unchanged];
+        let key = || Key::new(vec!["1".to_owned()]);
+        let mut again = BTreeMap::new();
+        let mut now = |before: Option<&str>, fate: Fate| {
+            let now = fulfil(&mut again, ("1", before), fate).unwrap();
+            let document = match now {
+                Now::There(document) => Some(document),
+                Now::Gone => Some("gone".to_owned()),
+                Now::Unknown => None,
+            };
+            (document, again.len())
+        };
+        let row = || Fate::Row(key(), Row::new(&columns, &cells));
+        let before = r#"{"id":1,"long":"x"}"#;
+        assert_eq!(now(Some(before), row()), (Some(before.to_owned()), 0));
+        assert_eq!(now(None, row()), (None, 1));
+        assert_eq!(now(Some(before), row()), (None, 1), "it is old");
+        assert_eq!(now(None, Fate::Gone), (Some("gone".to_owned()), 0));
+        assert_eq!(now(Some(before), Fate::Unsaid(key())), (None, 1));
+        let whole = [Cell::Text("1".to_owned()), Cell::Null];
+        let whole = Fate::Row(key(), Row::new(&columns, &whole));
+        let empty = r#"{"id":1,"long":null}"#.to_owned();
+        assert_eq!(now(Some(before), whole), (Some(empty), 0));
+    }
 
     #[test]
     fn only_what_is_all_done_waits_long() {
@@ -494,13 +523,18 @@ mod tests {
     }
 
     #[test]
-    fn pauses_grow_up_to_a_minute() {
-        let first = pause_after(None);
+    fn pauses_grow_up_to_a_minute_while_nothing_is_done() {
+        let (before, now) = (Status::default(), Status::default());
+        let after = |last: Duration| pause_at(&now, Some(&(last, before.clone())));
+        let first = pause_at(&now, None);
         assert_eq!(first, Duration::from_millis(500));
-        assert_eq!(pause_after(Some(first)), Duration::from_secs(1));
-        let longest = Duration::from_secs(60);
-        assert_eq!(pause_after(Some(Duration::from_secs(40))), longest);
-        assert_eq!(pause_after(Some(longest)), longest);
+        assert_eq!(after(first), Duration::from_secs(1));
+        assert_eq!(after(Duration::from_secs(40)), Duration::from_secs(60));
+        assert_eq!(after(Duration::from_secs(60)), Duration::from_secs(60));
+        let mut further = now.clone();
+        further.copied = 1;
+        let last = (Duration::from_secs(40), before.clone());
+        assert_eq!(pause_at(&further, Some(&last)), first);
     }
 
     #[test]
