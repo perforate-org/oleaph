@@ -43,14 +43,15 @@ impl Posts {
     /// Learns of `given`, by its own node or for want of its own order: one
     /// by which the committee of `consent` changes itself or its shard, if
     /// it is the member's own or needs no one's name, and no height holds
-    /// it. Says whether that changed what the member offers.
-    pub(super) fn give(&mut self, given: &Given, consent: Consent<'_>) -> bool {
+    /// it.
+    pub(super) fn give(&mut self, given: &Given, consent: Consent<'_>) {
         let node = consent.node();
-        self.learn(&given.bytes(), consent, |by| by.is_none_or(|by| by == node))
+        let _new = self.learn(&given.bytes(), consent, |by| by.is_none_or(|by| by == node));
     }
 
     /// Learns of the order `sent` by `from`, its own, as [`Posts::give`] of
-    /// one the member is given.
+    /// one the member is given. Says whether that changed what the member
+    /// offers.
     pub(super) fn hear(&mut self, from: NodeId, sent: &[u8], consent: Consent<'_>) -> bool {
         self.learn(sent, consent, |by| by == Some(from))
     }

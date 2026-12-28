@@ -1413,3 +1413,10 @@ fn the_first_round_kept_is_the_first_that_is_kept() {
         }
     }
 }
+
+#[test]
+fn what_a_member_offers_takes_a_quarter_of_the_room_and_of_the_way_to_a_floor() {
+    assert_eq!(Quota::new(16, 9).sparing(), Quota::new(12, 7));
+    let every = [16, 19, 7, 3, 1].map(|depth| Depth::new(depth).between_offers());
+    assert_eq!(every, [4, 4, 1, 1, 1]);
+}

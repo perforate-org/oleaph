@@ -1650,17 +1650,14 @@ impl Member {
     }
 
     /// What its consensus is to offer now that the member was `given` these
-    /// orders by which the committee changes itself or its shard, if that is
-    /// anything new.
+    /// orders by which the committee changes itself or its shard, if any.
     fn offers<'given>(&mut self, given: impl IntoIterator<Item = &'given Given>) -> Option<Event> {
         let mut given = given.into_iter().peekable();
         let _any = given.peek()?;
         let posts = &mut self.posts;
-        let learned = self.holding.consent(|consent| {
-            let new = given.filter(|given| posts.give(given, consent));
-            new.count()
-        });
-        (learned > 0).then(|| posts.offers())
+        self.holding
+            .consent(|consent| given.for_each(|given| posts.give(given, consent)));
+        Some(posts.offers())
     }
 
     /// How it names the state at each of the heights that `subdags`,

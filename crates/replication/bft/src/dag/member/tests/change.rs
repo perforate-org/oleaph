@@ -1,7 +1,7 @@
 //! That a change of the committee completes though one of its members lies
 //! and another is always far behind the rest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::committee::{Change, Endorsement};
@@ -98,6 +98,18 @@ impl Network {
     }
 }
 
+/// The rounds of the own blocks that the member in `seat` holds and that carry
+/// `command`.
+fn carried(table: &Table, seat: usize, command: &[u8]) -> BTreeSet<u64> {
+    let member = &table.members[seat];
+    let own = member.core.held().filter(|block| {
+        let mut commands = block.batch().commands();
+        block.header().author() == member.config.node()
+            && commands.any(|carried| carried.as_bytes() == command)
+    });
+    own.map(|block| block.header().round().get()).collect()
+}
+
 fn gone_on(table: &Table) -> bool {
     table.succeeded[1..]
         .iter()
@@ -125,4 +137,21 @@ fn a_change_that_a_member_far_away_must_consent_to_completes() {
         .map(|m| (m.core.round(), m.height()))
         .collect();
     assert!(done, "{rounds:?}");
+}
+
+#[test]
+fn a_member_offers_what_its_node_gave_it_again_before_any_floor_passes_that() {
+    let mut table = Table::shaped(unwritten, hasty);
+    let mut network = Network::default();
+    let change = change_to(1, &[1, 2, 3, 4]).change().clone();
+    let _never: bool = network.run(&mut table, 200, |_| false);
+    let command = endorsed(AWAY, &change);
+    let seat = usize::try_from(AWAY).unwrap() - 1;
+    post(&mut table, seat, command.clone());
+    // No longer than its blocks are on their way: nobody else knows of it.
+    let _nor_now: bool = network.run(&mut table, FAR - 2, |_| false);
+    let rounds = Vec::from_iter(carried(&table, seat, &command));
+    assert!(rounds.len() > 2, "{rounds:?}");
+    let apart = rounds.windows(2).map(|two| two[1] - two[0]);
+    assert!(apart.skip(1).all(|apart| apart == 4), "{rounds:?}");
 }
