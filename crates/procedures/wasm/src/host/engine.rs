@@ -9,14 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
-use oleaph_gql::{Mark, Outline, RecordOf, Stretch};
+use oleaph_gql::{Mark, Outline, RecordOf, Resume, Stretch};
 use oleaph_grants::Grants;
 use oleaph_graph::{GlobalVertexId, GraphRead, Vgp, found};
 use oleaph_storage::{Caller, Calling, End, Limit, Span, Window, group};
 
 use crate::host::Host;
 use crate::host::edit;
-use crate::host::oleaph::db::engine::{self, Listing, Named, Page, Paged};
+use crate::host::oleaph::db::engine::{self, Listing, Named, Page, Paged, Resuming};
 use crate::host::oleaph::db::graph::Refusal;
 use crate::host::reach::{MOST_READ, Served, on, vertex};
 
@@ -249,6 +249,22 @@ impl engine::Host for Host {
     async fn numbers(&mut self, sequence: Vec<u8>, count: u32) -> Result<i64, Refusal> {
         on(self.mailbox(), move |session, call| {
             edit::numbers(session, call, (&sequence, count))
+        })
+        .await
+    }
+
+    async fn resume(
+        &mut self,
+        sequence: Vec<u8>,
+        number: i64,
+        how: Resuming,
+    ) -> Result<(), Refusal> {
+        let resume = match how {
+            Resuming::At => Resume::With,
+            Resuming::After => Resume::After,
+        };
+        on(self.mailbox(), move |session, call| {
+            edit::resume(session, call, (&sequence, number, resume))
         })
         .await
     }

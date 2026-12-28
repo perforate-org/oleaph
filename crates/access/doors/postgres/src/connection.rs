@@ -1,23 +1,28 @@
 //! What one client asks and is answered.
 
 mod block;
+mod copying;
+mod locks;
 mod portal;
 mod prepared;
 mod settings;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::Session;
+use leaph_sql::{Lock, Session, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::Answer;
-use oleaph_query::{Known, Queries};
+use oleaph_gql::{Answer, Memory};
+use oleaph_query::{Known, Queries, Value};
 use oleaph_shard::SpaceId;
 
 use self::block::{Block, Company};
+use self::copying::{Arriving, Copying, Load, Stage, Then, Way};
 use self::portal::{Outcome, Portal};
-use self::prepared::{Asked, Prepared};
+use self::prepared::{Asked, Data, Prepared};
 use self::settings::{Heard, Settings, session};
 use crate::cancel::Entry;
 use crate::frame::{Formats, Kept, Message};
@@ -34,7 +39,11 @@ pub(crate) struct Connection<'a, S> {
     statements: BTreeMap<String, Arc<Prepared>>,
     portals: BTreeMap<String, Portal>,
     heeds: Heeds,
+    /// The rows that the client is sending, if it was told to.
+    arriving: Option<Box<Arriving>>,
     entry: Entry,
+    /// The numbers that sequences gave it.
+    memory: Memory,
 }
 
 /// What a connection does with the next message.
@@ -70,7 +79,9 @@ impl<'a, S: Shards> Connection<'a, S> {
             statements: BTreeMap::new(),
             portals: BTreeMap::new(),
             heeds: Heeds::All,
+            arriving: None,
             entry,
+            memory: Memory::default(),
         }
     }
 
@@ -100,7 +111,10 @@ impl<'a, S: Shards> Connection<'a, S> {
     /// comes of it.
     pub(crate) async fn heed(&mut self, messages: Vec<Message>, replies: &mut Replies) -> After {
         for group in groups(messages) {
-            if self.group(group, replies).await == After::Close {
+            // What it waits for is of a type too deep for one of all groups.
+            let done: Pin<Box<dyn Future<Output = After> + Send + '_>> =
+                Box::pin(self.group(group, replies));
+            if done.await == After::Close {
                 return After::Close;
             }
         }
@@ -127,18 +141,24 @@ impl<'a, S: Shards> Connection<'a, S> {
 
     /// Does as `message` says, which comes in `company`.
     async fn one(&mut self, message: Message, company: Company, replies: &mut Replies) -> After {
+        if matches!(message, Message::Terminate) {
+            return After::Close;
+        }
+        if let Some(arriving) = self.arriving.take() {
+            return Box::pin(self.arrive(arriving, message, replies)).await;
+        }
         match (self.heeds, message) {
-            (_, Message::Terminate) => return After::Close,
             (_, Message::Sync) => {
                 self.heeds = Heeds::All;
                 self.settle(replies).await;
             }
-            (Heeds::Sync, _) | (Heeds::All, Message::Flush) => {}
+            // Rows were on the way when it was told not to send them.
+            (_, Message::CopyData(_) | Message::CopyDone | Message::CopyFail(_))
+            | (Heeds::Sync, _)
+            | (Heeds::All, Message::Flush) => {}
             (Heeds::All, Message::Query(text)) => {
-                if let Err(refusal) = self.simple(&text, replies).await {
-                    self.refuse(&refusal, replies);
-                }
-                self.settle(replies).await;
+                let done = self.simple(&text, replies).await;
+                self.close(done, replies).await;
             }
             (Heeds::All, message) => {
                 if let Err(refusal) = self.extended(message, company, replies).await {
@@ -148,6 +168,17 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
         }
         After::Open
+    }
+
+    /// The statements of a text came to `done`: the client waits, unless it
+    /// is to send rows.
+    async fn close(&mut self, done: Result<(), Refusal>, replies: &mut Replies) {
+        if let Err(refusal) = done {
+            self.refuse(&refusal, replies);
+        }
+        if self.arriving.is_none() {
+            self.settle(replies).await;
+        }
     }
 
     /// The client waits: what came together is done.
@@ -182,9 +213,30 @@ impl<'a, S: Shards> Connection<'a, S> {
         } else {
             Company::Alone
         };
-        for statement in statements {
-            let prepared = self.block.prepare(statement, &[]).await?;
+        let statements = statements.into_iter().map(str::to_owned).collect();
+        self.each(statements, company, replies).await
+    }
+
+    /// Runs `statements`, which came in one text, up to one that has the
+    /// client send rows.
+    async fn each(
+        &mut self,
+        mut statements: VecDeque<String>,
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        while let Some(statement) = statements.pop_front() {
+            let prepared = self.block.prepare(&statement, &[]).await?;
             let values = prepared.read(&[], &Formats::TEXT, None)?;
+            if let Some(copying) = prepared.copying() {
+                let rest = Then::Statements(std::mem::take(&mut statements));
+                let rest = self.copy(copying, (company, rest), replies).await?;
+                match rest {
+                    Some(Then::Statements(rest)) => statements = rest,
+                    Some(Then::Heed) | None => return Ok(()),
+                }
+                continue;
+            }
             let mut portal = Portal::new(Arc::new(prepared), values, Formats::TEXT);
             self.run(&mut portal, company, replies).await?;
             let _rows = portal.announce(replies);
@@ -240,6 +292,11 @@ impl<'a, S: Shards> Connection<'a, S> {
                 limit,
             } => {
                 let mut portal = self.take(&name)?;
+                if let Some(copying) = portal.copying() {
+                    let with = (company, Then::Heed);
+                    let _then = self.copy(&copying, with, replies).await?;
+                    return Ok(());
+                }
                 self.run(&mut portal, company, replies).await?;
                 let limit = usize::try_from(limit).unwrap_or(usize::MAX);
                 portal.send(limit, replies)?;
@@ -256,9 +313,34 @@ impl<'a, S: Shards> Connection<'a, S> {
                 let said = format!("message {:?} is not expected here", char::from(tag));
                 return Err(Refusal::new(State::Protocol, said));
             }
-            Message::Query(_) | Message::Flush | Message::Sync | Message::Terminate => {}
+            Message::Query(_)
+            | Message::Flush
+            | Message::Sync
+            | Message::CopyData(_)
+            | Message::CopyDone
+            | Message::CopyFail(_)
+            | Message::Terminate => {}
         }
         Ok(())
+    }
+
+    /// Says that it is there while it holds locks, for good.
+    pub(crate) fn keep(&mut self) -> impl Future<Output = Infallible> + use<'a, S> {
+        self.block.locks().keep()
+    }
+
+    /// Whether it lost the locks that it held, and so is to end.
+    ///
+    /// # Errors
+    ///
+    /// It did.
+    pub(crate) fn check(&mut self) -> Result<(), Refusal> {
+        self.block.locks().check()
+    }
+
+    /// It is over: what it held, others may.
+    pub(crate) async fn leave(&mut self) {
+        self.block.locks().leave().await;
     }
 
     /// The statement kept as `name`.
@@ -287,20 +369,175 @@ impl<'a, S: Shards> Connection<'a, S> {
         let run = async |asked: Asked<'_>| match asked {
             Asked::Session(session) => self.session(session, replies).await,
             Asked::Data(data, parameters) => {
-                let with = (company, &self.entry);
-                let statement = (data.verb(), data.text());
-                let answer = self
-                    .block
-                    .ask(statement, parameters, with, &self.settings)
-                    .await?;
-                let answer = shown(answer, self.settings.zone())?;
-                for (name, value) in data.sets(parameters) {
-                    self.set(name, value, replies)?;
-                }
+                let answer = self.ask((data, parameters), company, replies).await?;
                 Ok(Outcome::new(data.verb(), answer))
             }
         };
         portal.run(run).await
+    }
+
+    /// The answer to `data` with its parameters, as the client is shown it.
+    async fn ask(
+        &mut self,
+        (data, parameters): (&Data, &BTreeMap<String, Value>),
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<Answer, Refusal> {
+        let locked = match data.locks() {
+            [] => None,
+            locks => Some(self.lock(locks, parameters, replies).await?),
+        };
+        let parameters = locked.as_ref().unwrap_or(parameters);
+        let recalled = match data.recalls() {
+            [] => None,
+            recalls => {
+                let recalled = self.block.recall(recalls, parameters, &self.memory);
+                Some(Box::pin(recalled).await?)
+            }
+        };
+        let parameters = recalled.as_ref().unwrap_or(parameters);
+        let with = (company, &self.entry);
+        let statement = (data.verb(), data.text());
+        let asked = self
+            .block
+            .ask(statement, parameters, with, &self.settings)
+            .await;
+        let answer = asked?;
+        self.memory.keep(answer.recalled());
+        let answer = shown(answer, self.settings.zone())?;
+        for (name, value) in data.sets(parameters) {
+            self.set(name, value, replies)?;
+        }
+        Ok(answer)
+    }
+
+    /// Sends the rows of `copying`, which came in `company`, and returns what
+    /// comes `then`; or tells the client to send them, and does that once
+    /// they came.
+    async fn copy(
+        &mut self,
+        copying: &Copying,
+        (company, then): (Company, Then),
+        replies: &mut Replies,
+    ) -> Result<Option<Then>, Refusal> {
+        match copying.way() {
+            Way::Out(data) => {
+                let none = BTreeMap::new();
+                let answer = self.ask((data, &none), company, replies).await?;
+                copying.send(&answer, replies)?;
+                replies.done(&format!("COPY {}", answer.rows().len()));
+                Ok(Some(then))
+            }
+            Way::In(insert) => {
+                self.block.may(Verb::Insert).await?;
+                let arriving = Arriving::new((copying, insert), (company, then))?;
+                arriving.begin(replies);
+                self.arriving = Some(Box::new(arriving));
+                Ok(None)
+            }
+        }
+    }
+
+    /// Does as `message` says while rows are `arriving`.
+    async fn arrive(
+        &mut self,
+        mut arriving: Box<Arriving>,
+        message: Message,
+        replies: &mut Replies,
+    ) -> After {
+        let is_of_a_text = arriving.is_of_a_text();
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "nothing else is expected while there are rows to come"
+        )]
+        let done = match message {
+            // Many clients say so before they know that there are rows to send.
+            Message::Flush | Message::Sync => {
+                self.arriving = Some(arriving);
+                return After::Open;
+            }
+            Message::CopyData(bytes) => {
+                arriving.push(&bytes);
+                match self.add(&mut arriving, Stage::More).await {
+                    Ok(()) => {
+                        self.arriving = Some(arriving);
+                        return After::Open;
+                    }
+                    Err(refusal) => Err(refusal),
+                }
+            }
+            Message::CopyDone => self.arrived(arriving, replies).await,
+            Message::CopyFail(why) => {
+                let said = format!("COPY from stdin failed: {why}");
+                Err(Refusal::new(State::Canceled, said))
+            }
+            _ => {
+                let said = "unexpected message type during COPY from stdin";
+                Err(Refusal::new(State::Protocol, said))
+            }
+        };
+        if is_of_a_text {
+            self.close(done, replies).await;
+        } else if let Err(refusal) = done {
+            self.refuse(&refusal, replies);
+            self.heeds = Heeds::Sync;
+        }
+        After::Open
+    }
+
+    /// Adds as many of the rows `arriving` as there are enough of, or all of
+    /// them once they are over.
+    async fn add(&mut self, arriving: &mut Arriving, stage: Stage) -> Result<(), Refusal> {
+        loop {
+            let load = arriving.load(stage, self.settings.zone())?;
+            if (load, stage) == (Load::Part, Stage::More) {
+                return Ok(());
+            }
+            if let Some((insert, parameters, company)) = arriving.add(load) {
+                let with = (company, &self.entry);
+                let statement = (Verb::Insert, &insert);
+                let asked = self.block.ask(statement, &parameters, with, &self.settings);
+                arriving.count(asked.await?.count());
+            }
+            let Load::Full = load else {
+                return Ok(());
+            };
+        }
+    }
+
+    /// All rows `arriving` came: they are added, or none of them is.
+    async fn arrived(
+        &mut self,
+        mut arriving: Box<Arriving>,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        self.add(&mut arriving, Stage::Over).await?;
+        let (count, company, then) = arriving.end();
+        if company == Company::Alone {
+            // Several statements may have added them.
+            self.block.settle().await?;
+        }
+        replies.done(&format!("COPY {count}"));
+        match then {
+            Then::Statements(rest) => self.each(rest, company, replies).await,
+            Then::Heed => Ok(()),
+        }
+    }
+
+    /// Does as `locks` say before what they are of is asked: its `parameters`
+    /// with what came of them.
+    async fn lock(
+        &mut self,
+        locks: &[Lock],
+        parameters: &BTreeMap<String, Value>,
+        replies: &mut Replies,
+    ) -> Result<BTreeMap<String, Value>, Refusal> {
+        let with = (&self.entry, &self.settings);
+        let (told, notes) = Box::pin(self.block.lock(locks, parameters, with)).await?;
+        for note in &notes {
+            replies.noted(note);
+        }
+        Ok(told)
     }
 
     /// Does as `session` says of the connection.
@@ -340,10 +577,26 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             Session::Discard => {
                 self.block.check()?;
+                self.block.release().await?;
                 self.settings.reset();
                 self.statements.clear();
                 self.portals.clear();
+                self.memory.forget();
                 "DISCARD ALL"
+            }
+            // There are none, and nothing else is told than what is asked.
+            Session::Close(None) => {
+                self.block.check()?;
+                "CLOSE CURSOR ALL"
+            }
+            Session::Close(Some(name)) => {
+                self.block.check()?;
+                let said = format!("cursor \"{name}\" does not exist");
+                return Err(Refusal::new(State::NoPortal, said));
+            }
+            Session::Unlisten(_) => {
+                self.block.check()?;
+                "UNLISTEN"
             }
             Session::Deallocate(None) => {
                 self.block.check()?;

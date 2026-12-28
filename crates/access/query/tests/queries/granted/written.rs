@@ -9,6 +9,7 @@ use futures_util::future::{join, join_all, select};
 use oleaph_client::Error::Contended;
 use oleaph_client::Shards;
 use oleaph_crypto::Principal;
+use oleaph_gql::Memory;
 use oleaph_query::{
     Answer, Broken, Denial, Fault, Known, Queries, Text, Transaction, Unanswered, Unfit, Value,
 };
@@ -376,5 +377,73 @@ fn what_is_signed_is_done_once() {
         assert_eq!(notes(&cluster).await.len(), 4);
         let all = join_all((0..3).map(|_| ask(&first, "MATCH (n:Note) RETURN n"))).await;
         assert!(all.iter().all(Result::is_ok), "reads are read");
+    });
+}
+
+#[test]
+fn numbers_are_for_whoever_may_make_what_has_them() {
+    SimRuntime::with_seed(178).block_on(async {
+        let cluster = cluster(178).await;
+        let trusted = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        for text in [
+            "CREATE TABLE mine (id SERIAL, a TEXT, h SERIAL)",
+            "CREATE TABLE yours (id SERIAL, a TEXT)",
+            "CREATE SEQUENCE s",
+        ] {
+            let _made = trusted.ask(HERE, Text::sql(text), &none).await.unwrap();
+        }
+        for text in [
+            "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES * TO PUBLIC",
+            "GRANT READ ON GRAPH CURRENT_GRAPH NODES mine {id, a} TO PUBLIC",
+            "GRANT READ ON GRAPH CURRENT_GRAPH NODES yours {id, a} TO PUBLIC",
+            "GRANT CREATE ON GRAPH CURRENT_GRAPH NODES mine {a} TO PUBLIC",
+        ] {
+            let _granted = ask(&trusted, text).await.unwrap();
+        }
+        let theirs = trusted.by(None);
+        let mut memory = Memory::default();
+        for (text, wanted) in [
+            ("SELECT nextval('mine_id_seq')", 1),
+            ("INSERT INTO mine (a) VALUES ('x') RETURNING id::bigint", 2),
+        ] {
+            let answer = theirs.ask(HERE, Text::sql(text), &none).await.unwrap();
+            assert_eq!(answer.rows(), [[Value::Int64(wanted)]], "{text}");
+            memory.keep(answer.recalled());
+            assert_eq!(memory.last(), Some(wanted), "nothing tells of the other");
+        }
+        let hidden = trusted.sequence(HERE, &["mine", "h"]).await;
+        assert_eq!(memory.current(&hidden.unwrap().unwrap()), None);
+        for text in [
+            "SELECT nextval('yours_id_seq')",
+            "INSERT INTO yours (a) VALUES ('x')",
+            "SELECT setval('mine_id_seq', 9)",
+        ] {
+            let refused = theirs.ask(HERE, Text::sql(text), &none).await;
+            assert!(is_forbidden(&refused), "{text}: {refused:?}");
+        }
+        for text in ["SELECT nextval('s')", "SELECT nextval('mine_h_seq')"] {
+            let refused = theirs.ask(HERE, Text::sql(text), &none).await;
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("does not exist"), "{why}");
+        }
+        for names in [&["s"][..], &["mine", "h"]] {
+            let found = theirs.sequence(HERE, names).await;
+            assert!(found.is_err(), "{names:?}: {found:?}");
+        }
+        let seen = theirs.sequence(HERE, &["mine", "id"]).await.unwrap();
+        assert!(seen.is_some_and(|seen| memory.current(&seen) == Some(2)));
+
+        let mut within = Transaction::new(&theirs, HERE);
+        let next = Text::sql("INSERT INTO mine (a) VALUES ('y') RETURNING id");
+        let answer = within.ask(next, &none).await.unwrap();
+        memory.keep(answer.recalled());
+        assert_eq!(memory.last(), Some(3));
+        let found = within.sequence(&["s"]).await;
+        assert!(found.is_err(), "{found:?}");
+        // None was taken in vain.
+        let one = Text::sql("SELECT nextval('yours_id_seq')");
+        let given = trusted.ask(HERE, one, &none).await.unwrap();
+        assert_eq!(given.rows(), [[Value::Int64(1)]]);
     });
 }

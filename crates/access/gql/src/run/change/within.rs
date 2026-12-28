@@ -11,7 +11,7 @@ use super::know;
 use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::table::Rows;
-use crate::catalog::table::preset::Sequence;
+use crate::catalog::table::sequence::Sequence;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
 use crate::run::graph::Graph;

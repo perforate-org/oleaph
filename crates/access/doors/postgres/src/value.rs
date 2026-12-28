@@ -37,10 +37,7 @@ pub(crate) fn read(
             .and_then(|spelt| text::read(kind, spelt, zone)),
         Format::Binary => binary::read(kind, bytes),
     };
-    let value = value.ok_or_else(|| {
-        let said = format!("invalid input for the type {}", kind.oid());
-        Refusal::new(State::Unreadable, said)
-    })?;
+    let value = value.ok_or_else(|| unreadable(kind, format, bytes))?;
     // A list or a record, which is told of as JSON.
     if wanted == Some(Kind::One(Scalar::Json)) && matches!(value, Value::Json(_)) {
         return Ok(json::read(&json::written(&value)));
@@ -52,6 +49,18 @@ pub(crate) fn read(
         }
         _ => value,
     })
+}
+
+/// Why `bytes` in `format` are no value of the type `kind`.
+fn unreadable(kind: Kind, format: Format, bytes: &[u8]) -> Refusal {
+    let said = match format {
+        Format::Text => {
+            let spelt = String::from_utf8_lossy(bytes);
+            format!("invalid input syntax for type {kind}: \"{spelt}\"")
+        }
+        Format::Binary => format!("incorrect binary data format of type {kind}"),
+    };
+    Refusal::new(State::Unreadable, said)
 }
 
 /// Appends `value` as a client reads it, a decimal with `scale` digits after

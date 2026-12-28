@@ -275,6 +275,62 @@ fn someone_changes_the_rows_that_are_their_own() {
 }
 
 #[test]
+fn whoever_may_not_write_everything_holds_no_lock_and_copies_what_they_may() {
+    over(41, async |server| {
+        let mut writer = let_in(server, 1).await;
+        let _made = writer.sql("CREATE TABLE t (id SERIAL, v TEXT)").await;
+        let _counted = writer.sql("CREATE SEQUENCE s").await;
+        for what in ["MATCH", "READ {id, v}"] {
+            let (what, of) = what.split_once(' ').unwrap_or((what, ""));
+            let on = format!("ON GRAPH CURRENT_GRAPH NODES t {of}");
+            server.gql(&format!("GRANT {what} {on} TO PUBLIC")).await;
+        }
+        let someone = format!("TO PRINCIPAL '{}'", who(2));
+        let create = "GRANT CREATE ON GRAPH CURRENT_GRAPH NODES t {id, v}";
+        server.gql(&format!("{create} {someone}")).await;
+
+        let copy = || Asks::default().copy("COPY t (v) FROM STDIN", "a\n");
+        let mut public = anyone(server).await;
+        assert_eq!(public.told(copy()).await, "error 42501, idle");
+        assert_eq!(public.sql("BEGIN").await, "BEGIN, within");
+        assert_eq!(public.told(copy()).await, "error 42501, failed");
+        let _over = public.sql("ROLLBACK").await;
+        // One that is seen to only read stays so.
+        let begun = public.sql("BEGIN; SELECT 1 AS one").await;
+        assert!(begun.ends_with("SELECT 1, within"), "{begun}");
+        assert_eq!(public.told(copy()).await, "error 42501, failed");
+
+        let mut mine = let_in(server, 2).await;
+        let added = mine.sql("INSERT INTO t (v) VALUES ('a')").await;
+        assert_eq!(added, "INSERT 0 1, idle");
+        let last = "SELECT lastval() AS l, currval('t_id_seq') AS c";
+        let one = "gives [l:20 c:20], (1 1), SELECT 1";
+        assert_eq!(mine.sql(last).await, format!("{one}, idle"));
+        assert_eq!(mine.sql("SELECT currval('s')").await, "error 42P01, idle");
+        assert_eq!(mine.told(copy()).await, "in 0 [0], COPY 1, idle");
+        assert_eq!(mine.sql("BEGIN").await, "BEGIN, within");
+        assert_eq!(mine.told(copy()).await, "in 0 [0], COPY 1, within");
+        assert_eq!(mine.told(copy()).await, "in 0 [0], COPY 1, within");
+        assert_eq!(mine.sql("COMMIT").await, "COMMIT, idle");
+        for read_only in ["BEGIN READ ONLY", "BEGIN READ ONLY; SELECT 1 AS one"] {
+            let told = mine.sql(read_only).await;
+            assert!(told.ends_with("within"), "{told}");
+            assert_eq!(mine.told(copy()).await, "error 25006, failed");
+            assert_eq!(mine.sql("ROLLBACK").await, "ROLLBACK, idle");
+        }
+        for lock in [
+            "SELECT pg_advisory_lock(7)",
+            "SELECT pg_try_advisory_lock(7)",
+            "SELECT pg_advisory_unlock_all()",
+        ] {
+            assert_eq!(mine.sql(lock).await, "error 42501, idle", "{lock}");
+        }
+        let taken = writer.sql("SELECT pg_try_advisory_lock(7) AS l").await;
+        assert_eq!(taken, "gives [l:16], (t), SELECT 1, idle");
+    });
+}
+
+#[test]
 fn a_transaction_tells_of_no_time_when_one_saw_something_else() {
     over(36, async |server| {
         let mut writer = let_in(server, 1).await;

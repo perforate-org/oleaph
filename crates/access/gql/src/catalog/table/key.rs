@@ -1,6 +1,6 @@
 //! The columns that tell the rows of a table apart.
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 
 use crate::catalog::by::By;
 use crate::catalog::name::Name;
@@ -50,7 +50,7 @@ impl Key {
 
     /// Appends `name | rank u8 | by`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        put_bytes(out, self.name.as_str().as_bytes())?;
+        self.name.encode(out)?;
         out.push(match self.rank {
             Rank::Primary => 0,
             Rank::Unique => 1,
@@ -61,9 +61,8 @@ impl Key {
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
         Ok(Self {
-            name: Name::new(name).map_err(|_| DecodeError::Invalid)?,
+            name: Name::decode(reader)?,
             rank: match reader.read::<u8>()? {
                 0 => Rank::Primary,
                 1 => Rank::Unique,

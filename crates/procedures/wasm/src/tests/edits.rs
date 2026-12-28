@@ -222,10 +222,10 @@ fn rows_are_given_the_numbers_of_their_table_once() {
     let refused = command(&mut state, 2, Command::Call(query));
     assert_eq!(text(&refused), "read-only");
     assert_eq!(told(&mut state, 3, some(3, &sequence[1..])), b"missing");
-    assert_eq!(told(&mut state, 4, some(3, &sequence)), b"1");
+    assert_eq!(told(&mut state, 4, some(3, &sequence)), b"3");
     let twice = asking(&[some(2, &sequence), some(1, &sequence)]);
     let taken = command(&mut state, 5, Command::Call(twice));
-    assert_eq!(text(&taken), "4\n6");
+    assert_eq!(text(&taken), "5\n6");
     for (version, held, why) in [
         (6, i64::MAX.to_string(), "full"),
         (8, "x".into(), "declined"),
@@ -235,6 +235,21 @@ fn rows_are_given_the_numbers_of_their_table_once() {
         let none = told(&mut state, version + 1, some(1, &sequence));
         assert_eq!(none, why.as_bytes());
     }
+}
+
+#[test]
+fn a_sequence_goes_on_from_the_number_that_a_call_sets_it_to() {
+    let (catalog, sequence) = numbered();
+    let mut state = shard(&catalog);
+    let set = |number: u8, of: &[u8]| [&[b's', number], of].concat();
+    let query = asking(&[set(40, &sequence)]).with_access(Access::Read);
+    let refused = command(&mut state, 2, Command::Call(query));
+    assert_eq!(text(&refused), "read-only");
+    assert_eq!(told(&mut state, 3, set(40, &sequence[1..])), b"missing");
+    assert_eq!(told(&mut state, 4, set(0, &sequence)), b"full");
+    assert_eq!(told(&mut state, 5, set(40, &sequence)), b"set");
+    let next = [&[b'q', 1], &*sequence].concat();
+    assert_eq!(told(&mut state, 6, next), b"41");
 }
 
 #[test]

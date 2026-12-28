@@ -49,7 +49,7 @@ use crate::plan::{
 };
 use crate::row::Row;
 use crate::row::element::Element;
-use crate::run::graph::{Graph, drawn};
+use crate::run::graph::Graph;
 use crate::run::group::joined::Joined;
 use crate::run::group::{Alike, Groups, Seen};
 
@@ -352,8 +352,7 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Project(columns, repeats) => self.project(columns, *repeats, &rows).await,
             Step::Sort(keys) => self.sort(keys, first_of(after), rows.into_owned()).await,
             Step::Draw(slot, of) => {
-                let (graph, _) = self.known.parts();
-                let values = drawn(graph, *of, rows.len())?;
+                let values = change::draw::drawn(&mut self.known, of, &rows).await?;
                 Ok(putting(*slot, values, rows))
             }
             Step::Aside(aside) => self.aside(within, aside, rows.into_owned()).await,

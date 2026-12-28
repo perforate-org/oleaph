@@ -7,8 +7,8 @@ use std::time::Duration;
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
-    Answer, Answered, Defining, Draft, IndexChange, Mark, Parsed, Shape, Text, Unfit, Unplaced,
-    Value, Written,
+    Answer, Answered, Catalog, Defining, Draft, IndexChange, Mark, Parsed, Refused, Sequence,
+    Shape, Text, Unfit, Unplaced, Value, Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
@@ -178,7 +178,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             let editor = Editor::new(&self.access);
             let step = editor.step(space, given, &mut hand);
             let (unplaced, after) = Box::pin(step).await??;
-            answer = Some(unplaced);
+            answer = Some(hand.recalling(unplaced, graph.recalled()));
             draft = after;
         }
         let mut written = draft.into_written();
@@ -263,7 +263,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             let mut edited = Box::pin(edit.run(draft)).await.map_err(failed)?;
             let answered = edited.answer(latest).await?;
             let (Answered::Named(unplaced) | Answered::Numbered(unplaced)) = answered;
-            answer = Some(unplaced);
+            answer = Some(unplaced.recalling(graph.recalled()));
             draft = edited.into_draft();
         }
         let mut written = draft.into_written();
@@ -299,14 +299,48 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ///
     /// As [`Queries::shape`].
     pub async fn shape(&self, parsed: &Parsed) -> Result<Shape, Unanswered> {
-        if let Some(SoFar(Some(Edits {
-            names: Names::Own(own, _),
-            ..
-        }))) = &self.so_far
-        {
-            return Ok(parsed.shape(own.latest())?);
+        if let Some(own) = self.own() {
+            return Ok(parsed.shape(own)?);
         }
         self.access.shape(self.basis.space(), parsed).await
+    }
+
+    /// As [`Queries::sequence`], by what it declared itself among it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Queries::sequence`].
+    pub async fn sequence<N: AsRef<str> + Sync>(
+        &self,
+        names: &[N],
+    ) -> Result<Option<Sequence>, Unanswered> {
+        if let Some(own) = self.own() {
+            let found = own.sequence_by(names).map_err(Refused::NoSequence);
+            return Ok(found.map_err(Unfit::from)?);
+        }
+        self.access.sequence(self.basis.space(), names).await
+    }
+
+    /// What there is by what it declared itself, if it did.
+    fn own(&self) -> Option<&Catalog> {
+        match &self.so_far {
+            Some(SoFar(Some(Edits {
+                names: Names::Own(own, _),
+                ..
+            }))) => Some(own.latest()),
+            _ => None,
+        }
+    }
+
+    /// Has its changes be made only while the space holds under `key` what
+    /// it did when the transaction began, however the queries came to them.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], when what it read is not known any more.
+    pub fn rely(&self, key: &[u8]) -> Result<(), Unanswered> {
+        self.basis.rely(key).map_err(Broken::Unread)?;
+        Ok(())
     }
 
     /// Where it is now, to go [back](Self::back) to.

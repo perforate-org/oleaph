@@ -972,6 +972,10 @@ impl<C: Config> Replicated for Replica<C> {
         self.machine.read(|state| state.shard().clone())
     }
 
+    fn moment(&self) -> Deadline {
+        C::now()
+    }
+
     const READS: Reads = Reads::Linearizable;
 
     /// Here when this replica leads, else the leader it knows of.

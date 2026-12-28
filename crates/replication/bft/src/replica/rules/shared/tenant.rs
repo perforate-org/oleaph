@@ -5,10 +5,12 @@
 //! number, 8 bytes, high first | 0x00          its record
 //! number, 8 bytes, high first | 0x01 | key    a key of its own
 //! number, 8 bytes, high first | 0x02          its fence
+//! number, 8 bytes, high first | 0x03 | place  a change of its trail
 //! 0x00                                        how many errands the shard ran
 //! 0x01                                        what they used past their shares
 //! 0x02                                        those on their way to the shard
 //! 0x03                                        those that ended there
+//! 0x04                                        those that leave it
 //! ```
 //!
 //! The number is as long for every tenant, so the keys of one lie next to
@@ -16,7 +18,8 @@
 //! the fence are the shard's, which no tenant reads or writes. They lie on
 //! either side of the tenant's keys: a proof that a key is missing, or that
 //! a range is whole, shows the keys on both sides of it, and so shows the
-//! tenant nothing of its neighbours.
+//! tenant nothing of its neighbours. Past the fence of one that leaves the
+//! shard lies its [trail](super::Leaving), which goes with it.
 //!
 //! ```
 //! use oleaph_bft::Tenant;
@@ -51,6 +54,9 @@ pub(super) const AWAITED_HERE: &[u8] = &[0x02];
 /// The key of which tenants ended there, in the keys of none as well.
 pub(super) const ENDED_HERE: &[u8] = &[0x03];
 
+/// The key of which tenants leave the shard, in the keys of none as well.
+pub(super) const LEAVING_HERE: &[u8] = &[0x04];
+
 /// The bytes of a tenant's number, which its keys start with.
 const NUMBER: usize = 8;
 
@@ -62,6 +68,10 @@ const OWN: u8 = 0x01;
 
 /// Follows the number in the key of the tenant's fence: above [`OWN`].
 const FENCE: u8 = 0x02;
+
+/// Follows the number in the key of a change of the tenant's trail, before the
+/// change's place there: above [`FENCE`].
+const TRAIL: u8 = 0x03;
 
 /// A space on a shard that many share, by the number its keys start
 /// with there. No two spaces ever have the same.
@@ -94,6 +104,23 @@ impl Tenant {
         self.start(FENCE)
     }
 
+    /// The key of the change at `place` of its trail, high byte first, so that
+    /// they lie in their order.
+    pub(super) fn trail(self, place: u64) -> Vec<u8> {
+        [self.start(TRAIL).as_slice(), &place.to_be_bytes()].concat()
+    }
+
+    /// The place in its trail of the change whose key is `key`, if it is one.
+    pub(super) fn trailed(self, key: &[u8]) -> Option<u64> {
+        let place = key.strip_prefix(self.start(TRAIL).as_slice())?;
+        Some(u64::from_be_bytes(place.try_into().ok()?))
+    }
+
+    /// The end of all the shard holds of it.
+    pub(super) fn end(self) -> End {
+        End::past_prefix(&self.0.to_be_bytes())
+    }
+
     /// The key the shard holds its `key` under.
     #[must_use]
     pub fn key(self, key: &[u8]) -> Vec<u8> {
@@ -114,11 +141,11 @@ impl Tenant {
         self.between(OWN, End::Before(self.fence()))
     }
 
-    /// Everything the shard holds of it, from its record to its fence: what
-    /// moves with it, and what goes when it is erased.
+    /// Everything the shard holds of it, from its record to its fence, and its
+    /// trail if it leaves: what goes when it is erased.
     #[must_use]
     pub fn all(self) -> Spans {
-        self.between(RECORD, End::past_prefix(&self.0.to_be_bytes()))
+        self.between(RECORD, self.end())
     }
 
     /// The tenant whose own `key` is, and that key as the tenant knows it;

@@ -168,7 +168,7 @@ impl<'c> Referring<'c> {
             Some(Filling::Written(preset)) => {
                 lower::preset(preset, self.catalog, &BTreeMap::new()).is_ok()
             }
-            Some(Filling::Number(_) | Filling::Uuid(_)) => false,
+            Some(Filling::Number(_) | Filling::Next(_) | Filling::Uuid(_)) => false,
         };
         if is_known {
             Ok(())

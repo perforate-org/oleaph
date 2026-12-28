@@ -30,13 +30,15 @@ use crate::catalog::numbers::Form;
 use crate::catalog::permit::Allowed;
 use crate::catalog::permit::rule::RuleId;
 use crate::catalog::permit::visible::{Node, Visible};
-use crate::catalog::permit::writable::Writable;
-use crate::catalog::table::preset::{Sequence, Uuids};
+use crate::catalog::permit::writable::{Act, Writable};
+use crate::catalog::table::preset::Uuids;
+use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::row::element::{Edge, Owner};
 use crate::run::Broken;
 use crate::run::facts::changed::is_new;
 use crate::run::facts::{Facts, number};
-use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
+use crate::run::fault::Fault;
+use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::apart::Apart;
 
 /// What someone sees of a graph.
@@ -50,6 +52,8 @@ pub struct View {
     /// All that the graph has, to look by them for what is seen; `None` where
     /// labels alone say what that is.
     indexes: Option<Indexes>,
+    /// The sequences whose numbers are for whoever sees it to give.
+    sequences: BTreeSet<Sequence>,
 }
 
 impl View {
@@ -68,6 +72,7 @@ impl View {
         Self {
             catalog: catalog.seen(&visible, writable),
             indexes: has_rules.then(|| catalog.indexes().clone()),
+            sequences: writable.map_or_else(BTreeSet::new, |by| catalog.countable(by)),
             visible,
         }
     }
@@ -196,6 +201,14 @@ impl<'v> Names<'v> {
         };
         let indexes = stretches.iter().map(|at| view.catalog.index_at(at));
         indexes.collect()
+    }
+
+    /// Whether the numbers of `sequence` are to be given.
+    fn count(self, sequence: Sequence) -> bool {
+        match self {
+            Self::Seen(view) => view.sequences.contains(&sequence),
+            Self::Part(_) => false,
+        }
     }
 
     /// All the indexes of the graph, where they are to find what is seen by.
@@ -1031,8 +1044,22 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         })
     }
 
-    async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Vec<i64>, G::Error> {
-        self.graph.numbers(sequence, count).await
+    async fn numbers(
+        &self,
+        sequence: Sequence,
+        count: usize,
+    ) -> Result<Counted<Vec<i64>>, G::Error> {
+        if self.names.count(sequence) {
+            return self.graph.numbers(sequence, count).await;
+        }
+        self.unsure(Broken::Fault(Fault::Forbidden(Act::Create)))?;
+        Ok(Counted::Gone)
+    }
+
+    async fn resume(&self, _: Sequence, _: i64, _: Resume) -> Result<Counted<()>, G::Error> {
+        // It would change what numbers others get, so no permit is enough.
+        self.unsure(Broken::Fault(Fault::Forbidden(Act::Update)))?;
+        Ok(Counted::Gone)
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, G::Error> {

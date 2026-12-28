@@ -8,7 +8,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::{ExprKind, PropertyMapWrite};
 use leaph_gql::types::EdgeDirection;
 use leaph_gql_planner::plan::{
-    MergeBy, OnConflict, PlanOp, PropertyAssignment, RemovePlanItem, SetPlanItem,
+    MergeBy, OnConflict, Overriding, PlanOp, PropertyAssignment, RemovePlanItem, SetPlanItem,
 };
 use oleaph_data::PropertyId;
 
@@ -208,11 +208,14 @@ fn added(
     (slot, properties): (Slot, Vec<(PropertyId, Expr)>),
     scope: &mut Scope,
 ) -> Result<(Change, Mints), Refused> {
-    if let PlanOp::InsertVertex { labels, .. } = op {
+    if let PlanOp::InsertVertex {
+        labels, overriding, ..
+    } = op
+    {
         let labels = labels.iter().map(|label| terms.new_node_label(label));
         let labels: Vec<_> = labels.collect::<Result<_, _>>()?;
         let tables: Vec<_> = labels.iter().copied().map(Rows::Nodes).collect();
-        let (properties, mints) = with_presets(terms, properties, &tables, scope)?;
+        let (properties, mints) = with_presets(terms, (properties, *overriding), &tables, scope)?;
         let node = Change::Node {
             slot,
             labels,
@@ -225,6 +228,7 @@ fn added(
         dst,
         direction,
         labels,
+        overriding,
         ..
     } = op
     else {
@@ -246,7 +250,12 @@ fn added(
         }
     };
     let label = terms.new_edge_label(label)?;
-    let (properties, mints) = with_presets(terms, properties, &[Rows::Edges(label)], scope)?;
+    let (properties, mints) = with_presets(
+        terms,
+        (properties, *overriding),
+        &[Rows::Edges(label)],
+        scope,
+    )?;
     let edge = Change::Edge {
         slot,
         from,
@@ -257,22 +266,30 @@ fn added(
     Ok((edge, mints))
 }
 
-/// `properties`, and the defaults of the columns of `tables` that they say
-/// nothing of, of the first table that has one, with the mints for them.
+/// What is `said`, and the defaults of the columns of `tables` that this says
+/// nothing of, of the first table that has one, with the mints for them. It is
+/// up to `overriding` whether they say something of a column that is numbered.
 fn with_presets(
     terms: &Terms<'_>,
-    said: Vec<(PropertyId, Expr)>,
+    (mut said, overriding): (Vec<(PropertyId, Expr)>, Overriding),
     tables: &[Rows],
     scope: &mut Scope,
 ) -> Result<(Fresh, Mints), Refused> {
     let mut mints = Mints::new();
     let mut presets: Vec<(PropertyId, Expr)> = Vec::new();
+    if overriding == Overriding::User {
+        for table in tables {
+            let mut numbered = terms.presets(*table)?;
+            numbered.retain(|(_, filler)| filler.is_identity());
+            said.retain(|(given, _)| numbered.iter().all(|(preset, _)| preset != given));
+        }
+    }
     // Of a column that two tables have, the second has what the first gives.
     let given: BTreeSet<_> = said.iter().map(|(given, _)| *given).collect();
     for table in tables {
         for (property, filler) in terms.presets(*table)? {
             if given.contains(&property) {
-                may_be_given(terms, property, &filler)?;
+                may_be_given(terms, property, (&filler, overriding))?;
             } else if presets.iter().all(|(other, _)| *other != property) {
                 presets.push((property, filled(filler, &mut mints, scope)));
             }
@@ -294,11 +311,17 @@ fn filled(filler: Filler, mints: &mut Mints, scope: &mut Scope) -> Expr {
 }
 
 /// Nothing, unless a row may not say itself what `property` is, which it has
-/// `filler` for.
-fn may_be_given(terms: &Terms<'_>, property: PropertyId, filler: &Filler) -> Result<(), Refused> {
-    match filler {
-        Filler::Mint(_, Giving::Refused) => Err(terms.numbered_already(property)),
-        Filler::Mint(_, Giving::Free | Giving::Identity) | Filler::Value(_) => Ok(()),
+/// `filler` for and does not say that it is `overriding`.
+fn may_be_given(
+    terms: &Terms<'_>,
+    property: PropertyId,
+    (filler, overriding): (&Filler, Overriding),
+) -> Result<(), Refused> {
+    match (filler, overriding) {
+        (Filler::Mint(_, Giving::Refused), Overriding::Unsaid | Overriding::User) => {
+            Err(terms.numbered_already(property))
+        }
+        (Filler::Mint(..) | Filler::Value(_), _) => Ok(()),
     }
 }
 
@@ -337,7 +360,7 @@ fn presets(
                 place == slot && matches!(other, Rewrite::Properties(_))
             };
             if written.iter().any(says) {
-                may_be_given(terms, property, &filler)?;
+                may_be_given(terms, property, (&filler, Overriding::Unsaid))?;
                 continue;
             }
             if presets.iter().any(says) {

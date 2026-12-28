@@ -526,9 +526,9 @@ fn facts(condition: &Expr) -> Vec<&Expr> {
 mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::{CmpOp, SetOp};
-    use leaph_gql::postgres::Drawn;
 
     use super::beside;
+    use crate::plan::change::Drawing;
     use crate::plan::expr::{Expr, Function};
     use crate::plan::{
         Along, Around, Branch, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken, Unmatched,
@@ -702,7 +702,7 @@ mod tests {
 
     #[test]
     fn what_is_drawn_for_a_row_is_not_that_of_others_like_it() {
-        let draw = || Step::Draw(slot(5), Drawn::Random);
+        let draw = || Step::Draw(slot(5), Drawing::Fraction);
         let less = || filter(CmpOp::Lt, [1, 0]);
         let drawn = within(vec![scan(1), less(), draw()]);
         assert_eq!(drawn, "Scan Marked(Scan Filter Draw)()");

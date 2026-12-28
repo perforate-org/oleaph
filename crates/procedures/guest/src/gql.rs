@@ -13,9 +13,9 @@ use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_codec::{Order, Reader};
 use oleaph_gql::{
-    Allowed, Answered, Broken, Catalog, Changes, Distance, Draft, Edit, Graph, Listing, Mark,
-    Named, Outline, Page, Paged, Parsed, RecordOf, Sequence, Stretch, Unnamed, Unplaced, Uuid,
-    Uuids, View, Viewed, Writer,
+    Allowed, Answered, Broken, Catalog, Changes, Counted, Distance, Draft, Edit, Graph, Listing,
+    Mark, Named, Outline, Page, Paged, Parsed, RecordOf, Resume, Sequence, Stretch, Unnamed,
+    Unplaced, Uuid, Uuids, View, Viewed, Writer,
 };
 use oleaph_graph::{Ask, Finding, GlobalVertexId, GraphRead, found};
 
@@ -434,6 +434,16 @@ fn held(records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Refusal> {
     Ok(host::records(&of)?)
 }
 
+/// What a sequence was asked came to, as the host `told`.
+fn counted<T>(told: Result<T, host::Refusal>) -> Result<Counted<T>, Refusal> {
+    match told {
+        Ok(done) => Ok(Counted::Done(done)),
+        Err(host::Refusal::Full) => Ok(Counted::Spent),
+        Err(host::Refusal::Missing) => Ok(Counted::Gone),
+        Err(other) => Err(other.into()),
+    }
+}
+
 impl Graph for Beside {
     type Error = Refusal;
 
@@ -498,10 +508,33 @@ impl Graph for Beside {
         })
     }
 
-    async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Vec<i64>, Refusal> {
+    async fn numbers(
+        &self,
+        sequence: Sequence,
+        count: usize,
+    ) -> Result<Counted<Vec<i64>>, Refusal> {
         let most = u32::try_from(count).map_err(|_too_many| Refusal::Crowded)?;
-        let first = host::numbers(&sequence.name(), most)?;
-        Ok((first..).take(count).collect())
+        let last = counted(host::numbers(&sequence.name(), most))?;
+        Ok(match last {
+            Counted::Done(last) => {
+                Counted::Done(sequence.given(sequence.kept(last, Resume::After), count))
+            }
+            Counted::Spent => Counted::Spent,
+            Counted::Gone => Counted::Gone,
+        })
+    }
+
+    async fn resume(
+        &self,
+        sequence: Sequence,
+        number: i64,
+        resume: Resume,
+    ) -> Result<Counted<()>, Refusal> {
+        let how = match resume {
+            Resume::With => host::Resuming::At,
+            Resume::After => host::Resuming::After,
+        };
+        counted(host::resume(&sequence.name(), number, how))
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Refusal> {

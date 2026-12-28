@@ -26,8 +26,9 @@ pub(crate) use self::rules::apps::{Sitting, given, statement};
 pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};
 pub use self::rules::shared::{
-    Account, Awaited, Burden, Credits, Deposit, Errand, Meter, Move, Overdue, Prices, Quota,
-    Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage, second_of,
+    Account, Awaited, Burden, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue, Prices,
+    Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage,
+    second_of,
 };
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};

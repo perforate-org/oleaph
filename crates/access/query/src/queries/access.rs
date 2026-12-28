@@ -8,7 +8,9 @@ use futures_util::future::try_join;
 use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Basis, Shards, Snapshot, Unmade};
-use oleaph_gql::{Answer, Catalog, Mark, Named, Parsed, Shape, SystemQuery, Unfit, Value, tell};
+use oleaph_gql::{
+    Answer, Catalog, Mark, Named, Parsed, Refused, Sequence, Shape, SystemQuery, Unfit, Value, tell,
+};
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, group};
@@ -143,6 +145,26 @@ impl<'shards, S: Shards> Access<'shards, S> {
         let newest = self.catalog(space).await?;
         self.known.shaped(space, parsed.text());
         Ok(shape(newest)?)
+    }
+
+    /// The sequence that `names` name, as [`Queries::sequence`] says.
+    ///
+    /// [`Queries::sequence`]: super::Queries::sequence
+    pub(crate) async fn sequence<N: AsRef<str> + Sync>(
+        &self,
+        space: SpaceId,
+        names: &[N],
+    ) -> Result<Option<Sequence>, Unanswered> {
+        let grants = self.settled(space).await?;
+        let find = |catalog| {
+            let sight = Sight::of(&self.asker, &grants, catalog);
+            sight.names().sequence_by(names)
+        };
+        if let Ok(found) = find(self.latest(space)) {
+            return Ok(found);
+        }
+        let found = find(self.catalog(space).await?).map_err(Refused::NoSequence);
+        Ok(found.map_err(Unfit::from)?)
     }
 
     /// What was `answered`, unless that is that the system is asked: then it

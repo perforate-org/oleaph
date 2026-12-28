@@ -200,6 +200,16 @@ impl Writable {
         named.chain(self.heard.properties.iter().copied()).collect()
     }
 
+    /// Whether some of what carries `label` may be made.
+    pub(crate) fn may_make_nodes(&self, label: NodeLabel) -> bool {
+        self.create.nodes.may_see(label)
+    }
+
+    /// As [`Self::may_make_nodes`], of edges.
+    pub(crate) fn may_make_edges(&self, label: EdgeLabel) -> bool {
+        self.create.edges.may_see(as_named(label))
+    }
+
     /// Whether some of what carries `label` may have something else under
     /// `property`, or be made with it.
     pub(crate) fn may_write_nodes(&self, label: NodeLabel, property: PropertyId) -> bool {
