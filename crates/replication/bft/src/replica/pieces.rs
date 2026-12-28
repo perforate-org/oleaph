@@ -14,7 +14,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::merkle::{Digest, Path, Twig, cut};
+use oleaph_crypto::merkle::{Digest, Path, Twig, cut, parting};
 use oleaph_storage::{PagedError, StateLeaves, Stock};
 
 use crate::checkpoint::{ChunkHash, Tips};
@@ -312,26 +312,114 @@ impl Larder {
             return Ok(None);
         }
         let each = singles(leaves);
-        let (mut portions, mut size) = (Vec::new(), 0_usize);
+        let (mut portions, mut room) = (Vec::new(), Room::All);
         for (run, held) in runs(&each, tips) {
-            let Some((first, last)) = run.first().zip(run.last()) else {
-                continue;
-            };
-            if let Some(held) = held {
-                portions.push(Portion::Twig(held));
-                continue;
+            match held {
+                Some(held) => portions.push(Portion::Twig(held)),
+                None => portions.extend(self.load(run, &mut room)?),
             }
-            let own = self.stock.leaves(first.first(), last.last())?;
-            size = own.iter().fold(size, |size, (_, content)| {
-                size.saturating_add(content.len())
-            });
-            if each.len() > 1 && size > LOAD {
-                return Ok(Some(by_hash(&each)));
-            }
-            portions.push(Portion::Leaves(own));
         }
         Ok(Some(portions))
     }
+
+    /// The subtree over `run`, each a leaf of it, with as many of its leaves as
+    /// there is `room` for, and the rest in few subtrees by their hashes.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn load(&self, run: &[Twig], room: &mut Room) -> Result<Vec<Portion>, PagedError> {
+        let block = run.len().div_ceil(BLOCKS).max(BLOCKS);
+        let mut portions = Vec::new();
+        let mut pending = vec![run];
+        while let Some(part) = pending.pop() {
+            let ends = part.first().zip(part.last());
+            let Some((first, last)) = ends.filter(|_| *room != Room::None) else {
+                portions.extend(over(part).map(Portion::Twig));
+                continue;
+            };
+            let halves = parting(part, Twig::first).and_then(|left| part.split_at_checked(left));
+            if let Some((left, right)) = halves
+                && part.len() > block
+            {
+                pending.extend([right, left]);
+                continue;
+            }
+            let leaves = self.stock.leaves(first.first(), last.last())?;
+            if let Some(left) = room.after(&leaves) {
+                *room = left;
+                portions.push(Portion::Leaves(leaves));
+            } else if let Some((left, right)) = halves.filter(|_| room.is_much()) {
+                pending.extend([right, left]);
+            } else {
+                *room = Room::None;
+                pending.push(part);
+            }
+        }
+        Ok(whole(portions))
+    }
+}
+
+/// How many blocks of leaves are read for a subtree at most, about, and how
+/// many leaves one is of at least.
+const BLOCKS: usize = 64;
+
+/// How many bytes of leaves an answer has room for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Room {
+    /// [`LOAD`], or one leaf however long it is.
+    All,
+    /// So many yet.
+    Some(usize),
+    /// Some leaf did not fit: those after it are not sent either.
+    None,
+}
+
+impl Room {
+    /// Whether it is worth looking for smaller parts to fill it with: what is
+    /// left out is in the more subtrees, each to be asked for, the closer it
+    /// is filled.
+    fn is_much(self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Some(room) => room > LOAD.div_euclid(2),
+            Self::None => false,
+        }
+    }
+
+    /// What is left of it after `leaves`, if they fit.
+    fn after(self, leaves: &StateLeaves) -> Option<Self> {
+        let sizes = leaves.iter();
+        let size = sizes.fold(0_usize, |size, (label, content)| {
+            size.saturating_add(label.len())
+                .saturating_add(content.len())
+        });
+        let left = match self {
+            Self::All if leaves.len() == 1 => LOAD.saturating_sub(size),
+            Self::All => LOAD.checked_sub(size)?,
+            Self::Some(room) => room.checked_sub(size)?,
+            Self::None => return None,
+        };
+        Some(Self::Some(left))
+    }
+}
+
+/// `portions`, all of a subtree, as one if all of its leaves are there.
+fn whole(portions: Vec<Portion>) -> Vec<Portion> {
+    let is_leaves = |portion: &Portion| matches!(portion, Portion::Leaves(_));
+    if !portions.iter().all(is_leaves) {
+        return portions;
+    }
+    let all = portions.into_iter().filter_map(|portion| match portion {
+        Portion::Leaves(leaves) => Some(leaves),
+        Portion::Twig(_) => None,
+    });
+    vec![Portion::Leaves(all.flatten().collect())]
+}
+
+/// The subtree over `run`, all of its leaves or of smaller ones.
+fn over(run: &[Twig]) -> Option<Twig> {
+    Twig::bundle(run, 1).pop()
 }
 
 /// `twigs`, or larger ones if they are many, by their hashes.
@@ -354,7 +442,6 @@ fn runs<'t>(each: &'t [Twig], tips: &Tips) -> Vec<(&'t [Twig], Option<Twig>)> {
     if tips.is_empty() {
         return vec![(each, None)];
     }
-    let over = |run: &[Twig]| Twig::bundle(run, 1).pop();
     // Not all of it, which the asker lacks, whatever its hash starts with.
     let is_held = |run: &[Twig]| {
         run.len() < each.len() && over(run).is_some_and(|twig| tips.hold(twig.hash()))
@@ -410,7 +497,7 @@ mod tests {
     }
 
     /// The subtree that `portion` is.
-    fn over(portion: &Portion) -> Twig {
+    fn made(portion: &Portion) -> Twig {
         match portion {
             Portion::Twig(twig) => twig.clone(),
             Portion::Leaves(leaves) => Twig::over(leaves, Fielded::named).unwrap(),
@@ -427,20 +514,21 @@ mod tests {
             parts = parts.saturating_add(1);
             let portions = larder.help(&at, &Tips::default()).unwrap().unwrap();
             assert!(portions.len() <= FAN, "{}", portions.len());
-            let twigs: Vec<Twig> = portions.iter().map(over).collect();
-            let made = Twig::root(&twigs);
+            let twigs: Vec<Twig> = portions.iter().map(made).collect();
+            let root = Twig::root(&twigs);
             assert!(
-                hash.is_none_or(|hash| Some(hash) == made),
+                hash.is_none_or(|hash| Some(hash) == root),
                 "the one asked for"
             );
-            if let [Portion::Leaves(leaves)] = &portions[..] {
-                whole.extend(leaves.clone());
-                continue;
+            let ways = Twig::unfold(&twigs).map_or_else(|| vec![Path::TOP], |(_, ways)| ways);
+            for (portion, on) in portions.into_iter().zip(&ways) {
+                match portion {
+                    Portion::Twig(twig) => pending.push((at.then(on), Some(twig.hash()))),
+                    Portion::Leaves(leaves) => whole.extend(leaves),
+                }
             }
-            let (_, ways) = Twig::unfold(&twigs).unwrap();
-            let below = twigs.iter().zip(&ways).rev();
-            pending.extend(below.map(|(twig, on)| (at.then(on), Some(twig.hash()))));
         }
+        whole.sort_unstable();
         (Twig::over(&whole, Fielded::named).unwrap(), parts)
     }
 
@@ -521,7 +609,25 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let few = larder(other.path(), &[HALF, HALF, 1], 8);
         assert_eq!(few.twigs.len(), 1, "one twig");
-        assert_eq!(take(&few, &Path::TOP).1, 4, "a leaf at a time");
+        assert_eq!(take(&few, &Path::TOP).1, 3, "a long leaf at a time");
+    }
+
+    #[test]
+    fn a_large_twig_takes_about_as_many_answers_as_its_leaves_fill() {
+        let dir = tempfile::tempdir().unwrap();
+        // More than four times what one answer has room for.
+        let larder = larder(dir.path(), &vec![1000; 4500], 4500);
+        assert_eq!(larder.twigs.len(), 1, "one twig");
+        let first = larder.help(&Path::TOP, &Tips::default()).unwrap().unwrap();
+        let sent = first.iter().map(|portion| match portion {
+            Portion::Twig(_) => 0,
+            Portion::Leaves(some) => some.len(),
+        });
+        let sent = sent.sum::<usize>();
+        assert!((500..=LOAD.div_euclid(1000)).contains(&sent), "{sent}");
+        let (all, parts) = take(&larder, &Path::TOP);
+        assert_eq!(all, larder.twigs[0]);
+        assert!(parts <= 16, "{parts}");
     }
 
     #[test]
@@ -543,7 +649,7 @@ mod tests {
         let lacks = 5;
         let has = runs.iter().enumerate().filter(|(at, _)| *at != lacks);
         let portions = help(&Tips::of(has.map(|(_, twig)| twig.hash())));
-        let twigs: Vec<Twig> = portions.iter().map(over).collect();
+        let twigs: Vec<Twig> = portions.iter().map(made).collect();
         assert_eq!(twigs, runs, "each once, in order");
         let whole = portions.iter().enumerate();
         let mut whole = whole.filter(|(_, portion)| matches!(portion, Portion::Leaves(_)));
@@ -551,8 +657,8 @@ mod tests {
         assert!(whole.next().is_none(), "no other");
         // With one alone, all else goes in few portions.
         let few = help(&Tips::of([runs[lacks].hash()]));
-        let made: Vec<Twig> = few.iter().map(over).collect();
-        assert_eq!(Twig::root(&made), Twig::root(&runs));
+        let parts: Vec<Twig> = few.iter().map(made).collect();
+        assert_eq!(Twig::root(&parts), Twig::root(&runs));
         assert!(few.contains(&Portion::Twig(runs[lacks].clone())));
         assert!(few.len() < runs.len(), "{}", few.len());
         let sent = few.iter().map(|portion| match portion {

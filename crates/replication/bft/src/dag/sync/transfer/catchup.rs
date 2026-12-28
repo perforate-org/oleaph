@@ -224,7 +224,7 @@ fn pieces(portions: Vec<Portion>) -> Option<Vec<(Twig, Option<StateLeaves>)>> {
 enum Pace {
     /// So many since it last looked whether some were lost.
     Coming(usize),
-    /// None did between its last looks, nor since.
+    /// None did yet, or between its last looks and since.
     Stalled,
 }
 
@@ -262,7 +262,7 @@ impl<C> Catchup<C> {
                 ..Keys::default()
             },
             asked: BTreeSet::new(),
-            pace: Pace::Coming(0),
+            pace: Pace::Stalled,
             passed: (state.height(), 0),
             turn: 0,
         }
@@ -563,15 +563,19 @@ mod tests {
         let mut catchup = Catchup::new(certificate, named, Spare::default());
         assert_eq!(catchup.passes(), named.height());
         let newer = |more: u64| Height::new(named.height().get() + more);
-        assert!(catchup.outlasts(newer(1)), "it only began");
-        assert_eq!(catchup.passes(), newer(1), "that one it knows");
-        catchup.again();
-        assert!(!catchup.outlasts(newer(2)), "nothing came");
-        assert_eq!(catchup.passes(), newer(1));
+        assert!(!catchup.outlasts(newer(1)), "nothing came yet");
+        assert_eq!(catchup.passes(), named.height());
         assert_eq!(wanted(&catchup.asks(&members)), vec![Part::Manifest]);
         assert!(catchup.manifest(named.height(), manifest(&chunks)));
+        assert!(catchup.outlasts(newer(1)), "some came");
+        assert_eq!(catchup.passes(), newer(1), "that one it knows");
         catchup.again();
-        for more in 2..=u64::from(TERM) {
+        assert!(catchup.outlasts(newer(2)), "since it last looked");
+        catchup.again();
+        assert!(!catchup.outlasts(newer(3)), "no more since");
+        assert_eq!(catchup.passes(), newer(2));
+        assert!(catchup.chunk(named.height(), 0, chunks[0].clone()));
+        for more in 3..=u64::from(TERM) {
             assert!(catchup.outlasts(newer(more)), "some came");
         }
         let last = newer(u64::from(TERM) + 1);
