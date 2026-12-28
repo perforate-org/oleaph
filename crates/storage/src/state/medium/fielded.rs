@@ -614,8 +614,8 @@ impl Medium for Fielded {
         };
         kept.layers.write(key);
         let held = match self.changed.0.get(key) {
-            None if !kept.fields.is_empty() => kept.versions(key, newest)?,
-            Some(_) | None => None,
+            Some(_) => None,
+            None => kept.versions(key, newest)?,
         };
         let (mut was, mut now) = (Tally::default(), Tally::default());
         self.changed.0.update(key, |versions| {

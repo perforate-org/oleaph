@@ -1493,9 +1493,8 @@ async fn bft(
         }
         Some(_) | None => None,
     };
-    let seat = Seat::new(parsed, credentials).map_err(charter)?;
+    let seat = Seat::new(parsed, credentials, allowance.clone()).map_err(charter)?;
     let seat = seat.from(founding).trailing(trail);
-    let seat = seat.within(allowance.clone());
     let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
     Ok(Started {
         shard,
