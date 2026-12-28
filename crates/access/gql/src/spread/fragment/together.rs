@@ -13,11 +13,12 @@ use oleaph_graph::{
 use super::{Doubted, Placed, Stage, Standing, Unmoved, Way};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::layout::Layouts;
-use crate::plan::{Along, Hop, Landing, Reach, Slot, Step, Taken};
+use crate::plan::{Along, Closing, Hop, Landing, Reach, Slot, Step, Taken};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::Run;
-use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
+use crate::run::facts::changed::new_vertex;
+use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::Apart;
 
 const HERE: Vgp = Vgp::new(1);
@@ -38,6 +39,8 @@ struct Near {
     partitions: Partitions<SharedMemory>,
     tells: Tells,
     asked: Mutex<Vec<usize>>,
+    /// The edges that were looked for between two vertices.
+    sought: Mutex<Vec<Ends>>,
 }
 
 impl Near {
@@ -51,6 +54,7 @@ impl Near {
             partitions,
             tells,
             asked,
+            sought: Mutex::default(),
         }
     }
 
@@ -88,6 +92,8 @@ impl Near {
 impl Graph for Near {
     type Error = Apart<Infallible>;
 
+    const DISTANCE: Distance = Distance::Near;
+
     fn has(&self, vgp: Vgp) -> bool {
         self.tells == Tells::Later || vgp == HERE
     }
@@ -99,6 +105,16 @@ impl Graph for Near {
         if let Some(GraphRead::Neighbors(_)) = asks.first().map(|ask| ask.read()) {
             self.asked.lock().unwrap().push(asks.len());
         }
+        let sought = asks.iter().filter_map(|ask| {
+            if let GraphRead::Between(ends) = ask.read() {
+                Some(ends)
+            } else {
+                None
+            }
+        });
+        // Those of other forms are looked for too.
+        let sought = sought.filter(|ends| ends.label() == LABEL);
+        self.sought.lock().unwrap().extend(sought);
         if let Some(vgp) = asks
             .iter()
             .map(|ask| ask.read().vgp())
@@ -147,6 +163,7 @@ fn hops(count: usize) -> Vec<Step> {
         along: Along::Out,
         taken: Taken::Of(LABEL),
         reach: Reach::One,
+        closing: Vec::new(),
     };
     (0..count).map(hop).map(Step::Hop).collect()
 }
@@ -426,5 +443,143 @@ fn a_row_that_owes_a_look_takes_no_step_with_others_before() {
         let mut wanted = led(&all, &all, 1);
         wanted.push((waits, path(&[there])));
         assert_eq!(ends(way, &steps), wanted);
+    }
+}
+
+/// The steps from the edge in the first two places to a third vertex, and
+/// back from there `along` to the first.
+fn circle(back: Along) -> Vec<Step> {
+    let wanted = Closing {
+        with: slot(0),
+        along: back.back(),
+        label: LABEL,
+    };
+    let hop = |from, to, along, closing| Hop {
+        from: slot(from),
+        to,
+        edge: None,
+        along,
+        taken: Taken::Of(LABEL),
+        reach: Reach::One,
+        closing,
+    };
+    vec![
+        Step::Hop(hop(1, Landing::Fill(slot(2)), Along::Out, vec![wanted])),
+        Step::Hop(hop(2, Landing::Meet(slot(0)), back, Vec::new())),
+    ]
+}
+
+/// Where the edges of `starts` come to by `steps`, and between which vertices
+/// an edge was looked for.
+fn closed(near: &Near, starts: &[[GlobalVertexId; 2]], steps: &[Step]) -> (Vec<Row>, Vec<Ends>) {
+    let rows = starts.iter().map(|start| Placed::new(0, path(start)));
+    let mut way = Way::new(rows.collect(), Unmoved::Sent);
+    assert_eq!(go(&mut way, near, steps, usize::MAX), Stage::Over);
+    let ends = ends(way, steps).into_iter().map(|(waits, row)| {
+        assert_eq!(waits, Standing::Done);
+        row
+    });
+    let sought = std::mem::take(&mut *near.sought.lock().unwrap());
+    (ends.collect(), sought)
+}
+
+#[test]
+fn a_hop_leads_only_where_the_next_ones_find_the_edge_that_they_want() {
+    let mut near = Near::new(Tells::Sooner);
+    let all = near.many(6, 0);
+    let [first, second, back, on, both, _] = all[..] else {
+        panic!("there are six")
+    };
+    for end in [back, on, both] {
+        near.link(second, end);
+    }
+    for end in [back, both] {
+        near.link(end, first);
+    }
+    for end in [on, both] {
+        near.link(first, end);
+    }
+    let (rows, sought) = closed(&near, &[[first, second]], &circle(Along::Out));
+    assert_eq!(rows, [back, both].map(|end| path(&[first, second, end])));
+    assert_eq!(sought, [back, both].map(|end| Ends::new(end, LABEL, first)));
+    // Edges taken the other way are not looked for one by one.
+    for (along, wanted) in [
+        (Along::In, vec![on, both]),
+        (Along::Either, vec![back, on, both, both]),
+    ] {
+        let _before = near.told();
+        let (found, _) = closed(&near, &[[first, second]], &circle(along));
+        let wanted = wanted.iter().map(|end| path(&[first, second, *end]));
+        assert_eq!(found, wanted.collect::<Vec<_>>());
+        // The edges of the second vertex, those of the first, and of the ends
+        // that are left.
+        let asked: usize = near.told().iter().sum();
+        let sides = if along == Along::Either { 2 } else { 1 };
+        assert_eq!(asked, 1 + sides + sides * (sides + 1), "{along:?}");
+    }
+}
+
+#[test]
+fn the_edges_of_a_vertex_are_read_if_they_are_few_for_the_places_led_to() {
+    // Two rows lead to three places each, one of which has the edge.
+    for (more, is_read) in [(95, true), (96, false)] {
+        let mut near = Near::new(Tells::Sooner);
+        let all = near.many(6, 0);
+        let [first, one, other, back, left, right] = all[..] else {
+            panic!("there are six")
+        };
+        for (from, to) in [one, other]
+            .into_iter()
+            .flat_map(|from| [back, left, right].map(|to| (from, to)))
+        {
+            near.link(from, to);
+        }
+        near.link(back, first);
+        for _ in 0..more {
+            let from = near.add(HERE);
+            near.link(from, first);
+        }
+        let starts = [[first, one], [first, other]];
+        let (rows, sought) = closed(&near, &starts, &circle(Along::Out));
+        assert_eq!(rows, starts.map(|[a, b]| path(&[a, b, back])));
+        let sought: BTreeSet<_> = sought.iter().map(|ends| ends.from()).collect();
+        let wanted: &[_] = if is_read {
+            &[back]
+        } else {
+            &[back, left, right]
+        };
+        assert_eq!(sought, wanted.iter().copied().collect(), "{more} more");
+    }
+}
+
+#[test]
+fn what_a_part_does_not_have_of_a_vertex_does_not_stop_its_rows() {
+    for (tells, sought_in_vain) in [(Tells::Sooner, false), (Tells::Later, true)] {
+        let mut near = Near::new(tells);
+        let all = near.many(4, 0);
+        let there = near.add(THERE);
+        let [first, second, back, left] = all[..] else {
+            panic!("there are four")
+        };
+        for (from, to) in [(second, back), (second, left), (back, first), (back, there)] {
+            near.link(from, to);
+        }
+        let new = new_vertex(0).unwrap();
+        for (starts, wanted, looks) in [
+            (vec![[there, second]], vec![there], 2),
+            // One that is elsewhere hides what is known of the others only
+            // where that is not told before.
+            (
+                vec![[there, second], [first, second]],
+                vec![there, first],
+                if sought_in_vain { 4 } else { 3 },
+            ),
+            (vec![[new, second], [first, second]], vec![first], 1),
+        ] {
+            let (rows, sought) = closed(&near, &starts, &circle(Along::Out));
+            let wanted = wanted.into_iter().map(|start| path(&[start, second, back]));
+            assert_eq!(rows, wanted.collect::<Vec<_>>());
+            assert_eq!(sought.len(), looks, "{tells:?} {starts:?}");
+        }
     }
 }

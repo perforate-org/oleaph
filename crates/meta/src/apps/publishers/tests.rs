@@ -1,5 +1,5 @@
 use futures_util::FutureExt as _;
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Replicated as _};
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_jobs::{Grant, Issuer, Source};
 use oleaph_storage::{Install, WriteBatch};
@@ -125,9 +125,12 @@ fn enrols(meta: &Alone, within: &str, enrolling: &Enrolling) -> Enrolled {
 
 /// The numbers and apps of the publishers of the space called `within`.
 fn listed(meta: &Alone, within: &str) -> Vec<(PublisherId, String)> {
-    let Enrolled::Enrolled(_, publishers) = enrols(meta, within, &Enrolling::List) else {
+    let Enrolled::Enrolled(space, publishers) = enrols(meta, within, &Enrolling::List) else {
         panic!("{within} has publishers");
     };
+    let local = meta.read(|state| Publishers::read(state.kv(), space.id()));
+    let local = local.now_or_never().unwrap().unwrap().unwrap();
+    assert_eq!(local, publishers, "a replica reads as the leader does");
     let listed = publishers.iter();
     listed
         .map(|(id, enrolment)| (id, enrolment.app().to_string()))
