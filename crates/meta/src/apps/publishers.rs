@@ -574,6 +574,8 @@ pub(crate) mod tests {
         assert_eq!(listed(&meta, "games").len(), 1, "a space's own");
     }
 
+    //= docs/apps.md#let-a-ci-service-publish-an-app
+    //# Uninstalling an app removes its publishers.
     #[test]
     fn an_app_that_is_uninstalled_loses_its_publishers() {
         let meta = meta();
