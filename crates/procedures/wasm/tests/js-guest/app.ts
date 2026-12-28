@@ -90,6 +90,12 @@ app.post("/like/:post/:user", (c) => {
 app.delete("/like/:post/:user", (c) => {
   return c.json([likes.of(c.req.param("post")).delete(c.req.param("user"))]);
 });
+app.post("/many", (c) => {
+  db.putMany(counts, [["ann", 1n], ["bob", 2n]]);
+  db.putMany(counts, [["cat", 3n]], { expiresIn: Number(c.req.query("lives")) });
+  return c.json(db.getMany(counts, ["cat", "dan", "ann"]).map(String));
+});
+app.get("/many", (c) => c.json(db.getMany(counts, ["cat", "bob"]).map(String)));
 /** Takes the ends of the counts out, and then all there are but one. */
 app.post("/ends", (c) => {
   const seen = [db.first(counts), db.last(counts)].map((entry) => entry?.[0]);

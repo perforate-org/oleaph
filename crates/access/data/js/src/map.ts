@@ -4,7 +4,7 @@
  */
 
 import { DecodeError } from "./decode-error.ts";
-import { Writer } from "./frame.ts";
+import { Reader, Writer } from "./frame.ts";
 import { type KeyLayout, type KeyStart, putEscaped } from "./key.ts";
 import type { KeyType, ValueType } from "./type.ts";
 import type { ValueLayout } from "./value.ts";
@@ -52,6 +52,9 @@ export function readLimit({ limit }: { readonly limit?: number }): number | unde
 export type Span = { start: Uint8Array; end: Uint8Array | undefined };
 
 const utf8 = new TextEncoder();
+
+/** Where each key is laid out: a writer of its own takes longer than the key. */
+const LAID = new Writer();
 
 function compare(left: Uint8Array, right: Uint8Array): number {
   const shorter = Math.min(left.length, right.length);
@@ -106,7 +109,7 @@ export class TypedMap<K, V> {
 
   /** The bytes of `key` in this map. */
   key(key: K): Uint8Array {
-    const bytes = new Writer().raw(this.#prefix);
+    const bytes = LAID.clear().raw(this.#prefix);
     this.#key.encode(key, bytes);
     return bytes.frame.slice();
   }
@@ -117,6 +120,34 @@ export class TypedMap<K, V> {
       throw new DecodeError("the key is of another map");
     }
     return this.#key.decode(bytes.subarray(this.#prefix.length));
+  }
+
+  /**
+   * @internal Appends `key` and `value` to `out`, as a host packs entries: each
+   * after its length.
+   */
+  putEntry(key: K, value: V, out: Writer): void {
+    this.putKey(key, out);
+    out.bytes(this.value.toBytes(value));
+  }
+
+  /** @internal Appends the bytes of `key` in this map to `out`, after their length. */
+  putKey(key: K, out: Writer): void {
+    out.sized(() => {
+      out.raw(this.#prefix);
+      this.#key.encode(key, out);
+    });
+  }
+
+  /** @internal The entries that a host packed, which lists those of a {@link span} of this map. */
+  readEntries(packed: Uint8Array): Array<[K, V]> {
+    const [reader, start] = [new Reader(packed), this.#prefix.length];
+    const entries: Array<[K, V]> = [];
+    while (reader.more) {
+      const key = this.#key.decode(reader.bytes().subarray(start));
+      entries.push([key, this.value.fromBytes(reader.bytes())]);
+    }
+    return entries;
   }
 
   /** The keys `bounds` cover, or `undefined` when they cover none. */

@@ -54,6 +54,17 @@ test("a map gives, takes and deletes from its ends as a sorted list does", () =>
   }
 });
 
+test("many keys are read and written at once", () => {
+  db.putMany(numbers, [[2, "b"], [1, "a"], [2, "c"]]);
+  assert.deepEqual(db.range(numbers), [[1, "a"], [2, "c"]]);
+  assert.deepEqual(db.getMany(numbers, [2, 3, 1, 2]), ["c", undefined, "a", "c"]);
+  assert.deepEqual(db.getMany(numbers, []), []);
+  db.putMany(numbers, new Map([[1, ""], [3, "d"]]), { expiresIn: 5 });
+  assert.deepEqual(db.getMany(numbers, [1, 3]), ["", "d"]);
+  testDb.advance(5);
+  assert.deepEqual(db.range(numbers), [[2, "c"]]);
+});
+
 test("deleting a range leaves the rest, and other maps", () => {
   const other = defineMap("other", t.u8, t.text);
   for (const map of [numbers, other]) {

@@ -92,6 +92,11 @@ calendars, `Collator` and the rest) it does not guess: an option throws a
 `String.prototype.normalize` is added likewise, about 140 kB, to an app that
 calls it.
 
+## Many entries at once
+
+`db.getMany(map, keys)` and `db.putMany(map, entries)` read and write many entries in
+one step, faster than a loop.
+
 ## Values that expire
 
 `expiresIn`, in milliseconds, says how long a value lives. Then its key holds

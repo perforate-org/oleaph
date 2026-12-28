@@ -344,6 +344,17 @@ fn a_map_gives_its_ends_and_deletes_a_range() {
 }
 
 #[test]
+fn many_entries_are_put_and_got_at_once() {
+    let mut state = installed();
+    let mut ask = |at, method, path| visit(&mut state, at, (method, path, ""));
+    let said = |said: &str| (200, said.to_owned());
+    let put = ask((2, 1_000), Method::Post, "/many?lives=50");
+    assert_eq!(put, said(r#"["3","undefined","1"]"#));
+    let expired = ask((3, 1_050), Method::Get, "/many");
+    assert_eq!(expired, said(r#"["undefined","2"]"#));
+}
+
+#[test]
 fn a_set_and_a_cell_are_apart_for_each_key() {
     let mut state = installed();
     let mut ask = |version, method, path| visit(&mut state, (version, 1_000), (method, path, ""));

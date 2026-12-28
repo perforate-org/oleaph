@@ -28,6 +28,7 @@ import type * as clockHost from "oleaph:db/clock@0.1.0";
 import type * as keysHost from "oleaph:db/keys@0.1.0";
 import { registerHooks } from "node:module";
 import { t } from "@oleaph/data";
+import { Reader, Writer } from "@oleaph/data/wire";
 
 /** What a key holds, and the moment that ends, if it does. */
 interface Held {
@@ -71,6 +72,30 @@ class Keys {
     },
     entries: (start, end, limit) => this.#within(start, end).slice(0, limit),
     entriesBack: (start, end, limit) => this.#within(start, end).reverse().slice(0, limit),
+    entriesPacked: (start, end, limit, order) => {
+      const entries = this.#within(start, end);
+      const packed = new Writer();
+      for (const [key, value] of (order === "ascending" ? entries : entries.reverse()).slice(0, limit)) {
+        packed.bytes(key).bytes(value);
+      }
+      return packed.frame.slice();
+    },
+    getPacked: (keys) => {
+      const [asked, packed] = [new Reader(keys), new Writer()];
+      while (asked.more) {
+        const held = this.#at(asked.bytes());
+        packed.byte(held === undefined ? 0 : 1);
+        if (held !== undefined) packed.bytes(held.value);
+      }
+      return packed.frame.slice();
+    },
+    putPacked: (entries, expiresIn) => {
+      const packed = new Reader(entries);
+      const ends = expiresIn === undefined ? undefined : this.#now() + expiresIn;
+      while (packed.more) {
+        this.#put(packed.bytes(), packed.bytes(), ends);
+      }
+    },
     removeEntries: (start, end, limit) => {
       const removed = this.#within(start, end).slice(0, limit);
       for (const [key] of removed) {
