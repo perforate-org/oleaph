@@ -132,6 +132,12 @@ impl Reader {
         self.arrived.len().saturating_sub(self.taken)
     }
 
+    /// Whether a request began to arrive that is not whole.
+    #[must_use]
+    pub const fn is_amid(&self) -> bool {
+        self.array.is_some() || self.unread() > 0
+    }
+
     /// The next request, unless more must arrive before it is whole. One of
     /// nothing, an empty array or a blank line, is to be skipped.
     ///
@@ -473,11 +479,20 @@ mod tests {
         reader.push(b"*2\r\n$3\r\nGET\r\n$4\r\nke");
         assert_eq!(reader.read(), Ok(None), "not whole");
         assert_eq!(reader.unread(), 2, "but the end of it is read");
+        assert!(reader.is_amid());
         reader.push(b"ys\r\nPI");
         let get = Request::new(args(&["GET", "keys"]));
         assert_eq!(reader.read(), Ok(Some(get)), "whole");
         assert_eq!(reader.read(), Ok(None), "the next is not");
         assert_eq!(reader.searched, 2, "nor searched twice");
+        assert!(reader.is_amid(), "of a line too");
+        reader.push(b"NG\r\n*1\r\n");
+        assert!(reader.read().unwrap().is_some());
+        assert_eq!((reader.read(), reader.unread()), (Ok(None), 0));
+        assert!(reader.is_amid(), "of an array of which nothing else came");
+        reader.push(b"$1\r\na\r\n");
+        assert!(reader.read().unwrap().is_some());
+        assert!(!reader.is_amid(), "nothing else");
     }
 
     #[test]

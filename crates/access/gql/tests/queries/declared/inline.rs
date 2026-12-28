@@ -94,6 +94,11 @@ const FIRST: &str = "2026-12-24T01:02:03.000000004Z";
 const SECOND: &str = "2026-12-24T01:02:03.000000005Z";
 const THIRD: &str = "2026-12-25T00:00:00Z";
 
+/// How many of the edges there are, told by how many rows they make.
+fn counted(asked: &Asked) -> Vec<Vec<Value>> {
+    asked.gql("MATCH ()-[:met]->() RETURN count(*)")
+}
+
 #[test]
 fn an_edge_carries_what_is_stored_inline() {
     let mut asked = two();
@@ -123,10 +128,12 @@ fn edges_alike_stay_as_many_as_there_are() {
     asked.writes(&twice);
     assert_eq!(carriers(&asked, "met"), [2, 3]);
     assert_eq!(times(&asked).len(), 5);
+    assert_eq!(counted(&asked), [[Value::Int64(5)]]);
     asked.writes("MATCH (:person {no: 1})-[m:met]->() LIMIT 1 DELETE m");
     assert_eq!(times(&asked).len(), 4);
     asked.writes("MATCH ()-[m:met]->() DELETE m");
     assert_eq!(carriers(&asked, "met"), [0, 0]);
+    assert_eq!(counted(&asked), [[Value::Int64(0)]]);
 }
 
 #[test]
@@ -145,6 +152,7 @@ fn what_an_edge_carries_changes() {
     // What it is not declared to have has no room with it.
     asked.writes("MATCH ()-[m:met]->() SET m.where = 'here'");
     assert_eq!(carriers(&asked, "met"), [0, 2]);
+    assert_eq!(counted(&asked), [[Value::Int64(2)]]);
     asked.writes("MATCH ()-[m:met]->() REMOVE m.where");
     assert_eq!(times(&asked).len(), 2);
     asked.writes("MATCH ()-[m:met]->() DELETE m");

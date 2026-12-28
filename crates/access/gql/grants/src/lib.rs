@@ -90,6 +90,15 @@ impl Grants {
         Ok(Some(out))
     }
 
+    /// What was granted to whom, first to everyone; `None` when nobody ever
+    /// said.
+    #[must_use]
+    pub fn each(&self) -> Option<impl Iterator<Item = (Option<&Principal>, &Allowed)>> {
+        let Said { everyone, each } = self.0.as_ref()?;
+        let each = each.iter().map(|(principal, own)| (Some(principal), own));
+        Some(std::iter::once((None, everyone)).chain(each))
+    }
+
     /// What `reader`, who signed, sees, or whoever did not: `None` when that
     /// is all there is. What is for whoever a property says is for `reader`
     /// where that says who they are, as text or in bytes; nobody who did not
@@ -237,6 +246,10 @@ mod tests {
         assert_eq!(sees(&grants, Some(1)), Some(allowed(vec![see(), read()])));
         assert_eq!(sees(&grants, Some(2)), Some(allowed(vec![see()])));
         assert_eq!(sees(&grants, None), Some(allowed(vec![see()])));
+        assert!(Grants::default().each().is_none(), "nobody ever said");
+        let each: Vec<_> = grants.each().unwrap().collect();
+        let (everyone, own) = (allowed(vec![see()]), allowed(vec![read()]));
+        assert_eq!(each, [(None, &everyone), (Some(&someone(1)), &own)]);
     }
 
     #[test]

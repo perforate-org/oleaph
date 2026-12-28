@@ -454,6 +454,23 @@ fn an_edge_is_seen_with_both_of_its_ends() {
 }
 
 #[test]
+fn edges_are_counted_alone_only_where_each_end_is_seen() {
+    let held = office();
+    let count = "MATCH ()-[:Knows]->() RETURN COUNT(*)";
+    let looked = |allowed: &[Permit]| {
+        let allowed = allowed.iter().cloned().collect();
+        let before = held.ends();
+        let answer = held.seen(&allowed, Text::gql(count), &BTreeMap::new());
+        (answer.unwrap().rows().to_vec(), held.ends() - before)
+    };
+    let all = [see(Selected::AllNodes), see(edges("Knows"))];
+    assert_eq!(looked(&all), (vec![vec![Value::Int64(3)]], 0));
+    let (rows, ends) = looked(&[people(), vec![see(edges("Knows"))]].concat());
+    assert_eq!(rows, [[Value::Int64(1)]], "one leads to who is hidden");
+    assert!(ends > 0, "which tells that it does");
+}
+
+#[test]
 fn what_an_edge_has_is_read_by_its_own_label() {
     let held = office();
     let some = [

@@ -349,7 +349,7 @@ fn who_made_a_table_in_a_transaction_does_not_read_of_it_again() {
 }
 
 #[test]
-fn what_only_the_system_tells_reads_the_names_once() {
+fn what_only_the_system_tells_reads_the_names_and_the_grants_once() {
     SimRuntime::with_seed(82).block_on(async {
         let cluster = cluster(82).await;
         let led = Led::new(&cluster, Way::Clear);
@@ -358,7 +358,8 @@ fn what_only_the_system_tells_reads_the_names_once() {
         let text = Text::sql("SELECT nspname FROM pg_namespace WHERE nspname = 'public'");
         let answer = queries.read_at((HERE, then), text, &BTreeMap::new()).await;
         assert_eq!(answer.unwrap().rows(), [[Value::Text("public".to_owned())]]);
-        assert_eq!(led.calls.load(Ordering::Relaxed), 1);
+        // At the same time, so it takes one round trip.
+        assert_eq!(led.calls.load(Ordering::Relaxed), 2);
     });
 }
 
