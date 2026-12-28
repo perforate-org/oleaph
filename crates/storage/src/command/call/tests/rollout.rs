@@ -156,6 +156,9 @@ fn whom_either_version_fails_is_told_once() {
     };
     assert!((4..16).contains(old), "about half of 20: {old}");
     assert_eq!(told.others(), Others::AsBefore, "who knows");
+    let turn = failing.turn();
+    assert_eq!(told.of_turn(turn), Some((failing, Others::AsBefore)));
+    assert_eq!(told.of_turn(turn + 1), None, "that failed nobody yet");
 }
 
 #[test]
