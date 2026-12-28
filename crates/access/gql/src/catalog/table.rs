@@ -18,6 +18,7 @@ pub(crate) mod rows;
 pub(crate) mod rules;
 pub(crate) mod sequence;
 pub(crate) mod source;
+pub(crate) mod told;
 pub(crate) mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
