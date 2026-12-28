@@ -242,6 +242,8 @@ fn a_name_is_free_again_once_its_shard_is_proved_to_have_erased_it() {
     assert!(matches!(errand, Some(Errand::Open(..))), "{errand:?}");
 }
 
+//= docs/shared-shards.md#limits
+//# the write is refused, and works again the next second
 #[test]
 fn a_space_past_its_share_writes_again_the_next_second() {
     let (mut directory, mut east) = sides();
@@ -294,6 +296,8 @@ fn a_space_past_its_share_writes_again_the_next_second() {
     assert_eq!(used(&east), 3, "in all");
 }
 
+//= docs/shared-shards.md#limits
+//# A full space can still read and delete.
 #[test]
 fn a_full_space_writes_again_once_it_made_room() {
     let (mut directory, mut east) = sides();
@@ -434,6 +438,9 @@ fn held(side: &Side) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# Data, owner and usage stay the same, and clients find the new place without
+//# a change.
 #[test]
 fn a_space_moves_with_all_it_holds_and_back() {
     let (mut directory, mut east, mut west) = three();
@@ -571,6 +578,8 @@ fn a_chunk_from_before_the_space_left_brings_nothing() {
     assert_eq!(held(&west), held(&east));
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# A steward can move one at any time
 #[test]
 fn only_a_steward_moves_a_space_and_only_to_a_shared_shard() {
     let (mut directory, mut east, mut west) = three();
@@ -664,6 +673,9 @@ fn unrelieved(settled: &Settled) {
     assert!(why.contains("no proof shows that s"), "{why}");
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# When 80% of the shared units were used over a minute, the space that used
+//# the most of them moves to the shard with the most to spare
 #[test]
 fn the_busiest_space_of_a_busy_shard_moves_to_an_idle_one() {
     let (mut directory, mut east, mut west) = strained(30, 18);
@@ -698,6 +710,9 @@ fn the_busiest_space_of_a_busy_shard_moves_to_an_idle_one() {
     assert!(matches!(game.unwrap().phase(), Phase::Moving(_)));
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# When 80% of the shared units were used over a minute, the space that used
+//# the most of them moves to the shard with the most to spare
 #[test]
 fn a_shard_is_relieved_when_it_is_busy_and_that_helps() {
     // Busy from four fifths of what it might do, and helped when the other
@@ -873,6 +888,9 @@ fn fill(side: &mut Side, tenant: Tenant, (bytes, minute): (u64, u64)) {
     side.clock = seconds(minutes(minute.saturating_add(1)));
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# New spaces go to the shard that has the fewest, among those filled to less
+//# than 85%.
 #[test]
 fn a_space_opens_on_no_shard_that_is_nearly_full() {
     let [mut directory, mut east, mut west] = small();
@@ -1009,6 +1027,9 @@ fn laden() -> [Side; 3] {
 
 const NEWS: Tenant = Tenant::new(5);
 
+//= docs/shared-shards.md#where-spaces-go
+//# the smallest that brings the shard below 80%, if the other shard stays
+//# below 80% too
 #[test]
 fn a_space_moves_off_a_shard_that_is_about_to_be_full() {
     let [mut directory, mut east, mut west] = laden();
@@ -1036,6 +1057,9 @@ fn a_space_moves_off_a_shard_that_is_about_to_be_full() {
     assert_eq!(Tenants::unloading(&burdens(&east, &west)), None);
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# the smallest that brings the shard below 80%, if the other shard stays
+//# below 80% too
 #[test]
 fn a_shard_makes_room_from_nine_tenths_where_there_is_ample() {
     // What EAST holds, and WEST, of 1000 bytes each; SHOP holds all of EAST.
@@ -1068,6 +1092,9 @@ fn a_shard_makes_room_from_nine_tenths_where_there_is_ample() {
     }
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# the smallest that brings the shard below 80%, if the other shard stays
+//# below 80% too
 #[test]
 fn the_least_that_makes_ample_room_moves() {
     let [_, east, west] = laden();
@@ -1110,6 +1137,9 @@ fn share(directory: &mut Side, shard: ShardId) -> Settled {
     directory.settle(&steward(), ask, None)
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# After that no other space can be opened on shard 93 or moved to it, and the
+//# nodes do not move this one away by themselves.
 #[test]
 fn a_space_has_the_shard_reserved_for_it_to_itself() {
     let (mut directory, mut east) = sides();
@@ -1223,6 +1253,9 @@ fn a_reserved_shard_neither_relieves_others_nor_is_relieved() {
     done(&relieve(&mut shared, &east, &west));
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# After that no other space can be opened on shard 93 or moved to it, and the
+//# nodes do not move this one away by themselves.
 #[test]
 fn a_reserved_shard_that_is_full_keeps_its_space() {
     // WEST has room for all SHOP holds, which fills its own shard.
@@ -1278,6 +1311,9 @@ fn stands(directory: &Side, shard: ShardId) -> Option<Standing> {
     standings::of(directory.ledger.kv(), shard).unwrap()
 }
 
+//= docs/shared-shards.md#set-it-up
+//# The directory then also records the committee of shard 91 and its
+//# addresses, and follows it when it changes.
 #[test]
 fn a_directory_tells_where_a_shard_stands_as_its_committees_hand_it_on() {
     let (mut directory, _, _) = three();
@@ -1316,6 +1352,8 @@ fn a_directory_tells_where_a_shard_stands_as_its_committees_hand_it_on() {
     assert_eq!(all, [(EAST, third), (WEST, west)]);
 }
 
+//= docs/shared-shards.md#set-it-up
+//# Once it holds one, not even the steward can replace its committee.
 #[test]
 fn no_steward_puts_another_committee_under_spaces_that_are_there() {
     let (mut directory, _, _) = three();
@@ -1330,6 +1368,8 @@ fn no_steward_puts_another_committee_under_spaces_that_are_there() {
     assert_eq!(stands(&directory, EAST), Some(first));
 }
 
+//= docs/shared-shards.md#set-it-up
+//# correct it with `tenant 90 stand 91` before the shard holds a space
 #[test]
 fn a_steward_corrects_where_a_shard_stands_until_a_space_is_on_its_way() {
     let (mut directory, _, _) = three();
@@ -1357,6 +1397,8 @@ fn follow(
     follower.take(&listed.order().unwrap())
 }
 
+//= docs/shared-shards.md#set-it-up
+//# The shared shards learn each other's committees from the directory too
 #[test]
 fn the_shards_of_a_directory_believe_each_other_as_it_tells() {
     let (mut directory, _, _) = three();

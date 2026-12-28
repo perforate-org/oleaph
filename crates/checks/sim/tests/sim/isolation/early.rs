@@ -145,6 +145,8 @@ fn run(seed: u64) -> Count {
     })
 }
 
+//= docs/cluster.md#durability
+//# the leader's log holds it
 #[test]
 fn a_client_answered_early_sees_what_it_wrote() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();

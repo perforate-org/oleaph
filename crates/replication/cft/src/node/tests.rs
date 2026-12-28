@@ -579,6 +579,8 @@ fn a_replica_that_comes_back_catches_up_from_its_journal_and_the_leader() {
     );
 }
 
+//= docs/cluster.md#spaces
+//# A shard keeps working while a majority of them run
 #[test]
 fn another_replica_leads_once_the_leader_stops() {
     let mut cluster = Cluster::new();

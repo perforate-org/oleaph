@@ -413,6 +413,8 @@ fn run(seed: u64) -> (Checked, u64) {
     })
 }
 
+//= docs/architecture.md#isolation
+//# Committed transactions are **serializable**.
 #[test]
 fn committed_transactions_are_serializable() {
     let runs: Vec<(Checked, u64)> = each_seed(&seeds(), run).expect("every seed's run");

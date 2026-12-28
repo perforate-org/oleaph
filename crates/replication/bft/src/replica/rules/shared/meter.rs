@@ -409,14 +409,18 @@ mod tests {
         taken
     }
 
+    //= docs/shared-shards.md#limits
+    //# A write costs one unit, and one more for each KiB.
     #[test]
     fn a_unit_is_a_command_and_each_whole_kib_of_it() {
-        let cases = [(0, 1), (UNIT_BYTES - 1, 1), (UNIT_BYTES, 2)];
+        let cases = [(0, 1), (1023, 1), (1024, 2)];
         for (bytes, wanted) in cases {
             assert_eq!(units(bytes), wanted, "{bytes}");
         }
     }
 
+    //= docs/shared-shards.md#limits
+    //# one busy space does not hold up the others
     #[test]
     fn a_busy_space_leaves_another_its_share() {
         let mut kv = shard();
@@ -428,6 +432,21 @@ mod tests {
         assert_eq!((total(&kv, SHOP), total(&kv, GAME)), (5, 2), "used");
         assert_eq!(height(&mut kv, 2, &[(SHOP, 0); 6]), busy, "the next second");
         assert_eq!(total(&kv, SHOP), 10, "in all");
+    }
+
+    //= docs/shared-shards.md#limits
+    //# Every space may use 100 units a second, and beyond that what is left of
+    //# 1,000 units a second that all share.
+    #[test]
+    fn a_space_uses_what_the_page_says_unless_told_otherwise() {
+        let kv = shard();
+        let mut meter = Meter::new(&kv, 1, Quota::DEFAULT).unwrap();
+        let mut takes = |tenant, most: usize| {
+            let writes = (0..most).take_while(|_| meter.charge(&kv, &write(tenant), 0).is_ok());
+            writes.count()
+        };
+        assert_eq!(takes(SHOP, 2000), 1100, "its own and all the others may");
+        assert_eq!(takes(GAME, 2000), 100, "its own");
     }
 
     #[test]
@@ -539,6 +558,8 @@ mod tests {
         assert_eq!(stored(&kv, GAME).held(20), 50);
     }
 
+    //= docs/shared-shards.md#limits
+    //# A full space can still read and delete.
     #[test]
     fn a_full_space_only_removes_until_it_made_room() {
         let quota = QUOTA.holding(9);
@@ -563,6 +584,10 @@ mod tests {
         }
     }
 
+    //= docs/shared-shards.md#where-spaces-go
+    //# by half at 95%, and to nothing at 100%
+    //= docs/shared-shards.md#where-spaces-go
+    //# Writes stop for the largest spaces first.
     #[test]
     fn who_holds_the_most_stops_first_where_little_room_is_left() {
         // Each may hold 80 of 100 bytes, and half of that once 95 are held.
@@ -645,6 +670,9 @@ mod tests {
         judged
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# When what is left covers only `<days>` more of storing what is there,
+    //# writes are refused.
     #[test]
     fn a_space_writes_for_what_was_paid_and_keeps_some() {
         let unpaid = || Some(Outcome::Aborted(Barred::Unpaid.into()));

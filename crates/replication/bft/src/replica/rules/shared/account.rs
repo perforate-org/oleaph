@@ -401,6 +401,8 @@ mod tests {
         assert_eq!(charged.paid(), credits(10));
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# telling it twice does not count twice
     #[test]
     fn paying_as_much_again_pays_nothing() {
         let account = Account::default().having_paid(credits(10)).unwrap();

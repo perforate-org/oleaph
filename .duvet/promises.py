@@ -85,7 +85,8 @@ def backing(path: str, source: str, line: int) -> Backing:
     rest = "\n".join(source.splitlines()[line - 1 :])
     where = f"{path}:{line}"
     # The quotes, comments and attributes between it and the item.
-    lead = r"(?P<lead>(?:[ \t]*(?://|--|#\[)[^\n]*\n|/--.*?-/\n)*)"
+    several = r"[ \t]*#\[\w+\(\n.*?^[ \t]*\)\]\n"
+    lead = rf"(?P<lead>(?:{several}|[ \t]*(?://|--|#\[)[^\n]*\n|/--.*?-/\n)*)"
 
     def item(pattern: str, kind: str) -> re.Match[str]:
         found = re.match(lead + pattern, rest, re.DOTALL | re.MULTILINE)

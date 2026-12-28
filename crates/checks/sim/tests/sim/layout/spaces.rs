@@ -13,6 +13,8 @@ use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::WriteBatch;
 use openraft_rt_sim::SimRuntime;
 
+//= docs/cluster.md#spaces
+//# The same key, such as `user/1`, is different data in another space.
 #[test]
 fn a_space_holds_its_own_keys_on_every_voter() {
     SimRuntime::with_seed(31).block_on(async {
@@ -218,6 +220,8 @@ fn a_crash_fault_tolerant_space_may_sync_only_so_often() {
     });
 }
 
+//= docs/cluster.md#transactions-across-spaces
+//# One transaction may span spaces of the same kind freely.
 #[test]
 fn a_transaction_spans_spaces_alike_in_assurance() {
     SimRuntime::with_seed(33).block_on(async {

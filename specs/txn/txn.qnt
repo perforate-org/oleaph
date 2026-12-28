@@ -761,11 +761,15 @@ module txn {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/architecture.md#isolation
+  //# Committed transactions are **serializable**.
   /// Every committed transaction read, on every shard, what the serial
   /// order of commit points says it should: committed transactions are
   /// serializable, each at its commit point.
   val serializable: bool = ghost.stale == Set()
 
+  //= docs/architecture.md#transactions
+  //# It cannot make shards decide differently.
   /// No shard commits a transaction that another aborts, unless an
   /// untrusted coordinator prepared the two parts with other outlines:
   /// then they are parts of two transactions.
@@ -777,6 +781,10 @@ module txn {
     shards.get(a).outline.get(t) != shards.get(b).outline.get(t),
   })))
 
+  //= docs/architecture.md#transactions
+  //# This is the moment the transaction commits.
+  //= docs/cluster.md#clients
+  //# `committed at <version>` means that the writes are final
   /// A shard commits only what the primary committed, with the same
   /// outline, and a client hears of a commit only once the primary made
   /// it.
@@ -802,6 +810,8 @@ module txn {
     })
   })
 
+  //= docs/cluster.md#clients
+  //# `committed at <version>` means that the writes are final
   /// A client told that a transaction did not commit is told the truth, for
   /// good: it may run it again.
   val final: bool = Across.forall(t =>

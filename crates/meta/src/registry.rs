@@ -883,6 +883,9 @@ mod tests {
         assert_eq!(righted.placement(gone.id()), None, "not restored");
     }
 
+    //= docs/cluster.md#transactions-across-spaces
+    //# To span a `cft` and a `bft` space, an operator allows that pair first,
+    //# with `mix <name> <name>`.
     #[test]
     fn pairs_given_leave_mix_and_name_spaces_there_are() {
         let name: SpaceName = "ledger".parse().unwrap();

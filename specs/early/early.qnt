@@ -297,6 +297,8 @@ module early {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/cluster.md#durability
+  //# the leader's log holds it
   /// A write answered early that applied, at the entry it was answered
   /// for, applied.
   val earlyApplies: bool =
@@ -304,6 +306,8 @@ module early {
       (e.index <= commit and log[e.index - 1].term == e.term) implies applied.get(e.index)
     )
 
+  //= docs/cluster.md#durability
+  //# the leader's log holds it
   /// A read sees every write answered early in its term before it.
   val readsSeeEarly: bool =
     reads.forall(r => r.after.forall(e => e.term == r.term implies e.index <= r.at))

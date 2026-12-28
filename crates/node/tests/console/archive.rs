@@ -30,6 +30,10 @@ pub(super) fn archived_until(shown: &str) -> &str {
     until
 }
 
+//= docs/backup.md#watch-the-archive
+//# The database keeps running when the archive fails.
+//= docs/backup.md#watch-the-archive
+//# it stands still when rounds fail or hang
 #[test]
 fn a_node_tells_how_its_archiving_goes() {
     let (dir, archives) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -85,6 +89,8 @@ fn a_node_tells_how_its_archiving_goes() {
     assert_eq!(sample(sent), last, "it stands still");
 }
 
+//= docs/backup.md#backup-and-restore
+//# you can start a new cluster as things were at any moment it covers
 #[test]
 fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
     let (old, new, archives) = (
@@ -230,6 +236,11 @@ pub(super) fn rewound(archive: &[&str], charter: &str, at: &str, to: &Path) -> S
     String::from_utf8(written.stdout).unwrap()
 }
 
+//= docs/backup.md#restore-a-bft-space
+//# A restore starts a new space.
+//= docs/backup.md#restore-a-bft-space
+//# It is checked against the old charter, so nobody has to trust another
+//# member.
 #[test]
 fn a_bft_space_starts_again_as_a_new_one_as_of_a_moment() {
     let (old, new, states) = (
@@ -418,6 +429,8 @@ fn a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/backup.md#restore-a-bft-space
+//# It should be the same for all.
 #[test]
 fn every_member_of_a_committee_goes_back_to_the_same_state() {
     let (old, new, keys) = (Four::new(), Four::new(), tempfile::tempdir().unwrap());
@@ -557,6 +570,10 @@ fn tells(dir: &Path, text: &str) -> bool {
     })
 }
 
+//= docs/backup.md#seal-the-archive
+//# **Without the key file the archive cannot be restored, ever.**
+//= docs/backup.md#a-recovery-key
+//# If the key file is lost, get it back from the archive.
 #[test]
 fn a_sealed_archive_restores_with_its_key_alone_even_once_lost() {
     let (old, new, archives) = (

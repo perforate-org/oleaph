@@ -52,6 +52,9 @@ use redis::talk;
 
 const OLEAPH: &str = env!("CARGO_BIN_EXE_oleaph");
 
+//= docs/cluster.md#start-three-nodes
+//# `oleaph key` makes the secret, or reads the one that is there, and prints
+//# the public key
 #[test]
 fn key_prints_the_same_key_every_time() {
     let dir = tempfile::tempdir().unwrap();
@@ -663,6 +666,9 @@ fn mcp(args: &[&str], lines: &[String]) -> String {
     shown
 }
 
+//= docs/cluster.md#clients
+//# runs the operations it is given (`get <key>`, `put <key> <value>`, `del
+//# <key>`) as one transaction, across shards if need be
 #[test]
 fn a_trusted_client_runs_a_transaction_across_shards() {
     let (node_dir, client_dir, stranger_dir) = (
@@ -788,6 +794,9 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
     let _status = gateway.wait().unwrap();
 }
 
+//= docs/cluster.md#the-console
+//# Nodes also split shards on their own, once they grow too large
+//# (`--split-above`)
 #[test]
 fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
     let dir = tempfile::tempdir().unwrap();

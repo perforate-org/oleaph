@@ -369,6 +369,8 @@ module founding {
   // Safety
   // ------------------------------------------------------------------
 
+  //= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+  //# Choose an id that no shard has.
   /// All that hold a new shard hold the one the directory ever told of under
   /// that id, with the same members under the same keys: no two histories share
   /// it, not even one after the other.
@@ -388,6 +390,9 @@ module founding {
   val keyedOnce: bool = asks.forall(a => asks.forall(b =>
     (a.beside == b.beside and a.round == b.round) implies a.shard == b.shard))
 
+  //= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+  //# a node agrees only if it was started with `--founding <n>`, and to at
+  //# most `<n>` shards
   /// No shard is born but one the directory asked for last beside that shard,
   /// at that point, and more members than may be faulty founded it whose
   /// operators let them.
@@ -417,6 +422,8 @@ module founding {
     isRunning(stands.get(id)),
   })
 
+  //= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+  //# It has to hold no space by then
   /// A shard is removed only while no space is there, and none goes there after.
   val emptyLast: bool = and {
     removed.intersect(placed) == Set(),
@@ -424,6 +431,8 @@ module founding {
     waits.keys().forall(b => not(removed.contains(waits.get(b).asked.shard))),
   }
 
+  //= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+  //# The id of a removed shard cannot be used again.
   /// A node deletes only what the directory removed, and never starts it again,
   /// whatever it replays.
   val goneForGood: bool = deleted.forall(d => and {

@@ -404,6 +404,9 @@ mod tests {
         lines.join("\n").parse().unwrap()
     }
 
+    //= docs/backup.md#a-recovery-key
+    //# Nodes add copies of the sealing keys to the archive that only the
+    //# recovery key opens.
     #[test]
     fn a_recovery_key_opens_the_copies_made_for_it() {
         let (ours, theirs) = (key(1), key(2));
@@ -457,6 +460,8 @@ mod tests {
         assert_eq!(key.open(copy.name(), &sealed), Err(Unopened::Changed));
     }
 
+    //= docs/backup.md#a-recovery-key
+    //# With --split 2/3 it comes in three files, of which any two will do.
     #[test]
     fn a_key_reads_back_whole_or_from_enough_shares() {
         let key = key(7);
@@ -493,6 +498,8 @@ mod tests {
         assert_eq!(read(&[one, &anew[1]]).unwrap_err(), Unrecovered::Wrong);
     }
 
+    //= docs/backup.md#a-recovery-key
+    //# a typing mistake is found
     #[test]
     fn a_miscopied_text_is_found_out() {
         let key = key(7);

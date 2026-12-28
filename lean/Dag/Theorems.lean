@@ -21,6 +21,11 @@ variable {faulty : Fin K.n → Bool} {S T : State K B}
 
 --= docs/bft.md#byzantine-fault-tolerant-spaces
 --# With `3f + 1` members, the data stays correct
+--= docs/architecture.md#consensus
+--# With `3f + 1` members, the shard stays correct even if `f` of them fail or
+--# lie.
+--= docs/cluster.md#spaces
+--# the data stays correct even if fewer than a third of them fail or lie
 /-- Two members never decide the slots differently: of what one decided at one
 time and another at that time or later, one list begins with the other.
 (`agreement` in `dag.qnt`.) -/
@@ -130,6 +135,11 @@ variable {Node : Type} [DecidableEq Node] {H : Shard Node B} {S T : Course Node 
 
 --= docs/bft.md#byzantine-fault-tolerant-spaces
 --# With `3f + 1` members, the data stays correct
+--= docs/architecture.md#consensus
+--# With `3f + 1` members, the shard stays correct even if `f` of them fail or
+--# lie.
+--= docs/cluster.md#spaces
+--# the data stays correct even if fewer than a third of them fail or lie
 /-- What two nodes say was committed since the shard's start never differs: of
 what one committed by one time and another by that time or later, one list
 begins with the other, whatever epochs they are in. -/

@@ -77,6 +77,9 @@ fn an_id_is_never_handed_out_twice_across_a_meta_leader_crash() {
     });
 }
 
+//= docs/architecture.md#splitting
+//# A replica moves to another node by joining as a learner, catching up,
+//# voting, and only then replacing the old one.
 #[test]
 fn a_replica_moves_and_the_registry_follows() {
     SimRuntime::with_seed(23).block_on(async {

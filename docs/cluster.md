@@ -99,8 +99,8 @@ A `cft` space syncs every write to the disks of a majority before it answers. Th
 ### Transactions across spaces
 
 One transaction may span spaces of the same kind freely. To span a `cft` and a `bft` space,
-an operator allows that pair first, with `mix <name> <name>`. Such a transaction commits on the
-`bft` side, but it is only as safe as the `cft` side: you trust the operator of that one.
+an operator allows that pair first, with `mix <name> <name>`. Such a transaction is decided on the
+`cft` side, so it is only as safe as that side: you trust its operator.
 
 ## Clients
 

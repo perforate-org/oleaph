@@ -334,6 +334,9 @@ fn check(seed: u64, run: &Run, flush: Flush) {
     }
 }
 
+//= docs/cluster.md#durability
+//# A `cft` space syncs every write to the disks of a majority before it
+//# answers.
 #[test]
 fn random_faults_never_lose_an_acknowledged_write() {
     let mut acked = 0;
@@ -380,6 +383,8 @@ fn random_faults_never_lose_an_acknowledged_write() {
 /// How often the logs sync in [`logs_synced_every_so_often_lose_only_what_a_power_loss_caught`].
 const PERIOD: Duration = Duration::from_millis(100);
 
+//= docs/cluster.md#durability
+//# a power loss of a majority in between loses it
 #[test]
 fn logs_synced_every_so_often_lose_only_what_a_power_loss_caught() {
     let flush = Flush::Every(PERIOD);
@@ -392,6 +397,8 @@ fn logs_synced_every_so_often_lose_only_what_a_power_loss_caught() {
     assert!(runs.iter().sum::<usize>() > 0, "some writes succeed");
 }
 
+//= docs/architecture.md#how-it-is-checked
+//# a failure repeats from its seed
 #[test]
 fn the_same_seed_replays_the_same_run() {
     let seed = seeds().first().copied().unwrap_or(0);
@@ -506,6 +513,9 @@ fn a_cut_off_leader_cannot_commit_and_its_writes_never_appear() {
     });
 }
 
+//= docs/cluster.md#durability
+//# A `cft` space syncs every write to the disks of a majority before it
+//# answers.
 #[test]
 fn every_acknowledged_write_survives_a_full_cluster_restart() {
     SimRuntime::with_seed(3).block_on(async {

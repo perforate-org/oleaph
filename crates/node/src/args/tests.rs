@@ -35,6 +35,8 @@ fn args(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_owned).collect()
 }
 
+//= docs/cluster.md#the-console
+//# or too busy (`--split-busier`)
 #[test]
 fn a_shard_is_busy_enough_to_split_by_writes_or_by_reads() {
     let heat = Heat::new(NonZeroU64::new(32).unwrap(), NonZeroU64::new(1000).unwrap());
@@ -1165,6 +1167,8 @@ fn a_recovery_key_is_made_and_used() {
     }
 }
 
+//= docs/backup.md#backup-and-restore
+//# It goes back seven days, or as many as `--archive-days <n>` says.
 #[test]
 fn an_archive_is_looked_at_alone() {
     assert_eq!(

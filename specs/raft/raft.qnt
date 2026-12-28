@@ -1237,6 +1237,8 @@ module raft {
     ))
   }
 
+  //= docs/architecture.md#transactions
+  //# Every replica decides alike.
   /// No index is committed with two entries, and what a replica takes as
   /// committed is what was.
   val stateMachineSafety: bool = and {
@@ -1264,6 +1266,12 @@ module raft {
     // never holds more than MaxLog + 2 entries.
     membersOf(range(1, MaxLog + 3).foldl([], (l, i) => if (decided.keys().contains(i)) l.append(decided.get(i)._1) else l))
 
+  //= docs/architecture.md#consensus
+  //# The leader sends an entry while its own disk still writes it, and commits
+  //# once a majority of the disks hold it.
+  //= docs/cluster.md#durability
+  //# A `cft` space syncs every write to the disks of a majority before it
+  //# answers.
   /// A majority of the committed log's new voters hold every committed
   /// entry on disk, or in memory while loose, or forgot and so stand for
   /// nothing until they hold it again: no crash loses one. A seed, which
