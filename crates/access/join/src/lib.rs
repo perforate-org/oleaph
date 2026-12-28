@@ -135,9 +135,10 @@ impl Entry {
         let client = anchors.give(client.signing(caller));
         // A client that starts from a charter needs no node to map the
         // shards.
-        let learned = client.try_learn().await;
         if anchors.is_empty() {
-            learned?;
+            client.learn_patiently().await?;
+        } else {
+            let _learned = client.learn().await;
         }
         anchors.follow(&client).await?;
         Ok((endpoint, client))
