@@ -722,6 +722,38 @@ impl<R: Reach, T: Time> Client<R, T> {
         lodging.convey(directory, tenant, None).await
     }
 
+    /// Has `directory` lead `tenant` on to the shard `heir`, which goes on in
+    /// place of one it was on, was going to or left a copy on, by what
+    /// `heir` proves to have of it.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    #[cfg(feature = "bft")]
+    pub async fn lead_on(
+        &self,
+        directory: ShardId,
+        (tenant, heir): (Tenant, ShardId),
+    ) -> Result<(), Unopened> {
+        Lodging::new(self).lead_on(directory, (tenant, heir)).await
+    }
+
+    /// Has `heir`, which goes on in place of another, erase what it has of
+    /// `strays`, one after another: spaces that `directory` knows to have nothing
+    /// there.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    #[cfg(feature = "bft")]
+    pub async fn clear(
+        &self,
+        directory: ShardId,
+        (heir, strays): (ShardId, &[Tenant]),
+    ) -> Result<(), Unopened> {
+        Lodging::new(self).clear(directory, (heir, strays)).await
+    }
+
     /// Tells the shard of the space named `name`, whose spaces pay
     /// this client's signer, that `paid` was paid for it in all since it was
     /// opened. Telling it the same again changes nothing.

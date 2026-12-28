@@ -13,7 +13,9 @@
 //! shard's committees carry on. It has the committee of a shard found another
 //! ([`found`](super::found)), and tells of that on their consent, and places
 //! spaces there on a proof that it runs. It removes one again that a single space
-//! had, once that is gone from there. Anyone may bring any of these: a
+//! had, once that is gone from there. Where its operators say that another shard
+//! goes on in place of one that is gone, it does so on a proof that the other
+//! runs, and leads the spaces on there ([`Movers`]). Anyone may bring any of these: a
 //! client that opens a space does not wait for this. The members of each
 //! committee bring what no one did, from the other's proofs ([`carry`]).
 //!
@@ -36,7 +38,7 @@ use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Replicated as _};
 use oleaph_meta::tenants::founding::{self, Stage, Wanted};
 use oleaph_meta::tenants::{
-    Ask, Phase, Taking, Tenants, Unlistable, emptying, removing, standings,
+    Ask, Phase, Taking, Tenants, Unlistable, emptying, heirs, removing, standings,
 };
 use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
@@ -203,6 +205,7 @@ struct Bringing<'node> {
 impl Bringing<'_> {
     /// Brings the directory all that it goes by, in its turn at `now`.
     async fn placing(&self, now: Deadline) -> Result<usize, Unbrought> {
+        let replaced = self.replaced().await?;
         let succeeded = self.succeeded().await?;
         let founded = self.founded().await?;
         let learnt = self.learnt().await?;
@@ -214,9 +217,37 @@ impl Bringing<'_> {
         let emptied = self.emptied(&seen, now).await?;
         let removed = self.removed().await?;
         let brought = [
-            succeeded, founded, learnt, lapsed, weighed, relieved, unloaded, emptied, removed,
+            replaced, succeeded, founded, learnt, lapsed, weighed, relieved, unloaded, emptied,
+            removed,
         ];
         Ok(brought.into_iter().fold(0, usize::saturating_add))
+    }
+
+    /// Has the directory have the shards that its operators named go on in place
+    /// of others, once those run: how many.
+    async fn replaced(&self) -> Result<usize, Unbrought> {
+        let named: Vec<_> = self.replica.terms().heirs().collect();
+        if named.is_empty() {
+            return Ok(0);
+        }
+        let read = self.replica.read(|state| Tenants::sharers(state.kv()));
+        let sharers: BTreeSet<_> = read.await??.into_iter().map(|(shard, _)| shard).collect();
+        let mut brought: usize = 0;
+        for (shard, heir) in named
+            .into_iter()
+            .filter(|(shard, _)| sharers.contains(shard))
+        {
+            let runs = [alone(Errand::COUNT, heir.shard())?];
+            let Ok((grounds, _)) = self.proven(heir.shard(), &runs, STARTED).await else {
+                continue;
+            };
+            let ask = Ask::Replace(shard).to_bytes()?;
+            // Another may have asked it.
+            if self.bring(ask, &grounds).await.is_ok() {
+                brought = brought.saturating_add(1);
+            }
+        }
+        Ok(brought)
     }
 
     /// Tells the directory of the committees its shards went on to since those
@@ -313,11 +344,15 @@ impl Bringing<'_> {
     }
 
     /// Brings the directory the proofs of what it waits for of its
-    /// spaces. What did not come to pass yet is left for later.
+    /// spaces. What did not come to pass yet is left for later, and so is one
+    /// that is to be led on first.
     async fn learnt(&self) -> Result<usize, Unbrought> {
-        let read = self
-            .replica
-            .read(|state| Tenants::pending(state.kv(), MOST));
+        let read = self.replica.read(|state| {
+            let behind = heirs::behind(state.kv(), usize::MAX)?;
+            let mut pending = Tenants::pending(state.kv(), MOST)?;
+            pending.retain(|(tenant, _)| !behind.contains_key(tenant));
+            Ok::<_, Unlistable>(pending)
+        });
         let mut brought: usize = 0;
         for (tenant, listed) in read.await?? {
             let Some((shard, key)) = listed.awaits(tenant) else {

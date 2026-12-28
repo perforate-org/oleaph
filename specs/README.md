@@ -59,6 +59,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`tenants`](tenants/README.md) | Can many spaces share a shard without affecting each other? |
 | [`founding`](founding/README.md) | Can a `bft` shard have another started on its nodes, with a committee that is its own? |
 | [`leaving`](leaving/README.md) | Can a space be written to while it moves, without losing a write? |
+| [`restoring`](restoring/README.md) | Can a shared shard go on from an archive, without losing a space or writing to it in two places? |
 
 ### Apps
 

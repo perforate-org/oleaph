@@ -55,6 +55,11 @@ impl Leaving {
         self.to
     }
 
+    /// The same, which leaves for the shard of `to`.
+    pub(super) const fn on_to(self, to: Move) -> Self {
+        Self { to, ..self }
+    }
+
     /// Whether whoever read `read` changes of its trail has nearly all.
     pub(super) const fn is_near(&self, read: u64) -> bool {
         self.changes.saturating_sub(read) <= NEAR

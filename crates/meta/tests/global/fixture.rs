@@ -32,8 +32,20 @@ pub(crate) fn keys(node: u64) -> impl Iterator<Item = SigningKey> {
     (0..=u8::MAX).map(move |nth| numbered(node, nth))
 }
 
+/// The keys made so far, by whose they are and which of theirs: a key takes
+/// long to make, and a test asks for the same few over and over.
+static MADE: Mutex<BTreeMap<(u64, u8), SigningKey>> = Mutex::new(BTreeMap::new());
+
 /// The `nth` of the [`keys`] of `node`, from 0.
 pub(crate) fn numbered(node: u64, nth: u8) -> SigningKey {
+    let mut made = MADE.lock().unwrap();
+    let key = made.entry((node, nth)).or_insert_with(|| make(node, nth));
+    let key = key.clone();
+    drop(made);
+    key
+}
+
+fn make(node: u64, nth: u8) -> SigningKey {
     let mut seed = [u8::try_from(node).unwrap(); 32];
     seed[0] ^= nth;
     SigningKey::from_seed(Algorithm::MlDsa65, seed).repeatable()
