@@ -2,11 +2,10 @@
 
 /// Changing the format of the data an app keeps, while the app runs.
 ///
-/// This is a design: the code does not do it yet. A version of an app
-/// reads and writes some formats, which have numbers. Each value says which
-/// one it is in. The records of the app in the meta shard name the version
-/// that runs, a candidate that runs beside it for some people, and the one
-/// format that both write.
+/// A version of an app reads and writes some formats, which have numbers. Each
+/// value says which one it is in. The records of the app in the meta shard
+/// (`crates/meta/src/apps/data.rs`) name the version that runs, a candidate
+/// that runs beside it for some people, and the one format that both write.
 ///
 /// The rules:
 ///
