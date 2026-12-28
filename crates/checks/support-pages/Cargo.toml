@@ -1,0 +1,14 @@
+[package]
+name = "oleaph-support-pages"
+description = "Reads the pages of docs/support, for the tests that hold them to the code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
