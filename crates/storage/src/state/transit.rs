@@ -659,6 +659,7 @@ mod tests {
     use crate::command::Command;
     use crate::command::call::Call;
     use crate::command::install::{Fuel, Install};
+    use crate::command::outcall::daemon::{DaemonCall, DaemonName, DaemonTurn};
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::command::script::asked::Asked;
     use crate::command::two_phase::{Contents, Decided, Record};
@@ -863,19 +864,26 @@ mod tests {
         let call = Call::app(shop, b"p".to_vec(), Vec::new(), Vec::new());
         let home = call.home();
         let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(9));
-        let mut procedures = Procedures::default();
-        let took = procedures.ran(
-            (Version::new(1), Deadline::from_millis(1)),
-            &call.delivering(delivery),
-            (
-                &Interpreted::Replied(Vec::new()),
-                &WriteBatch::new(),
-                &oleaph_graph::Touched::NONE,
-            ),
-            Asked::nothing(),
-        );
-        assert_eq!(took, Ok(Vec::new()));
-        let gives_at = |given: Span, now: u64| {
+        let ran = |made: &Call| {
+            let mut procedures = Procedures::default();
+            let took = procedures.ran(
+                (Version::new(1), Deadline::from_millis(1)),
+                made,
+                (
+                    &Interpreted::Replied(Vec::new()),
+                    &WriteBatch::new(),
+                    &oleaph_graph::Touched::NONE,
+                ),
+                Asked::nothing(),
+            );
+            assert_eq!(took, Ok(Vec::new()));
+            procedures
+        };
+        let bot: DaemonName = "bot".parse().unwrap();
+        let numbered = DaemonCall::new(bot.clone(), DaemonTurn::new(1, 1, 1), [1; 32]);
+        let of_daemon = ran(&call.clone().from_daemon(bot, Some(numbered)));
+        let took = ran(&call.delivering(delivery));
+        let gives = |procedures: &Procedures, given: Span, now: u64| {
             let nothing = Draft::new(Version::ZERO).into_part(SpaceId::DEFAULT);
             let handing = Handing::new(Way::Give, given, Contents::new([0; 32]));
             let prepare = Prepare::alone(
@@ -886,9 +894,10 @@ mod tests {
             );
             let kept = Kept::new(&state.keys, Version::ZERO);
             let beside = (&state.transit, &state.locks);
-            let moving = Moving::new(kept, beside, &procedures, Deadline::from_millis(now));
+            let moving = Moving::new(kept, beside, procedures, Deadline::from_millis(now));
             moving.passes(&prepare.unwrap())
         };
+        let gives_at = |given, now| gives(&took, given, now);
         let next = [home.as_slice(), &[0]].concat();
         let there = Span::new(home, End::Before(next.clone())).unwrap();
         let beside = Span::new(next.clone(), End::Before([next, vec![0]].concat())).unwrap();
@@ -896,7 +905,11 @@ mod tests {
         let last = 9 + 3_600_000;
         assert_eq!(gives_at(there.clone(), 1), Err(Unhanded::Busy.into()));
         assert_eq!(gives_at(there.clone(), last), Err(Unhanded::Busy.into()));
-        assert_eq!(gives_at(there, last + 1), Ok(()), "forgotten");
+        assert_eq!(gives_at(there.clone(), last + 1), Ok(()), "forgotten");
         assert_eq!(gives_at(beside, 1), Ok(()));
+        let busy = gives(&of_daemon, there, last + 1);
+        assert_eq!(busy, Err(Unhanded::Busy.into()), "never forgotten");
+        let elsewhere = Span::new("y", End::Before(b"yy".to_vec())).unwrap();
+        assert_eq!(gives(&of_daemon, elsewhere, 1), Ok(()));
     }
 }

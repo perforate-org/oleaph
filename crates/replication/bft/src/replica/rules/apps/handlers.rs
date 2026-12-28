@@ -62,9 +62,9 @@ impl Due {
     /// What `call` takes, if a shard makes it.
     fn of(call: &Call) -> Option<Self> {
         Some(match call.cause()? {
-            Cause::Answer(id) => Self::Answer(id),
+            Cause::Answer(id) => Self::Answer(*id),
             Cause::Message(delivery) => Self::Message(delivery.id()),
-            _ => return None,
+            Cause::Daemon(_) | _ => return None,
         })
     }
 

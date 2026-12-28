@@ -295,26 +295,19 @@ impl<M> KvStateOn<M> {
     }
 
     /// Whether a call that `cause` brought may run now: `None` when it may,
-    /// or the version and reply of the call that took the same message
-    /// before.
+    /// or the version and reply of the call that it is again.
     ///
     /// # Errors
     ///
-    /// As [`Received::admit`](crate::command::kept::received::Received::admit)
-    /// says of a message, and
-    /// [`Procedures::awaiting`](crate::command::kept::Procedures::awaiting)
-    /// of an answer; and before either [`Abort::Held`] while a part prepared
+    /// As [`Procedures::unmet`](crate::command::kept::Procedures::unmet)
+    /// says; and before that [`Abort::Held`] while a part prepared
     /// here is of a call the same brought: a message whose moment passed since
     /// may yet turn out to have been taken in time.
-    pub(super) fn unmet(&self, cause: Cause) -> Result<Option<(Version, Interpreted)>, Abort> {
+    pub(super) fn unmet(&self, cause: &Cause) -> Result<Option<(Version, Interpreted)>, Abort> {
         if let Some(held) = self.locks.meets(cause) {
             return Err(held);
         }
-        let now = self.clock.now();
-        match cause {
-            Cause::Message(delivery) => self.procedures.admit(delivery, now),
-            Cause::Answer(id) => self.procedures.awaiting(id, now).map(|_sent| None),
-        }
+        self.procedures.unmet(cause, self.clock.now())
     }
 
     /// What the message of `delivery`, which the shard holds the first key of,
@@ -324,7 +317,7 @@ impl<M> KvStateOn<M> {
     /// part prepared here is of a call that takes it.
     #[must_use]
     pub fn became(&self, delivery: Delivery, now: Deadline) -> Option<Outcome> {
-        if self.locks.meets(Cause::Message(delivery)).is_some() {
+        if self.locks.meets(&Cause::Message(delivery)).is_some() {
             return None;
         }
         match self.procedures.admit(delivery, now) {
@@ -336,15 +329,15 @@ impl<M> KvStateOn<M> {
         }
     }
 
-    /// What a call that delivers the message `command` does came to, if the
-    /// shard took it: so the shard of its first key tells even once its
+    /// What a call that runs once came to, as `command` makes it again, if the
+    /// shard remembers: so the shard of its first key tells even once its
     /// other keys lie on others.
     #[must_use]
     pub fn recalled(&self, command: &Command) -> Option<Outcome> {
         let Command::Call(call) = command else {
             return None;
         };
-        let (at, reply) = self.procedures.recall(call.delivery()?)?;
+        let (at, reply) = self.procedures.recall(call.cause()?)?;
         let at = Stamp::new(at, self.clock.now());
         Some(Outcome::Called { at, reply })
     }
@@ -530,7 +523,7 @@ impl<M: Medium> KvStateOn<M> {
         let outcome = if graph.keys().is_none_or(|held| call.fits(held)) {
             self.call(version, (&call, None), graph, noted)?
         } else {
-            let met = self.unmet(Cause::Answer(id)).err();
+            let met = self.unmet(&Cause::Answer(id)).err();
             Outcome::Aborted(met.unwrap_or(Abort::Ungraphed))
         };
         // One that cannot run, now or later, is not awaited for ever.

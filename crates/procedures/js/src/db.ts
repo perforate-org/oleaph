@@ -58,10 +58,14 @@ function place<K, V>(placed: Placed<K, V>): [TypedMap<K, V>, typeof own] {
   return placed instanceof Shared ? [placed.map, granted] : [placed, own];
 }
 
-/** Who made a call. */
+/**
+ * Who made a call. A `daemon` is the program of a daemon of the same space,
+ * which `oleaph daemon --app` lets call the app.
+ */
 export type Caller =
   | { kind: "anonymous" }
   | { kind: "principal"; principal: Uint8Array }
+  | { kind: "daemon"; daemon: string }
   | { kind: "shard" };
 
 /** The value `key` of `map` holds. */
@@ -128,8 +132,10 @@ export function caller(): Caller {
       return { kind: "principal", principal: said.val };
     case "shard":
       return { kind: "shard" };
-    default:
-      return { kind: "anonymous" };
+    default: {
+      const daemon = callers.daemon();
+      return daemon === undefined ? { kind: "anonymous" } : { kind: "daemon", daemon };
+    }
   }
 }
 

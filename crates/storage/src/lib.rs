@@ -76,6 +76,7 @@ pub use command::kept::modules::{
 pub use command::kept::usage::Spent;
 pub use command::outcall::cause::Cause;
 pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
+pub use command::outcall::daemon::{BadDaemonName, DaemonCall, DaemonName, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::journal::{Fault, Page, ROUTE, Told};
 pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};

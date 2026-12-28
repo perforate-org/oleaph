@@ -550,6 +550,10 @@ interface caller {
 
   /// Who made the call: the same on every replica.
   get: func() -> caller;
+  /// The daemon of the same space whose program made the call, by its name.
+  /// `get` says `anonymous` of one: components built before there were any
+  /// know no other caller.
+  daemon: func() -> option<string>;
 }
 
 /// Calls out of the shard, to HTTP servers.

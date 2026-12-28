@@ -354,6 +354,9 @@ A request may carry a signature, and the app then sees who made it. Without one,
 nobody. [`@oleaph/signer`](../crates/access/http/js/README.md) signs requests and WebSocket
 messages in a web page.
 
+A daemon of the same space needs no signature: the app sees the daemon's name. See
+[Calling an app](daemons.md#calling-an-app).
+
 In a `bft` space the signed request itself goes to the committee. Every member checks the
 signature and derives the call from the request, so the node in between can change neither the
 caller nor what was asked. The app sees only the headers that the signature covers. For messages of

@@ -273,13 +273,19 @@ fn a_hono_app_reads_who_called_and_the_calls_moment() {
         get(&mut state, 2, "/caller"),
         (200, r#"{"kind":"anonymous"}"#.to_owned())
     );
-    let incoming = Incoming::new(Method::Get, "/caller", Vec::new(), Vec::new());
-    let shard = Call::web(js(), &incoming).unwrap().by(Caller::Shard);
-    let Interpreted::Replied(bytes) = called(&mut state, (3, 1_000), shard) else {
-        panic!("no response");
-    };
-    let (_, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
-    assert_eq!(body, br#"{"kind":"shard"}"#);
+    let bot = Caller::Daemon("bot".parse().unwrap());
+    for (caller, said) in [
+        (Caller::Shard, r#"{"kind":"shard"}"#),
+        (bot, r#"{"kind":"daemon","daemon":"bot"}"#),
+    ] {
+        let incoming = Incoming::new(Method::Get, "/caller", Vec::new(), Vec::new());
+        let call = Call::web(js(), &incoming).unwrap().by(caller);
+        let Interpreted::Replied(bytes) = called(&mut state, (3, 1_000), call) else {
+            panic!("no response");
+        };
+        let (_, _, body) = Response::try_from(bytes.as_slice()).unwrap().into_parts();
+        assert_eq!(body, said.as_bytes());
+    }
     assert_eq!(
         visit(&mut state, (4, 1_234_567), (Method::Get, "/now", "")),
         (200, "1234567 1234567".to_owned()),

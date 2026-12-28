@@ -727,7 +727,7 @@ impl<M: Keys> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
     ) -> Result<Result<(), Abort>, M::Error> {
         if let Some(cause) = prepare.part().cause() {
-            match self.unmet(cause) {
+            match self.unmet(&cause) {
                 Ok(None) => {}
                 Ok(Some(_)) => return Ok(Err(Abort::Delivered)),
                 Err(abort) => return Ok(Err(abort)),

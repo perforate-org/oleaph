@@ -299,7 +299,7 @@ impl Locks {
 
     /// The part prepared of a call that `cause` brought, if there is one:
     /// whether it ran is known once it is decided.
-    pub(super) fn meets(&self, cause: Cause) -> Option<Abort> {
+    pub(super) fn meets(&self, cause: &Cause) -> Option<Abort> {
         let mut prepared = self.prepared.values().map(Arc::as_ref);
         let meets = |held: &&Held| {
             let another = held.prepare.part().cause();

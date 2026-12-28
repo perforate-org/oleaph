@@ -847,7 +847,9 @@ fn what_a_line_says_not_the_settings_do() {
 #[test]
 fn a_daemon_line_parses() {
     let line = "daemon bot --dir c --charter r --space bots --discord-token t";
-    let run = format!("{line} --discord ws://g,http://a --redis 127.0.0.1:0 -- node --dir bot.js");
+    let run = format!(
+        "{line} --discord ws://g,http://a --redis 127.0.0.1:0 --app shop --app cart --app shop -- node --dir bot.js"
+    );
     let Ok(Invocation::Daemon(resident)) = parse(args(&run)) else {
         panic!("parses");
     };
@@ -855,6 +857,8 @@ fn a_daemon_line_parses() {
     assert_eq!(resident.joining().space().as_str(), "bots", "space");
     let redis = Some("127.0.0.1:0".parse().unwrap());
     assert_eq!(resident.redis(), redis, "redis");
+    let apps: Vec<_> = resident.apps().map(ToString::to_string).collect();
+    assert_eq!(apps, ["cart", "shop"], "each once");
     let Platform::Discord(discord) = resident.platform() else {
         panic!("a Discord bot");
     };
@@ -870,6 +874,7 @@ fn a_daemon_line_parses() {
         "the real Discord"
     );
     assert_eq!(plain.redis(), None, "none");
+    assert_eq!(plain.apps().count(), 0, "none");
     for (bad, error) in [
         ("daemon".to_owned(), UsageError::Missing("daemon")),
         (
@@ -889,6 +894,13 @@ fn a_daemon_line_parses() {
             UsageError::Missing(
                 "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
             ),
+        ),
+        (
+            format!("{line} --app Shop! -- node"),
+            UsageError::Value {
+                option: "--app",
+                value: "Shop!".to_owned(),
+            },
         ),
         (
             format!("{line} --discord ws://g -- node"),

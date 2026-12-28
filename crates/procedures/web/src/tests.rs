@@ -162,7 +162,7 @@ fn a_call_changed_by_the_node_is_not_the_signer_s() {
     let own = Caller::Principal(signer());
     let made = |prefix: &[u8], args: &[&[u8]]| {
         let args = args.iter().map(|arg| arg.to_vec()).collect();
-        Call::app(app("shop"), b"buy".to_vec(), vec![prefix.to_vec()], args).by(own)
+        Call::app(app("shop"), b"buy".to_vec(), vec![prefix.to_vec()], args).by(own.clone())
     };
     let same = made(b"a", &[b"7", b"{}"]);
     let once = same.clone().delivering(delivery);

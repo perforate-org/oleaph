@@ -105,6 +105,8 @@ const DELIVERED: u8 = 34;
 const BARRED: u8 = 35;
 /// The tag of [`Abort::Unheard`].
 const UNHEARD: u8 = 36;
+/// The tag of [`Abort::Overcalled`].
+const OVERCALLED: u8 = 37;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -504,10 +506,11 @@ pub enum Abort {
     /// until the next period, or until the operator gives it more.
     #[error("the app burned the fuel its space gives it for the period")]
     Exhausted,
-    /// A call delivering a message came so long after the message's
-    /// moment that the shard no longer remembers whether it took it: it
-    /// ran nothing, and the message ran once or never.
-    #[error("the shard no longer remembers whether it took the message")]
+    /// A call that is to run once came so late that the shard no longer
+    /// remembers whether it ran: long after the moment of the message it
+    /// delivers, or once the daemon that makes it was at a later turn. It
+    /// ran nothing now, and ran once or never before.
+    #[error("the shard no longer remembers whether it ran the call before")]
     Unrecalled,
     /// A part of a transaction across shards takes a message that a call
     /// took before it: it locked nothing. Making the call on the shard
@@ -530,6 +533,11 @@ pub enum Abort {
     /// fuel one height may: it ran nothing. Making it again may succeed.
     #[error("the shard ran as many calls as it may at once")]
     Crowded,
+    /// The shard keeps as many bytes of replies to the calls of one turn of
+    /// a daemon as it may, so it ran no other of that turn: a later turn
+    /// starts anew.
+    #[error("the calls of this turn of the daemon were replied too much")]
+    Overcalled,
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
     /// ([`GraphRefusal::Absent`]). Running it again fails the same way
@@ -630,6 +638,7 @@ impl Abort {
             }
             Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
+            Self::Overcalled => out.push(OVERCALLED),
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
                 why.encode(out);
@@ -717,6 +726,7 @@ impl Abort {
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             CROWDED => Self::Crowded,
+            OVERCALLED => Self::Overcalled,
             UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
@@ -1120,6 +1130,7 @@ mod tests {
             Just(Abort::Full),
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
+            Just(Abort::Overcalled),
             Just(Abort::Unrecalled),
             Just(Abort::Delivered),
             Just(Abort::Barred(Barred::Unallowed)),

@@ -314,6 +314,8 @@ fn a_procedure_knows_who_made_its_call() {
         called(1, b"principal signer")
     );
     assert_eq!(apply(&mut state, 4, by(Caller::Shard)), called(1, b"shard"));
+    let bot = Caller::Daemon("bot".parse().unwrap());
+    assert_eq!(apply(&mut state, 5, by(bot)), called(1, b"daemon bot"));
 }
 
 #[test]

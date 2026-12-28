@@ -10,7 +10,9 @@ reply with that number, in the same write as the data that the call changed. If 
 again, the shard returns the first reply and runs nothing. It drops the replies of a turn when a
 call of a later turn comes. No clock is involved, so a daemon may be down for any length of time.
 
-The model is [`calls.qnt`](calls.qnt). The code is still to be written.
+The code is `Heard` in `crates/storage`, which keeps the replies, and `OleaphApp` in
+`crates/access/lenticel`, which numbers the calls and repeats them. The model is
+[`calls.qnt`](calls.qnt).
 
 ## What it checks
 

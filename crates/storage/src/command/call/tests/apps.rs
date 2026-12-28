@@ -7,9 +7,11 @@ use super::{apply, called, interpreting};
 use crate::Editions;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
-use crate::command::body::Digest;
+use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Target};
 use crate::command::install::{AppName, Caller, Install, Writers};
+use crate::command::outcall::cause::Cause;
+use crate::command::outcall::daemon::{DaemonCall, DaemonName, DaemonTurn};
 use crate::command::outcall::message::{Delivery, Message, MessageId};
 use crate::command::outcall::{Outcall, Recipient, Sent};
 use crate::command::script::{Lives, Op, Script, When};
@@ -154,7 +156,7 @@ fn a_call_of_an_app_carries_who_made_it() {
     let signer = Principal::from_bytes(&[7; 29]).unwrap();
     assert_eq!(of_shop().caller(), Caller::Anonymous, "no one unless named");
     for caller in [Caller::Anonymous, Caller::Principal(signer), Caller::Shard] {
-        let call = of_shop().by(caller);
+        let call = of_shop().by(caller.clone());
         assert_eq!(call.caller(), caller);
         let encoded = Command::Call(call.clone()).encode().unwrap();
         assert_eq!(
@@ -195,10 +197,10 @@ fn a_caller_that_is_no_principal_does_not_decode() {
     let at = out.len() - 1 - (1 + 1 + 1 + 4 + 1 + 1);
     assert_eq!(out.get(at), Some(&2), "the shard's tag");
     let mut unknown = out.clone();
-    unknown[at] = 3;
+    unknown[at] = 4;
     assert_eq!(
         Call::decode(&mut Reader::new(&unknown)),
-        Err(oleaph_codec::DecodeError::Tag(3))
+        Err(oleaph_codec::DecodeError::Tag(4))
     );
     let mut long = out[..at].to_vec();
     long.push(1);
@@ -611,6 +613,79 @@ fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() 
         Outcome::Aborted(Abort::Unrecalled),
         "never taken, and so long after"
     );
+}
+
+/// The call of the daemon `bot` that `place` tells from others of its turn at
+/// `position`.
+fn of_bot(position: u64, place: u8) -> Call {
+    let bot: DaemonName = "bot".parse().unwrap();
+    let turn = DaemonTurn::new(1, position, 1);
+    let numbered = DaemonCall::new(bot.clone(), turn, [place; 32]);
+    of_shop().from_daemon(bot, Some(numbered))
+}
+
+#[test]
+fn a_daemon_s_call_runs_once_until_its_next_turn() {
+    interpreting();
+    let mut first = KvState::default();
+    let _installed = install(&mut first, 1, version("set n v"));
+    let replied = |version| Outcome::Called {
+        at: Stamp::new(Version::new(version), Deadline::ZERO),
+        reply: Interpreted::Replied(Vec::new()),
+    };
+    let call = |on: &mut KvState, version, call| command(on, version, Command::Call(call));
+    assert_eq!(call(&mut first, 2, of_bot(1, 1)), replied(2));
+    let _new = install(&mut first, 3, version("set n w"));
+    let holds = |of: &KvState| {
+        let held = of.get(&in_shop(b"n")).unwrap();
+        held.map(std::borrow::Cow::into_owned)
+    };
+
+    let mut out = Vec::new();
+    first.encode(&mut out).unwrap();
+    let mut state = KvState::decode(&mut Reader::new(&out)).unwrap();
+    assert_eq!(call(&mut state, 4, of_bot(1, 1)), replied(2), "again");
+    assert_eq!(holds(&state).as_deref(), Some(&b"v"[..]), "nothing ran");
+
+    // Either half of a split may be asked for it.
+    let mut left = state.clone();
+    let right = left.split_off(b"app/shop/", Memory::default());
+    let mut right = right.unwrap_or_else(|never| match never {});
+    for half in [&mut left, &mut right] {
+        let again = half.recalled(&Command::Call(of_bot(1, 1)));
+        assert_eq!(again, Some(replied(2)));
+    }
+
+    assert_eq!(call(&mut state, 5, of_bot(1, 2)), replied(5), "another");
+    assert_eq!(holds(&state).as_deref(), Some(&b"w"[..]));
+    assert_eq!(
+        call(&mut state, 6, of_bot(2, 1)),
+        replied(6),
+        "the next turn"
+    );
+    let late = Outcome::Aborted(Abort::Unrecalled);
+    assert_eq!(call(&mut state, 7, of_bot(1, 1)), late, "one that is over");
+}
+
+#[test]
+fn a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number() {
+    let bot: DaemonName = "bot".parse().unwrap();
+    let numbered = DaemonCall::new(bot.clone(), DaemonTurn::new(1, 2, 3), [4; 32]);
+    let plain = of_shop().from_daemon(bot.clone(), None);
+    let reads = of_shop().with_access(Access::Read);
+    let reads = reads.from_daemon(bot.clone(), Some(numbered.clone()));
+    let writes = of_shop().from_daemon(bot.clone(), Some(numbered.clone()));
+    assert_eq!(plain.cause(), None);
+    assert_eq!(reads.cause(), None);
+    assert_eq!(writes.cause(), Some(&Cause::Daemon(numbered)));
+    assert!(!writes.is_by_shard());
+    for call in [plain, reads, writes] {
+        assert_eq!(call.caller(), Caller::Daemon(bot.clone()));
+        assert_eq!(call.delivery(), None);
+        let command = Command::Call(call);
+        let payload = command.clone().encode().unwrap();
+        assert_eq!(Command::decode(payload.payload()), Ok(command));
+    }
 }
 
 #[test]
