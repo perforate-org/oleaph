@@ -60,7 +60,8 @@ impl Settings {
             | Install::Preparation(_)
             | Install::Versions { .. }
             | Install::Trial { .. }
-            | Install::Switch { .. } => {}
+            | Install::Switch { .. }
+            | Install::Steer { .. } => {}
         }
     }
 

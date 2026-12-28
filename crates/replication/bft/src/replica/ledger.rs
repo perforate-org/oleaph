@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_codec::Reader;
+use oleaph_consensus::NodeId;
 use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
@@ -41,7 +42,8 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    self, Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
+    self, Apps, Brought, Handler, Incoming, Letter, Posted, Report, Rollout, Shown, Sitting, Turn,
+    Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -459,6 +461,7 @@ impl Ledger {
             self.touched.import(id);
         }
         self.callers.sit(vouchers, self.receipts.now());
+        self.roll(vouchers.committee())?;
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
@@ -583,6 +586,36 @@ impl Ledger {
         let state = (self.state.shard(), &self.terms, self.state.kv());
         let errands = self.apps.errands(state, committee, now);
         errands.run(self)
+    }
+
+    /// Gives the new versions of apps to more people, to everybody or to
+    /// nobody any more, as the members of `committee` have it.
+    fn roll(&mut self, committee: &Committee) -> Result<(), Fault> {
+        let now = moment(self.receipts.now());
+        let installs = self.apps.roll(self.state.kv(), committee, now);
+        if installs.is_empty() {
+            return Ok(());
+        }
+        for install in installs {
+            let _applied: Option<Applied> = self.write(Command::Install(install))?;
+        }
+        self.apps.installed(self.state.kv());
+        Ok(())
+    }
+
+    /// The last version of `app` that some people got before everybody did.
+    pub(crate) fn rollout(&self, app: &AppName) -> Option<&Rollout> {
+        self.apps.rollout(app)
+    }
+
+    /// The last such version of each app that had one.
+    pub(crate) fn rollouts(&self) -> impl Iterator<Item = (&AppName, &Rollout)> {
+        self.apps.rollouts()
+    }
+
+    /// Whether `member` made `report`, by the heights it applied.
+    pub(crate) fn knows(&self, member: NodeId, report: &Report) -> bool {
+        self.apps.knows(member, report)
     }
 
     /// Hands `outcalled` to the handler that awaits it, here, or has the
@@ -1278,6 +1311,10 @@ impl Ledger {
                 self.write_gathered()?;
                 self.answered(answer, by, vouchers)
             }
+            Order::Report(report, by) => {
+                self.write_gathered()?;
+                self.reported(report, by, vouchers)
+            }
             Order::Carry(carried) => {
                 self.write_gathered()?;
                 self.carry(carried)?
@@ -1542,7 +1579,10 @@ impl Ledger {
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
-        let whole = match self.apps.read(command, self.receipts.now()) {
+        let whole = match self
+            .apps
+            .read(self.state.kv(), command, self.receipts.now())
+        {
             Ok(command) => command,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
@@ -1583,6 +1623,20 @@ impl Ledger {
         self.apps
             .answered(on, member, answer)
             .map_or_else(Settled::Disallowed, |()| Settled::Answered)
+    }
+
+    /// What becomes of `report`, which a member of the committee of `vouchers`
+    /// makes of a new version of an app, if `by` signs it.
+    fn reported(&mut self, report: &[u8], by: &Endorsement, vouchers: &Vouchers) -> Settled {
+        let statement = Report::statement(report, vouchers.domain());
+        let member = by.signer();
+        let signed = vouchers.committee();
+        if let Err(rejection) = signed.check(member, &statement, by.signature()) {
+            return Settled::Refused(rejection);
+        }
+        self.apps
+            .reported(member, report)
+            .map_or_else(Settled::Disallowed, |()| Settled::Reported)
     }
 
     /// What becomes of `carried`, a proof from another shard: messages for

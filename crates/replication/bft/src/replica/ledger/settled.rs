@@ -31,6 +31,9 @@ pub enum Settled {
     /// One member's answer to a request an app made of the web, which
     /// counts from now on: it takes no version.
     Answered,
+    /// One member's report of a new version of an app, which counts from now
+    /// on: it takes no version.
+    Reported,
     /// A proof from another shard that brought a message to an app or the
     /// reply to one.
     Carried,

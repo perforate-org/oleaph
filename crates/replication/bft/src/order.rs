@@ -92,6 +92,10 @@ pub enum Order {
     /// member signed. The ledger hands the app what enough members say
     /// alike.
     Answer(Vec<u8>, Endorsement),
+    /// What one member of the committee found of a new version of an app that
+    /// some people get first, a [`Report`](crate::Report) as it encodes,
+    /// which the member signed. The ledger acts on what enough members say.
+    Report(Vec<u8>, Endorsement),
     /// The bytes of a proof from another shard that an app there sent a
     /// message for keys of this one, or of what a message an app here sent
     /// came to there, which anyone may bring. The ledger takes it once it
@@ -123,6 +127,7 @@ const CARRY: u8 = 12;
 // 14 is an abridged order's (`callers`).
 const TICK: u8 = 13;
 const SUCCEED: u8 = 15;
+const REPORT: u8 = 16;
 
 impl Order {
     /// Whether `bytes`, a command as a block holds it, may be a change of
@@ -145,6 +150,7 @@ impl Order {
             | Self::Endorse(..)
             | Self::Reshape(..)
             | Self::Answer(..)
+            | Self::Report(..)
             | Self::Carry(_)
             | Self::Next(_)
             | Self::Tick => None,
@@ -227,6 +233,13 @@ impl Order {
                 batch.encode(&mut out);
                 out
             }
+            Self::Report(report, by) => {
+                let mut out = vec![REPORT];
+                // Writing to a vector does not fail.
+                let _by = by.encode(&mut out);
+                out.extend_from_slice(report);
+                out
+            }
             Self::Answer(answer, by) => {
                 let mut out = vec![ANSWER];
                 // Writing to a vector does not fail.
@@ -287,6 +300,10 @@ impl Order {
             ANSWER => {
                 let by = Endorsement::decode(&mut reader)?;
                 Ok(Self::Answer(reader.rest().to_vec(), by))
+            }
+            REPORT => {
+                let by = Endorsement::decode(&mut reader)?;
+                Ok(Self::Report(reader.rest().to_vec(), by))
             }
             BATCH => {
                 let batch = SignedBatch::decode(&mut reader)?;
@@ -1224,11 +1241,12 @@ mod orders {
         }
 
         #[test]
-        fn answers_round_trip(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
+        fn answers_and_reports_round_trip(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
             let certificate = change_to(1, &[1, 2, 3]);
             let by = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());
-            let order = Order::Answer(bytes, by);
-            prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
+            for order in [Order::Answer(bytes.clone(), by.clone()), Order::Report(bytes, by)] {
+                prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
+            }
         }
 
         #[test]

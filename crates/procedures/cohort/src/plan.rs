@@ -6,7 +6,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_cohort::Share;
+
+use crate::share::Share;
 
 /// The most steps of a plan.
 const MOST: usize = 16;
