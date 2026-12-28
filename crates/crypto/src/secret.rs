@@ -49,6 +49,10 @@ pub enum KeyPurpose {
     /// shards on its own behalf, as a caller: its principal is the one
     /// their write permissions name.
     Caller,
+    /// Signs the tokens of a machine that puts versions of apps, such as one
+    /// that builds a repository (`oleaph_jobs::Machine`): its principal is the
+    /// one that a publisher names. It lets the machine do nothing else.
+    Publishing,
 }
 
 impl KeyPurpose {
@@ -62,7 +66,9 @@ impl KeyPurpose {
     pub const fn algorithm(self) -> Algorithm {
         match self {
             Self::Transport => Algorithm::MlDsa65,
-            Self::WalSigning | Self::Enrolment | Self::Caller => Algorithm::MlDsa65Ed25519,
+            Self::WalSigning | Self::Enrolment | Self::Caller | Self::Publishing => {
+                Algorithm::MlDsa65Ed25519
+            }
         }
     }
 
@@ -75,6 +81,7 @@ impl KeyPurpose {
             Self::Transport => "oleaph 2026-11 replica transport key",
             Self::Enrolment => "oleaph 2026-12 node enrolment key",
             Self::Caller => "oleaph 2026-11 node caller key",
+            Self::Publishing => "oleaph 2026-12 publisher key",
         };
         match algorithm {
             Algorithm::Ed25519 => purpose.to_owned(),
@@ -246,6 +253,7 @@ mod tests {
             KeyPurpose::Transport,
             KeyPurpose::Enrolment,
             KeyPurpose::Caller,
+            KeyPurpose::Publishing,
         ] {
             assert_eq!(
                 secret.signing_key(purpose).algorithm(),
@@ -302,6 +310,11 @@ mod tests {
                 KeyPurpose::Enrolment,
                 Algorithm::MlDsa65Ed25519,
                 "oleaph 2026-12 node enrolment key ml-dsa-65-ed25519",
+            ),
+            (
+                KeyPurpose::Publishing,
+                Algorithm::MlDsa65Ed25519,
+                "oleaph 2026-12 publisher key ml-dsa-65-ed25519",
             ),
         ];
         for (purpose, algorithm, context) in fixed {

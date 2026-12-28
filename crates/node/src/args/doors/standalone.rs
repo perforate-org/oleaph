@@ -11,10 +11,10 @@ use oleaph_raft::{NodeId, Waiting};
 use oleaph_search::{Access, IndexName, Key};
 use oleaph_shard::Ceiling;
 
-use super::upkeep::Upkeep;
+use crate::args::upkeep::Upkeep;
 
-use super::archival::key::create;
-use super::{Callers, Ceilings, Heat, Settings, Shown, Start, UsageError, addr, model, read};
+use crate::args::archival::key::create;
+use crate::args::{Callers, Ceilings, Heat, Settings, Shown, Start, UsageError, addr, model, read};
 
 /// Where it answers unless told.
 const LISTEN: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 7700);
@@ -90,7 +90,9 @@ fn read_key(path: &Path) -> io::Result<Key> {
 
 /// What `oleaph search` runs: a node that founds a cluster of its own, unless
 /// its directory holds one, and that no other node reaches.
-pub(super) fn search(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
+pub(in crate::args) fn search(
+    mut args: impl Iterator<Item = String>,
+) -> Result<Settings, UsageError> {
     let (mut dir, mut listen, mut key, mut sources) = (None, LISTEN, None, None);
     let (mut embedder, mut reranker) = (None, None);
     while let Some(arg) = args.next() {
