@@ -21,7 +21,7 @@ use oleaph_storage::group::Slot;
 
 use super::{Greatest, Pass, Site};
 use crate::catalogs::{Catalogs, Error};
-use crate::numbers::{self, Numbering, Numbers};
+use crate::numbers::{self, Numbering, Numbers, Onward};
 use crate::unanswered::{Broken, Unanswered};
 
 /// How many partitions or vertices one transaction marks or adds.
@@ -193,12 +193,8 @@ impl<S: Shards> Site for Live<'_, S> {
         Ok(())
     }
 
-    async fn pass(&mut self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
-        numbers::pass((self.shards, self.space), sequence, number).await
-    }
-
-    async fn restart(&mut self, sequence: Sequence, number: i64) -> Result<(), Unanswered> {
-        numbers::restart((self.shards, self.space), sequence, number).await
+    async fn go_on(&mut self, sequence: Sequence, onward: Onward) -> Result<(), Unanswered> {
+        numbers::go_on((self.shards, self.space), sequence, onward).await
     }
 
     async fn forget(&mut self, sequences: Vec<Sequence>) -> Result<(), Unanswered> {

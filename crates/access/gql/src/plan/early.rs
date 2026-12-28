@@ -444,10 +444,13 @@ pub(super) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
 mod tests {
     use std::collections::BTreeSet;
 
-    use leaph_gql::ast::{AggregateFunc, WindowFrame, WindowFunction};
+    use leaph_gql::ast::{AggregateFunc, Keyword, ValueType, WindowFrame, WindowFunction};
+    use leaph_sql::schema::Steps;
     use oleaph_data::PropertyId;
 
     use super::{early, mentions};
+    use crate::catalog::table::sequence::Separate;
+    use crate::catalog::table::source::Source;
     use crate::plan::change::Drawing;
     use crate::plan::expr::{Expr, Fold, Order, Property};
     use crate::plan::window::{Made, Window};
@@ -615,6 +618,15 @@ mod tests {
             after_scans([numbered(c.next().next()), draw, sorted, both]),
             "Let Let Let Project Window Draw Sort Project"
         );
+        // So is what a sequence is set to.
+        let kind = ValueType::Int64 {
+            keyword: Keyword::new("INT64"),
+        };
+        let kept = Source::new(&kind).unwrap();
+        let sequence = Separate::new(kept, Steps::of(&kind), None).sequence();
+        let to = Box::new([all(&[a, b]), read(c)]);
+        let set = Step::Draw(c.next(), Drawing::Set(sequence, to));
+        assert_eq!(after_scans([set]), "Let Let Let Project Draw");
     }
 
     #[test]

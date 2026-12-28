@@ -125,6 +125,25 @@ fn whoever_took_numbers_ahead_heeds_that_they_are_set() {
 }
 
 #[test]
+fn a_sequence_that_is_gone_is_not_set_by_whoever_knew_it() {
+    over(717, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE SEQUENCE s").await;
+        let queries = Queries::new(cluster);
+        let set = async || {
+            let none = BTreeMap::new();
+            let set = Text::sql("SELECT setval('s', 5)");
+            queries.ask(HERE, set, &none).await
+        };
+        assert_eq!(numbers(set().await.unwrap().rows()), [5]);
+        asked.does("DROP SEQUENCE s").await;
+        let why = set().await.unwrap_err().to_string();
+        assert!(why.contains("the sequence s does not exist"), "{why}");
+        assert_eq!(counts_kept(cluster).await, 0);
+    });
+}
+
+#[test]
 fn the_last_numbers_are_given_though_there_are_none_to_take_ahead() {
     over(714, async |cluster| {
         let asked = Asked(cluster);
@@ -269,5 +288,34 @@ fn numbers_are_not_for_whoever_only_reads() {
             assert!(read.is_err(), "{text}: {read:?}");
         }
         assert_eq!(number_of(&asked, "SELECT nextval('s')").await, 1);
+    });
+}
+
+#[test]
+fn a_sequence_is_set_to_what_each_row_has() {
+    over(715, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE SEQUENCE s").await;
+        asked.does("CREATE TABLE t (a INT, b INT)").await;
+        asked.does("INSERT INTO t VALUES (3, 30), (4, 40)").await;
+        let mut set = numbers(&asked.sql("SELECT setval('s', a * b) FROM t").await);
+        set.sort_unstable();
+        assert_eq!(set, [90, 160]);
+    });
+}
+
+#[test]
+fn a_sequence_begins_anew_as_its_table_is_changed_step_by_step() {
+    over(716, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY, a INT)")
+            .await;
+        asked.does("INSERT INTO t (a) VALUES (1), (2)").await;
+        asked
+            .does("ALTER TABLE t ALTER COLUMN id RESTART WITH 70, ADD UNIQUE (a)")
+            .await;
+        let made = "INSERT INTO t (a) VALUES (3) RETURNING id";
+        assert_eq!(number_of(&asked, made).await, 70);
     });
 }

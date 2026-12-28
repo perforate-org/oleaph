@@ -18,6 +18,7 @@ use oleaph_gql::{Carriers, Catalog, IndexId, Rows, Sequence};
 pub(crate) use self::live::Live;
 pub(crate) use self::within::{Own, Within};
 use crate::catalogs::Error;
+use crate::numbers::Onward;
 use crate::unanswered::Unanswered;
 
 /// The number that a row has already which its sequence comes to last, by that.
@@ -77,19 +78,11 @@ pub(crate) trait Site: Send {
     /// Has index `id` go, and its entries, whatever became of it so far.
     fn end(&mut self, id: IndexId) -> impl Future<Output = Result<(), Unanswered>> + Send;
 
-    /// Has the numbers of `sequence` that are still to come be after
-    /// `number`.
-    fn pass(
+    /// Has `sequence` go on as `onward` says.
+    fn go_on(
         &mut self,
         sequence: Sequence,
-        number: i64,
-    ) -> impl Future<Output = Result<(), Unanswered>> + Send;
-
-    /// Has `sequence` go on with `number`.
-    fn restart(
-        &mut self,
-        sequence: Sequence,
-        number: i64,
+        onward: Onward,
     ) -> impl Future<Output = Result<(), Unanswered>> + Send;
 
     /// Lets go of how many of each of `sequences` were taken.
