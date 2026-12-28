@@ -14,11 +14,11 @@ pub enum Guests {
     /// Whoever connects, by any name, to read and change everything: for a
     /// network that only those reach who may.
     Anyone,
-    /// Those who show who they are, and whoever may read what is open.
+    /// Those who show who they are, and whoever is let at what is open.
     Known(Known),
 }
 
-/// Whom a server knows, and what it lets others read.
+/// Whom a server knows, and what it lets others at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Known {
     writers: BTreeSet<Principal>,
@@ -26,8 +26,8 @@ pub struct Known {
 }
 
 impl Known {
-    /// The `writers` read and change every database. Others read those that
-    /// are `open`, and of them what they were granted to see.
+    /// The `writers` read and change every database. Others are let at
+    /// those that are `open`, to see and do there what they were granted.
     #[must_use]
     pub const fn new(writers: BTreeSet<Principal>, open: BTreeSet<String>) -> Self {
         Self { writers, open }
@@ -39,7 +39,7 @@ impl Known {
         if who.is_some_and(|who| self.writers.contains(&who)) {
             return Some(Rights::Whole);
         }
-        self.open.contains(database).then_some(Rights::Reads(who))
+        self.open.contains(database).then_some(Rights::Granted(who))
     }
 }
 
@@ -48,8 +48,8 @@ impl Known {
 pub(crate) enum Rights {
     /// Read and change all of it.
     Whole,
-    /// Read what this principal was granted to see, or anyone was.
-    Reads(Option<Principal>),
+    /// See and do what this principal was granted, or anyone was.
+    Granted(Option<Principal>),
 }
 
 /// Who a client is, as it connects by a name.

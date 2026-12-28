@@ -12,6 +12,7 @@ use openraft_rt_sim::SimRuntime;
 use oleaph_raft::rt::AsyncRuntime as _;
 
 use super::{app, asked, call, cluster, market, refused};
+use crate::granted::written;
 use crate::graph::HERE;
 
 /// What asks each engine for whoever made the call.
@@ -21,15 +22,16 @@ const FOR_CALLER: [&str; 2] = ["linked for the caller", "carried for the caller"
 async fn agree(cluster: &Cluster, queries: &Queries<'_, Cluster>, caller: Caller) {
     let none = BTreeMap::new();
     let principal = match &caller {
-        Caller::Principal(principal) => Some(principal),
+        Caller::Principal(principal) => Some(*principal),
         Caller::Anonymous | Caller::Shard | _ => None,
     };
+    let theirs = queries.by(principal);
     for text in [
         "MATCH (n) RETURN COUNT(*) AS n",
         "MATCH (a:Person) RETURN a.name AS name, a.age AS age ORDER BY name",
         "MATCH (a:Person)-[e]->(b) RETURN COUNT(*) AS n, COUNT(b.price) AS priced",
     ] {
-        let wanted = queries.read_as(HERE, principal, Text::gql(text), &none);
+        let wanted = theirs.ask(HERE, Text::gql(text), &none);
         let wanted = Interpreted::Replied(frame::answer(&wanted.await.unwrap()).unwrap());
         for procedure in FOR_CALLER {
             let asked = vec![asked(text, &none)];
@@ -94,9 +96,47 @@ fn an_app_tells_its_caller_what_they_may_see() {
 }
 
 #[test]
-fn what_an_app_asks_for_its_caller_changes_nothing() {
+fn an_app_changes_for_its_caller_what_they_may() {
     SimRuntime::with_seed(85).block_on(async {
         let cluster = cluster(85, "write-graph").await;
+        written::grant(&cluster).await;
+        let ann = written::someone(1);
+        let made = |text: &str| format!("INSERT (:Note {{text: '{text}', owner: '{ann}'}})");
+        for (procedure, named) in FOR_CALLER.into_iter().zip(["a", "b"]) {
+            let say = async |text: &str, caller: Caller| {
+                let asked = vec![asked(text, &BTreeMap::new())];
+                let call = Call::app(app(), procedure.into(), Vec::new(), asked).by(caller);
+                Direct::new(&cluster).run_call(HERE, &call).await
+            };
+            let before = written::notes(&cluster).await;
+            let bob = Caller::Principal(written::someone(2));
+            let changed = format!("MATCH (n:Note {{text: '{named}'}}) SET n.text = '{named}!'");
+            for (text, caller) in [
+                (made(named), Caller::Anonymous),
+                (made(named), bob),
+                ("INSERT (:Hidden)".to_owned(), Caller::Principal(ann)),
+            ] {
+                let said = refused(say(&text, caller).await);
+                assert!(!said.is_empty(), "{procedure}: {text}");
+            }
+            assert_eq!(written::notes(&cluster).await, before, "{procedure}");
+            for (text, caller) in [(made(named), ann), (changed.clone(), ann)] {
+                let told = say(&text, Caller::Principal(caller)).await;
+                assert!(matches!(told, Ok(Interpreted::Replied(_))), "{told:?}");
+            }
+            let said = refused(say(&changed.replace(named, &format!("{named}!")), bob).await);
+            assert!(!said.is_empty(), "{procedure}");
+            let after = [before, vec![format!("{named}!")]].concat();
+            assert_eq!(written::notes(&cluster).await, after, "{procedure}");
+        }
+    });
+}
+
+/// Where nobody ever granted anything, others see it all and change nothing.
+#[test]
+fn what_an_app_asks_for_a_caller_who_was_granted_nothing_changes_nothing() {
+    SimRuntime::with_seed(86).block_on(async {
+        let cluster = cluster(86, "write-graph").await;
         market(&cluster).await;
         let insert = "INSERT (:Person)";
         for procedure in FOR_CALLER {
