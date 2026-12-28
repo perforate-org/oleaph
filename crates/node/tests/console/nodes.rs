@@ -125,6 +125,15 @@ fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
     assert!(drops, "it holds a shard it was left out of");
 
     assert_eq!(first.ask("undrain 3", 1), "ok");
+    // The node that is drained next leads, and is to hand its lead over.
+    let leads = first.rounds_within("beat", 30, |first| {
+        for console in [&mut *first, &mut fourth] {
+            let _unless_it_follows = console.ask("lead 1 2", 1);
+        }
+        let itself = second.ask("lead 1 2", 1);
+        itself.ends_with("n2 is no other voter")
+    });
+    assert!(leads, "the second never leads");
     let emptied = first.ask("drain 2", 1);
     assert_eq!(emptied, "ok: n2 is being emptied; it holds s1, s2");
     until_on(&mut first, 2, " on n1 n3 n4");
@@ -140,6 +149,14 @@ fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
     ));
     until_on(&mut first, 4, " on n1 n3 n4");
     drop(ask_for(&mut fourth, "put pear sweet in notes", 1, "ok"));
+    // The second holds nothing of the space, and asks who does.
+    drop(ask_for(&mut first, "searchable notes text", 1, "ok"));
+    let mut found = String::new();
+    let finds = second.rounds_within("beat", 60, |second| {
+        found = second.ask("search notes sweet", 1);
+        found == "pear #0 sweet"
+    });
+    assert!(finds, "{found}");
     let removed = first.rounds_until("beat", |first| first.ask("remove 2", 1) == "ok on s0");
     assert!(removed, "it is out");
     assert_eq!(first.ask("get melon", 1), "ripe");

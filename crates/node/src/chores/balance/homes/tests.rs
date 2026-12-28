@@ -8,7 +8,7 @@ use oleaph_raft::{Backup, NodeId};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{KvStateOn, Span};
 
-use super::{Pace, Round, Unchanged, elsewhere, unfounded};
+use super::{Pace, Round, Unchanged, Whom, elsewhere, unfounded};
 
 /// A registry of the space `default` that records `placements`.
 pub(crate) fn recording(placements: &[Placement]) -> Registry {
@@ -95,4 +95,13 @@ fn a_leader_that_answers_anything_but_done_made_no_change() {
         other.unwrap_err().to_string(),
         "the leader answered something else"
     );
+}
+
+#[test]
+fn a_node_asks_others_only_over_the_network() {
+    let key = SigningKey::from_seed(Algorithm::Ed25519, [1; 32]).verifying_key();
+    let peer = Peer::new(([10, 0, 0, 1], 7000).into(), key);
+    let (me, other) = (NodeId::new(1), NodeId::new(2));
+    assert_eq!(Whom::of(me, (me, &peer)), Whom::Me);
+    assert_eq!(Whom::of(me, (other, &peer)), Whom::Other(other, &peer));
 }
