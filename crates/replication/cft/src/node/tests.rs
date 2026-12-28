@@ -15,17 +15,17 @@ use super::disk::{self, Disk, Restart, Until};
 use super::imager::{Busy, Imager};
 use super::status::Status;
 use super::{
-    Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket,
-    Waiting, Wall,
+    Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Stopped,
+    Ticket, Waiting, Wall,
 };
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Patience, Time, Write,
     WriteId,
 };
 use crate::image::{Assembly, Ready};
-use crate::journal::Journal;
+use crate::journal::{Journal, Left};
 use crate::log::{Entry, Fast, FastId, Payload};
-use crate::members::Members;
+use crate::members::{Edit, Members};
 use crate::message::Message;
 use crate::position::{Index, Term};
 
@@ -747,7 +747,7 @@ fn a_machine_that_panics_stops_the_replica() {
         "its ticket learns that the replica stopped"
     );
     assert!(
-        matches!(lone.stop(), Err(super::Stopped::Panicked)),
+        matches!(lone.stop(), Err(Stopped::Panicked)),
         "and stopping it says why"
     );
 }
@@ -799,7 +799,7 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
     breaks.recv_timeout(PATIENCE).expect("a machine applied it");
     for (id, started) in nodes {
         // A stopped replica applies nothing more, so its flag is final.
-        let panicked = matches!(started.stop(), Err(super::Stopped::Panicked));
+        let panicked = matches!(started.stop(), Err(Stopped::Panicked));
         assert_eq!(
             panicked,
             flags[&id].load(Ordering::SeqCst),
@@ -1191,10 +1191,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
         })
     };
     assert!(
-        matches!(
-            finished.recv_timeout(PATIENCE),
-            Ok(Some(super::Stopped::Panicked))
-        ),
+        matches!(finished.recv_timeout(PATIENCE), Ok(Some(Stopped::Panicked))),
         "the proposal returns, and the replica says why it stopped"
     );
     assert!(proposer.join().is_ok(), "the proposer did not break");
@@ -1345,7 +1342,7 @@ fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
     assert!(
         matches!(
             Node::start(Start::new(config, opened, wire, Record::default())),
-            Err(super::Stopped::Behind { machine, snapshot })
+            Err(Stopped::Behind { machine, snapshot })
                 if machine == Index::ZERO && snapshot > Index::ZERO
         ),
         "its journal dropped the entries its machine lacks"
@@ -1732,6 +1729,7 @@ fn proposals_of_a_member_stay_waiting() {
 }
 
 mod fast;
+mod leaving;
 mod paced;
 
 #[test]

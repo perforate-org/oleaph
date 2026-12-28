@@ -55,6 +55,15 @@
 ///   committed and it has committed an entry of its own term. A leader
 ///   that the committed members leave out steps down (`retire`).
 ///   Learners take the log and vote for nobody.
+/// - A replica the members leave out may drop its log (`receiveDismiss`),
+///   which frees its disk. It asks whether it is left out (`inquire`), and
+///   a leader whose last change is committed says so. It keeps its term, its
+///   vote and where its log ended (`ended`): without them it would grant its
+///   vote to a member that never heard of the change, and the old voters
+///   could elect a leader that lacks what is committed since. Dropping the
+///   log starts a new incarnation, the one the leader named: what the
+///   replica acknowledged before counts for nothing if it joins again, and
+///   an answer that comes after it joined again drops nothing.
 /// - A replica asks for votes only once a quorum would vote for it
 ///   (pre-vote), so a replica cut off from the others does not push the
 ///   term up for everyone when it comes back. A follower votes for nobody
@@ -122,6 +131,9 @@ module raft {
     // How many times it crashed while loose: an acknowledgement it sent
     // before the latest of them may tell of entries it lost.
     incarnation: int,
+    // Where its log ended when it last dropped it: it votes as if it still
+    // held that log, and does not stand until its log is as long again.
+    ended: { term: int, index: int },
     // How much of the log a snapshot holds in place of its entries, which
     // are committed: the replica reads none of them, only the last one's
     // term and the members they name. The log and the disk keep them so
@@ -186,6 +198,11 @@ module raft {
     // The leader of `term` hands its lead to `to`, whose log holds all of
     // its own, and has stepped down.
     | Handover({ term: int, from: str, to: str })
+    // Whether the members still name `from`, in `incarnation`.
+    | Inquiry({ from: str, incarnation: int })
+    // The leader of `term`, whose members leave `to` out, committed: it may
+    // drop its log, which starts `incarnation`.
+    | Dismiss({ term: int, from: str, to: str, incarnation: int })
 
   // ------------------------------------------------------------------
   // Helpers
@@ -246,15 +263,29 @@ module raft {
   pure def membersOf(l: List[Entry]): Members =
     l.foldl(Start, (m, e) => match e.payload { | Change(c) => c | _ => m })
 
+  /// Whether a log that ends at `aIndex` in `aTerm` is at least as up to
+  /// date as one that ends at `bIndex` in `bTerm`.
+  pure def covers(aTerm: int, aIndex: int, bTerm: int, bIndex: int): bool =
+    aTerm > bTerm or (aTerm == bTerm and aIndex >= bIndex)
+
+  /// Whether the log of `s` is as up to date as the one it last dropped.
+  pure def regained(s: Replica): bool =
+    covers(lastTerm(s.log), s.log.length(), s.ended.term, s.ended.index)
+
   /// Whether `r`, whose replica is `s`, may stand for election: it votes
   /// under its log's last change, or that change may not be committed and
   /// it voted under the one before. Without the second, a replica that
   /// holds a change that leaves it out, and that no voter of the change
   /// holds, could keep every leader out: it does not stand, and it
-  /// refuses its vote to every voter, whose logs are behind its own.
-  pure def eligible(r: str, s: Replica): bool = or {
-    voters(membersOf(s.log)).contains(r),
-    lastChange(s.log) > s.commit and voters(membersOf(s.log.slice(0, max(lastChange(s.log) - 1, 0)))).contains(r),
+  /// refuses its vote to every voter, whose logs are behind its own. One
+  /// that dropped its log does not stand before it holds as much again: its
+  /// own vote would stand for entries it lacks.
+  pure def eligible(r: str, s: Replica): bool = and {
+    regained(s),
+    or {
+      voters(membersOf(s.log)).contains(r),
+      lastChange(s.log) > s.commit and voters(membersOf(s.log.slice(0, max(lastChange(s.log) - 1, 0)))).contains(r),
+    },
   }
 
   /// How much of `s.log` its disk holds.
@@ -266,12 +297,13 @@ module raft {
 
   /// The leader `s` with a change to `m` at the end of its log. It forgets
   /// what it knew of a replica that `m` leaves out: one that joins again
-  /// later is new to it, and may have lost its disk in between.
+  /// later is new to it, and may have lost its disk in between. It keeps
+  /// the incarnation it named to a replica it dismissed.
   pure def appends(s: Replica, m: Members): Replica = {
     ...s,
     log: s.log.append({ term: s.term, payload: Change(m) }),
     matched: s.matched.keys().mapBy(p => if (followed(m).contains(p)) s.matched.get(p) else 0),
-    incarnations: s.incarnations.keys().mapBy(p => if (followed(m).contains(p)) s.incarnations.get(p) else -1),
+    incarnations: s.incarnations.keys().mapBy(p => if (followed(m).contains(p) or not(followed(membersOf(s.log)).contains(p))) s.incarnations.get(p) else -1),
     stamps: s.stamps.keys().mapBy(p => if (followed(m).contains(p)) s.stamps.get(p) else -1),
   }
 
@@ -416,9 +448,11 @@ module raft {
     if (s.reviving) everyone(s, counted) else quorum(membersOf(s.log), counted)
 
   /// Whether a candidate whose log ends at `endIndex` in `endTerm` is at
-  /// least as up to date as `s`.
-  pure def upToDate(s: Replica, endTerm: int, endIndex: int): bool =
-    endTerm > lastTerm(s.log) or (endTerm == lastTerm(s.log) and endIndex >= s.log.length())
+  /// least as up to date as `s`, and as the log `s` dropped.
+  pure def upToDate(s: Replica, endTerm: int, endIndex: int): bool = and {
+    covers(endTerm, endIndex, lastTerm(s.log), s.log.length()),
+    covers(endTerm, endIndex, s.ended.term, s.ended.index),
+  }
 
   /// `r` stops waiting for a leader. A voter asks whether the voters would
   /// vote for it in the next term; a quorum of itself alone makes it
@@ -622,7 +656,9 @@ module raft {
   /// entry they follow, in memory only. An append the leader sent once it
   /// heard from `r`'s latest incarnation runs to the end of the leader's
   /// log, which holds every entry the leader counted `r` for: `r` no
-  /// longer forgets.
+  /// longer forgets. If the leader dismissed `r`, which never heard, the
+  /// append names the incarnation it is to answer in: `r` takes that, on
+  /// disk, and the dismissal can no longer make it drop its log.
   action receiveAppend(r: str, m: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int }): bool = {
     val s = heard(replicas.get(r), m.term)
     val last = m.prev + m.entries.length()
@@ -641,6 +677,7 @@ module raft {
         granted: Set(),
         log: merged(s.log, m.prev, m.entries),
         forgetful: s.forgetful and m.incarnation != s.incarnation,
+        incarnation: max(s.incarnation, m.incarnation),
         verified: max(s.verified, last),
         commit: max(s.commit, min(m.commit, last)),
       }),
@@ -916,6 +953,74 @@ module raft {
     }
   }
 
+  /// `r`, which leads nothing, asks whether the members still name it.
+  action inquire(r: str): bool = {
+    val s = replicas.get(r)
+    all {
+      s.role != Leader,
+      s.log != [],
+      messages' = messages.union(Set(Inquiry({ from: r, incarnation: s.incarnation }))),
+      replicas' = replicas,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+      now' = now,
+    }
+  }
+
+  /// The leader `r` tells a replica that its committed members leave out
+  /// that it may drop its log. From now on it reads no acknowledgement the
+  /// replica sent before, should it join again.
+  action receiveInquiry(r: str, m: { from: str, incarnation: int }): bool = {
+    val s = replicas.get(r)
+    val named = max(s.incarnations.get(m.from), m.incarnation + 1)
+    all {
+      settled(s),
+      m.from != r,
+      not(followed(membersOf(s.log)).contains(m.from)),
+      replicas' = replicas.set(r, { ...s, incarnations: s.incarnations.set(m.from, named) }),
+      messages' = messages.union(Set(Dismiss({ term: s.term, from: r, to: m.from, incarnation: named }))),
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+      now' = now,
+    }
+  }
+
+  /// `r`, which the members leave out, drops its log, in memory and on
+  /// disk, and keeps where it ended. An answer to an incarnation before its
+  /// own, or of a leader before the latest it heard of, may come after it
+  /// joined again: it drops nothing then.
+  action receiveDismiss(r: str, m: { term: int, from: str, to: str, incarnation: int }): bool = {
+    val s = heard(replicas.get(r), m.term)
+    val last = { term: lastTerm(s.log), index: s.log.length() }
+    all {
+      m.to == r,
+      m.term == s.term,
+      m.incarnation > s.incarnation,
+      replicas' = replicas.set(r, {
+        ...s,
+        incarnation: m.incarnation,
+        ended: if (regained(s)) last else s.ended,
+        log: [],
+        disk: [],
+        base: 0,
+        commit: 0,
+        verified: 0,
+        role: Follower,
+        leader: Nobody,
+        granted: Set(),
+        forgot: Set(),
+        stamp: -1,
+      }),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+      now' = now,
+    }
+  }
+
   /// `r` keeps its log loose from now on.
   action loosen(r: str): bool = all {
     not(replicas.get(r).loose),
@@ -961,6 +1066,7 @@ module raft {
       forgetful: false,
       incarnation: 0,
       reviving: false,
+      ended: { term: 0, index: 0 },
       base: 0,
       log: [],
       role: Follower,
@@ -1005,7 +1111,9 @@ module raft {
     val asks = messages.filter(m => match m { | PreVote(_) => true | _ => false })
     val answers = messages.filter(m => match m { | PreVoted(_) => true | _ => false })
     val handovers = messages.filter(m => match m { | Handover(_) => true | _ => false })
-    nondet kind = Set(requests, votes, appends, acks, snapshots, asks, answers, handovers).filter(k => k != Set()).oneOf()
+    val inquiries = messages.filter(m => match m { | Inquiry(_) => true | _ => false })
+    val dismissals = messages.filter(m => match m { | Dismiss(_) => true | _ => false })
+    nondet kind = Set(requests, votes, appends, acks, snapshots, asks, answers, handovers, inquiries, dismissals).filter(k => k != Set()).oneOf()
     nondet m = kind.oneOf()
     nondet voter = Replicas.oneOf()
     match m {
@@ -1017,6 +1125,8 @@ module raft {
       | PreVote(q) => receivePreVote(voter, q)
       | PreVoted(q) => receivePreVoted(q.to, q)
       | Handover(q) => receiveHandover(q.to, q)
+      | Inquiry(q) => receiveInquiry(voter, q)
+      | Dismiss(q) => receiveDismiss(q.to, q)
     }
   }
 
@@ -1037,6 +1147,7 @@ module raft {
       leave(r),
       retire(r),
       handOver(r, peer),
+      inquire(r),
       sendAppend(r, peer, prev),
       compact(r, n),
       sendSnapshot(r, peer),
@@ -1095,6 +1206,8 @@ module raft {
       leave(r),
       retire(r),
       all { rare == 0, handOver(r, peer) },
+      // Only a replica some committed change leaves out has a use for it.
+      all { not(followed(committedMembers).contains(r)), inquire(r) },
       sendAppend(r, peer, prev),
       sync(r),
       ack(r),
@@ -1228,6 +1341,14 @@ module raft {
       val m = membersOf(s.log)
       s.role == Leader and Initial.intersect(followed(m)).exists(p =>
         s.log.indices().exists(i => match s.log[i].payload { | Change(c) => not(followed(c).contains(p)) | _ => false }))
+    }))
+  /// A replica that dropped its log.
+  val dropped: bool = not(Replicas.exists(r => replicas.get(r).ended.index > 0))
+  /// A replica that dropped its log joined again and holds as much.
+  val droppedAndCameBack: bool =
+    not(Replicas.exists(r => {
+      val s = replicas.get(r)
+      s.ended.index > 0 and s.log != [] and regained(s) and followed(membersOf(s.log)).contains(r)
     }))
   /// A follower caught up from a snapshot it did not take itself, which
   /// replaced its log: its snapshot is its whole disk.
@@ -1837,6 +1958,7 @@ module m4 {
     forgetful: false,
     incarnation: 0,
     reviving: false,
+    ended: { term: 0, index: 0 },
     base: 0,
     log: [],
     role: Follower,
@@ -2044,4 +2166,161 @@ module m4 {
       })
       .then(timeout("n1"))
       .expect(replicas.get("n1").role == Follower and replicas.get("n1").term == 1)
+
+  /// Members that leave out n2 and n3, two of the three voters before.
+  pure val Two: Set[str] = Set("n1", "n4")
+  pure val J2: Entry = { term: 1, payload: Change({ old: Old, new: Two, learners: Set() }) }
+  pure val N2: Entry = { term: 1, payload: Change({ old: Two, new: Two, learners: Set() }) }
+
+  /// n1, n3 and n4 commit the joint entry of `Old` and `Two`: n1 appends
+  /// the entry of `Two`. n2 heard of neither.
+  run leftToTwo =
+    blankCommitted
+      .then(change("n1", Two, Set()))
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n3", 0))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, J2], commit: 2, stamp: 0, incarnation: -1 }))
+      .then(sync("n3"))
+      .then(ack("n3"))
+      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(sendAppend("n1", "n4", 0))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, J2], commit: 2, stamp: 0, incarnation: -1 }))
+      .then(sync("n4"))
+      .then(ack("n4"))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(inquire("n3"))
+      .then(advanceCommit("n1", 3))
+      .then(leave("n1"))
+
+  /// n1 and n4 commit the entry of `Two`.
+  run twoCommitted =
+    leftToTwo
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n4", 3))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 3, prevTerm: 1, entries: [N2], commit: 3, stamp: 0, incarnation: 0 }))
+      .then(sync("n4"))
+      .then(ack("n4"))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 4, stamp: 0, incarnation: 0 }))
+      .then(advanceCommit("n1", 4))
+
+  /// Where `twoCommitted` ends, with the messages it sent lost: random
+  /// runs from `ledInit` seldom get as far as a dismissal.
+  pure val Left: str -> Replica = Map(
+    "n1" -> { ...Led.get("n1"), disk: [F, B1, J2, N2], log: [F, B1, J2, N2], matched: Fresh.matched.set("n4", 4), incarnations: Fresh.incarnations.set("n4", 0), stamps: Fresh.stamps.set("n4", 0), commit: 4 },
+    "n2" -> Led.get("n2"),
+    "n3" -> { ...Fresh, term: 1, disk: [F, B1, J2], log: [F, B1, J2], leader: "n1", deadline: 2, stamp: 0, verified: 3, commit: 2 },
+    "n4" -> { ...Fresh, term: 1, disk: [F, B1, J2, N2], log: [F, B1, J2, N2], leader: "n1", deadline: 2, stamp: 0, verified: 4, commit: 3 },
+  )
+
+  action leftInit: bool = all {
+    replicas' = Left,
+    messages' = Set(),
+    elected' = Set((1, "n1")),
+    decided' = Map(1 -> (F, 1), 2 -> (B1, 1), 3 -> (J2, 1), 4 -> (N2, 1)),
+    broken' = false,
+    now' = 0,
+  }
+
+  /// `leftInit` is where `twoCommitted` ends, but for the messages.
+  run leftInitIsReachableTest =
+    twoCommitted.expect(and {
+      replicas == Left,
+      elected == Set((1, "n1")),
+      decided == Map(1 -> (F, 1), 2 -> (B1, 1), 3 -> (J2, 1), 4 -> (N2, 1)),
+    })
+
+  pure val Dismissal: { term: int, from: str, to: str, incarnation: int } = { term: 1, from: "n1", to: "n3", incarnation: 1 }
+
+  /// n1 dismisses n3, which has yet to hear.
+  run n3Dismissed = twoCommitted.then(receiveInquiry("n1", { from: "n3", incarnation: 0 }))
+
+  /// n3 dropped its log.
+  run n3Dropped = n3Dismissed.then(receiveDismiss("n3", Dismissal))
+
+  /// A leader dismisses nobody before the members that leave it out are
+  /// committed.
+  run aDismissalWaitsForTheChangeToCommitTest =
+    leftToTwo.then(receiveInquiry("n1", { from: "n3", incarnation: 0 })).fail()
+
+  /// No leader dismisses a member.
+  run aMemberIsNotDismissedTest =
+    twoCommitted.then(receiveInquiry("n1", { from: "n4", incarnation: 0 })).fail()
+
+  /// n3 drops its log and keeps where it ended, over a crash too.
+  run aDismissedReplicaDropsItsLogTest =
+    n3Dropped
+      .then(crash("n3"))
+      .expect({
+        val s = replicas.get("n3")
+        and {
+          s.log == [],
+          s.disk == [],
+          s.ended == { term: 1, index: 3 },
+          s.term == 1,
+          s.incarnation == 1,
+          safety,
+        }
+      })
+
+  /// n2 still takes `Old` for the members, and n3 with it would make a
+  /// majority of them. n3 dropped its log, and refuses n2 as it would have
+  /// with it: n2 lacks what is committed.
+  run aDroppedLogStillRefusesALateCandidateTest =
+    n3Dropped
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
+      .expect(messages.contains(PreVoted({ term: 1, from: "n3", to: "n2", verdict: Refused, forgot: false })))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: false, handed: false }))
+      .expect(messages.contains(Vote({ term: 2, from: "n3", to: "n2", verdict: Refused })))
+
+  /// An append of before reaches n3 after it dropped its log. n3 holds less
+  /// than it did, and does not stand on its own vote.
+  run aReplicaThatDroppedItsLogDoesNotStandOnLessTest =
+    n3Dropped
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1], commit: 2, stamp: 0, incarnation: -1 }))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n3"))
+      .expect(replicas.get("n3").role == Follower)
+
+  /// n3 joins again: what it acknowledged before it dropped its log counts
+  /// for nothing.
+  run anAcknowledgementOfADroppedLogCountsForNothingTest =
+    n3Dropped
+      .then(change("n1", Two, Set("n3")))
+      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .expect(replicas.get("n1").matched.get("n3") == 0)
+
+  /// n1 remembers the incarnation it named over other changes.
+  run aLeaderRemembersWhomItDismissedTest =
+    n3Dismissed
+      .then(change("n1", Two, Set("n2")))
+      .expect(replicas.get("n1").incarnations.get("n3") == 1)
+
+  /// n3 did not hear its dismissal before it joined again and took the log
+  /// from n1, which counts on it now: the dismissal drops nothing.
+  run aLateDismissalDropsNothingTest = {
+    val again = { term: 1, payload: Change({ old: Two, new: Two, learners: Set("n3") }) }
+    n3Dismissed
+      .then(change("n1", Two, Set("n3")))
+      .then(sendAppend("n1", "n3", 3))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 3, prevTerm: 1, entries: [N2, again], commit: 4, stamp: 0, incarnation: 1 }))
+      .expect(replicas.get("n3").incarnation == 1)
+      .then(receiveDismiss("n3", Dismissal))
+      .fail()
+  }
+
+  /// A dismissal of a leader before the latest n3 heard of drops nothing.
+  run aDismissalOfAnEarlierTermDropsNothingTest =
+    n3Dismissed
+      .then(pass)
+      .then(pass)
+      .then(timeout("n3"))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n4", lastTerm: 1, lastIndex: 4, revive: false, handed: false }))
+      .expect(replicas.get("n3").term == 2)
+      .then(receiveDismiss("n3", Dismissal))
+      .fail()
 }

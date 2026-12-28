@@ -89,6 +89,10 @@ fn message() -> impl Strategy<Value = Message> {
             }),
         (term.clone(), verdict()).prop_map(|(term, verdict)| Message::PreVoted { term, verdict }),
         term.clone().prop_map(|term| Message::Handover { term }),
+        (term.clone(), incarnation())
+            .prop_map(|(term, incarnation)| Message::Inquiry { term, incarnation }),
+        (term.clone(), incarnation())
+            .prop_map(|(term, incarnation)| Message::Dismiss { term, incarnation }),
         (
             term.clone(),
             prop::collection::vec(
@@ -170,9 +174,9 @@ proptest! {
 
 #[test]
 fn unknown_tags_are_refused() {
-    let mut bytes = vec![9];
+    let mut bytes = vec![11];
     bytes.extend_from_slice(&[0; 8]);
-    assert_eq!(Message::decode(&bytes), Err(DecodeError::Tag(9)), "a kind");
+    assert_eq!(Message::decode(&bytes), Err(DecodeError::Tag(11)), "a kind");
     let mut vote = vec![VOTE];
     vote.extend_from_slice(&[0; 8]);
     vote.push(7);
