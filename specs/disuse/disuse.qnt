@@ -3,12 +3,15 @@
 /// Deleting the bodies of old versions of apps from the meta shard, while a
 /// replica may still run its log from the start.
 ///
-/// This is a design: the code deletes no body yet (`module/` and `part/` in
-/// `crates/meta/src/apps/bodies.rs`). A crash fault tolerant shard logs only
-/// the digest of a version. Whoever applies a call runs the body, which it
-/// fetches from the meta shard (`FromMeta` in `crates/node/src/lib.rs`), and
-/// waits for ever if it is not there. A replica that starts again applies
-/// its log from its last image on, with the versions of that time.
+/// The code is in `crates/meta/src/apps/disuse.rs` (`discard`). The stamps are
+/// each a `Revision`, the entry `Runs` is a `Lineup`, in
+/// `crates/storage/src/command/install/lineup.rs`, and `Report` is an
+/// `ImageReport`, in `crates/meta/src/nodes/image.rs`. A crash fault
+/// tolerant shard logs only the digest of a version. Whoever applies a call
+/// runs the body, which it fetches from the meta shard (`FromMeta` in
+/// `crates/node/src/lib.rs`), and waits for ever if it is not there. A
+/// replica that starts again applies its log from its last image on, with
+/// the versions of that time.
 ///
 /// The rules:
 ///

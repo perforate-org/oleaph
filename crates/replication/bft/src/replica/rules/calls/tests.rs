@@ -1,13 +1,15 @@
 //! What calls a shard takes, and how a ledger runs them, with an
 //! interpreter that tells who called.
 
+use std::collections::BTreeMap;
+
 use oleaph_crypto::{Chain, Principal};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Barred, Bodies, Call, Caller, Claim, Command, Deadline, Delivery, Digest,
-    Editions, Face, Fuel, Incoming, Install, Interpreted, MessageId, Method, Outcall, OutcallId,
-    Outcalled, Outcome, Primary, Recipient, RequestHead, Scout, Sent, SpaceId, Span, Stamp, TxnId,
-    Version,
+    Editions, Face, Fuel, Incoming, Install, Interpreted, Lineup, Listed, MessageId, Method,
+    Outcall, OutcallId, Outcalled, Outcome, Primary, Recipient, RequestHead, Revision, Scout, Sent,
+    SpaceId, Span, Stamp, TxnId, Version,
 };
 
 use super::super::fixture::{called, installed, shop};
@@ -233,10 +235,13 @@ fn what_calls_reply_counts_as_burned_at_their_height() {
 #[test]
 fn no_controller_installs_a_version_whose_body_no_member_was_sent() {
     let mut ledger = installed();
-    let version = Command::Install(Install::Versions {
-        app: shop(),
-        editions: Editions::new(Digest::component(b"nowhere")),
-    });
+    let version = Command::Install(Install::Versions(Lineup::new(
+        Revision::new(1),
+        BTreeMap::from([(
+            shop(),
+            Listed::Recorded(Editions::new(Digest::component(b"nowhere"))),
+        )]),
+    )));
     let ended = settled(&mut ledger, 1, vec![version]);
     assert!(
         matches!(ended.as_slice(), [Settled::Disallowed(_)]),

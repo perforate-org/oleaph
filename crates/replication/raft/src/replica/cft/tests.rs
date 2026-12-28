@@ -20,7 +20,10 @@ use oleaph_consensus::{
 use oleaph_crypto::NodeSecret;
 use oleaph_shard::SpaceId;
 use oleaph_shard::{Applied, ShardId, Source};
-use oleaph_storage::{Command, Deadline, Draft, KvStateOn, Prepare, Primary, TxnId, WriteBatch};
+use oleaph_storage::{
+    Command, Deadline, Draft, Install, KvStateOn, Lineup, Prepare, Primary, Revision, TxnId,
+    WriteBatch,
+};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -482,6 +485,61 @@ fn a_learner_catches_up_becomes_a_voter_and_leaves() {
             Some(peer(4)),
             "it still knows where n4 is"
         );
+    });
+}
+
+#[test]
+fn a_replica_tells_its_members_once_their_change_is_settled() {
+    SimRuntime::with_seed(3).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let _written = leader.replicate(put("a")).await.unwrap();
+        let before = leader.footing().unwrap();
+        assert_eq!(before.replicas(), &BTreeSet::from([1, 2, 3].map(id)));
+        assert_eq!(before.shard(), &leader.shard());
+        let _learner = cluster.start(4);
+        let _added = leader.add_learner(id(4), peer(4)).await.unwrap();
+        let after = leader.footing().unwrap();
+        assert_eq!(after.replicas(), &BTreeSet::from([1, 2, 3, 4].map(id)));
+        assert!(after.membership() > before.membership());
+        for node in 1..=4 {
+            cluster.applied(node, leader.core().unwrap().commit()).await;
+            let told = cluster.replica(node).footing().unwrap();
+            assert_eq!(told.membership(), after.membership(), "n{node}");
+        }
+        cluster.isolate(leader.core().unwrap().leader().unwrap().get());
+        // It may never commit.
+        let mut change = std::pin::pin!(leader.remove(id(4)));
+        assert!(once(change.as_mut()).await.is_none());
+        SimRuntime::sleep(Duration::from_millis(20)).await;
+        assert_eq!(leader.footing(), None);
+    });
+}
+
+/// So few entries call for no image by themselves.
+#[test]
+fn a_replica_asked_to_writes_an_image_however_little_changed() {
+    SimRuntime::with_seed(5).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        let lineup = Lineup::new(Revision::new(7), BTreeMap::new());
+        let taken = Command::Install(Install::Versions(lineup));
+        let _taken = leader.replicate(taken).await.unwrap();
+        let revision = || leader.footing().unwrap().revision().get();
+        SimRuntime::sleep(Duration::from_millis(50)).await;
+        assert_eq!(revision(), 0, "not asked yet");
+        leader.compact();
+        for _ in 0..500 {
+            if revision() == 7 {
+                return;
+            }
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no image");
     });
 }
 

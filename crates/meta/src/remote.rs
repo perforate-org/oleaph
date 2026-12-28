@@ -1537,8 +1537,8 @@ mod tests {
         // No spaces, mixes, durabilities, signers, apps, guarded
         // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
         // spaces, grants
-        // spending, or stand-ins.
-        out.extend_from_slice(&[0; 64]);
+        // spending, stand-ins, or revisions.
+        out.extend_from_slice(&[0; 68]);
         out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
         for gateway in by_node.values() {
             gateway.encode(&mut out);

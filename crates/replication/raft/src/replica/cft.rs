@@ -48,7 +48,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Followed, Ground, Picture, ShardMachine};
+use self::machine::{Followed, Footing, Ground, Picture, ShardMachine};
 use self::order::Order;
 use self::pledge::Answered;
 use self::post::{Directory, Post, Sender};
@@ -633,6 +633,13 @@ impl<C: Config> Replica<C> {
         self.handle.protect(protection);
     }
 
+    /// Writes an image of its state now, however little changed since the
+    /// last, if nothing keeps it from it: so that [`Replica::footing`] goes
+    /// on where few writes come.
+    pub fn compact(&self) {
+        self.handle.compact();
+    }
+
     /// Whether this replica's log holds every entry it acknowledged.
     #[must_use]
     pub fn recall(&self) -> Recall {
@@ -838,6 +845,17 @@ impl<C: Config> Replica<C> {
             }
             C::Runtime::sleep(self.pulse).await;
         }
+    }
+
+    /// How far back the replica goes if it starts again now, with the
+    /// members its log settled on. `None` while a change of members is under
+    /// way, as far as it knows, and once it stopped.
+    #[must_use]
+    pub fn footing(&self) -> Option<Footing> {
+        // Before the members: what is on the disk only goes on.
+        let imprint = self.machine.imprint();
+        let status = self.core().ok().filter(Status::settled)?;
+        Some(imprint.among(status.everyone(), status.changed().get()))
     }
 
     /// Makes the learner `by`, once it caught up, vote in place of `gone`,

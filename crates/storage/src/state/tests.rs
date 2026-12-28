@@ -544,10 +544,10 @@ fn malformed_states_are_rejected() {
         }
         // No transactions across shards: no fence, none forgotten, none
         // prepared, none decided, no span held
-        // still; no procedures, no apps, anyone writes, and a
+        // still; no procedures, no apps, which never changed, anyone writes, and a
         // call burns at most a billion fuel, or five where it only reads,
         // and holds 128 MiB.
-        out.extend_from_slice(&[0; 34]);
+        out.extend_from_slice(&[0; 42]);
         out.extend_from_slice(&1_000_000_000_u64.to_le_bytes());
         out.extend_from_slice(&5_000_000_000_u64.to_le_bytes());
         out.extend_from_slice(&128_u16.to_le_bytes());

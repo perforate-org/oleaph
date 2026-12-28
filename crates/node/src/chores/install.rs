@@ -15,8 +15,12 @@
 //! A new version of an app is proposed only once this node has compiled
 //! it, so the shard runs the version before until then rather than wait
 //! on the compilation in its log; one that does not compile is never
-//! proposed. Each node with a replica that does not lead starts to
+//! proposed. The apps of a space go to its shards together, with how often
+//! the records of them changed ([`Lineup`]), and one whose new version is not
+//! compiled is named as left alone. Each node with a replica that does not lead starts to
 //! compile the new version as soon as it sees it recorded.
+
+pub mod discard;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -33,7 +37,7 @@ use oleaph_raft::Deadline;
 use oleaph_shard::ShardId;
 use oleaph_storage::{
     Allowance, AppName, Command, Curb, Destinations, Digest, Edition, Editions, Grants, Install,
-    Outcome, Readiness, Searchable, Unadmitted, Writers,
+    Lineup, Listed, Outcome, Readiness, Revision, Searchable, Unadmitted, Writers,
 };
 
 use crate::args::archival::moment::Moment;
@@ -324,6 +328,7 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
     let (space, installed) = replica.read_local(|state| {
         let kv = state.kv();
         let installed = Shape {
+            revision: kv.revision(),
             apps: kv
                 .apps()
                 .map(|(app, editions)| (app.clone(), editions.clone()))
@@ -346,6 +351,7 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
         .map(|(app, how)| (app.clone(), how))
         .collect();
     let recorded = Shape {
+        revision: registry.revision(space),
         apps: registry
             .apps(space)
             .filter(|(app, _)| !leaving.contains_key(*app))
@@ -372,6 +378,8 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
 /// should.
 #[derive(Debug, Clone, Default)]
 struct Shape {
+    /// How often the records of the apps had changed.
+    revision: Revision,
     /// The apps, each with the versions of it kept.
     apps: BTreeMap<AppName, Editions>,
     /// Who may write the shard.
@@ -390,37 +398,58 @@ struct Shape {
     leaving: BTreeMap<AppName, Leaving>,
 }
 
-/// What makes a shard that is as `installed` says as `recorded` says,
+/// The apps that `recorded` says, for a shard that has those `installed`,
 /// with each version that is `ready`: an app whose version to run is not is
-/// left for a later round.
-fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
-    let mut changes: Vec<Install> = recorded
+/// left alone, for a later round, and so is one that goes with what it kept,
+/// by a change of its own. `None` when that would change nothing.
+fn lineup(recorded: &Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Option<Lineup> {
+    // This node's replica of the meta shard may be behind what the shard took.
+    if recorded.revision < installed.revision {
+        return None;
+    }
+    let listed = |app: &AppName, editions: &Editions| {
+        if installed.apps.get(app) == Some(editions) {
+            return Listed::Recorded(editions.clone());
+        }
+        // One only tried may be no app at all, and holds nothing up: it
+        // begins to be made ready.
+        let _tried = editions
+            .tried()
+            .first()
+            .is_some_and(|digest| ready(*digest));
+        if ready(editions.live()) {
+            Listed::Recorded(editions.clone())
+        } else {
+            Listed::Awaited
+        }
+    };
+    let leaving = recorded.leaving.keys();
+    let leaving = leaving.filter(|app| installed.apps.contains_key(*app));
+    let apps = recorded
         .apps
         .iter()
-        .filter(|(app, editions)| {
-            if installed.apps.get(*app) == Some(*editions) {
-                return false;
-            }
-            // One only tried may be no app at all, and holds nothing up: it
-            // begins to be made ready.
-            let _tried = editions
-                .tried()
-                .first()
-                .is_some_and(|digest| ready(*digest));
-            ready(editions.live())
-        })
-        .map(|(app, editions)| Install::Versions {
-            app: app.clone(),
-            editions: editions.clone(),
-        })
+        .map(|(app, editions)| (app.clone(), listed(app, editions)))
+        .chain(leaving.map(|app| (app.clone(), Listed::Awaited)));
+    let lineup = Lineup::new(recorded.revision, apps.collect());
+    lineup
+        .alters(&installed.apps, installed.revision)
+        .then_some(lineup)
+}
+
+/// What makes a shard that is as `installed` says as `recorded` says,
+/// with each version that is `ready`.
+fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
+    let mut changes: Vec<Install> = lineup(&recorded, installed, ready)
+        .map(Install::Versions)
+        .into_iter()
         .collect();
     changes.extend(
         installed
             .apps
             .keys()
-            .filter(|app| !recorded.apps.contains_key(*app))
-            .map(|app| {
-                if recorded.leaving.get(app) == Some(&Leaving::Erased) {
+            .filter_map(|app| Some((app, recorded.leaving.get(app)?)))
+            .map(|(app, how)| {
+                if *how == Leaving::Erased {
                     Install::Erasure(app.clone())
                 } else {
                     Install::Removal(app.clone())

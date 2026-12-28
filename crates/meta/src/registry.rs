@@ -10,14 +10,14 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{
-    Allowance, AppName, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
+    Allowance, AppName, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium, Revision,
     Searchable, Spent, WriteBatch, Writers,
 };
 use oleaph_wal::{Protection, Signer};
 
 use crate::Unread;
 use crate::apps::stand_ins::Leaving;
-use crate::apps::{Apps, Day, publications};
+use crate::apps::{Apps, Day, publications, revision_key};
 
 use crate::nodes::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::nodes::announcement::{JUDGES, JUDGES_END, JudgeNode};
@@ -228,10 +228,18 @@ impl Registry {
     /// the next split that none of them has. The records of spaces kept
     /// otherwise than crash fault tolerant stay as they are.
     ///
+    /// The shards of a space may be `ahead` of its records: the latest
+    /// revision that any of them is at. The records then go past it, so that
+    /// the shards take what they say.
+    ///
     /// # Errors
     ///
     /// When a placement is too long to encode.
-    pub fn reconcile(&self, planted: &[Placement]) -> io::Result<WriteBatch> {
+    pub fn reconcile(
+        &self,
+        planted: &[Placement],
+        ahead: &BTreeMap<SpaceId, Revision>,
+    ) -> io::Result<WriteBatch> {
         let kept: BTreeSet<ShardId> = planted.iter().map(Placement::id).collect();
         let crash_tolerant: BTreeSet<SpaceId> = self
             .spaces()
@@ -248,6 +256,12 @@ impl Registry {
             let mut value = Vec::new();
             placement.encode(&mut value)?;
             batch = batch.put(shard_key(placement.id()), value);
+        }
+        for (space, revision) in ahead {
+            if *revision > self.revision(*space) {
+                let past = revision.next().get().to_le_bytes();
+                batch = batch.put(revision_key(*space), past);
+            }
         }
         let after = kept.last().map_or(0, |id| id.get().saturating_add(1));
         let next = self.next().get().max(after);
@@ -380,6 +394,12 @@ impl Registry {
                 Protection::Signature(*signer)
             })
         }
+    }
+
+    /// How often the versions that the apps of `space` keep changed.
+    #[must_use]
+    pub fn revision(&self, space: SpaceId) -> Revision {
+        self.apps.revision(space)
     }
 
     /// The apps installed in `space`, each with the versions of it
@@ -704,16 +724,16 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use oleaph_codec::DecodeError;
     use oleaph_consensus::NodeId;
     use oleaph_shard::{Epoch, Shard, ShardId, ShardMap, SpaceId, Split};
-    use oleaph_storage::{Allowance, Command, Heap, KvState, Version, WriteBatch};
+    use oleaph_storage::{Allowance, Command, Heap, KvState, Revision, Version, WriteBatch};
 
     use oleaph_codec::{Reader, put_bytes};
 
-    use super::{NEXT, Registry, next_space, shard_key, space_key};
+    use super::{NEXT, Registry, next_space, revision_key, shard_key, space_key};
     use crate::Unread;
     use crate::nodes::announcement::Gateway;
     use crate::nodes::announcement::{JudgeNode, Model, judge_key};
@@ -875,12 +895,32 @@ mod tests {
         }
         let first = placed(&Shard::first());
         let registry = Registry::read(&state).unwrap();
-        let batch = registry.reconcile(std::slice::from_ref(&first)).unwrap();
+        let batch = registry
+            .reconcile(std::slice::from_ref(&first), &BTreeMap::new())
+            .unwrap();
         let _outcome = state.apply(Version::new(4), Command::Kv(batch));
         let righted = Registry::read(&state).unwrap();
         assert_eq!(righted.placement(ShardId::FIRST), Some(&first));
         assert_eq!(righted.placement(kept.id()), Some(&placed(&kept)), "BFT");
         assert_eq!(righted.placement(gone.id()), None, "not restored");
+    }
+
+    #[test]
+    fn records_older_than_the_shards_restored_with_them_go_past_those() {
+        let mut state = KvState::default();
+        let three = Revision::new(3).get().to_le_bytes().to_vec();
+        record(&mut state, 1, revision_key(SpaceId::DEFAULT), three);
+        let righted = |ahead: u64| {
+            let registry = Registry::read(&state).unwrap();
+            let ahead = BTreeMap::from([(SpaceId::DEFAULT, Revision::new(ahead))]);
+            let mut state = state.clone();
+            let batch = registry.reconcile(&[], &ahead).unwrap();
+            let _outcome = state.apply(Version::new(2), Command::Kv(batch));
+            Registry::read(&state).unwrap().revision(SpaceId::DEFAULT)
+        };
+        assert_eq!(righted(2), Revision::new(3), "the shards follow");
+        assert_eq!(righted(3), Revision::new(3), "they agree");
+        assert_eq!(righted(5), Revision::new(6), "they would take none before");
     }
 
     #[test]
@@ -914,13 +954,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(82);
+            let at = listed.len().saturating_sub(86);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 78]);
+            listed.extend_from_slice(&[0; 82]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -993,14 +1033,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(78);
+            let at = listed.len().saturating_sub(82);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 74]);
+            listed.extend_from_slice(&[0; 78]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1077,14 +1117,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(74);
+            let at = listed.len().saturating_sub(78);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 70]);
+            listed.extend_from_slice(&[0; 74]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1213,10 +1253,10 @@ mod tests {
         // No pairs mix, every space syncs, none signs, none has apps,
         // anyone writes each, every call may use the default allowance, no
         // app calls out, none is searchable, no app is granted keys outside its
-        // area or spent anything or stands in for another, no node serves
-        // Redis clients, none runs a judge, and none keeps pieces, nor ever
-        // did.
-        out.extend_from_slice(&[0; 82]);
+        // area or spent anything or stands in for another, no app ever changed, no
+        // node serves Redis clients, none runs a judge, and none keeps pieces, nor
+        // ever did.
+        out.extend_from_slice(&[0; 86]);
         out
     }
 

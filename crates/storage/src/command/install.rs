@@ -26,6 +26,7 @@ mod destinations;
 mod editions;
 mod grants;
 mod limits;
+mod lineup;
 mod parts;
 mod searchable;
 mod settings;
@@ -39,6 +40,7 @@ pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
+pub use lineup::{Lineup, Listed, Revision};
 pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
@@ -452,18 +454,14 @@ pub enum Install {
     /// then switches to a body that runs at once. It changes no app. Any
     /// other shard takes no notice.
     Preparation(Manifest),
-    /// The app has, from now on, these versions, which every replica's
-    /// process finds for itself where it fetches the bodies it lacks
-    /// ([`fetch_modules_with`](crate::fetch_modules_with)): the log carries
-    /// no body. It is for a crash fault tolerant shard, proposed once the
+    /// The apps are, from now on, these, with these versions, whose bodies
+    /// every replica's process finds for itself where it fetches those it
+    /// lacks ([`fetch_modules_with`](crate::fetch_modules_with)): the log
+    /// carries none. A shard at that [`Revision`] or a later one takes no
+    /// notice. It is for a crash fault tolerant shard, proposed once the
     /// meta shard records the bodies; a Byzantine fault tolerant one, whose
     /// members trust no such record, takes it from no one.
-    Versions {
-        /// Its name.
-        app: AppName,
-        /// The versions.
-        editions: Editions,
-    },
+    Versions(Lineup),
     /// The app, which is installed, keeps this Wasm component beside the
     /// one it is, to be tried: a shard that has no such app takes no notice.
     Trial {
@@ -536,8 +534,8 @@ impl Install {
     /// `11 | name | debut u8 | manifest` for a body put together,
     /// `12 | manifest` for one to make ready, `13 | MiB u16`
     /// for how much memory a call may hold, `14 | bodies` for how large the
-    /// bodies of requests and responses may be, `15 | name | versions` for
-    /// an app whose bodies the log does not carry, `16 | fuel u64` for how
+    /// bodies of requests and responses may be, `15 | lineup` for
+    /// every app of the space, whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
     /// to try, or `18 | name | digest` for one to switch to, the name and the body length
     /// prefixed.
@@ -625,10 +623,9 @@ impl Install {
                 out.push(PREPARATION);
                 manifest.encode(out)?;
             }
-            Self::Versions { app, editions } => {
+            Self::Versions(lineup) => {
                 out.push(VERSIONS);
-                app.encode(out)?;
-                editions.encode(out);
+                lineup.encode(out)?;
             }
             Self::Trial { app, body } => {
                 out.push(TRIAL);
@@ -684,10 +681,7 @@ impl Install {
                 manifest: Manifest::decode(reader)?,
             }),
             PREPARATION => Ok(Self::Preparation(Manifest::decode(reader)?)),
-            VERSIONS => Ok(Self::Versions {
-                app: AppName::decode(reader)?,
-                editions: Editions::decode(reader)?,
-            }),
+            VERSIONS => Ok(Self::Versions(Lineup::decode(reader)?)),
             TRIAL => Ok(Self::Trial {
                 app: AppName::decode(reader)?,
                 body: reader.bytes()?.to_vec(),

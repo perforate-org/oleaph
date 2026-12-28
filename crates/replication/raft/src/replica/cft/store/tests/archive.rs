@@ -18,7 +18,7 @@ use oleaph_vault::Vault;
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 
-use super::{MOMENT, Posts, Test, holds, id, leader, member, open_with, peer, settings};
+use super::{BARE, MOMENT, Posts, Test, holds, id, leader, member, open_with, peer, settings};
 use crate::backup::Backup;
 use crate::backup::archive::audit::{Audit, Check, Checkup, Verdict};
 use crate::backup::archive::trim::{Trim, Trimmed};
@@ -121,7 +121,7 @@ fn damage(archive: &Archive) {
 fn checks(archive: &Archive, shard: ShardId) -> Vec<Verdict> {
     let audit = Audit::of(archive.clone());
     let mut verdicts = Vec::new();
-    while let Checkup::Checked(check) = audit.check(shard).unwrap() {
+    while let Checkup::Checked(check) = audit.check(shard, BARE).unwrap() {
         assert_eq!(check.shard, shard);
         assert!(check.from < check.to);
         verdicts.push(check.verdict);
@@ -141,7 +141,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         assert!(archive.is_empty().unwrap(), "nothing sent");
         assert_eq!(archive.until().unwrap(), None);
         assert!(matches!(
-            archive.rewind(Deadline::from_millis(5)),
+            archive.rewind(Deadline::from_millis(5), BARE),
             Err(Broken::Unplayable(Unplayable::Early))
         ));
         let posts = Posts::default();
@@ -198,7 +198,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         put(&stores, right, "z", "five").await;
         let _bases = round(&stores, &archive, 8_000).await;
 
-        let kept = |millis| archive.rewind(Deadline::from_millis(millis)).unwrap();
+        let kept = |millis| archive.rewind(Deadline::from_millis(millis), BARE).unwrap();
         for (millis, b, z) in [
             (2_000, Some("one"), None),
             (2_999, Some("one"), None),
@@ -218,7 +218,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
             Some(Deadline::from_millis(8_000).before())
         );
         assert!(matches!(
-            archive.rewind(Deadline::from_millis(8_000)),
+            archive.rewind(Deadline::from_millis(8_000), BARE),
             Err(Broken::Unplayable(Unplayable::Short { .. }))
         ));
         let now: Vec<ShardState> = Backup::of(&stores[0]).unwrap().shards().cloned().collect();
@@ -231,7 +231,7 @@ fn an_archive_gives_back_each_moment_across_leaders_and_splits() {
         let (last, at) = excerpted(&archive, &dir).expect("a last moment");
         assert_eq!(at, Deadline::from_millis(7_999));
         assert_eq!(last.until().unwrap(), archive.until().unwrap());
-        let alone: Vec<ShardState> = last.rewind(at).unwrap().shards().cloned().collect();
+        let alone: Vec<ShardState> = last.rewind(at, BARE).unwrap().shards().cloned().collect();
         assert!(alone == then, "the files it names alone give it back");
         damage(&archive);
         for store in stores {
@@ -286,19 +286,19 @@ fn an_archive_takes_a_base_when_entries_are_lost_or_outweigh_the_last() {
         let _bases = round(&stores, &archive, 7_000).await;
         assert!(
             matches!(
-                archive.rewind(Deadline::from_millis(5_000)),
+                archive.rewind(Deadline::from_millis(5_000), BARE),
                 Err(Broken::Unplayable(Unplayable::Gap { .. }))
             ),
             "among the lost"
         );
         let then = value(
-            &archive.rewind(Deadline::from_millis(6_500)).unwrap(),
+            &archive.rewind(Deadline::from_millis(6_500), BARE).unwrap(),
             ShardId::FIRST,
             "k",
         );
         assert_eq!(then.map(|value| value.len()), Some(200_019), "after them");
         let old = value(
-            &archive.rewind(Deadline::from_millis(3_999)).unwrap(),
+            &archive.rewind(Deadline::from_millis(3_999), BARE).unwrap(),
             ShardId::FIRST,
             "k",
         );
@@ -530,7 +530,7 @@ fn an_archive_gives_back_the_moments_within_the_millisecond_of_a_base() {
         assert_eq!(round(first).await, 2, "each shard's first");
         let since = archive.since(ShardId::FIRST).unwrap();
         assert_eq!(since, Some(Deadline::from_nanos(first)));
-        let early = archive.rewind(Deadline::from_nanos(first - 1));
+        let early = archive.rewind(Deadline::from_nanos(first - 1), BARE);
         assert!(
             matches!(early, Err(Broken::Unplayable(Unplayable::Early))),
             "{early:?}"
@@ -542,13 +542,57 @@ fn an_archive_gives_back_the_moments_within_the_millisecond_of_a_base() {
         assert_eq!(round(second + 1).await, 0);
         let kept = Deadline::from_nanos(second - 1);
         for to in [first, second - 1, second] {
-            let backup = archive.rewind(Deadline::from_nanos(to)).unwrap();
+            let backup = archive.rewind(Deadline::from_nanos(to), BARE).unwrap();
             let one = value(&backup, ShardId::FIRST, "b");
             assert_eq!(one, Some(b"one".to_vec()), "{to}");
         }
         let trimmed = Trim::of(archive.clone()).before(kept, SystemTime::UNIX_EPOCH);
         assert_eq!(trimmed.unwrap().bases, 0, "the first serves it still");
-        assert!(archive.rewind(kept).is_ok());
+        assert!(archive.rewind(kept, BARE).is_ok());
+        for store in stores {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
+/// The meta shard is read as of ten minutes after, for the clocks of shards
+/// differ, and a base may hold what is from ten minutes before by another's.
+#[test]
+fn an_archive_tells_what_the_meta_shard_had_and_what_its_bases_are_after() {
+    SimRuntime::with_seed(19).block_on(async {
+        let minute = 60_000;
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::new(root.path().join("archive"));
+        let posts = Posts::default();
+        let stores = trailing(&root, &posts, &[1], 1 << 20);
+        let grounded = |shards: &[ShardId]| archive.grounded(shards.iter().copied()).unwrap();
+        let both = [ShardId::META, ShardId::FIRST];
+        at(100 * minute);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        assert_eq!(grounded(&both), None, "nothing sent");
+        for (millis, value) in [(101, "one"), (105, "two"), (140, "three")] {
+            at(millis * minute);
+            put(&stores, ShardId::META, "a", value).await;
+            let _bases = round(&stores, &archive, millis * minute + 1).await;
+        }
+        let since = Deadline::from_millis(91 * minute + 1);
+        assert_eq!(grounded(&both), Some(since));
+        assert_eq!(grounded(&[ShardId::FIRST, ShardId::new(9)]), None);
+        for (minutes, expected) in [
+            (80, None),
+            (92, Some("one")),
+            (102, Some("two")),
+            (129, Some("two")),
+            (131, Some("three")),
+            (900, Some("three")),
+        ] {
+            let had = archive.recorded(Deadline::from_millis(minutes * minute));
+            let had = had.unwrap().map(|meta| {
+                let value = meta.kv().get(b"a").unwrap().unwrap();
+                String::from_utf8(value.into_owned()).unwrap()
+            });
+            assert_eq!(had.as_deref(), expected, "{minutes}");
+        }
         for store in stores {
             store.shutdown().unwrap();
         }
@@ -576,7 +620,9 @@ fn an_archive_finds_what_a_node_whose_clock_is_behind_sent() {
         let _sent = archive
             .round(id(1), &stores[0].replicas(), || behind)
             .unwrap();
-        let backup = archive.rewind(Deadline::from_millis(400_999)).unwrap();
+        let backup = archive
+            .rewind(Deadline::from_millis(400_999), BARE)
+            .unwrap();
         let one = value(&backup, ShardId::FIRST, "b");
         assert_eq!(one, Some(b"one".to_vec()));
         for store in stores {
@@ -650,7 +696,7 @@ fn an_archive_keeps_what_the_moments_to_be_kept_need() {
             }
         }
         let held = |millis: u64| {
-            let backup = archive.rewind(Deadline::from_millis(millis)).unwrap();
+            let backup = archive.rewind(Deadline::from_millis(millis), BARE).unwrap();
             value(&backup, ShardId::FIRST, "k")
         };
         let folder = |name: &str| files(&dir.join(name));
@@ -681,7 +727,7 @@ fn an_archive_keeps_what_the_moments_to_be_kept_need() {
             assert_eq!(held(millis).as_deref(), Some(&value[..]));
         }
         assert!(matches!(
-            archive.rewind(Deadline::from_millis(2 * day - 1)),
+            archive.rewind(Deadline::from_millis(2 * day - 1), BARE),
             Err(Broken::Unplayable(Unplayable::Early))
         ));
 
@@ -712,7 +758,7 @@ fn a_damaged_archive_is_refused() {
             let _bases = round(&stores, &archive, millis).await;
         }
         let to = Deadline::from_millis(2_500);
-        assert!(archive.rewind(to).is_ok());
+        assert!(archive.rewind(to, BARE).is_ok());
         for folder in ["log", "chunk"] {
             for file in std::fs::read_dir(dir.join(folder)).unwrap() {
                 let path = file.unwrap().path();
@@ -721,7 +767,7 @@ fn a_damaged_archive_is_refused() {
                 *flipped.last_mut().unwrap() ^= 1;
                 std::fs::write(&path, flipped).unwrap();
                 assert!(
-                    matches!(archive.rewind(to), Err(Broken::Damaged { .. })),
+                    matches!(archive.rewind(to, BARE), Err(Broken::Damaged { .. })),
                     "{}",
                     path.display()
                 );
@@ -732,9 +778,12 @@ fn a_damaged_archive_is_refused() {
         let pages = std::fs::read_dir(dir.join("log")).unwrap();
         let last = pages.map(|page| page.unwrap().path()).max().unwrap();
         std::fs::write(last, "damaged").unwrap();
-        assert!(archive.rewind(to).is_ok(), "none past the moment is read");
+        assert!(
+            archive.rewind(to, BARE).is_ok(),
+            "none past the moment is read"
+        );
         std::fs::remove_dir_all(dir.join("chunk")).unwrap();
-        let Err(Broken::Missing(place)) = archive.rewind(to) else {
+        let Err(Broken::Missing(place)) = archive.rewind(to, BARE) else {
             panic!("missing");
         };
         assert!(place.contains("chunk"), "{place}");
@@ -743,7 +792,7 @@ fn a_damaged_archive_is_refused() {
         let later = 5_000 + 24 * 60 * 60 * 1_000;
         assert_eq!(round(&stores, &archive, later).await, 2);
         assert!(matches!(
-            archive.rewind(Deadline::from_millis(later)),
+            archive.rewind(Deadline::from_millis(later), BARE),
             Err(Broken::Missing(_))
         ));
         let [Verdict::Unsound(reason)] = &*checks(&archive, ShardId::FIRST) else {

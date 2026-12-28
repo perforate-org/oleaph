@@ -7,6 +7,7 @@ use std::iter;
 use std::num::NonZeroUsize;
 use std::ops::{ControlFlow, DerefMut};
 use std::path::Path;
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
@@ -17,9 +18,9 @@ use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
     Abort, AnyMedium, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered,
     Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes, Layering,
-    Medium, Memory, Noted, Notes, Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece,
-    Restrata, Shelf, Shelved, Shelving, Span, Spans, Stratified, Sure as _, TreeError, Trials,
-    Tried, TxnId, Uncut, Unhanded, Version, Way, WriteBatch, Writers,
+    Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError, PagesError,
+    Passage, Piece, Restrata, Shelf, Shelved, Shelving, Span, Spans, Stratified, Sure as _,
+    TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -362,6 +363,14 @@ impl<M: Keys> ShardStateOn<M> {
         let mut copy = ShardStateOn::new(self.shard.clone(), self.kv.to_memory()?);
         copy.graph = self.graph.clone();
         Ok(copy)
+    }
+
+    /// This state, which gets the bodies of its apps from `source`: see
+    /// [`KvStateOn::reading_from`].
+    #[must_use]
+    pub fn reading_from(self, source: Arc<dyn Modules>) -> Self {
+        let kv = self.kv.reading_from(source);
+        Self { kv, ..self }
     }
 
     /// What the shard is.

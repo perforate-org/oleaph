@@ -277,23 +277,30 @@ fn a_part_too_far_from_the_one_before_packs_over_none() {
 }
 
 #[test]
-fn a_part_packs_over_one_more_than_twice_as_large() {
-    let mut twice = 0;
-    for length in 60..200 {
-        let before = noise(1, length);
-        let base = (Digest::component(&before), &Packed::plain(&before));
-        let part = [&before[1..], b"x"].concat();
-        let packed = deflated(&part, WINDOW_OVER, &before).unwrap();
-        // Ahead of it go the way, the length and the digest.
-        let mut over = vec![OVER, 0, 0, 0, 0];
-        base.0.encode(&mut over);
-        let over = over.len() + packed.len();
-        let whole = base.1.bytes().len();
-        let chosen = Packed::over(&part, base).base().is_some();
-        assert_eq!(chosen, over * 2 < whole, "{over} of {whole}");
-        twice += usize::from(over * 2 == whole);
+fn a_part_packs_over_one_if_that_halves_both() {
+    // With more to it than the one before, that is the smaller; else it is.
+    for more in [100, 0] {
+        let mut twice = 0;
+        for length in 60..200 {
+            let before = noise(1, length);
+            let base = (Digest::component(&before), &Packed::plain(&before));
+            let part = [&before[1..], &vec![b'x'; more + 1]].concat();
+            let packed = deflated(&part, WINDOW_OVER, &before).unwrap();
+            // Ahead of it go the way, the length and the digest.
+            let mut over = vec![OVER, 0, 0, 0, 0];
+            base.0.encode(&mut over);
+            let over = over.len() + packed.len();
+            let whole = base.1.bytes().len().min(part.len());
+            let chosen = Packed::over(&part, base).base().is_some();
+            assert_eq!(chosen, over * 2 < whole, "{over} of {whole}");
+            twice += usize::from(over * 2 == whole);
+        }
+        assert!(twice > 0, "one that is half as large was among them");
     }
-    assert!(twice > 0, "one that is half as large was among them");
+    let before = noise(1, 1_000);
+    let base = (Digest::component(&before), &Packed::new(&before));
+    let little = Packed::over(b"little", base);
+    assert_eq!(little, Packed::new(b"little"), "no gain in it");
 }
 
 /// `part` as Brotli packs it by `params`.

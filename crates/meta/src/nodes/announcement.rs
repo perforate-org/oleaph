@@ -1,5 +1,6 @@
 //! What a node announces of itself to the meta shard: where it serves
-//! Redis clients, and whether it runs a judge. Each node [`announce`]s
+//! Redis clients, whether it runs a judge, and which images its replicas
+//! have on its disk. Each node [`announce`]s
 //! them with its heartbeat.
 //!
 //! The meta shard records a node that serves Redis clients under
@@ -15,7 +16,8 @@
 //! judge and removed when it does not.
 //!
 //! What it records of a node that keeps pieces of chunks, a [`Keeper`],
-//! is in the keepers module.
+//! is in the keepers module, and of the images, each an [`ImageReport`], in
+//! the image module.
 //!
 //! [`announce`]: crate::announce
 
@@ -25,6 +27,7 @@ use std::net::SocketAddr;
 use oleaph_codec::{DecodeError, Reader, put_addr};
 use oleaph_consensus::NodeId;
 
+use crate::nodes::image::ImageReport;
 use crate::nodes::keepers::{self, Keeper};
 
 /// A record a node keeps of itself in the meta shard, or its removal.
@@ -41,6 +44,8 @@ pub enum Announcement {
     Keeper(Keeper),
     /// The node keeps no pieces of chunks, or is to keep none any more.
     NoKeeper(NodeId),
+    /// The node has this image of a shard on its disk.
+    Image(ImageReport),
 }
 
 /// The tags of each kind.
@@ -49,6 +54,7 @@ const JUDGE: u8 = 1;
 const NO_JUDGE: u8 = 2;
 const KEEPER: u8 = 3;
 const NO_KEEPER: u8 = 4;
+const IMAGE: u8 = 5;
 
 impl Announcement {
     /// The key of its record.
@@ -59,6 +65,7 @@ impl Announcement {
             Self::NoJudge(node) => judge_key(*node),
             Self::Keeper(keeper) => keepers::key(keeper.node()),
             Self::NoKeeper(node) => keepers::key(*node),
+            Self::Image(image) => image.key(),
         }
     }
 
@@ -68,6 +75,7 @@ impl Announcement {
             Self::Gateway(gateway) => Some(gateway.value()),
             Self::Judge(judge) => Some(judge.value()),
             Self::Keeper(keeper) => Some(keeper.value()?),
+            Self::Image(image) => Some(image.value()?),
             Self::NoJudge(_) | Self::NoKeeper(_) => None,
         })
     }
@@ -95,6 +103,10 @@ impl Announcement {
                 out.push(NO_KEEPER);
                 out.extend_from_slice(&node.get().to_le_bytes());
             }
+            Self::Image(image) => {
+                out.push(IMAGE);
+                image.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -107,6 +119,7 @@ impl Announcement {
             NO_JUDGE => Self::NoJudge(NodeId::new(reader.read()?)),
             KEEPER => Self::Keeper(Keeper::decode(reader)?),
             NO_KEEPER => Self::NoKeeper(NodeId::new(reader.read()?)),
+            IMAGE => Self::Image(ImageReport::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -283,6 +296,7 @@ pub(crate) mod tests {
         Announcement, GATEWAYS, GATEWAYS_END, Gateway, JUDGES, JUDGES_END, JudgeNode, Model,
         judge_key,
     };
+    use crate::nodes::image::tests::images;
     use crate::nodes::keepers::Keeper;
     use crate::nodes::keepers::tests::keepers;
 
@@ -410,6 +424,7 @@ pub(crate) mod tests {
             any::<u64>().prop_map(|node| Announcement::NoJudge(NodeId::new(node))),
             keepers().prop_map(Announcement::Keeper),
             any::<u64>().prop_map(|node| Announcement::NoKeeper(NodeId::new(node))),
+            images().prop_map(Announcement::Image),
         ]
     }
 
@@ -425,8 +440,8 @@ pub(crate) mod tests {
         let kept = Announcement::Judge(judge).value().unwrap();
         assert_eq!(kept, Some(vec![1; 32]));
         assert_eq!(
-            Announcement::decode(&mut Reader::new(&[5])),
-            Err(DecodeError::Tag(5))
+            Announcement::decode(&mut Reader::new(&[6])),
+            Err(DecodeError::Tag(6))
         );
     }
 

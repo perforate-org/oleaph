@@ -7,12 +7,13 @@ use std::time::SystemTime;
 use oleaph_consensus::{NodeId, Replicated, Transaction};
 use oleaph_jobs::PublisherId;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{AppName, Digest, Install, Packed};
+use oleaph_storage::{AppName, Deadline, Digest, Install, Packed};
 use oleaph_wal::Protection;
 
 use crate::apps::Spending;
 use crate::apps::bodies::{self, Consignment, Weighed};
 use crate::apps::controllers::{self, Controllers, Controlling, Installer, Leave};
+use crate::apps::disuse::{self, Archived};
 use crate::apps::history::{Act, Author, History};
 use crate::apps::publications::{self, Due, Publication, Published, Standing, seconds};
 use crate::apps::publishers::{self, Enrolled, Enrolling, Entry};
@@ -515,6 +516,26 @@ async fn keep_part(meta: &impl Replicated, digest: Digest, part: &Packed) -> Res
     bodies::keep_part(&mut txn, digest, part)?;
     let _version = txn.commit().await?;
     Ok(())
+}
+
+/// Deletes the bodies of old versions of apps that nothing needs any more at
+/// `now`, neither a replica nor what is `archived`, through `meta`, the meta
+/// shard's leader: how many.
+///
+/// # Errors
+///
+/// As [`create`], and when a record does not decode.
+pub async fn discard(meta: &impl Replicated, now: Deadline, archived: Archived) -> Result<usize> {
+    retried(|| try_discard(meta, now, archived)).await
+}
+
+async fn try_discard(meta: &impl Replicated, now: Deadline, archived: Archived) -> Result<usize> {
+    let mut txn = meta.begin().await?;
+    let discarded = disuse::discard(&mut txn, now, archived)?;
+    if discarded.is_some() {
+        let _version = txn.commit().await?;
+    }
+    Ok(discarded.unwrap_or(0))
 }
 
 /// Has `them`, and no one else, control the space called

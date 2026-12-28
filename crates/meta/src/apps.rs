@@ -15,11 +15,13 @@
 //! grants/<id u32 BE><name> the keys outside its area the app may
 //!                         reach, and the graph, as text, such as
 //!                         `read:users/ write:orders/ read-graph`
+//! revisions/<id u32 BE>   how often the versions its apps keep changed,
+//!                         u64 LE
 //! limits/<id u32 BE><name> what the app may spend, as text, such as
 //!                         `stores 1000000 burns none`
 //! ```
 //!
-//! and the bodies of the versions as [`bodies`] does, what apps spent as
+//! and the bodies of the versions as [`bodies`] and [`disuse`] do, what apps spent as
 //! [`spending`] keeps it, and who else may install
 //! apps as [`controllers`], [`publishers`] and [`publications`] do. Who gave an
 //! app which version is told as [`history`] keeps it.
@@ -45,8 +47,8 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Curb, Debut, Destinations, Digest, Edition, Editions, Fuel, Grants,
-    Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, ReadFuel, Searchable, Sizes, Spent,
-    Unadmitted, Writers,
+    Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, ReadFuel, Revision, Searchable,
+    Sizes, Spent, Unadmitted, Writers,
 };
 
 use self::history::{Act, Change};
@@ -59,6 +61,7 @@ use crate::space::{Space, SpaceName};
 
 pub(crate) mod bodies;
 pub(crate) mod controllers;
+pub(crate) mod disuse;
 pub(crate) mod history;
 pub(crate) mod publications;
 pub(crate) mod publishers;
@@ -72,6 +75,10 @@ pub use spending::{Day, Spending};
 const APPS: &[u8] = b"app/";
 /// The first key after every app's.
 const APPS_END: &[u8] = b"app0";
+/// The prefix of every space's revision's key.
+const REVISIONS: &[u8] = b"revisions/";
+/// The first key after every space's revision's.
+const REVISIONS_END: &[u8] = b"revisions0";
 /// The prefix of every space's writers' key.
 const WRITERS: &[u8] = b"writers/";
 /// The first key after every space's writers'.
@@ -136,10 +143,12 @@ pub(crate) struct Apps {
     /// What each app spent on all the space's shards together.
     spent: BTreeMap<SpaceId, BTreeMap<AppName, Spent>>,
     /// What each app with limits may spend, and the window of its day.
-    limits: BTreeMap<SpaceId, BTreeMap<AppName, (Limits, Window)>>,
+    limits: BTreeMap<SpaceId, Limited>,
     /// Until when each stand-in for a pull request lasts, in seconds since
     /// 1970.
     stands: BTreeMap<SpaceId, BTreeMap<AppName, u64>>,
+    /// How often the versions that the apps of each space keep changed.
+    revisions: BTreeMap<SpaceId, Revision>,
 }
 
 impl Apps {
@@ -163,6 +172,12 @@ impl Apps {
             let removed = (!is_there(app)).then_some(Leaving::Erased);
             Some((app, stand_ins::leaving(*until, now).or(removed)?))
         })
+    }
+
+    /// How often the versions that the apps of `space` keep changed.
+    #[must_use]
+    pub(crate) fn revision(&self, space: SpaceId) -> Revision {
+        self.revisions.get(&space).copied().unwrap_or_default()
     }
 
     /// Who may write `space`: [`Writers::Anyone`] unless the operator
@@ -267,6 +282,12 @@ impl Apps {
                 .or_default()
                 .insert(app, editions);
         }
+        for entry in kv.range(Bound::Included(REVISIONS), Bound::Excluded(REVISIONS_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            let _earlier = apps
+                .revisions
+                .insert(installs(id_of(&key, REVISIONS)?)?, revision_of(&value)?);
+        }
         for entry in kv.range(Bound::Included(WRITERS), Bound::Excluded(WRITERS_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
             if value.as_ref() != [ONLY_APPS] {
@@ -323,28 +344,7 @@ impl Apps {
                 .or_default();
             *total = total.plus(spent_of(&value)?);
         }
-        for entry in kv.range(Bound::Included(LIMITS), Bound::Excluded(LIMITS_END)) {
-            let (key, value) = entry.map_err(Unread::Medium)?;
-            let (id, app) = named_in(&key, LIMITS)?;
-            let limits: Limits = spelled(&value)?;
-            let _earlier = apps
-                .limits
-                .entry(installs(id)?)
-                .or_default()
-                .insert(app, (limits, Window::default()));
-        }
-        for entry in kv.range(Bound::Included(WINDOWS), Bound::Excluded(WINDOWS_END)) {
-            let (key, value) = entry.map_err(Unread::Medium)?;
-            let (id, app) = named_in(&key, WINDOWS)?;
-            let limited = apps
-                .limits
-                .get_mut(&id)
-                .and_then(|limits| limits.get_mut(&app));
-            // A window outlives no limits: it is of an app limited since.
-            if let Some((_, window)) = limited {
-                *window = Window::decode(&value)?;
-            }
-        }
+        apps.limits = limits_in(kv, &installs)?;
         for entry in kv.range(Bound::Included(STANDS), Bound::Excluded(STANDS_END)) {
             let (key, until) = entry.map_err(Unread::Medium)?;
             let (id, app) = named_in(&key, STANDS)?;
@@ -362,13 +362,15 @@ impl Apps {
     /// count u32 | (space u32 | count u32 | (name | fuel u64 | stored
     /// u64)*)* | count u32 | (space u32 | count u32 | (name | limits |
     /// day u64 | fuel u64)*)* | count u32 | (space u32 | count u32 | (name |
-    /// until u64)*)*`: the apps of each space that has any, then
+    /// until u64)*)* | count u32 | (space u32 | revision u64)*`: the apps of
+    /// each space that has any, then
     /// the spaces only apps write, then the fuel, the fuel of reads, the
     /// memory, the bodies and the destinations of each space that records
     /// them, then the spaces indexed for search, then the grants of each
     /// app granted any, what each app that spent anything spent, the
-    /// limits and the window of each app with limits, and until when each
-    /// stand-in for a pull request lasts, all in order, the
+    /// limits and the window of each app with limits, until when each
+    /// stand-in for a pull request lasts, and the revision of each space
+    /// whose apps ever changed, all in order, the
     /// records of reads, memory and bodies, the destinations, the grants and
     /// the limits as text, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -453,6 +455,11 @@ impl Apps {
                 out.extend_from_slice(&until.to_le_bytes());
             }
         }
+        put_count(out, self.revisions.len())?;
+        for (id, revision) in &self.revisions {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            out.extend_from_slice(&revision.get().to_le_bytes());
+        }
         Ok(())
     }
 
@@ -490,6 +497,9 @@ impl Apps {
             spent: by_space(reader, &installs, |reader| filled(decode_spent(reader)?))?,
             limits: by_space(reader, &installs, |reader| filled(decode_limits(reader)?))?,
             stands: by_space(reader, &installs, |reader| filled(decode_stands(reader)?))?,
+            revisions: by_space(reader, &installs, |reader| {
+                Ok(Revision::new(reader.read()?))
+            })?,
         })
     }
 }
@@ -712,10 +722,8 @@ impl Installing {
 
 /// Records in `txn` that `app` of the space `space` has the version of
 /// `manifest`, whose parts [`bodies::keep_part`] kept, as `debut` says, by
-/// `act`. The
-/// body is kept from then on: a replica that starts from a snapshot fetches
-/// the body of each app it runs from here, the app's version since replaced
-/// or not.
+/// `act`. The body is kept as long as a replica may need it, the app's version
+/// since replaced or not: see [`disuse`].
 ///
 /// Whether it is recorded: a version to try of an app that is not installed
 /// is not.
@@ -803,7 +811,23 @@ fn turn(
     publications::count(txn, of, before.map(Editions::live), after.live())?;
     history::note(txn, of, (change, Edition::of(digest)), act)?;
     txn.put(app_key(space, app), versions(after));
+    let revision = changed(txn, space)?;
+    disuse::turn(txn, (space, revision), before, Some(after));
     Ok(())
+}
+
+/// Counts in `txn` that the versions which the apps of `space` keep changed:
+/// how often they did.
+///
+/// # Errors
+///
+/// When the medium fails, or the count does not read.
+fn changed(txn: &mut impl Transaction, space: SpaceId) -> crate::Result<Revision> {
+    let key = revision_key(space);
+    let last = txn.get(&key)?.map(|record| revision_of(&record));
+    let revision = last.transpose()?.unwrap_or_default().next();
+    txn.put(key, revision.get().to_le_bytes());
+    Ok(revision)
 }
 
 /// What the version of `app` that `space` runs is made of, as `txn`
@@ -834,8 +858,12 @@ pub(crate) fn record(
 ) -> crate::Result<()> {
     match install {
         Install::Removal(app) => {
-            let key = app_key(space, app);
-            txn.delete(key);
+            let kept = editions(txn, space, app)?;
+            if kept.is_some() {
+                let revision = changed(txn, space)?;
+                disuse::turn(txn, (space, revision), kept.as_ref(), None);
+            }
+            txn.delete(app_key(space, app));
             txn.delete(grants_key(space, app));
             txn.delete(limits_key(space, app));
             txn.delete(window_key(space, app));
@@ -944,6 +972,17 @@ fn app_key(space: SpaceId, app: &AppName) -> Vec<u8> {
     named_key(APPS, space, app)
 }
 
+/// The key of the revision of the space `space`.
+pub(crate) fn revision_key(space: SpaceId) -> Vec<u8> {
+    [REVISIONS, &space.get().to_be_bytes()].concat()
+}
+
+/// The revision a record holds.
+fn revision_of(record: &[u8]) -> Result<Revision, DecodeError> {
+    let changes = record.try_into().map_err(|_| DecodeError::Invalid)?;
+    Ok(Revision::new(u64::from_le_bytes(changes)))
+}
+
 /// The key of the grants of the app `app` of the space `space`.
 fn grants_key(space: SpaceId, app: &AppName) -> Vec<u8> {
     named_key(GRANTS, space, app)
@@ -1025,6 +1064,33 @@ fn heap_key(space: SpaceId) -> Vec<u8> {
 /// The key of the bounds on bodies of the space `space`.
 fn bodies_key(space: SpaceId) -> Vec<u8> {
     [BODIES, &space.get().to_be_bytes()].concat()
+}
+
+/// The limits of each app that has any, and the window of its day.
+type Limited = BTreeMap<AppName, (Limits, Window)>;
+
+/// The limits of each app of the spaces that `installs` lets have any, with
+/// the window of its day, as `kv` has them.
+fn limits_in<M: Medium>(
+    kv: &KvStateOn<M>,
+    installs: impl Fn(SpaceId) -> Result<SpaceId, DecodeError>,
+) -> Result<BTreeMap<SpaceId, Limited>, Unread<M::Error>> {
+    let mut all: BTreeMap<_, Limited> = BTreeMap::new();
+    for entry in kv.range(Bound::Included(LIMITS), Bound::Excluded(LIMITS_END)) {
+        let (key, value) = entry.map_err(Unread::Medium)?;
+        let (id, app) = named_in(&key, LIMITS)?;
+        let limits = all.entry(installs(id)?).or_default();
+        let _earlier = limits.insert(app, (spelled(&value)?, Window::default()));
+    }
+    for entry in kv.range(Bound::Included(WINDOWS), Bound::Excluded(WINDOWS_END)) {
+        let (key, value) = entry.map_err(Unread::Medium)?;
+        let (id, app) = named_in(&key, WINDOWS)?;
+        // A window outlives no limits: it is of an app limited since.
+        if let Some((_, window)) = all.get_mut(&id).and_then(|limits| limits.get_mut(&app)) {
+            *window = Window::decode(&value)?;
+        }
+    }
+    Ok(all)
 }
 
 /// What each space that `installs` lets apps be installed in has written

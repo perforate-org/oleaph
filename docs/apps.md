@@ -276,6 +276,9 @@ themselves.
 
 Of each app a space keeps the version that runs, the last three that ran before it, and the
 last three that were tried. `oleaph apps` has `try`, `switch`, `rollback` and `versions` too.
+A `cft` space deletes the others once no node needs them to start again: usually within a few
+hours, later while a node is down. With an [archive](backup.md) they also wait for its next full
+copy of each shard, up to a day, and moments before then can still be restored.
 
 A node with `--http-apps https://apps.example` shows each version that is kept at
 `https://0<version>-<app>.<space>.apps.example/`. One that does not run reads the app's real
