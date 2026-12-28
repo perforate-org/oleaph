@@ -82,7 +82,11 @@ impl<'a, M: Keys> View<'a, M> {
     }
 
     /// The value of `key` at this version and its lifetime, alive or not.
-    pub(super) fn stored(self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn stored(self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
         let versions = self.keys.versions(key, self.newest)?;
         let shown = versions.and_then(|versions| self.shown(versions));
         Ok(shown
