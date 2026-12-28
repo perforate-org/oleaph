@@ -2,11 +2,13 @@
 //! it, on every member of the committee alike, and keeps what it writes.
 
 use axum::body::Bytes;
+use axum::extract::Query;
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use oleaph_procedure::{Call, Error, Failed, Map, Procedures, handling};
+use ic_principal::Principal;
+use oleaph_procedure::{Call, Error, Failed, Map, Procedures, Update, handling};
 use serde::{Deserialize, Serialize};
 
 /// How many cells the picture has: 128 rows of 128.
@@ -15,8 +17,11 @@ const CELLS: usize = 128 * 128;
 const TILE: usize = 256;
 /// How many tiles there are.
 const TILES: u32 = 64;
-/// The bytes of a cell: its color, then how often it was painted.
-const CELL: usize = 4;
+/// Of how many painters it tells at once.
+const PAINTERS: u32 = 1_000;
+/// The bytes of a cell: its color, how often it was painted, and by whom
+/// last.
+const CELL: usize = 8;
 
 /// The colors, as CSS writes them. The first is that of a cell nobody
 /// painted.
@@ -34,17 +39,47 @@ struct Asked {
     color: u8,
 }
 
-/// A cell that was painted: in what color, and for the how manyth time.
+/// A cell that was painted: in what color, for the how manyth time, and by
+/// which painter.
 #[derive(Serialize)]
 struct Stroke {
     cell: usize,
     color: &'static str,
     count: u32,
+    painter: u32,
 }
 
 /// The picture, in tiles by their numbers.
 fn tiles() -> Map<u32, Vec<u8>> {
     Map::named("tiles")
+}
+
+/// Whoever painted, by their numbers: the first is 1, as 0 is nobody.
+fn painters() -> Map<u32, Vec<u8>> {
+    Map::named("painters")
+}
+
+/// The number of each of them, by the bytes of their principal.
+fn numbers() -> Map<Vec<u8>, u32> {
+    Map::named("numbers")
+}
+
+/// The number of who asks: a new one, if they never painted. Every member of
+/// the committee checked their signature itself, so no node can paint as
+/// somebody else.
+fn painter(db: &mut Update<'_>) -> Result<u32, Error> {
+    let caller = db.caller();
+    let Some(principal) = caller.principal().map(|named| named.as_bytes().to_vec()) else {
+        return Ok(0);
+    };
+    if let Some(number) = db.get(&numbers(), &principal)? {
+        return Ok(number);
+    }
+    let last = db.range_back(&painters(), &.., 1)?;
+    let number = last.first().map_or(1, |(last, _)| last.saturating_add(1));
+    db.put(&painters(), &number, &principal)?;
+    db.put(&numbers(), &principal, &number)?;
+    Ok(number)
 }
 
 /// Paints a cell, and tells everyone who watches.
@@ -61,14 +96,19 @@ fn paint(Asked { cell, color }: &Asked) -> Result<Option<Stroke>, Error> {
     let Some(held) = cells.as_chunks_mut::<CELL>().0.get_mut(cell % TILE) else {
         return Ok(None);
     };
-    // The count is the upper three bytes, the color the lowest.
-    let count = (u32::from_le_bytes(*held) >> 8).wrapping_add(1);
-    *held = (count << 8 | u32::from(*color)).to_le_bytes();
+    // The painter is the upper four bytes, the count the three after, and
+    // the color the lowest.
+    let painter = painter(&mut db)?;
+    let count = (u64::from_le_bytes(*held) >> 8) & 0xff_ffff;
+    let count = u32::try_from(count).unwrap_or_default().wrapping_add(1) & 0xff_ffff;
+    let painted = u64::from(count) << 8 | u64::from(*color);
+    *held = (u64::from(painter) << 32 | painted).to_le_bytes();
     db.put(&tiles(), &tile, &cells)?;
     let stroke = Stroke {
         cell: *cell,
         color: named,
         count,
+        painter,
     };
     db.publish(
         "strokes",
@@ -100,6 +140,23 @@ async fn picture() -> Result<impl IntoResponse, StatusCode> {
     }
     // A page of any origin may look at it.
     Ok(([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], whole))
+}
+
+/// Which painters to tell of: those numbered higher than this.
+#[derive(Deserialize)]
+struct After {
+    after: u32,
+}
+
+/// `GET /painters?after=…`: the principals of the painters, in order.
+async fn named(asked: Query<After>) -> Result<impl IntoResponse, StatusCode> {
+    let from = asked.after.saturating_add(1);
+    let held = handling().range(&painters(), &(from..), PAINTERS);
+    let held = held.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let text = |principal: &[u8]| Principal::try_from_slice(principal).map(|named| named.to_text());
+    let named: Result<Vec<String>, _> = held.iter().map(|(_, bytes)| text(bytes)).collect();
+    let named = named.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(named)))
 }
 
 /// `/live`: a `WebSocket` that hears of each stroke. The node keeps the
@@ -142,13 +199,19 @@ fn main() -> Router {
         ],
         include_str!("../page/picture.js"),
     );
+    let signer = (
+        [(header::CONTENT_TYPE, "text/javascript")],
+        include_str!("../page/signer.js"),
+    );
     Router::new()
         .route(
             "/",
             get(|| async { Html(include_str!("../page/index.html")) }),
         )
         .route("/picture.js", get(move || async move { script }))
+        .route("/signer.js", get(|| async { signer }))
         .route("/picture", get(picture))
+        .route("/painters", get(named))
         .route("/strokes", post(strokes))
         .route("/live", post(live))
 }
