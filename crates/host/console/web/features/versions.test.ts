@@ -1,0 +1,106 @@
+import { expect, test } from "nsh/test";
+
+import type { App, Change, Code, Job, Publisher } from "./api";
+import { ago, authorOf, codeOf, commitUrl, listed, repositoriesOf, standing, versionsOf } from "./versions";
+
+const OPERATOR = { kind: "operator" } as const;
+
+const job = (more: Partial<Job> = {}): Job => ({
+  kind: "publisher",
+  id: "1",
+  service: "github",
+  issuer: "https://token.actions.githubusercontent.com",
+  repository: "7",
+  name: "octocat/shop",
+  code: { kind: "branch", name: "main" },
+  commit: "6dcb09b5",
+  run: "9",
+  ...more,
+});
+
+const publisher = (id: string, more: Partial<Publisher> = {}): Publisher => {
+  const { service, issuer, repository } = job();
+  return { id, service, issuer, repository, workflow: "deploy.yml", may: "live", code: null, bucket: null, ...more };
+};
+
+const change = (at: number, what: Change["change"], version: string, by: Change["by"] = OPERATOR): Change => ({
+  at,
+  change: what,
+  version,
+  by,
+});
+
+const app = (more: Partial<App> = {}): App => ({
+  live: null,
+  before: [],
+  tried: [],
+  publishers: [],
+  history: [],
+  ...more,
+});
+
+test("a version is told of by what first put it, not by who switched to it", () => {
+  const put = change(1, "live", "aa", job());
+  const shop = app({
+    live: "aa",
+    before: ["bb"],
+    tried: ["cc"],
+    history: [change(4, "switched", "aa"), change(3, "tried", "cc"), change(2, "live", "aa"), put],
+  });
+  expect(versionsOf(shop)).toEqual([
+    { id: "aa", standing: "live", put },
+    { id: "cc", standing: "candidate", put: change(3, "tried", "cc") },
+    // What put it is forgotten by now.
+    { id: "bb", standing: "previous", put: null },
+  ]);
+  expect(standing(shop).word).toBe("Live");
+  expect(versionsOf(app())).toEqual([]);
+  expect(standing(app()).word).toBe("No version");
+});
+
+test("a repository has the name that its last job told, and its number until then", () => {
+  const publishers = [publisher("1"), publisher("2", { repository: "8" }), publisher("3", { may: "pull" })];
+  const history = [
+    change(3, "live", "cc", job({ name: "octocat/renamed" })),
+    change(2, "live", "bb", job({ issuer: "https://gitlab.com", repository: "8", name: "other/shop" })),
+    change(1, "live", "aa", job()),
+  ];
+  const told = repositoriesOf(app({ publishers, history }));
+  expect(told.map(({ name }) => name)).toEqual(["octocat/renamed", "Repository 8"]);
+  expect(told.map((one) => one.publishers.map(({ id }) => id))).toEqual([["1", "3"], ["2"]]);
+});
+
+test("a commit is found where its repository is, unless that is not known", () => {
+  expect(commitUrl(job())).toBe("https://github.com/octocat/shop/commit/6dcb09b5");
+  const gitlab = { service: "gitlab", issuer: "https://git.example.com:8443" } as const;
+  expect(commitUrl(job({ ...gitlab, name: "a/b/c?d" }))).toBe("https://git.example.com:8443/a/b/c%3Fd/-/commit/6dcb09b5");
+  expect(commitUrl(job({ issuer: "https://git.example.com/_services/token" }))).toBeNull();
+  expect(commitUrl(job({ commit: "../.." }))).toBeNull();
+  expect(commitUrl(OPERATOR)).toBeNull();
+});
+
+test("who made a change, and from which code, is told in words", () => {
+  expect(authorOf(OPERATOR)).toBe("Operator");
+  expect(authorOf({ kind: "controller", principal: "xkbqi-2qaaa-aaaah" })).toBe("Controller xkbqi-2qaaa…");
+  expect(authorOf(job())).toBe("octocat/shop");
+  const words = (kind: Code["kind"], name: string | null) => codeOf({ kind, name });
+  expect(words("branch", "main")).toBe("Branch main");
+  expect(words("tag", "v1")).toBe("Tag v1");
+  expect(words("tag", null)).toBe("Any tag");
+  expect(words("environment", "shop")).toBe("Environment shop");
+  expect(words("pull", "12")).toBe("Pull request 12");
+  expect(words("merged", "main")).toBe("Merged into main");
+  expect(codeOf(null)).toBe("Pull requests");
+});
+
+test("the apps are in the order of their names, with their newest changes", () => {
+  const last = change(2, "live", "bb");
+  const all = listed({ "shop-pr-10": app(), "shop-pr-9": app(), mailer: app({ history: [last, change(1, "live", "aa")] }) });
+  expect(all.map(({ name }) => name)).toEqual(["mailer", "shop-pr-9", "shop-pr-10"]);
+  expect(all.map((one) => one.last)).toEqual([last, null, null]);
+});
+
+test("how long ago is told from a minute on", () => {
+  expect(ago(1000, 60_999)).toBe("Just now");
+  expect(ago(1000, 61_000)).toBe("1 minute ago");
+});
