@@ -14,6 +14,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use oleaph_bft::Height;
 use oleaph_bft::dag::Standing;
 use oleaph_http::Views;
 use oleaph_metrics::{Exposition, Label, Values};
@@ -37,6 +38,11 @@ const HEAD: usize = 8 << 10;
 const BEHIND: Values = Values::gauge(
     "oleaph_committee_member_behind",
     "1 while this node's member of a BFT shard catches up with the others.",
+);
+
+const HEIGHT: Values = Values::gauge(
+    "oleaph_committee_member_height",
+    "The last height of a BFT shard that this node's member applied.",
 );
 
 /// Where scrapers connect, when the node serves metrics.
@@ -136,7 +142,7 @@ async fn respond(store: &Store, beside: Beside<'_>, mut stream: TcpStream) -> io
                     beside
                         .committees
                         .iter()
-                        .map(|(shard, member)| (*shard, member.standing())),
+                        .map(|(shard, member)| (*shard, member.standing(), member.height())),
                 ),
                 beside.chunks.metrics(),
                 copies::metrics(store),
@@ -158,11 +164,13 @@ async fn respond(store: &Store, beside: Beside<'_>, mut stream: TcpStream) -> io
 
 /// The page that says how the member of each shard stands. One that is behind
 /// counts as one that failed: whoever stops members in turn waits for it.
-fn members(standings: impl IntoIterator<Item = (ShardId, Standing)>) -> String {
+fn members(standings: impl IntoIterator<Item = (ShardId, Standing, Height)>) -> String {
     let mut out = Exposition::default();
-    for (shard, standing) in standings {
+    for (shard, standing, height) in standings {
         let behind = u64::from(standing == Standing::Behind);
-        out.value(&BEHIND, &[Label::new("shard", &shard.get())], behind);
+        let labels = [Label::new("shard", &shard.get())];
+        out.value(&BEHIND, &labels, behind);
+        out.value(&HEIGHT, &labels, height.get());
     }
     out.into_text()
 }
@@ -186,16 +194,17 @@ async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>>
 mod tests {
     use tokio::io::{AsyncRead, AsyncReadExt as _};
 
-    use super::{HEAD, ShardId, Standing, members, read_head};
+    use super::{HEAD, Height, ShardId, Standing, members, read_head};
 
     #[test]
     fn a_member_that_is_behind_is_told_of() {
         let page = members([
-            (ShardId::new(40), Standing::Abreast),
-            (ShardId::new(41), Standing::Behind),
+            (ShardId::new(40), Standing::Abreast, Height::new(9)),
+            (ShardId::new(41), Standing::Behind, Height::new(5)),
         ]);
         assert!(page.contains("oleaph_committee_member_behind{shard=\"40\"} 0\n"));
         assert!(page.contains("oleaph_committee_member_behind{shard=\"41\"} 1\n"));
+        assert!(page.contains("oleaph_committee_member_height{shard=\"41\"} 5\n"));
     }
 
     /// What `read_head` takes from a client that sends `parts`, each read
