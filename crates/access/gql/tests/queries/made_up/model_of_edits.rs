@@ -67,6 +67,8 @@ pub(crate) enum Clause {
     Detach(At),
     Delete(At),
     Unlink,
+    /// The first node is the second one too, and has others for its edges.
+    Join(At, At),
     /// Only the rows in which the `x` of a node is less.
     Filter(At, i64),
 }
@@ -144,6 +146,7 @@ impl Display for Clause {
             Self::Detach(at) => write!(f, "DETACH DELETE {at}"),
             Self::Delete(at) => write!(f, "NODETACH DELETE {at}"),
             Self::Unlink => f.write_str("DELETE e"),
+            Self::Join(keep, other) => write!(f, "CALL merge_nodes({keep}, {other})"),
             Self::Filter(at, most) => write!(f, "FILTER {at}.x < {most}"),
         }
     }
@@ -226,6 +229,7 @@ impl Clause {
             | Self::Detach(at)
             | Self::Delete(at)
             | Self::Filter(at, _) => (vec![*at], false),
+            Self::Join(keep, other) => (vec![*keep, *other], false),
             Self::Unlink => (Vec::new(), false),
         }
     }
@@ -382,6 +386,7 @@ impl Model {
                     let _was = self.spot(spot)?.0.remove(label);
                 }
             }
+            Clause::Join(keep, other) => self.join(&rows, [*keep, *other])?,
             Clause::Filter(at, most) => {
                 let x = rows.iter().map(|row| self.x(row.at(*at)));
                 let x = x.collect::<Result<Vec<_>, _>>()?;
@@ -543,6 +548,54 @@ impl Model {
         for spot in gone.union(&detached) {
             self.spots[*spot] = None;
         }
+        Ok(())
+    }
+
+    /// Makes one node of all those that `rows` have together in these places.
+    fn join(&mut self, rows: &[Bound], places: [At; 2]) -> Result<(), Fault> {
+        let mut group: Vec<_> = (0..self.spots.len()).collect();
+        let mut leaving = BTreeSet::new();
+        for row in rows {
+            let ends = places.map(|at| row.at(at));
+            for spot in ends.into_iter().flatten() {
+                let _spot = self.spot(spot)?;
+            }
+            let [Some(keep), Some(other)] = ends else {
+                continue;
+            };
+            if keep != other {
+                let _new = leaving.insert(other);
+                let (into, from) = (group[keep], group[other]);
+                let others = group.iter_mut().filter(|of| **of == from);
+                others.for_each(|of| *of = into);
+            }
+        }
+        let mut into: Vec<_> = (0..self.spots.len()).collect();
+        for other in &leaving {
+            let kept = (0..group.len()).filter(|one| group[*one] == group[*other]);
+            let kept: Vec<_> = kept.filter(|one| !leaving.contains(one)).collect();
+            into[*other] = match kept[..] {
+                [] => return Err(Fault::NoneKept),
+                [keep] => keep,
+                _ => return Err(Fault::ManyKept),
+            };
+        }
+        for other in leaving {
+            let (labels, id, x) = self.spots[other].take().ok_or(Fault::Gone)?;
+            let keep = self.spot(into[other])?;
+            keep.0.extend(labels);
+            keep.1 = keep.1.or(id);
+            keep.2 = keep.2.or(x);
+        }
+        let mut moved = Vec::new();
+        for line in &mut self.lines {
+            let is_moved = |(from, _, to, _): &mut Line| into[*from] != *from || into[*to] != *to;
+            if let Some((from, label, to, x)) = line.take_if(is_moved) {
+                let (start, end) = (into[from], into[to]);
+                moved.extend((start != end || from == to).then_some((start, label, end, x)));
+            }
+        }
+        self.lines.extend(moved.into_iter().map(Some));
         Ok(())
     }
 

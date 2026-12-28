@@ -198,6 +198,10 @@ interface graph {
   /// Removes `node` with its labels, its properties and every edge at it, and
   /// what GQL keeps of them.
   remove-node: func(node: node) -> result<_, refusal>;
+  /// Makes `keep` and `other` one: `keep` gets the edges of `other`, its
+  /// labels, and what it has under properties that `keep` lacks, and `other`
+  /// is gone. An edge between the two goes too.
+  merge-nodes: func(keep: node, other: node) -> result<_, refusal>;
   /// Adds an edge from `a` to `b`, which carries `value` if any, alongside
   /// any there is already.
   add-edge: func(a: node, b: node, label: u16, value: option<value>) -> result<_, refusal>;

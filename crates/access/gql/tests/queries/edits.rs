@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use lara_graph::EdgeLabel;
 use oleaph_gql::{
-    Answer, Broken, Catalog, Edit, Fault, Named, Parsed, Refused, Sharing, Unfit, Value,
+    Answer, Broken, Catalog, Edit, Fault, Named, Outline, Parsed, Refused, Sharing, Unfit, Value,
 };
-use oleaph_graph::Refusal;
+use oleaph_graph::{
+    AnyProperty, Change, EdgeValue, EdgesBetween, Ends, PropertyOf, PropertyValue, Refusal,
+};
 
 use crate::graph::{Failed, Held};
 use crate::lookups::sought;
@@ -64,6 +67,37 @@ const EDITS: &[(&str, &str, &str, &str)] = &[
         "-",
         "MATCH (n:Robot) RETURN PROPERTY_EXISTS(n, name) AS is",
         "false",
+    ),
+    // Several nodes that become one.
+    (
+        "MATCH (a:Admin), (b {name: 'Bob'}) CALL merge_nodes(a, b) RETURN a.name, a.age",
+        "Ada, 31",
+        "MATCH (a:Person)-[e]->(b) RETURN e",
+        "KNOWS(Ada Cyd); KNOWS(Ada Cyd); KNOWS(Cyd Ada); KNOWS(Cyd Dan); LIVES(Ada Rome); \
+         LIVES(Ada Rome); LIVES(Cyd Oslo)",
+    ),
+    (
+        "INSERT (a:Robot {name: 'R1'})-[:MADE {on: 1}]->(b:Tool {name: 'R2', model: 7}), \
+         (b)-[:MADE {on: 2}]->(b), (b)-[:MADE {on: 3}]->(a), (b)-[:OWNS {on: 4}]->(:Tool {name: 'T'}) \
+         CALL merge_nodes(a, b)",
+        "",
+        "MATCH (a:Robot&Tool)-[e]->(b) RETURN a.name, a.model, b.name, e.on",
+        "R1, 7, R1, 2; R1, 7, T, 4",
+    ),
+    // Whichever pair comes first, one is left of all that are alike.
+    (
+        "INSERT (:Tool {no: 1, a: 1}), (:Tool {no: 2, b: 2}), (:Tool {no: 3, a: 3, b: 3, c: 3}) \
+         MATCH (n:Tool), (m:Tool) WHERE n.no < m.no CALL merge_nodes(n, m)",
+        "",
+        "MATCH (n:Tool) RETURN n.no, n.a, n.c",
+        "1, 1, 3",
+    ),
+    (
+        "MATCH (a:Admin) OPTIONAL MATCH (a)-[:OWNS]->(b) CALL merge_nodes(a, b) \
+         CALL merge_nodes(a, a) CALL merge_nodes(b, a) RETURN a.name",
+        "Ada",
+        "MATCH (n:Admin) RETURN n.name",
+        "Ada",
     ),
     // Other properties and labels.
     (
@@ -345,6 +379,30 @@ const FAILING: &[(&str, &str)] = &[
     ),
     ("MATCH (n:Admin) DETACH DELETE n RETURN n", "it was deleted"),
     (
+        "MATCH (a:Admin)-[:KNOWS]->(b) CALL merge_nodes(a, b) RETURN b.name",
+        "it was deleted",
+    ),
+    (
+        "MATCH (a:Admin)-[e:KNOWS]->(b) CALL merge_nodes(a, b) RETURN e",
+        "it was deleted",
+    ),
+    (
+        "MATCH (a:Admin)-[:KNOWS]->(b) DETACH DELETE b CALL merge_nodes(a, b)",
+        "it was deleted",
+    ),
+    (
+        "MATCH (a:Person), (b:Person) CALL merge_nodes(a, b)",
+        "merge_nodes keeps no node of a group that become one",
+    ),
+    (
+        "MATCH (a:Person), (b:City {name: 'Oslo'}) CALL merge_nodes(a, b)",
+        "merge_nodes keeps two nodes of a group that become one",
+    ),
+    (
+        "MATCH (a)-[e:LIVES]->(b) CALL merge_nodes(a, e)",
+        "merge_nodes wants two nodes",
+    ),
+    (
         "MATCH (n:Admin) DETACH DELETE n SET n.age = 1",
         "it was deleted",
     ),
@@ -562,6 +620,11 @@ fn a_text_may_be_a_whole_transaction() {
     let is = |text: &str| Parsed::gql(text).map(|parsed| parsed.is_edit());
     for (text, is_edit) in [
         ("START TRANSACTION INSERT (:Robot) COMMIT", true),
+        ("MATCH (a), (b) CALL merge_nodes(a, b)", true),
+        (
+            "MATCH (a), (b) CALL uuidv7() YIELD value RETURN value",
+            false,
+        ),
         ("START TRANSACTION READ WRITE INSERT (:Robot) COMMIT", true),
         (
             "START TRANSACTION READ ONLY MATCH (n) RETURN n COMMIT",
@@ -572,6 +635,7 @@ fn a_text_may_be_a_whole_transaction() {
     }
     for text in [
         "START TRANSACTION READ ONLY INSERT (:Robot) COMMIT",
+        "START TRANSACTION READ ONLY MATCH (a), (b) CALL merge_nodes(a, b) COMMIT",
         "START TRANSACTION INSERT (:Robot) ROLLBACK",
         "START TRANSACTION INSERT (:Robot)",
         "COMMIT",
@@ -742,6 +806,134 @@ fn edges_that_have_properties_are_edited() {
         }
         assert_eq!(held.revisions(), records, "{text}");
     }
+}
+
+/// What no query sees goes along with what it does see, however a shard is told
+/// of it: what edges carry under labels that a program numbered, and its
+/// properties of nodes.
+#[test]
+fn what_only_a_program_knows_of_goes_along() {
+    let (mut held, _known) = people();
+    let [ada, bob, cyd, dan] = held.nodes()[..4] else {
+        panic!("there are four people")
+    };
+    let sent = EdgeLabel::new(3);
+    let days = |days: u32| EdgeValue::of(&days).unwrap();
+    for (from, to, value) in [
+        (bob, dan, 9),
+        (bob, dan, 5),
+        (bob, dan, 5),
+        (dan, bob, 7),
+        (cyd, bob, 3),
+        (cyd, cyd, 1),
+        (ada, dan, 4),
+    ] {
+        let (ends, value) = (Ends::new(from, sent, to), days(value));
+        held.number(&Change::AddEdgeWithValue { ends, value });
+    }
+    let [size, height] = [1, 2].map(AnyProperty::new);
+    for (vertex, property, value) in [
+        (ada, size, 1),
+        (bob, size, 2),
+        (bob, height, 3),
+        (cyd, height, 4),
+    ] {
+        let value = PropertyValue::of(&value).unwrap();
+        held.number(&Change::SetProperty {
+            vertex,
+            property,
+            value,
+        });
+    }
+
+    let nothing = BTreeMap::new();
+    let one = "MATCH (a:Admin), (b {name: 'Bob'}) CALL merge_nodes(a, b)";
+    let changes = held.clone().edit(one, &nothing).unwrap().1;
+    let told = held.told(&Outline::merging([ada, bob])).unwrap();
+    assert_eq!(
+        told, changes,
+        "one after the other is all that is to be told"
+    );
+
+    // The second of them moves what the first one moved, and has not told the
+    // graph of yet; and one that is new gets what is moved to it.
+    for text in [
+        "MATCH (a:Admin), (b {name: 'Bob'}), (c {name: 'Cyd'}) \
+         CALL merge_nodes(b, c) CALL merge_nodes(a, b)",
+        "MATCH (a:Admin) INSERT (n:Robot) CALL merge_nodes(n, a)",
+    ] {
+        let (_answer, _changes) = held.edit(text, &nothing).unwrap();
+        let robots = held.gql("MATCH (n:Admin) RETURN ELEMENT_ID(n)", &nothing);
+        let [Value::Uint64(keep)] = robots.unwrap().rows()[0][..] else {
+            panic!("{text}: it has an id")
+        };
+        let keep = held.nodes().iter().find(|node| node.to_bits() == keep);
+        let keep = *keep.unwrap();
+        let carried = |from, to| {
+            let between = held.numbered(EdgesBetween::new(Ends::new(from, sent, to)));
+            between.into_iter().flatten().collect::<Vec<_>>()
+        };
+        assert_eq!(carried(keep, dan), [4, 5, 5, 9].map(days), "{text}");
+        assert_eq!(carried(dan, keep), [days(7)], "{text}");
+        assert_eq!(carried(keep, keep), [days(1)], "{text}");
+        let value = |property| held.numbered(PropertyOf::new(keep, property));
+        assert_eq!(value(size), PropertyValue::of(&1).ok(), "{text}");
+        assert_eq!(value(height), PropertyValue::of(&3).ok(), "{text}");
+    }
+}
+
+/// Each of two alike edges carries what is its own, whichever of them goes along
+/// first.
+#[test]
+fn an_edge_goes_along_before_its_node_does() {
+    let (mut held, _known) = people();
+    let [ada, bob, _, dan] = held.nodes()[..4] else {
+        panic!("there are four people")
+    };
+    let sent = EdgeLabel::new(3);
+    held.call(3, &Named::EdgeLabel("SENT".parse().unwrap()));
+    let days = |days: u32| EdgeValue::of(&days).unwrap();
+    for value in [9, 5].map(days) {
+        let ends = Ends::new(bob, sent, dan);
+        held.number(&Change::AddEdgeWithValue { ends, value });
+    }
+    let one = "MATCH (a:Admin), (b {name: 'Bob'})-[e:SENT]->() LIMIT 1 CALL merge_nodes(a, b, e)";
+    let all = format!("{one} CALL merge_nodes(a, b)");
+    let apart = [(ada, vec![5]), (bob, vec![9])];
+    for (text, left) in [(one, &apart[..]), (&all, &[(ada, vec![5, 9])])] {
+        let mut held = held.clone();
+        let (_answer, _changes) = held.edit(text, &BTreeMap::new()).unwrap();
+        for (from, carried) in left {
+            let between = held.numbered(EdgesBetween::new(Ends::new(*from, sent, dan)));
+            let wanted: Vec<_> = carried.iter().copied().map(days).collect();
+            let found: Vec<_> = between.into_iter().flatten().collect();
+            assert_eq!(found, wanted, "{text}");
+        }
+    }
+}
+
+/// A property that a program numbered is all that is told of its node.
+#[test]
+fn a_property_goes_along_to_a_node_that_is_there() {
+    let (mut held, _known) = people();
+    let nothing = BTreeMap::new();
+    let two = held.edit("INSERT (:Robot), (:Robot)", &nothing).unwrap().1;
+    assert_eq!(two.added.len(), 2);
+    let [.., keep, other] = held.nodes()[..] else {
+        panic!("there are two robots")
+    };
+    held.number(&Change::SetProperty {
+        vertex: other,
+        property: AnyProperty::new(1),
+        value: PropertyValue::of(&1).unwrap(),
+    });
+    let merged = Outline::merging([keep, other]);
+    let changes = held.told(&merged).unwrap();
+    let outline = Outline::of(&changes);
+    assert_eq!(held.told(&outline).unwrap(), changes);
+    held.number(&Change::RemoveNode(keep));
+    let told = held.told(&outline);
+    assert!(matches!(told, Err(Broken::Fault(Fault::Gone))));
 }
 
 /// The first properties of an edge make it another, whose old one goes with

@@ -91,9 +91,8 @@ impl<'c> Settled<'c> {
                 Carrying::Number => None,
             };
             let edge = packed.or_else(|| linked.numbered(between, drawn.next()?));
-            let [from, to] = between;
             Link {
-                edge: edge.unwrap_or_else(|| Bond::Bare(Ends::new(from, ends.label(), to))),
+                edge: edge.unwrap_or_else(|| linked.alone(between)),
                 record: &linked.record,
                 gained: &linked.gained,
             }
@@ -336,6 +335,7 @@ mod tests {
                 ends: Ends::new(vertex(3), EdgeLabel::new(2), vertex(9)),
                 record: Record::default(),
                 packed: None,
+                valued: None,
                 gained: Vec::new(),
             }],
             ..Changes::default()
@@ -355,6 +355,7 @@ mod tests {
             ends: Ends::new(from, EdgeLabel::new(0x8000), to),
             record: Record::default(),
             packed: Some(value),
+            valued: None,
             gained: Vec::new(),
         });
         let changes = Changes {

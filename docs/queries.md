@@ -61,6 +61,28 @@ RETURN p, path_length(p)
   `[e:KNOWS WHERE e.since > 2020]`, is not supported.
 - Name both ends where you can. Oleaph then searches from both, and reads far fewer nodes.
 
+## Making two nodes one
+
+`merge_nodes(keep, other)` makes one node of two. Say Alice signed up twice, and the second time
+as Al:
+
+```text
+MATCH (a:Person {name: 'Alice'}), (b:Person {name: 'Al'})
+CALL merge_nodes(a, b)
+```
+
+- Everyone who knew Al knows Alice now. She has the labels of both nodes, and the properties of Al
+  that she lacked: where both have one, hers stays. Al is deleted.
+- An edge between the two is deleted too, since it would lead from Alice to herself. Two edges to
+  the same friend both stay.
+- Several rows may name the same node. If Alice has three accounts, match her with each of the
+  other two. A group in which no node, or more than one, is to be kept is an error, and nothing
+  changes.
+- A statement moves up to 16,384 edges. `mergeNodes` of the clients (`merge_nodes` in Python and
+  Rust) moves those of a larger node too, some at a time.
+- Someone with [permissions](#permissions) moves what they can see. As with `DETACH DELETE`, the
+  edges and properties hidden from them are deleted with the other node.
+
 ## Tables and labels
 
 In SQL the columns of a node label are its properties. An edge label also has `id`, `src` and

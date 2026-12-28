@@ -102,6 +102,20 @@ export function removeNode(id: NodeId): boolean {
 }
 
 /**
+ * Makes two nodes one, returning whether there were both. `keep` gets the edges
+ * of `other`, its labels, and the properties that `keep` lacks; `other` is gone
+ * then. An edge between the two goes too. A node of more than 16,384 edges is
+ * not moved within a call, and is refused.
+ *
+ * ```ts
+ * db.graph.mergeNodes(alice, aliceAgain); // one person signed up twice
+ * ```
+ */
+export function mergeNodes(keep: NodeId, other: NodeId): boolean {
+  return answered(asks.mergeNodes(keep, other));
+}
+
+/**
  * Gives the node `id` each of `properties`, in place of any value it had:
  * `null` takes the property away. Its other properties stay.
  */

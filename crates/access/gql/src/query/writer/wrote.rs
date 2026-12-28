@@ -135,6 +135,7 @@ impl Wrote {
                 edge,
                 record,
                 presets,
+                ..
             } => {
                 let made = Touched::made(BTreeSet::new(), (record, presets));
                 let _none = all.insert(Owner::Edge(*edge), made);

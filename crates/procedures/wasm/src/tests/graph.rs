@@ -183,6 +183,17 @@ fn many_nodes_are_read_at_once() {
     assert_eq!(each(12, &[]), "[]");
 }
 
+#[test]
+fn a_procedure_makes_one_node_of_two() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    let mut merge = |version| text(&apply(&mut state, version, call("merge", &[], &[&a, &b])));
+    // The edge of one with itself is there still, and none that was between
+    // the two is.
+    assert_eq!(merge(2), "(true, true, Some(1), true)");
+    assert_eq!(merge(3), "refused: missing", "it is gone");
+}
+
 /// The shortest path is found along the edges only.
 #[test]
 fn a_procedure_finds_how_far_nodes_are_apart() {

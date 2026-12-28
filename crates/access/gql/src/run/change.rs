@@ -8,6 +8,7 @@ pub(crate) mod adapt;
 pub(super) mod conform;
 pub(super) mod draw;
 pub(crate) mod fill;
+mod join;
 mod meet;
 pub(crate) mod outline;
 pub(super) mod refer;
@@ -103,6 +104,15 @@ pub(super) async fn change<G: Graph>(
         Change::Delete(all) => {
             let doomed = Doomed::of(known.facts(), all, &rows)?;
             doomed.delete(known).await?;
+            Ok(rows)
+        }
+        Change::Join(places, None) => {
+            let pairs = join::pairs(known.facts(), *places, &rows)?;
+            join::join(known, pairs.into_iter()).await?;
+            Ok(rows)
+        }
+        Change::Join(places, Some(edge)) => {
+            join::carry(known, *places, *edge, &rows).await?;
             Ok(rows)
         }
     }
@@ -348,6 +358,7 @@ async fn add_edges<G: Graph>(
                 edge,
                 record: noted,
                 presets,
+                value: None,
             });
         }
         row.put(slot, Element::Edge(edge));
@@ -533,6 +544,27 @@ async fn assign_all<G: Graph>(
 }
 
 impl Rewriting {
+    /// Has `vertex` get the labels of `others`, and those of their properties
+    /// that it lacks. Of several that have one, the first says what it is.
+    fn inheriting(
+        sight: &Sight<'_>,
+        vertex: GlobalVertexId,
+        others: &[GlobalVertexId],
+    ) -> Result<Self, Fault> {
+        let mut all = Self::default();
+        for other in others {
+            all.given.extend(sight.labels(*other)?);
+            for (property, value) in sight.properties(Owner::Node(*other))? {
+                let held = all.properties.entry(property);
+                let _first = held.or_insert_with(|| Some(value.to_vec()));
+            }
+        }
+        for (property, _) in sight.properties(Owner::Node(vertex))? {
+            let _other = all.properties.remove(&property);
+        }
+        Ok(all)
+    }
+
     /// Adds what `rewrite` writes for `row`.
     fn add(&mut self, sight: &Sight<'_>, rewrite: &Rewrite, row: &Row) -> Result<(), Fault> {
         match rewrite {

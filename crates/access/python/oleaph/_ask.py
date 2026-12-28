@@ -49,6 +49,7 @@ class _Tag(IntEnum):
     FOLLOW = 13
     SQL = 14
     SHORTEST = 15
+    MERGE_NODES = 16
 
 
 def _asking(tag: _Tag, *parts: bytes) -> bytes:
@@ -103,6 +104,11 @@ def add_node(
 def remove_node(id: NodeId) -> bytes:
     """Removes a node: how many are ``removed``."""
     return _asking(_Tag.REMOVE_NODE, NODE.pack(id))
+
+
+def merge_nodes(keep: NodeId, other: NodeId) -> bytes:
+    """Makes two nodes one: 1 is ``merged`` if there were both."""
+    return _asking(_Tag.MERGE_NODES, NODE.pack(keep), NODE.pack(other))
 
 
 def add_edge(from_: NodeId, to: NodeId, label: str, properties: Properties) -> bytes:

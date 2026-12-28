@@ -78,6 +78,15 @@ pub enum Fault {
     /// What is neither a vertex nor an edge.
     #[error("only a node or an edge can be deleted")]
     NotDeleted,
+    /// What is no vertex, to be made one with another, or no edge of theirs.
+    #[error("merge_nodes wants two nodes")]
+    NotJoined,
+    /// Several vertices to be made one, two of which are to be kept.
+    #[error("merge_nodes keeps two nodes of a group that become one")]
+    ManyKept,
+    /// Several vertices to be made one, none of which is to be kept.
+    #[error("merge_nodes keeps no node of a group that become one")]
+    NoneKept,
     /// A property that is a part of the graph, or too large.
     #[error("a property cannot keep this value")]
     NotKept,

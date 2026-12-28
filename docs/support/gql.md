@@ -138,6 +138,7 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `DELETE` of edges, and of nodes with `DETACH` | yes | `MATCH (a)-[k:KNOWS]->(b) DELETE k` `MATCH (n:Person {name: 'Cy'}) DETACH DELETE n` |
 | `ON CONFLICT` | yes | `INSERT (n:Person {name: 'Ada'}) ON CONFLICT DO NOTHING` |
 | `MERGE` | yes | `MERGE (n:Person {name: 'Ada'}) RETURN n.name` |
+| [Making two nodes one](../queries.md#making-two-nodes-one) with `merge_nodes` | yes | `MATCH (a {name: 'Ada'}), (b {name: 'Bo'}) CALL merge_nodes(a, b)` |
 | `CREATE`, as in Cypher | no | `CREATE (n:Person {name: 'Di'})` |
 
 ## Definitions and sessions

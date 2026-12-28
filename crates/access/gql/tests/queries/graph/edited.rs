@@ -195,7 +195,7 @@ fn in_turn(changes: &Changes) -> Changes {
         let ends = linked.ends;
         linked.ends = Ends::new(numbered(ends.from()), ends.label(), numbered(ends.to()));
     }
-    let added = |linked: &Linked| (linked.ends, linked.record.to_bytes());
+    let added = |linked: &Linked| (linked.ends, linked.record.to_bytes(), linked.valued);
     changes.linked.sort_by_key(added);
     let number = |unlinked: &Unlinked| unlinked.edge.numbered().map(|edge| edge.number);
     let gone = |unlinked: &Unlinked| (unlinked.edge.ends(), number(unlinked));

@@ -70,6 +70,9 @@ await graph.traverse([alice], [Step("FOLLOWS"), Step("FOLLOWS")])
 # Through whom Alice reaches Bob: a Path of nodes and edges, or None.
 await graph.shortest_path(alice, bob, "FOLLOWS")
 
+# One person signed up twice: Alice gets the edges of the other node, which goes.
+await graph.merge_nodes(alice, alice_again)
+
 # Reads that agree with each other.
 now = graph.snapshot()
 await now.get_node(alice), await now.degree(alice)

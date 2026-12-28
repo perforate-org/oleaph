@@ -124,6 +124,17 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.equal(await graph.hasEdge(alice, bob, "KNOWS"), false);
     assert.equal(await graph.removeEdges(alice, bob, "FOLLOWS"), 2);
     assert.equal(await graph.removeEdges(alice, bob, "FOLLOWS"), 0);
+    const again = await graph.addNode({ labels: ["Twin"], properties: { nick: "Al", nth: 9 } });
+    await graph.addEdge(carol, again, "KNOWS", { since: 3 });
+    assert.equal(await graph.mergeNodes(alice, again), true);
+    assert.equal(await graph.mergeNodes(alice, again), false);
+    const merged = await graph.getNode(alice);
+    assert.equal(merged?.properties.nick, "Al");
+    assert.equal(merged?.properties.nth, 0n);
+    const known = await graph.edges(alice, { label: "KNOWS", direction: "in" });
+    const told = known.toSorted((a, b) => since(a) - since(b));
+    assert.deepEqual(told.map(({ from }) => from), [carol, carol]);
+    assert.deepEqual(told.map(({ properties }) => properties), [{}, { since: 3n }]);
     assert.equal(await graph.removeNode(carol), true);
     assert.deepEqual(await graph.neighbors(alice, { direction: "both" }), []);
     assert.deepEqual(await graph.neighbors(carol), []);

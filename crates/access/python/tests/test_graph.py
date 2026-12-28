@@ -96,6 +96,18 @@ async def test_edges_lead_where_they_were_added(node: Node, name: str) -> None:
         assert not await graph.has_edge(alice, bob, "KNOWS")
         assert await graph.remove_edges(alice, bob, "FOLLOWS") == 2
         assert await graph.remove_edges(alice, bob, "FOLLOWS") == 0
+        again = await graph.add_node(["Twin"], {"nick": "Al", "nth": 9})
+        await graph.add_edge(carol, again, "KNOWS", {"since": 3})
+        assert await graph.merge_nodes(alice, again)
+        assert not await graph.merge_nodes(alice, again)
+        merged = await graph.get_node(alice)
+        assert merged is not None
+        assert merged.properties["nick"] == "Al"
+        assert merged.properties["nth"] == 0
+        known = await graph.edges(alice, "KNOWS", direction="in")
+        known.sort(key=lambda edge: edge.properties.get("since", 0))
+        assert [edge.from_ for edge in known] == [carol, carol]
+        assert [edge.properties for edge in known] == [{}, {"since": 3}]
         assert await graph.remove_node(carol)
         assert await graph.neighbors(alice, direction="both") == []
         assert await graph.neighbors(carol) == []

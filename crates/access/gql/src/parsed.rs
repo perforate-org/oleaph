@@ -447,7 +447,7 @@ impl Body {
     /// Whether it changes the graph.
     fn is_edit(&self) -> bool {
         match self {
-            Self::Planned(gql) => gql.plan.has_dml(),
+            Self::Planned(gql) => gql.plan.has_dml() || gql.plan.ops().iter().any(lower::changes),
             Self::Keyed(..) => true,
             Self::Sql(sql) => sql.parsed.effect() == Effect::Writes,
         }

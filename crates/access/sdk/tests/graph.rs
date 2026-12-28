@@ -313,6 +313,21 @@ async fn removals(graph: Graph<'_, Cluster>, [alice, bob, carol]: [NodeId; 3]) {
     assert_eq!(seen.degree(carol, MET, out).await.unwrap(), 3, "then");
     assert_eq!(seen.property(dave, AGE).await.unwrap(), Some(40), "then");
 
+    let twin = graph.add_node_near(&[alice], &[ADMIN]).await.unwrap();
+    graph.set_property(twin, AGE, 50).await.unwrap();
+    graph.add_edge(twin, carol, MET).await.unwrap();
+    let frank = graph.add_node_near(&[carol], &[PERSON]).await.unwrap();
+    graph.merge_nodes(frank, twin).await.unwrap();
+    assert!(missing(&graph.merge_nodes(frank, twin).await), "it is gone");
+    assert!(missing(&graph.merge_nodes(twin, frank).await), "either way");
+    let linked = graph.neighbors(frank, MET).await.unwrap();
+    assert_eq!(linked, [carol], "the edge of the other");
+    let labels = graph.node_labels(frank).await.unwrap();
+    assert_eq!(labels, [PERSON, ADMIN], "of both");
+    let age = graph.property(frank, AGE).await.unwrap();
+    assert_eq!(age, Some(50), "of the other");
+    graph.remove_node(frank).await.unwrap();
+
     let erin = graph.add_node_near(&[carol], &[]).await.unwrap();
     graph.add_edge(erin, carol, MET).await.unwrap();
     graph.remove_node(erin).await.unwrap();

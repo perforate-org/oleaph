@@ -235,6 +235,15 @@ impl graph::Host for Host {
         .await
     }
 
+    async fn merge_nodes(&mut self, keep: u64, other: u64) -> Result<(), Refusal> {
+        let outline = Outline::merging([vertex(keep)?, vertex(other)?]);
+        on(self.mailbox(), move |session, call| {
+            let changed = edit::change(session, call, (&outline, 0))?;
+            Ok(changed.map(|_none| ()))
+        })
+        .await
+    }
+
     async fn add_edge(
         &mut self,
         a: u64,

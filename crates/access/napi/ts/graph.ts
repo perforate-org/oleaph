@@ -139,6 +139,24 @@ export class Graph extends GraphReads {
   }
 
   /**
+   * Makes two nodes one, returning whether there were both. `keep` gets the
+   * edges of `other`, its labels, and the properties that `keep` lacks; `other`
+   * is gone then. An edge between the two goes too.
+   *
+   * ```ts
+   * // One person signed up twice.
+   * await graph.mergeNodes(alice, aliceAgain);
+   * ```
+   *
+   * All of it is done at once, but for a node of more than 16,384 edges, some
+   * of which are moved first: others may find it with the rest, and if the call
+   * fails part way another one goes on from there.
+   */
+  mergeNodes(keep: NodeId, other: NodeId): Promise<boolean> {
+    return this.ask(asks.mergeNodes(keep, other));
+  }
+
+  /**
    * Gives the node `id` each of `properties`, in place of any value it had:
    * `null` takes the property away. Its other properties stay.
    */
