@@ -7,6 +7,7 @@
 mod access;
 mod beside;
 pub(crate) mod change;
+mod closing;
 pub(crate) mod column;
 mod early;
 pub(crate) mod expr;
@@ -21,7 +22,7 @@ pub(crate) mod window;
 
 use std::collections::BTreeSet;
 
-use lara_graph::{EdgeLabel, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
 
 use self::change::{Change, Drawing, Merge};
@@ -153,6 +154,27 @@ pub(crate) enum Along {
     Neither,
 }
 
+impl Along {
+    /// The sides of a vertex that the edges are on.
+    pub(crate) const fn directions(self) -> &'static [Direction] {
+        match self {
+            Self::Out => &[Direction::Outgoing],
+            Self::In => &[Direction::Incoming],
+            Self::Either => &[Direction::Outgoing, Direction::Incoming],
+            Self::Neither => &[],
+        }
+    }
+
+    /// The way to take the same edges from their other ends.
+    pub(crate) const fn back(self) -> Self {
+        match self {
+            Self::Out => Self::In,
+            Self::In => Self::Out,
+            Self::Either | Self::Neither => self,
+        }
+    }
+}
+
 /// Which edges a hop takes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Taken {
@@ -225,6 +247,20 @@ pub(crate) struct Hop {
     pub taken: Taken,
     /// How far.
     pub reach: Reach,
+    /// The edges that later hops want between the vertex it comes to and
+    /// others. It may leave out one that has them not.
+    pub closing: Vec<Closing>,
+}
+
+/// An edge that a hop wants between two vertices, as one of them has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Closing {
+    /// The place of that vertex. It may hold nothing yet.
+    pub with: Slot,
+    /// Which way it is taken from there.
+    pub along: Along,
+    /// Its label.
+    pub label: EdgeLabel,
 }
 
 /// A look into an index, for what has such values there. It may find a few

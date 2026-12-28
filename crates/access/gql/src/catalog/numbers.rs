@@ -110,6 +110,14 @@ pub(crate) const fn as_named(label: EdgeLabel) -> EdgeLabel {
     }
 }
 
+/// The labels that the graph has the edges of `label` under, whatever they
+/// carry.
+pub(crate) fn held_under(label: EdgeLabel) -> impl Iterator<Item = EdgeLabel> {
+    let given = Form::ALL.map(|form| form.label(label));
+    let of_program = Form::of(label).is_none().then_some(label);
+    given.into_iter().chain([of_program]).flatten()
+}
+
 /// Names of one kind, each with a number of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Numbers {

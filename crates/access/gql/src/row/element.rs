@@ -75,6 +75,15 @@ impl Edge {
         self.to
     }
 
+    /// The end of it that `vertex`, one of the two, is not, unless it is a loop.
+    pub(crate) fn other(self, vertex: GlobalVertexId) -> GlobalVertexId {
+        if self.from == vertex {
+            self.to
+        } else {
+            self.from
+        }
+    }
+
     /// Its label, as queries know it.
     pub(crate) const fn label(self) -> EdgeLabel {
         as_named(self.label)

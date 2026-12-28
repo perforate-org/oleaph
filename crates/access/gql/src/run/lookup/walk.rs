@@ -15,6 +15,7 @@ use crate::run::facts::Facts;
 use crate::run::facts::changed::is_nowhere;
 use crate::run::graph::{Graph, Page};
 use crate::run::known::Known;
+use crate::run::lookup::closing::Closed;
 use crate::run::{Broken, within_bounds};
 
 /// A walk that a row takes.
@@ -83,21 +84,26 @@ async fn onward<G: Graph>(
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let from = starts.iter().map(|(_, start)| *start).collect();
     let edges = facts.edges(graph, &from, hop.along, &hop.taken).await?;
+    let places = |start| edges.get(start).map_or(0, Vec::len);
+    let led = starts.iter().map(|(row, start)| (*row, places(start)));
+    let closed = Closed::of((graph, facts), hop, led).await?;
     let mut found = Vec::new();
     for (row, start) in starts {
+        let ends = closed.from(row);
         let edges = edges.get(&start).into_iter().flatten();
-        found.extend(edges.filter_map(|edge| gone(hop, row, (start, *edge))));
+        let edges = edges.filter_map(|edge| Some((*edge, end(hop.along, start, *edge)?)));
+        let edges = edges.filter(|(_, end)| ends.have(*end));
+        found.extend(edges.filter_map(|edge| landed(hop, row, edge)));
         found = within_bounds(found)?;
     }
     Ok(found)
 }
 
-/// `row` once `hop` took `edge` from `start`, a vertex it sets out from;
-/// `None` when it does not take it from there or the row wants another.
-fn gone(hop: &Hop, row: &Row, (start, edge): (GlobalVertexId, Edge)) -> Option<Row> {
-    let mut ways = ways(hop.along, edge);
-    let (_, end) = ways.find(|(from, _)| *from == start)?;
-    landed(hop, row, (edge, end))
+/// The vertex that `edge` leads to from `start` along `along`; `None` when it
+/// does not lead from there.
+fn end(along: Along, start: GlobalVertexId, edge: Edge) -> Option<GlobalVertexId> {
+    let mut ways = ways(along, edge);
+    ways.find(|(from, _)| *from == start).map(|(_, end)| end)
 }
 
 /// The ways to take `edge` along `along`: the vertex that each sets out from
@@ -149,7 +155,10 @@ async fn across<G: Graph>(
     let mut found = Vec::new();
     for (row, ends) in aims {
         let edges = edges.get(&ends).into_iter().flatten();
-        found.extend(edges.filter_map(|edge| gone(hop, row, (ends.from(), *edge))));
+        found.extend(edges.filter_map(|edge| {
+            let end = end(hop.along, ends.from(), *edge)?;
+            landed(hop, row, (*edge, end))
+        }));
         found = within_bounds(found)?;
     }
     Ok(found)

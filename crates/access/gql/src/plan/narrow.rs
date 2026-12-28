@@ -172,6 +172,7 @@ mod tests {
             along: Along::Out,
             taken: Taken::None,
             reach,
+            closing: Vec::new(),
         })
     }
 
