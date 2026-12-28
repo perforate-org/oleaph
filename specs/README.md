@@ -67,6 +67,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`letters`](letters/README.md) | Is that still true between `bft` shards, when whoever carries the message lies? |
 | [`publish`](publish/README.md) | Can a CI job put a new version of an app without keeping a key? |
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
+| [`disuse`](disuse/README.md) | When can the body of an old version of an app be deleted? |
 
 ### Files
 
