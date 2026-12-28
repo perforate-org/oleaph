@@ -18,7 +18,7 @@ use leaph_gql::ast::Expr;
 use leaph_gql::postgres::CatalogFunction;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{
-    EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
+    Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
 };
 
 use self::beside::Beside;
@@ -790,6 +790,33 @@ impl Facts {
         Ok(told_apart(&bare(graph, sides.collect()).await?))
     }
 
+    /// How many edges `hop` takes from each of `vertices`, by their label and
+    /// one way, of a graph that nothing changes.
+    pub(super) async fn degrees<G: Graph>(
+        graph: &G,
+        vertices: &BTreeSet<GlobalVertexId>,
+        hop: &Hop,
+    ) -> Result<BTreeMap<GlobalVertexId, u64>, Broken<G::Error>> {
+        let Taken::Of(label) = hop.taken else {
+            return Ok(BTreeMap::new());
+        };
+        let vertices: Vec<_> = vertices.iter().copied().collect();
+        let numbers = std::iter::once(label).chain(carrying(label));
+        let sides = numbers.flat_map(|number| sides(&vertices, ways(hop.along), number));
+        let sides: Vec<_> = sides.collect();
+        let asks: Vec<_> = sides
+            .iter()
+            .map(|side| Degree::new(neighbors(side)))
+            .collect();
+        let found = graph.read(&asks).await.map_err(Broken::Unread)?;
+        let mut degrees = BTreeMap::new();
+        for ((vertex, ..), degree) in sides.into_iter().zip(found) {
+            let sum: &mut u64 = degrees.entry(vertex).or_default();
+            *sum = sum.saturating_add(degree?.into());
+        }
+        Ok(degrees)
+    }
+
     /// The edges between each two that `all` say, by their label, whatever
     /// they have for properties.
     pub(super) async fn between<G: Graph>(
@@ -929,6 +956,26 @@ type Hops = Vec<(GlobalVertexId, Edge)>;
 /// A vertex, and the edges of one number that a hop takes from it one way.
 type Side = (GlobalVertexId, Way, EdgeLabel);
 
+/// What to read for the edges that lead from `side`, or to it.
+const fn neighbors((vertex, way, label): &Side) -> Neighbors {
+    Neighbors::new(*vertex, *label, way.direction())
+}
+
+/// The edges of one `number` at each of `vertices` in `ways`: one way after the
+/// other, as a graph reads many vertices one way faster together.
+fn sides(vertices: &[GlobalVertexId], ways: &[Way], number: EdgeLabel) -> Vec<Side> {
+    let sides = ways
+        .iter()
+        .flat_map(|way| vertices.iter().map(move |vertex| (*vertex, *way, number)));
+    sides.collect()
+}
+
+/// The numbers of the edges of `label` that carry something.
+fn carrying(label: EdgeLabel) -> impl Iterator<Item = EdgeLabel> {
+    let forms = [Form::Numbered, Form::Packed].into_iter();
+    forms.filter_map(move |form| form.label(label))
+}
+
 /// The edges of `graph` that a hop takes from each of `vertices` in `ways`,
 /// of those `taken`.
 async fn read<G: Graph>(
@@ -940,17 +987,8 @@ async fn read<G: Graph>(
     let (bare, with) = match taken {
         Taken::None => (Hops::new(), Hops::new()),
         Taken::Of(label) => {
-            let all = |number: EdgeLabel| -> Vec<Side> {
-                // One way after the other, as a graph reads many vertices one
-                // way faster together.
-                let sides = ways
-                    .iter()
-                    .flat_map(|way| vertices.iter().map(move |vertex| (*vertex, *way, number)));
-                sides.collect()
-            };
-            let with = [Form::Numbered, Form::Packed];
-            let with = with.iter().filter_map(|form| form.label(*label));
-            let with = with.flat_map(all).collect();
+            let all = |number| sides(vertices, ways, number);
+            let with = carrying(*label).flat_map(all).collect();
             try_join(bare(graph, all(*label)), numbered(graph, with)).await?
         }
         Taken::Fitting(_) => {
@@ -997,10 +1035,7 @@ async fn incident<G: Graph>(
 /// The edges of `graph` at `sides`, whose numbers are of edges that carry
 /// nothing: each the first of those alike.
 async fn bare<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<G::Error>> {
-    let asks: Vec<_> = sides
-        .iter()
-        .map(|(vertex, way, label)| Neighbors::new(*vertex, *label, way.direction()))
-        .collect();
+    let asks: Vec<_> = sides.iter().map(neighbors).collect();
     let found = graph.read(&asks).await.map_err(Broken::Unread)?;
     let mut edges = Hops::new();
     for ((vertex, way, label), others) in sides.into_iter().zip(found) {
@@ -1016,8 +1051,7 @@ async fn bare<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<G::E
 async fn numbered<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<G::Error>> {
     let asks: Vec<_> = sides
         .iter()
-        .map(|(vertex, way, label)| Neighbors::new(*vertex, *label, way.direction()))
-        .map(EdgesDirected::new)
+        .map(|side| EdgesDirected::new(neighbors(side)))
         .collect();
     let found = graph.read(&asks).await.map_err(Broken::Unread)?;
     let mut edges = Hops::new();

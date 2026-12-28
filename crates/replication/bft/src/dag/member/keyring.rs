@@ -585,6 +585,10 @@ mod tests {
         ring.enter(Epoch::new(epoch), Some(&seat)).unwrap()
     }
 
+    //= docs/bft.md#start-a-committee
+    //# A node makes a new vote key for each epoch of each shard and deletes the
+    //# last one, so that whoever breaks into it later cannot sign a false
+    //# history in the name of an earlier committee.
     #[test]
     fn a_key_is_gone_once_its_epoch_is() {
         let dir = tempfile::tempdir().unwrap();

@@ -1248,6 +1248,8 @@ mod tests {
         );
     }
 
+    //= docs/bft.md#change-the-committee
+    //# No more members than the faults it survives may keep their old vote key.
     #[test]
     fn a_change_lets_no_more_seats_keep_their_key_than_may_be_faulty() {
         let now = fixture::committee();

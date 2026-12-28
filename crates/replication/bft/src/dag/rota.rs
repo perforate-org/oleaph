@@ -1,17 +1,34 @@
 //! Who leads each slot.
 
+use std::num::NonZeroU64;
+
 use oleaph_consensus::{NodeId, Tolerance};
 
 use crate::dag::{Round, Slot};
 use crate::view::Rank;
 
-/// The leaders of every round: the members in turn, the first leading
-/// round 1, with the next behind it where a round has more leaders.
+/// How many rounds on end a member is the first of the leaders.
+///
+/// A slot that its votes do not decide is decided by the first leader block
+/// committed three rounds on or later, and by none past a slot undecided
+/// itself. A faulty leader can leave its slots so, whenever it leads: three
+/// rounds on end that honest members lead are what no such slot reaches
+/// past. With a member the first of three rounds on end, some `f + 1` turns
+/// hold them, whoever is faulty and however many lead. With a new one each
+/// round, every other might be faulty, or, three leading in turn, the one
+/// three rounds on always the same (`every_slot_is_decided` in `lean/`).
+const TURN: NonZeroU64 = NonZeroU64::new(3).unwrap();
+
+/// The leaders of every round: the members in turn, each the first of the
+/// leaders for three rounds on end, the first member from round 1, with
+/// the next behind it where a round has more leaders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rota {
     members: Vec<NodeId>,
     ranks: Rank,
     width: Width,
+    /// How many rounds on end one is the first of the leaders.
+    turn: NonZeroU64,
 }
 
 /// How many leaders a round has.
@@ -32,12 +49,13 @@ impl Rota {
             members: members.into_iter().collect(),
             ranks: last,
             width: Width::Ranks(last),
+            turn: TURN,
         }
     }
 
     /// The rota of `members`, in their order, all of whom lead every
-    /// round, as many as a round has ranks ([`Rank::COUNT`]): in turn, a
-    /// different one at the top each round.
+    /// round, as many as a round has ranks ([`Rank::COUNT`]): each in turn
+    /// at the top.
     #[must_use]
     pub fn of_all(members: impl IntoIterator<Item = NodeId>) -> Self {
         let members: Vec<NodeId> = members.into_iter().collect();
@@ -45,6 +63,7 @@ impl Rota {
             ranks: Rank::below(members.len()),
             members,
             width: Width::All,
+            turn: TURN,
         }
     }
 
@@ -78,6 +97,15 @@ impl Rota {
         }
     }
 
+    /// The same, a new member the first of the leaders each round: for the
+    /// tests of what blocks decide, which hold whoever leads.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) const fn changing(mut self) -> Self {
+        self.turn = NonZeroU64::MIN;
+        self
+    }
+
     /// The members that lead, in their order.
     pub fn members(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.members.iter().copied()
@@ -105,6 +133,7 @@ impl Rota {
             .round()
             .before()?
             .get()
+            .checked_div(self.turn.get())?
             .checked_add(u64::from(slot.rank().get()))?;
         let count = u64::try_from(self.members.len()).ok()?;
         let place = usize::try_from(turn.checked_rem(count)?).ok()?;
@@ -158,13 +187,13 @@ mod tests {
     fn a_rota_of_all_has_every_member_lead_each_round_and_keeps_to_that() {
         let members = |count: u64| (1..=count).map(NodeId::new);
         let four = Rota::of_all(members(4));
-        let round = crate::dag::Round::new(3);
+        let round = crate::dag::Round::new(7);
         let leaders: Vec<u64> = four
             .ranks()
             .filter_map(|rank| four.leader(crate::dag::Slot::new(round, rank)))
             .map(NodeId::get)
             .collect();
-        assert_eq!(leaders, [3, 4, 1, 2], "round 3 from member 3 on");
+        assert_eq!(leaders, [3, 4, 1, 2], "round 7 from member 3 on");
         let seven = Rota::of_all(members(7));
         assert_eq!(seven.ranks().count(), 6, "as many as a round has ranks");
         let tolerance = Tolerance::of(7).unwrap();
@@ -172,6 +201,35 @@ mod tests {
         assert_eq!(next.ranks().count(), 5, "every one of the n - f");
         let one = Rota::new([], Rank::TOP).of_the_best(members(7), |_| 0, tolerance);
         assert_eq!(one.ranks().count(), 1, "one a round stays one");
+    }
+
+    #[test]
+    fn any_n_less_f_members_have_three_rounds_on_end_led_by_honest_ones() {
+        for count in 4..=10_u64 {
+            let faults = Tolerance::of(usize::try_from(count).unwrap())
+                .unwrap()
+                .faults();
+            let faults = u64::try_from(faults).unwrap();
+            let leading = count - faults;
+            let rota = Rota::new((1..=leading).map(NodeId::new), Rank::TOP);
+            let top = |round: u64| {
+                let slot = crate::dag::Slot::new(crate::dag::Round::new(round), Rank::TOP);
+                rota.leader(slot).unwrap().get()
+            };
+            // Whether of the turns of three rounds from `round` on one has
+            // honest leaders alone, with the members of `faulty` faulty.
+            let led = |faulty: u64, from: u64| {
+                let honest = |round: u64| faulty >> (top(round) - 1) & 1 == 0;
+                let mut window = from..from + 3 * (faults + 1);
+                window.any(|round| (round..round + 3).all(honest))
+            };
+            // Whichever as many members as may be faulty are.
+            let unled = (0_u64..1 << leading)
+                .filter(|set| u64::from(set.count_ones()) == faults)
+                .flat_map(|set| (1..=3 * leading).map(move |round| (set, round)))
+                .find(|&(set, round)| !led(set, round));
+            assert_eq!(unled, None, "of {leading}, the faulty and the round");
+        }
     }
 
     #[test]
