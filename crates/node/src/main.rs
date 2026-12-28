@@ -51,6 +51,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
         }
         Invocation::Apps(installing) => client::installing::install(installing).await?,
         Invocation::Deploy(deploying) => client::installing::deploy(deploying).await?,
+        Invocation::Link(asked) => client::installing::linking::link(&asked.0, &asked.1).await?,
         Invocation::Space(lodger) => client::lodge(&lodger).await?,
         Invocation::Mcp(joining) => {
             client::mcp(&joining).await?;

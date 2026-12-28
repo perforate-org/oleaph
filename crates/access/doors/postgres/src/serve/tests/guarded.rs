@@ -372,6 +372,20 @@ fn a_writer_says_who_may_do_what() {
         assert_eq!(writer.sql("COMMIT").await, "COMMIT, idle");
         let one = "gives [k:23], (1), SELECT 1, idle";
         assert_eq!(reader.sql(seen).await, one);
+        let may = "SELECT has_table_privilege('note', 'SELECT') AS s, \
+                   has_table_privilege('note', 'DELETE') AS d";
+        let rights = reader.sql(may).await;
+        assert_eq!(rights, "gives [s:16 d:16], (t f), SELECT 1, idle");
+        let policies = "SELECT qual FROM pg_policies";
+        let told = writer.sql(policies).await;
+        assert_eq!(
+            told,
+            "gives [qual:25], ((owner = 'you'::text)), SELECT 1, idle"
+        );
+        assert_eq!(
+            reader.sql(policies).await,
+            "gives [qual:25], SELECT 0, idle"
+        );
     });
 }
 

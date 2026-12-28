@@ -3,6 +3,8 @@
 //! What a catalog declares has a number of its own there, and is known by
 //! that: whoever asks, and whenever, is told the same.
 
+use std::collections::BTreeSet;
+
 use oleaph_gql::{IndexId, Rows, Value};
 
 use crate::cell::Cell;
@@ -53,6 +55,13 @@ const SEQUENCE: u32 = 1 << 27;
 /// What indexes begin with.
 const INDEX: u32 = 3;
 
+/// What policies begin with.
+const POLICY: u32 = 9;
+
+/// What the numbers of roles begin at, which are below those of all sorts and
+/// above those that `PostgreSQL` gives by itself.
+const ROLES: u32 = 1 << 27;
+
 impl Oid {
     /// None.
     pub(crate) const NONE: Self = Self(0);
@@ -77,12 +86,34 @@ impl Oid {
 
     /// That of the index `id`; `None` when there have been too many.
     pub(crate) fn of_index(id: IndexId) -> Option<Self> {
-        Self::numbered(id.get())
+        Self::numbered(INDEX, id.get())
     }
 
-    /// That of the index with `number`.
-    fn numbered(number: u32) -> Option<Self> {
-        (number < 1 << 28).then(|| Self((INDEX << 28).saturating_add(number)))
+    /// That of the `nth` policy of all that there are; `None` when that are too
+    /// many.
+    pub(crate) fn of_policy(nth: usize) -> Option<Self> {
+        Self::numbered(POLICY, u32::try_from(nth).ok()?)
+    }
+
+    /// That of what has `number` among all that begin with `tag`.
+    fn numbered(tag: u32, number: u32) -> Option<Self> {
+        (number < 1 << 28).then(|| Self((tag << 28).saturating_add(number)))
+    }
+
+    /// That of the role called `name`, which is none of `others`.
+    ///
+    /// It is made of the name, so that another who comes or goes changes it
+    /// as good as never.
+    pub(crate) fn of_role(name: &str, others: &BTreeSet<Self>) -> Self {
+        // FNV-1a.
+        let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        let within = |more| hash.wrapping_add(more) & (ROLES - 1);
+        let numbers = (0..ROLES).map(|more| Self(ROLES.saturating_add(within(more))));
+        let mut free = numbers.filter(|number| !others.contains(number));
+        // There are never as many.
+        free.next().unwrap_or(Self::NONE)
     }
 
     /// That of the sequence that is there by itself since the catalog of
@@ -116,9 +147,24 @@ mod tests {
     #[test]
     fn an_index_has_the_number_of_no_other_sort() {
         let most = (1 << 28) - 1;
-        assert_eq!(Oid::numbered(0), Some(Oid::new(0x3000_0000)));
-        assert_eq!(Oid::numbered(most), Some(Oid::new(0x3fff_ffff)));
-        assert_eq!(Oid::numbered(most + 1), None);
+        let numbered = |number| Oid::numbered(super::INDEX, number);
+        assert_eq!(numbered(0), Some(Oid::new(0x3000_0000)));
+        assert_eq!(numbered(most), Some(Oid::new(0x3fff_ffff)));
+        assert_eq!(numbered(most + 1), None);
+        assert_eq!(Oid::of_policy(1), Some(Oid::new(0x9000_0001)));
+    }
+
+    #[test]
+    fn a_role_has_a_number_of_its_own() {
+        let mut taken = BTreeSet::new();
+        let ann = Oid::of_role("ann", &taken);
+        assert_eq!(ann, Oid::of_role("ann", &taken), "it stays");
+        assert_ne!(ann, Oid::of_role("bob", &taken));
+        assert_eq!(ann, Oid::new(0x0d29_cc18), "by the hash of its name");
+        let _new = taken.insert(ann);
+        let next = Oid::of_role("ann", &taken);
+        assert_eq!(next.get() >> 27, 1, "{next:?}");
+        assert_ne!(next, ann);
     }
 
     #[test]

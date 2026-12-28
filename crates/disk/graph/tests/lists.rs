@@ -23,7 +23,7 @@ fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
 
 /// What `roster` finds in `graph`.
 fn listed(graph: &Partitions, roster: &Roster) -> Vec<GlobalVertexId> {
-    Past::since(0).list(graph, roster, |_| true)
+    Past::since(0).list(graph, roster, (0, |_| true))
 }
 
 /// A part that read what `roster` finds in `graph`.
