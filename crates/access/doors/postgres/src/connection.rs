@@ -15,7 +15,7 @@ use std::sync::Arc;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Lock, Session, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Memory};
+use oleaph_gql::{Answer, Asks, Memory};
 use oleaph_query::{Known, Queries, Value};
 use oleaph_shard::SpaceId;
 
@@ -140,6 +140,9 @@ impl<'a, S: Shards> Connection<'a, S> {
     }
 
     /// Does as `message` says, which comes in `company`.
+    ///
+    /// What it waits for is boxed: whatever waits for this in turn would hold
+    /// it, and without optimization move it about on its stack.
     async fn one(&mut self, message: Message, company: Company, replies: &mut Replies) -> After {
         if matches!(message, Message::Terminate) {
             return After::Close;
@@ -150,18 +153,19 @@ impl<'a, S: Shards> Connection<'a, S> {
         match (self.heeds, message) {
             (_, Message::Sync) => {
                 self.heeds = Heeds::All;
-                self.settle(replies).await;
+                Box::pin(self.settle(replies)).await;
             }
             // Rows were on the way when it was told not to send them.
             (_, Message::CopyData(_) | Message::CopyDone | Message::CopyFail(_))
             | (Heeds::Sync, _)
             | (Heeds::All, Message::Flush) => {}
             (Heeds::All, Message::Query(text)) => {
-                let done = self.simple(&text, replies).await;
+                let done = Box::pin(self.simple(&text, replies)).await;
                 self.close(done, replies).await;
             }
             (Heeds::All, message) => {
-                if let Err(refusal) = self.extended(message, company, replies).await {
+                let done = Box::pin(self.extended(message, company, replies)).await;
+                if let Err(refusal) = done {
                     self.refuse(&refusal, replies);
                     self.heeds = Heeds::Sync;
                 }
@@ -369,7 +373,8 @@ impl<'a, S: Shards> Connection<'a, S> {
         let run = async |asked: Asked<'_>| match asked {
             Asked::Session(session) => self.session(session, replies).await,
             Asked::Data(data, parameters) => {
-                let answer = self.ask((data, parameters), company, replies).await?;
+                let answer = Box::pin(self.ask((data, parameters), company, replies));
+                let answer = answer.await?;
                 Ok(Outcome::new(data.verb(), answer))
             }
         };
@@ -397,7 +402,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         };
         let parameters = recalled.as_ref().unwrap_or(parameters);
         let with = (company, &self.entry);
-        let statement = (data.verb(), data.text());
+        let statement = (data.verb(), data.text(), data.asks());
         let asked = self
             .block
             .ask(statement, parameters, with, &self.settings)
@@ -495,7 +500,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             if let Some((insert, parameters, company)) = arriving.add(load) {
                 let with = (company, &self.entry);
-                let statement = (Verb::Insert, &insert);
+                let statement = (Verb::Insert, &insert, Asks::of(&insert));
                 let asked = self.block.ask(statement, &parameters, with, &self.settings);
                 arriving.count(asked.await?.count());
             }

@@ -25,6 +25,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`attest`](attest/README.md) | When can a client believe what one `bft` member says about the shard's state? |
 | [`tenure`](tenure/README.md) | Can keys stolen from an old `bft` committee be used to rewrite history? |
 | [`settle`](settle/README.md) | Can a `bft` member that fell behind always get what it is missing? |
+| [`consent`](consent/README.md) | Does a change of a `bft` committee always complete, though some members lie and others are far away? |
 
 ### Transactions and reads across shards
 
@@ -133,7 +134,7 @@ longer runs.
 | Event | Checks |
 | --- | --- |
 | Pull request | `mutants`, `simulate` and `verify` (2 steps) of the specifications it changes; `replay` when it changes the specification or the code replayed |
-| Push to `main` | As a pull request, for what changed since the last push that passed; `verify` (3 steps) of every specification if anything in `specs/` changed |
+| Push to `main` | As a pull request, for what changed since the last run that passed, with 3 steps for `verify` |
 | Every night | Every check of every specification: `verify` with 3 steps, and `replay` again with 1,000 runs of 80 steps |
 
 A change to the shared scripts counts as a change to every specification. A change to Markdown
