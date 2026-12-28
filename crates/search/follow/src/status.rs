@@ -22,6 +22,13 @@ pub struct Status {
     pub advice: Option<String>,
 }
 
+impl Status {
+    /// Whether anything was done since it was `before`.
+    pub(crate) const fn is_past(&self, before: &Self) -> bool {
+        self.copied != before.copied || self.changes != before.changes
+    }
+}
+
 /// What is done with a table now.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
@@ -57,5 +64,29 @@ mod tests {
             serde_json::to_string(&failing).unwrap(),
             r#"{"state":"failing","error":"gone","copied":0,"changes":0,"skipped":0,"behind":0}"#
         );
+    }
+
+    #[test]
+    fn rows_and_changes_get_it_somewhere() {
+        let before = Status::default();
+        let copied = Status {
+            copied: 1,
+            behind: 1,
+            ..Status::default()
+        };
+        let changed = Status {
+            changes: 1,
+            ..Status::default()
+        };
+        assert!(copied.is_past(&before) && changed.is_past(&before));
+        assert!(!copied.is_past(&copied));
+        let failing = State::Failing {
+            error: String::new(),
+        };
+        let failed = Status {
+            state: failing,
+            ..Status::default()
+        };
+        assert!(!failed.is_past(&before));
     }
 }

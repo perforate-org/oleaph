@@ -4,7 +4,6 @@ pub(crate) mod address;
 pub(crate) mod change;
 pub(crate) mod log;
 
-use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -65,12 +64,6 @@ pub(crate) struct Connection {
     /// What came and is not read.
     inbound: BytesMut,
     outbound: BytesMut,
-}
-
-impl fmt::Debug for Connection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Connection").finish_non_exhaustive()
-    }
 }
 
 impl Connection {
@@ -257,7 +250,6 @@ impl Connection {
 }
 
 /// The log of a database, from where a slot of it has got to.
-#[derive(Debug)]
 pub(crate) struct Following {
     connection: Connection,
     done: Lsn,

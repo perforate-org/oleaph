@@ -56,22 +56,24 @@ const ROWS: (u32, u32) = (50, 20_000);
 /// Follows `source` and keeps its documents in `sink`, telling `status` how
 /// far it is. It goes on until it is dropped, which it may be at any time.
 pub async fn follow<S: Sink>(source: &Source, sink: &S, status: &watch::Sender<Status>) {
-    let (first, longest) = PAUSES;
-    let mut pause = first;
+    let mut last = None;
     loop {
-        let changes = status.borrow().changes;
-        let copied = status.borrow().copied;
+        let before = status.borrow().clone();
         let Err(trouble) = attempt(source, sink, status).await;
         let error = trouble.to_string();
         status.send_modify(|status| status.state = State::Failing { error });
-        let now = status.borrow().clone();
         // It got somewhere, so this is another trouble.
-        if now.changes > changes || now.copied > copied {
-            pause = first;
-        }
+        last = last.filter(|_| !status.borrow().is_past(&before));
+        let pause = pause_after(last);
         sleep(pause).await;
-        pause = pause.saturating_mul(2).min(longest);
+        last = Some(pause);
     }
+}
+
+/// How long to wait where the last wait for the same trouble was `last`.
+fn pause_after(last: Option<Duration>) -> Duration {
+    let (first, longest) = PAUSES;
+    last.map_or(first, |last| last.saturating_mul(2).min(longest))
 }
 
 /// Nothing: it never ends well.
@@ -83,11 +85,7 @@ async fn attempt<S: Sink>(
     status: &watch::Sender<Status>,
 ) -> Result<Never, Trouble> {
     let opened = opening::open(source, sink, status).await?;
-    let mut follower = Follower::new(source, sink, status, opened);
-    follower.show();
-    loop {
-        follower.step().await?;
-    }
+    Follower::new(source, sink, status, opened).run().await
 }
 
 /// What a document is now.
@@ -166,30 +164,23 @@ impl<'a, S: Sink> Follower<'a, S> {
         });
     }
 
-    /// Takes what is in the log, and copies a part of the table if it is not
-    /// all copied.
-    async fn step(&mut self) -> Result<(), Trouble> {
-        self.gather().await?;
-        self.apply().await?;
-        self.read_again().await?;
-        self.settle().await?;
-        self.look().await?;
-        self.copy().await
-    }
-
-    /// How long to wait for the log to go on.
-    fn patience(&self) -> Duration {
-        let is_settled = self.touched.is_settled() && self.again.is_empty();
-        match self.record.phase {
-            Phase::Following if is_settled => QUIET,
-            Phase::Following => SOON,
-            Phase::Opening(_) | Phase::Copying { .. } | Phase::Sweeping { .. } => Duration::ZERO,
+    /// Takes what comes in the log, and copies a part of the table each time
+    /// until it is all copied.
+    async fn run(mut self) -> Result<Never, Trouble> {
+        self.show();
+        loop {
+            self.gather().await?;
+            self.apply().await?;
+            self.read_again().await?;
+            self.settle().await?;
+            self.look().await?;
+            self.copy().await?;
         }
     }
 
     /// Takes the changes that came.
     async fn gather(&mut self) -> Result<(), Trouble> {
-        let mut patience = self.patience();
+        let mut patience = patience(&self.record.phase, &self.touched, &self.again);
         while !self.batch.is_full() {
             let Ok(sent) = timeout(patience, self.log.next()).await else {
                 break;
@@ -450,6 +441,16 @@ impl<'a, S: Sink> Follower<'a, S> {
     }
 }
 
+/// How long to wait in `phase` for the log to go on, where `touched` is what
+/// others may not see yet, and `again` the rows to read again.
+fn patience(phase: &Phase, touched: &Touched, again: &BTreeMap<String, Key>) -> Duration {
+    match phase {
+        Phase::Following if touched.is_settled() && again.is_empty() => QUIET,
+        Phase::Following => SOON,
+        Phase::Opening(_) | Phase::Copying { .. } | Phase::Sweeping { .. } => Duration::ZERO,
+    }
+}
+
 /// The one value of the first of `rows`.
 fn first(rows: &Rows) -> Option<&str> {
     rows.first()?.first()?.as_deref()
@@ -468,9 +469,39 @@ fn more(rows: u32, bytes: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{PART, ROWS, more};
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use super::{
+        Key, Lsn, PART, Phase, QUIET, ROWS, SOON, Snapshot, Touched, more, patience, pause_after,
+    };
 
     const HALF: usize = PART >> 1;
+
+    #[test]
+    fn only_what_is_all_done_waits_long() {
+        let snapshot: Snapshot = "10:10:".parse().unwrap();
+        let (settled, mut unseen) = (Touched::default(), Touched::default());
+        unseen.end(snapshot.nearest(10), Lsn::new(1));
+        let key = Key::new(vec!["1".to_owned()]);
+        let (none, one) = (BTreeMap::new(), BTreeMap::from([(key.id(), key)]));
+        let following = Phase::Following;
+        assert_eq!(patience(&following, &settled, &none), QUIET);
+        assert_eq!(patience(&following, &unseen, &none), SOON);
+        assert_eq!(patience(&following, &settled, &one), SOON);
+        let sweeping = Phase::Sweeping { after: None };
+        assert_eq!(patience(&sweeping, &settled, &none), Duration::ZERO);
+    }
+
+    #[test]
+    fn pauses_grow_up_to_a_minute() {
+        let first = pause_after(None);
+        assert_eq!(first, Duration::from_millis(500));
+        assert_eq!(pause_after(Some(first)), Duration::from_secs(1));
+        let longest = Duration::from_secs(60);
+        assert_eq!(pause_after(Some(Duration::from_secs(40))), longest);
+        assert_eq!(pause_after(Some(longest)), longest);
+    }
 
     #[test]
     fn parts_grow_until_they_are_large_enough() {
