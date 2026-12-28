@@ -93,6 +93,7 @@ fn chains() -> impl Strategy<Value = (usize, Shape)> {
         (2, Shape::Open),
         (1, Shape::Closed),
         (2, Shape::Closed),
+        (3, Shape::Closed),
     ])
 }
 

@@ -33,7 +33,7 @@ use crate::catalog::index::readable::Readable;
 use crate::catalog::index::{Carriers, IndexId, Indexes};
 use crate::catalog::layout::{Layouts, packed};
 use crate::catalog::mark::Mark;
-use crate::catalog::numbers::Form;
+use crate::catalog::numbers::{Form, held_under};
 use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::naming::{Owed, Party, Same, Through};
 use crate::catalog::table::reference::Reference;
@@ -972,9 +972,7 @@ async fn between<G: Graph>(
     all: impl Iterator<Item = Ends>,
 ) -> Result<BTreeMap<Ends, Vec<Edge>>, Broken<G::Error>> {
     let asked = all.flat_map(|ends| {
-        let given = Form::ALL.map(|form| form.label(ends.label()));
-        let of_program = Form::of(ends.label()).is_none().then_some(ends.label());
-        let labels = given.into_iter().chain([of_program]).flatten();
+        let labels = held_under(ends.label());
         labels.map(move |label| (ends, Ends::new(ends.from(), label, ends.to())))
     });
     let asked: Vec<_> = asked.collect();

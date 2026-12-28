@@ -36,6 +36,7 @@ use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
 use crate::catalog::{Catalog, Named};
 use crate::plan::beside::beside;
+use crate::plan::closing::closing;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::narrow::narrow;
@@ -165,7 +166,7 @@ pub(crate) fn lower(
             steps: match purpose {
                 Purpose::Read => {
                     let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
-                    ranked(narrow(early(steps, &slots)), catalog)
+                    closing(ranked(narrow(early(steps, &slots)), catalog))
                 }
                 // They would keep for later what a change makes untrue.
                 Purpose::Change(_) => steps,
@@ -658,6 +659,7 @@ impl<'q> Lower<'q> {
             along: along(expansion.direction),
             taken,
             reach,
+            closing: Vec::new(),
         })
     }
 
