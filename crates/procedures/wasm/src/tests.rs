@@ -199,9 +199,8 @@ fn a_cell_holds_one_value_for_each_key() {
     assert_eq!(views(50, "a", ["-1", ""]), "None");
 }
 
-//= docs/app-data.md#map
-//# A map is sorted by its keys, so it also gives its two ends and clears a
-//# part of itself
+//= docs/app-data.md#volume
+//# read and written at any byte
 #[test]
 fn a_volume_is_read_and_written_at_any_byte() {
     let mut state = KvState::default();
@@ -246,6 +245,9 @@ fn a_journal_and_a_queue_go_on_from_call_to_call() {
     );
 }
 
+//= docs/app-data.md#map
+//# A map is sorted by its keys, so it also gives its two ends and clears a
+//# part of itself
 #[test]
 fn a_map_gives_its_ends_and_removes_a_range() {
     let ends = |args: &[&str]| told(&mut KvState::default(), (1, 0), call("ends", &[""], args));

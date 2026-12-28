@@ -420,8 +420,8 @@ fn a_set_and_a_cell_are_apart_for_each_key() {
     assert_eq!(ask(7, Method::Delete, bob), said("[false]"));
 }
 
-//= docs/app-data.md#values-that-expire
-//# After that time the key holds nothing
+//= docs/app-data.md#volume
+//# read and written at any byte
 #[test]
 fn a_volume_is_read_and_written_at_any_byte() {
     let mut state = installed();
@@ -450,6 +450,8 @@ fn a_journal_and_a_queue_go_on_from_call_to_call() {
     );
 }
 
+//= docs/app-data.md#values-that-expire
+//# After that time the key holds nothing
 #[test]
 fn a_value_put_to_expire_lives_until_then() {
     let mut state = installed();
