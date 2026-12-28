@@ -892,21 +892,17 @@ pub(crate) struct Found {
 }
 
 #[cfg(test)]
-impl super::Haul {
+impl crate::replica::Haul {
     /// It, as one that kept it at `height` finds it: all of its keys are at
     /// hand.
     pub(crate) fn stored(&self, height: Height) -> Stored {
-        let newest = Version::new(u64::MAX);
-        let mut keys = oleaph_storage::Mending::new(Fielded::default(), newest);
-        for part in self.parts() {
-            keys.take(part.unwrap()).unwrap();
-        }
+        let (keys, _) = self.given(Fielded::default(), |_| true, |_| false).unwrap();
         let none = Milestone::NONE.root();
         let root = self.manifest().map_or(none, |manifest| manifest.root());
         Stored {
             milestone: Milestone::new(height, root),
             framed: self.framed().to_vec(),
-            keys: keys.finish().unwrap().0,
+            keys,
         }
     }
 }

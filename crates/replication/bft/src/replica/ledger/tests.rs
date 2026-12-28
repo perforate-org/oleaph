@@ -712,7 +712,7 @@ fn the_root_says_the_state_last_kept_before_its_height() {
     // state says, of the state kept before it.
     let resumed = Ledger::new(ShardState::default())
         .every(every)
-        .resume(taken.clone().stored(Height::new(4)))
+        .resume(taken.stored(Height::new(4)))
         .unwrap();
     assert_eq!(resumed.summary().kept(), second);
     assert_eq!(resumed.attested(), ledger.attested());

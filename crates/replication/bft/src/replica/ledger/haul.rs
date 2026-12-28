@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Twig};
-use oleaph_storage::{Mend, StateLeaves};
+use oleaph_storage::{Altered, Fielded, Mend, Mending, StateLeaves, Version};
 use parking_lot::Mutex;
 
 use crate::checkpoint::{Framed, Manifest};
+use crate::rejection::Fault;
 use crate::wire::{put_count, read_count};
 
 /// `leaves` as a part of a state holds them: each its label, then its
@@ -142,6 +143,28 @@ pub(crate) enum Load {
     Taken(Spooled),
 }
 
+impl Load {
+    /// The subtree of the keys, and what makes those of the one that takes
+    /// them these, where it has just those of a subtree that `holds` says.
+    ///
+    /// # Errors
+    ///
+    /// When it does not have its own, or they cannot be read.
+    fn part(&self, holds: impl Fn(&Twig) -> bool) -> io::Result<(Twig, Mend)> {
+        let part = match self {
+            Self::Own(twig) => holds(twig).then(|| {
+                let (first, last) = (twig.first().to_vec(), twig.last().to_vec());
+                (twig.clone(), Mend::Stay(first, last))
+            }),
+            Self::Taken(leaves) => {
+                let leaves = leaves.read()?;
+                Twig::over(&leaves, Fielded::named).map(|twig| (twig, Mend::Are(leaves)))
+            }
+        };
+        part.ok_or_else(Haul::another)
+    }
+}
+
 /// A state taken from the others: what its manifest names, of which it
 /// has only the keys that the one that takes it does not hold.
 #[derive(Debug, Clone)]
@@ -171,6 +194,7 @@ impl Haul {
     }
 
     /// The root of the tree over the keys.
+    #[cfg(test)]
     pub(crate) const fn keys(&self) -> Digest {
         self.keys
     }
@@ -181,13 +205,48 @@ impl Haul {
         &self.loads
     }
 
-    /// What makes the keys of the one that takes it these, in their order.
-    /// One that cannot be read is an error.
+    /// What makes the keys of one that has its own these.
+    #[cfg(test)]
     pub(crate) fn parts(&self) -> impl Iterator<Item = io::Result<Mend>> + '_ {
-        self.loads.iter().map(|load| match load {
-            Load::Own(twig) => Ok(Mend::Stay(twig.first().to_vec(), twig.last().to_vec())),
-            Load::Taken(leaves) => leaves.read().map(Mend::Are),
-        })
+        let parts = self.loads.iter().map(|load| load.part(|_| true));
+        parts.map(|part| Ok(part?.1))
+    }
+
+    /// `keys`, those of the one that takes it, made its own, and which of them
+    /// changed: `holds` says whether it has just the keys of a subtree.
+    ///
+    /// They are written into files on the way, some at a time, whenever
+    /// `is_due` says so: all of them may be more than its memory.
+    ///
+    /// # Errors
+    ///
+    /// When they are not the keys of the state, or one cannot be read or
+    /// written.
+    pub(crate) fn given(
+        &self,
+        keys: Fielded,
+        holds: impl Fn(&Twig) -> bool,
+        is_due: impl Fn(&Mending) -> bool,
+    ) -> io::Result<(Fielded, Altered)> {
+        let mut mending = Mending::new(keys, Version::new(u64::MAX));
+        let mut twigs = Vec::with_capacity(self.loads.len());
+        for load in &self.loads {
+            let (twig, part) = load.part(&holds)?;
+            twigs.push(twig);
+            mending.take(part).map_err(Fault::from)?;
+            if is_due(&mending) {
+                mending.relieve().map_err(Fault::from)?;
+            }
+        }
+        if Twig::root(&twigs) != Some(self.keys) {
+            return Err(Self::another());
+        }
+        Ok(mending.finish().map_err(Fault::from)?)
+    }
+
+    /// That it is not the state it was to be.
+    pub(crate) fn another() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, "the state is not the one named")
     }
 
     /// Its manifest.
@@ -219,7 +278,7 @@ mod tests {
             ..Spool::new(dir.path().to_path_buf())
         };
         let kept: Vec<_> = (0..5).map(|at| spool.keep(leaves(at))).collect();
-        let is_here = |kept: &Spooled| matches!(kept, Spooled::Here(_));
+        let is_here = |one: &Spooled| matches!(one, Spooled::Here(_));
         let here: Vec<_> = kept.iter().map(is_here).collect();
         assert_eq!(here, [true, true, false, false, false]);
         drop(spool);

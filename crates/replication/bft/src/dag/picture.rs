@@ -8,7 +8,8 @@ use oleaph_crypto::merkle::{Digest, Twig};
 use oleaph_storage::Fielded;
 
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
-use crate::replica::{Haul, Larder, Load, Spool, States, read_leaves, write_leaves};
+use crate::replica::{Haul, Load, Spool, read_leaves, write_leaves};
+use crate::replica::{Larder, States};
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 

@@ -12,7 +12,8 @@ mod taken {
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, vouchers};
     use crate::replica::states::{decode, start};
-    use crate::replica::{Allowance, Haul, KeysIn, Ledger, Load, Outline, Slack, Spooled};
+    use crate::replica::{Allowance, KeysIn, Ledger, Outline, Slack};
+    use crate::replica::{Haul, Load, Spooled};
 
     /// The command that writes `key`, as a block orders it.
     fn write(key: &str) -> Vec<u8> {
@@ -147,6 +148,7 @@ mod taken {
 
     #[test]
     fn a_state_larger_than_a_ledger_may_hold_is_in_files_as_it_moves_on() {
+        type Place = fn(Ledger) -> Ledger;
         // Keys of 512 KiB each, 20 MiB of them.
         let write = |ledger: &mut Ledger, keys: std::ops::Range<u8>, value: u8| {
             for key in keys {
@@ -158,7 +160,7 @@ mod taken {
         };
         let mut whole = Ledger::new(ShardState::default());
         write(&mut whole, 0..41, 1);
-        let places: [(fn(Ledger) -> Ledger, _); 3] = [
+        let places: [(Place, _); 3] = [
             (|ledger| ledger, false),
             (
                 |ledger| ledger.within(Allowance::new(1 << 20).share()),
