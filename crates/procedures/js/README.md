@@ -92,6 +92,18 @@ calendars, `Collator` and the rest) it does not guess: an option throws a
 `String.prototype.normalize` is added likewise, about 140 kB, to an app that
 calls it.
 
+## Values that expire
+
+`expiresIn`, in milliseconds, says how long a value lives. Then its key holds
+nothing, and the database frees what it took, so an app needs no job that
+removes old values:
+
+```ts
+db.put(sessions, id, user, { expiresIn: 30 * 60_000 }); // half an hour
+```
+
+A later `put` without it has the value last. `add` leaves a value the end it had.
+
 ## The graph, in GQL and SQL
 
 `db.gql` asks the graph the space keeps, as `@oleaph/client` does, and
