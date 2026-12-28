@@ -1,12 +1,25 @@
-//! What a line of text writes as one word: names that may hold anything, and
-//! the services.
+//! What a line of text writes as one word: names that may hold anything, whose
+//! code ran, and the services.
 
 use std::fmt::{self, Write as _};
 
-use crate::{Issuer, Service};
+use oleaph_crypto::Principal;
+
+use crate::job::number;
+use crate::{Issuer, Service, Trigger};
 
 const GITHUB: &str = "github";
 const GITLAB: &str = "gitlab";
+/// What stands where the name of a service does, for a machine with a key of
+/// its own.
+pub(crate) const KEY: &str = "key";
+/// The rights to put a version next to the live one, and to make one live.
+pub(crate) const CANDIDATE: &str = "candidate";
+pub(crate) const LIVE: &str = "live";
+const BRANCH: &str = "branch";
+const TAG: &str = "tag";
+const PULL_REQUEST: &str = "pr";
+const MERGED: &str = "merged";
 
 /// A name as a word: a space, a control character and `%` are written as `%`
 /// and two digits for each of their bytes.
@@ -75,4 +88,48 @@ pub(crate) fn issuer(service: &str, url: &str) -> Option<Issuer> {
         _ => return None,
     };
     Issuer::new(url, service).ok()
+}
+
+/// The principal that `word` writes, in the one way it is written.
+pub(crate) fn principal(word: &str) -> Option<Principal> {
+    word.parse()
+        .ok()
+        .filter(|principal: &Principal| principal.to_string() == word)
+}
+
+/// Whose code ran, as a word: `branch:<name>`, `tag:<name>`, `pr`,
+/// `pr:<number>` or `merged:<branch>`.
+pub(crate) struct Ran<'code>(&'code Trigger);
+
+impl<'code> Ran<'code> {
+    /// That of `trigger` as one.
+    pub(crate) const fn of(trigger: &'code Trigger) -> Self {
+        Self(trigger)
+    }
+}
+
+impl fmt::Display for Ran<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Trigger::Branch(name) => write!(f, "{BRANCH}:{}", Word::of(name)),
+            Trigger::Tag(name) => write!(f, "{TAG}:{}", Word::of(name)),
+            Trigger::PullRequest(None) => f.write_str(PULL_REQUEST),
+            Trigger::PullRequest(Some(number)) => write!(f, "{PULL_REQUEST}:{number}"),
+            Trigger::Merged(branch) => write!(f, "{MERGED}:{}", Word::of(branch)),
+        }
+    }
+}
+
+/// What `word` writes as [`Ran`] does.
+pub(crate) fn ran(word: &str) -> Option<Trigger> {
+    let Some((kind, of)) = word.split_once(':') else {
+        return (word == PULL_REQUEST).then_some(Trigger::PullRequest(None));
+    };
+    match kind {
+        BRANCH => name(of).map(Trigger::Branch),
+        TAG => name(of).map(Trigger::Tag),
+        PULL_REQUEST => number(of).map(|number| Trigger::PullRequest(Some(number))),
+        MERGED => name(of).map(Trigger::Merged),
+        _ => None,
+    }
 }

@@ -36,7 +36,7 @@ async fn agree(cluster: &Cluster, queries: &Queries<'_, Cluster>, caller: Caller
         for procedure in FOR_CALLER {
             let asked = vec![asked(text, &none)];
             let call = Call::app(app(), procedure.into(), Vec::new(), asked);
-            let call = call.with_access(Access::Read).by(caller);
+            let call = call.with_access(Access::Read).by(caller.clone());
             let told = Direct::new(cluster).run_call(HERE, &call).await;
             assert_eq!(
                 told.as_ref(),
@@ -113,7 +113,7 @@ fn an_app_changes_for_its_caller_what_they_may() {
             let changed = format!("MATCH (n:Note {{text: '{named}'}}) SET n.text = '{named}!'");
             for (text, caller) in [
                 (made(named), Caller::Anonymous),
-                (made(named), bob),
+                (made(named), bob.clone()),
                 ("INSERT (:Hidden)".to_owned(), Caller::Principal(ann)),
             ] {
                 let said = refused(say(&text, caller).await);
