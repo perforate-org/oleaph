@@ -117,9 +117,9 @@ impl Outcome {
         let count = places.len();
         match passed {
             Passed::Sent => {
-                let rows = places.filter_map(|place| rows.get(place).cloned());
+                let rows = places.among(rows);
                 Self {
-                    answer: Answer::new(self.answer.columns().to_vec(), rows.collect()),
+                    answer: Answer::new(self.answer.columns().to_vec(), rows),
                     ..Self::said(format!("FETCH {count}"))
                 }
             }
@@ -190,15 +190,15 @@ impl Way {
         let (Self::On(places) | Self::Back(places)) = self;
         places.len()
     }
-}
 
-impl Iterator for Way {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<usize> {
+    /// Those of `rows` that are there, in the order they are passed.
+    fn among<T: Clone>(self, rows: &[T]) -> Vec<T> {
         match self {
-            Self::On(places) => places.next(),
-            Self::Back(places) => places.next_back(),
+            Self::On(places) => rows.get(places).unwrap_or_default().to_vec(),
+            Self::Back(places) => {
+                let passed = rows.get(places).unwrap_or_default();
+                passed.iter().rev().cloned().collect()
+            }
         }
     }
 }
