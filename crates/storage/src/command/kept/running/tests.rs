@@ -8,13 +8,13 @@ use proptest::prelude::*;
 
 use super::{
     Body, Calling, Declared, Interpret, Kept, Ran, Readiness, Unadmitted, Unregistered, admit,
-    interpret_with, register,
+    catalog, interpret_with, register,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::run_apart;
-use crate::command::body::Digest;
+use crate::command::body::{Card, Digest};
 use crate::command::call::{Call, Callee, Duty, Language};
 use crate::command::install::{Allowance, AppName, Sizes};
 use crate::command::outcall::inbound::Incoming;
@@ -266,6 +266,14 @@ impl Interpret for Lines {
         formats.map_err(|bad: oleaph_data::BadFormats| bad.to_string())
     }
 
+    /// The lines `card NAME`, each of a procedure that reads no keys.
+    fn catalog(&self, body: Body<'_>) -> Result<Vec<Card>, String> {
+        let text = String::from_utf8_lossy(body.bytes());
+        let names = text.lines().filter_map(|line| line.strip_prefix("card "));
+        let card = |name: &str| Card::new(name.into(), String::new(), Access::Read, Vec::new());
+        Ok(names.map(card).collect())
+    }
+
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
         Err("ERR no libraries".to_owned())
     }
@@ -393,6 +401,16 @@ fn a_failed_call_writes_its_body_and_nothing_else() {
         called(3, ""),
         "k was never set"
     );
+}
+
+#[test]
+fn an_interpreter_tells_of_the_procedures_of_a_body() {
+    interpreting();
+    let lines = b"card pay\necho\ncard ship".as_slice();
+    let body = Body::new(Digest::component(lines), lines, Allowance::DEFAULT);
+    let cards = catalog(Language::Wasm, body).unwrap();
+    let names: Vec<_> = cards.iter().map(Card::name).collect();
+    assert_eq!(names, ["pay", "ship"]);
 }
 
 #[test]
