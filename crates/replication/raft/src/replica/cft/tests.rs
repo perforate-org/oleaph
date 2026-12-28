@@ -451,6 +451,7 @@ fn a_learner_catches_up_becomes_a_voter_and_leaves() {
         assert_eq!(leader.progress(id(4)), Progress::Stranger);
         let _learner = cluster.start(4);
         let _added = leader.add_learner(id(4), peer(4)).await.unwrap();
+        let _again = leader.add_learner(id(4), peer(4)).await.unwrap();
         for _ in 0..500 {
             if leader.progress(id(4)) == Progress::CaughtUp {
                 break;
@@ -465,6 +466,8 @@ fn a_learner_catches_up_becomes_a_voter_and_leaves() {
         );
         let _promoted = leader.promote(id(4)).await.unwrap();
         assert_eq!(leader.progress(id(4)), Progress::Voter);
+        let voter = leader.add_learner(id(4), peer(4)).await.unwrap_err();
+        assert!(matches!(voter, Error::Raft(_)), "{voter:?}");
         let refused = leader.promote(id(4)).await.unwrap_err();
         assert!(matches!(refused, Error::NotCaughtUp { .. }), "{refused:?}");
         let _removed = leader.remove(id(4)).await.unwrap();
