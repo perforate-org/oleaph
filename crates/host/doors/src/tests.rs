@@ -5,7 +5,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite as _, AsyncWriteExt as 
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, timeout};
 
-use super::{Door, Guest, Room, STALLED, files, widen};
+use super::{Door, Guest, Network, PARTING, Room, SILENT, STALLED, files, widen};
 
 const SOON: Duration = Duration::from_secs(5);
 
@@ -82,11 +82,74 @@ async fn a_guest_that_ends_what_it_says_is_heard_to_the_end() {
     assert!(guest.is_write_vectored());
     let said = [io::IoSlice::new(b"good"), io::IoSlice::new(b"bye")];
     assert_eq!(guest.write_vectored(&said).await.unwrap(), 7);
-    guest.shutdown().await.unwrap();
-    let mut heard = Vec::new();
-    let ended = timeout(SOON, visitor.read_to_end(&mut heard)).await;
-    let _length = ended.expect("it is told of the end").unwrap();
+    let hearing = async move {
+        let mut heard = Vec::new();
+        let _length = visitor.read_to_end(&mut heard).await.unwrap();
+        heard
+    };
+    let ended = timeout(SOON, async { tokio::join!(guest.shutdown(), hearing) });
+    let (parted, heard) = ended.await.expect("it is told of the end, and leaves");
+    parted.unwrap();
     assert_eq!(heard, b"goodbye");
+}
+
+#[tokio::test]
+async fn a_visitor_still_talking_hears_the_last_it_is_told() {
+    let door = door(&Room::of(9)).await;
+    let mut visitor = visitor(&door).await;
+    let mut guest = guest(&door).await;
+    let refusing = async move {
+        guest.write_all(b"no").await.unwrap();
+        guest.shutdown().await
+    };
+    let talking = async move {
+        let mut heard = [0; 2];
+        hear(&mut visitor, &mut heard).await;
+        // More than the system takes on the way.
+        visitor.write_all(&vec![7; 16 << 20]).await.unwrap();
+        assert_eq!(visitor.read(&mut heard).await.unwrap(), 0, "nothing more");
+    };
+    let (refused, ()) = timeout(SOON, async { tokio::join!(refusing, talking) })
+        .await
+        .expect("it leaves once it said all");
+    refused.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_visitor_that_stays_is_let_go() {
+    let door = door(&Room::of(9)).await;
+    let _silent = visitor(&door).await;
+    let mut one = guest(&door).await;
+    let began = Instant::now();
+    one.shutdown().await.unwrap();
+    assert_eq!(
+        began.elapsed().as_secs(),
+        SILENT.as_secs(),
+        "it said nothing"
+    );
+}
+
+//= docs/protection.md#memory-for-requests
+//# **A client that is refused while it is still sending** may go on for up
+//# to 30 seconds, of which the node keeps nothing, so that it gets to read
+//# the answer.
+#[tokio::test(start_paused = true)]
+async fn a_visitor_that_goes_on_and_on_is_let_go() {
+    let door = door(&Room::of(9)).await;
+    let mut talker = visitor(&door).await;
+    let mut two = guest(&door).await;
+    let began = Instant::now();
+    let talking = async {
+        loop {
+            tokio::time::sleep(SILENT / 2).await;
+            talker.write_all(b"but").await.unwrap();
+        }
+    };
+    tokio::select! {
+        parted = two.shutdown() => parted.unwrap(),
+        () = talking => {}
+    }
+    assert_eq!(began.elapsed().as_secs(), PARTING.as_secs(), "it went on");
 }
 
 #[tokio::test]
@@ -103,6 +166,20 @@ async fn a_guest_is_local_that_comes_from_this_machine() {
     assert!(!guest.is_local());
 }
 
+#[tokio::test]
+async fn a_guest_is_of_the_network_whose_place_it_took() {
+    let room = Room::of(64);
+    let door = door(&room).await;
+    let _visitor = visitor(&door).await;
+    let mut guest = guest(&door).await;
+    assert_eq!(guest.network(), None, "of this machine");
+    let network = Network::of([192, 0, 2, 1].into());
+    guest.place = room.ward().place(network).unwrap();
+    assert_eq!(guest.network(), network);
+}
+
+//= docs/protection.md#connections
+//# **Clients that stand still are let go.**
 #[tokio::test(start_paused = true)]
 async fn a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up() {
     let door = door(&Room::of(9)).await;

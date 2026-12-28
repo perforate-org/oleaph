@@ -30,7 +30,6 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
 use hyper::Request;
-use hyper::body::Incoming;
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
@@ -744,7 +743,7 @@ impl oleaph_http::Apps for Apps {
             .await
     }
 
-    async fn publish(&self, request: Request<Incoming>) -> Handed {
+    async fn publish(&self, request: Request<oleaph_edge::Arriving>) -> Handed {
         if !request.uri().path().starts_with(oleaph_publish::PATH) {
             return Handed::Continue(request);
         }
@@ -1290,6 +1289,8 @@ mod tests {
         }
     }
 
+    //= docs/shared-shards.md#charge-for-it
+    //# `balance` shows how long is left.
     #[test]
     fn a_balance_says_when_what_nobody_pays_for_is_erased() {
         let cashier = oleaph_crypto::Principal::from_bytes(b"cat").unwrap();

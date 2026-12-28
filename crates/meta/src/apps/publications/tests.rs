@@ -137,6 +137,8 @@ fn passes(meta: &Alone) -> usize {
 
 const PLACED: Published = Published::Installing(Installing::Installed(Space::founding()));
 
+//= docs/apps.md#show-a-pull-request
+//# good for one version and its files
 #[test]
 fn a_job_puts_its_version_once() {
     let meta = meta();
@@ -163,6 +165,9 @@ fn a_job_puts_its_version_once() {
     assert_eq!(turns(&meta), 2);
 }
 
+//= docs/apps.md#show-a-pull-request
+//# A job is refused when the live version changed after the job looked, so a
+//# slow job does not undo a newer one or a rollback.
 #[test]
 fn a_job_that_knew_of_fewer_changes_changes_nothing() {
     let meta = meta();
@@ -594,6 +599,9 @@ fn a_pull_request_has_an_app_of_its_own_until_it_closes() {
     assert_eq!(names(&meta, NOW + 3)[1], Vec::<String>::new());
 }
 
+//= docs/apps.md#show-a-pull-request
+//# An app of your own gets such a name two days after the app for the pull
+//# request went, at the earliest.
 #[test]
 fn an_app_in_its_own_right_never_goes_with_a_pull_request() {
     let meta = for_pulls();
@@ -673,6 +681,10 @@ fn a_stand_in_is_known_by_its_name() {
     }
 }
 
+//= docs/apps.md#show-a-pull-request
+//# The app is removed 14 days after its last version if no job closes it.
+//= docs/apps.md#show-a-pull-request
+//# An app has at most 10 of these at a time.
 #[test]
 fn an_app_has_so_many_stand_ins_at_once_and_each_for_so_long() {
     let days = |days: u64| NOW + days * 24 * 60 * 60;
