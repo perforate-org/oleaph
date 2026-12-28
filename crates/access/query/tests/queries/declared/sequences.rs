@@ -168,7 +168,8 @@ fn a_transaction_reads_how_far_it_counted() {
     over(718, async |cluster| {
         let asked = Asked(cluster);
         asked.does("CREATE SEQUENCE old START 5").await;
-        assert_eq!(numbers(&asked.sql("SELECT nextval('old')").await), [5]);
+        let old = "SELECT nextval('old') FROM generate_series(1, 2)";
+        assert_eq!(numbers(&asked.sql(old).await), [5, 6]);
         let queries = Queries::new(cluster);
         let mut within = Within::new(&queries);
         let read = [
@@ -180,7 +181,7 @@ fn a_transaction_reads_how_far_it_counted() {
         ];
         let read = within.all(&read).await;
         let read: Vec<_> = read.iter().map(|rows| numbers(rows)).collect();
-        assert_eq!(read, [&[][..], &[7], &[7, 8, 9], &[9], &[5]]);
+        assert_eq!(read, [&[][..], &[7], &[7, 8, 9], &[9], &[6]]);
         within.commit().await;
         let last = asked.sql("SELECT last_value FROM s").await;
         assert_eq!(numbers(&last), [9]);
