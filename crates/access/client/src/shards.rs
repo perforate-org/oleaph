@@ -2,6 +2,7 @@
 //! is, and a way to the leader of each.
 
 pub(crate) mod pauses;
+pub(crate) mod reach;
 pub(crate) mod time;
 pub(crate) mod untold;
 

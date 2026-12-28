@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use oleaph_client::Client;
+use oleaph_client::{Client, Unheard};
 use oleaph_net::{Endpoint, Quic, Wall};
 use oleaph_query::Known;
 use oleaph_sdk::Db;
@@ -27,6 +27,20 @@ impl Joined {
     /// The names its queries have read.
     pub(crate) fn known(&self) -> Arc<Known> {
         Arc::clone(&self.known)
+    }
+
+    /// What a call `came` to. One that none answered fails with what keeps
+    /// the nodes from talking to this client, if that is why: a charter
+    /// leads to a space without a word from them, and a node may be of
+    /// another release once it starts again.
+    pub(crate) async fn explained<T>(&self, came: Result<T, Failure>) -> Result<T, Failure> {
+        let unanswered = |failure: &Failure| failure.is_unanswered();
+        if came.as_ref().is_err_and(unanswered)
+            && let Err(why @ Unheard::Mismatched { .. }) = self.client.try_learn().await
+        {
+            return Err(oleaph_join::Error::from(why).into());
+        }
+        came
     }
 
     /// What reads and writes typed maps through it.
@@ -63,5 +77,57 @@ impl Link {
     /// Fails later calls as `closed`. Whether it was whole until now.
     pub(crate) fn cut(&self) -> bool {
         self.joined.lock().take().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use oleaph_client::Client;
+    use oleaph_crypto::NodeSecret;
+    use oleaph_net::{Endpoint, Store, Wall};
+    use oleaph_raft::{Member, NodeId, Settings};
+
+    use super::Link;
+    use crate::failure::{Code, Failure};
+
+    fn bound(secret: &NodeSecret) -> Endpoint {
+        Endpoint::bind("127.0.0.1:0".parse().unwrap(), secret, BTreeMap::new()).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_none_answered_says_what_keeps_the_nodes_from_it() {
+        // A node that no one told of the client.
+        let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
+        let endpoint = bound(member.secret());
+        let peer = member.peer(endpoint.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let located = member.at(peer.addr());
+        let settings = Settings::default();
+        let store = Store::open(located, dir.path(), settings, endpoint.transport()).unwrap();
+        let server = endpoint.serve(store.inbox()).unwrap();
+
+        let own = bound(&NodeSecret::from_seed([2; 32]));
+        let entry = BTreeMap::from([(NodeId::new(1), peer)]);
+        let client = Client::new(own.transport(), Wall::default(), entry, 1);
+        let joined = Link::new(own, client).joined().unwrap();
+        let code = async |code| {
+            let failed = Failure::new(code, &"why");
+            joined
+                .explained::<()>(Err(failed))
+                .await
+                .unwrap_err()
+                .code()
+        };
+        assert_eq!(code(Code::Unavailable).await, "unauthenticated");
+        assert_eq!(code(Code::Conflict).await, "conflict", "it was answered");
+        assert_eq!(joined.explained(Ok(3)).await, Ok(3));
+        drop(server);
+        store.shutdown().unwrap();
+        drop(dir);
+
+        // It is gone: nothing tells why.
+        assert_eq!(code(Code::Unavailable).await, "unavailable");
     }
 }

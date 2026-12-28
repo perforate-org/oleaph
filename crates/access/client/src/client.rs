@@ -45,7 +45,8 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reach, Reply, Request, Takes};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
+use crate::shards::reach::{Reach, Unheard, mapped};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
@@ -551,27 +552,26 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Asks one node after another where the shards are and which
     /// spaces there are, until one answers; whether one did.
     pub async fn learn(&self) -> bool {
+        self.try_learn().await.is_ok()
+    }
+
+    /// As [`Client::learn`], and why no node answered.
+    ///
+    /// # Errors
+    ///
+    /// [`Unheard::Mismatched`] when a node is there and cannot talk to this
+    /// client, of the first such; otherwise [`Unheard::Silent`].
+    pub async fn try_learn(&self) -> Result<(), Unheard> {
         self.learn_from(self.peers()).await
     }
 
     /// Asks one of `peers` after another where the shards are and which
-    /// spaces there are, until one answers; whether one did.
-    async fn learn_from(&self, peers: BTreeMap<NodeId, Peer>) -> bool {
-        for (id, peer) in peers {
-            let answer = self
-                .time
-                .within(CALL_TIMEOUT, self.reach.reach(id, &peer, &Request::Map))
-                .await;
-            if let Some(Ok(Reply::Map {
-                registry,
-                peers: all,
-            })) = answer
-            {
-                self.adopt(*registry, all);
-                return true;
-            }
-        }
-        false
+    /// spaces there are, until one answers, or why none did.
+    async fn learn_from(&self, peers: BTreeMap<NodeId, Peer>) -> Result<(), Unheard> {
+        let asked = mapped((&self.reach, &self.time), peers, CALL_TIMEOUT);
+        let (registry, all) = asked.await?;
+        self.adopt(registry, all);
+        Ok(())
     }
 
     /// The client, finding spaces by name in `shard`, the global meta
@@ -916,7 +916,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 region: Some(region),
                 ..
             } => {
-                if !self.learn_from(region.entries().clone()).await {
+                if self.learn_from(region.entries().clone()).await.is_err() {
                     return None;
                 }
                 (self.space(name)? == space).then_some(space)
