@@ -10,11 +10,13 @@ use crate::command::Command;
 use crate::command::body::Digest;
 use crate::command::body::Writing;
 use crate::command::call::Call;
+use crate::command::hand::{Hand, Passage};
 use crate::command::install::{Curb, Install};
 use crate::command::kept::modules;
 use crate::command::script::graphing::Bare;
-use crate::command::two_phase::{Decide, Decision};
+use crate::command::two_phase::{Contents, Decide, Decision, Handing, Prepare, Way};
 use crate::command::txn::WriteBatch;
+use crate::draft::Draft;
 use crate::group;
 use crate::outcome::{Abort, Outcome};
 use crate::span::{End, SpaceId, Span, Spans};
@@ -392,6 +394,64 @@ fn a_value_that_a_transaction_holds_waits_for_it() {
         Outcome::Aborted(Abort::Reinstalled),
         "it writes the old"
     );
+}
+
+/// Hands the keys of the shop from `n<start>` to before `n<end>` over, `way`, by
+/// three commands from `version` on.
+fn hands(state: &mut KvState, version: u64, way: Way, (start, end): (char, char)) {
+    let key = |at: char| format!("app/shop/n{at}").into_bytes();
+    let span = Span::new(key(start), End::Before(key(end))).unwrap();
+    let (id, expires) = (TxnId::new(version.into()), Deadline::from_millis(1_000));
+    let primary = Primary::new(SpaceId::DEFAULT, "z");
+    let passage = Passage::new(id, primary.clone(), expires, span.clone());
+    let opened = match way {
+        Way::Give => Hand::Still(passage),
+        Way::Take => Hand::Open(passage),
+    };
+    assert_eq!(
+        command(state, version, Command::Hand(opened)),
+        committed(version)
+    );
+    let nothing = Draft::new(Version::ZERO).into_part(SpaceId::DEFAULT);
+    let part = nothing.handing(Handing::new(way, span, Contents::new([0; 32])));
+    let prepare = Prepare::alone(id, primary.clone(), expires, part).unwrap();
+    let next = version.saturating_add(1);
+    let prepared = command(state, next, Command::Prepare(prepare));
+    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    let decision = Decision::Committed(Deadline::from_millis(1));
+    let decide = Decide::new(id, primary, expires, decision);
+    let decided = command(state, next.saturating_add(1), Command::Decide(decide));
+    assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
+}
+
+#[test]
+fn keys_that_go_to_another_shard_are_rewritten_there() {
+    let values: &[(&str, &[u8])] = &[("n1", b"a"), ("n5", b"b"), ("n8", b"c")];
+    let mut giver = holding(values);
+    assert_eq!(
+        install(&mut giver, 3, runs(NEW, switched(2, 2))),
+        committed(3)
+    );
+    assert_eq!(left(&giver), Some(1));
+    hands(&mut giver, 4, Way::Give, ('4', '6'));
+    assert_eq!(left(&giver), Some(2), "what is before those, and after");
+
+    // They may come in the format of before to a shard that is done.
+    let mut taker = holding(&[]);
+    assert_eq!(
+        install(&mut taker, 3, runs(NEW, switched(2, 2))),
+        committed(3)
+    );
+    finish(&mut taker, 4);
+    assert_eq!(left(&taker), None);
+    hands(&mut taker, 70, Way::Take, ('4', '6'));
+    assert_eq!(left(&taker), Some(1));
+    finish(&mut taker, 80);
+    assert_eq!(left(&taker), None);
+
+    let mut first = holding(&[]);
+    hands(&mut first, 3, Way::Take, ('4', '6'));
+    assert_eq!(left(&first), None, "of an app whose format never changed");
 }
 
 #[test]
