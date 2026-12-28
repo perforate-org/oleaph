@@ -477,6 +477,9 @@ async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, 
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
     // A node that serves no clients itself opens many files all the same.
     let _files = oleaph_doors::widen();
+    if let Some(most) = settings.connections_each() {
+        oleaph_doors::allow_each(most);
+    }
     let (secret, _) = secret::load_or_create(settings.dir())?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
