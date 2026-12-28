@@ -2,6 +2,7 @@
 //! `specs/raft/raft.qnt`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 
@@ -1979,4 +1980,12 @@ fn a_waiting_follower_votes_for_the_replica_handed_the_lead_alone() {
         });
         assert_eq!(answered, granted, "{plea:?}");
     }
+}
+
+#[test]
+fn a_driver_tells_the_time_twice_a_heartbeat() {
+    let pulse = |heartbeat| Config::new(node(1), Patience::new(10, 20), heartbeat, 0).pulse();
+    assert_eq!(pulse(50), Duration::from_millis(25));
+    assert_eq!(pulse(5), Duration::from_millis(3), "rounded up");
+    assert_eq!(pulse(0), Duration::from_millis(1), "never without end");
 }
