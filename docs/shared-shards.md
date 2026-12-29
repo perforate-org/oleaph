@@ -53,6 +53,26 @@ oleaph space --dir me --charter directory erase shop
 - A value with an expiry cannot be read after it expires. It counts as stored until the members
   delete it, and that deletion is free.
 
+## Tag the names
+
+Without more, the first who asks for a name has it, and a name is free again once its space is
+erased. Among people who do not know each other, add the line `names tagged` to the directory's
+charter. It then puts a tag after every name:
+
+```sh
+oleaph space --dir me --charter directory open shop
+# ok: shop-r6f6zyk is open
+oleaph client --dir me --charter directory --space shop-r6f6zyk put apple red
+```
+
+- Everybody can open a `shop`, and each gets a different tag. Use the whole name from then on. If you
+  lost it, `open shop` again: you get the space you have, not another.
+- No tag is ever given twice. So whoever still uses the name of an erased space reaches nobody else's.
+- A tag is seven letters and digits, without vowels and without those that look alike. It is made
+  from the number of the space, which anyone can see in the directory: it is not a secret.
+- The name you ask for has at most 55 characters.
+- Decide this before the first space is opened, and write it in every member's charter.
+
 ## Limits
 
 A write costs one unit, and one more for each KiB. Every space may use 100 units a second, and
@@ -180,7 +200,8 @@ oleaph space --dir me --charter directory balance shop
   after the balance reached zero, the nodes delete it (`… 43 90` for 90 days). `balance` shows how
   long is left. Paying for what is stored stops the deletion, until it has begun.
 
-Keys are free, so one person could take every name. Add `opener <principal>` to the directory's
+Keys are free, so one person could take every name, unless names are
+[tagged](#tag-the-names), and fill the shards. Add `opener <principal>` to the directory's
 charter, and only that principal opens spaces. This is usually the one that takes the payments,
 and it opens a space for the principal of whoever paid. It can neither write nor erase it
 afterwards.
