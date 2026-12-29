@@ -7,7 +7,8 @@ use leaph_sql::schema::{
 use super::{TableChange, Unmade, column, dependents, existing, missing, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
-use crate::catalog::table::sequence::{Owner, Separate};
+use crate::catalog::table::rows::Owner;
+use crate::catalog::table::sequence::Separate;
 use crate::catalog::table::source::Source;
 use crate::catalog::table::{Column, Rows, Undeclared};
 

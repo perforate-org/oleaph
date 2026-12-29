@@ -286,7 +286,7 @@ fn a_query_asks_what_its_views_may_ask() {
         ("SELECT version()", Asks::Session),
         ("SELECT v FROM about", Asks::Session),
     ] {
-        let parsed = Parsed::of(Text::sql(text)).unwrap();
+        let parsed = Parsed::of(&Text::sql(text)).unwrap();
         assert_eq!(parsed.shape(catalog).unwrap().asks, asks, "{text}");
     }
 }
@@ -294,7 +294,7 @@ fn a_query_asks_what_its_views_may_ask() {
 #[test]
 fn what_may_ask_for_the_time_is_told_it() {
     let given = BTreeMap::new();
-    let is_told = |text| {
+    let is_told = |text: &Text| {
         let parsed = Parsed::of(text).unwrap();
         let timed = parsed.timed(&given, || Duration::from_secs(1));
         timed.contains_key(NOW)
@@ -306,8 +306,8 @@ fn what_may_ask_for_the_time_is_told_it() {
         ("SELECT id FROM team", true),
         ("INSERT INTO team VALUES (1, 'a')", true),
     ] {
-        assert_eq!(is_told(Text::sql(text)), wanted, "{text}");
+        assert_eq!(is_told(&Text::sql(text)), wanted, "{text}");
     }
-    assert!(!is_told(Text::gql("MATCH (n) RETURN n.id")));
-    assert!(is_told(Text::gql("INSERT (:team {id: 1})")));
+    assert!(!is_told(&Text::gql("MATCH (n) RETURN n.id")));
+    assert!(is_told(&Text::gql("INSERT (:team {id: 1})")));
 }

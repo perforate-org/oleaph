@@ -1,6 +1,7 @@
 //! What is kept about the nodes of a graph, each on the shard that holds
 //! the node.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -94,6 +95,10 @@ fn of_index(partition: u16, kind: u8, index: u32) -> Vec<u8> {
     index.put(&mut key);
     key
 }
+
+/// Room for the longest key here that has no name in it. Queries make keys by
+/// the thousand, so each asks for its memory once.
+const ROOM: usize = 24;
 
 /// That an index has the words of the text that a node has under a property.
 ///
@@ -212,7 +217,8 @@ impl WordedAs {
 
 /// What the keys that are the own ones of the slot `partition` begin with.
 fn own(partition: u16) -> Vec<u8> {
-    let mut key = vec![MARK];
+    let mut key = Vec::with_capacity(ROOM);
+    key.push(MARK);
     partition.put(&mut key);
     key.extend_from_slice(&OWN);
     key
@@ -248,7 +254,7 @@ fn own(partition: u16) -> Vec<u8> {
 /// ```
 pub struct Beside<V> {
     /// What the key goes on with between [`OWN`] and the number.
-    kept: Vec<u8>,
+    kept: Cow<'static, [u8]>,
     types: PhantomData<fn() -> V>,
 }
 
@@ -273,7 +279,7 @@ impl Beside<Record> {
     #[must_use]
     pub fn records() -> Self {
         Self {
-            kept: vec![RECORDS],
+            kept: Cow::Borrowed(&[RECORDS]),
             types: PhantomData,
         }
     }
@@ -287,7 +293,7 @@ impl<V: Value> Beside<V> {
         let mut kept = vec![NAMED];
         put_escaped(name.as_bytes(), &mut kept);
         Self {
-            kept,
+            kept: Cow::Owned(kept),
             types: PhantomData,
         }
     }
