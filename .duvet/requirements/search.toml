@@ -11,7 +11,7 @@ quote = "has a model read the best results again and order them"
 
 [[spec]]
 target = "docs/search.md#search"
-quote = "Properties of the graph's nodes and edges are not searched."
+quote = "Properties of the graph's nodes and edges are not searched here."
 
 [[spec]]
 target = "docs/search.md#over-http"
