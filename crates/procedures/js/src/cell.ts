@@ -1,8 +1,9 @@
 /** Cells: one value. */
 
 import { type KeyType, t, type TypedMap, type ValueType } from "@oleaph/data";
+import { Standard } from "@oleaph/data/wire";
 import * as db from "./db.ts";
-import { type Of, Scope, type ScopeKey, Standard } from "./scope.ts";
+import { type Of, Scope, type ScopeKey } from "./scope.ts";
 
 /** One value, or none: what {@link defineCell} defines. */
 export class TypedCell<V> implements Of<TypedCell<V>> {

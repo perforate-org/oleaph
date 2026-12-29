@@ -7,7 +7,7 @@ use oleaph_storage::{
     Face, Forged, Incoming, RequestHead, Shown, SignedRequest,
 };
 
-use super::{Unasked, Unproven, asks, proven, stands, unescaped, vouched};
+use super::{Unasked, Unproven, asks, cookies, proven, stands, unescaped, vouched};
 
 /// The moment the tests' requests are taken in.
 const NOW: Deadline = Deadline::from_millis(1_800_000_000_000);
@@ -354,4 +354,11 @@ fn a_request_signed_for_a_version_tried_is_no_call_of_the_one_that_runs() {
         Face::Handler,
     );
     assert_eq!(other.unwrap_err(), Unasked::Unnamed, "nor the other way");
+}
+
+#[test]
+fn cookies_are_told_by_their_name() {
+    let sent: [&[u8]; 3] = [b"a=1; b=2;a=x=y ; aa=3", b"a=\xff", b"a; b; a="];
+    assert_eq!(cookies(sent, "a").collect::<Vec<_>>(), ["1", "x=y", ""]);
+    assert_eq!(cookies(sent, "c").next(), None);
 }

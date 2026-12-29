@@ -1,6 +1,7 @@
 //! Waiting for a lock that others hold.
 
 use std::collections::BTreeSet;
+use std::pin::pin;
 use std::time::Duration;
 
 use oleaph_client::{Error, Shards};
@@ -58,6 +59,9 @@ impl<'a, S: Shards> Waiting<'a, S> {
         (locks, taking): (&Locks<'a, S>, Taking<'_>),
     ) -> Result<(), Refusal> {
         let mut pause = FIRST;
+        // A try is not dropped halfway, as it may take the lock: who is
+        // stopped during one ends after it.
+        let mut stopped = pin!(taking.entry.stopped());
         loop {
             let waited = locks.shards.now().since(self.since);
             let left = taking
@@ -67,11 +71,11 @@ impl<'a, S: Shards> Waiting<'a, S> {
                 let said = "canceling statement due to lock timeout";
                 return Err(Refusal::new(State::NoLock, said));
             }
-            let paused = async {
-                locks.shards.pause(pause.min(left)).await;
-                Ok::<_, Refusal>(())
-            };
-            taking.entry.unless_stopped(paused).await?;
+            tokio::select! {
+                biased;
+                why = &mut stopped => return Err(why),
+                () = locks.shards.pause(pause.min(left)) => {}
+            }
             pause = pause.saturating_mul(2).min(MOST);
             locks.check()?;
             match self.kept.take(self.wish).await {

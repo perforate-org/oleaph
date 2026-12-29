@@ -2,11 +2,10 @@
 
 use std::time::Duration;
 
-use oleaph_data::{Key, Map, Value};
+use oleaph_data::{Key, Map, Path, ScopeKey, Standard, Value};
 
 use crate::kept::cell::Cell;
 use crate::kept::limit::Limit;
-use crate::kept::path::{Path, ScopeKey, Standard};
 use crate::kept::records::journal::Journal;
 use crate::kept::records::queue::Queue;
 use crate::kept::set::Set;

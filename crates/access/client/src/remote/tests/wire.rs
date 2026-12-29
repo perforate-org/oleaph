@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_crypto::{Algorithm, SigningKey};
-use oleaph_meta::Registry;
+use oleaph_meta::{Left, Registry};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
@@ -58,6 +58,7 @@ fn look() -> impl Strategy<Value = Look> {
         rosters.prop_map(Look::Count),
         bytes().prop_map(Look::Value),
         bytes().prop_map(Look::Start),
+        bytes().prop_map(Look::Query),
         any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
             vec![vertex(vgp, node)],
             vec![step]
@@ -189,7 +190,7 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
             } else {
                 oleaph_storage::Interpreted::Replied(told)
             };
-            Rehearsed::Ran(Rehearsal::new(digest, reply, read, written))
+            Rehearsed::Ran(Rehearsal::new(digest.into(), reply, read, written))
         });
     prop_oneof![
         ran,
@@ -442,6 +443,13 @@ fn proof() -> impl Strategy<Value = Proof> {
     })
 }
 
+fn editions() -> impl Strategy<Value = Reply> {
+    (any::<[u8; 20]>(), any::<Option<String>>()).prop_map(|(digest, stopped)| {
+        let left = stopped.map_or(Left::Some, Left::Stopped);
+        Reply::Editions(Box::new(Editions::new(Digest::new(digest))), left)
+    })
+}
+
 fn reply() -> impl Strategy<Value = Reply> {
     let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
     prop_oneof![
@@ -506,7 +514,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         bytes().prop_map(Reply::Listed),
         bytes().prop_map(Reply::Successions),
         bytes().prop_map(Reply::Reshaped),
-        any::<[u8; 20]>().prop_map(|digest| Reply::Editions(Editions::new(Digest::new(digest)))),
+        editions(),
         (any::<[u8; 20]>(), faced())
             .prop_map(|(digest, faced)| Reply::Face(Digest::new(digest), faced)),
         proptest::option::of(prop_oneof![

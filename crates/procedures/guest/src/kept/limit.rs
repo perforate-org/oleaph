@@ -2,12 +2,11 @@
 
 use std::time::Duration;
 
-use oleaph_data::{Key, Map};
+use oleaph_data::{Key, Map, Path, ScopeKey, Standard};
 
 use crate::area::place::millis;
 use crate::call::{Query, Update};
 use crate::error::Error;
-use crate::kept::path::{Path, ScopeKey, Standard};
 
 /// So many takes that a limit remembers each by itself. One that lets more
 /// through keeps them in as many parts of its period.

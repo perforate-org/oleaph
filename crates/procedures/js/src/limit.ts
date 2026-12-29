@@ -1,8 +1,9 @@
 /** Limits: how often something may be done. */
 
 import { type KeyType, t, type TypedMap } from "@oleaph/data";
+import { Standard } from "@oleaph/data/wire";
 import * as db from "./db.ts";
-import { type Of, Scope, type ScopeKey, Standard } from "./scope.ts";
+import { type Of, Scope, type ScopeKey } from "./scope.ts";
 
 /** How often a {@link Limit} lets something through. */
 export interface Rate {

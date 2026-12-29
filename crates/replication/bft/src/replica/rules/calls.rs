@@ -91,6 +91,11 @@ pub(super) fn install(install: Install) -> Result<Command, Disallowed> {
             "the versions of an app come with their bodies",
         ));
     }
+    if matches!(install, Install::Rewriting(_)) {
+        return Err(Disallowed::new(
+            "the members have an app rewrite its data without being told",
+        ));
+    }
     Ok(Command::Install(install))
 }
 

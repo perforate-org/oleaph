@@ -15,9 +15,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt as _;
 use hyper::header::CONTENT_TYPE;
 use oleaph_codec::put_bytes;
+use oleaph_data::Format;
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_jobs::{Grant, Issuer, Publisher, Source};
-use oleaph_meta::{Enrolment, Installing, Space};
+use oleaph_meta::{Enrolment, Installing, Space, Unreadable};
 use oleaph_objects::Memory;
 use oleaph_storage::{Digest, Lacked, Manifest, Unadmitted};
 use parking_lot::Mutex;
@@ -94,7 +95,7 @@ impl Ledger for Arc<Book> {
         id: PublisherId,
     ) -> Result<Option<Standing>, MetaError> {
         let grant = match space.as_str() {
-            "games" => Grant::Live(main()),
+            "games" | "starts" => Grant::Live(main()),
             "waits" => Grant::Candidates(main()),
             "pulls" => Grant::PullRequests,
             "mine" => {
@@ -106,10 +107,12 @@ impl Ledger for Arc<Book> {
             _ => return Ok(None),
         };
         let mut enrolment = enrolment(grant);
-        if matches!(space.as_str(), "games" | "pulls") {
+        if matches!(space.as_str(), "games" | "starts" | "pulls") {
             enrolment = enrolment.with_files("site".parse().unwrap());
         }
-        Ok((id == ID).then(|| Standing::new(enrolment, 3)))
+        // Nothing was installed on one yet.
+        let turn = if space.as_str() == "starts" { 0 } else { 3 };
+        Ok((id == ID).then(|| Standing::new(enrolment, turn)))
     }
 
     async fn publish(
@@ -353,6 +356,7 @@ async fn a_token_is_good_for_what_it_was_asked_for() {
     let live = token("one", "main", &ask(Right::Live));
     let (one, two) = (version(b"one", 0), version(b"two", 0));
     let games = path("games", "live");
+    let plan = to_hex(b"5% 1h");
     let mut forged = live.clone();
     let end = if forged.pop() == Some('A') { 'Q' } else { 'A' };
     forged.push(end);
@@ -382,6 +386,21 @@ async fn a_token_is_good_for_what_it_was_asked_for() {
         (&games.replace("body=", "files="), &live, &one, 400),
         (&format!("{games}&turn=3"), &live, &one, 400),
         (&format!("{games}&more=1"), &live, &one, 400),
+        // A plan is part of what a token is asked for, and of a live version's.
+        (&format!("{games}&plan={plan}"), &live, &one, 403),
+        (&format!("{games}&plan=5%25"), &live, &one, 400),
+        (
+            &format!("{games}&plan={plan}&plan={plan}"),
+            &live,
+            &one,
+            400,
+        ),
+        (
+            &format!("{}&plan={plan}", path("games", "candidate")),
+            &live,
+            &one,
+            400,
+        ),
     ] {
         let failures = || Senders::here().tally(Act::Failure).all();
         let before = failures();
@@ -409,6 +428,14 @@ async fn a_job_learns_what_came_of_its_version() {
         ),
         (Ok(Installing::Unadmitted(founding, unfit)), 422, "no app"),
         (Ok(Installing::Unkept(founding)), 409, "no such app"),
+        (
+            Ok(Installing::Unreadable(
+                founding,
+                Unreadable::new(Format::new(2)),
+            )),
+            409,
+            "the format 2",
+        ),
         (Ok(Installing::Lent(founding)), 409, "for a pull request"),
         (Ok(Installing::Uninstalled(founding)), 404, "publisher"),
         (Err(Published::Struck), 403, "removed"),

@@ -13,7 +13,9 @@ use std::fmt::Display;
 use std::io;
 use std::path::Path;
 
-use oleaph_meta::{Assurance, Placement, Registry, SpaceName, Unread, carried, module, restarted};
+use oleaph_meta::{
+    Assurance, Placement, Registry, SpaceName, Unread, carried, module, overtaken, restarted,
+};
 use oleaph_objects::Depot;
 use oleaph_raft::{
     Archive, Audit, Backup, Broken, Check, Deadline, Find, Held, NodeId, Peer, Verdict,
@@ -270,6 +272,13 @@ fn reconciled(
     }
     let ahead = revisions(&backup);
     backup.amend(ShardId::META, registry.reconcile(&planted, &ahead)?)?;
+    let mut kept = Vec::new();
+    for state in backup.shards() {
+        let space = state.shard().space();
+        kept.extend(state.kv().apps().map(|(app, of)| (space, app, of)));
+    }
+    let overtaken = overtaken(meta(&backup)?.kv(), kept)?;
+    backup.amend(ShardId::META, overtaken)?;
     let righted = self::registry(&backup)?;
     let restarted = restarted(meta(&backup)?.kv(), |space| righted.revision(space));
     backup.amend(ShardId::META, restarted?)?;
