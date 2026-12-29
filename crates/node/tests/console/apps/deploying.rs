@@ -323,6 +323,8 @@ fn a_machine_puts_an_app_with_a_key_of_its_own() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/apps.md#set-an-app-up-once
+//# In a `bft` space its job says why that failed, if it did.
 #[test]
 fn a_machine_puts_an_app_on_a_bft_space_whose_controller_approves() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -415,6 +417,23 @@ fn a_machine_puts_an_app_on_a_bft_space_whose_controller_approves() {
         http(&web, "GET", "/ledger/site/", "").starts_with("HTTP/1.1 200 ")
     });
     assert!(answered, "the next version");
+
+    // The app of a pull request is set up with the config of the app itself.
+    let pulls = enrol("pr");
+    let _tests = built(folder.path(), GUEST, "// three");
+    let config = |text: &str| {
+        let file = folder.path().join("config");
+        std::fs::write(&file, text).unwrap();
+        let told = on("apps", &["config", "site", file.to_str().unwrap()]);
+        assert!(told.0, "{told:?}");
+    };
+    config("none");
+    let (done, said) = deploy(&pulls, &["--key", "mine", "--pr", "7"]);
+    assert!(!done && said.contains("no such config"), "{said}");
+    config("yen");
+    let _shows = puts(&pulls, &["--pr", "7"]);
+    let (_, heard) = on("client", &["get", "app/site-pr-7/config"]);
+    assert!(heard.contains("yen"), "{heard}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

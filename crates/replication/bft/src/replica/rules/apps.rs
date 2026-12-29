@@ -68,6 +68,13 @@ pub(crate) struct Apps {
     publishing: Publishing,
 }
 
+/// What [`Apps`] keeps of the versions that jobs bring.
+#[derive(Debug)]
+pub(crate) struct Arrivals {
+    bodies: Bodies,
+    publishing: Publishing,
+}
+
 impl Apps {
     /// None.
     pub(crate) fn new() -> Self {
@@ -297,7 +304,8 @@ impl Apps {
         committee: &Committee,
         now: Deadline,
     ) -> Errands {
-        errands::due(state, (&self.answers, &self.handlers, committee), now)
+        let due = errands::due(state, (&self.answers, &self.handlers, committee), now);
+        due.clearing(self.publishing.leaving(now))
     }
 
     /// The first moment there is something in [`Apps::errands`], or that
@@ -308,7 +316,9 @@ impl Apps {
         committee: &Committee,
     ) -> Option<Deadline> {
         let asked = errands::next(state, (&self.answers, &self.handlers, committee));
-        asked.into_iter().chain(self.rollouts.due(committee)).min()
+        let rolls = self.rollouts.due(committee);
+        let leaves = self.publishing.leaves();
+        asked.into_iter().chain(rolls).chain(leaves).min()
     }
 
     /// As [`letters::letters`], but for those whose reply came.
@@ -439,6 +449,31 @@ impl Apps {
         self.publishing.deliver(&mut self.bodies, delivery, by)
     }
 
+    /// What a version that a job brings changes, to [go
+    /// back](Self::go_back) to when it is not put in place.
+    pub(crate) fn arrivals(&self) -> Arrivals {
+        Arrivals {
+            bodies: self.bodies.clone(),
+            publishing: self.publishing.clone(),
+        }
+    }
+
+    /// Has everything of what versions change be as it was at `before`.
+    pub(crate) fn go_back(&mut self, before: Arrivals) {
+        self.bodies = before.bodies;
+        self.publishing = before.publishing;
+    }
+
+    /// The app that `version` installs, if it stands in for another one and
+    /// `kv` does not have it yet.
+    pub(crate) fn newly_lent(&self, kv: &FieldedState, version: &Command) -> Option<AppName> {
+        let Command::Install(Install::App { app, .. }) = version else {
+            return None;
+        };
+        let is_new = kv.apps().all(|(name, _)| name != app);
+        (is_new && self.publishing.lends(app)).then(|| app.clone())
+    }
+
     /// As [`Publishing::saw`].
     ///
     /// # Errors
@@ -554,6 +589,11 @@ impl Apps {
         let before = self.bodies.makeup(&area).bytes();
         self.bodies.settle(&area, &after)?;
         Ok(Some(Remade::new(tenant, (before, after.bytes()))))
+    }
+
+    /// As [`Publishing::forget`].
+    pub(crate) fn forget(&mut self, stand_in: &AppName) {
+        self.publishing.forget(stand_in);
     }
 
     /// As [`Answers::take`].

@@ -25,9 +25,11 @@ use crate::shards::{Error, Shards};
 #[cfg(feature = "bft")]
 pub(crate) mod bearer;
 mod readying;
+mod round;
 mod shipment;
 mod steering;
 
+use self::round::Round;
 use self::shipment::Shipment;
 #[cfg(feature = "bft")]
 pub(crate) use self::shipment::part_held;
@@ -159,31 +161,13 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     async fn on_each(&self, space: SpaceId, install: &Install) -> Result<(), Error> {
         let version = install.version();
         let mut shipment = version.map(|(app, body, debut)| ((app, debut), Shipment::of(body)));
-        // An app is set up as it is installed on the shard of its first key.
         let begun = version.filter(|(_, _, debut)| debut.is_live());
-        let area = begun.map(|(app, _, _)| app.area());
-        let mut told = BTreeSet::new();
-        let mut set_up = None;
-        // A shard that split meanwhile may have done so before it was told:
-        // the shards are learned until none is new.
-        loop {
-            let shards = self.shards_of(space).await?;
-            let holder = area
-                .as_deref()
-                .and_then(|area| self.shards.locate(space, area));
-            // The others let the app take calls at once, so that shard goes
-            // first; and last, where the key went to another meanwhile.
-            let first = holder.filter(|_| holder != set_up);
-            let Some(shard) = first.or_else(|| untold(&shards, &told)) else {
-                break;
-            };
+        let mut round = Round::of(begun.map(|(app, _, _)| app));
+        let holder = |area: &[u8]| self.shards.locate(space, area);
+        while let Some(shard) = round.next(&self.shards_of(space).await?, holder) {
             match &mut shipment {
                 Some((named, shipment)) => self.ship(shard, *named, shipment).await?,
                 None => self.tell(shard, install).await?,
-            }
-            let _first = told.insert(shard);
-            if first.is_some() {
-                set_up = first;
             }
         }
         Ok(())
