@@ -78,7 +78,7 @@ async fn within<R: Houses>(replica: &R, area: &Prefix, asked: Call) -> Reply {
     }
     let at = match answer(replica, Call::Begin).await {
         Reply::Begun { at, .. } => at,
-        other => return other,
+        other @ (Reply::Map { .. } | _) => return other,
     };
     if let Err(refused) = housed(replica, Some(area), at).await {
         return refused;
@@ -104,7 +104,7 @@ async fn housed<R: Houses>(replica: &R, area: Option<&Prefix>, at: Version) -> R
     let key = Tenant::placed(area).ok_or_else(unallowed)?.record();
     let record = match answer(replica, Call::Get { at, key }).await {
         Reply::Value(record) => record,
-        other => return Err(other),
+        other @ (Reply::Map { .. } | _) => return Err(other),
     };
     let residence = record.and_then(|record| Residence::from_bytes(&record).ok());
     let is_there = residence.is_some_and(|residence| residence.there().is_some());

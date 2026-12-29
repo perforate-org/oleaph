@@ -716,8 +716,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         call: Call,
         ask: impl Fn(Call) -> F,
     ) -> Option<Reply> {
-        let begins = (call == Call::Begin).then_some(Call::Begin);
-        let told = home.call((own.clone(), sight), call, &ask).await;
+        let begins = call == Call::Begin;
+        let told = home.call((own.clone(), sight), call, ask).await;
         if let Some(Told::Sure(reply)) = told {
             return Some(reply);
         }
@@ -742,10 +742,10 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let is_kept = matches!(&told, Some(Told::Astray(Reply::Refused(_))))
             && listed.phase() == Phase::Open
             && self.client.writer() != Some(listed.owner());
-        if is_kept && let Some(begin) = begins {
-            // It may call the apps still.
+        if is_kept && begins {
+            // It may call the apps still: it begins again, and asks for no more.
             self.client.keep_from(own.id());
-            return ask(begin).await.map(|reply| begun_on(own, reply));
+            return Some(Reply::Misrouted(own));
         }
         Some(match (told?, listed.phase()) {
             (Told::Given(reply), _) => reply,

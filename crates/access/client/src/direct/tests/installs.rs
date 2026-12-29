@@ -428,14 +428,14 @@ fn a_space_that_used_its_share_waits_for_the_next() {
         "until it has some"
     );
 
-    let shards = committees(&[&[1]], vec![spent; SHARES + 2]);
-    let (ended, told) = installing(&shards, &install);
+    let never = committees(&[&[1]], vec![spent; SHARES + 2]);
+    let (given_up, asked) = installing(&never, &install);
     assert_eq!(
-        ended,
+        given_up,
         Err(Error::Refused(Barred::Spent.into())),
         "in the end"
     );
-    assert_eq!(told.len(), SHARES + 1, "not for ever");
+    assert_eq!(asked.len(), SHARES + 1, "not for ever");
 }
 
 #[test]

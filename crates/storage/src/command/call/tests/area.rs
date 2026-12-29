@@ -149,15 +149,15 @@ fn an_app_of_an_area_takes_a_message_once_wherever_the_area_goes() {
     let mut state = having("set n one\nall");
     let [area, other] = areas();
     let delivery = |id| Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(9));
-    let message = |area: &Prefix| of(area).delivering(delivery(1));
+    let message = |to: &Prefix| of(to).delivering(delivery(1));
     assert_eq!(ask(&mut state, 2, message(&area)), called(2, "one"));
     let two = || version("set n two\nall");
     let _installed = install(&mut state, 3, within(&area, two()));
     assert_eq!(ask(&mut state, 4, message(&area)), called(3, "one"));
     let n = area.key(&[b"app/shop/".as_slice(), &group::key(b"n", b"")].concat());
-    let held = |state: &KvState| state.get(&n).unwrap().map(std::borrow::Cow::into_owned);
+    let held = |shard: &KvState| shard.get(&n).unwrap().map(std::borrow::Cow::into_owned);
     assert_eq!(held(&state), Some(b"one".to_vec()), "it did not run again");
-    let _installed = install(&mut state, 5, within(&other, two()));
+    let _there = install(&mut state, 5, within(&other, two()));
     assert_eq!(ask(&mut state, 6, message(&other)), called(6, "two"));
 
     // The keys of the area are all that another shard needs.

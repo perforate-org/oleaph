@@ -646,7 +646,7 @@ impl<M: Medium> KvStateOn<M> {
         };
         let writes = match self.procedures.receipts().zip(call.delivery()) {
             Some((receipts, delivery)) => match receipts.note(writes, (delivery, &reply)) {
-                Ok(noted) => noted,
+                Ok(written) => written,
                 Err(abort) => return Ok(Outcome::Aborted(abort)),
             },
             None => writes,

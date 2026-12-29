@@ -254,7 +254,7 @@ fn a_signed_request_is_to_the_space_by_its_name() {
         SHOP.prefix().command(Command::Call(call)).unwrap()
     };
     assert_eq!(told(&ran(&mut ledger, 0, vec![by_bob("games")])), [None]);
-    let count = |ledger: &Ledger| kept_by(ledger, SHOP, b"count").map(|count| count.len());
+    let count = |shard: &Ledger| kept_by(shard, SHOP, b"count").map(|notes| notes.len());
     assert_eq!(count(&ledger), Some(1), "it ran");
     assert_eq!(told(&ran(&mut ledger, 0, vec![by_bob("games")])), [None]);
     assert_eq!(count(&ledger), Some(1), "once, whoever hands it over again");

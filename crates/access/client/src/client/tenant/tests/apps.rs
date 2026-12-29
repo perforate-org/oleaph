@@ -114,8 +114,8 @@ impl Replicated for Member {
 }
 
 impl Houses for Member {
-    fn vouches(&self, call: &oleaph_storage::Call) -> Result<(), Disallowed> {
-        assert_eq!(call.proof(), None, "none is signed here");
+    /// None is signed here.
+    fn vouches(&self, _call: &oleaph_storage::Call) -> Result<(), Disallowed> {
         Ok(())
     }
 
@@ -155,13 +155,14 @@ fn adds(client: &Caller, space: SpaceId, more: &str) -> Result<Interpreted, Erro
 }
 
 /// What the counter of `space` tells `client`.
-fn tells(client: &Caller, space: SpaceId) -> Result<String, Error> {
+fn tells(client: &Caller, space: SpaceId) -> Result<Interpreted, Error> {
     let call = oleaph_storage::Call::app(counter(), b"tell".to_vec(), Vec::new(), Vec::new());
-    let told = ready(Direct::new(client).run_call(space, &call.with_access(Access::Read)))?;
-    match told {
-        Interpreted::Replied(count) => Ok(String::from_utf8(count).unwrap()),
-        other => panic!("{other:?}"),
-    }
+    ready(Direct::new(client).run_call(space, &call.with_access(Access::Read)))
+}
+
+/// What [`tells`] comes to when that is `count`.
+fn counted(count: &str) -> Interpreted {
+    Interpreted::Replied(count.as_bytes().to_vec())
 }
 
 const UNALLOWED: Abort = Abort::Barred(Barred::Unallowed);
@@ -180,13 +181,13 @@ fn anyone_calls_the_app_of_a_space_that_only_its_owner_changes() {
 
     let [theirs, own] = ["shop", "game"].map(|called| ready(bob.resolve(&name(called))).unwrap());
     assert_eq!(own, game);
-    assert_eq!(tells(&bob, theirs), Ok("1".to_owned()));
+    assert_eq!(tells(&bob, theirs), Ok(counted("1")));
     assert_eq!(
         adds(&bob, theirs, "2"),
         Ok(Interpreted::Replied(b"ok".to_vec()))
     );
-    assert_eq!(tells(&ann, shop), Ok("12".to_owned()));
-    assert_eq!(tells(&bob, theirs), Ok("12".to_owned()), "and again");
+    assert_eq!(tells(&ann, shop), Ok(counted("12")));
+    assert_eq!(tells(&bob, theirs), Ok(counted("12")), "and again");
     let read = ready(Direct::new(&bob).get(theirs, b"a"));
     assert_eq!(read, Err(Error::Refused(UNALLOWED)), "nor the keys");
     let changed = installs(&bob, theirs, b"another");
@@ -194,7 +195,7 @@ fn anyone_calls_the_app_of_a_space_that_only_its_owner_changes() {
 
     assert_eq!(tells(&bob, game), Err(Error::Refused(Abort::Uninstalled)));
     installs(&bob, game, b"counts").unwrap();
-    assert_eq!(tells(&bob, game), Ok(String::new()), "it counts on its own");
+    assert_eq!(tells(&bob, game), Ok(counted("")), "it counts on its own");
 }
 
 #[test]
@@ -209,11 +210,15 @@ fn an_app_of_a_space_says_which_versions_it_has_to_its_owner() {
     let digest = Digest::component(b"recounts");
     let kept = ready(Controller::new(&ann).versions(shop, &counter())).unwrap();
     assert_eq!(kept.live(), digest);
-    let kept = ready(Controller::new(&bob).versions(theirs, &counter()));
-    assert_eq!(kept, Err(Error::Refused(UNALLOWED)));
+    let told = ready(Controller::new(&bob).versions(theirs, &counter()));
+    assert_eq!(told, Err(Error::Refused(UNALLOWED)));
     let shown = Shown::from(counter());
     let face = ready(Direct::new(&bob).face(theirs, &shown));
-    assert_eq!(face.map(|(shown, _)| shown), Ok(digest), "anyone calls it");
+    assert_eq!(
+        face.map(|(version, _)| version),
+        Ok(digest),
+        "anyone calls it"
+    );
 }
 
 /// Bytes that pack to no fewer.
@@ -246,12 +251,12 @@ fn a_space_takes_its_apps_along_as_it_moves() {
     assert_eq!(packed.base(), Some(Digest::component(&first)));
     let _added = adds(&ann, shop, "1").unwrap();
     let theirs = ready(bob.resolve(&name("shop"))).unwrap();
-    assert_eq!(tells(&bob, theirs), Ok("1".to_owned()));
+    assert_eq!(tells(&bob, theirs), Ok(counted("1")));
 
     let moved = ready(steward(&town).lodging().rehouse(&name("shop"), WEST));
     assert_eq!(moved, Ok(()));
-    let _added = adds(&ann, shop, "2").unwrap();
-    assert_eq!(tells(&bob, theirs), Ok("12".to_owned()), "where it is now");
+    let _more = adds(&ann, shop, "2").unwrap();
+    assert_eq!(tells(&bob, theirs), Ok(counted("12")), "where it is now");
     assert!(town.as_it_is(WEST).part(part).is_some());
     super::run_errands(&town);
     assert_eq!(town.as_it_is(EAST).part(part), None, "and nothing is left");

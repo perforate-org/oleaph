@@ -89,11 +89,11 @@ impl<'ledger> Credence<'ledger> {
             let not_its = "a writer may not deliver a message or an answer";
             return owed.then_some(()).ok_or_else(|| Disallowed::new(not_its));
         }
-        let name = match call.place() {
-            // One of those that share the shard goes by a name of its own.
-            Some(area) => Tenant::placed(area).and_then(|tenant| tenant.named(kv)),
-            None => self.name.map(Cow::Borrowed),
-        };
+        // One of those that share the shard goes by a name of its own.
+        let of_area = |area| Tenant::placed(area).and_then(|tenant| tenant.named(kv));
+        let name = call
+            .place()
+            .map_or_else(|| self.name.map(Cow::Borrowed), of_area);
         let name = name.ok_or_else(|| Disallowed::new("the space has no name to sign for"))?;
         let (to, when) = ((&*name, met(kv, call)), (now, self.trust));
         let by_user = self.asked.is_by_user(call, to, when);

@@ -895,10 +895,7 @@ impl Call {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
             }
-            Self::LatestRange(window) => {
-                out.push(LATEST_RANGE);
-                window.encode(out)?;
-            }
+            Self::LatestRange(window) => put_window(out, window)?,
             Self::LatestRanking(ranking) => put_body(out, LATEST_RANKING, ranking)?,
             Self::LatestSlice(span, slicing) => {
                 put_span(out, LATEST_SLICE, span)?;
@@ -920,10 +917,7 @@ impl Call {
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
-            Self::Within(area, asked) => {
-                put_tagged(out, WITHIN, &area.key(&[]))?;
-                asked.encode(out)?;
-            }
+            Self::Within(area, asked) => put_within(out, area, asked)?,
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
                 out.push(SHARED);
@@ -1883,6 +1877,18 @@ fn put_read(out: &mut Vec<u8>, read: &GraphRead) {
 fn put_body(out: &mut Vec<u8>, tag: u8, body: &impl Body) -> io::Result<()> {
     out.push(tag);
     body.encode(out)
+}
+
+/// Appends `window`, of the newest values, tagged.
+fn put_window(out: &mut Vec<u8>, window: &Window) -> io::Result<()> {
+    out.push(LATEST_RANGE);
+    window.encode(out)
+}
+
+/// Appends `asked`, of the apps of `area`, tagged.
+fn put_within(out: &mut Vec<u8>, area: &Prefix, asked: &Call) -> io::Result<()> {
+    put_tagged(out, WITHIN, &area.key(&[]))?;
+    asked.encode(out)
 }
 
 /// Appends `span`, tagged.
