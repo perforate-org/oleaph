@@ -77,10 +77,11 @@ fn what_is_explained_takes_parameters_and_its_columns_are_told() {
             "parsed, takes [23], gives [QUERY PLAN:25], idle"
         );
         let bound = Asks::default().bind(("", ""), &[Some("2")]).execute("", 0);
+        // As `PostgreSQL` has it of a plan that is the same for any value.
         assert_eq!(
             client.told(bound.sync()).await,
-            "bound, (Index Scan using t_pkey on t), (  Index Cond: (k = 2)), \
-             (  Filter: (t.k = 2)), EXPLAIN, idle"
+            "bound, (Index Scan using t_pkey on t), (  Index Cond: (k = $1)), \
+             (  Filter: (t.k = $1)), EXPLAIN, idle"
         );
         for (text, told) in [
             (
