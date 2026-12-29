@@ -19,7 +19,9 @@ pub(crate) fn recording(placements: &[Placement]) -> Registry {
     let meta = Shard::whole(SpaceId::DEFAULT, ShardId::META);
     let meta = ShardState::new(meta, KvStateOn::default());
     let mut backup = Backup::new([(meta, 1)]);
-    let recorded = read(&backup).reconcile(placements).unwrap();
+    let recorded = read(&backup)
+        .reconcile(placements, &BTreeMap::new())
+        .unwrap();
     backup.amend(ShardId::META, recorded).unwrap();
     read(&backup)
 }

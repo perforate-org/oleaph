@@ -20,7 +20,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Config, Digest, Editions, Start};
 
-use super::{app_key, editions, named_key, spelled, versions};
+use super::{editions, keep, named_key, spelled};
 use crate::Result;
 
 /// The prefix of the key of every space's count of first installs.
@@ -188,7 +188,7 @@ pub(super) fn begin(
 ///
 /// # Errors
 ///
-/// When the versions of the app do not read.
+/// When the versions of the app, or the count of the changes, do not read.
 pub(crate) fn settle(txn: &mut impl Transaction, started: &Started) -> Result<bool> {
     let (space, app) = (started.space, &started.app);
     let Some(kept) = editions(txn, space, app)? else {
@@ -198,9 +198,12 @@ pub(crate) fn settle(txn: &mut impl Transaction, started: &Started) -> Result<bo
         return Ok(false);
     }
     match &started.came {
-        Came::Up => txn.put(app_key(space, app), versions(&kept.at(Start::Running))),
+        Came::Up => {
+            let running = kept.clone().at(Start::Running);
+            keep(txn, (space, app), Some(&kept), Some(&running))?;
+        }
         Came::Failed(reason) => {
-            txn.delete(app_key(space, app));
+            keep(txn, (space, app), Some(&kept), None)?;
             txn.put(failed_key(space, app), reason.as_bytes());
         }
     }
