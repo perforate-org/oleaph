@@ -94,6 +94,7 @@ fn what_an_area_keeps_of_its_apps_lies_among_its_keys() {
         "the record, the setup's mark and what it wrote"
     );
     assert_eq!(Installed::key(&area), b"a/app.");
+    assert_eq!(Installed::made_of(&area), b"a/app.parts");
 }
 
 #[test]
@@ -277,6 +278,7 @@ fn a_call_and_a_change_of_an_area_round_trip() {
     for command in calls {
         let encoded = command.clone().encode().unwrap();
         assert_eq!(Command::decode(encoded.payload()).unwrap(), command);
+        assert_eq!(command.place(), Some(&area));
         assert_eq!(command.under(&area), None, "an area holds no other");
     }
     assert_eq!(of(&area).home(), b"a/app/shop/");
