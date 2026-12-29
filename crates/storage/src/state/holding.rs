@@ -33,7 +33,6 @@ use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
-use crate::command::script::prefix::Prefix;
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch, is_ordered};
@@ -41,7 +40,7 @@ use crate::group;
 use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted, Outcome};
-use crate::span::{End, Span, Spans};
+use crate::span::{End, Prefix, Span, Spans};
 use crate::version::Version;
 
 /// Whether a call may run, as [`KvStateOn::unmet`] says.

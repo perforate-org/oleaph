@@ -215,7 +215,7 @@ fn parts_and_bodies_are_bounded() {
 fn a_space_sends_a_quarter_of_the_loose_parts_and_brings_all_it_has() {
     let mut bodies = Bodies::new();
     let areas = [b"a", b"b"].map(Prefix::new);
-    let own = |part: &[u8], area: &Prefix| area.command(self::part(part)).unwrap();
+    let own = |part: &[u8], area: &Prefix| self::part(part).under(area).unwrap();
     let parts: Vec<Vec<u8>> = (0..33).map(|n| vec![n; PART]).collect();
     let (last, rest) = parts.split_last().unwrap();
     let mut taken = rest.iter().map(|part| own(part, &areas[0]));

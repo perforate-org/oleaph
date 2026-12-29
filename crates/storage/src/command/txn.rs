@@ -29,7 +29,7 @@ use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
-use crate::span::{Reach, Span, Spans};
+use crate::span::{Prefix, Reach, Span, Spans};
 use crate::version::Version;
 
 const OP_PUT: u8 = 1;
@@ -170,6 +170,18 @@ impl WriteBatch {
         Self {
             ops: ops.cloned().collect(),
         }
+    }
+
+    /// Its changes, of the keys of `area`.
+    pub(crate) fn under(self, area: &Prefix) -> Self {
+        self.into_ops().fold(Self::new(), |batch, op| match op {
+            KvOp::Put {
+                key,
+                value,
+                lifetime,
+            } => batch.put_for(area.key(&key), value, lifetime),
+            KvOp::Delete { key } => batch.delete(area.key(&key)),
+        })
     }
 
     /// Consumes the batch, yielding its changes in order.
@@ -316,6 +328,15 @@ impl Transaction {
         self.reads.keys.contains(key) || self.reads.ranges.iter().any(|range| range.contains(key))
     }
 
+    /// The same, of the keys of `area`.
+    pub(crate) fn under(self, area: &Prefix) -> Option<Self> {
+        Some(Self::new(
+            self.read_at(),
+            self.reads().under(area)?,
+            self.into_writes().under(area),
+        ))
+    }
+
     pub(crate) fn into_writes(self) -> WriteBatch {
         self.writes
     }
@@ -416,6 +437,23 @@ impl ReadSet {
 
     pub(crate) fn ranges(&self) -> &[KeyRange] {
         &self.ranges
+    }
+
+    /// What was read, of the keys of `area`.
+    fn under(&self, area: &Prefix) -> Option<Self> {
+        let keys = self.keys.iter().map(|key| area.key(key)).collect();
+        // A range that holds no key says nothing, and needs no check.
+        let ranges = self
+            .ranges
+            .iter()
+            .filter_map(|range| Span::between(range.start(), range.end()))
+            .map(|range| {
+                let range = area.span(&range)?;
+                let start = Bound::Included(range.start());
+                Some(KeyRange::new(start, range.end().bound()))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self::new(keys, ranges))
     }
 
     pub(crate) fn add_key(&mut self, key: &[u8]) {

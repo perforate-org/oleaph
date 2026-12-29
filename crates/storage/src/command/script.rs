@@ -26,7 +26,6 @@ mod holding;
 pub(crate) mod library;
 mod members;
 mod overlay;
-pub(crate) mod prefix;
 pub(crate) mod scout;
 pub(crate) mod seek;
 mod session;
@@ -52,7 +51,7 @@ use crate::command::txn::{ReadSet, WriteBatch};
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
-use crate::span::Spans;
+use crate::span::{Prefix, Spans};
 use crate::version::Version;
 
 const OP_GET: u8 = 1;
@@ -448,6 +447,34 @@ impl Op {
         }
     }
 
+    /// The same, on the keys of `area`.
+    fn under(&self, area: &Prefix) -> Self {
+        let mut placed = self.clone();
+        match &mut placed {
+            Self::Get { key }
+            | Self::Put { key, .. }
+            | Self::Take { key }
+            | Self::Add { key, .. }
+            | Self::Append { key, .. }
+            | Self::Expire { key, .. }
+            | Self::Lifetime { key }
+            | Self::Reap { key }
+            | Self::Refuse { key } => *key = area.key(key),
+            Self::Member { member, .. } => *member = member.under(area),
+            Self::Score { scored, .. } => *scored = scored.under(area),
+            Self::Clear { members }
+            | Self::ExpireMembers { members, .. }
+            | Self::Pick { members, .. } => *members = members.under(area),
+            Self::List { members, edit } => {
+                *members = members.under(area);
+                if let Edit::Move { to, .. } = edit {
+                    *to = to.under(area);
+                }
+            }
+        }
+        placed
+    }
+
     /// Whether it changes nothing.
     pub(crate) const fn only_reads(&self) -> bool {
         matches!(
@@ -680,6 +707,19 @@ impl Script {
                 let range = members.range();
                 held.holds(range.start(), range.end())
             })
+    }
+
+    /// The same, on the keys of `area`.
+    pub(crate) fn under(&self, area: &Prefix) -> Self {
+        let ops = self.ops().iter().map(|op| op.under(area));
+        let placed = ops.fold(Self::new(), Self::then);
+        match self.watch() {
+            Some(watch) => {
+                let keys = watch.keys().iter().map(|key| area.key(key));
+                placed.watching(Watch::new(watch.at(), keys))
+            }
+            None => placed,
+        }
     }
 
     /// Every key it acts on or watches, as read, and every member of

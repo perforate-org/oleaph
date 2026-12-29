@@ -10,10 +10,10 @@ use crate::command::call::Call;
 use crate::command::install::{Fuel, Install};
 use crate::command::kept::area::Installed;
 use crate::command::outcall::message::{Delivery, MessageId};
-use crate::command::script::prefix::Prefix;
 use crate::command::txn::WriteBatch;
 use crate::group;
 use crate::outcome::{Abort, Outcome};
+use crate::span::Prefix;
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -24,7 +24,7 @@ fn areas() -> [Prefix; 2] {
 
 /// What has a shard do `install` in `area`.
 fn within(area: &Prefix, install: Install) -> Install {
-    let Some(Command::Install(install)) = area.command(Command::Install(install)) else {
+    let Some(Command::Install(install)) = Command::Install(install).under(area) else {
         panic!("a change to the apps of an area");
     };
     install
@@ -33,7 +33,7 @@ fn within(area: &Prefix, install: Install) -> Install {
 /// A call of the app `shop` of `area`, on all of its keys.
 fn of(area: &Prefix) -> Call {
     let call = Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new());
-    let Some(Command::Call(call)) = area.command(Command::Call(call)) else {
+    let Some(Command::Call(call)) = Command::Call(call).under(area) else {
         panic!("a call of an app of an area");
     };
     call
@@ -264,12 +264,12 @@ fn a_call_and_a_change_of_an_area_round_trip() {
     for command in calls {
         let encoded = command.clone().encode().unwrap();
         assert_eq!(Command::decode(encoded.payload()).unwrap(), command);
-        assert_eq!(area.command(command), None, "an area holds no other");
+        assert_eq!(command.under(&area), None, "an area holds no other");
     }
     assert_eq!(of(&area).home(), b"a/app/shop/");
     assert_eq!(of(&area).place(), Some(&area));
     let by_digest = Call::new(digest(1), Vec::new(), Vec::new());
-    assert_eq!(area.command(Command::Call(by_digest.clone())), None);
+    assert_eq!(Command::Call(by_digest.clone()).under(&area), None);
     assert_eq!(by_digest.clone().within(area), by_digest);
 }
 

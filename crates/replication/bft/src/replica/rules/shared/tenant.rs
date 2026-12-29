@@ -385,7 +385,7 @@ mod tests {
             let primary = Primary::new(SpaceId::DEFAULT, "a");
             let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), part);
             // As one that shares a shard would send it, its keys as they are.
-            Prefix::new("").command(Command::Whole(whole.unwrap().unwrap()))
+            Command::Whole(whole.unwrap().unwrap()).under(&Prefix::new(""))
         };
         let of = |keys: &[Vec<u8>]| Tenant::of(&read(keys).unwrap());
         assert_eq!(of(&[SHOP.key(b"a"), SHOP.key(b"b")]), Some(SHOP));

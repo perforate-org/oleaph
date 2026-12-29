@@ -90,7 +90,6 @@ pub use command::outcall::{
 };
 pub use command::script::asked::{Asked, Published, Said};
 pub use command::script::library::{Library, Registered, Writes};
-pub use command::script::prefix::Prefix;
 pub use command::script::scout::{Missing, Scout, Settling};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Graphing, Holding, Lives, MOST_LISTED, Mark, Member,
@@ -115,7 +114,7 @@ pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, U
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
-pub use span::{End, Limit, Reach, SpaceId, Span, Spans, Window};
+pub use span::{End, Limit, Prefix, Reach, SpaceId, Span, Spans, Window};
 pub use state::{
     AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Earlier, Entry,
     Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Forgotten, Freezing,

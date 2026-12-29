@@ -16,11 +16,11 @@ use oleaph_codec::Reader;
 use super::received::admitted;
 use crate::across::Deadline;
 use crate::command::outcall::message::Delivery;
-use crate::command::script::prefix::Prefix;
 use crate::command::txn::WriteBatch;
 use crate::group;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
+use crate::span::Prefix;
 
 /// How long after a message's moment an area remembers taking it. The keys of
 /// an area are what it may store, so it is far shorter than a shard's own
@@ -85,10 +85,10 @@ mod tests {
     use super::Receipts;
     use crate::across::Deadline;
     use crate::command::outcall::message::{Delivery, MessageId};
-    use crate::command::script::prefix::Prefix;
     use crate::command::txn::{KvOp, WriteBatch};
     use crate::lifetime::Lifetime;
     use crate::outcome::{Abort, Interpreted};
+    use crate::span::Prefix;
 
     #[test]
     fn a_message_is_taken_once_until_no_one_takes_it() {

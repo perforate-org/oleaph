@@ -231,6 +231,18 @@ impl Tab {
             ..self
         })
     }
+
+    /// The same, billed at `prices` for `units` it used already, whether it has
+    /// as much left or not.
+    fn owing(self, prices: Prices, units: u64) -> Self {
+        let account = self.account.billed(prices.units(units));
+        Self { account, ..self }
+    }
+
+    /// What is left in `second` of its share, `each`.
+    const fn left(self, second: u64, each: u64) -> u64 {
+        self.usage.spent(second, each).left(each)
+    }
 }
 
 /// Judges what the commands of one height use, in their order.
@@ -317,8 +329,7 @@ impl Meter {
                 "too little is left of what was paid for {tenant}"
             ))
         })?;
-        let spent = usage.spent(self.second, self.quota.each);
-        let own = units.min(spent.left(self.quota.each));
+        let own = units.min(tab.left(self.second, self.quota.each));
         let past = units.saturating_sub(own);
         if past > self.spare.second().left(self.quota.past) {
             let why = format_args!("{tenant} used its share of the shard for now");
@@ -343,14 +354,10 @@ impl Meter {
     ) -> Result<(), Undone<Disallowed>> {
         let tab = self.tab(kv, tenant)?;
         let units = fuel.checked_div(UNIT_FUEL).unwrap_or_default();
-        let price = |prices: Prices| tab.account.billed(prices.units(units));
-        let billed = Tab {
-            account: self.quota.prices.map_or(tab.account, price),
-            ..tab
-        };
-        let spent = tab.usage.spent(self.second, self.quota.each);
+        let owing = |prices| tab.owing(prices, units);
+        let billed = self.quota.prices.map_or(tab, owing);
         let past = units
-            .saturating_sub(spent.left(self.quota.each))
+            .saturating_sub(tab.left(self.second, self.quota.each))
             .min(self.spare.second().left(self.quota.past));
         self.spend((tenant, billed), (units.saturating_sub(past), past));
         Ok(())

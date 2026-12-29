@@ -40,7 +40,6 @@ use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::graphing::{Graphing, Graphless};
 use super::script::library::Library;
-use super::script::prefix::Prefix;
 use super::script::{Entries, Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
@@ -49,7 +48,7 @@ use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Reach, Span, Spans, Window};
+use crate::span::{End, Prefix, Reach, Span, Spans, Window};
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -958,7 +957,7 @@ impl Call {
             }
         }
         if matches!(self.target, Target::App(_)) {
-            Prefix::put(self.place(), out)?;
+            Prefix::put(self.place(), out).map_err(Error::too_large)?;
             match self.edition() {
                 None => out.push(INSTALLED),
                 Some(edition) => {

@@ -46,7 +46,7 @@ use super::rules::apps::{
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::shared::{Quota, Tenant};
+use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
@@ -1774,13 +1774,13 @@ impl Ledger {
     fn write_gathered(&mut self) -> Result<(), Fault> {
         let commands = self.group.take();
         let now = moment(self.receipts.now());
-        let mut notes = (mem::take(&mut self.touched), self.spaces.take_grown());
+        let mut notes = (mem::take(&mut self.touched), Grown::default());
         let applied = self
             .state
             .apply_apart(now, commands, self.hands, &mut notes);
         let grown;
         (self.touched, grown) = notes;
-        self.spaces.grown_to(grown);
+        self.spaces.grew(grown);
         let applied = applied?;
         for ((id, expiry), receipt) in self.group.keep(applied) {
             self.keep(id, expiry, &receipt);

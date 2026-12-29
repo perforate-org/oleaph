@@ -24,7 +24,7 @@ use oleaph_storage::{
     Prefix, Span, Version, Window, WriteBatch,
 };
 
-use super::super::apps::Makeup;
+use super::super::makeup::Makeup;
 use super::trail::Change;
 use super::{
     Account, Disallowed, Leaving, Move, Proofs, Roll, Standing, Stored, Tenancy, Tenant, Usage,
