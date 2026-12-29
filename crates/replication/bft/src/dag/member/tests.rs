@@ -531,7 +531,8 @@ struct Slow(Arc<Mutex<()>>);
 impl Audience for Slow {
     fn part(&self, _parted: &Parted) {}
 
-    fn hear(&self, _holding: &Holding, _ran: &[Ran]) {
+    fn hear(&self, _holding: &Holding, _ran: &[Ran], tell: &mut dyn FnMut()) {
+        tell();
         drop(self.0.lock());
     }
 }
