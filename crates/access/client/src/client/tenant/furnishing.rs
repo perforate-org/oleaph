@@ -20,25 +20,21 @@ use crate::remote::{Call, Parted, Parting, Reply, Request};
 
 /// Brings the shard that takes `tenant` what it lacks of the parts of the
 /// apps that the space has where it is, from the first of `shards` to the
-/// second: whether that has them all now, as far as `client` learned.
-pub(super) async fn furnish<C: Lodges>(
-    client: &C,
-    tenant: Tenant,
-    [giver, taker]: [ShardId; 2],
-) -> bool {
+/// second, as far as it gets.
+pub(super) async fn furnish<C: Lodges>(client: &C, tenant: Tenant, [giver, taker]: [ShardId; 2]) {
     let area = tenant.prefix();
     let key = Installed::made_of(&area);
     let window = Window::from(Span::only(&key));
     let shown = client.proven(giver, vec![window], |_| true).await;
     let Some((grounds, entries)) = shown else {
-        return false;
+        return;
     };
-    let Some((_, made)) = entries.first() else {
-        // It has no apps.
-        return true;
-    };
-    let Ok(made) = Makeup::from_bytes(made) else {
-        return false;
+    // One without the key has no apps.
+    let made = entries
+        .first()
+        .and_then(|(_, made)| Makeup::from_bytes(made).ok());
+    let Some(made) = made else {
+        return;
     };
     let named: BTreeSet<Digest> = made
         .manifests()
@@ -48,21 +44,20 @@ pub(super) async fn furnish<C: Lodges>(
     let named: Vec<_> = named.into_iter().collect();
     for part in lacked(client, (taker, &area), named).await {
         let Some(packed) = whole(client, giver, part).await else {
-            return false;
+            return;
         };
         let install = Install::Within {
             area: area.clone(),
             install: Box::new(Install::Part(packed)),
         };
         let Ok(command) = Command::Install(install).encode() else {
-            return false;
+            return;
         };
         let brought = client.submit(taker, command.payload().to_vec(), Some(&grounds));
         if brought.await.as_ref().and_then(super::committed).is_none() {
-            return false;
+            return;
         }
     }
-    true
 }
 
 /// Which of `parts` the shard `taker` lacks for the space of `area`, as the

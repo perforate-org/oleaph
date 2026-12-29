@@ -56,7 +56,13 @@ struct Town {
     ledgers: Mutex<BTreeMap<ShardId, Ledger>>,
     /// How many calls on the eastern shard are lost before one reaches it.
     lost: AtomicU32,
+    /// What happens once the western shard awaits a space and took so many
+    /// orders more.
+    meanwhile: Mutex<Option<(u32, Meanwhile)>>,
 }
+
+/// What someone else does to a town while a client is at work.
+type Meanwhile = fn(&Arc<Town>);
 
 /// The network: the town, as whoever its members let in reaches it, or as a
 /// guest of theirs does that showed the chain it speaks with.
@@ -106,6 +112,7 @@ impl Town {
         let town = Self {
             ledgers: Mutex::new(BTreeMap::from(ledgers)),
             lost: AtomicU32::new(0),
+            meanwhile: Mutex::new(None),
         };
         let town = Arc::new(town);
         shares(&town, EAST);
@@ -138,6 +145,26 @@ impl Town {
             .advance(ATTESTED, [order], &vouchers())
             .unwrap();
         settled.into_iter().map(told).collect()
+    }
+
+    /// Has what happens meanwhile happen, if `shard` took the last order that
+    /// it waited for.
+    fn passed(self: &Arc<Self>, shard: ShardId) {
+        let awaits = matches!(
+            Residence::of(self.as_it_is(WEST).kv(), SHOP),
+            Ok(Some(Residence::Awaited(_)))
+        );
+        if shard != WEST || !awaits {
+            return;
+        }
+        let meanwhile = self.meanwhile.lock().take();
+        match meanwhile {
+            Some((0, happens)) => happens(self),
+            Some((left, happens)) => {
+                *self.meanwhile.lock() = left.checked_sub(1).zip(Some(happens));
+            }
+            None => {}
+        }
     }
 
     /// What became in `ledger` of an ingress, by its id and its expiry.
@@ -245,6 +272,7 @@ impl Reach for Roads {
         }
         if let Call::Submit(order) = call {
             let mut settled = self.0.settle(*shard, order);
+            self.0.passed(*shard);
             let alone = matches!(
                 Order::decode(order),
                 Ok(Order::Command(_) | Order::Grounded(..))
