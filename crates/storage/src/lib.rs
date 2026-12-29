@@ -56,8 +56,7 @@ pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
 pub use command::call::{
     Awaited, Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target,
-    Unadmitted, Uncatalogued, Unregistered, admit, catalog, face, interpret_with, prepare,
-    readiness, register,
+    Uncatalogued, Unregistered, admit, catalog, face, interpret_with, prepare, readiness, register,
 };
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
@@ -65,7 +64,8 @@ pub use command::install::{
     BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes,
     BadWriters, Bodies, Config, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds,
     Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed,
-    ReadFuel, Revision, Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
+    ReadFuel, Revision, Searchable, Shown, Sizes, Start, Unadmitted, Unmade, Unpacked, Writers,
+    is_label,
 };
 pub use command::kept::area::Installed;
 pub use command::kept::bucket::{BadBucketName, BucketName};
@@ -82,6 +82,7 @@ pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::journal::{Fault, Page, ROUTE, Told};
 pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
+pub use command::outcall::log::{Scribe, log, log_with};
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{
@@ -106,6 +107,7 @@ pub use db::{Db, Options, Txn};
 pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
 pub use oleaph_codec::DecodeError;
+pub use oleaph_logs::{Entry as LogEntry, Level, Lines};
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};

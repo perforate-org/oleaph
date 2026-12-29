@@ -386,6 +386,26 @@ impl Keys for Strata {
         }
     }
 
+    fn first_holding(
+        &self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        newest: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        let mut pieces = pieces(&self.resident, start, end).into_iter();
+        while let Some(Piece { keys, from }) = order.take(&mut pieces) {
+            let within = bounds(&keys);
+            let found = match from {
+                Source::Memory => self.memory.first_holding(order, within, newest).sure(),
+                Source::Pages => self.pages.first_holding(order, within, newest)?,
+            };
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
     fn keeping(&self) -> Keeping {
         Keeping::InPages
     }
@@ -643,16 +663,8 @@ impl<'a> Iterator for StrataRange<'a> {
             if record.is_some() {
                 return record;
             }
-            let piece = match self.order {
-                Order::Ascending => self.pieces.next(),
-                Order::Descending => self.pieces.next_back(),
-            }?;
-            let start = Bound::Included(piece.keys.start());
-            let end = match piece.keys.end() {
-                End::Before(end) => Bound::Excluded(end.as_slice()),
-                End::Unbounded => Bound::Unbounded,
-            };
-            let (bounds, depth) = ((start, end), self.depth);
+            let piece = self.order.take(&mut self.pieces)?;
+            let (bounds, depth) = (bounds(&piece.keys), self.depth);
             self.current = Some(match piece.from {
                 Source::Memory => Layer::Memory(self.strata.memory.walk(self.order, bounds, depth)),
                 Source::Pages => Layer::Pages(self.strata.pages.walk(self.order, bounds, depth)),

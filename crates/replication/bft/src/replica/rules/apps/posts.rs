@@ -1,7 +1,7 @@
-//! What the apps published at a height: each member's node hands it to
-//! those who listen, and the state keeps none of it.
+//! What the apps published and logged at a height: each member's node hands
+//! it to those who listen and keeps the logs, and the state keeps none of it.
 
-use oleaph_storage::{AppName, Published};
+use oleaph_storage::{AppName, LogEntry, Published};
 
 use crate::view::Height;
 
@@ -75,13 +75,44 @@ impl Posts {
     }
 }
 
+/// What the apps logged at the height a ledger applies, until its member
+/// takes it. It is no part of what the members agree on.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Logs(Vec<(AppName, LogEntry)>);
+
+impl PartialEq for Logs {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Logs {}
+
+impl Logs {
+    /// None.
+    pub(super) const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Adds `entry`, which `app` logged.
+    pub(super) fn add(&mut self, app: &AppName, entry: &LogEntry) {
+        self.0.push((app.clone(), entry.clone()));
+    }
+
+    /// What was added, in order, which it forgets.
+    pub(super) fn take(&mut self) -> Vec<(AppName, LogEntry)> {
+        std::mem::take(&mut self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_storage::Command;
 
+    use super::Logs;
     use crate::fixture::{tick, vouchers};
     use crate::replica::ledger::Ledger;
-    use crate::replica::rules::fixture::{called, installed, shop};
+    use crate::replica::rules::fixture::{called, installed, said, shop};
     use crate::view::Height;
 
     /// What was published at the last height of `ledger`: the text, and
@@ -111,6 +142,53 @@ mod tests {
         ];
         assert_eq!(posted(&mut ledger), told);
         assert_eq!(posted(&mut ledger), [], "taken");
+    }
+
+    /// What was logged at the last height of `ledger`.
+    fn logged(ledger: &mut Ledger) -> Vec<Vec<String>> {
+        let logged = ledger.take_logged();
+        let told = logged.iter().map(|(app, entry)| {
+            assert_eq!(app, &shop());
+            said(entry)
+        });
+        told.collect()
+    }
+
+    #[test]
+    fn a_ledger_tells_what_a_height_s_calls_logged_in_order_once() {
+        let mut ledger = installed();
+        let calls = vec![
+            called("post", "2"),
+            called("tells", "0"),
+            called("post", "1"),
+        ];
+        let _settled = ledger.apply(&tick(1, calls), &vouchers());
+        assert_eq!(logged(&mut ledger), [["posting 2"], ["posting 1"]]);
+        assert_eq!(logged(&mut ledger), [[""; 0]; 0], "taken");
+        assert_eq!(ledger.take_posted().len(), 3);
+    }
+
+    #[test]
+    fn a_ledger_forgets_what_the_height_before_logged() {
+        let mut ledger = installed();
+        for (nonce, commands) in [(1, vec![called("post", "1")]), (2, Vec::new())] {
+            let _settled = ledger.apply(&tick(nonce, commands), &vouchers());
+        }
+        assert_eq!(logged(&mut ledger), [[""; 0]; 0]);
+    }
+
+    /// Two members find the same, though one took what was logged.
+    #[test]
+    fn what_was_logged_is_no_part_of_what_members_agree_on() {
+        let mut logs = Logs::new();
+        assert_eq!(logs, Logs::new());
+        let mut ledger = installed();
+        let _settled = ledger.apply(&tick(1, vec![called("post", "1")]), &vouchers());
+        for (app, entry) in ledger.take_logged() {
+            logs.add(&app, &entry);
+        }
+        assert_eq!(logs, Logs::new());
+        assert_eq!(logs.take().len(), 1);
     }
 
     #[test]
