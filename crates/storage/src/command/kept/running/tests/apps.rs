@@ -7,7 +7,7 @@ use super::{apply, called, interpreting};
 use crate::Editions;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
-use crate::command::body::{Access, Digest};
+use crate::command::body::{Access, Digest, Writing};
 use crate::command::call::{Call, Target};
 use crate::command::install::{AppName, Install, Writers};
 use crate::command::outcall::caller::{Caller, DaemonName};
@@ -52,6 +52,11 @@ pub(super) fn version(body: &str) -> Install {
         app: shop(),
         body: body.as_bytes().to_vec(),
     }
+}
+
+/// How an app writes the first format by the record of the stamp `stamp`.
+pub(super) fn stamped(stamp: u64) -> Writing {
+    (0..stamp).fold(Writing::FIRST, |writing, _| writing.stamped())
 }
 
 pub(super) fn command(state: &mut KvState, version: u64, command: Command) -> Outcome {

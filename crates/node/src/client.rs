@@ -56,7 +56,7 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face,
-    Language, Person, Published, Shown,
+    Language, Person, Published, Release, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -743,7 +743,7 @@ impl oleaph_http::Apps for Apps {
                 (None, Some(person)) => {
                     let shards = Controller::new(&self.client);
                     let kept = shards.versions(space, shown.app()).await?;
-                    kept.called(None, || person)
+                    kept.release(None, || person).map(Release::digest)
                 }
                 _ => None,
             };

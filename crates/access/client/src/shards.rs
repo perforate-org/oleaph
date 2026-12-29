@@ -86,11 +86,12 @@ pub trait Shards: Sync {
     fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send;
 
     /// Every shard of `space`, learned afresh from whatever this client
-    /// believes about it: `None` when it knows no such space, or that did not
-    /// tell.
-    fn spanning(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
+    /// believes about it, by default what [`Shards::refresh`] asks: `None` when
+    /// it knows no such space, or that did not tell.
+    fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
+        let all = self.refresh();
         async move {
-            let mut shards = self.refresh().await;
+            let mut shards = all.await;
             shards.retain(|shard| shard.space() == space);
             (!shards.is_empty()).then_some(shards)
         }
@@ -219,8 +220,8 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         S::refresh(self)
     }
 
-    fn spanning(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
-        S::spanning(self, space)
+    fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
+        S::refresh_of(self, space)
     }
 
     fn call(&self, shard: ShardId, call: Call) -> impl Future<Output = Option<Reply>> + Send {
@@ -484,7 +485,7 @@ impl Error {
             | Reply::Routed(_)
             | Reply::Procedures(_)
             | Reply::Face(..)
-            | Reply::Editions(_)
+            | Reply::Editions(..)
             | Reply::Rollout(_)
             | Reply::Readiness(_)
             | Reply::Parted(_)
@@ -588,6 +589,12 @@ mod tests {
             vec![Shard::whole(SpaceId::DEFAULT, ShardId::FIRST)]
         }
 
+        async fn refresh_of(&self, space: SpaceId) -> Option<Vec<Shard>> {
+            self.note("refresh_of");
+            let halves = [1, 2].map(|id| Shard::whole(space, ShardId::new(id)));
+            Some(halves.into())
+        }
+
         async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
             self.note("call");
             Some(Reply::NoReplica)
@@ -653,6 +660,8 @@ mod tests {
         assert_eq!(located, Some(ShardId::new(3)));
         assert_eq!(noted.assurance(space), Some(Assurance::Cft));
         assert_eq!(noted.refresh().now_or_never().map(|all| all.len()), Some(1));
+        let of = noted.refresh_of(space).now_or_never();
+        assert_eq!(of.flatten().map(|all| all.len()), Some(2));
         assert_eq!(
             noted.call(shard, call()).now_or_never(),
             Some(Some(Reply::NoReplica))
@@ -682,6 +691,7 @@ mod tests {
                 "located",
                 "assurance",
                 "refresh",
+                "refresh_of",
                 "call",
                 "now",
                 "pause",

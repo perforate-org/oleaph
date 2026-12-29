@@ -185,6 +185,8 @@ may be larger than memory, or move a range to another space:
 | `apps` | lists the apps of every space, their limits and what they used |
 | `rollout <name> <app>` | tells how far a version is that [some people get first](apps.md#give-a-new-version-to-some-people-first). `begin`, `next`, `hold`, `resume` and `abort` after it steer it |
 | `errors <name> <app>`, `pages <name> <app>` | show [why it failed, and how its pages were answered](apps.md#watch-an-app) |
+| `config <name> <app> <file>` | gives an app's [setup](apps.md#set-an-app-up-once) what it reads, or `none` |
+| `migrations <name> <app>` | tells how far [the app's data](apps.md#change-the-data-an-app-keeps) is with a change of its format |
 | `history <name> <app>` | tells [who published which version, and when](apps.md#see-who-published-what) |
 | `controllers <name>` | lists or sets the keys that may change the apps from elsewhere |
 | `publishers <name>` | lists, adds or removes the [CI jobs](apps.md#let-a-ci-service-publish-an-app) that may |

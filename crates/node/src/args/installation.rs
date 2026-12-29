@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use oleaph_rollout::{Pace, Plan};
 use oleaph_storage::{
-    AppName, Bodies, Destinations, Edition, Editions, Fuel, Grants, Heap, Install, Limits,
-    ReadFuel, Role, Searchable, Sizes, Writers,
+    AppName, BadConfig, Bodies, Config, Destinations, Edition, Editions, Fuel, Grants, Heap,
+    Install, Limits, ReadFuel, Role, Searchable, Sizes, Writers,
 };
 
 use crate::args::project::publishing::Publishing;
@@ -25,6 +25,24 @@ pub enum Untold {
         #[source]
         error: io::Error,
     },
+    /// The file holds more than the setup of an app is told.
+    #[error("{}: {error}", .file.display())]
+    Long {
+        /// The file.
+        file: PathBuf,
+        /// What is wrong with it.
+        #[source]
+        error: BadConfig,
+    },
+    /// The app was to be installed for the first time, and its setup failed.
+    #[error("{0} is not installed, since its setup failed: {1}")]
+    Unstarted(AppName, String),
+    /// The app was installed for the first time, and is not set up yet.
+    #[error(
+        "{0} is installed, and not set up yet: it takes no calls until the shard of its first key \
+         has a leader that sets it up, and `apps` on the console tells"
+    )]
+    Unbegun(AppName),
     /// The space has not installed the app.
     #[error("{0} is not installed")]
     Uninstalled(AppName),
@@ -45,6 +63,9 @@ pub enum Installation {
     /// The Wasm component this file holds, kept beside the version the app
     /// of this name runs, to be tried.
     Trial(AppName, PathBuf),
+    /// What the setup of the app of this name is told: what this file holds,
+    /// or nothing.
+    Config(AppName, Option<PathBuf>),
     /// The app of this name, as this version of it that is kept.
     Switch(AppName, Edition),
     /// The app of this name, as the version it ran before.
@@ -82,6 +103,8 @@ impl Installation {
         Some(match (verb, words) {
             ("install", [app, file]) => Self::App(app.parse().ok()?, PathBuf::from(file)),
             ("try", [app, file]) => Self::Trial(app.parse().ok()?, PathBuf::from(file)),
+            ("config", [app, "none"]) => Self::Config(app.parse().ok()?, None),
+            ("config", [app, file]) => Self::Config(app.parse().ok()?, Some(PathBuf::from(file))),
             ("switch", [app, edition]) => Self::Switch(app.parse().ok()?, edition.parse().ok()?),
             ("rollback", [app]) => Self::Rollback(app.parse().ok()?),
             ("uninstall", [app]) => Self::Removal(app.parse().ok()?),
@@ -127,6 +150,10 @@ impl Installation {
             Self::Trial(app, file) => Install::Trial {
                 app,
                 body: body_in(file)?,
+            },
+            Self::Config(app, file) => Install::Config {
+                app,
+                config: file.map(config_in).transpose()?.unwrap_or_default(),
             },
             Self::Switch(app, edition) => {
                 let kept = kept.ok_or_else(|| Untold::Uninstalled(app.clone()))?;
@@ -205,6 +232,8 @@ pub enum Inquiry {
     History(AppName),
     /// How the version of an app that some people get first goes on.
     Rollout(AppName, Steer),
+    /// How far an app is with the data it keeps.
+    Migrations(AppName),
     /// Who may put versions of its apps from a CI service, or a change to
     /// that.
     Publishers(Publishing),
@@ -212,7 +241,7 @@ pub enum Inquiry {
 
 impl Inquiry {
     /// The inquiry `verb` makes of `words`: `versions`, `history`, `rollout`,
-    /// `publishers`, or a change that [`Installation::parse`] names.
+    /// `migrations`, `publishers`, or a change that [`Installation::parse`] names.
     #[must_use]
     pub fn parse(verb: &str, words: &[&str]) -> Option<Self> {
         match (verb, words) {
@@ -221,6 +250,7 @@ impl Inquiry {
             ("rollout", [app, words @ ..]) => {
                 Some(Self::Rollout(app.parse().ok()?, Steer::parse(words)?))
             }
+            ("migrations", [app]) => app.parse().ok().map(Self::Migrations),
             ("publishers", words) => Publishing::parse(words).map(Self::Publishers),
             _ => Installation::parse(verb, words).map(Self::Change),
         }
@@ -230,6 +260,14 @@ impl Inquiry {
 /// The body of an app that `file` holds.
 fn body_in(file: PathBuf) -> Result<Vec<u8>, Untold> {
     std::fs::read(&file).map_err(|error| Untold::Unread { file, error })
+}
+
+/// What `file` tells the setup of an app.
+fn config_in(file: PathBuf) -> Result<Config, Untold> {
+    match std::fs::read(&file) {
+        Ok(told) => Config::new(told).map_err(|error| Untold::Long { file, error }),
+        Err(error) => Err(Untold::Unread { file, error }),
+    }
 }
 
 /// The limits `words` name: none for `none`.
@@ -258,7 +296,7 @@ fn granted(words: &[&str]) -> Option<Grants> {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Debut, Digest, Edition, Editions, Install};
+    use oleaph_storage::{Config, Debut, Digest, Edition, Editions, Install};
 
     use oleaph_rollout::{Pace, Plan};
 
@@ -332,6 +370,8 @@ mod tests {
         ] {
             assert_eq!(asked(bad), None, "{bad}");
         }
+        assert_eq!(asked("migrations shop"), Some(Inquiry::Migrations(shop())));
+        assert_eq!(asked("migrations"), None, "of no app");
         assert_eq!(
             asked("publishers"),
             Some(Inquiry::Publishers(Publishing::List))
@@ -346,6 +386,31 @@ mod tests {
             switch(b"a"),
             "to the one before"
         );
+    }
+
+    #[test]
+    fn a_setup_is_told_what_a_file_holds() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("shop.json");
+        let it = format!("config shop {}", file.display());
+        let read = |line: &str| {
+            let Some(Inquiry::Change(installation)) = asked(line) else {
+                panic!("{line} changes something");
+            };
+            installation.read(None)
+        };
+        let telling = |config: &[u8]| Install::Config {
+            app: "shop".parse().unwrap(),
+            config: Config::new(config).unwrap(),
+        };
+        assert_eq!(read("config shop none").unwrap(), telling(b""));
+        let unread = read(&it).unwrap_err().to_string();
+        assert!(unread.contains("shop.json"), "{unread}");
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(read(&it).unwrap(), telling(b"{}"));
+        std::fs::write(&file, vec![b' '; Config::MOST + 1]).unwrap();
+        let long = read(&it).unwrap_err().to_string();
+        assert!(long.contains("bytes at most"), "{long}");
     }
 
     #[test]

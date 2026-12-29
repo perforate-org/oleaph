@@ -16,8 +16,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use super::running;
 use crate::command::body::Digest;
-use crate::command::call;
 
 /// Where a process fetches the body of an app's component it does not
 /// have: the meta shard's record of the apps, on a node.
@@ -53,7 +53,7 @@ pub fn keep(digest: Digest, body: Arc<[u8]>) {
     }
     let _new = bodies.insert(digest, Arc::clone(&body));
     drop(bodies);
-    let _readiness = call::prepare(digest, body);
+    let _readiness = running::prepare(digest, body);
 }
 
 /// Has the bodies of `digests` this process lacks fetched, apart from the

@@ -373,7 +373,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Routed(_)
         | Reply::Procedures(_)
         | Reply::Face(..)
-        | Reply::Editions(_)
+        | Reply::Editions(..)
         | Reply::Rollout(_)
         | Reply::Readiness(_)
         | Reply::Rehearsed(_)

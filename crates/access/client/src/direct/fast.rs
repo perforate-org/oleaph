@@ -186,7 +186,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Routed(_)
         | Reply::Procedures(_)
         | Reply::Face(..)
-        | Reply::Editions(_)
+        | Reply::Editions(..)
         | Reply::Rollout(_)
         | Reply::Readiness(_)
         | Reply::Parted(_)

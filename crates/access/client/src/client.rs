@@ -829,15 +829,15 @@ impl<R: Reach, T: Time> Client<R, T> {
         }
     }
 
-    /// Finds the Byzantine fault tolerant space of `held`, a shard
+    /// Finds the Byzantine fault tolerant space `space`, of a shard
     /// that no longer holds what this client asked of it, again by the
     /// name this client found it by, so that it routes by the shards that
     /// keep it now; whether it found it again.
     #[cfg(feature = "bft")]
-    async fn found_again(&self, held: &Shard) -> bool {
-        let name = self.name_of(held.space());
+    async fn found_again(&self, space: SpaceId) -> bool {
+        let name = self.name_of(space);
         match name {
-            Some(name) => self.learn_named(&name).await.is_some(),
+            Some(name) => self.learn_named(&name).await == Some(space),
             None => false,
         }
     }
@@ -1495,7 +1495,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.provers.lock().saw(shard, &reply);
         #[cfg(feature = "bft")]
         if let Reply::Misrouted(held) = &reply
-            && self.found_again(held).await
+            && self.found_again(held.space()).await
         {
             return Some(reply);
         }
@@ -1679,21 +1679,20 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.shards()
     }
 
-    /// The nodes tell nothing of a Byzantine fault tolerant space that this
-    /// client takes their word for: the global meta shard does, if it finds
-    /// in one. Without that, it knows the shards of the space's charters.
-    async fn spanning(&self, space: SpaceId) -> Option<Vec<Shard>> {
+    async fn refresh_of(&self, space: SpaceId) -> Option<Vec<Shard>> {
         #[cfg(feature = "bft")]
-        if self.global.is_some()
-            && let Some(name) = self.name_of(space)
-        {
-            let found = self.learn_named(&name).await;
-            let _same = found.filter(|found| *found == space)?;
-        } else {
+        let found = self.found_again(space).await;
+        #[cfg(not(feature = "bft"))]
+        let found = false;
+        // The nodes tell nothing of a Byzantine fault tolerant space, whose
+        // shards the global meta shard maps, if this client finds in one.
+        #[cfg(feature = "bft")]
+        if !found && self.global.is_some() && self.name_of(space).is_some() {
+            return None;
+        }
+        if !found {
             let _learned: bool = self.learn().await;
         }
-        #[cfg(not(feature = "bft"))]
-        let _learned: bool = self.learn().await;
         let map = self.known.lock().maps.get(&space).cloned();
         map.map(|map| map.iter().cloned().collect())
     }

@@ -115,7 +115,7 @@ fn compare<M: Medium>(
         let call = shadowing.call();
         let kept = kept.answering(call.access()).searching(index.clone());
         let now = shadowing.at().max(kv.now());
-        let ran = call.run_beside(now, (&mut kv, &mut sketch), &kept);
+        let ran = kept.run_beside(call, now, (&mut kv, &mut sketch));
         let (reply, ..) = ran.ok()?.ok()?.into_parts();
         Some(call.is_answered_by(&reply))
     };
