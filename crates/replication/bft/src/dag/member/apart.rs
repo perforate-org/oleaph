@@ -62,8 +62,10 @@ pub(super) trait Audience: fmt::Debug + Send + Sync {
     /// the height ran.
     fn part(&self, parted: &Parted);
 
-    /// A height ran the commands `ran`, and left what `holding` holds.
-    fn hear(&self, holding: &Holding, ran: &[Ran]);
+    /// A height ran the commands `ran`, and left what `holding` holds. It calls
+    /// `tell` before anyone else learns of it, and holds no lock then: what
+    /// that tells may have others hear no more, but not of these.
+    fn hear(&self, holding: &Holding, ran: &[Ran], tell: &mut dyn FnMut());
 }
 
 /// Nobody hears of any.
@@ -73,7 +75,9 @@ pub(super) struct Nobody;
 impl Audience for Nobody {
     fn part(&self, _parted: &Parted) {}
 
-    fn hear(&self, _holding: &Holding, _ran: &[Ran]) {}
+    fn hear(&self, _holding: &Holding, _ran: &[Ran], tell: &mut dyn FnMut()) {
+        tell();
+    }
 }
 
 /// When a member applies the heights its consensus commits.
@@ -334,7 +338,7 @@ impl Stage {
     fn run(&self, due: Due) -> io::Result<Executed> {
         let executed = self.apply(due)?;
         let ran = Settling::ran(executed.settling());
-        self.audience.hear(&self.holding, ran);
+        self.audience.hear(&self.holding, ran, &mut || {});
         Ok(executed)
     }
 
@@ -495,14 +499,19 @@ fn work(
         let executed = stage.apply(due);
         room.give(size);
         let settling = executed.as_ref().ok().map(Executed::settling);
-        let ran = settling.map(Settling::all_ran);
+        let Some(ran) = settling.map(Settling::all_ran) else {
+            let _heard = tell.send(executed);
+            call();
+            return;
+        };
         // The consensus can learn of a height by when anyone hears of it.
-        let heard = tell.send(executed).is_ok();
-        if let Some(ran) = &ran {
-            stage.audience.hear(&stage.holding, ran);
-        }
+        let mut executed = Some(executed);
+        let mut is_heard = false;
+        stage.audience.hear(&stage.holding, &ran, &mut || {
+            is_heard = executed.take().is_some_and(|told| tell.send(told).is_ok());
+        });
         call();
-        if ran.is_none() || !heard {
+        if !is_heard {
             return;
         }
     }
