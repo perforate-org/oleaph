@@ -123,6 +123,18 @@ impl Batch {
     const fn is_full(&self) -> bool {
         self.bytes >= MOST_BYTES || self.letters.len() == MOST_LETTERS
     }
+
+    /// Brings it to `mailbox`, if it holds anything: its mails, which are
+    /// there then.
+    async fn go_to<S: Shards + Send + Sync>(
+        self,
+        mailbox: &OleaphMailbox<S>,
+    ) -> Result<Vec<(OutcallId, Brought)>, Error> {
+        if !self.letters.is_empty() {
+            mailbox.bring(&self.letters).await?;
+        }
+        Ok(self.mails)
+    }
 }
 
 impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
@@ -220,21 +232,12 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
             let letter = Letter::new(brought.posted.id(), brought.home.clone(), mail.request());
             batch.add((id, brought), letter);
             if batch.is_full() {
-                self.hand_in(std::mem::take(&mut batch)).await?;
+                let full = std::mem::take(&mut batch);
+                self.brought.extend(full.go_to(&self.mailbox).await?);
             }
         }
-        self.hand_in(batch).await?;
+        self.brought.extend(batch.go_to(&self.mailbox).await?);
         Ok(self.brought.len() > before)
-    }
-
-    /// Brings the mails of `batch`, if there are any.
-    async fn hand_in(&mut self, batch: Batch) -> Result<(), Error> {
-        if batch.letters.is_empty() {
-            return Ok(());
-        }
-        self.mailbox.bring(&batch.letters).await?;
-        self.brought.extend(batch.mails);
-        Ok(())
     }
 
     /// Gives up the mails that waited too long.
