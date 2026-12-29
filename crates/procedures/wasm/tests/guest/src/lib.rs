@@ -7,7 +7,7 @@ use std::time::Duration;
 use oleaph_procedure::{
     Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,  GraphMut,
     Journal, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Queue, Raw,
-    Refusal, Reply, Request, Returned, Scope, Set, Shared, SubGraph, Timer, Upload, Volume, Voucher, When,
+    Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, SubGraph, Timer, Upload, Volume, Voucher, When,
 };
 
 struct Guest;
@@ -119,6 +119,20 @@ impl Procedures for Guest {
                 .takes("note", Kind::Text, "why, which a call may leave out too")
                 .answers(&["stamina"]),
         ]
+    }
+
+    /// Keeps the config it is given, but one that it does not take.
+    fn setup() -> Option<Setup> {
+        Some(Setup::new(|update, config| {
+            if config.is_empty() {
+                return Ok(());
+            }
+            let _was = update.put(&raw(), &Raw::new("config"), &config.to_vec())?;
+            if config == b"none" {
+                return Err(Failed::with("no such config"));
+            }
+            Ok(())
+        }))
     }
 
     fn call(mut call: Call) -> Result<Vec<u8>, Failed> {

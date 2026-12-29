@@ -17,12 +17,13 @@ if runs mutants; then
   quint test "${backend[@]}" --max-samples "$scenario_samples" --main app "$spec"
 
   mutants=(
-    "a setup run again|s/    mark != Done,\n//"
-    "a failed setup run again for the same install|s/    mark != Failed\(shards.get\(holder\).stamp\),\n//"
-    "a failed setup never run again|s/mark != Failed\(shards.get\(holder\).stamp\)/mark == Unset/"
+    "a setup run again|s/if \(mark == Done\) written else written \+ 1/written + 1/"
+    "a mark that is not set|s/mark' = Done/mark' = mark/"
+    "an app that runs though its setup failed|s/if \(mark == Done or works\)/if (true)/"
+    "a shard that waits though the setup is done|s/(shards.put\(holder, \{ stamp: stamp, phase: )Running/\$1Starting/"
     "a report of an install before|s/    report.stamp == records.stamp,\n//"
-    "records logged late|s/    has.stamp > shards.get\(s\).stamp,\n//"
-    "a call before the setup is done|s/shards.get\(s\).phase == Running/shards.get(s).phase != Gone/"
+    "a report by a shard where the app does not run|s/(action report\(s: str\).*?)Running/\$1Starting/s"
+    "a call before the setup is done|s/(action call.*?)phase == Running/\$1phase != Gone/s"
     "an install that runs whatever came of it|s/if \(report.worked\) Running else Gone/Running/"
     "a mark that stays behind when its key moves|s/(action give.*?)    dataSame/\$1    mark' = Unset, written' = written/s"
   )
