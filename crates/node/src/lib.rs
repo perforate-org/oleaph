@@ -115,6 +115,9 @@ pub enum NodeError {
     /// The checkout does not tell what a machine built.
     #[error(transparent)]
     Untraced(#[from] client::installing::checkout::Untraced),
+    /// A branch that is followed was not put in place.
+    #[error(transparent)]
+    Astray(#[from] client::installing::following::Astray),
     /// What a Radicle node's CI broker told of was not put in place.
     #[error(transparent)]
     Unfollowed(#[from] client::installing::radicle::Unfollowed),
