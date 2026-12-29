@@ -202,8 +202,8 @@ impl From<Unsplit> for Applied {
 ///
 /// It keeps its keys on a [`Medium`]: [`ShardState`] in memory. Its graph
 /// is in memory, in pages that a copy shares, and is sent in chunks of
-/// them after the keys. A replica that keeps its keys in pages does not
-/// keep its graph across a restart yet.
+/// them after the keys. A replica that keeps its keys in pages writes its
+/// graph beside them with each checkpoint.
 #[derive(Debug, Clone)]
 pub struct ShardStateOn<M> {
     shard: Shard,

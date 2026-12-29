@@ -214,9 +214,9 @@ impl Holding {
     }
 
     /// The key to split the shard at, and the shard, as its ledger has it,
-    /// if an import's sender asked for a split or the state is above
-    /// `ceiling`: the key the sender asked, or else the key that halves the
-    /// state.
+    /// if an import's sender asked for a split, the state is above `ceiling`
+    /// or its graph alone above [`Ceiling::GRAPH`]: the key the sender asked,
+    /// or else the key that halves the state, or its graph.
     ///
     /// # Errors
     ///
@@ -225,7 +225,9 @@ impl Holding {
         let ledger = self.ledger();
         let at = match ledger.asked() {
             Some(asked) => Some(asked.to_vec()),
-            None => ceiling.split_point(ledger.reading())?,
+            None => ceiling
+                .split_point(ledger.reading())?
+                .or_else(|| Ceiling::GRAPH.graph_split_point(ledger.reading())),
         };
         let split = at.map(|at| (at, ledger.shard().clone()));
         drop(ledger);
