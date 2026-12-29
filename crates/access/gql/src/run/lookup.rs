@@ -4,9 +4,11 @@
 mod closing;
 pub(super) mod near;
 pub(super) mod paged;
+pub(super) mod scored;
 mod shortest;
 mod trail;
 pub(super) mod walk;
+pub(super) mod worded;
 
 use std::collections::BTreeSet;
 
@@ -22,7 +24,7 @@ use super::graph::Graph;
 use super::known::Known;
 use super::{Broken, within_bounds};
 use crate::catalog::index::entry::{Shelf, Sought, Stretch};
-use crate::plan::{Hop, Lookup, Slot, Taken};
+use crate::plan::{Hop, Listed, Lookup, Slot, Taken};
 use crate::row::Row;
 use crate::row::element::Element;
 
@@ -223,6 +225,18 @@ pub(super) async fn count<G: Graph>(
     let (count, listing) = both.map_err(Broken::Unread)?;
     known.meet(Some(listing.mark));
     Ok(count)
+}
+
+/// The vertices `listed`.
+pub(super) async fn listed<G: Graph>(
+    known: &mut Known<'_, G>,
+    listed: Listed,
+) -> Result<Vec<GlobalVertexId>, Broken<G::Error>> {
+    match listed {
+        Listed::Every => vertices(known, None).await,
+        Listed::With(label) => vertices(known, Some(label)).await,
+        Listed::None => Ok(Vec::new()),
+    }
 }
 
 /// The vertices with `label`, or all of them without one. It has the graph

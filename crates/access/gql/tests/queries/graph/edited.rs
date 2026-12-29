@@ -35,6 +35,10 @@ impl Clone for Held {
             scans: AtomicUsize::new(self.scans()),
             draws: AtomicUsize::new(self.draws.load(Ordering::Relaxed)),
             refusal: self.refusal,
+            unbuilt: self.unbuilt.clone(),
+            best: AtomicUsize::new(0),
+            these: AtomicUsize::new(0),
+            told_apart: AtomicUsize::new(0),
             sides: AtomicUsize::new(self.sides()),
             ends: AtomicUsize::new(self.ends()),
         }
