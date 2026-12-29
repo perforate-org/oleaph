@@ -244,14 +244,14 @@ impl Procedures {
         }
         let (outcalls, published) = asked.into_parts();
         let sent = by_app.into_iter().flat_map(|app| {
-            let sent = outcalls.iter().cloned();
-            sent.map(|outcall| Sent::new(app.clone(), outcall))
+            let each = outcalls.iter().cloned();
+            each.map(|outcall| Sent::new(app.clone(), outcall))
         });
         let timers = if self.area.is_some() {
             sent.collect()
         } else {
             let home = call.home();
-            self.send((at, now), sent.map(|sent| (home.clone(), sent)));
+            self.send((at, now), sent.map(|one| (home.clone(), one)));
             Vec::new()
         };
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {

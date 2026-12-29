@@ -705,9 +705,9 @@ impl<M: Medium> KvStateOn<M> {
             None => Ok(writes),
         };
         match (taken, self.procedures.timers()) {
-            (Ok(writes), Some(set)) => {
+            (Ok(noted), Some(set)) => {
                 let is_held = |key: &[u8]| Ok(self.latest().get(key)?.is_some());
-                set.note(writes, timers, is_held)
+                set.note(noted, timers, is_held)
             }
             (taken, _) => Ok(taken),
         }

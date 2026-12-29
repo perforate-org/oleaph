@@ -46,6 +46,7 @@ use super::rules::apps::{
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
+use super::rules::shared::timetable::{self, Appointment};
 use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
@@ -68,6 +69,7 @@ mod runs;
 mod settled;
 mod slack;
 mod spaces;
+mod timers;
 mod tries;
 
 /// A shard's state as of the last decided block: each block's commands
@@ -460,7 +462,9 @@ impl Ledger {
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
-        self.run_timers()?;
+        if self.commands.quota().is_some() {
+            timetable::fire(self, moment(self.receipts.now()))?;
+        }
         let dockets: Vec<&Docket> = dockets.into_iter().collect();
         self.tries = self.try_calls(&dockets, time);
         let becoming = dockets
@@ -644,7 +648,12 @@ impl Ledger {
     /// for to do at.
     pub(crate) fn errand(&self, committee: &Committee) -> Option<Deadline> {
         let asked = self.apps.errand(self.standing(), committee);
-        asked.into_iter().chain(self.next_timer()).min()
+        let timer = self.commands.quota().and_then(|_shared| {
+            // One that cannot read its keys stops at the next height.
+            let first = Appointment::first(self.state.kv()).ok()?;
+            first.map(Appointment::at)
+        });
+        asked.into_iter().chain(timer).min()
     }
 
     /// The shard, its terms and its keys: what its apps ask on.
@@ -1568,6 +1577,12 @@ impl Ledger {
         }
         self.keep(id, expiry, &Receipt::of(&applied));
         Ok(Settled::Applied(applied))
+    }
+
+    /// Counts what the apps of `tenant` burned as a command ran.
+    fn count_burned(&mut self, tenant: Tenant) -> Result<(), Fault> {
+        let fuel = self.apps.take_owed(&tenant.prefix());
+        self.spaces.burn(self.state.kv(), (tenant, fuel))
     }
 
     /// Goes by what the apps of `tenant` are, or the shard's own.

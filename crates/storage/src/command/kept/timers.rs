@@ -38,7 +38,7 @@ impl Timer {
         let (due, id) = named.split_first_chunk()?;
         let id = OutcallId::of(id)?;
         let sent = Sent::decode(&mut Reader::new(value)).ok();
-        let call = |sent| Call::handed(&Outcalled::fired(id), sent).within(area.clone());
+        let call = |timer| Call::handed(&Outcalled::fired(id), timer).within(area.clone());
         Some(Self {
             key: key.to_vec(),
             due: Deadline::from_nanos(u64::from_be_bytes(*due)),

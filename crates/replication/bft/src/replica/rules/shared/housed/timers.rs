@@ -8,8 +8,8 @@ use oleaph_storage::{
 
 use super::{
     Credits, GAME, Grounds, Ledger, Prices, Quota, Residence, SHOP, ShardId, Shared, Tenancy,
-    Tenant, Till, UNIT, both, called, done, giver, holding, install, kept_by, landed, me, proof,
-    ran, settled, shown, told, within,
+    Tenant, Till, UNIT, both, bytes, called, done, giver, holding, install, kept_by, landed, me,
+    proof, ran, settled, shown, told, within,
 };
 use crate::fixture::committee;
 use crate::replica::rules::fixture::shop;
@@ -52,12 +52,14 @@ fn shops() -> Ledger {
 }
 
 //= docs/shared-shards.md#run-apps
-//# An app may set timers.
+//# A timer counts as stored until it fires, and firing it costs what a call does.
 #[test]
 fn a_timer_of_a_space_fires_once_at_the_first_height_after_its_moment() {
     let mut ledger = shops();
     assert_eq!(next(&ledger), None);
+    let stored = bytes(&ledger, SHOP);
     done(&mut ledger, vec![later(SHOP, 2000)]);
+    assert!(bytes(&ledger, SHOP) > stored);
     let before = tenancy_units(&ledger);
     assert_eq!((next(&ledger), set(&ledger, SHOP)), (Some(2000), 1));
     empty(&mut ledger, 1);
@@ -161,13 +163,9 @@ fn a_timer_waits_until_its_space_is_paid_for() {
     let opened = Residence::opened(Tenancy::new([me()]));
     let batch = opened.put(SHOP, WriteBatch::new()).unwrap();
     let mut ledger = holding(1, rules.paid_at(till), batch);
-    let pay = |ledger: &mut Ledger, paid, second| {
+    let pay = |shard: &mut Ledger, paid, second| {
         let deposit = Deposit::new(SHOP, Credits::new(paid)).to_bytes();
-        told(&settled(
-            ledger,
-            second,
-            vec![(deposit, Grounds::default())],
-        ))
+        told(&settled(shard, second, vec![(deposit, Grounds::default())]))
     };
     assert_eq!(pay(&mut ledger, 2, 0), [None]);
     done(&mut ledger, vec![install(SHOP, b"one"), later(SHOP, 1000)]);
@@ -192,13 +190,9 @@ fn the_timers_of_a_space_that_ended_fire_no_more() {
     let opened = Residence::opened(Tenancy::new([me()]));
     let batch = opened.put(SHOP, WriteBatch::new()).unwrap();
     let mut ledger = holding(1, rules.paid_at(till), batch);
-    let due = |ledger: &mut Ledger, second| {
+    let due = |shard: &mut Ledger, second| {
         let command = Overdue::new(SHOP).to_bytes();
-        told(&settled(
-            ledger,
-            second,
-            vec![(command, Grounds::default())],
-        ))
+        told(&settled(shard, second, vec![(command, Grounds::default())]))
     };
     let deposit = Deposit::new(SHOP, Credits::new(10)).to_bytes();
     let _paid = settled(&mut ledger, 0, vec![(deposit, Grounds::default())]);
