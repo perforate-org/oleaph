@@ -10,8 +10,7 @@ use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, S
 
 use super::{Unrecorded, enlisted, naming, publishers_told, recordable, recounted, told};
 use crate::NodeError;
-use crate::args::installation::Installation;
-use crate::args::project::publishing::Publishing;
+use crate::args::installation::{Installation, Publishing};
 
 /// The apps of a space, as an operator of the node changes them.
 pub(crate) struct Operated<'node> {

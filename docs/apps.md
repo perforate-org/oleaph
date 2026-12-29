@@ -223,7 +223,7 @@ start the nodes with `--http-publish-ca <pem>`, a file with that authority's cer
 
 ### Publish from a machine of your own
 
-A machine that no service signs for, such as your own CI or one that follows a Radicle repository,
+A machine that no service signs for, such as your own CI,
 has a key of its own. The first line makes it in `<dir>`, if there is none, and prints its principal,
 which the publisher names:
 
@@ -247,6 +247,42 @@ what the publisher may until `publishers <space> remove` ends that.
 What the [history](#see-who-published-what) says of the repository, the branch and the commit is the
 machine's word. It reads them from the checkout that it runs in, or takes them from `--repository
 <name>` and `--branch <name>`.
+
+### Follow a branch
+
+A machine can also look after a branch by itself, at any server that speaks git, such as a
+[Twigpine](https://github.com/Twigpine/node) node, Forgejo or a folder of its own. It has a [key of
+its own](#publish-from-a-machine-of-your-own), and `oleaph.toml` in the repository says where the app
+goes:
+
+```sh
+oleaph follow shop --key /var/lib/oleaph/key --repository https://node.example/<owner>/shop \
+  --folder /var/lib/oleaph/shop -- \
+  podman run --rm --volume .:/shop --workdir /shop node:22 sh -c "npm ci && npm run build"
+```
+
+It asks the server every minute where the branch is. When that changed, it lays out the files of the
+commit in `<folder>/tree`, runs the program after `--` in there, and puts what that leaves in place.
+A commit that fails is tried again at longer and longer intervals, up to an hour, and a newer one at
+once.
+
+- **Have the build run where it cannot read the key,** as the container above does: it is code that
+  others wrote. The folder that it gets has the files of the commit only.
+- The machine believes the server. With `--signers <file>` it does not have to: a commit is only put
+  in place if one of the SSH keys in the file signed it, and it comes after the last one. The file
+  says who may as git's [`allowedSignersFile`][signers] does.
+- A version that a controller went back from stays away until there is a new commit.
+
+| Option | What it says | Unless given |
+| --- | --- | --- |
+| `--branch <name>` | whose commits go to the app | the repository's main branch |
+| `--signers <file>` | who may sign them | nobody has to |
+| `--preview` | they are kept to try until a controller switches to them | they go live |
+| `--settings <file>` | where the app goes, from a file of the machine | the repository's `oleaph.toml` |
+| `--every <minutes>` | how often it looks | 1 |
+| `--once` | it looks once, and tells by its exit status how that went | it goes on |
+
+[signers]: https://git-scm.com/docs/git-config#Documentation/git-config.txt-gpgsshallowedSignersFile
 
 ### Publish from Radicle
 

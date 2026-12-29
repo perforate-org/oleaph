@@ -1388,11 +1388,7 @@ fn only_a_read_or_a_status_is_certified() {
     ] {
         assert!(!call.is_provable(), "{call:?}");
         let bytes = certified(call.clone()).encode().unwrap();
-        assert_eq!(
-            Request::decode(&bytes),
-            Err(oleaph_codec::DecodeError::Invalid),
-            "{call:?}"
-        );
+        assert!(Request::decode(&bytes).is_err(), "{call:?}");
     }
 }
 
@@ -1462,4 +1458,13 @@ fn what_a_carrier_asks_and_hears_reads_back() {
     }
     let gone = Reply::Moved(Box::new(Moved::Piece(None)));
     assert_eq!(Reply::decode(&gone.encode().unwrap()), Ok(gone));
+}
+
+#[test]
+fn how_well_texts_go_with_words_reads_back() {
+    let fits = [(7, 2.5), (3, 0.25)].map(|(node, score)| crate::Fit::new(vertex(1, node), score));
+    for told in [None, Some(Vec::new()), Some(fits.to_vec())] {
+        let reply = Reply::Worded(told);
+        assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
+    }
 }

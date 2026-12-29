@@ -140,6 +140,6 @@ impl Clause {
     }
 }
 
-fn text<'b>(reader: &mut Reader<'b>) -> Result<&'b str, DecodeError> {
+pub(super) fn text<'b>(reader: &mut Reader<'b>) -> Result<&'b str, DecodeError> {
     std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)
 }

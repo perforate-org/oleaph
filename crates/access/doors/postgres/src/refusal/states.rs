@@ -206,7 +206,7 @@ impl From<&Fault> for State {
             | Fault::Beyond(..) => Self::OutOfRange,
             Fault::Window(why) => Self::from(why),
             Fault::Spent(_) => Self::Spent,
-            Fault::NotACount => Self::BadSetting,
+            Fault::NotACount | Fault::Untellable(_) => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Taken => Self::Unique,
             Fault::Forbidden(_) | Fault::Unwitting => Self::Forbidden,
@@ -306,7 +306,9 @@ mod tests {
     use leaph_sql::SqlError;
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
-    use oleaph_gql::{Missed, Name, NotStored, Refused, Undeclared, Unfit, Unindexed, Untold, Why};
+    use oleaph_gql::{
+        Missed, Name, NotStored, Refused, Undeclared, Unfit, Unindexed, Untellable, Untold, Why,
+    };
     use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
 
     use super::State;
@@ -489,6 +491,7 @@ mod tests {
             (Fault::Window(WindowError::Shift), State::Mistyped),
             (Fault::Window(WindowError::TooMany), State::TooLarge),
             (Fault::NotACount, State::BadSetting),
+            (Fault::Untellable(Untellable::Channel), State::BadSetting),
             (Fault::HasEdges, State::ForeignKey),
             (Fault::NoEnd, State::ForeignKey),
             (Fault::NoRow, State::ForeignKey),

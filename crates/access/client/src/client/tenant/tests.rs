@@ -190,6 +190,7 @@ impl Town {
             | Call::Reshaped
             | Call::Parcel { .. }
             | Call::Search(_)
+            | Call::Words(_)
             | Call::Route(_)
             | Call::Procedures
             | Call::Query(_)

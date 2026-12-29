@@ -72,11 +72,11 @@ mod places;
 mod procedure;
 mod search;
 
-use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::answering::{answer, answer_indexed};
+use self::answering::{mails, query};
 pub(crate) use self::as_of::Reached;
 pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
 pub use self::chunk::sample::{Leaf, Proof};
@@ -85,11 +85,11 @@ pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
-pub use self::places::Swept;
 pub use self::places::{
     Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
     Sorted, Standing,
 };
+pub use self::places::{Fit, Swept, Wording};
 pub use self::procedure::parting::{Parted, Parting};
 pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
@@ -139,10 +139,11 @@ const READINESS: u8 = 36;
 const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
 const FATE: u8 = 39;
+pub(in crate::remote) const LOCKED: u8 = 40;
 const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
-const MAILS: u8 = 43;
-pub(in crate::remote) const LOCKED: u8 = 40;
+const WORDS: u8 = 43;
+const MAILS: u8 = 44;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -191,6 +192,7 @@ const PROOF: u8 = 45;
 const PARTED: u8 = 46;
 const KEPT: u8 = 47;
 const TOO_LARGE: u8 = 48;
+const WORDED: u8 = 49;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -454,6 +456,11 @@ pub enum Call {
     /// index, outside the shard's history; one that keeps none answers
     /// [`Reply::NoReplica`].
     Search(Search),
+    /// How well texts that this node read beside its replica go with some
+    /// words: a [`Reply::Worded`]. The shard's leader answers, of what every
+    /// write that ended before left; a node that reads no texts answers
+    /// [`Reply::NoReplica`].
+    Words(Wording),
     /// Where this node routes a question asked in words, among the
     /// procedures the apps of the shard's space say they have: a
     /// [`Reply::Routed`]. Any replica answers, outside the shard's
@@ -639,6 +646,10 @@ pub enum Reply {
     /// The answer to [`Call::Search`]: the shard as the replica knows it,
     /// where the next shard's keys start, and the hits, best first.
     Found(Shard, Vec<Hit>),
+    /// The answer to [`Call::Words`]: the vertices in whose texts there is any
+    /// of the words, the best first; `None` while the node still reads the
+    /// texts of the shard.
+    Worded(Option<Vec<Fit>>),
     /// The answer to [`Request::Judge`]: the passages as the judge placed
     /// them, best first.
     Judged(Vec<Placed>),
@@ -852,6 +863,7 @@ impl Call {
             | Self::Parcel { .. }
             | Self::Digests { .. }
             | Self::Search(_)
+            | Self::Words(_)
             | Self::Route(_)
             | Self::Procedures
             | Self::Query(_)
@@ -921,6 +933,7 @@ impl Call {
             Self::Fate(lock) => put_lock(out, lock)?,
             Self::Locked(spans) => locked::put_spans(out, spans)?,
             Self::Search(search) => search.encode(out)?,
+            Self::Words(wording) => put_body(out, WORDS, wording)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
             Self::Query(query) => query.encode(out)?,
@@ -955,17 +968,10 @@ impl Call {
                 out.extend_from_slice(&id.get().to_le_bytes());
                 out.push(progress.tag());
             }
-            Self::Deliver(ids, proof) => {
-                out.push(DELIVER);
-                put_count(out, ids.len())?;
-                for id in ids {
-                    out.extend_from_slice(id.bytes());
-                }
-                put_bytes(out, proof)?;
-            }
+            Self::Deliver(ids, proof) => put_delivered(out, ids, proof)?,
             Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
             Self::Listed(windows, since) => put_listed(out, windows, *since)?,
-            Self::Mails(daemon, after) => put_mails(out, daemon, *after)?,
+            Self::Mails(daemon, after) => mails::put(out, daemon, *after)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
@@ -1028,6 +1034,7 @@ impl Call {
             | Self::Reshaped
             | Self::Parcel { .. }
             | Self::Search(_)
+            | Self::Words(_)
             | Self::Route(_)
             | Self::Procedures
             | Self::Query(_)
@@ -1044,8 +1051,26 @@ impl Call {
         }
     }
 
+    /// Reads a call. One that holds another holds one that holds none: whoever
+    /// sends it has no say in how deep it goes.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
+            // What is certified is a read or a status.
+            CERTIFY => {
+                let call = Self::decode_plain(reader.read()?, reader)?;
+                if call.is_provable() {
+                    Ok(Self::Certified(Box::new(call)))
+                } else {
+                    Err(DecodeError::Invalid)
+                }
+            }
+            tag => Self::decode_plain(tag, reader),
+        }
+    }
+
+    /// Reads the rest of the call tagged `tag`, which holds no other.
+    fn decode_plain(tag: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match tag {
             BEGIN => Ok(Self::Begin),
             GET => Ok(Self::Get {
                 at: Version::new(reader.read()?),
@@ -1066,6 +1091,7 @@ impl Call {
             FATE => Ok(Self::Fate(Lock::decode(reader)?)),
             LOCKED => Ok(Self::Locked(locked::read_spans(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
+            WORDS => Ok(Self::Words(Wording::decode(reader)?)),
             ROUTE => Ok(Self::Route(procedure::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
@@ -1090,15 +1116,6 @@ impl Call {
                 expiry: reader.read()?,
             }),
             WATCH => read_watch(reader),
-            // One level deep: what is certified is a read or a status.
-            CERTIFY => {
-                let call = Self::decode(reader)?;
-                if call.is_provable() {
-                    Ok(Self::Certified(Box::new(call)))
-                } else {
-                    Err(DecodeError::Invalid)
-                }
-            }
             TXN => read_txn(reader),
             DELIVER => {
                 let count: u32 = reader.read()?;
@@ -1108,7 +1125,7 @@ impl Call {
             }
             GROUNDED => read_grounded(reader),
             LIST => read_listed(reader),
-            MAILS => read_mails(reader),
+            MAILS => mails::read(reader).map(|(daemon, after)| Self::Mails(daemon, after)),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
                 at: Version::new(reader.read()?),
@@ -1182,6 +1199,7 @@ impl Reply {
             | Self::Status(_)
             | Self::Statuses(_)
             | Self::Found(..)
+            | Self::Worded(_)
             | Self::Judged(_)
             | Self::Routed(_)
             | Self::Procedures(_)
@@ -1298,6 +1316,7 @@ impl Reply {
             }
             Self::Statuses(statuses) => put_statuses(&mut out, statuses)?,
             Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
+            Self::Worded(fits) => put_worded(&mut out, fits.as_deref())?,
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
@@ -1392,6 +1411,7 @@ impl Reply {
                 let (shard, hits) = search::read_found(&mut reader)?;
                 Self::Found(shard, hits)
             }
+            WORDED => Self::Worded(places::read_fits(&mut reader)?),
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
@@ -1472,6 +1492,12 @@ fn put_fate(out: &mut Vec<u8>, fate: Fate) {
     fate.encode(out);
 }
 
+/// Appends [`Reply::Worded`] of `fits`.
+fn put_worded(out: &mut Vec<u8>, fits: Option<&[Fit]>) -> io::Result<()> {
+    out.push(WORDED);
+    places::put_fits(out, fits)
+}
+
 /// Appends [`Reply::Beside`] with `found` and `locks`.
 fn put_beside(out: &mut Vec<u8>, found: &Reply, locks: &[Lock]) -> io::Result<()> {
     put_tagged(out, BESIDE, &found.encode()?)?;
@@ -1548,32 +1574,14 @@ fn read_listed(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     Ok(Call::Listed(windows, since))
 }
 
-/// Appends [`Call::Mails`] for `daemon` past `after`.
-fn put_mails(out: &mut Vec<u8>, daemon: &DaemonName, after: Option<OutcallId>) -> io::Result<()> {
-    put_tagged(out, MAILS, daemon.to_string().as_bytes())?;
-    let Some((at, index)) = after.map(OutcallId::parts) else {
-        out.push(NONE);
-        return Ok(());
-    };
-    out.push(SOME);
-    out.extend_from_slice(&at.get().to_le_bytes());
-    out.extend_from_slice(&index.to_le_bytes());
-    Ok(())
-}
-
-/// A [`Call::Mails`], after its tag.
-fn read_mails(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
-    let daemon = procedure::utf8(reader)?;
-    let daemon = daemon.parse().map_err(|_| DecodeError::Invalid)?;
-    let after = match reader.read::<u8>()? {
-        NONE => None,
-        SOME => {
-            let at = Version::new(reader.read()?);
-            Some(OutcallId::new(at, reader.read()?))
-        }
-        other => return Err(DecodeError::Tag(other)),
-    };
-    Ok(Call::Mails(daemon, after))
+/// Appends [`Call::Deliver`] of the messages `ids`, which `proof` shows.
+fn put_delivered(out: &mut Vec<u8>, ids: &BTreeSet<MessageId>, proof: &[u8]) -> io::Result<()> {
+    out.push(DELIVER);
+    put_count(out, ids.len())?;
+    for id in ids {
+        out.extend_from_slice(id.bytes());
+    }
+    put_bytes(out, proof)
 }
 
 /// Writes a [`Call::Watch`] of `ingresses`, tagged.
@@ -1951,6 +1959,12 @@ fn is_long(command: &Command) -> bool {
     matches!(command, Command::Call(call) if call.access() == Access::Read)
         || matches!(command, Command::Whole(whole) if many(whole.prepare()))
         || matches!(command, Command::Prepare(prepare) if many(prepare))
+}
+
+impl From<oleaph_consensus::Error> for Reply {
+    fn from(error: oleaph_consensus::Error) -> Self {
+        failed(error)
+    }
 }
 
 /// The reply for a call that failed with `error`.

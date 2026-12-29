@@ -168,9 +168,16 @@ impl Notes for Touched {
             Noted::Txn(txn) => self.txn(txn),
             Noted::Moment(version) => self.moment(version),
             Noted::Partition(vgp) => self.partition(vgp),
+            // No ledger keeps its keys on a medium that lays versions over
+            // others unread: it has the digests of them all to tell.
             // Keys that change hands keep their versions here, and what a key
             // takes, and an app burned or published, is in no leaf.
-            Noted::Took(..) | Noted::Burned(_) | Noted::Published(..) | Noted::Handed(_) | _ => {}
+            Noted::Wrote(_)
+            | Noted::Took(..)
+            | Noted::Burned(_)
+            | Noted::Published(..)
+            | Noted::Handed(_)
+            | _ => {}
         }
     }
 
