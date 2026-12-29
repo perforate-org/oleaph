@@ -6,7 +6,7 @@ use leaph_gql::types::EdgeDirection;
 
 use super::Unfit;
 use crate::catalog::by::{Direction, Nulls, Sorted};
-use crate::catalog::index::{Carriers, End, Sharing};
+use crate::catalog::index::{Carriers, End, Finds, Sharing};
 use crate::catalog::name::{BadName, Name};
 use crate::catalog::{Catalog, Named};
 use crate::plan::lower::Refused;
@@ -23,8 +23,10 @@ pub enum IndexChange {
         of: Labeled,
         /// The properties, the first first.
         by: Vec<Wanted>,
-        /// How many may have one value.
-        sharing: Sharing,
+        /// Those that it is to keep besides ([`By::beside`](crate::By::beside)).
+        beside: Vec<Name>,
+        /// What it is to find them by.
+        finds: Finds,
         /// What if there is one already.
         otherwise: Otherwise,
     },
@@ -32,9 +34,9 @@ pub enum IndexChange {
     Drop {
         /// What it is called.
         name: Name,
-        /// How many may have one value, where that tells an index from a
-        /// constraint.
-        sharing: Option<Sharing>,
+        /// What it finds them by, where that tells an index from a constraint
+        /// or one of words.
+        finds: Option<Finds>,
         /// What if there is none.
         otherwise: Otherwise,
     },
@@ -171,7 +173,8 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
                     direction: Direction::Ascending,
                     nulls: Nulls::Last,
                 }],
-                sharing: sharing(kind)?,
+                beside: Vec::new(),
+                finds: finds(kind),
                 otherwise: if if_not_exists {
                     Otherwise::Holds
                 } else {
@@ -186,7 +189,7 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
             ..
         }) => Ok(IndexChange::Drop {
             name: named(&name)?,
-            sharing: Some(sharing(kind)?),
+            finds: Some(finds(kind)),
             otherwise: if if_exists {
                 Otherwise::Holds
             } else {
@@ -201,20 +204,19 @@ pub(super) fn named(name: &str) -> Result<Name, Refused> {
     Name::new(name).map_err(|error: BadName| Refused::Unsupported(error.to_string()))
 }
 
-fn sharing(kind: IndexKind) -> Result<Sharing, Refused> {
+const fn finds(kind: IndexKind) -> Finds {
     match kind {
-        IndexKind::Index => Ok(Sharing::Many),
-        IndexKind::Unique => Ok(Sharing::One),
-        IndexKind::Text => {
-            let said = "an index of the words of a text is not supported yet";
-            Err(Refused::Unsupported(said.to_owned()))
-        }
+        IndexKind::Index => Finds::Values(Sharing::Many),
+        IndexKind::Unique => Finds::Values(Sharing::One),
+        IndexKind::Text => Finds::Words,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Direction, End, IndexChange, Labeled, Name, Nulls, Otherwise, Sharing, Wanted};
+    use super::{
+        Direction, End, Finds, IndexChange, Labeled, Name, Nulls, Otherwise, Sharing, Wanted,
+    };
     use crate::catalog::Catalog;
     use crate::catalog::index::Carriers;
     use crate::parsed::{Parsed, Unfit};
@@ -226,6 +228,9 @@ mod tests {
         }
     }
 
+    const MANY: Finds = Finds::Values(Sharing::Many);
+    const ONE: Finds = Finds::Values(Sharing::One);
+
     #[test]
     fn a_text_may_change_indexes() {
         let name = |text: &str| text.parse().unwrap();
@@ -234,9 +239,11 @@ mod tests {
                     NEXT CREATE INDEX e FOR ()<-[e:L]-() ON (e.p) \
                     NEXT CREATE INDEX o FOR (u)-[e:L]->() ON (u, e.p) \
                     NEXT CREATE INDEX t FOR (u)<-[e:L]-() ON (u, e.p) \
-                    NEXT DROP INDEX i IF EXISTS NEXT DROP CONSTRAINT c";
+                    NEXT CREATE TEXT INDEX w FOR (n:L) ON (n.p) \
+                    NEXT DROP INDEX i IF EXISTS NEXT DROP CONSTRAINT c \
+                    NEXT DROP TEXT INDEX w";
         let nodes = Labeled::Nodes(name("L"));
-        let make = |called, of: &Labeled, property, sharing, otherwise| IndexChange::Make {
+        let make = |called, of: &Labeled, property, finds, otherwise| IndexChange::Make {
             name: name(called),
             of: of.clone(),
             by: vec![Wanted {
@@ -244,23 +251,26 @@ mod tests {
                 direction: Direction::Ascending,
                 nulls: Nulls::Last,
             }],
-            sharing,
+            beside: Vec::new(),
+            finds,
             otherwise,
         };
-        let edges = |called, of: &Labeled| make(called, of, "p", Sharing::Many, Otherwise::Fails);
-        let drop = |called, sharing, otherwise| IndexChange::Drop {
+        let edges = |called, of: &Labeled| make(called, of, "p", MANY, Otherwise::Fails);
+        let drop = |called, finds, otherwise| IndexChange::Drop {
             name: name(called),
-            sharing: Some(sharing),
+            finds: Some(finds),
             otherwise,
         };
         let wanted = [
-            make("i", &nodes, "p", Sharing::Many, Otherwise::Fails),
-            make("c", &nodes, "q", Sharing::One, Otherwise::Holds),
+            make("i", &nodes, "p", MANY, Otherwise::Fails),
+            make("c", &nodes, "q", ONE, Otherwise::Holds),
             edges("e", &Labeled::Edges(name("L"))),
             edges("o", &Labeled::EdgesAt(End::From, name("L"))),
             edges("t", &Labeled::EdgesAt(End::To, name("L"))),
-            drop("i", Sharing::Many, Otherwise::Holds),
-            drop("c", Sharing::One, Otherwise::Fails),
+            make("w", &nodes, "p", Finds::Words, Otherwise::Fails),
+            drop("i", MANY, Otherwise::Holds),
+            drop("c", ONE, Otherwise::Fails),
+            drop("w", Finds::Words, Otherwise::Fails),
         ];
         assert_eq!(changes(text), wanted);
     }

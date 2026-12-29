@@ -25,6 +25,13 @@ below are covered so far.
 | For a thousand entries they take about half the time | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
 | After that time the key holds nothing | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_value_put_to_expire_lives_until_then`](../crates/procedures/wasm/src/tests.rs); Test: [`a_value_put_to_expire_lives_until_then`](../crates/procedures/wasm/tests/js.rs) |
 | each post has a set of its own | Test: [`a_set_holds_each_thing_once_apart_for_each_key_and_place`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_set_holds_each_thing_once_and_apart_for_each_key`](../crates/procedures/wasm/src/tests.rs); Test: [`a_set_and_a_cell_are_apart_for_each_key`](../crates/procedures/wasm/tests/js.rs) |
+| A number is never used again | Test: [`a_journal_numbers_what_it_is_given`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| It keeps every record, or the last `maxLength` (`max_len`), or each for `maxAge` milliseconds | Test: [`a_journal_keeps_as_many_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs); Test: [`a_journal_keeps_each_as_long_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| `appendMany` (`extend` in Rust) is much faster than `append` for each. | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
+| Values leave in the order they came. | Test: [`a_queue_gives_back_in_order`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| read and written at any byte | Test: [`what_is_written_is_read_across_pages`](../crates/procedures/guest/src/kept/volume/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/src/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/tests/js.rs) |
+| A read or a write past the end fails | Test: [`nothing_is_read_or_written_out_of_bounds`](../crates/procedures/guest/src/kept/volume/tests.rs) |
+| A page of zeros takes no space. | Test: [`a_page_keeps_no_zeros_it_ends_in`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | Two types never share a key, whatever they are called. | Test: [`nothing_shares_a_key_with_another`](../crates/procedures/guest/src/kept/scope/tests.rs) |
 | Its clock stands still until the test moves it | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs) |
 
@@ -429,7 +436,7 @@ below are covered so far.
 | --- | --- |
 | A space can index the text of its values and answer searches by words, in Japanese and English, and by meaning. | Test: [`a_document_is_found_by_its_words_until_it_changes`](../crates/search/index/tests/index.rs); Test: [`embeddings_find_passages_that_share_no_word_with_the_query`](../crates/search/index/tests/index.rs) |
 | has a model read the best results again and order them | Test: [`a_node_with_a_reranker_reads_what_a_reranked_search_found`](../crates/node/tests/console/search.rs) |
-| Properties of the graph's nodes and edges are not searched. | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
+| Properties of the graph's nodes and edges are not searched | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
 | a node answers only for the spaces that a `--http-search` names, and `403` for others | Test: [`a_node_answers_searches_over_http`](../crates/node/tests/console/search.rs) |
 
 ## [Sharing a shard](shared-shards.md)
