@@ -9,7 +9,7 @@ use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::body::Digest;
 use crate::command::call::Call;
-use crate::command::install::{AppName, Config, Install, Start};
+use crate::command::install::{AppName, Config, Install, Lineup, Listed, Revision, Start};
 use crate::command::kept::modules;
 use crate::command::script::graphing::Bare;
 use crate::command::txn::WriteBatch;
@@ -22,11 +22,13 @@ use crate::version::Version;
 /// An app whose setup writes `n` and whose calls read it.
 const APP: &str = "setup set n first\nget n";
 
-/// The versions of an app that starts at `body`, by the install `number`.
+/// The setup of an app that starts at `body`, by the install `number`, which
+/// is the revision too.
 fn starting(body: &str, number: u64) -> Install {
     let digest = Digest::component(body.as_bytes());
     modules::keep(digest, body.as_bytes().into());
-    Install::Versions {
+    Install::Setup {
+        revision: Revision::new(number),
         app: shop(),
         editions: Editions::new(digest).at(Start::Starting(number)),
     }
@@ -35,6 +37,12 @@ fn starting(body: &str, number: u64) -> Install {
 /// A call of the shop on all of its keys.
 fn call() -> Call {
     Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new())
+}
+
+/// The shop alone, at `editions` since `changes` changes.
+fn listing(changes: u64, editions: Editions) -> Install {
+    let apps = [(shop(), Listed::Recorded(editions))].into();
+    Install::Versions(Lineup::new(Revision::new(changes), apps))
 }
 
 fn committed(version: u64) -> Outcome {
@@ -171,10 +179,7 @@ fn an_app_that_starts_takes_calls_where_it_is_set_up() {
     assert_eq!(apply(&mut holder, 2, call()), called(1, "first"));
 
     // The meta shard hears of it, and tells the others.
-    let running = Install::Versions {
-        app: shop(),
-        editions: Editions::new(Digest::component(APP.as_bytes())),
-    };
+    let running = listing(8, Editions::new(Digest::component(APP.as_bytes())));
     assert_eq!(on(&mut waits, &other, 3, running), committed(3));
     assert_eq!(apply(&mut waits, 4, call()), called(3, ""));
 }
@@ -197,10 +202,7 @@ fn a_shard_that_got_the_mark_does_not_set_the_app_up_again() {
 fn a_failed_start_keeps_the_version_before() {
     interpreting();
     let mut state = KvState::default();
-    let before = Install::Versions {
-        app: shop(),
-        editions: Editions::new(Digest::component(b"echo")),
-    };
+    let before = listing(1, Editions::new(Digest::component(b"echo")));
     let _legacy = install(&mut state, 1, before);
     assert!(!is_marked(&state), "the meta shard says that it runs");
     let failed = install(&mut state, 2, starting("setup nonsense", 3));
@@ -210,6 +212,24 @@ fn a_failed_start_keeps_the_version_before() {
     );
     let kept: Vec<_> = state.apps().map(|(_, editions)| editions.live()).collect();
     assert_eq!(kept, [Digest::component(b"echo")]);
+}
+
+#[test]
+fn records_older_than_the_shards_set_no_app_up() {
+    interpreting();
+    let mut state = KvState::default();
+    let none = |changes| Install::Versions(Lineup::new(Revision::new(changes), [].into()));
+    let _none = install(&mut state, 1, none(3));
+    // The body may be gone since.
+    assert_eq!(
+        install(&mut state, 2, starting(APP, 2)),
+        Outcome::Aborted(Abort::Uninstalled)
+    );
+    assert_eq!(start(&state), None);
+    assert!(!is_marked(&state));
+    assert_eq!(install(&mut state, 3, starting(APP, 4)), committed(3));
+    assert_eq!(start(&state), Some(Start::Running));
+    assert_eq!(state.revision(), Revision::new(3), "it may have others yet");
 }
 
 #[test]
