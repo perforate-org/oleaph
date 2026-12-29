@@ -127,6 +127,11 @@ impl Repository {
         self.issuer.service()
     }
 
+    /// Its name, after that of its owner.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
     /// Its jobs that `workflow` tells what to do and that `grant` is for, while
     /// it has the numbers that `facts` say.
     ///

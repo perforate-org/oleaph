@@ -26,6 +26,7 @@ mod destinations;
 mod editions;
 mod grants;
 mod limits;
+mod lineup;
 mod parts;
 mod searchable;
 mod settings;
@@ -39,6 +40,7 @@ pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
+pub use lineup::{Lineup, Listed, Revision};
 pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
@@ -459,16 +461,26 @@ pub enum Install {
     /// then switches to a body that runs at once. It changes no app. Any
     /// other shard takes no notice.
     Preparation(Manifest),
-    /// The app has, from now on, these versions, which every replica's
-    /// process finds for itself where it fetches the bodies it lacks
-    /// ([`fetch_modules_with`](crate::fetch_modules_with)): the log carries
-    /// no body. It is for a crash fault tolerant shard, proposed once the
+    /// The apps are, from now on, these, with these versions, whose bodies
+    /// every replica's process finds for itself where it fetches those it
+    /// lacks ([`fetch_modules_with`](crate::fetch_modules_with)): the log
+    /// carries none. A shard at that [`Revision`] or a later one takes no
+    /// notice. It is for a crash fault tolerant shard, proposed once the
     /// meta shard records the bodies; a Byzantine fault tolerant one, whose
     /// members trust no such record, takes it from no one.
-    Versions {
+    Versions(Lineup),
+    /// The app is, from now on, of these versions, and is set up first if they
+    /// say that it [starts](Start::Starting) and the shard holds its first
+    /// key. It is for the shards that take [`Install::Versions`], which run no
+    /// setup, and like it carries no body. A shard at a later [`Revision`]
+    /// refuses it, as the body may be gone, and one at an earlier revision
+    /// stays there, as it may run other versions that were replaced since.
+    Setup {
+        /// The revision of the records that say so.
+        revision: Revision,
         /// Its name.
         app: AppName,
-        /// The versions.
+        /// Its versions.
         editions: Editions,
     },
     /// The app, which is installed, keeps this Wasm component beside the
@@ -532,11 +544,18 @@ const SWITCH: u8 = 18;
 const ERASURE: u8 = 19;
 /// The tag of [`Install::Config`].
 const CONFIG: u8 = 20;
+/// The tag of [`Install::Setup`].
+const SETUP: u8 = 21;
+
+/// Appends `tag | name` for a change of `app`.
+fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
+    out.push(tag);
+    app.encode(out)
+}
 
 /// Appends `tag | name | body` for a version of `app` with its `body`.
 fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
-    out.push(tag);
-    app.encode(out)?;
+    put_app(out, tag, app)?;
     put_bytes(out, body).map_err(Error::too_large)
 }
 
@@ -552,12 +571,13 @@ impl Install {
     /// `11 | name | debut u8 | manifest` for a body put together,
     /// `12 | manifest` for one to make ready, `13 | MiB u16`
     /// for how much memory a call may hold, `14 | bodies` for how large the
-    /// bodies of requests and responses may be, `15 | name | versions` for
-    /// an app whose bodies the log does not carry, `16 | fuel u64` for how
+    /// bodies of requests and responses may be, `15 | lineup` for
+    /// every app of the space, whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
     /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
-    /// that goes with all its keys, or `20 | name | config` for what a setup
-    /// is told, the name, the body and the config length prefixed.
+    /// that goes with all its keys, `20 | name | config` for what a setup
+    /// is told, or `21 | revision u64 | name | versions` for an app to set up,
+    /// the name, the body and the config length prefixed.
     ///
     /// # Errors
     ///
@@ -565,14 +585,8 @@ impl Install {
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::App { app, body } => put_body(out, APP, (app, body))?,
-            Self::Removal(app) => {
-                out.push(REMOVAL);
-                app.encode(out)?;
-            }
-            Self::Erasure(app) => {
-                out.push(ERASURE);
-                app.encode(out)?;
-            }
+            Self::Removal(app) => put_app(out, REMOVAL, app)?,
+            Self::Erasure(app) => put_app(out, ERASURE, app)?,
             Self::Writers(writers) => {
                 out.push(WRITERS);
                 writers.encode(out);
@@ -602,23 +616,19 @@ impl Install {
                 searchable.encode(out);
             }
             Self::Grants { app, grants } => {
-                out.push(GRANTS);
-                app.encode(out)?;
+                put_app(out, GRANTS, app)?;
                 grants.encode(out)?;
             }
             Self::Config { app, config } => {
-                out.push(CONFIG);
-                app.encode(out)?;
+                put_app(out, CONFIG, app)?;
                 config.encode(out)?;
             }
             Self::Curb { app, curb } => {
-                out.push(CURB);
-                app.encode(out)?;
+                put_app(out, CURB, app)?;
                 curb.encode(out);
             }
             Self::Limits { app, limits } => {
-                out.push(LIMITS);
-                app.encode(out)?;
+                put_app(out, LIMITS, app)?;
                 limits.encode(out);
             }
             Self::Sizes(sizes) => {
@@ -634,8 +644,7 @@ impl Install {
                 debut,
                 manifest,
             } => {
-                out.push(ASSEMBLY);
-                app.encode(out)?;
+                put_app(out, ASSEMBLY, app)?;
                 debut.encode(out);
                 manifest.encode(out)?;
             }
@@ -643,15 +652,23 @@ impl Install {
                 out.push(PREPARATION);
                 manifest.encode(out)?;
             }
-            Self::Versions { app, editions } => {
+            Self::Versions(lineup) => {
                 out.push(VERSIONS);
+                lineup.encode(out)?;
+            }
+            Self::Setup {
+                revision,
+                app,
+                editions,
+            } => {
+                out.push(SETUP);
+                revision.encode(out);
                 app.encode(out)?;
                 editions.encode(out);
             }
             Self::Trial { app, body } => put_body(out, TRIAL, (app, body))?,
             Self::Switch { app, digest } => {
-                out.push(SWITCH);
-                app.encode(out)?;
+                put_app(out, SWITCH, app)?;
                 digest.encode(out);
             }
         }
@@ -702,7 +719,9 @@ impl Install {
                 manifest: Manifest::decode(reader)?,
             }),
             PREPARATION => Ok(Self::Preparation(Manifest::decode(reader)?)),
-            VERSIONS => Ok(Self::Versions {
+            VERSIONS => Ok(Self::Versions(Lineup::decode(reader)?)),
+            SETUP => Ok(Self::Setup {
+                revision: Revision::decode(reader)?,
                 app: AppName::decode(reader)?,
                 editions: Editions::decode(reader)?,
             }),
