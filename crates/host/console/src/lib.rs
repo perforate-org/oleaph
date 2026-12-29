@@ -63,6 +63,7 @@ use std::time::{Duration, SystemTime};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::{Request, Response, StatusCode};
+use oleaph_crypto::Principal;
 use oleaph_edge::{Arriving, Entrance};
 use oleaph_storage::Deadline;
 use parking_lot::Mutex;
@@ -117,6 +118,19 @@ pub trait Watched: Send + Sync + 'static {
     /// Has the jobs of the repository that `link` names put versions of its
     /// app, or says why not.
     fn link(&self, link: Self::Link) -> impl Future<Output = Result<Self::Linked, String>>;
+
+    /// The shape of what an operator has it do with its GitHub App.
+    type Errand: DeserializeOwned;
+
+    /// The shape of what comes of that.
+    type Ran: Serialize;
+
+    /// Does the `errand` of the operator `by`, or says why not.
+    fn github(
+        &self,
+        by: &Principal,
+        errand: Self::Errand,
+    ) -> impl Future<Output = Result<Self::Ran, String>>;
 }
 
 /// A console: who may open it, and what it shows them.

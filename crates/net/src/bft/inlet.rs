@@ -75,7 +75,11 @@ impl Inlet {
     pub(super) fn open(shard: ShardId, replica: Arc<BftReplica>) -> io::Result<Self> {
         let checks = Arc::clone(&replica);
         let hears = Arc::clone(&replica);
-        let backlog = Backlog::open(move |standing| hears.hears(standing));
+        let expects = Arc::clone(&replica);
+        let backlog = Backlog::open(
+            move || expects.expects(),
+            move |standing| hears.hears(standing),
+        );
         Self::taking(
             (shard, Arc::new(backlog)),
             move |gathered| checks.foresee(gathered),
@@ -118,10 +122,12 @@ impl Inlet {
     /// took it in.
     pub(super) async fn send(&self, sender: NodeId, message: Message, room: Room) {
         if let Some(queue) = &self.queue {
-            // A replica that panicked takes nothing more in.
-            let _queued = queue
-                .send(((sender, message), self.backlog.enter(room)))
-                .await;
+            // One that has to wait for room did not come yet: the stream may
+            // end before it does. A replica that panicked takes nothing more
+            // in.
+            if let Ok(place) = queue.reserve().await {
+                place.send(((sender, message), self.backlog.enter(room)));
+            }
         }
     }
 }
@@ -230,7 +236,7 @@ mod tests {
 
     /// A shard, and that nothing waits for its replica yet.
     fn alone() -> (ShardId, Arc<Backlog>) {
-        (ShardId::new(1), Arc::new(Backlog::open(drop)))
+        (ShardId::new(1), Arc::new(Backlog::open(|| (), drop)))
     }
 
     /// Sends `mail` to `inlet`, with room of `share`.
@@ -332,7 +338,7 @@ mod tests {
     async fn a_lone_message_wakes_no_other_thread() {
         let (taken, took) = std_mpsc::channel();
         let (tell, told) = std_mpsc::channel();
-        let backlog = Backlog::open(move |standing| tell.send(standing).unwrap());
+        let backlog = Backlog::open(|| (), move |standing| tell.send(standing).unwrap());
         let inlet = Inlet::taking(
             (ShardId::new(1), Arc::new(backlog)),
             |_: Vec<Mail>| thread::current().id(),

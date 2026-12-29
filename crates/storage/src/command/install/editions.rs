@@ -351,6 +351,13 @@ impl Editions {
         self.writing
     }
 
+    /// Whether a shard that keeps `kept` takes these: not once it took what a
+    /// later record said, which a slow leader may not have read. Its data may
+    /// be in the format of that.
+    pub(crate) fn are_news(&self, kept: Option<&Self>) -> bool {
+        kept.is_none_or(|kept| kept.writing.stamp() <= self.writing.stamp())
+    }
+
     /// The version the app runs, for all but those who get the
     /// [`candidate`](Self::candidate).
     #[must_use]
@@ -422,7 +429,7 @@ impl Editions {
     }
 
     /// Every one, the one it runs first.
-    fn all(&self) -> impl Iterator<Item = Digest> + '_ {
+    pub fn all(&self) -> impl Iterator<Item = Digest> + '_ {
         self.roles().map(|(_, digest)| digest)
     }
 

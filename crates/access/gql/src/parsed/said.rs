@@ -12,14 +12,18 @@ const TIME: [&str; 5] = [
 
 /// What begins the words that ask about the session.
 ///
-/// The tables and the functions of the system tell of it too.
-const SESSION: [&str; 6] = [
+/// The tables and the functions of the system tell of it too, and a column may
+/// have who writes by default.
+const SESSION: [&str; 9] = [
     "current_",
     "session_user",
     "user",
     "version",
     "pg_",
     "information_schema",
+    "insert",
+    "update",
+    "merge",
 ];
 
 /// Whether `query` may ask what time it is.

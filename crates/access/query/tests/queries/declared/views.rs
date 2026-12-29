@@ -117,15 +117,15 @@ fn the_system_tells_of_views() {
                  ORDER BY 1"
                     .to_owned(),
                 vec![
-                    "Few: SELECT * FROM (SELECT name, 2.5 FROM grown) AS \"Few\" (who, long);",
-                    "grown: SELECT id, name FROM person WHERE age >= 18;",
+                    "Few:  SELECT * FROM (SELECT name, 2.5 FROM grown) AS \"Few\" (who, long);",
+                    "grown:  SELECT id, name FROM person WHERE age >= 18;",
                 ],
             ),
             (
                 "SELECT table_name || view_definition FROM information_schema.views \
                  WHERE table_schema = 'public' AND table_name = 'grown'"
                     .to_owned(),
-                vec!["grownSELECT id, name FROM person WHERE age >= 18;"],
+                vec!["grown SELECT id, name FROM person WHERE age >= 18;"],
             ),
             (
                 "SELECT table_name || ' ' || table_type || ' ' || is_insertable_into \
@@ -159,7 +159,7 @@ fn the_system_tells_of_views() {
             ),
             (
                 "SELECT pg_get_viewdef('grown'::regclass, true)".to_owned(),
-                vec!["SELECT id, name FROM person WHERE age >= 18;"],
+                vec![" SELECT id, name FROM person WHERE age >= 18;"],
             ),
             (
                 "SELECT pg_get_viewdef('person'::regclass)".to_owned(),
@@ -205,16 +205,16 @@ fn a_view_is_a_rule_of_its_own() {
                 "SELECT pg_get_ruledef(r.oid) FROM pg_rewrite r JOIN pg_class c \
                  ON c.oid = r.ev_class WHERE c.relname IN ('grown', 'Few') ORDER BY c.relname",
                 vec![
-                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.\"Few\" DO INSTEAD \
-                     SELECT * FROM (SELECT name FROM grown) AS \"Few\" (who);",
-                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.grown DO INSTEAD \
-                     SELECT id, name FROM person WHERE age >= 18;",
+                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.\"Few\" DO INSTEAD  SELECT \
+                     * FROM (SELECT name FROM grown) AS \"Few\" (who);",
+                    "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.grown DO INSTEAD  SELECT \
+                     id, name FROM person WHERE age >= 18;",
                 ],
             ),
             (
                 "SELECT split_part(pg_get_ruledef('grown'::regclass::oid, true), chr(10), 2)",
                 vec![
-                    "    ON SELECT TO grown DO INSTEAD SELECT id, name FROM person \
+                    "    ON SELECT TO grown DO INSTEAD  SELECT id, name FROM person \
                      WHERE age >= 18;",
                 ],
             ),

@@ -2,7 +2,7 @@
 
 use std::ops::Bound;
 
-use super::{Keys, Swept};
+use super::{Depth, Keys, Swept};
 use crate::state::{Version, Versions};
 
 /// How many keys a sweep reads before it writes what it changed: what it
@@ -55,7 +55,10 @@ fn sweep_batch<K: Keys>(
 ) -> Result<(Option<Vec<u8>>, Changes), K::Error> {
     let mut changes = Vec::new();
     let mut last = None;
-    for record in keys.range(start, Bound::Unbounded, newest).take(BATCH) {
+    for record in keys
+        .range(start, Bound::Unbounded, Depth::whole(newest))
+        .take(BATCH)
+    {
         let (key, versions) = record?;
         let mut versions = versions.into_owned();
         match sweep(&key, &mut versions) {

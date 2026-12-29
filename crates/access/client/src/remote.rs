@@ -1026,8 +1026,26 @@ impl Call {
         }
     }
 
+    /// Reads a call. One that holds another holds one that holds none: whoever
+    /// sends it has no say in how deep it goes.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
+            // What is certified is a read or a status.
+            CERTIFY => {
+                let call = Self::decode_plain(reader.read()?, reader)?;
+                if call.is_provable() {
+                    Ok(Self::Certified(Box::new(call)))
+                } else {
+                    Err(DecodeError::Invalid)
+                }
+            }
+            tag => Self::decode_plain(tag, reader),
+        }
+    }
+
+    /// Reads the rest of the call tagged `tag`, which holds no other.
+    fn decode_plain(tag: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match tag {
             BEGIN => Ok(Self::Begin),
             GET => Ok(Self::Get {
                 at: Version::new(reader.read()?),
@@ -1073,15 +1091,6 @@ impl Call {
                 expiry: reader.read()?,
             }),
             WATCH => read_watch(reader),
-            // One level deep: what is certified is a read or a status.
-            CERTIFY => {
-                let call = Self::decode(reader)?;
-                if call.is_provable() {
-                    Ok(Self::Certified(Box::new(call)))
-                } else {
-                    Err(DecodeError::Invalid)
-                }
-            }
             TXN => read_txn(reader),
             DELIVER => {
                 let count: u32 = reader.read()?;

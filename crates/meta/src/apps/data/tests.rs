@@ -5,12 +5,13 @@ use oleaph_consensus::Transaction as _;
 use oleaph_data::Format;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Debut, Digest, Edition, End, Install, KvState, Manifest, Span, Spans, Start, Writing,
+    Debut, Digest, Edition, End, Install, KvState, Manifest, Span, Spans, Start, WriteBatch,
+    Writing,
 };
 use proptest::prelude::*;
 
 use super::looked::{Far, Left, Look, Looked, all, keep};
-use super::{Data, Goal, Migration, Unreadable, hear, know, migration};
+use super::{Data, Goal, Migration, Unreadable, hear, know, migration, overtaken};
 use crate::apps::data::starting::{Came, Started, settle};
 use crate::apps::history::{Act, Author, Change};
 use crate::apps::tests::{Applying, recording, shop};
@@ -225,6 +226,35 @@ fn the_format_waits_for_every_shard() {
     assert!(!region.hears("first", Left::Nothing), "it said so");
     assert!(region.hears("second", Left::Nothing));
     assert_eq!(region.present(), [2]);
+}
+
+#[test]
+fn a_cluster_that_starts_again_goes_by_the_shard_that_is_ahead() {
+    let mut region = Region::with(ONE);
+    assert_eq!(region.deploys(TWO), Turned::Made);
+    let behind = region.kv.clone();
+    let first = region.apps();
+    assert!(region.hears("all", Left::Nothing));
+    let ahead = region.apps();
+    let (name, stranger) = (shop(), "stranger".parse().unwrap());
+    let of = |apps: &Apps| apps.of(GAMES).next().unwrap().1.clone();
+    let (first, ahead) = (of(&first), of(&ahead));
+    let kept = [
+        (GAMES, &name, &ahead),
+        (GAMES, &name, &first),
+        (GAMES, &stranger, &ahead),
+    ];
+    let none = overtaken(&region.kv, kept).unwrap();
+    assert_eq!(none, WriteBatch::new(), "the records are no later");
+
+    let mut again = Region { kv: behind };
+    let batch = overtaken(&again.kv, kept).unwrap();
+    Applying::new(&mut again.kv).apply(batch);
+    assert_eq!(again.apps().of(GAMES).count(), 1, "none that is not there");
+    assert_eq!(again.writing(), ahead.writing());
+    assert_eq!(again.present(), [1, 2], "the shard may have written it");
+    assert!(again.hears("all", Left::Nothing));
+    assert_eq!(again.present(), [2]);
 }
 
 #[test]

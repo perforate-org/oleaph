@@ -12,11 +12,12 @@ use std::time::Duration;
 use leaph_sql::{Access, Lock, LockAct, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Asks, Memory, Sequence};
-use oleaph_query::{Denial, Queries, Saved, Text, Transaction, Unanswered, Value};
+use oleaph_query::{Denial, Queries, Saved, Text, Transaction, USER, Unanswered, Value};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 use oleaph_system::SETTINGS;
 
+use super::listen::{Listens, Word};
 use super::locks::{self, Locks, Taking, Wish};
 use super::prepared::{Prepared, Tables};
 use super::settings::Settings;
@@ -55,6 +56,7 @@ pub(super) struct Block<'a, S> {
     session: BTreeMap<String, Value>,
     open: Option<Open<'a, S>>,
     locks: Locks<'a, S>,
+    listens: Listens,
 }
 
 /// A transaction that is not over.
@@ -62,8 +64,11 @@ pub(super) struct Block<'a, S> {
 struct Open<'a, S> {
     begun: Begun,
     work: Work<'a, S>,
-    /// Where it can go back to, by name, the newest last.
-    saves: Vec<(String, Saved)>,
+    /// Where it can go back to, by name, the newest last, each with how many
+    /// words there were.
+    saves: Vec<(String, (Saved, usize))>,
+    /// What it has done about channels once it is.
+    words: Vec<Word>,
     /// The locks that were held as it began to change something, and are.
     relies: Vec<Wish>,
 }
@@ -104,11 +109,12 @@ impl<S> Work<'_, S> {
 impl<'a, S: Shards> Block<'a, S> {
     /// None yet, of a connection to `space` on `shards`, which asks those
     /// of `queries` that it has `rights` to. What is asked about the
-    /// connection, `session` says.
+    /// connection, `session` says, and it hears what it `listens` on.
     pub(super) fn new(
         (shards, space): (&'a S, SpaceId),
         (queries, rights): (Queries<'a, S>, Rights),
         session: BTreeMap<String, Value>,
+        listens: Listens,
     ) -> Self {
         Self {
             shards,
@@ -121,7 +127,13 @@ impl<'a, S: Shards> Block<'a, S> {
             session,
             open: None,
             locks: Locks::new(shards, space),
+            listens,
         }
+    }
+
+    /// Whether the client is who is called `name`.
+    pub(super) fn is_of(&self, name: &str) -> bool {
+        matches!(self.session.get(USER), Some(Value::Text(user)) if user == name)
     }
 
     /// The one statement in `text`, as [`Prepared::of`].
@@ -146,6 +158,11 @@ impl<'a, S: Shards> Block<'a, S> {
             Some(Begun::Said) => Standing::Within,
             Some(Begun::Failed) => Standing::Failed,
         }
+    }
+
+    /// How many savepoints there are that it can go back to.
+    pub(super) fn saves(&self) -> usize {
+        self.open.as_ref().map_or(0, |open| open.saves.len())
     }
 
     /// Something failed: nothing of the transaction is to be done.
@@ -219,12 +236,14 @@ impl<'a, S: Shards> Block<'a, S> {
         let queries = &self.queries;
         if self.open.is_none() && company == Company::Alone {
             let asked = queries.ask(self.space, text.clone(), parameters);
-            return if verb == Verb::Select {
+            let answer = if verb == Verb::Select {
                 // It may change something on the way to its rows.
-                entry.unless_stopped(asked).await
+                entry.unless_stopped(asked).await?
             } else {
-                Ok(asked.await?)
+                asked.await?
             };
+            self.listens.heed(told(&answer).collect());
+            return Ok(answer);
         }
         let open = self
             .open
@@ -242,7 +261,9 @@ impl<'a, S: Shards> Block<'a, S> {
         match &mut open.work {
             Work::Changes(transaction) => {
                 let asked = transaction.ask(text.clone(), parameters);
-                entry.unless_stopped(asked).await
+                let answer = entry.unless_stopped(asked).await?;
+                open.words.extend(told(&answer));
+                Ok(answer)
             }
             Work::Reads(moment, _) if verb == Verb::Select => {
                 let at = (self.space, *moment);
@@ -296,7 +317,7 @@ impl<'a, S: Shards> Block<'a, S> {
                     // It is where a transaction begins.
                     Work::Nothing(_) | Work::Reads(..) => Saved::default(),
                 };
-                open.saves.push((name.clone(), saved));
+                open.saves.push((name.clone(), (saved, open.words.len())));
                 Ok(("SAVEPOINT", None))
             }
             Session::RollbackTo(name) => {
@@ -304,8 +325,10 @@ impl<'a, S: Shards> Block<'a, S> {
                 let place = open.place(name)?;
                 open.saves.truncate(place.saturating_add(1));
                 let saved = open.saves.last().map(|(_, saved)| *saved);
+                let (saved, words) = saved.unwrap_or_default();
+                open.words.truncate(words);
                 if let Work::Changes(transaction) = &mut open.work {
-                    transaction.back(saved.unwrap_or_default());
+                    transaction.back(saved);
                 }
                 open.begun = Begun::Said;
                 Ok(("ROLLBACK", None))
@@ -314,7 +337,7 @@ impl<'a, S: Shards> Block<'a, S> {
                 let open = self.said("RELEASE SAVEPOINT")?;
                 let place = open.place(name)?;
                 let released = open.saves.split_off(place);
-                if let (Work::Changes(transaction), Some((_, saved))) =
+                if let (Work::Changes(transaction), Some((_, (saved, _)))) =
                     (&mut open.work, released.first())
                 {
                     transaction.release(*saved);
@@ -335,7 +358,7 @@ impl<'a, S: Shards> Block<'a, S> {
         let together = self.open.take_if(|open| open.begun == Begun::Unsaid);
         match together {
             Some(open) => {
-                let done = open.commit(&self.locks).await;
+                let done = self.end(open).await;
                 self.locks.end(Term::Transaction).await?;
                 done
             }
@@ -559,18 +582,62 @@ impl<'a, S: Shards> Block<'a, S> {
         }
     }
 
+    /// What the connection listens on.
+    pub(super) const fn listens(&mut self) -> &mut Listens {
+        &mut self.listens
+    }
+
+    /// Does as `word`, which came in `company`, says, once the transaction is
+    /// done that it is of.
+    ///
+    /// # Errors
+    ///
+    /// When whoever asks may not do that, or nobody hears it.
+    pub(super) fn heed(&mut self, word: Word, company: Company) -> Result<(), Refusal> {
+        self.check()?;
+        // Whoever may hear nothing leaves nothing.
+        if !matches!(word, Word::Leave(_)) {
+            self.queries.may_notify(self.space)?;
+        }
+        if self.open.is_none() && company == Company::Alone {
+            self.listens.heed(vec![word]);
+        } else {
+            let new = || Open::new(Begun::Unsaid, Access::Unsaid);
+            self.open.get_or_insert_with(new).words.push(word);
+        }
+        Ok(())
+    }
+
+    /// Makes the changes of `open`, and then says what it has others told.
+    async fn end(&self, open: Open<'_, S>) -> Result<(), Refusal> {
+        let words = open.commit(&self.locks).await?;
+        self.listens.heed(words);
+        Ok(())
+    }
+
     async fn commit(&mut self) -> Result<(&'static str, Option<Refusal>), Refusal> {
         let Some(open) = self.open.take() else {
             return Ok(("COMMIT", Some(nothing_open())));
         };
         match open.begun {
             Begun::Failed => Ok(("ROLLBACK", None)),
-            Begun::Said => open.commit(&self.locks).await.map(|()| ("COMMIT", None)),
+            Begun::Said => self.end(open).await.map(|()| ("COMMIT", None)),
             Begun::Unsaid => {
-                let done = open.commit(&self.locks).await;
+                let done = self.end(open).await;
                 done.map(|()| ("COMMIT", Some(nothing_open())))
             }
         }
+    }
+
+    /// Nothing, if a transaction that `BEGIN` began is open and none of it
+    /// failed, where `what` may be done.
+    ///
+    /// # Errors
+    ///
+    /// It is not.
+    pub(super) fn within(&mut self, what: &str) -> Result<(), Refusal> {
+        self.check()?;
+        self.said(what).map(|_| ())
     }
 
     /// The transaction that `BEGIN` began, for `what`.
@@ -594,6 +661,7 @@ impl<S: Shards> Open<'_, S> {
             work: Work::Nothing(access),
             saves: Vec::new(),
             relies: Vec::new(),
+            words: Vec::new(),
         }
     }
 
@@ -606,19 +674,26 @@ impl<S: Shards> Open<'_, S> {
         })
     }
 
-    /// Makes its changes, if it still holds the `locks` that it began with.
-    async fn commit(self, locks: &Locks<'_, S>) -> Result<(), Refusal> {
+    /// Makes its changes, if it still holds the `locks` that it began with:
+    /// what is to be done about channels then.
+    async fn commit(self, locks: &Locks<'_, S>) -> Result<Vec<Word>, Refusal> {
         match self.work {
             Work::Changes(transaction) => {
                 locks.check()?;
                 for key in locks.keys(&self.relies) {
                     transaction.rely(&key)?;
                 }
-                Ok(transaction.commit().await?)
+                transaction.commit().await?;
             }
-            Work::Nothing(_) | Work::Reads(..) => Ok(()),
+            Work::Nothing(_) | Work::Reads(..) => {}
         }
+        Ok(self.words)
     }
+}
+
+/// The words by which others are told of what `answer` has them told.
+fn told(answer: &Answer) -> impl Iterator<Item = Word> {
+    answer.notices().iter().cloned().map(Word::Tell)
 }
 
 fn nothing_open() -> Refusal {

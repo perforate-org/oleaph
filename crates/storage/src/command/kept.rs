@@ -39,6 +39,7 @@ use oleaph_graph::{EdgeIntents, Touched};
 use self::charge::Charge;
 use self::heard::Heard;
 use self::leaving::Leaving;
+use self::modules::{Library, Modules};
 use self::received::Received;
 use self::rewriting::{Rewriting, Rewritings, Stopped};
 use self::running::{Body, Kept, formats};
@@ -50,7 +51,7 @@ use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
     Allowance, AppName, Candidate, Config, Curb, Debut, Destinations, Editions, Grants, Install,
-    Searchable, Settings, Start, Writers,
+    Revision, Searchable, Settings, Start, Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::journal::{Journal, Told};
@@ -75,6 +76,9 @@ const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 pub(crate) struct Procedures {
     bodies: BTreeMap<Digest, Arc<[u8]>>,
     apps: BTreeMap<AppName, Editions>,
+    /// No app here is of a version that the space's records named only
+    /// before this. The default on a Byzantine fault tolerant shard.
+    revision: Revision,
     settings: Settings,
     /// The outcalls that await answers: a copy of the shard shares them.
     outbox: Sharing<OutcallId, Sent>,
@@ -99,9 +103,23 @@ pub(crate) struct Procedures {
     journal: Journal,
     /// Which of those requests wait for a new version to be tried on.
     shadows: Shadows,
+    /// Where it gets its apps' bodies from.
+    library: Library,
 }
 
 impl Procedures {
+    /// Gets its apps' bodies from `source` from now on, which has one at
+    /// once or not at all.
+    pub(crate) fn read_from(&mut self, source: Arc<dyn Modules>) {
+        self.library = Library::of(source);
+    }
+
+    /// The first body that a call needed and the source it was to
+    /// [read from](Self::read_from) did not have.
+    pub(crate) fn lacked(&self) -> Option<Digest> {
+        self.library.lacked()
+    }
+
     /// `call` as it runs here, with the body it runs if the shard keeps
     /// it: a call of an app runs the version installed, and carries no
     /// body of its own.
@@ -138,7 +156,7 @@ impl Procedures {
         {
             return Err(Abort::Ungranted);
         }
-        let kept = Kept::installed(modules::body(digest), self.allowance(), release);
+        let kept = Kept::installed(self.library.body(digest), self.allowance(), release);
         let noting = self.journal.of(app);
         // One that names its version is of nobody who gets either.
         let noting = if call.edition().is_some() {
@@ -189,7 +207,7 @@ impl Procedures {
             }
         };
         let release = editions.releasing(candidate.digest());
-        let body = modules::body(release.digest());
+        let body = self.library.body(release.digest());
         let after = Kept::installed(body, before.allowance(), release);
         Some(after.reaching(before.granted()).unseen(noting))
     }
@@ -556,8 +574,26 @@ impl Procedures {
         }
     }
 
+    /// The revision of the space's records whose apps are installed here.
+    pub(crate) const fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Keeps nothing of `app` beside its keys, which is not installed any
+    /// more.
+    fn forgo(&mut self, app: &AppName) {
+        let _granted = self.grants.remove(app);
+        self.setups.forget(app);
+        let _stood = self.curbs.remove(app);
+        self.rewritings.restore(app, None);
+        self.journal.forget(app);
+        self.shadows.forget(app);
+    }
+
     /// Whether what `install` changes is here: the app it tries a version
-    /// of, or the version it switches to.
+    /// of, or the version it switches to. The apps to set up an app among are
+    /// not when later records replaced them, which may not name its version
+    /// any more.
     pub(crate) fn meets(&self, install: &Install) -> bool {
         match install {
             Install::Trial { app, .. } | Install::Rewriting(app) => self.apps.contains_key(app),
@@ -565,6 +601,11 @@ impl Procedures {
                 let kept = self.apps.get(app);
                 kept.is_some_and(|editions| editions.roles().any(|(_, held)| held == *digest))
             }
+            Install::Setup {
+                revision,
+                app,
+                editions,
+            } => self.revision <= *revision && editions.are_news(self.apps.get(app)),
             Install::App { .. }
             | Install::Removal(_)
             | Install::Erasure(_)
@@ -583,7 +624,7 @@ impl Procedures {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
-            | Install::Versions { .. } => true,
+            | Install::Versions(_) => true,
         }
     }
 
@@ -601,23 +642,25 @@ impl Procedures {
                     self.put(app, editions);
                 }
             }
-            Install::Versions { app, editions } => {
-                modules::expect(editions.running());
-                let stamp = |of: &Editions| of.writing().stamp();
-                let kept = self.apps.get(&app);
-                // What a leader of before read of the records may come late.
-                if kept.is_none_or(|kept| stamp(kept) <= stamp(&editions)) {
+            Install::Versions(lineup) => {
+                let (gone, new) = lineup.renews(&self.apps, &mut self.revision);
+                for app in gone {
+                    let _was = self.apps.remove(&app);
+                    self.forgo(&app);
+                }
+                for (app, editions) in new {
                     self.put(app, editions);
                 }
+                self.library
+                    .expect(self.apps.values().flat_map(Editions::running));
+            }
+            Install::Setup { app, editions, .. } => {
+                self.library.expect(editions.running());
+                self.put(app, editions);
             }
             Install::Removal(app) | Install::Erasure(app) => {
                 let _was = self.apps.remove(&app);
-                let _granted = self.grants.remove(&app);
-                self.setups.forget(&app);
-                self.rewritings.restore(&app, None);
-                let _stood = self.curbs.remove(&app);
-                self.journal.forget(&app);
-                self.shadows.forget(&app);
+                self.forgo(&app);
             }
             Install::Curb {
                 app,
@@ -869,7 +912,7 @@ impl Procedures {
 
     /// Writes `count u32 | (digest | body)*`, in digest order, each
     /// body length prefixed, then `count u32 | (app | versions)*` in
-    /// name order, then the settings, as [`Settings`] encodes them,
+    /// name order, then their revision u64 and the settings, as [`Settings`] encodes them,
     /// `count u32 | (id | sent)*` in id order, `count u32 | grants*` in app
     /// name order, each as the [`Install::Grants`] that made it, then the
     /// messages taken, the daemons heard of and what each app spent, as
@@ -894,6 +937,7 @@ impl Procedures {
             app.encode(&mut buffer).map_err(io::Error::other)?;
             editions.encode(&mut buffer);
         }
+        buffer.extend_from_slice(&self.revision.get().to_le_bytes());
         self.settings
             .encode(&mut buffer)
             .map_err(io::Error::other)?;
@@ -961,7 +1005,8 @@ impl Procedures {
         }
         // A head read back from a snapshot names apps whose bodies this
         // process may lack: fetch them ahead of their first calls.
-        modules::expect(apps.values().map(Editions::live));
+        modules::expect(apps.values().flat_map(Editions::running));
+        let revision = Revision::new(reader.read()?);
         let settings = Settings::decode(reader)?;
         let mut outbox = Sharing::default();
         let mut newest: Option<OutcallId> = None;
@@ -1010,6 +1055,7 @@ impl Procedures {
         Ok(Self {
             bodies,
             apps,
+            revision,
             settings,
             outbox,
             grants,
@@ -1021,6 +1067,7 @@ impl Procedures {
             rewritings,
             journal: Journal::default(),
             shadows: Shadows::default(),
+            library: Library::default(),
         })
     }
 }

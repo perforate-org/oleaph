@@ -5,11 +5,19 @@
 //!
 //! A [`Wish`] says which. It asks the service, and has the publishers added,
 //! but writes no file: a [`Pipeline`] says what to write.
+//!
+//! With an [`Application`] of its own, [`GitHub`] tells a node which
+//! repositories there are, and of private ones too.
 
 mod asking;
+mod github;
 mod pipeline;
 mod repository;
+mod service;
 
 pub use self::asking::{Roll, Unlinked, Wish};
+pub use self::github::{
+    Application, Form, GitHub, NoOrganization, Organization, Picked, Refused, Visibility,
+};
 pub use self::pipeline::{Branch, NotPlain, Page, Pipeline, Publishing};
 pub use self::repository::{Facts, NoRepository, Repository, Unanswered};
