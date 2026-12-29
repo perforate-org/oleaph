@@ -5,7 +5,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--founding <n>] [--bft <charter>]... [--bft-memory <MiB>] [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--founding <n>] [--bft <charter>]... [--bft-memory <MiB>] [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -198,6 +198,8 @@
 //! once from one address, or from one network of the internet protocol's
 //! sixth version: more than what it takes by itself ([`oleaph_doors`]) where
 //! many clients share one, as behind a proxy on another machine.
+//! `--unanswered` is how much memory it uses for what clients sent over TCP
+//! and it has not answered: 512 MiB unless said otherwise.
 //!
 //! `--founding` lets the node found so many shards beside those it keeps, that
 //! many spaces share, as their directories ask it to: without it, none.
@@ -920,11 +922,14 @@ struct Callers {
     /// How many connections over TCP it takes of those from one network, if
     /// not as many as by itself.
     each: Option<NonZeroUsize>,
+    /// How many MiB of what they sent it holds until it answers, if not as
+    /// many as by itself.
+    unanswered: Option<NonZeroUsize>,
 }
 
 impl Callers {
-    /// Notes the `value` of `option`, `--client`, `--guests` or
-    /// `--connections-each`.
+    /// Notes the `value` of `option`, `--client`, `--guests`,
+    /// `--connections-each` or `--unanswered`.
     fn note(
         &mut self,
         option: &str,
@@ -943,6 +948,12 @@ impl Callers {
                 let most = value("--connections-each")?;
                 let most = read("--connections-each", &most, |text| text.parse().ok())?;
                 self.each = Some(most);
+            }
+            "--unanswered" => {
+                let most = read("--unanswered", &value("--unanswered")?, |text| {
+                    text.parse().ok()
+                })?;
+                self.unanswered = Some(most);
             }
             other => return Err(UsageError::Option(other.to_owned())),
         }
@@ -1114,6 +1125,14 @@ impl Settings {
     #[must_use]
     pub const fn connections_each(&self) -> Option<NonZeroUsize> {
         self.callers.each
+    }
+
+    /// How many bytes of what clients sent over TCP the node holds until it
+    /// answers, unless as many as by itself.
+    #[must_use]
+    pub fn unanswered(&self) -> Option<NonZeroUsize> {
+        let mib = NonZeroUsize::MIN.saturating_add((1 << 20) - 1);
+        self.callers.unanswered.map(|most| most.saturating_mul(mib))
     }
 
     /// How many shards it founds beside those it keeps, as the directories of
@@ -1374,14 +1393,13 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut trusted = Vec::new();
     let mut ceilings = Ceilings::DEFAULT;
     let mut shown = Shown::default();
-    let mut redis = None;
+    let mut databases = Databases::default();
     let mut http = doors::http::Asked::default();
     let mut postgres = doors::postgres::Asked::default();
     let (mut s3, mut s3_keys) = (None, None);
     let mut offer = Offer::default();
     let (mut embedder, mut reranker) = (None, None);
     let (mut judge, mut judge_server) = (None, None);
-    let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
     let mut upkeep = Upkeep::DEFAULT;
     let mut archive = Told::default();
@@ -1394,7 +1412,9 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--dir" => dir = Some(PathBuf::from(value("--dir")?)),
             "--listen" => listen = Some(read("--listen", &value("--listen")?, addr)?),
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
-            "--client" | "--guests" | "--connections-each" => callers.note(&arg, value)?,
+            "--client" | "--guests" | "--connections-each" | "--unanswered" => {
+                callers.note(&arg, value)?;
+            }
             "--founding" => founding = read("--founding", &value("--founding")?, count)?,
             "--bft" | "--bft-memory" => seated.note(&arg, value)?,
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),
@@ -1403,18 +1423,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             }
             "--lost-after" | "--keep-free" => upkeep.note(&arg, value)?,
             "--metrics" | "--console" => shown.note(&arg, value)?,
-            "--redis" => {
-                let at = read("--redis", &value("--redis")?, addr)?;
-                redis = Some(Redis::Alone(at, Numbered::default()));
-            }
-            "--redis-cluster" => {
-                let option = "--redis-cluster";
-                redis = Some(Redis::Cluster(read(option, &value(option)?, addr)?));
-            }
-            "--redis-db" => {
-                let text = value("--redis-db")?;
-                read("--redis-db", &text, |text| numbered.take(text))?;
-            }
+            "--redis" | "--redis-cluster" | "--redis-db" => databases.note(&arg, value)?,
             option if option.starts_with("--http") => http.note(option, value)?,
             option if option.starts_with("--postgres") => postgres.note(option, value)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
@@ -1452,7 +1461,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         ceilings,
         upkeep,
         shown,
-        redis: databases(redis, numbered)?,
+        redis: databases.settled()?,
         http: http.settled()?,
         postgres: postgres.settled()?,
         s3: S3::of(s3, s3_keys)?,
@@ -1467,13 +1476,47 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     })
 }
 
-/// `redis` with the databases of `numbered`, which only a server that
-/// stands alone takes.
-fn databases(redis: Option<Redis>, numbered: Numbered) -> Result<Option<Redis>, UsageError> {
-    match redis {
-        Some(Redis::Alone(at, _)) => Ok(Some(Redis::Alone(at, numbered))),
-        other if numbered == Numbered::default() => Ok(other),
-        Some(Redis::Cluster(_)) | None => Err(UsageError::Without("--redis-db", "--redis")),
+/// What a node is told of its Redis door.
+#[derive(Debug, Default)]
+struct Databases {
+    door: Option<Redis>,
+    /// Those by number, which only a server that stands alone takes.
+    numbered: Numbered,
+}
+
+impl Databases {
+    /// Notes the `value` of `option`, `--redis`, `--redis-cluster` or
+    /// `--redis-db`.
+    fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--redis" => {
+                let at = read("--redis", &value("--redis")?, addr)?;
+                self.door = Some(Redis::Alone(at, Numbered::default()));
+            }
+            "--redis-cluster" => {
+                let at = value("--redis-cluster")?;
+                self.door = Some(Redis::Cluster(read("--redis-cluster", &at, addr)?));
+            }
+            "--redis-db" => {
+                let text = value("--redis-db")?;
+                read("--redis-db", &text, |text| self.numbered.take(text))?;
+            }
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
+    }
+
+    /// The door, with its databases.
+    fn settled(self) -> Result<Option<Redis>, UsageError> {
+        match self.door {
+            Some(Redis::Alone(at, _)) => Ok(Some(Redis::Alone(at, self.numbered))),
+            other if self.numbered == Numbered::default() => Ok(other),
+            Some(Redis::Cluster(_)) | None => Err(UsageError::Without("--redis-db", "--redis")),
+        }
     }
 }
 
