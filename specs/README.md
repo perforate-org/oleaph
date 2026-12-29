@@ -42,6 +42,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | --- | --- |
 | [`edges`](edges/README.md) | Do both ends of an edge between two shards always match? |
 | [`numbers`](numbers/README.md) | Does a new vertex on another shard get the number the app was told? |
+| [`halves`](halves/README.md) | Does every vertex keep its ID when its graph is split, and no other take it? |
 | [`indexes`](indexes/README.md) | Does an index give the same answer as reading every vertex? |
 | [`tables`](tables/README.md) | Does every row follow its table's declaration while nodes hold old catalogs? |
 | [`references`](references/README.md) | Does a foreign key always name a row that exists? |
