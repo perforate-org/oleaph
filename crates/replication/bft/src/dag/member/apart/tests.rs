@@ -45,7 +45,8 @@ struct Told(Mutex<mpsc::Sender<(Height, Vec<u8>)>>);
 impl Audience for Told {
     fn part(&self, _parted: &Parted) {}
 
-    fn hear(&self, holding: &Holding, ran: &[Ran]) {
+    fn hear(&self, holding: &Holding, ran: &[Ran], tell: &mut dyn FnMut()) {
+        tell();
         assert!(matches!(ran[0].settled(), Settled::Applied(_)));
         let ledger = holding.ledger();
         let value = ledger.kv().get(b"k").unwrap().unwrap().to_vec();

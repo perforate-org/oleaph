@@ -58,14 +58,12 @@ impl Each {
         self.watching.retain_mut(|watcher| watcher.waits(ledger));
     }
 
-    /// Tells whoever waits for the commands a height ran what became of
-    /// each.
-    fn hear(&mut self, height: &[Ran]) {
-        for ran in height {
-            for waiter in self.waiting.remove(ran.command()).unwrap_or_default() {
-                waiter.tell(ran.settled());
-            }
-        }
+    /// Whoever waits for the commands `height` ran, each with what became of
+    /// it: they wait no more.
+    fn leave<'a>(&mut self, height: &'a [Ran]) -> Vec<(&'a Ran, Vec<Waiter>)> {
+        let left = height.iter().map(|ran| (ran, ran.command()));
+        left.filter_map(|(ran, command)| Some((ran, self.waiting.remove(command)?)))
+            .collect()
     }
 }
 
@@ -163,11 +161,19 @@ impl Audience for Listeners {
     }
 
     /// Tells whoever waits for the commands that ran how they settled. A
-    /// waiter that gave up no longer listens.
-    fn hear(&self, holding: &Holding, ran: &[Ran]) {
+    /// waiter that gave up no longer listens. The consensus may
+    /// [skip](Listeners::skip) as soon as it is told, if the height ended the
+    /// epoch, so these are set apart before.
+    fn hear(&self, holding: &Holding, ran: &[Ran], tell: &mut dyn FnMut()) {
+        let set_apart = self.each.lock().as_mut().map(|each| each.leave(ran));
+        tell();
+        for (command, waiters) in set_apart.into_iter().flatten() {
+            for waiter in waiters {
+                waiter.tell(command.settled());
+            }
+        }
         let ledger = holding.ledger();
         if let Some(each) = self.each.lock().as_mut() {
-            each.hear(ran);
             each.look(&ledger);
         }
     }

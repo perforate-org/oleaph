@@ -33,6 +33,8 @@ use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::{
     Change, ChangeCertificate, Committee, Domain, Endorsement, Tenure, Vouchers,
 };
+use crate::dag::member::Ran;
+use crate::dag::member::apart::Audience as _;
 use crate::dag::member::tests::When;
 use crate::dag::{
     Applying, BlockId, Config, Depth, Given, Lane, Laned, Member, Message, Parcel, Parting, Passed,
@@ -1075,6 +1077,24 @@ fn whoever_waits_when_the_epoch_ends_learns_the_replica_knows_no_outcome() {
     assert_eq!(cluster.replica(2).epoch(), Epoch::new(1));
     assert_eq!(receiver.try_recv(), Err(oneshot::Canceled));
     cluster.run(2, put(1, "a", b"1"));
+}
+
+#[test]
+fn whoever_waits_for_what_ended_the_epoch_hears_of_it_though_the_consensus_goes_on_first() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    let listeners = &replica.listeners;
+    let (sender, mut receiver) = oneshot::channel();
+    listeners.wait(b"change".to_vec(), Waiter::One(Listener::alone(sender)));
+    let settled = Settled::Change(Epoch::new(1));
+    let ran = Ran {
+        command: b"change".to_vec(),
+        settled: settled.clone(),
+    };
+    listeners.hear(&replica.holding, &[ran], &mut || {
+        listeners.skip(&replica.holding);
+    });
+    assert_eq!(receiver.try_recv(), Ok(Some(settled)));
 }
 
 #[test]
