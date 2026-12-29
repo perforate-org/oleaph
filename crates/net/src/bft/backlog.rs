@@ -41,6 +41,7 @@ pub(super) struct Stay {
 pub(super) struct Backlog {
     opened: Instant,
     queue: Mutex<Queue>,
+    comes: Box<dyn Fn() + Send + Sync>,
     tell: Box<dyn Fn(Standing) + Send + Sync>,
 }
 
@@ -53,11 +54,16 @@ impl fmt::Debug for Backlog {
 }
 
 impl Backlog {
-    /// One that nothing waits in yet, which will `tell`.
-    pub(super) fn open(tell: impl Fn(Standing) + Send + Sync + 'static) -> Self {
+    /// One that nothing waits in yet, which will say of each message that it
+    /// `comes`, and `tell` whether the replica keeps up.
+    pub(super) fn open(
+        comes: impl Fn() + Send + Sync + 'static,
+        tell: impl Fn(Standing) + Send + Sync + 'static,
+    ) -> Self {
         Self {
             opened: Instant::now(),
             queue: Mutex::default(),
+            comes: Box::new(comes),
             tell: Box::new(tell),
         }
     }
@@ -65,6 +71,7 @@ impl Backlog {
     /// A message that holds `room` waits from now on.
     pub(super) fn enter(&self, room: Room) -> Stay {
         self.queue.lock().enter();
+        (self.comes)();
         Stay {
             _room: room,
             came: self.opened.elapsed(),
@@ -118,6 +125,7 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
+    use super::super::share::Share;
     use super::*;
 
     const fn at(millis: u64) -> Duration {
@@ -167,9 +175,21 @@ mod tests {
         assert_eq!(queue.leave(&[at(0)], at(400)), Standing::Abreast);
     }
 
+    #[tokio::test]
+    async fn a_backlog_says_of_each_message_that_it_comes() {
+        let (comes, came) = std::sync::mpsc::channel();
+        let backlog = Backlog::open(move || comes.send(()).unwrap(), drop);
+        assert_eq!(came.try_iter().count(), 0);
+        let share = Share::default();
+        let stay = backlog.enter(share.room(1).await.unwrap());
+        assert_eq!(came.try_iter().count(), 1);
+        backlog.leave([stay]);
+        assert_eq!(came.try_iter().count(), 0);
+    }
+
     #[test]
     fn a_backlog_shows_what_waits() {
-        let shown = format!("{:?}", Backlog::open(drop));
+        let shown = format!("{:?}", Backlog::open(|| (), drop));
         assert!(shown.contains("waiting: 0"), "{shown}");
     }
 }

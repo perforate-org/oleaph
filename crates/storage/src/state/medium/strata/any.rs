@@ -11,7 +11,7 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
 use super::{Layering, Restrata, Strata, StrataRange, Stratified};
 use crate::state::medium::{
-    Checkpoints, Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept,
+    Checkpoints, Depth, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record, Sure as _, Swept,
 };
 use crate::state::{Footprint, History, Paged, PagedError, Version, Versions};
 
@@ -66,7 +66,7 @@ impl AnyMedium {
     /// key at a time: for media of two kinds.
     fn move_off(&mut self, at: &[u8], mut into: Self, newest: Version) -> Result<Self, PagedError> {
         let moved: Vec<(Vec<u8>, Versions)> = self
-            .range(Bound::Included(at), Bound::Unbounded, newest)
+            .range(Bound::Included(at), Bound::Unbounded, Depth::whole(newest))
             .map(|record| record.map(|(key, versions)| (key.into_owned(), versions.into_owned())))
             .collect::<Result<_, _>>()?;
         for (key, versions) in moved {
@@ -87,25 +87,25 @@ impl Keys for AnyMedium {
     type Error = PagedError;
     type Range<'a> = AnyRange<'a>;
 
-    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
+    fn versions(&self, key: &[u8], depth: Depth) -> Result<Option<History<'_>>, PagedError> {
         match self {
-            Self::Memory(memory) => Ok(memory.versions(key, newest).sure()),
-            Self::Strata(paged) => paged.versions(key, newest),
+            Self::Memory(memory) => Ok(memory.versions(key, depth).sure()),
+            Self::Strata(paged) => paged.versions(key, depth),
         }
     }
 
     fn versions_each<'a>(
         &'a self,
         keys: &Packed,
-        newest: Version,
+        depth: Depth,
         see: impl FnMut(usize, Option<History<'a>>),
     ) -> Result<(), PagedError> {
         match self {
             Self::Memory(memory) => {
-                memory.versions_each(keys, newest, see).sure();
+                memory.versions_each(keys, depth, see).sure();
                 Ok(())
             }
-            Self::Strata(paged) => paged.versions_each(keys, newest, see),
+            Self::Strata(paged) => paged.versions_each(keys, depth, see),
         }
     }
 
@@ -113,11 +113,11 @@ impl Keys for AnyMedium {
         &'a self,
         order: Order,
         bounds: (Bound<&[u8]>, Bound<&[u8]>),
-        newest: Version,
+        depth: Depth,
     ) -> AnyRange<'a> {
         match self {
-            Self::Memory(memory) => AnyRange::Memory(memory.walk(order, bounds, newest)),
-            Self::Strata(paged) => AnyRange::Strata(paged.walk(order, bounds, newest)),
+            Self::Memory(memory) => AnyRange::Memory(memory.walk(order, bounds, depth)),
+            Self::Strata(paged) => AnyRange::Strata(paged.walk(order, bounds, depth)),
         }
     }
 
@@ -199,6 +199,18 @@ impl Medium for AnyMedium {
                 Ok(())
             }
             Self::Strata(paged) => paged.write(key, newest, change),
+        }
+    }
+
+    fn overlay(
+        &mut self,
+        key: &[u8],
+        row: (Version, Option<&[u8]>),
+        told: impl FnOnce(Option<&[u8]>),
+    ) -> Result<Laid, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.overlay(key, row, told).sure()),
+            Self::Strata(paged) => paged.overlay(key, row, told),
         }
     }
 

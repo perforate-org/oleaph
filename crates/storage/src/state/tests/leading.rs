@@ -15,7 +15,7 @@ use crate::command::script::Holding as _;
 use crate::command::txn::{KeyRange, WriteBatch};
 use crate::state::medium::leading;
 use crate::state::{
-    AnyMedium, Fielded, Footprint, History, Keys, KvStateOn, Medium, Memory, Paged, Record,
+    AnyMedium, Depth, Fielded, Footprint, History, Keys, KvStateOn, Medium, Memory, Paged, Record,
     Sure as _, Versions,
 };
 use crate::version::Version;
@@ -88,17 +88,17 @@ impl Keys for Walked {
     type Error = Infallible;
     type Range<'a> = Box<dyn Iterator<Item = Result<Record<'a>, Infallible>> + 'a>;
 
-    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, Infallible> {
-        self.0.versions(key, newest)
+    fn versions(&self, key: &[u8], depth: Depth) -> Result<Option<History<'_>>, Infallible> {
+        self.0.versions(key, depth)
     }
 
     fn walk<'a>(
         &'a self,
         order: Order,
         bounds: (Bound<&[u8]>, Bound<&[u8]>),
-        newest: Version,
+        depth: Depth,
     ) -> Self::Range<'a> {
-        Box::new(self.0.walk(order, bounds, newest).inspect(|_| {
+        Box::new(self.0.walk(order, bounds, depth).inspect(|_| {
             let _before = self.1.fetch_add(1, Ordering::Relaxed);
         }))
     }
