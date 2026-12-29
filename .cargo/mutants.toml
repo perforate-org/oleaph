@@ -9,6 +9,8 @@ exclude_re = [
     "replace <impl Pack for Slot<V>>::unpack -> Self with Default::default\\(\\)",
     # Nor is the tally of a stretch of keys.
     "replace <impl Pack for Tally>::unpack -> Self with Default::default\\(\\)",
+    # Nor is a packed one ever weighed; no weight is what the default is too.
+    "replace <impl Pack for Tally>::weight_of -> Weight with Default::default\\(\\)",
     # A client that does not say how a space is searchable is asked
     # only whether it is declared judged: not knowing and knowing it is
     # not searchable both mean a search not judged.
