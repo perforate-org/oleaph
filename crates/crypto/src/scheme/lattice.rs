@@ -27,7 +27,7 @@
 //! fallible call; checking goes through the other crate's `ML-DSA.Verify`,
 //! so a mistake in that frame would fail every check.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use libcrux_ml_dsa::{MLDSASignature, MLDSAVerificationKey};
@@ -42,6 +42,10 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::Algorithm;
 use crate::derived::Derived;
 use crate::scheme::attempt::{Attempt, Maker};
+
+use self::recent::Recent;
+
+mod recent;
 
 /// The length of an ML-DSA-65 signature.
 const LATTICE_SIGNATURE_LEN: usize = Algorithm::MlDsa65.signature_len();
@@ -111,7 +115,7 @@ pub(crate) trait Swift: MlDsaParams + 'static {
     fn check(key: &Self::Expanded, context: &[u8], message: &[u8], signature: &[u8]) -> bool;
 
     /// The expanded public keys of the set lately used.
-    fn recent() -> &'static Mutex<Recent<Self>>;
+    fn recent() -> &'static Mutex<Recent<Self::Expanded>>;
 }
 
 /// Makes `$params` [`Swift`] with the functions of `$module`, and `$key`
@@ -171,8 +175,9 @@ macro_rules! swift {
                 })
             }
 
-            fn recent() -> &'static Mutex<Recent<Self>> {
-                static KEYS: Mutex<Recent<$params>> = Mutex::new(Recent::NONE);
+            fn recent() -> &'static Mutex<Recent<Self::Expanded>> {
+                static KEYS: Mutex<Recent<<$params as Swift>::Expanded>> =
+                    Mutex::new(Recent::new());
                 &KEYS
             }
         }
@@ -288,10 +293,10 @@ impl<P: Swift> LatticePublic<P> {
         let known = recent
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(name);
+            .get(&name);
         known.or_else(|| {
             let key = Arc::new(P::expand(&self.encoded)?);
-            recent
+            let _gone = recent
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .keep(name, Arc::clone(&key));
@@ -312,43 +317,6 @@ impl<P: Swift> LatticePublic<P> {
     fn verify_in(&self, context: Context, message: &[u8], signature: &[u8]) -> bool {
         self.expanded()
             .is_some_and(|key| P::check(&key, context.bytes(), message, signature))
-    }
-}
-
-/// How many expanded keys a [`Recent`] keeps for certain: twice as many at
-/// most.
-const RECENT: usize = 128;
-
-/// The expanded keys of one parameter set lately used, by the hash of their
-/// encodings: the last [`RECENT`], and some used before. A client signs
-/// every request with one key, and a committee's members every block with
-/// theirs.
-pub(crate) struct Recent<P: Swift> {
-    young: BTreeMap<[u8; 32], Arc<P::Expanded>>,
-    /// What `young` was when it last filled up.
-    old: BTreeMap<[u8; 32], Arc<P::Expanded>>,
-}
-
-impl<P: Swift> Recent<P> {
-    const NONE: Self = Self {
-        young: BTreeMap::new(),
-        old: BTreeMap::new(),
-    };
-
-    fn get(&mut self, name: [u8; 32]) -> Option<Arc<P::Expanded>> {
-        if let Some(key) = self.young.get(&name) {
-            return Some(Arc::clone(key));
-        }
-        let key = self.old.remove(&name)?;
-        self.keep(name, Arc::clone(&key));
-        Some(key)
-    }
-
-    fn keep(&mut self, name: [u8; 32], key: Arc<P::Expanded>) {
-        if self.young.len() == RECENT {
-            self.old = std::mem::take(&mut self.young);
-        }
-        let _before = self.young.insert(name, key);
     }
 }
 
@@ -663,40 +631,23 @@ mod tests {
     use ml_dsa::MlDsa65;
 
     use super::{
-        Checked, Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret, RECENT,
-        REMEMBERED, Recent, Swift, remembered, representative,
+        Checked, Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret,
+        REMEMBERED, Swift, remembered, representative,
     };
     use crate::Algorithm;
     use crate::scheme::attempt::{Attempt, Hedge};
     use zeroize::Zeroize as _;
 
     #[test]
-    fn a_key_used_lately_stays_expanded_until_others_push_it_out() {
+    fn a_key_is_expanded_once_while_it_is_used() {
         let key = |seed: usize| {
             let mut bytes = vec![0; Algorithm::MlDsa65.public_len()];
             bytes[..8].copy_from_slice(&seed.to_le_bytes());
             LatticePublic::<MlDsa65>::from_bytes(&bytes).unwrap()
         };
-        let mut recent = Recent::<MlDsa65>::NONE;
         let one = key(0).expanded().unwrap();
         assert!(Arc::ptr_eq(&one, &key(0).expanded().unwrap()), "shared");
-        let name = |seed: usize| *blake3::hash(&seed.to_le_bytes()).as_bytes();
-        assert!(recent.get(name(0)).is_none(), "none yet");
-        for seed in 0..RECENT {
-            recent.keep(name(seed), Arc::clone(&one));
-        }
-        assert_eq!((recent.young.len(), recent.old.len()), (RECENT, 0));
-        recent.keep(name(RECENT), Arc::clone(&one));
-        assert_eq!((recent.young.len(), recent.old.len()), (1, RECENT));
-        // The first is used again, so the next to push the old ones out
-        // leave it.
-        assert!(recent.get(name(0)).is_some());
-        assert_eq!((recent.young.len(), recent.old.len()), (2, RECENT - 1));
-        for seed in RECENT..RECENT * 2 {
-            recent.keep(name(seed), Arc::clone(&one));
-        }
-        assert!(recent.get(name(0)).is_some(), "used since");
-        assert!(recent.get(name(1)).is_none(), "pushed out");
+        assert!(!Arc::ptr_eq(&one, &key(1).expanded().unwrap()), "another");
     }
 
     #[test]

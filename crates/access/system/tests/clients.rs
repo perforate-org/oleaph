@@ -56,7 +56,7 @@ const TABLES: [&str; 2] = [
 /// `catalog` once the table that `text` declares holds, and its rows, with no
 /// index of its keys.
 fn unindexed(catalog: &Catalog, text: &str) -> (Catalog, Rows) {
-    let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(text)) else {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(text)) else {
         panic!("{text} declares no table");
     };
     let definition = Definition::of(&defining, catalog).unwrap();
@@ -182,7 +182,7 @@ impl Client {
 
     /// The rows that answer `text`; else why there are none.
     fn ask(&self, text: &str) -> Result<Vec<Vec<Value>>, String> {
-        let parsed = Parsed::of(Text::sql(text)).map_err(|error| error.to_string())?;
+        let parsed = Parsed::of(&Text::sql(text)).map_err(|error| error.to_string())?;
         match Query::new(&parsed, &self.catalog, &self.session) {
             Err(Unfit::System(query)) => {
                 let told = Arc::new(Told::new(&self.catalog, &self.session, &self.standing));

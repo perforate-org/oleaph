@@ -129,6 +129,6 @@ impl Rows {
 }
 
 /// It is no look at all, for `why`.
-fn unfit<E>(why: &impl ToString) -> Blind<E> {
+pub(super) fn unfit<E>(why: &impl ToString) -> Blind<E> {
     Blind::Unfit(why.to_string())
 }
