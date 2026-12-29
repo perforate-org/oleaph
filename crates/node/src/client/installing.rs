@@ -35,6 +35,7 @@ use crate::chores::install::{Unrecorded, enlisted, recounted, told};
 use checkout::Untraced;
 
 pub mod checkout;
+pub mod following;
 pub mod linking;
 pub mod radicle;
 

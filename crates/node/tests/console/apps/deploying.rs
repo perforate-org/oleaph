@@ -3,9 +3,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
 
@@ -352,6 +353,10 @@ fn broker(dir: &Path, adapter: &str, told: &str, env: &[&str]) -> (bool, String,
     (ran.status.success(), read, logged)
 }
 
+//= docs/apps.md#publish-from-radicle
+//# The app gets what the delegates of the repository agree that its default branch is at.
+//= docs/apps.md#publish-from-radicle
+//# such a push is built if the broker's filters let it, but not deployed.
 #[test]
 fn what_a_radicle_node_tells_of_is_built_and_put_in_place() {
     const BEGUN: &str = r#"{"response":"triggered","run_id":{"id":"one"}}"#;
@@ -552,5 +557,114 @@ fn a_deploy_on_a_bft_space_tells_a_setup_what_the_settings_say() {
     console.after("record");
     let afar = afar.path().to_str().unwrap();
     sets_up(&["--dir", afar, "--charter", &charter, "--space", "ledger"]);
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/apps.md#follow-a-branch
+//# The folder that it gets has the files of the commit only.
+//= docs/apps.md#follow-a-branch
+//# A version that a controller went back from stays away until there is a new commit.
+#[test]
+fn a_branch_is_followed_wherever_git_is_spoken() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, _) = controlled_from(dir.path(), afar.path());
+    let whole = tempfile::tempdir().unwrap();
+    let folder = |name: &str| whole.path().join(name).to_str().unwrap().to_owned();
+    let (key, url, copy) = (folder("mine"), folder("shop"), folder("copy"));
+    let (made, principal) = once("key", &[&key, "--publisher"]);
+    assert!(made, "{principal}");
+    let adds = format!("publishers default add site bucket:pages key {principal} live");
+    let listed = console.ask(&adds, 1);
+    let publisher = listed.split(' ').next().unwrap();
+    let app = Path::new(&url).join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let git = |line: &str| {
+        let mut git = Command::new("git");
+        let git = git.args(["-C", &url]).env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let git = git.args(["-c", "user.name=me", "-c", "user.email=me@git.example"]);
+        let ran = git.args(line.split(' ')).output().unwrap();
+        assert!(ran.status.success(), "{line}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+    };
+    let _made = git("init --initial-branch=trunk");
+    let settings = format!("[deploy.site]\nto = \"http://{web}\"\npublisher = \"{publisher}\"\n");
+    std::fs::write(Path::new(&url).join("oleaph.toml"), settings).unwrap();
+    let commits = |guest: &str, script: &str| {
+        let _script = built(&app, guest, script);
+        let _added = git("add --all");
+        let _committed = git("commit --quiet --message=new");
+        git("rev-parse HEAD")
+    };
+    let line = [
+        "site",
+        "--key",
+        &key,
+        "--repository",
+        &url,
+        "--folder",
+        &copy,
+    ];
+    let follow = |options: &[&str], program: &str| {
+        let builder = ["--", "sh", "-c", program];
+        once("follow", &[&line, options, &builder].concat())
+    };
+    // The build finds the files of the commit, and nothing else.
+    let build = "test ! -e .git && test ! -e dist && mkdir dist && cp -r app dist/oleaph";
+
+    let first = commits(GUEST, "// one");
+    for (options, program, why) in [
+        (["--once"].as_slice(), "exit 3", "sh failed: "),
+        (&["--once", "--branch", "main"], build, "no branch main"),
+    ] {
+        let (placed, told) = follow(options, program);
+        assert!(!placed && told.contains(why), "{told}");
+    }
+    let (placed, told) = follow(&["--once"], build);
+    assert!(placed, "{told}");
+    assert!(told.starts_with(&format!("trunk at {first}\n")), "{told}");
+    let history = console.ask("history default site", 1);
+    let by = format!(" publisher {publisher} key {principal} {url} branch:trunk {first}");
+    assert!(history.trim().ends_with(&by), "{history}");
+    let nothing_new = follow(&["--once"], "exit 3");
+    assert_eq!(nothing_new, (true, String::new()));
+
+    // A version which another takes the place of before it runs is not kept.
+    let runs = console.rounds_until("beat", |console| {
+        !console.ask("apps", 1).contains(" starting ")
+    });
+    assert!(runs, "never set up");
+
+    // It goes on by itself, and tells what it did and what it could not.
+    let second = commits(WEB_GUEST, "// two");
+    let first_line = |program: &str| {
+        let (hears, speaks) = std::io::pipe().unwrap();
+        let mut follows = {
+            // What starts it holds the pipe open as long as it lasts.
+            let mut starts = Command::new(OLEAPH);
+            let starts = starts.arg("follow").args(line);
+            let starts = starts.args(["--", "sh", "-c", program]);
+            let starts = starts.stdout(speaks.try_clone().unwrap()).stderr(speaks);
+            starts.spawn().unwrap()
+        };
+        let (tells, first_heard) = std::sync::mpsc::channel();
+        let hearing = std::thread::spawn(move || {
+            let mut said = String::new();
+            let _length = BufReader::new(hears).read_line(&mut said).unwrap();
+            tells.send(said)
+        });
+        // It goes on without a word where it does not tell.
+        let said = first_heard.recv_timeout(Duration::from_mins(1));
+        follows.kill().unwrap();
+        let _ended = follows.wait().unwrap();
+        let _heard = hearing.join().unwrap();
+        said.unwrap()
+    };
+    let failed = first_line("exit 3");
+    assert!(failed.starts_with("oleaph: sh failed: "), "{failed}");
+    assert_eq!(first_line(build), format!("trunk at {second}\n"));
+    // Nor does it put back what a controller took away.
+    let back = console.ask("rollback default site", 1);
+    assert!(back.starts_with("ok: "), "{back}");
+    assert_eq!(follow(&["--once"], "exit 3"), (true, String::new()));
     assert!(console.quit().is_empty(), "nothing more");
 }

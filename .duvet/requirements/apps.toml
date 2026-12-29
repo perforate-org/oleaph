@@ -296,3 +296,31 @@ quote = "Install a version that handles the value, and it goes on."
 [[spec]]
 target = "docs/apps.md#change-the-data-an-app-keeps"
 quote = "A version that cannot read all the data is refused"
+
+[[spec]]
+target = "docs/apps.md#publish-from-radicle"
+quote = "The app gets what the delegates of the repository agree that its default branch is at."
+
+[[spec]]
+target = "docs/apps.md#publish-from-radicle"
+quote = "such a push is built if the broker's filters let it, but not deployed."
+
+[[spec]]
+target = "docs/apps.md#publish-from-radicle"
+quote = "with a number that the first 13 digits of its id make"
+
+[[spec]]
+target = "docs/apps.md#follow-a-branch"
+quote = "The folder that it gets has the files of the commit only."
+
+[[spec]]
+target = "docs/apps.md#follow-a-branch"
+quote = "A version that a controller went back from stays away until there is a new commit."
+
+[[spec]]
+target = "docs/apps.md#follow-a-branch"
+quote = "A commit that fails is tried again at longer and longer intervals, up to an hour, and a newer one at once."
+
+[[spec]]
+target = "docs/apps.md#follow-a-branch"
+quote = "a commit is only put in place if one of the SSH keys in the file signed it, and it comes after the last one."

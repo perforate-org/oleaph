@@ -67,11 +67,14 @@ use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
 use oleaph_join::secret::SecretFile;
+use oleaph_words::Words;
 
 /// The folder of a node's own where its BFT replicas keep theirs.
 const REPLICAS: &str = "bft";
 /// Where in its directory a node saves its search indexes.
 const INDEXES: &str = "index";
+/// Where in its directory a node saves its indexes of the words of texts.
+const WORDS: &str = "words";
 /// Where in its directory a node keeps the pages its apps drew.
 const PAGES: &str = "pages";
 /// Where it keeps the certificates that it has made.
@@ -112,6 +115,9 @@ pub enum NodeError {
     /// The checkout does not tell what a machine built.
     #[error(transparent)]
     Untraced(#[from] client::installing::checkout::Untraced),
+    /// A branch that is followed was not put in place.
+    #[error(transparent)]
+    Astray(#[from] client::installing::following::Astray),
     /// What a Radicle node's CI broker told of was not put in place.
     #[error(transparent)]
     Unfollowed(#[from] client::installing::radicle::Unfollowed),
@@ -571,7 +577,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut placing = space::Placing::default();
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES));
+    let words = Words::new(settings.dir().join(WORDS));
+    server.score_with(words.clone());
+    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES), words);
     let indexes = match reader(&settings)? {
         Some(reader) => indexes.read_by(reader),
         None => indexes,
@@ -908,6 +916,11 @@ impl Serving {
     /// Has `indexes` answer the searches clients ask of this node.
     fn search_with(&self, indexes: &index::Indexes) {
         self.server.search_with(Arc::new(indexes.clone()));
+    }
+
+    /// Has `words` tell clients how well texts go with words.
+    fn score_with(&self, words: Words) {
+        self.server.score_with(Arc::new(words));
     }
 
     /// Has `router` route the questions clients ask of this node.
