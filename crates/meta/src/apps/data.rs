@@ -24,7 +24,7 @@
 //! An app's data begins as its setup leaves it ([`starting`]), and that of one
 //! that stands in for another for a pull request ends with it ([`stand_ins`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 
@@ -32,12 +32,14 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_data::{Format, Formats};
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{AppName, Digest, Edition, Editions, Spans, Start, Writing};
+use oleaph_storage::{
+    AppName, Digest, Edition, Editions, KvStateOn, Medium, Spans, Start, WriteBatch, Writing,
+};
 
 use self::looked::{Far, Look, Looked};
 use super::history::{Act, Change};
-use super::{app_key, editions, named_key, spelled, turn, versions};
-use crate::Result;
+use super::{app_key, editions, keep, named_key, spelled, turn, versions};
+use crate::{Result, Unread};
 
 pub(crate) mod looked;
 pub(crate) mod stand_ins;
@@ -217,6 +219,11 @@ pub(super) fn know(txn: &mut impl Transaction, digest: Digest, formats: &Formats
     if !formats.is_first() {
         txn.put(formats_key(digest), formats.to_string());
     }
+}
+
+/// Forgets those in `txn`, with the body.
+pub(super) fn unknow(txn: &mut impl Transaction, digest: Digest) {
+    txn.delete(formats_key(digest));
 }
 
 /// Those that `txn` reads recorded.
@@ -459,6 +466,54 @@ pub(crate) fn hear(txn: &mut impl Transaction, looked: &Looked) -> Result<bool> 
     Ok(true)
 }
 
+/// What to change in the meta shard's state `kv` before a cluster starts again
+/// from it, whose shards keep the apps `kept`.
+///
+/// A shard may be of a little later than the records. An app that it has by a
+/// later one stays as that said: some of its data may be in the format of that.
+///
+/// # Errors
+///
+/// When the medium fails, or a record does not decode.
+pub fn overtaken<'a, M: Medium>(
+    kv: &KvStateOn<M>,
+    kept: impl IntoIterator<Item = (SpaceId, &'a AppName, &'a Editions)>,
+) -> std::result::Result<WriteBatch, Unread<M::Error>> {
+    let mut kept: Vec<_> = kept.into_iter().collect();
+    kept.sort_by_key(|(_, _, editions)| editions.writing().stamp());
+    let last = kept
+        .into_iter()
+        .map(|(space, app, editions)| ((space, app), editions));
+    // The last of each app stays.
+    let last: BTreeMap<_, _> = last.collect();
+    let read = |key: &[u8]| {
+        let record = kv.latest().get(key).map_err(Unread::Medium)?;
+        Ok::<_, Unread<M::Error>>(record.map(|record| record.to_vec()))
+    };
+    let mut batch = WriteBatch::new();
+    for ((space, app), editions) in last {
+        let key = app_key(space, app);
+        let Some(recorded) = read(&key)? else {
+            continue;
+        };
+        let recorded = Editions::decode(&mut Reader::new(&recorded))?;
+        if recorded.writing().stamp() >= editions.writing().stamp() {
+            continue;
+        }
+        batch = batch.put(key, versions(editions));
+        let of_data = named_key(DATA, space, app);
+        if let Some(record) = read(&of_data)? {
+            let mut data = held(&record)?;
+            let _new = data.present.insert(editions.writing().format());
+            let mut righted = Vec::new();
+            let encoded = data.encode(&mut righted);
+            encoded.map_err(|_too_many| DecodeError::Invalid)?;
+            batch = batch.put(of_data, righted);
+        }
+    }
+    Ok(batch)
+}
+
 /// Whether every key of the app is in a shard that is as `is` says.
 fn everywhere(
     txn: &mut impl Transaction,
@@ -493,7 +548,7 @@ fn go_on(
             data.goal = None;
         }
         let after = kept.clone().writes(writing.switched(goal.format));
-        txn.put(app_key(of.0, of.1), versions(&after));
+        keep(txn, of, Some(kept), Some(&after))?;
         return record(txn, of, &data);
     }
     let written = BTreeSet::from([writing.format()]);

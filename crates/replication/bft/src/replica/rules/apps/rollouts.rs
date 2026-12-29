@@ -28,7 +28,9 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::{Cohort, Share};
 use oleaph_consensus::NodeId;
 use oleaph_rollout::{Next, Pace, Phase, Rollout, Underway};
-use oleaph_storage::{AppName, Candidate, Deadline, Editions, FieldedState, Install, Steer};
+use oleaph_storage::{
+    AppName, Candidate, Deadline, Editions, FieldedState, Install, Revision, Steer,
+};
 
 use super::super::Disallowed;
 use crate::committee::{Committee, Domain, Endorsement, Vouchers};
@@ -329,6 +331,17 @@ fn editions<'kv>(kv: &'kv FieldedState, app: &AppName) -> Option<&'kv Editions> 
         .map(|(_, editions)| editions)
 }
 
+/// The install by which `app`, which is set up, has `editions` from then on. A
+/// shard that keeps the bodies is at no revision of any record.
+fn has(app: AppName, editions: Editions) -> Install {
+    let revision = Revision::default();
+    Install::Setup {
+        revision,
+        app,
+        editions,
+    }
+}
+
 /// The last rollout of each app of a shard that had one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Rollouts(BTreeMap<AppName, Tracked>);
@@ -410,7 +423,7 @@ impl Rollouts {
                 )));
             }
         };
-        Ok(Install::Versions { app, editions })
+        Ok(has(app, editions))
     }
 
     /// The one of `app`, if its turn is `turn`.
@@ -448,10 +461,7 @@ impl Rollouts {
     ) -> Vec<Install> {
         let acted = self.0.iter_mut().filter_map(|(app, tracked)| {
             let editions = tracked.act(editions(kv, app)?, committee, now)?;
-            Some(Install::Versions {
-                app: app.clone(),
-                editions,
-            })
+            Some(has(app.clone(), editions))
         });
         acted.collect()
     }

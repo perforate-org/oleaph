@@ -2,8 +2,8 @@
 
 use oleaph_data::{Format, Map};
 use oleaph_storage::{
-    AppName, Command, Deadline, Digest, Editions, Install, KvState, Lifetime, Outcome, Snag,
-    Sure as _, Version, WriteBatch, Writing, keep_module,
+    AppName, Command, Deadline, Digest, Editions, Install, KvState, Lifetime, Lineup, Listed,
+    Outcome, Revision, Snag, Sure as _, Version, WriteBatch, Writing, keep_module,
 };
 
 use super::{GUEST, interpreting};
@@ -51,8 +51,8 @@ fn switched_with(batch: WriteBatch) -> KvState {
     keep_module(Digest::component(GUEST), GUEST.to_vec().into());
     let runs = |writing| {
         let editions = Editions::new(Digest::component(GUEST)).writes(writing);
-        let app = shop();
-        Command::Install(Install::Versions { app, editions })
+        let apps = [(shop(), Listed::Recorded(editions))].into();
+        Command::Install(Install::Versions(Lineup::new(Revision::new(1), apps)))
     };
     apply(&mut state, 2, runs(Writing::FIRST));
     apply(

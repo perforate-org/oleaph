@@ -5,7 +5,7 @@ use oleaph_graph::GlobalVertexId;
 use super::entry::Shelf;
 use super::{Index, IndexId, Sharing, Sought};
 use crate::catalog::bond::Numbered;
-use crate::catalog::by::By;
+use crate::catalog::by::{By, Sorted};
 use crate::catalog::mark::Mark;
 
 /// An index that is ready, as the [`Indexes`](super::Indexes) of a query say
@@ -33,6 +33,17 @@ impl Readable {
     /// What it goes by.
     pub(crate) const fn by(&self) -> &By {
         self.index.by()
+    }
+
+    /// The first `count` properties that it tells by, and the rest; `None` where it
+    /// tells by fewer.
+    pub(super) fn parted(&self, count: usize) -> Option<(&[Sorted], &[Sorted])> {
+        self.index.by().sorted().split_at_checked(count)
+    }
+
+    /// Since which mark it is there.
+    pub(super) const fn since(&self) -> Mark {
+        self.index.since()
     }
 
     /// What may be looked for in it.
