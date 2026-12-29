@@ -1,6 +1,9 @@
 //! Finding the table, and having its log kept.
 
+use std::time::Duration;
+
 use tokio::sync::watch;
+use tokio::time::sleep;
 
 use crate::record::{Phase, Place, Record, Then};
 use crate::seen::snapshot::Snapshot;
@@ -12,6 +15,11 @@ use crate::trouble::Trouble;
 use crate::wire::log::Lsn;
 use crate::wire::{Connection, Following};
 
+/// How often to ask again for a slot that is in use, and the pause before.
+/// Whoever had it may be gone, and the database not know yet: it does within
+/// moments, unless the machine of that one went silent.
+const HELD: (u32, Duration) = (50, Duration::from_millis(100));
+
 /// A table whose log comes.
 pub(super) struct Opened {
     pub asking: Connection,
@@ -22,8 +30,24 @@ pub(super) struct Opened {
 }
 
 /// Opens the table of `source`, going on from the record of `sink` if it
-/// still holds.
+/// still holds. It waits a little for whoever has the slot to leave it.
 pub(super) async fn open<S: Sink>(
+    source: &Source,
+    sink: &S,
+    status: &watch::Sender<Status>,
+) -> Result<Opened, Trouble> {
+    let (times, pause) = HELD;
+    for _ in 0..times {
+        let opened = open_now(source, sink, status).await;
+        let Err(Trouble::Held(_)) = opened else {
+            return opened;
+        };
+        sleep(pause).await;
+    }
+    open_now(source, sink, status).await
+}
+
+async fn open_now<S: Sink>(
     source: &Source,
     sink: &S,
     status: &watch::Sender<Status>,

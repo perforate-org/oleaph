@@ -8,3 +8,4 @@ pub(crate) mod objects;
 pub(crate) mod path;
 pub(crate) mod scope;
 pub(crate) mod set;
+pub(crate) mod setup;

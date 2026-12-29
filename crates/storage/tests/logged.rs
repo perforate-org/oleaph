@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use criterion as _;
 use oleaph_logs::{Outcome as Ended, RequestId, Trigger};
 use oleaph_storage::{
-    Ahead, AppName, Body, Call, Calling, Claim, Command, DaemonCall, DaemonName, DaemonTurn,
-    Deadline, Delivery, Digest, End, Incoming, Install, Interpret, Interpreted, KvState, Language,
-    Level, Library, Lines, LogEntry, Method, Noted, Outcome, Primary, Response, Scout, Scribe,
-    Shown, SpaceId, Span, Spans, TxnId, Version,
+    Ahead, AppName, Body, Call, Calling, Claim, Command, Config, DaemonCall, DaemonName,
+    DaemonTurn, Deadline, Delivery, Digest, End, Incoming, Install, Interpret, Interpreted,
+    KvState, Language, Level, Library, Lines, LogEntry, Method, Noted, Outcome, Primary, Response,
+    Scout, Scribe, Shown, SpaceId, Span, Spans, TxnId, Version,
 };
 
 /// An app that prints its arguments and replies, but for the procedure
@@ -50,6 +50,16 @@ impl Interpret for Talker {
         lines.push(Level::Error, "seen");
         session.ran(0, lines);
         Ok(Response::new(201, Vec::new(), Vec::new()))
+    }
+
+    fn set_up(
+        &self,
+        body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Option<Interpreted> {
+        let told = call.args().iter().any(|arg| !arg.is_empty());
+        told.then(|| self.interpret(body, call, session))
     }
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
@@ -91,12 +101,16 @@ const NOW: Deadline = Deadline::from_millis(5_000);
 fn shard() -> KvState {
     let _scribe = scribe();
     let mut state = KvState::default();
-    let install = Install::App {
+    let _installed = state.apply(Version::new(1), Command::Install(app()));
+    state
+}
+
+/// The install of the app.
+fn app() -> Install {
+    Install::App {
         app: shop(),
         body: BODY.to_vec(),
-    };
-    let _installed = state.apply(Version::new(1), Command::Install(install));
-    state
+    }
 }
 
 /// What `command` leaves to be logged on `state`, and what it came to.
@@ -167,6 +181,25 @@ fn a_call_of_a_daemon_is_told_from_one_of_a_client() {
         let work = entry.work();
         assert_eq!((work.trigger(), work.asked()), (Trigger::Daemon, "add"));
     }
+}
+
+#[test]
+fn what_an_app_prints_as_it_is_set_up_is_logged() {
+    let _scribe = scribe();
+    let mut state = KvState::default();
+    let config = Install::Config {
+        app: shop(),
+        config: Config::new(b"yen".to_vec()).unwrap(),
+    };
+    let _told = state.apply(Version::new(1), Command::Install(config));
+    let (outcome, logged) = told(&mut state, Command::Install(app()));
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+    let [entry] = logged.as_slice() else {
+        panic!("{logged:?}");
+    };
+    assert_eq!(entry.work().trigger(), Trigger::Setup);
+    let said: Vec<_> = entry.lines().iter().map(oleaph_logs::Line::text).collect();
+    assert_eq!(said, ["yen"]);
 }
 
 /// Every replica gives a call the same number, and another to another.

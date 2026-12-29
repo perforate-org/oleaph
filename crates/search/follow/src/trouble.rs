@@ -2,6 +2,9 @@
 
 use std::io;
 
+/// The kind of refusal that says that somebody uses it (`object_in_use`).
+pub(crate) const IN_USE: &str = "55006";
+
 /// Why a table is not followed now. It is tried again after a while, as most
 /// of these end, by themselves or by somebody's hand.
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +27,10 @@ pub(crate) enum Trouble {
         /// What it says.
         message: String,
     },
+    /// The database refuses as somebody uses what is asked for, such as the
+    /// slot.
+    #[error("the database answers: {0} ({code})", code = IN_USE)]
+    Held(String),
     /// It sent what is not known here.
     #[error("the database sent {0}, which was not expected")]
     Unexpected(&'static str),
