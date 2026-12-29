@@ -14,13 +14,15 @@
 //!
 //! What clients send a process holds in memory until it answers, which they
 //! share alike: a [`Load`] is what it holds of one request, and [`Patience`]
-//! how long it waits for the rest.
+//! how long it waits for the rest. How often those from each network ask, and
+//! fail to prove who they are, is on record: see [`senders`].
 
 mod files;
 pub mod listening;
 mod load;
 mod network;
 mod room;
+pub mod senders;
 
 use std::io;
 use std::mem::MaybeUninit;

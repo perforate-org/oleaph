@@ -9,6 +9,7 @@ use hyper::header::{
 use hyper::http::request::Parts;
 use hyper::{Method, Response, StatusCode};
 use oleaph_crypto::{Principal, Trust};
+use oleaph_edge::Asker;
 use oleaph_storage::Deadline;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -150,10 +151,11 @@ impl<W: Watched> Console<W> {
         if parts.method != allowed && !is_read {
             return elsewise(&allowed);
         }
+        let asker = Asker::of(&parts.extensions);
         let answered = match wanted {
             Wanted::Page => return page(self.site, parts),
             Wanted::Enrolment => signer(parts, body, now)
-                .and_then(|signer| enrolled(&self.folder, &signer, body, now)),
+                .and_then(|signer| enrolled(&self.folder, (&signer, asker), body, now)),
             Wanted::Work(work) => signer(parts, body, now)
                 .and_then(|signer| admitted(&self.folder, &signer).map(|()| signer))
                 .map(|signer| self.done(work, (&signer, body), now)),
@@ -212,7 +214,10 @@ where
 fn signer(parts: &Parts, body: &[u8], now: Deadline) -> Result<Principal, Response<Full<Bytes>>> {
     let unsigned = |why: &str| refused(StatusCode::UNAUTHORIZED, why);
     oleaph_http::caller(parts, body, (now, &TRUST))
-        .map_err(|forged| unsigned(&forged.to_string()))?
+        .map_err(|forged| {
+            Asker::of(&parts.extensions).failed();
+            unsigned(&forged.to_string())
+        })?
         .ok_or_else(|| unsigned("the request is not signed"))
 }
 
@@ -228,10 +233,11 @@ fn admitted(folder: &Folder, signer: &Principal) -> Result<(), Response<Full<Byt
     }
 }
 
-/// Has `folder` make `signer` an operator for the invitation in `body`.
+/// Has `folder` make `signer`, whose request comes from `asker`, an operator
+/// for the invitation in `body`.
 fn enrolled(
     folder: &Folder,
-    signer: &Principal,
+    (signer, asker): (&Principal, Asker),
     body: &[u8],
     now: Deadline,
 ) -> Result<Response<Full<Bytes>>, Response<Full<Bytes>>> {
@@ -245,7 +251,10 @@ fn enrolled(
         Ok(()) => Ok(told(&Enrolled {
             principal: signer.to_string(),
         })),
-        Err(spent @ Unenrolled::Spent) => Err(refused(StatusCode::FORBIDDEN, &spent.to_string())),
+        Err(spent @ Unenrolled::Spent) => {
+            asker.failed();
+            Err(refused(StatusCode::FORBIDDEN, &spent.to_string()))
+        }
         Err(Unenrolled::Io(error)) => Err(failed(&error)),
     }
 }
