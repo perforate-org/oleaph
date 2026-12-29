@@ -1146,7 +1146,7 @@ mod transfer;
 
 pub use self::burst::BURST;
 use self::burst::Burst;
-pub(super) use self::overdue::{Arrived, Lack, Overdue};
+pub(super) use self::overdue::{Arrivals, Lack, Overdue};
 pub(in crate::dag) use self::stash::Stash;
 pub use self::transfer::Stated;
 pub(in crate::dag) use self::transfer::{Namer, Taken, Transfer};

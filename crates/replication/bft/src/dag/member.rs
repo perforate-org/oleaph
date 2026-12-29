@@ -46,7 +46,7 @@ use oleaph_wal::Options;
 use super::past::trail::Trail;
 use super::past::{Passed, Trailed};
 use super::picture::Picture;
-use super::sync::{Arrived, Asked, Holders, Lack, Namer, Overdue, Stash, Supply, Taken, Transfer};
+use super::sync::{Arrivals, Asked, Holders, Lack, Namer, Overdue, Stash, Supply, Taken, Transfer};
 use super::{
     Applied, Attested, Base, Block, BlockId, Closing, Config, Core, Event, Given, Handover,
     Journal, Lane, Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step,
@@ -1419,9 +1419,9 @@ impl Member {
         Ok(done)
     }
 
-    /// Learns what `arrived` at its node by now, of all that others send it.
-    pub(super) const fn learns(&mut self, arrived: Arrived) {
-        self.overdue.learn(arrived);
+    /// What its node counts all that others send it with.
+    pub(super) fn arrivals(&self) -> Arc<Arrivals> {
+        self.overdue.arrivals()
     }
 
     /// Asks for what it lacks, once that is not among what came to its node

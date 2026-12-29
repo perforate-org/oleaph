@@ -11,23 +11,31 @@
 //! in, and nobody can put it off further: what comes later does not count.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_consensus::NodeId;
 
 use super::super::{BlockId, Round};
 
-/// How many messages came to a member's node since it started, and how many
-/// of those, the first of them, the member took in.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::dag) struct Arrived {
-    came: u64,
-    taken: u64,
+/// Counts the messages that come to a member's node, and those of them that
+/// the member takes in, in the order they came.
+#[derive(Debug, Default)]
+pub(in crate::dag) struct Arrivals {
+    came: AtomicU64,
+    taken: AtomicU64,
 }
 
-impl Arrived {
-    /// `taken` of the `came` that came.
-    pub(in crate::dag) const fn new(came: u64, taken: u64) -> Self {
-        Self { came, taken }
+impl Arrivals {
+    /// One more came.
+    pub(in crate::dag) fn come(&self) {
+        let _before = self.came.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The member takes in the next `count` of them.
+    pub(in crate::dag) fn take(&self, count: usize) {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        let _before = self.taken.fetch_add(count, Ordering::Relaxed);
     }
 }
 
@@ -45,29 +53,30 @@ pub(in crate::dag) enum Lack {
 
 /// What a member lacks and has not asked for, with whom to ask if one is
 /// known to hold it, and how many messages had come by then.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(in crate::dag) struct Overdue {
-    arrived: Arrived,
+    arrivals: Arc<Arrivals>,
     lacks: BTreeMap<Lack, (u64, Option<NodeId>)>,
 }
 
 impl Overdue {
-    /// Learns what `arrived` by now.
-    pub(in crate::dag) const fn learn(&mut self, arrived: Arrived) {
-        self.arrived = arrived;
+    /// What counts the messages that come to the member's node: with nothing
+    /// counted, none is taken to wait.
+    pub(in crate::dag) fn arrivals(&self) -> Arc<Arrivals> {
+        Arc::clone(&self.arrivals)
     }
 
     /// Notes that it lacks `lack`, which `holder` holds, if it did not lack
     /// it before.
     pub(in crate::dag) fn note(&mut self, lack: Lack, holder: Option<NodeId>) {
-        let since = (self.arrived.came, holder);
+        let since = (self.arrivals.came.load(Ordering::Relaxed), holder);
         let _since = self.lacks.entry(lack).or_insert(since);
     }
 
     /// Those of what it lacks that may have been lost: it took in all that
     /// had come when it noted them. They are noted no more.
     pub(in crate::dag) fn due(&mut self) -> Vec<(Lack, Option<NodeId>)> {
-        let taken = self.arrived.taken;
+        let taken = self.arrivals.taken.load(Ordering::Relaxed);
         let due = self.lacks.iter().filter(|(_, (since, _))| since.le(&taken));
         let due: Vec<_> = due.map(|(lack, (_, holder))| (*lack, *holder)).collect();
         for (lack, _) in &due {
@@ -92,7 +101,7 @@ impl Overdue {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arrived, Lack, Overdue};
+    use super::{Lack, Overdue};
     use crate::dag::{NodeId, Round};
 
     #[test]
@@ -100,25 +109,30 @@ mod tests {
         let of = |round| Lack::Made(NodeId::new(1), Round::new(round));
         let holder = Some(NodeId::new(1));
         let mut overdue = Overdue::default();
+        let arrivals = overdue.arrivals();
+        let come = |count: usize| (0..count).for_each(|_| arrivals.come());
         overdue.note(of(1), holder);
         assert_eq!(overdue.due(), [(of(1), holder)], "nothing waits");
         assert_eq!(overdue.due(), [], "once");
 
-        overdue.learn(Arrived::new(5, 2));
+        come(5);
+        arrivals.take(2);
         overdue.note(of(2), holder);
-        overdue.learn(Arrived::new(7, 4));
+        come(2);
+        arrivals.take(2);
         // What comes later does not put it off, nor another want of it.
         overdue.note(of(2), None);
         overdue.note(Lack::Any, None);
         assert_eq!(overdue.due(), []);
-        overdue.learn(Arrived::new(9, 5));
+        come(2);
+        arrivals.take(1);
         assert_eq!(overdue.due(), [(of(2), holder)]);
-        overdue.learn(Arrived::new(9, 7));
+        arrivals.take(2);
         assert_eq!(overdue.due(), [(Lack::Any, None)]);
 
         overdue.note(of(3), holder);
         overdue.clear();
-        overdue.learn(Arrived::new(9, 9));
+        arrivals.take(2);
         assert_eq!(overdue.due(), []);
     }
 }

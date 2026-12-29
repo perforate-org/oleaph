@@ -11,7 +11,6 @@ use std::future::{Future, ready};
 use std::io;
 use std::ops::Bound;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
@@ -35,7 +34,7 @@ use self::intake::{Charge, Handed, Intake, Waiter};
 use self::listeners::Listeners;
 pub use self::listeners::Parting;
 use self::usher::Usher;
-use super::super::sync::Arrived;
+use super::super::sync::Arrivals;
 use super::{Applying, Course, Done, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{Change, ChangeCertificate, Domain, Endorsement, Tenure, Vouchers};
@@ -164,8 +163,6 @@ enum Health {
 #[derive(Debug)]
 struct Inner {
     member: Member,
-    /// How many messages of other members it was told of.
-    taken: u64,
     /// Where it learned the members of the committees it followed
     /// are.
     peers: BTreeMap<NodeId, Peer>,
@@ -263,8 +260,8 @@ pub struct Replica<H> {
     sighted: Mutex<Sighted>,
     /// Whether it takes in in time what it is sent, as its transport says.
     hearing: Mutex<Standing>,
-    /// How many messages its transport said are to be handed to it.
-    came: AtomicU64,
+    /// What it is sent, and what it took in of that.
+    arrivals: Arc<Arrivals>,
     /// The commands the node issues that wait to be signed.
     desk: Desk,
     /// Which lane each command handed in waits in.
@@ -289,9 +286,9 @@ impl<H: Host> Replica<H> {
         let holding = member.holding().clone();
         let intake = Intake::of(&member, host.now());
         let usher = Usher::of(&holding);
+        let arrivals = member.arrivals();
         let inner = Inner {
             member,
-            taken: 0,
             peers,
             attested: Words::default(),
             timed: None,
@@ -305,7 +302,7 @@ impl<H: Host> Replica<H> {
             intake,
             sighted: Mutex::default(),
             hearing: Mutex::new(Standing::Abreast),
-            came: AtomicU64::new(0),
+            arrivals,
             desk: Desk::default(),
             usher,
             listeners,
@@ -369,7 +366,7 @@ impl<H: Host> Replica<H> {
                 Ok(load) => brought.push((from, load)),
                 Err(message) => {
                     self.bring(inner, &mut brought);
-                    inner.taken = inner.taken.saturating_add(1);
+                    self.arrivals.take(1);
                     self.handle(inner, Told::Heard(from, message));
                 }
             }
@@ -382,8 +379,7 @@ impl<H: Host> Replica<H> {
     /// was, and leaves none of it.
     fn bring(&self, inner: &mut Inner, brought: &mut Vec<(NodeId, Supply)>) {
         if !brought.is_empty() {
-            let count = u64::try_from(brought.len()).unwrap_or(u64::MAX);
-            inner.taken = inner.taken.saturating_add(count);
+            self.arrivals.take(brought.len());
             self.handle(inner, Told::Supplied(std::mem::take(brought)));
         }
     }
@@ -416,8 +412,6 @@ impl<H: Host> Replica<H> {
         if inner.health != Health::Running {
             return;
         }
-        let arrived = self.arrived(inner.taken);
-        inner.member.learns(arrived);
         let done = inner.member.beat(self.host.now());
         let _acted = self.act(inner, done);
     }
@@ -446,12 +440,7 @@ impl<H: Host> Replica<H> {
     /// [handed](Replica::receive_all) to it after those that came before: it
     /// does not ask for what may be in there.
     pub fn expects(&self) {
-        let _before = self.came.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// What came by now, when the member took in `taken` of it.
-    fn arrived(&self, taken: u64) -> Arrived {
-        Arrived::new(self.came.load(Ordering::Relaxed), taken)
+        self.arrivals.come();
     }
 
     /// The votes `member` gave in the epoch so far ([`Member::votes`]).
@@ -1394,8 +1383,6 @@ impl<H: Host> Replica<H> {
         if inner.health != Health::Running {
             return;
         }
-        let arrived = self.arrived(inner.taken);
-        inner.member.learns(arrived);
         let done = inner.member.handle(self.host.now(), told);
         let _stopped = self.act(inner, done);
     }
