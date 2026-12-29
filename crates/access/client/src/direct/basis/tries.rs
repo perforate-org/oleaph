@@ -95,9 +95,9 @@ impl Tries {
             }
             Unmade::Taken | Unmade::Failed(_) => return Err(unmade),
         };
-        if matches!(error, Error::Misrouted(_)) {
+        if let Error::Misrouted(held) = &error {
             // The query may be the first to hear that its keys moved.
-            let _shards = shards.refresh().await;
+            let _shards = shards.refresh_of(held.space()).await;
         }
         let pause = self.pauses.next().ok_or(Unmade::Outrun(error))?;
         // Others may add to the same partitions all the time.

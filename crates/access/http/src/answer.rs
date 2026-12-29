@@ -6,10 +6,9 @@ use hyper::body::Bytes;
 use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Method, Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
+use oleaph_edge::Unread;
 use oleaph_query::{Broken, Fault, Unanswered};
-use oleaph_storage::{
-    Abort, Barred, Bodies, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE,
-};
+use oleaph_storage::{Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE};
 use oleaph_web::Unasked;
 
 use crate::Door;
@@ -272,13 +271,9 @@ impl Answer {
         )
     }
 
-    /// The answer to a request whose body is longer than `bodies` lets it
-    /// be.
-    pub(crate) fn too_long(bodies: Bodies) -> Self {
-        Self::why(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!("a body holds at most {} bytes", bodies.request()),
-        )
+    /// The answer to a request whose body was not read to its end.
+    pub(crate) fn unread(unread: Unread) -> Self {
+        Self::why(unread.status(), unread.to_string())
     }
 
     /// The answer to a request for an object that carries `headers` and
@@ -493,6 +488,7 @@ const fn refused(abort: &Abort) -> StatusCode {
         Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
             StatusCode::TOO_MANY_REQUESTS
         }
+        Abort::Starting => StatusCode::SERVICE_UNAVAILABLE,
         Abort::Expired => StatusCode::UNAUTHORIZED,
         Abort::Conflict { .. }
         | Abort::Locked { .. }
@@ -574,6 +570,10 @@ mod tests {
             (
                 Error::Refused(Abort::Undeclared(b"k".to_vec())),
                 StatusCode::BAD_REQUEST,
+            ),
+            (
+                Error::Refused(Abort::Starting),
+                StatusCode::SERVICE_UNAVAILABLE,
             ),
             (Error::Refused(Abort::Guarded), StatusCode::FORBIDDEN),
             (Error::Refused(Abort::Ungranted), StatusCode::FORBIDDEN),
