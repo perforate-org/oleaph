@@ -3,11 +3,13 @@
 //! signs, since its committee trusts no meta shard's record.
 
 use std::collections::BTreeSet;
+use std::iter::repeat_n;
 use std::ops::ControlFlow;
+use std::time::Duration;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Abort, AppName, Command, Debut, Editions, Install, Lacked, Outcome};
+use oleaph_storage::{Abort, AppName, Barred, Command, Debut, Editions, Install, Lacked, Outcome};
 
 use super::{Direct, pauses};
 use crate::remote::{Call, Reply};
@@ -20,6 +22,13 @@ mod shipment;
 use self::shipment::Shipment;
 #[cfg(feature = "bft")]
 pub(crate) use self::shipment::part_held;
+
+/// How long a controller waits when a space used its share of its shard, which
+/// it has anew each second.
+const SHARE_AGAIN: Duration = Duration::from_millis(500);
+
+/// How many times it waits so for one step: for a minute.
+pub(super) const SHARES: usize = 120;
 
 /// Changes what Byzantine fault tolerant spaces install, through the
 /// shards `S` reaches, as the controller that signs its writes.
@@ -234,13 +243,24 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         self.propose(shard, preparation).await
     }
 
-    /// Has `shard` apply `step`.
+    /// Has `shard` apply `step`, once the space has some of its share of the
+    /// shard left for it: a body may take more than it has for a second.
     async fn propose(&self, shard: ShardId, step: Install) -> Result<(), Error> {
-        let command = Command::Install(step);
-        match self.shards.call(shard, Call::Propose(command)).await {
-            Some(Reply::Applied(Outcome::Committed(_))) => Ok(()),
-            Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
-            Some(other) => Err(Error::of(other)),
+        let mut shares = repeat_n(SHARE_AGAIN, SHARES);
+        loop {
+            let command = Command::Install(step.clone());
+            let ended = match self.shards.call(shard, Call::Propose(command)).await {
+                Some(Reply::Applied(Outcome::Committed(_))) => Ok(()),
+                Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
+                Some(other) => Err(Error::of(other)),
+            };
+            if ended != Err(Error::Refused(Abort::Barred(Barred::Spent))) {
+                return ended;
+            }
+            let Some(pause) = shares.next() else {
+                return ended;
+            };
+            self.shards.pause(pause).await;
         }
     }
 }

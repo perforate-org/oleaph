@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
+use super::apps::{GUEST, WEB_GUEST, http, http_signed};
 use super::archive::{rewind, shard_past, tells};
 use super::{
     Console, alone, apart, awaited, client, key_of, once, principal_of, redis, renewal, talk,
@@ -110,6 +111,10 @@ fn hosting(
     // Held until now, so that no test beside this one takes the port.
     drop(socket);
     let mut console = Console::start(&args, dir);
+    if more.contains(&"--http") {
+        let calling = console.read(1);
+        assert!(calling.starts_with("calling apps over HTTP"), "{calling}");
+    }
     // The directory's lines come first: its peer line, and its one voter's.
     let vouchers = console.ask("vouchers", 6);
     let peer: Vec<_> = vouchers.lines().take(2).collect();
@@ -431,6 +436,74 @@ fn nodes_that_share_no_shard_carry_errands_between_theirs() {
 //= docs/shared-shards.md#where-spaces-go
 //# Data, owner and usage stay the same, and clients find the new place without
 //# a change.
+/// What the owner with the keys in `who` is told who installs `file` as `app` in
+/// the space `name`.
+fn installs(who: &Path, charters: &[String], (name, app, file): (&str, &str, &str)) {
+    let args = joins(who, charters, &["--space", name, "install", app, file]);
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (done, told) = once("apps", &args);
+    let installed = format!("ok: {name}'s shards installed it: version ");
+    assert!(done && told.starts_with(&installed), "{told}");
+}
+
+//= docs/shared-shards.md#run-apps
+//# Anyone may call the apps of a space over HTTP, at a node that has the
+//# directory's charter, and need not sign.
+//= docs/shared-shards.md#run-apps
+//# When a space moves to another shard, its apps move with it.
+#[test]
+fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let lines = ("steward OWN", "100 1000");
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    let more = ["--http", addr.as_str()];
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    for shard in [91, 92] {
+        let shared = console.ask(&format!("tenant 90 share {shard}"), 1);
+        assert_eq!(shared, "ok", "{shard}");
+    }
+    for (who, name) in [(&ann, "shop"), (&bob, "game")] {
+        assert!(lodge(who.path(), &charters, &["open", name]).0, "{name}");
+    }
+    installs(ann.path(), &charters, ("shop", "till", GUEST));
+    installs(ann.path(), &charters, ("shop", "web", WEB_GUEST));
+    installs(bob.path(), &charters, ("game", "web", WEB_GUEST));
+
+    let get = |target: &str| http(&addr, "GET", target, "");
+    let says = |said: &str, last: &str| assert!(said.ends_with(&format!("\r\n\r\n{last}")), "{said}");
+    says(&get("/shop/till/echo?arg=a&arg=b"), "ab");
+    says(&get("/shop/till/caller"), "anonymous");
+    for method in ["GET", "POST"] {
+        let (said, signer) = http_signed(&addr, (method, "/shop/till/caller"), 1);
+        let told = [b"principal ".as_slice(), signer.as_bytes()].concat();
+        let shown = String::from_utf8_lossy(&said).into_owned();
+        assert!(said.ends_with(&told), "{method}: {shown}");
+    }
+    for count in ["1", "2"] {
+        says(&http(&addr, "POST", "/shop/web/count", ""), count);
+    }
+    says(&get("/shop/web/count"), "2");
+    says(&get("/game/web/count"), "0");
+    let missing = get("/game/till/echo?arg=a");
+    assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+
+    let home = console.ask("tenants 90", 2);
+    let to = if home.contains("shop s91") { 92 } else { 91 };
+    assert_eq!(console.ask(&format!("tenant 90 move 1 {to}"), 1), "ok");
+    let mut shown = String::new();
+    let is_moved = console.rounds_within("errand", BRINGS, |asked| {
+        shown = asked.ask("tenants 90", 2);
+        shown.contains(&format!("shop s{to} open"))
+    });
+    assert!(is_moved, "with its apps: {shown}");
+    says(&get("/shop/web/count"), "2");
+    says(&http(&addr, "POST", "/shop/web/count", ""), "3");
+    says(&get("/shop/till/echo?arg=a"), "a");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn a_steward_moves_a_space_and_its_owner_finds_it() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
