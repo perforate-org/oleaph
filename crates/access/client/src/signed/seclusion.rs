@@ -6,7 +6,7 @@
 //! keys it answers to any guest of the shard: what became of a write whose id
 //! the caller knows, say, or who sits in the committee.
 
-use oleaph_storage::Span;
+use oleaph_storage::{Installed, Span};
 
 use crate::remote::Call;
 
@@ -30,7 +30,19 @@ impl Tells {
             Call::Listed(windows, _) => {
                 Self::Of(windows.iter().map(|window| window.span().clone()).collect())
             }
-            Call::Begin
+            // Which versions of its apps a space keeps is for whoever may read
+            // that; the rest of its apps is there for anyone to call, as an app
+            // says itself what it tells whom. So is what the shard holds of a
+            // body whose digest the caller knows.
+            Call::Within(area, asked) if matches!(**asked, Call::Editions(_)) => {
+                Self::Of(vec![Span::only(&Installed::key(area))])
+            }
+            Call::Query(query) if query.place().is_none() => Self::Any,
+            Call::Query(_)
+            | Call::Within(..)
+            | Call::Readiness(_)
+            | Call::Parting(_)
+            | Call::Begin
             | Call::Submit(_)
             | Call::Status { .. }
             | Call::Watch { .. }
@@ -57,11 +69,8 @@ impl Tells {
             | Call::Search(_)
             | Call::Route(_)
             | Call::Procedures
-            | Call::Query(_)
             | Call::Face(_)
             | Call::Editions(_)
-            | Call::Readiness(_)
-            | Call::Parting(_)
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)

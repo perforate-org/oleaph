@@ -839,7 +839,7 @@ fn app_parts() -> impl Strategy<Value = Vec<Digest>> {
 fn parting() -> impl Strategy<Value = Call> {
     prop_oneof![
         app_parts().prop_map(|parts| Parting::Lacking {
-            app: crate::fixture::shop(),
+            app: Some(crate::fixture::shop()),
             parts,
         }),
         any::<[u8; 20]>().prop_map(|digest| Parting::Held(Digest::new(digest))),

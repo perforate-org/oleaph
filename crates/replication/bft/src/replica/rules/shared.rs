@@ -906,7 +906,11 @@ mod tests {
     #[test]
     fn a_space_opened_anew_owes_nothing_for_the_one_before() {
         let key = caller();
-        let open = Errand::Open(SHOP, Tenancy::new([Principal::of(&key.verifying_key())]));
+        let open = Errand::Open(
+            SHOP,
+            Tenancy::new([Principal::of(&key.verifying_key())]),
+            "shop".into(),
+        );
         let errands = [open.clone(), Errand::Erase(SHOP), open].map(|errand| bytes(&errand));
         let directory = directory(&errands);
         let mut nonces = 0..;
@@ -983,7 +987,11 @@ mod tests {
     #[test]
     fn a_shard_runs_the_errands_the_directory_is_proved_to_ask() {
         let key = caller();
-        let open = Errand::Open(SHOP, Tenancy::new([Principal::of(&key.verifying_key())]));
+        let open = Errand::Open(
+            SHOP,
+            Tenancy::new([Principal::of(&key.verifying_key())]),
+            "shop".into(),
+        );
         let directory = directory(&[open, Errand::Erase(SHOP)].map(|errand| bytes(&errand)));
         let mut here = empty();
         let mut nonces = 0..;

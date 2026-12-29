@@ -27,7 +27,9 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
-use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Unopened};
+mod apps;
+
+use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Sight, Unopened};
 use crate::proved::fixture::{self, ATTESTED, certified, certified_by, encoded, vouchers};
 use crate::remote::{Call, Reply, Request};
 use crate::shards::reach::Reach;
@@ -166,6 +168,9 @@ impl Town {
                 let became = ingresses.iter().map(|asked| Self::became(ledger, asked));
                 Reply::Statuses(became.collect())
             }
+            apps @ (Call::Query(_) | Call::Within(..) | Call::Parting(_) | Call::Readiness(_)) => {
+                apps::told(ledger, apps.clone())
+            }
             other @ (Call::Begin
             | Call::Get { .. }
             | Call::Latest(_)
@@ -191,11 +196,8 @@ impl Town {
             | Call::Search(_)
             | Call::Route(_)
             | Call::Procedures
-            | Call::Query(_)
             | Call::Face(_)
             | Call::Editions(_)
-            | Call::Readiness(_)
-            | Call::Parting(_)
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)
@@ -426,7 +428,7 @@ fn a_shard_is_asked_on_only_where_it_stopped_too_soon() {
             window: Window::new(Span::FULL, Way::Ascending, limit),
         };
         let own = Shard::whole(SpaceId::DEFAULT, EAST);
-        let _read = ready(Home::new(tenant, EAST).call(own, scan, shard)).unwrap();
+        let _read = ready(Home::new(tenant, EAST).call((own, Sight::Open), scan, shard)).unwrap();
         asked.into_inner()
     };
     assert_eq!(
@@ -1197,18 +1199,18 @@ fn a_name_opened_anew_is_another_space() {
 }
 
 #[test]
-fn a_space_that_shares_a_shard_takes_calls_about_keys_alone() {
+fn a_space_that_shares_a_shard_takes_calls_about_keys_and_apps_alone() {
     let town = Town::new();
     let ann = client(&town, 1);
     let shop = opens(&ann, "shop").unwrap();
     let own = ann.locate(shop, b"a").unwrap();
     let refused = ready(ann.call(own, Call::Reshaped));
     assert!(
-        matches!(&refused, Some(Reply::Failed(why)) if why.contains("holds keys alone")),
+        matches!(&refused, Some(Reply::Failed(why)) if why.contains("holds keys and apps alone")),
         "{refused:?}"
     );
     let asked = ann.ask_one(NodeId::new(1), Request::Shard(own, Call::Begin));
-    assert_eq!(ready(asked), None, "no one else knows the shard");
+    assert_eq!(ready(asked), None, "a call alone tells whether it is there");
 }
 
 #[test]

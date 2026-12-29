@@ -17,7 +17,7 @@ use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
-pub(super) mod query;
+pub(crate) mod query;
 pub(super) mod rehearse;
 mod writers;
 
@@ -67,14 +67,17 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::Procedures => Reply::Procedures(Vec::new()),
         Call::Query(asked) => Box::pin(asked.answer(replica, searched, replica.moment())).await,
         Call::Rehearse(asked) => Box::pin(asked.answer(replica, replica.moment())).await,
-        Call::Face(app) => query::face(replica, &app).await,
-        Call::Editions(app) => query::editions(replica, app).await,
+        Call::Face(app) => query::face(replica, None, &app).await,
+        Call::Editions(app) => query::editions(replica, None, app).await,
         // Nor runs queries: the node beside it does, as a client.
         Call::Run(_) => Reply::Failed("no queries run here".to_owned()),
         Call::Readiness(digest) => Reply::Readiness(oleaph_storage::readiness(digest)),
         // The meta shard has the bodies of a shard that tolerates only crashes.
         Call::Parting(_) => {
             Reply::Failed("a committee's member tells of the parts of apps".to_owned())
+        }
+        Call::Within(..) => {
+            Reply::Failed("no spaces share the shard, each with apps of its own".to_owned())
         }
         Call::Scan { at, window } => scan(replica, at, &window).await,
         Call::Parcel { at, span } => parcel(replica, at, &span).await,

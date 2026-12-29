@@ -12,7 +12,8 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
 use oleaph_storage::{
-    AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Request, Span,
+    AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Prefix,
+    Request, Span,
 };
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
@@ -288,8 +289,12 @@ impl Holding {
     }
 
     /// As [`Ledger::lacked`], by the state after the last height it applied.
-    pub(super) fn lacked(&self, app: &AppName, parts: &[Digest]) -> Vec<Lacked> {
-        self.ledger().lacked(app, parts)
+    pub(super) fn lacked(
+        &self,
+        next: Option<(Option<&Prefix>, &AppName)>,
+        parts: &[Digest],
+    ) -> Vec<Lacked> {
+        self.ledger().lacked(next, parts)
     }
 
     /// As [`Ledger::part`].

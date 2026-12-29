@@ -14,13 +14,14 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 use oleaph_shard::Reading;
 use oleaph_storage::{
-    Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions, Face,
-    Language, Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
+    Abort, Access, Allowance, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions,
+    Face, KvStateOn, Language, Medium, Outcome, Prefix, Readiness, Searched, Shown, Stamp,
+    Unreadable, Version,
 };
 
-use super::{answering, held_apart};
+use super::{answering, held_apart, told};
 use crate::remote::procedure::utf8;
-use crate::remote::{FACED, QUERY, READIED, READINESS, Reply, failed};
+use crate::remote::{FACED, QUERY, READIED, READINESS, Reply};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
@@ -86,6 +87,23 @@ impl Query {
     #[cfg(feature = "bft")]
     pub(crate) const fn at(&self) -> Version {
         self.at
+    }
+
+    /// The query, of the app of `area`; `None` when it is of one of another
+    /// already.
+    #[cfg(feature = "bft")]
+    pub(crate) fn within(self, area: &Prefix) -> Option<Self> {
+        let Command::Call(call) = area.command(Command::Call(self.call))? else {
+            return None;
+        };
+        Some(Self { call, ..self })
+    }
+
+    /// The area of the shard whose app it asks, if it does not one of the
+    /// shard's own.
+    #[cfg(feature = "bft")]
+    pub(crate) fn place(&self) -> Option<&Prefix> {
+        self.call.place()
     }
 
     /// Checks with `vouch` that whoever its call names as its caller made
@@ -195,42 +213,62 @@ pub(crate) fn is_told(call: &oleaph_storage::Call) -> bool {
     call.caller() == Caller::Anonymous || call.proof().is_some()
 }
 
-/// The answer of `replica` to how the version `shown` of an app, which it
-/// keeps, meets the web.
-pub(in crate::remote) async fn face(replica: &impl Replicated, shown: &Shown) -> Reply {
-    let installed = replica
-        .read(|state| {
-            let kv = state.kv();
-            let (_, editions) = kv.apps().find(|(name, _)| *name == shown.app())?;
-            let digest = editions.shown(shown.edition())?;
-            Some((digest, kv.procedure(digest), kv.allowance()))
-        })
-        .await;
-    match installed {
-        Ok(Some((digest, Some(body), allowance))) => {
-            let body = Body::new(digest, &body, allowance);
-            let face = oleaph_storage::face(Language::Wasm, body);
-            Reply::Face(digest, Faced::new(face, allowance.bodies()))
-        }
-        Ok(Some((_, None, _))) => Reply::Refused(Abort::Unscripted),
-        Ok(None) => Reply::Refused(Abort::Uninstalled),
-        Err(error) => failed(error),
-    }
+/// The versions of `app` that `kv` keeps, one of those of `area` or of the
+/// shard's own, and what a call of one may use; `None` when none is installed.
+fn kept<M: Medium>(
+    kv: &KvStateOn<M>,
+    area: Option<&Prefix>,
+    app: &AppName,
+) -> Result<Option<(Editions, Allowance)>, M::Error> {
+    let Some(area) = area else {
+        let kept = kv.apps().find(|(name, _)| *name == app);
+        return Ok(kept.map(|(_, kept)| (kept.clone(), kv.allowance())));
+    };
+    let installed = kv.installed(area)?;
+    let kept = installed.apps().find(|(name, _)| *name == app);
+    Ok(kept.map(|(_, kept)| (kept.clone(), installed.allowance())))
 }
 
-/// The answer of `replica` to which versions of `app` its shard keeps.
-pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName) -> Reply {
-    let kept = replica
+/// The answer of `replica` to how the version `shown` of an app of `area`, or
+/// of its shard's own, which it keeps, meets the web.
+pub(crate) async fn face(replica: &impl Replicated, area: Option<&Prefix>, shown: &Shown) -> Reply {
+    let installed = replica
         .read(|state| {
-            let kept = state.kv().apps().find(|(name, _)| **name == app);
-            kept.map(|(_, editions)| editions.clone())
+            kept(state.kv(), area, shown.app()).map(|kept| {
+                let (kept, most) = kept?;
+                let digest = kept.shown(shown.edition())?;
+                Some((digest, oleaph_storage::module(digest), most))
+            })
         })
         .await;
-    match kept {
-        Ok(Some(editions)) => Reply::Editions(editions),
-        Ok(None) => Reply::Refused(Abort::Uninstalled),
-        Err(error) => failed(error),
-    }
+    told(installed.map(|installed| {
+        installed.map(|installed| match installed {
+            Some((digest, Some(body), allowance)) => {
+                let body = Body::new(digest, &body, allowance);
+                let face = oleaph_storage::face(Language::Wasm, body);
+                Reply::Face(digest, Faced::new(face, allowance.bodies()))
+            }
+            Some((_, None, _)) => Reply::Refused(Abort::Unscripted),
+            None => Reply::Refused(Abort::Uninstalled),
+        })
+    }))
+}
+
+/// The answer of `replica` to which versions of `app`, one of `area` or of its
+/// shard's own, that keeps.
+pub(crate) async fn editions(
+    replica: &impl Replicated,
+    area: Option<&Prefix>,
+    app: AppName,
+) -> Reply {
+    let kept = replica.read(|state| kept(state.kv(), area, &app)).await;
+    told(kept.map(|kept| {
+        kept.map(|kept| {
+            kept.map_or(Reply::Refused(Abort::Uninstalled), |(editions, _)| {
+                Reply::Editions(editions)
+            })
+        })
+    }))
 }
 
 /// Reads the name of an app and the version of it, as [`Shown`] spells

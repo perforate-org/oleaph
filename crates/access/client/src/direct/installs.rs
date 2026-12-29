@@ -18,6 +18,8 @@ mod readying;
 mod shipment;
 
 use self::shipment::Shipment;
+#[cfg(feature = "bft")]
+pub(crate) use self::shipment::part_held;
 
 /// Changes what Byzantine fault tolerant spaces install, through the
 /// shards `S` reaches, as the controller that signs its writes.
