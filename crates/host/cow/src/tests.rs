@@ -325,15 +325,29 @@ fn nodes_stay_within_their_bounds() {
             *kept = n;
         });
     }
-    // A split leaves each half at least half full.
-    if let super::Node::Branch(branch) = &*map.root {
-        let narrowest = branch.children.iter().map(|child| narrowest(child)).min();
-        assert!(narrowest >= Some(MOST >> 1), "{narrowest:?}");
-    }
+    // Keys in no order leave leaves more than half full.
+    assert!(map.len() > leaves(&map.root) * (MOST >> 1));
     for n in (0..5_000_u32).filter(|n| n % 3 != 0) {
         let _gone = map.remove(&n.wrapping_mul(2_654_435_761).to_be_bytes());
     }
     assert!(widest(&map.root) <= MOST);
+}
+
+#[test]
+fn keys_in_order_fill_their_leaves() {
+    let all: Vec<u32> = (0..5_000).collect();
+    // Rows of a few kinds that grow side by side, each in order.
+    let kinds: Vec<u32> = (0..5_000).map(|n| (n % 4) << 16 | n >> 2).collect();
+    let falling: Vec<u32> = all.iter().rev().copied().collect();
+    for (what, keys, fill) in [("up", all, 15), ("down", falling, 7), ("kinds", kinds, 15)] {
+        let mut map = CowMap::<u32>::default();
+        for key in &keys {
+            map.update(&key.to_be_bytes(), |kept| *kept = *key);
+        }
+        let leaves = leaves(&map.root);
+        assert!(map.len() > leaves * fill, "{what}: {leaves} leaves");
+        sound(&map);
+    }
 }
 
 #[test]
@@ -548,6 +562,13 @@ fn narrowest(node: &super::Node<u32>) -> usize {
             .min()
             .unwrap_or(0)
             .min(branch.children.len()),
+    }
+}
+
+fn leaves(node: &super::Node<u32>) -> usize {
+    match node {
+        super::Node::Leaf(_) => 1,
+        super::Node::Branch(branch) => branch.children.iter().map(|child| leaves(child)).sum(),
     }
 }
 
