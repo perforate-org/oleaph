@@ -4,7 +4,7 @@
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, Timer, Upload, Voucher, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Journal, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Queue, Raw, Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, Timer, Upload, Volume, Voucher, When};
 
 struct Guest;
 
@@ -65,6 +65,7 @@ fn said(error: Error) -> Vec<u8> {
         Error::Refused(Refusal::Reserved) => "reserved",
         Error::Refused(Refusal::Crowded) => "crowded",
         Error::Refused(Refusal::Declined) => "declined",
+        Error::OutOfBounds => "out of bounds",
         Error::Refused(_) | Error::Malformed(_) | _ => "malformed",
     };
     format!("refused: {why}").into_bytes()
@@ -278,6 +279,42 @@ impl Procedures for Guest {
                         (to, lent) => views.set_expiring(&mut update, &to, Duration::from_millis(lent.unsigned_abs()))?,
                     };
                     Ok(format!("{came:?}").into_bytes())
+                })())
+            }
+            // Writes the second argument into a volume from the byte the
+            // first says, once it has two pages, and reads as many bytes from
+            // the one the third says; fails after that when a fourth is given.
+            "volume" => {
+                let volume = Volume::named("volume");
+                let bytes = call.text(1)?;
+                let [to, from] = [0, 2].map(|index| integer(&call, index, 0).unsigned_abs());
+                let fails = call.arg(3).is_ok();
+                let mut update = call.update();
+                let read = replied((|| {
+                    if volume.size(&update)? == 0 {
+                        volume.grow(&mut update, 2)?;
+                    }
+                    volume.write(&mut update, to, bytes.as_bytes())?;
+                    let mut read = vec![0; bytes.len()];
+                    volume.read(&update, from, &mut read)?;
+                    Ok(read)
+                })());
+                if fails { Err(Failed::with("it is to fail")) } else { read }
+            }
+            // Adds what follows the first argument to a journal that keeps its
+            // last four and to a queue, and takes as many from the queue as
+            // that says: the journal, what was taken and how many are left.
+            "records" => {
+                let (journal, queue) = (Journal::named("journal").max_len(4), Queue::named("queue"));
+                let limit = u32::try_from(integer(&call, 0, 0)).unwrap_or(0);
+                let said = call.args().iter().skip(1).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>();
+                let mut update = call.update();
+                replied((|| {
+                    let numbers = journal.extend(&mut update, &said)?;
+                    queue.extend(&mut update, &said)?;
+                    let taken = queue.pop_many(&mut update, limit)?;
+                    let kept = journal.range(&update, &.., 9)?;
+                    Ok(format!("{numbers:?} {kept:?} {taken:?} {}", queue.len(&update)?).into_bytes())
                 })())
             }
             // Puts its arguments in a map of a scope and takes the first and

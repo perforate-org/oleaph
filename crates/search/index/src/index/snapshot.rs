@@ -2,6 +2,7 @@
 //! meanwhile.
 
 mod counted;
+pub(super) mod fits;
 mod kept;
 
 use std::borrow::Cow;

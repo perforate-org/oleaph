@@ -64,7 +64,8 @@ impl Comparison {
     }
 
     /// The operator that says so.
-    pub(crate) const fn op(self) -> CmpOp {
+    #[must_use]
+    pub const fn op(self) -> CmpOp {
         match self {
             Self::Equal => CmpOp::Eq,
             Self::Unequal => CmpOp::Ne,

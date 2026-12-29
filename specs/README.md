@@ -62,6 +62,12 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`leaving`](leaving/README.md) | Can a space be written to while it moves, without losing a write? |
 | [`restoring`](restoring/README.md) | Can a shared shard go on from an archive, without losing a space or writing to it in two places? |
 
+### Disks
+
+| Specification | Question |
+| --- | --- |
+| [`stores`](stores/README.md) | Do a replica's keys and graph come back as of the same moment after a power loss? |
+
 ### Apps
 
 | Specification | Question |
