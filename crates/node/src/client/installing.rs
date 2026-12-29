@@ -3,39 +3,48 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use oleaph_client::{Client, Controller, Shards as _};
 use oleaph_crypto::KeyPurpose;
 use oleaph_deploy::{
     Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
 };
-use oleaph_jobs::{Machine, Right};
+use oleaph_jobs::{Machine, Right, Work};
 use oleaph_join::resolve;
 use oleaph_join::secret::SecretFile;
 use oleaph_link::Roll;
-use oleaph_meta::{Assurance, Enrolling, Outside, Publishers, SpaceName, stand_in};
+use oleaph_meta::{Assurance, Enrolling, Outside, Progress, Publishers, SpaceName, stand_in};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
 use oleaph_publish::Pass;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
+use oleaph_storage::{Abort, AppName, Config, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
 use crate::args::installation::{Inquiry, Untold};
 use crate::args::project::deploying::{Deploying, Deployment, Way};
 use crate::args::project::job::{Doing, Job};
-use crate::args::project::keyed::Keyed;
+use crate::args::project::keyed::Checkout;
 use crate::args::{Installing, Joining};
 use crate::chores::KEPT_EVERY;
 use crate::chores::install::asked::publishers;
 use crate::chores::install::{Unrecorded, enlisted, listed, naming, recounted, told};
 
+use checkout::Untraced;
+
 pub mod checkout;
 pub mod linking;
+pub mod radicle;
 
 /// The settings of a project, in the folder that a command is run in.
 pub(crate) const SETTINGS: &str = "oleaph.toml";
+
+/// How long an app is waited for that is installed for the first time: the
+/// node that sets it up looks for it every [`KEPT_EVERY`], and compiles it.
+const BEGINS_WITHIN: Duration = Duration::from_secs(60);
+/// How often it is asked for meanwhile.
+const ASKED_EVERY: Duration = Duration::from_millis(500);
 
 /// A space whose cluster a controller joined.
 #[derive(Debug)]
@@ -68,17 +77,52 @@ impl<'a> Joined<'a> {
             crate::weigh_app(body)?;
         }
         let named = naming(&install, "");
+        let begun = if let Install::App { app, .. } = &install {
+            Some(app.clone())
+        } else {
+            None
+        };
         if self.client.assurance(self.id) == Some(Assurance::Cft) {
             let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
             let recorded = Outside::new(&nodes, &ask)
                 .install(self.name.clone(), install)
                 .await?;
-            return Ok(format!("{}{named}", told(self.name, recorded)?));
+            let told = format!("{}{named}", told(self.name, recorded)?);
+            if let Some(app) = begun {
+                self.begun(&app).await?;
+            }
+            return Ok(told);
         }
         Controller::new(&self.client)
             .install(self.id, &install)
             .await?;
         Ok(format!("ok: {}'s shards installed it{named}", self.name))
+    }
+
+    /// Waits until `app`, which a CFT space was just told to install, is set
+    /// up, if it is there for the first time.
+    async fn begun(&self, app: &AppName) -> Result<(), NodeError> {
+        let progress = tokio::time::timeout(BEGINS_WITHIN, self.settled(app))
+            .await
+            .map_err(|_late| Untold::Unbegun(app.clone()))??;
+        // Another controller may have removed it since: that is no failure.
+        if let Progress::Failed(reason) = progress {
+            return Err(Untold::Unstarted(app.clone(), reason).into());
+        }
+        Ok(())
+    }
+
+    /// How far `app` of a CFT space came once it is no longer being set up.
+    async fn settled(&self, app: &AppName) -> Result<Progress, NodeError> {
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let meta = Outside::new(&nodes, &ask);
+        loop {
+            let progress = meta.progress(self.name.clone(), app.clone()).await?;
+            if progress != Progress::Starting {
+                return Ok(progress);
+            }
+            tokio::time::sleep(ASKED_EVERY).await;
+        }
     }
 
     /// Tells which versions `app` was given, when, and by whom.
@@ -166,10 +210,17 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
 /// bucket does not take the files, and when a job has no token or the node
 /// refuses it.
 pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
-    let deployment = deploying.settle(Path::new(SETTINGS))?;
+    put(&deploying.settle(Path::new(SETTINGS))?, &checkout::Here).await
+}
+
+/// Does what `deployment` says with what was built of `code`.
+async fn put<C>(deployment: &Deployment, code: &C) -> Result<String, NodeError>
+where
+    C: Checkout<Error = Untraced> + Sync,
+{
     let (joining, debut) = match deployment.way() {
         Way::Joining(joining, debut) => (joining, *debut),
-        Way::Job(job) => return ask(job, &deployment).await,
+        Way::Job(job) => return ask(job, deployment, code).await,
     };
     let built = Built::open(deployment.folder())?;
     let app = deployment.app();
@@ -183,6 +234,7 @@ pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
         joined: &joined,
         before,
         bucket,
+        setup: deployment.setup(),
     };
     let deployed = oleaph_deploy::deploy(&built, &to, (app, debut)).await?;
     Ok(said(&deployed, (app, debut), joined.name))
@@ -190,12 +242,19 @@ pub async fn deploy(deploying: Deploying) -> Result<String, NodeError> {
 
 /// Does what `job` asks a node for, or tells the audience of the token that it
 /// needs for that.
-async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
+async fn ask<C>(job: &Job, deployment: &Deployment, code: &C) -> Result<String, NodeError>
+where
+    C: Checkout<Error = Untraced> + Sync,
+{
     let (courier, space) = job.courier()?;
     let (app, right) = (deployment.app(), job.right());
     let given = || Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless);
     let machine = deployment.machine();
-    let pass = || machine.map_or_else(given, |machine| signing(machine, right));
+    let pass = || {
+        machine.map_or_else(given, |machine| {
+            signing(machine.dir(), machine.work(right, code)?)
+        })
+    };
     if let Right::Closing(number) = right {
         if job.doing() == Doing::Telling {
             return Ok(courier.ask_to_close(number).audience());
@@ -219,11 +278,10 @@ async fn ask(job: &Job, deployment: &Deployment) -> Result<String, NodeError> {
     Ok(said(&deployed, (app, debut), space))
 }
 
-/// How `machine` comes by the tokens that it brings to ask for `right`: it signs
-/// them itself.
-fn signing(machine: &Keyed, right: Right) -> Result<Pass, NodeError> {
-    let work = machine.work(right, &checkout::Here)?;
-    let secret = SecretFile::of_node(machine.dir()).load()?;
+/// How the machine with its key in `dir` comes by the tokens that it brings for
+/// what it built, `work`: it signs them itself.
+fn signing(dir: &Path, work: Work) -> Result<Pass, NodeError> {
+    let secret = SecretFile::of_node(dir).load()?;
     let key = secret.signing_key(KeyPurpose::Publishing);
     let signs = Machine::new(key, work).map_err(io::Error::other)?;
     Ok(Pass::Machine(Box::new(signs)))
@@ -269,6 +327,8 @@ struct Here<'a> {
     before: Option<Editions>,
     /// Where the files go, if there are any.
     bucket: Option<Bucket<Keys<'a, Client<Quic, Wall>>>>,
+    /// What the setup of the app is told.
+    setup: &'a Config,
 }
 
 impl<'a> Here<'a> {
@@ -309,6 +369,13 @@ impl Destination for Here<'_> {
 
     async fn place(&self, version: Version<'_>) -> Result<Editions, NodeError> {
         let digest = Digest::component(&version.body);
+        if self.before.is_none() && *self.setup != Config::default() {
+            let telling = Install::Config {
+                app: version.app.clone(),
+                config: self.setup.clone(),
+            };
+            let _said = self.joined.install(telling).await?;
+        }
         let (app, body) = (version.app.clone(), version.body);
         let install = match version.debut {
             Debut::Live => Install::App { app, body },
