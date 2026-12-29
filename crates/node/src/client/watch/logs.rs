@@ -59,8 +59,9 @@ pub async fn show(looking: &Looking) -> Result<(), NodeError> {
     gathered.keep_last(most);
     let mut told = BTreeSet::new();
     tell(&gathered, &mut told).await?;
-    if looking.going() == Going::Once {
-        return Ok(());
+    match looking.going() {
+        Going::Once => return Ok(()),
+        Going::On => {}
     }
     let mut seen = Seen::from(gathered.new_from(most, began), gathered);
     loop {
