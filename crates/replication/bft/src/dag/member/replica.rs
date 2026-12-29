@@ -35,6 +35,7 @@ use self::listeners::Listeners;
 pub use self::listeners::Parting;
 use self::room::Room;
 use self::usher::Usher;
+use super::super::sync::Arrivals;
 use super::{Applying, Course, Done, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{Change, ChangeCertificate, Domain, Endorsement, Tenure, Vouchers};
@@ -260,6 +261,8 @@ pub struct Replica<H> {
     sighted: Mutex<Sighted>,
     /// Whether it takes in in time what it is sent, as its transport says.
     hearing: Mutex<Standing>,
+    /// What it is sent, and what it took in of that.
+    arrivals: Arc<Arrivals>,
     /// The commands the node issues that wait to be signed.
     desk: Desk,
     /// Which lane each command handed in waits in.
@@ -285,6 +288,7 @@ impl<H: Host> Replica<H> {
         let holding = member.holding().clone();
         let intake = Intake::of(&member, host.now());
         let usher = Usher::of(&holding);
+        let arrivals = member.arrivals();
         let room = Room::of(&member.shard());
         let inner = Inner {
             member,
@@ -301,6 +305,7 @@ impl<H: Host> Replica<H> {
             intake,
             sighted: Mutex::default(),
             hearing: Mutex::new(Standing::Abreast),
+            arrivals,
             desk: Desk::default(),
             usher,
             room,
@@ -327,6 +332,7 @@ impl<H: Host> Replica<H> {
 
     /// Takes in `message`, which the transport authenticated as `from`'s.
     pub fn receive(&self, from: NodeId, message: Message) {
+        self.expects();
         self.receive_all([self.foresee([(from, message)])]);
     }
 
@@ -364,6 +370,7 @@ impl<H: Host> Replica<H> {
                 Ok(load) => brought.push((from, load)),
                 Err(message) => {
                     self.bring(inner, &mut brought);
+                    self.arrivals.take(1);
                     self.handle(inner, Told::Heard(from, message));
                 }
             }
@@ -376,6 +383,7 @@ impl<H: Host> Replica<H> {
     /// was, and leaves none of it.
     fn bring(&self, inner: &mut Inner, brought: &mut Vec<(NodeId, Supply)>) {
         if !brought.is_empty() {
+            self.arrivals.take(brought.len());
             self.handle(inner, Told::Supplied(std::mem::take(brought)));
         }
     }
@@ -430,6 +438,13 @@ impl<H: Host> Replica<H> {
     /// what it took in, it may seem to keep up.
     pub fn hears(&self, standing: Standing) {
         *self.hearing.lock() = standing;
+    }
+
+    /// Learns from its transport that a message came, and is to be
+    /// [handed](Replica::receive_all) to it after those that came before: it
+    /// does not ask for what may be in there.
+    pub fn expects(&self) {
+        self.arrivals.come();
     }
 
     /// The votes `member` gave in the epoch so far ([`Member::votes`]).
