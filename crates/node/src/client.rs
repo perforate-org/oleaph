@@ -38,6 +38,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
+use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;
 use oleaph_http::{Channels, Door, Handed, Views};
 use oleaph_join::resolve;
@@ -51,7 +52,7 @@ use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_publish::Intake;
 use oleaph_query::{Known, Queries};
 use oleaph_raft::Herald;
-use oleaph_resp::{Cluster, Databases, OneSpace, Relay, Server, Topology, serve};
+use oleaph_resp::{Cluster, Databases, OneSpace, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
@@ -1019,13 +1020,16 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// A message published on a channel: whose, the channel and the message.
 type Spreading = (Plane, Arc<[u8]>, Arc<[u8]>);
 
-/// What a node hears that the others publish: what their Redis clients
-/// publish, for its own, and what their apps publish, for its apps'
-/// `WebSockets`. What comes before those who listen do is dropped.
+/// What a node hears that the others publish.
+///
+/// What their Redis and `PostgreSQL` clients publish is for its own, and what
+/// their apps publish for its apps' `WebSockets`. What comes before those who
+/// listen do is dropped.
 #[derive(Debug, Default)]
 pub struct Hearers {
     redis: OnceLock<Arc<Server>>,
     apps: OnceLock<Arc<Channels>>,
+    postgres: OnceLock<Arc<oleaph_postgres::Channels>>,
     /// Whom to believe of what the apps of BFT shards publish.
     vouching: Arc<Vouching>,
 }
@@ -1063,6 +1067,11 @@ impl Hearing for Hearers {
             }
             Plane::Apps => {
                 if let (true, Some(channels)) = (self.believes(channel), self.apps.get()) {
+                    channels.hear(channel, message);
+                }
+            }
+            Plane::Postgres => {
+                if let Some(channels) = self.postgres.get() {
                     channels.hear(channel, message);
                 }
             }
@@ -1134,7 +1143,7 @@ impl Broadcasting {
     #[must_use]
     pub fn new(me: NodeId, quic: Quic, hearers: &Hearers) -> Self {
         let spread = Arc::new(Spread::new(Plane::Apps, quic));
-        let relay: Arc<dyn oleaph_http::Relay> = Arc::<Spread>::clone(&spread);
+        let relay: Arc<dyn Relay> = Arc::<Spread>::clone(&spread);
         let channels = Arc::new(Channels::relaying(relay));
         let _first = hearers.apps.set(Arc::clone(&channels));
         Self {
@@ -1178,9 +1187,8 @@ impl Broadcasting {
 
     /// Spreads to every node of `peers` but this one: a node that serves
     /// no apps drops what it hears.
-    fn aim(&self, mut peers: BTreeMap<NodeId, Peer>) {
-        let _me = peers.remove(&self.me);
-        self.spread.aim(peers);
+    fn aim(&self, peers: BTreeMap<NodeId, Peer>) {
+        self.spread.aim_beside(self.me, peers);
     }
 }
 
@@ -1257,6 +1265,12 @@ impl Spread {
         }
     }
 
+    /// Spreads to every node of `peers` but `me` from now on.
+    fn aim_beside(&self, me: NodeId, mut peers: BTreeMap<NodeId, Peer>) {
+        let _me = peers.remove(&me);
+        self.aim(peers);
+    }
+
     /// Hands `message`, published on `channel` of `plane` here, to each
     /// node it spreads to.
     fn spread(&self, plane: Plane, channel: &[u8], message: &[u8]) {
@@ -1276,12 +1290,6 @@ fn stays(peer: &Peer, aimed: Option<&Peer>) -> bool {
 }
 
 impl Relay for Spread {
-    fn relay(&self, channel: &[u8], message: &[u8]) {
-        self.spread(self.plane, channel, message);
-    }
-}
-
-impl oleaph_http::Relay for Spread {
     fn relay(&self, channel: &[u8], message: &[u8]) {
         self.spread(self.plane, channel, message);
     }
@@ -1310,6 +1318,7 @@ mod tests {
     use oleaph_storage::group::{Slot, Slots};
     use oleaph_storage::{End, Span};
 
+    use super::Relay as _;
     use super::{
         Aiming, Broadcasting, Buckets, Channels, Credits, Duration, Hearers, Inside, Notice, Plane,
         Published, Scheme, Spread, Standing, Till, Web, mpsc, outlook, seen, stays, writes,
@@ -1387,11 +1396,11 @@ mod tests {
             .lock()
             .unwrap()
             .insert(NodeId::new(2), (peer, sender));
-        oleaph_http::Relay::relay(&spread, b"room", b"hi");
+        spread.relay(b"room", b"hi");
         let (plane, channel, message) = receiver.try_recv().unwrap();
         assert_eq!(plane, Plane::Apps);
         assert_eq!((&*channel, &*message), (&b"room"[..], &b"hi"[..]));
-        oleaph_resp::Relay::relay(&spread, b"news", b"yo");
+        spread.relay(b"news", b"yo");
         let (_, redis, _) = receiver.try_recv().unwrap();
         assert_eq!(&*redis, b"news", "Redis clients' too");
     }

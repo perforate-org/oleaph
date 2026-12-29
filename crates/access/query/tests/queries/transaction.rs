@@ -270,6 +270,37 @@ fn a_transaction_goes_by_newer_tables_than_one_that_failed_by_older_ones() {
 }
 
 #[test]
+fn the_rows_that_are_there_get_one_time_in_a_new_column() {
+    SimRuntime::with_seed(71).block_on(async {
+        let cluster = cluster(71).await;
+        let queries = Queries::new(&cluster);
+        let mut transaction = Transaction::new(&queries, HERE);
+        let none = BTreeMap::new();
+        for text in [
+            "CREATE TABLE item (no INTEGER)",
+            "INSERT INTO item (no) VALUES (1), (2)",
+            "ALTER TABLE item ADD COLUMN made TIMESTAMPTZ NOT NULL DEFAULT now()",
+        ] {
+            let _made = transaction.ask(Text::sql(text), &none).await.unwrap();
+        }
+        transaction.commit().await.unwrap();
+        // Outside a transaction it is that of the statement, which is later.
+        let seen = "ALTER TABLE item ADD COLUMN seen TIMESTAMPTZ NOT NULL DEFAULT now()";
+        let _seen = queries.ask(HERE, Text::sql(seen), &none).await.unwrap();
+        for (text, wanted) in [
+            ("MATCH (i:item) RETURN count(DISTINCT i.made) AS n", 1),
+            ("MATCH (i:item) RETURN count(DISTINCT i.seen) AS n", 1),
+            (
+                "MATCH (i:item) WHERE i.made < i.seen RETURN count(*) AS n",
+                2,
+            ),
+        ] {
+            assert_eq!(ask(&cluster, text).await, number(wanted), "{text}");
+        }
+    });
+}
+
+#[test]
 fn a_transaction_gives_the_rows_of_a_table_uuids_of_their_own() {
     SimRuntime::with_seed(69).block_on(async {
         let cluster = cluster(69).await;

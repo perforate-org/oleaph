@@ -5,13 +5,13 @@ use oleaph_gql::{Missed, Untold, Value};
 
 use super::object;
 
+use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::rows::functions;
-use crate::said::quoted;
+use crate::schema::Schema;
 use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::Shape;
-use crate::schema::{Home, Schema};
 
 /// What kind of object is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,11 +20,6 @@ pub(super) enum Asked {
     Type,
     Schema,
     Function,
-}
-
-/// The schema called `name`.
-pub(super) fn home(name: &str) -> Option<Home> {
-    Home::ALL.into_iter().find(|home| home.name() == name)
 }
 
 /// The type of the system called `name`, which `text` names in whole, in the
@@ -91,15 +86,17 @@ impl Asked {
         let parts = name_parts(text);
         let (place, name) = match parts.as_deref() {
             Some([name]) => (None, name.as_str()),
-            Some([place, name]) => (Some(home(place)?), name.as_str()),
-            Some([whole, place, name]) if whole == database => (Some(home(place)?), name.as_str()),
+            Some([place, name]) => (Some(Home::called(place)?), name.as_str()),
+            Some([whole, place, name]) if whole == database => {
+                (Some(Home::called(place)?), name.as_str())
+            }
             // The name of a type may have spaces.
             _ if self == Self::Type => (None, text),
             _ => return None,
         };
         match self {
             Self::Relation => schema.named(place, name).map(super::Relation::id),
-            Self::Schema => home(name).map(Home::oid),
+            Self::Schema => Home::called(name).map(Home::oid),
             Self::Type => own(place, name, text).map(Kind::oid).or_else(|| {
                 if let Some(id) = labels(place, (name, text), schema) {
                     return Some(id);
@@ -124,7 +121,9 @@ impl Asked {
             return "-".to_owned();
         }
         let name = match self {
-            Self::Relation => schema.relation(id).map(super::spoken),
+            Self::Relation => schema
+                .relation(id)
+                .map(|relation| super::spoken(relation, schema)),
             Self::Type => typed(id, None, schema),
             Self::Schema => {
                 let home = Home::ALL.into_iter().find(|home| home.oid() == id);
@@ -152,8 +151,10 @@ pub(super) fn typed(id: Oid, modifier: Option<i32>, schema: &Schema) -> Option<S
             .declared()
             .iter()
             .find_map(|table| match *table.shape() {
-                Shape::Table(row, _) if row == id => Some(quoted(table.name())),
-                Shape::Table(_, rows) if rows == id => Some(format!("{}[]", quoted(table.name()))),
+                Shape::Table(row, _) if row == id => Some(super::spoken(table, schema)),
+                Shape::Table(_, rows) if rows == id => {
+                    Some(format!("{}[]", super::spoken(table, schema)))
+                }
                 Shape::Table(..) | Shape::View(_) | Shape::Index(_) | Shape::Sequence(_) => None,
             })
     })

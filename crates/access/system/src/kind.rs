@@ -1,8 +1,11 @@
 //! The type of a column, as `PostgreSQL` has it.
 
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{Keyword, ValueType};
+use leaph_gql::spelling::write;
 use leaph_gql::type_check::Type;
+use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_sql::catalog::ColumnType;
+use oleaph_gql::Value;
 
 use crate::object::Oid;
 use crate::scalar::Scalar;
@@ -233,6 +236,19 @@ impl Kind {
             Form::One => name.to_owned(),
             Form::Many => format!("_{name}"),
         }
+    }
+
+    /// The moment or the while that `text` says, as is written of it; `None` of
+    /// other types, whose texts are all that is known of them.
+    pub(crate) fn settled(self, text: &str) -> Option<String> {
+        let declared = match (self.form, self.element) {
+            (Form::One, Scalar::TimestampTz) => ValueType::ZonedDateTime {
+                keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+            },
+            (Form::One, Scalar::Interval) => ValueType::Duration,
+            _ => return None,
+        };
+        write(&eval_cast_expr(Value::Text(text.to_owned()), &declared).ok()?)
     }
 
     /// Its name in SQL, without what it says of lengths.

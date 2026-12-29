@@ -46,11 +46,11 @@ use oleaph_wal::Options;
 use super::past::trail::Trail;
 use super::past::{Passed, Trailed};
 use super::picture::Picture;
-use super::sync::{Asked, Holders, Namer, Stash, Supply, Taken, Transfer};
+use super::sync::{Arrivals, Asked, Holders, Lack, Namer, Overdue, Stash, Supply, Taken, Transfer};
 use super::{
-    Applied, Attested, Base, Block, Closing, Config, Core, Event, Given, Handover, Journal, Lane,
-    Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step, Subdag, Wait, Waits,
-    Weight, Words, asks,
+    Applied, Attested, Base, Block, BlockId, Closing, Config, Core, Event, Given, Handover,
+    Journal, Lane, Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step,
+    Subdag, Wait, Waits, Weight, Words, asks,
 };
 use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
@@ -348,6 +348,8 @@ pub struct Member {
     turn: usize,
     /// What it asked each of the others for since its last beat.
     asked: Asked,
+    /// What it lacks, and may find among what came to its node.
+    overdue: Overdue,
     /// What the consensus is to learn of before anything else: of the
     /// ledger it started again with, and of the states written since.
     due: VecDeque<Event>,
@@ -483,6 +485,7 @@ impl Member {
             beaten: None,
             turn: 0,
             asked: Asked::default(),
+            overdue: Overdue::default(),
             due: due.into_iter().collect(),
             transfer: Transfer::default(),
             now: Time::ZERO,
@@ -887,6 +890,7 @@ impl Member {
             }
             Told::Heard(from, Message::Stays(stay)) => self.assured(from, &stay, &mut done)?,
         }
+        self.chase(&mut done);
         Ok(done)
     }
 
@@ -1399,14 +1403,15 @@ impl Member {
         let step = self.core.handle(Event::Start);
         self.journal.keep(&self.core, &step)?;
         self.asked.beat();
-        let next = self.next();
-        let wanted = self.waits.to_ask(&self.core, step.wanted());
-        let again = asks(&step, wanted)
-            .into_iter()
-            .filter_map(|(whom, ask)| Some((whom.or(next)?, ask)));
+        for name in self.waits.to_ask(&self.core, step.wanted()) {
+            self.overdue.note(Lack::Named(name), None);
+        }
+        let again = asks(&step, []).into_iter();
+        let again = again.filter_map(|(whom, ask)| Some((whom?, ask)));
         done.sends.extend(again);
-        let late = self.waits.late(&self.core, now, now.after(self.beat));
-        done.sends.extend(late);
+        for (author, round) in self.waits.late(&self.core, now, now.after(self.beat)) {
+            self.overdue.note(Lack::Made(author, round), Some(author));
+        }
         // Its own blocks may have brought it as far as the state it
         // takes; else it asks again for the parts that did not come.
         let parts = self.transfer.beat(self.handed.0);
@@ -1416,27 +1421,78 @@ impl Member {
         self.send_ahead(step.sealed(), &mut done);
         self.due.extend(applied);
         self.catch_up(&Holders::default(), &mut done)?;
-        done.sends.extend(self.says());
+        done.sends.extend(self.sits());
+        self.overdue.note(Lack::Any, None);
+        self.chase(&mut done);
         Ok(done)
+    }
+
+    /// What its node counts all that others send it with.
+    pub(super) fn arrivals(&self) -> Arc<Arrivals> {
+        self.overdue.arrivals()
+    }
+
+    /// Asks for what it lacks, once that is not among what came to its node
+    /// and waits to be taken in ([`Overdue`]).
+    fn chase(&mut self, done: &mut Done) {
+        let mut asked: BTreeMap<Option<NodeId>, BTreeSet<BlockId>> = BTreeMap::new();
+        for (lack, holder) in self.overdue.due() {
+            match lack {
+                Lack::Any => done.sends.extend(self.to_others(self.holds())),
+                Lack::Made(author, round) => {
+                    let ask = (author, Message::Round(author, round));
+                    let lacks = self.core.absent(round).any(|absent| absent == author);
+                    done.sends.extend(lacks.then_some(ask));
+                }
+                // It came, and waits for others itself.
+                Lack::Named(name) if self.core.knows(name) => {}
+                Lack::Named(name) => {
+                    let _new = asked.entry(holder).or_default().insert(name);
+                }
+            }
+        }
+        for (holder, names) in asked {
+            if let Some(whom) = holder.or_else(|| self.next()) {
+                let asks = self.asked.of(whom, &names);
+                done.sends.extend(iter::repeat(whom).zip(asks));
+            }
+        }
     }
 
     /// What the member tells the others now and then: how far it holds
     /// each member's blocks, to be sent what it missed.
     #[must_use]
     pub fn says(&self) -> Vec<(NodeId, Message)> {
-        let ahead = self.ahead.last();
-        // It asks how the last epoch it knows of ended.
-        let sits = Message::Sits(ahead.unwrap_or(&self.vouchers).epoch());
+        let mut says = self.to_others(self.holds());
+        says.extend(self.sits());
+        says
+    }
+
+    /// How far it holds blocks, if it is to be sent those it lacks.
+    fn holds(&self) -> Option<Message> {
         // One that closed its epoch lacks no block of it, and one that
         // awaits its state, or the word that its committee decides still,
         // takes none.
         let checked = self.staying.is_checked(self.now);
         let blocks = self.closing.is_none() && !self.awaits() && checked;
-        let holds =
-            (blocks && !self.waits.takes_in(&self.core)).then(|| Message::holds(&self.core));
+        (blocks && !self.waits.takes_in(&self.core)).then(|| Message::holds(&self.core))
+    }
+
+    /// Asks how the last epoch it knows of ended, and for the state it
+    /// awaits.
+    fn sits(&self) -> Vec<(NodeId, Message)> {
+        let ahead = self.ahead.last();
+        let sits = Message::Sits(ahead.unwrap_or(&self.vouchers).epoch());
         let awaits = self.awaits() || ahead.is_some();
         let awaits = awaits.then_some(Message::Awaits);
-        let said: Vec<Message> = holds.into_iter().chain(awaits).chain([sits]).collect();
+        self.to_others(awaits.into_iter().chain([sits]))
+    }
+
+    /// Each of `said` to every other member of its committee, and of the
+    /// last it knows of.
+    fn to_others(&self, said: impl IntoIterator<Item = Message>) -> Vec<(NodeId, Message)> {
+        let ahead = self.ahead.last();
+        let said: Vec<Message> = said.into_iter().collect();
         let to = |other: &NodeId| {
             let other = *other;
             said.clone()
@@ -1481,12 +1537,10 @@ impl Member {
             let step = self.core.handle_all(learned);
             self.journal.keep(&self.core, &step)?;
             self.send_ahead(step.laden(), done);
-            let (held, rest) = holders.of(&self.waits.to_ask(&self.core, step.wanted()));
-            let other = rest.first().and_then(|_| self.next());
-            for (holder, names) in held.into_iter().chain(other.zip(Some(rest))) {
-                let asks = self.asked.of(holder, &names);
-                done.sends.extend(iter::repeat(holder).zip(asks));
+            for name in self.waits.to_ask(&self.core, step.wanted()) {
+                self.overdue.note(Lack::Named(name), holders.of(name));
             }
+            self.overdue.found(step.taken());
             events.extend(self.absorb(&step, done)?);
             self.send_ahead(step.sealed(), done);
             events.append(&mut self.due);
