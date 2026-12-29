@@ -89,8 +89,10 @@ impl<K> Recent<K> {
 
     /// Lets the key go whose turn it is.
     fn let_go(&mut self) -> Option<Arc<K>> {
-        // Each that is passed over is unused from then on, so this ends.
-        while let Some(name) = self.turns.pop_front() {
+        // Each that is passed over is unused from then on, so after as many
+        // the first one's turn comes again, and it goes.
+        for _ in 0..=self.turns.len() {
+            let name = self.turns.pop_front()?;
             match self.held.get_mut(&name) {
                 Some(held) if held.since == Since::Used => {
                     held.since = Since::Unused;
