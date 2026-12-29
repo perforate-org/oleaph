@@ -193,6 +193,7 @@ mod handed {
     use crate::fixture::{Tick, caller, certificate, committee, ingress, kept, vouchers};
     use crate::order::Conveyance;
     use crate::order::{Order, SignedIngress};
+    use crate::replica::certified::Claim;
     use crate::replica::feeds::Feeds;
     use crate::replica::terms::{Granted, Peers, Setting, Terms};
     use crate::replica::{Certified, Disallowed, Grounds, Ledger, Settled, Ungrounded};
@@ -323,7 +324,7 @@ mod handed {
         /// The proof of where the handover stands here, as the shard's
         /// committee certifies it.
         fn proof(&self) -> Certified {
-            let proof = self.ledger.prove_txn(conveyance().id()).unwrap();
+            let proof = self.ledger.prove(&Claim::Txn(conveyance().id())).unwrap();
             let by = certificate(&self.ledger, &[1, 2, 3], domain(self.id), self.now);
             Certified::new(proof, by)
         }
