@@ -247,6 +247,44 @@ mod tests {
         assert_eq!(elsewhere, [], "another shard knows");
     }
 
+    #[tokio::test]
+    async fn an_outbox_is_asked_of_the_shard_as_it_stands() {
+        use oleaph_crypto::NodeSecret;
+        use oleaph_net::{Endpoint, Store};
+        use oleaph_raft::{Member, NodeId, Settings};
+        use oleaph_storage::Line;
+
+        let me = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
+        let any = "127.0.0.1:0".parse().unwrap();
+        let endpoint = Endpoint::bind(any, me.secret(), BTreeMap::new()).unwrap();
+        let peer = me.peer(endpoint.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let located = me.at(peer.addr());
+        let settings = Settings::default();
+        let store = Store::open(located, dir.path(), settings, endpoint.transport()).unwrap();
+        let server = endpoint.serve(store.inbox()).unwrap();
+        let members = BTreeMap::from([(NodeId::new(1), peer)]);
+        store.found(members.clone()).unwrap();
+        let replica = store.inbox().replica(ShardId::FIRST).unwrap();
+        let near = server.near(NodeId::new(1));
+        let client = Client::new(near, Wall::default(), members, 1);
+        let post = Post {
+            replica: Arc::clone(&replica),
+            client: Arc::new(client),
+        };
+
+        let mail = MailId::new(Line::new([7; 16]), 1);
+        let asked = [(mail, b"app/shop/a".to_vec())];
+        let mut change = replica.changes();
+        let mut settled = post.settled(&asked).await;
+        while settled.is_err() {
+            change.await.unwrap();
+            change = replica.changes();
+            settled = post.settled(&asked).await;
+        }
+        assert_eq!(settled, Ok(vec![mail]), "it awaits no answer to it");
+    }
+
     #[test]
     fn a_courier_is_told_of_the_mails_once() {
         let (telling, mut told) = watch::channel(Mails::new());
