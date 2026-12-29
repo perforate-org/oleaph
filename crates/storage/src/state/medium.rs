@@ -26,7 +26,8 @@ pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::strata::{
     AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
 };
-use super::{Footprint, Version, Versions};
+pub use self::versions::{Footprint, Versions};
+use super::Version;
 use crate::command::install::AppName;
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::usage::Usage;
@@ -43,6 +44,7 @@ mod leaf;
 mod paged;
 mod strata;
 mod sweeping;
+mod versions;
 
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, History<'a>);
@@ -190,7 +192,7 @@ pub(in crate::state) type Areas = BTreeMap<AppName, u64>;
 /// many bytes.
 fn area(key: &[u8], history: &History<'_>) -> Option<(AppName, u64)> {
     let mut usage = Usage::default();
-    usage.wrote(key, None, history.at(history.newest()));
+    usage.wrote(key, None, history.value());
     let (app, spent) = usage.iter().next()?;
     Some((app.clone(), spent.stored()))
 }
@@ -406,7 +408,7 @@ fn reaching_from<'k, K: Keys + ?Sized>(
 impl Weigh for Versions {
     fn weight(&self, key: &[u8]) -> Weight {
         Weight::new(
-            u64::from(self.at(self.newest()).is_some()),
+            u64::from(self.value().is_some()),
             Footprint::of(key, self).bytes(),
         )
     }
@@ -804,11 +806,12 @@ mod tests {
 
     /// The history of a key that wrote each of `values`, one version each.
     fn history(values: &[Option<usize>]) -> Versions {
-        let entries = (1..).zip(values).map(|(version, value)| {
+        let mut history = Versions::default();
+        for (version, value) in (1..).zip(values) {
             let value = value.map(|len| vec![7; len].into_boxed_slice());
-            (Version::new(version), value)
-        });
-        Versions::holding(entries.collect())
+            history.write(Version::new(version), value);
+        }
+        history
     }
 
     #[test]
