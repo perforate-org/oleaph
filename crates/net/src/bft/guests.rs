@@ -18,10 +18,11 @@ use std::sync::{Arc, Weak};
 use std::thread::available_parallelism;
 use std::time::Duration;
 
-use oleaph_client::{Admitted, Introduction, Reply, Request};
+use oleaph_client::{Admitted, Call, Introduction, Reply, Request};
 use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, VerifyingKey};
 use oleaph_doors::Network;
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_storage::{Abort, Barred};
 use parking_lot::Mutex;
 use quinn::VarInt;
@@ -138,6 +139,7 @@ impl Guests {
     fn visit(self: &Arc<Self>, address: IpAddr) -> Option<Visit> {
         let lot = self.lot(address);
         Some(Visit {
+            network: Network::of(address),
             _each: Arc::clone(&lot.seats).try_acquire_owned().ok()?,
             _seat: Arc::clone(&self.seats).try_acquire_owned().ok()?,
             lot,
@@ -149,6 +151,8 @@ impl Guests {
 /// A guest's stay, and what it may take meanwhile.
 #[derive(Debug)]
 struct Visit {
+    /// Where the guest comes from.
+    network: Option<Network>,
     guests: Arc<Guests>,
     lot: Arc<Lot>,
     _each: OwnedSemaphorePermit,
@@ -173,6 +177,11 @@ impl Room {
 }
 
 impl Visit {
+    /// Puts on record that the guest did `act`.
+    fn count(&self, act: Act) {
+        Senders::here().count(self.network, act);
+    }
+
     /// Room for `bytes`, once there is.
     async fn room(&self, bytes: usize) -> Option<Room> {
         let permits = u32::try_from(bytes).ok()?;
@@ -232,6 +241,7 @@ impl Guest {
         recv: quinn::RecvStream,
         committees: &Replicas,
     ) -> Option<()> {
+        self.visit.count(Act::Request);
         let asked = self.request(recv).await?;
         let reply = self.answer(&asked.bytes, committees).await?;
         drop(asked);
@@ -283,6 +293,7 @@ impl Guest {
                 .ok();
         };
         let chain = self.chain.lock().clone();
+        let submits = matches!(call, Call::Submit(_));
         let reply = match committees.admit(shard, chain.as_deref(), call) {
             Ok((replica, Admitted::Waits(call))) => {
                 drop(turn);
@@ -295,7 +306,13 @@ impl Guest {
                 return encoded;
             }
             Ok(_) => Reply::NoReplica,
-            Err(told) => told,
+            Err(told) => {
+                if submits && matches!(told, Reply::Refused(_)) {
+                    // Its signature is not of whom it says.
+                    self.visit.count(Act::Failure);
+                }
+                told
+            }
         };
         reply.encode().ok()
     }
@@ -303,8 +320,9 @@ impl Guest {
     /// Takes the word of `introduction` for whom the guest speaks for, if it
     /// is of the key it holds.
     fn meet(&self, introduction: Introduction) {
-        if let Some(chain) = introduction.of(&self.key) {
-            *self.chain.lock() = Some(Arc::new(chain));
+        match introduction.of(&self.key) {
+            Some(chain) => *self.chain.lock() = Some(Arc::new(chain)),
+            None => self.visit.count(Act::Failure),
         }
     }
 }
