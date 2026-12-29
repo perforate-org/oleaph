@@ -21,6 +21,8 @@ macro_rules! structure {
 structure!(One, "one");
 structure!(Other, "other");
 
+//= docs/app-data.md#what-an-app-keeps
+//# both lay it out in the same bytes
 /// The layout the JS SDK's tests expect of the same, byte for byte.
 #[test]
 fn a_scope_lies_as_the_js_sdk_lays_it_out() {
@@ -47,12 +49,26 @@ fn a_scope_lies_as_the_js_sdk_lays_it_out() {
         b"\xFE\x01game\0\x01\x01c\0\x01\x12"
     );
     assert_eq!(
+        game.journal::<u8>("j").prefix(),
+        b"\xFE\x01game\0\x01\x01j\0\x01\x14"
+    );
+    assert_eq!(
+        game.queue::<u8>("q").prefix(),
+        b"\xFE\x01game\0\x01\x01q\0\x01\x15"
+    );
+    assert_eq!(
+        game.volume("v").prefix(),
+        b"\xFE\x01game\0\x01\x01v\0\x01\x13"
+    );
+    assert_eq!(
         game.in_plot(&7_u8).prefix(),
         b"\xFF\x07\0\x01\xFE\x01game\0\x01",
         "in the plot that a map of it lies in"
     );
 }
 
+//= docs/app-data.md#a-type-of-your-own
+//# Two types never share a key, whatever they are called.
 #[test]
 fn nothing_shares_a_key_with_another() {
     let game = Scope::named("game");

@@ -82,7 +82,11 @@ fn namespaces() -> Sheet {
 }
 
 fn methods() -> Sheet {
-    let methods = [(Method::Heap, 't'), (Method::Btree, 'i')];
+    let methods = [
+        (Method::Heap, 't'),
+        (Method::Btree, 'i'),
+        (Method::Words, 'i'),
+    ];
     let rows = methods.map(|(method, sort)| {
         [
             ("oid", method.oid().cell()),

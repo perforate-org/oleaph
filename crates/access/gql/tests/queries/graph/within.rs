@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 
 use oleaph_gql::{
-    Answer, Answered, By, Carriers, Catalog, Definition, Draft, Edit, IndexChange, Key, Name,
-    Named, Parsed, Phase, Piece, Refused, Rows, Sharing, TableChange, Text, Undeclared, Unfit,
-    Whereabouts, Written,
+    Answer, Answered, By, Carriers, Catalog, Definition, Draft, Edit, Finds, IndexChange, Key,
+    Name, Named, Parsed, Phase, Piece, Refused, Rows, Sharing, TableChange, Text, Undeclared,
+    Unfit, Whereabouts, Written,
 };
 
 use super::defined::{numbered, occasion, since};
@@ -109,11 +109,12 @@ impl Within<'_> {
                 name,
                 of,
                 by,
-                sharing,
+                beside,
+                finds,
                 ..
             }) => {
-                let (of, by) = numbered(&self.catalog, &of, &by);
-                self.index(&name, (of, &by), sharing)
+                let (of, by) = numbered(&self.catalog, &of, (&by, &beside));
+                self.index(&name, (of, &by), finds)
             }
             TableChange::Show(name, view, instead) => {
                 self.catalog = self.catalog.show(&name, &view, instead)?;
@@ -180,9 +181,9 @@ impl Within<'_> {
         &mut self,
         name: &Name,
         (of, by): (Carriers, &By),
-        sharing: Sharing,
+        finds: impl Into<Finds>,
     ) -> Result<(), Failed> {
-        let (catalog, id) = self.catalog.index(name, (of, by.clone()), sharing)?;
+        let (catalog, id) = self.catalog.index(name, (of, by.clone()), finds)?;
         self.catalog = catalog;
         self.fill(of, id)
     }

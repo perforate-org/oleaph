@@ -49,6 +49,8 @@ async fn counted(queries: &Queries<'_, Cluster>, reader: Option<u8>, text: Text)
     answer.rows()[0].clone()
 }
 
+//= docs/queries.md#permissions
+//# What someone may not see is answered as if it did not exist
 #[test]
 fn one_is_answered_as_if_there_were_what_they_may_see() {
     SimRuntime::with_seed(61).block_on(async {
@@ -192,6 +194,13 @@ fn each_is_told_of_what_is_their_own() {
     });
 }
 
+//= docs/tables.md#views
+//# To whoever may not see one of the tables or columns that it reads, the
+//# view itself is not there.
+//= docs/tables.md#comments
+//# show it to those who may see what it is on
+//= docs/postgresql.md#say-who-may-connect
+//# Hidden tables and columns are missing from `pg_catalog` too.
 #[test]
 fn the_system_tells_of_the_tables_that_one_may_see() {
     SimRuntime::with_seed(68).block_on(async {
@@ -266,6 +275,10 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
     });
 }
 
+//= docs/queries.md#seeing-what-is-granted
+//# A sequence is listed only to those who see the column that it belongs to,
+//# and `has_sequence_privilege(…, 'USAGE')` says whether they may take its
+//# numbers.
 #[test]
 fn the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers() {
     SimRuntime::with_seed(71).block_on(async {
@@ -592,6 +605,9 @@ async fn listen(queries: &Queries<'_, Cluster>, told: &mut BTreeMap<String, u32>
     }
 }
 
+//= docs/queries.md#permissions
+//# A query that starts after a `REVOKE` returned answers under the new
+//# permissions
 #[test]
 fn nobody_reads_a_secret_that_was_written_once_they_may_not() {
     for seed in 63..67 {

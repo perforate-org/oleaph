@@ -132,6 +132,14 @@ impl Reader {
         self.arrived.len().saturating_sub(self.taken)
     }
 
+    /// How many bytes it holds of requests that are not whole: what arrived
+    /// of them, and what their arguments cost beside.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        let array = self.array.as_ref().map_or(0, Array::held);
+        array.saturating_add(self.unread())
+    }
+
     /// Whether a request began to arrive that is not whole.
     #[must_use]
     pub const fn is_amid(&self) -> bool {
@@ -229,6 +237,13 @@ impl Array {
             room: MAX_REQUEST,
             bulk: None,
         })
+    }
+
+    /// What it holds of [`MAX_REQUEST`], without an argument of which only
+    /// the header came.
+    fn held(&self) -> usize {
+        let announced = MAX_REQUEST.saturating_sub(self.room);
+        announced.saturating_sub(self.bulk.unwrap_or(0))
     }
 
     /// The length of the bulk string that `header` starts, for which it has
@@ -377,9 +392,7 @@ fn closed(word: Vec<u8>, rest: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{
-        ARG, KEPT, MAX_ARGS, MAX_LINE, MAX_REQUEST, Malformed, Reader, Request, number, words,
-    };
+    use super::{ARG, KEPT, MAX_ARGS, MAX_LINE, Malformed, Reader, Request, number, words};
 
     fn args(words: &[&str]) -> Vec<Vec<u8>> {
         words.iter().map(|word| word.as_bytes().to_vec()).collect()
@@ -449,9 +462,11 @@ mod tests {
         assert_eq!(read(most.as_bytes()), Ok(None), "waits for them");
     }
 
+    //= docs/redis.md#what-differs-from-redis
+    //# A request holds at most 64 MiB in all
     #[test]
     fn a_request_past_the_limit_is_refused_before_it_arrives() {
-        let most = MAX_REQUEST - ARG;
+        let most = 64 * 1024 * 1024 - ARG;
         let one = |length: usize| read(format!("*1\r\n${length}\r\n").as_bytes());
         assert_eq!(one(most), Ok(None), "waits for it");
         assert_eq!(one(most + 1), Err(Malformed::LongRequest), "alone");
@@ -479,6 +494,7 @@ mod tests {
         reader.push(b"*2\r\n$3\r\nGET\r\n$4\r\nke");
         assert_eq!(reader.read(), Ok(None), "not whole");
         assert_eq!(reader.unread(), 2, "but the end of it is read");
+        assert_eq!(reader.held(), 2 * ARG + "GET".len() + "ke".len());
         assert!(reader.is_amid());
         reader.push(b"ys\r\nPI");
         let get = Request::new(args(&["GET", "keys"]));
@@ -493,6 +509,7 @@ mod tests {
         reader.push(b"$1\r\na\r\n");
         assert!(reader.read().unwrap().is_some());
         assert!(!reader.is_amid(), "nothing else");
+        assert_eq!(reader.held(), 0);
     }
 
     #[test]

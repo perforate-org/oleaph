@@ -66,12 +66,15 @@ use crate::shown::overview::{Desk, Doors, Protocol, View};
 use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
-use oleaph_join::secret;
+use oleaph_join::secret::SecretFile;
+use oleaph_words::Words;
 
 /// The folder of a node's own where its BFT replicas keep theirs.
 const REPLICAS: &str = "bft";
 /// Where in its directory a node saves its search indexes.
 const INDEXES: &str = "index";
+/// Where in its directory a node saves its indexes of the words of texts.
+const WORDS: &str = "words";
 /// Where in its directory a node keeps the pages its apps drew.
 const PAGES: &str = "pages";
 /// Where it keeps the certificates that it has made.
@@ -102,17 +105,23 @@ pub enum NodeError {
     Unsent(#[from] oleaph_publish::Unsent),
     /// The project's settings do not say how to deploy an app.
     #[error(transparent)]
-    Unsettled(#[from] args::installation::Unsettled),
+    Unsettled(#[from] args::project::Unsettled),
     /// No repository was linked to an app.
     #[error(transparent)]
     Unlinked(#[from] client::installing::linking::Unlinked),
     /// The jobs of a repository cannot be told how to deploy an app.
     #[error(transparent)]
     Pipeless(#[from] oleaph_link::Unlinked),
+    /// The checkout does not tell what a machine built.
+    #[error(transparent)]
+    Untraced(#[from] client::installing::checkout::Untraced),
+    /// What a Radicle node's CI broker told of was not put in place.
+    #[error(transparent)]
+    Unfollowed(#[from] client::installing::radicle::Unfollowed),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
-         services give one in OLEAPH_TOKEN"
+         services give one in OLEAPH_TOKEN. A machine with a key of its own names it with --key"
     )]
     Passless,
     /// The meta shard was not reached, or failed.
@@ -241,7 +250,7 @@ pub enum NodeError {
 ///
 /// When the secret cannot be read or written.
 pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
-    let (secret, _) = secret::load_or_create(dir)?;
+    let (secret, _) = SecretFile::of_node(dir).load_or_create()?;
     Ok(secret.public_key(purpose))
 }
 
@@ -263,7 +272,7 @@ pub fn vote(dir: &Path, seating: Seating) -> io::Result<VerifyingKey> {
 ///
 /// When the secret cannot be read or written.
 pub fn operator_key(path: &Path) -> io::Result<DualKey> {
-    let (secret, _) = secret::operator(path)?;
+    let (secret, _) = SecretFile::of_operator(path).load_or_create()?;
     Ok(secret.public())
 }
 
@@ -275,18 +284,18 @@ pub fn operator_key(path: &Path) -> io::Result<DualKey> {
 ///
 /// When the secret cannot be read.
 pub fn operator_sign(path: &Path, statement: &[u8]) -> io::Result<String> {
-    let secret = secret::existing_operator(path)?;
+    let secret = SecretFile::of_operator(path).load()?;
     Ok(format!("signature {}", secret.sign(statement)))
 }
 
-/// The principal the node in `dir` signs BFT ingress as, creating its
+/// The principal of the key for `purpose` of the node in `dir`, creating its
 /// secret if there is none.
 ///
 /// # Errors
 ///
 /// When the secret cannot be read or written.
-pub fn caller(dir: &Path) -> io::Result<Principal> {
-    key(dir, KeyPurpose::Caller).map(|key| Principal::of(&key))
+pub fn principal(dir: &Path, purpose: KeyPurpose) -> io::Result<Principal> {
+    key(dir, purpose).map(|key| Principal::of(&key))
 }
 
 /// Tells the console the node is ready, and where it serves its
@@ -482,10 +491,13 @@ async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, 
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
     // A node that serves no clients itself opens many files all the same.
     let _files = oleaph_doors::widen();
+    if let Some(most) = settings.unanswered() {
+        oleaph_doors::allow_unanswered(most);
+    }
     if let Some(most) = settings.connections_each() {
         oleaph_doors::allow_each(most);
     }
-    let (secret, _) = secret::load_or_create(settings.dir())?;
+    let (secret, _) = SecretFile::of_node(settings.dir()).load_or_create()?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
         store,
@@ -562,7 +574,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut placing = space::Placing::default();
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES));
+    let words = Words::new(settings.dir().join(WORDS));
+    server.score_with(words.clone());
+    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES), words);
     let indexes = match reader(&settings)? {
         Some(reader) => indexes.read_by(reader),
         None => indexes,
@@ -897,6 +911,11 @@ impl Serving {
     /// Has `indexes` answer the searches clients ask of this node.
     fn search_with(&self, indexes: &index::Indexes) {
         self.server.search_with(Arc::new(indexes.clone()));
+    }
+
+    /// Has `words` tell clients how well texts go with words.
+    fn score_with(&self, words: Words) {
+        self.server.score_with(Arc::new(words));
     }
 
     /// Has `router` route the questions clients ask of this node.

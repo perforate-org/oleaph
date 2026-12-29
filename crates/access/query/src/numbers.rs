@@ -19,7 +19,7 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Basis, Direct, Error, Shards, Tries};
 use oleaph_gql::{
     Aftermath, Catalog, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Recalled,
-    RecordOf, Resume, Sequence, Stretch, Uuids,
+    RecordOf, Resume, Scored, Scoring, Sequence, Stretch, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::SpaceId;
@@ -426,6 +426,10 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
         self.basis.paged(pages).await
+    }
+
+    async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Error> {
+        self.basis.scored(scorings).await
     }
 
     async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Counted<Vec<i64>>, Error> {

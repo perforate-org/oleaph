@@ -36,7 +36,7 @@ fn settled(ledger: &mut Ledger, nonce: u8, commands: Vec<Command>) -> Vec<Settle
 }
 
 /// What a call that `who` made, applied at `at`, came to.
-fn told(who: Caller, at: u64) -> Settled {
+fn told(who: &Caller, at: u64) -> Settled {
     Settled::Applied(Applied::Data(Outcome::Called {
         at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(format!("{who:?}").into_bytes()),
@@ -47,10 +47,13 @@ fn told(who: Caller, at: u64) -> Settled {
 fn a_call_is_its_sender_s_or_no_one_s_and_writes_as_the_app() {
     let mut ledger = installed();
     let own = Caller::Principal(me());
-    let calls = vec![Command::Call(burning(1).by(own)), Command::Call(burning(1))];
+    let calls = vec![
+        Command::Call(burning(1).by(own.clone())),
+        Command::Call(burning(1)),
+    ];
     let mut another = ledger.clone();
     let ended = settled(&mut ledger, 1, calls.clone());
-    assert_eq!(ended, [told(own, 2), told(Caller::Anonymous, 3)]);
+    assert_eq!(ended, [told(&own, 2), told(&Caller::Anonymous, 3)]);
     let _ended = settled(&mut another, 1, calls);
     assert_eq!(another, ledger, "every member's");
     let written = ledger.kv().get(b"app/shop/n").unwrap();
@@ -85,6 +88,9 @@ fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
     assert_eq!(ledger.kv().version(), version, "nothing ran");
 }
 
+//= docs/apps.md#limits
+//# A `bft` shard burns at most 1 billion a height on calls that may write;
+//# the rest wait for the next height.
 #[test]
 fn a_height_runs_calls_until_they_burned_its_fuel() {
     let mut ledger = installed();
@@ -98,11 +104,11 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
     let crowded = Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Crowded)));
     let ticked = Settled::Applied(Applied::Data(Outcome::Committed(Version::new(4))));
     let anyone = Caller::Anonymous;
-    assert_eq!(ended, [told(anyone, 2), told(anyone, 3), crowded, ticked]);
+    assert_eq!(ended, [told(&anyone, 2), told(&anyone, 3), crowded, ticked]);
     assert_eq!(ledger.burned(), HEIGHT_FUEL);
     let next = settled(&mut ledger, 9, vec![Command::Call(burning(0))]);
     assert_eq!(ledger.burned(), TOLD);
-    assert_eq!(next, [told(anyone, 5)], "the next height has its own");
+    assert_eq!(next, [told(&anyone, 5)], "the next height has its own");
 }
 
 /// The first phase of `call` on the ledger, its only shard, which it runs on
@@ -126,7 +132,7 @@ fn a_call_across_shards_is_its_sender_s_or_no_one_s_too() {
         (Caller::Principal(other), false),
         (Caller::Shard, false),
     ] {
-        let command = ahead(burning(1).by(caller));
+        let command = ahead(burning(1).by(caller.clone()));
         let ended = settled(&mut installed(), 1, vec![command]).remove(0);
         let prepared = matches!(ended, Settled::Applied(Applied::Data(Outcome::Prepared(_))));
         assert_eq!(prepared, taken, "{caller:?}: {ended:?}");
@@ -178,6 +184,9 @@ fn a_signed_request_is_taken_once_across_shards_too() {
     );
 }
 
+//= docs/apps.md#limits
+//# A `bft` shard burns at most 1 billion a height on calls that may write; the
+//# rest wait for the next height.
 #[test]
 fn a_call_across_shards_burns_its_height_s_fuel() {
     let mut ledger = installed();
@@ -191,6 +200,11 @@ fn a_call_across_shards_burns_its_height_s_fuel() {
     assert_eq!(ended.get(1..), Some([crowded.clone(), crowded].as_slice()));
 }
 
+//= docs/apps.md#limits
+//# A `bft` shard burns at most 1 billion a height on calls that may write; the
+//# rest wait for the next height.
+//= docs/apps.md#limits
+//# There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB.
 #[test]
 fn a_controller_lets_no_call_burn_more_than_a_height() {
     let mut ledger = installed();
@@ -198,7 +212,7 @@ fn a_controller_lets_no_call_burn_more_than_a_height() {
     let ended = settled(
         &mut ledger,
         1,
-        vec![fuel(HEIGHT_FUEL), fuel(HEIGHT_FUEL + 1)],
+        vec![fuel(1_000_000_000), fuel(1_000_000_001)],
     );
     assert!(
         matches!(
@@ -209,6 +223,8 @@ fn a_controller_lets_no_call_burn_more_than_a_height() {
     );
 }
 
+//= docs/apps.md#limits
+//# There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB.
 #[test]
 fn a_controller_lets_no_request_be_larger_than_an_order_holds() {
     let mut ledger = installed();
@@ -256,6 +272,13 @@ fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
         burned.holds_back(&Command::Call(burning(0))),
         "ten MiB fill it"
     );
+    let app = Command::Install(Install::App {
+        app: shop(),
+        body: Vec::new(),
+    });
+    assert!(burned.holds_back(&app), "a setup is a call");
+    let removal = Command::Install(Install::Removal(shop()));
+    assert!(!burned.holds_back(&removal));
 }
 
 /// The call that the client of `seed` signed a request of `method` for, to
@@ -284,16 +307,19 @@ fn requested_until(until: u64, face: Face, (seed, method, fuel): (u64, &str, u64
     oleaph_web::proven(request, b"", ("games", &shop().into()), face).unwrap()
 }
 
+//= docs/apps.md#who-calls
+//# Every member checks the signature and derives the call from the request, so
+//# the node in between can change neither the caller nor what was asked.
 #[test]
 fn a_call_is_whose_signed_request_it_carries_whoever_hands_it_over() {
     let mut ledger = installed().named("games");
     let theirs = Caller::Principal(Principal::of(&client(5).verifying_key()));
     let call = Command::Call(requested(5, "POST", 1));
     let ended = settled(&mut ledger, 1, vec![call.clone()]);
-    assert_eq!(ended, [told(theirs, 2)]);
+    assert_eq!(ended, [told(&theirs, 2)]);
     // Handed over again, by whoever saw it, it runs no more.
     let version = ledger.kv().version();
-    assert_eq!(settled(&mut ledger, 2, vec![call]), [told(theirs, 2)]);
+    assert_eq!(settled(&mut ledger, 2, vec![call]), [told(&theirs, 2)]);
     assert_eq!(ledger.kv().version(), version, "nothing ran");
 
     let read = requested(5, "GET", 1);
@@ -335,7 +361,7 @@ fn only_its_owner_speaks_on_a_websocket_whoever_hands_it_over() {
 #[test]
 fn a_request_for_another_call_or_space_proves_nothing() {
     let other = Caller::Principal(Principal::of(&client(6).verifying_key()));
-    let changed = || requested(5, "GET", 1).by(other);
+    let changed = || requested(5, "GET", 1).by(other.clone());
     let claimed = || vec![Command::Call(changed()), ahead(changed())];
     let refused = |ledger: &mut Ledger, commands: Vec<Command>, why: &str| {
         for ended in settled(ledger, 1, commands) {

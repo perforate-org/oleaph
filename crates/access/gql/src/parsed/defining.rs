@@ -404,7 +404,7 @@ impl Piece<'_> {
             }
             SchemaChange::DropIndex(drop) => Ok(TableChange::Index(IndexChange::Drop {
                 name: self.named(drop)?,
-                sharing: None,
+                finds: None,
                 otherwise: missing(drop.missing()),
             })),
             SchemaChange::CreateSequence(create) => sequences::made(create, catalog),

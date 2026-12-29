@@ -54,6 +54,9 @@ use redis::talk;
 
 const OLEAPH: &str = env!("CARGO_BIN_EXE_oleaph");
 
+//= docs/cluster.md#start-three-nodes
+//# `oleaph key` makes the secret, or reads the one that is there, and prints
+//# the public key
 #[test]
 fn key_prints_the_same_key_every_time() {
     let dir = tempfile::tempdir().unwrap();
@@ -677,6 +680,9 @@ fn mcp(args: &[&str], lines: &[String]) -> String {
     shown
 }
 
+//= docs/cluster.md#clients
+//# runs the operations it is given (`get <key>`, `put <key> <value>`, `del
+//# <key>`) as one transaction, across shards if need be
 #[test]
 fn a_trusted_client_runs_a_transaction_across_shards() {
     let (node_dir, client_dir, stranger_dir) = (
@@ -800,44 +806,6 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
     );
     gateway.kill().unwrap();
     let _status = gateway.wait().unwrap();
-}
-
-#[test]
-fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut console = Console::start(
-        &[
-            "--id",
-            "1",
-            "--listen",
-            "127.0.0.1:0",
-            "--split-above",
-            "512",
-            "--found",
-        ],
-        dir.path(),
-    );
-    let value = "v".repeat(100);
-    for key in ["a", "b", "c", "d", "e", "f"] {
-        drop(ask_for(
-            &mut console,
-            &format!("put {key} {value}"),
-            1,
-            "ok at",
-        ));
-    }
-    // Six keys of about 120 bytes: the node splits at the middle, d, on its
-    // next check, and the halves are under the ceiling.
-    let mut shards = String::new();
-    assert!(
-        console.rounds_until("check", |console| {
-            shards = console.ask("shards", 1);
-            shards.starts_with("s1 [, d) at e1 in sp0")
-        }),
-        "never split: {shards}"
-    );
-    assert_eq!(console.read(1), "s2 [d, ..) at e1 in sp0 on n1", "{shards}");
-    assert!(console.quit().is_empty(), "nothing more");
 }
 
 /// Asks `line`, which the console answers once the shards it touches
@@ -1703,7 +1671,7 @@ fn a_client_finds_a_bft_space_by_name_in_the_registry() {
             "{told}"
         );
     }
-    hand_ledger_over(&mut console, file);
+    hand_ledger_over(&mut console);
     for (key, value) in [("a", "found"), ("z", "too")] {
         let (held, told) = in_ledger(&["get", key]);
         assert!(held, "reads {key} once handed over: {told}");

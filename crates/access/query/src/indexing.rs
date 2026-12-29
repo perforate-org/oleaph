@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use oleaph_gql::{
-    By, Carriers, Catalog, IndexChange, IndexId, Labeled, Name, Named, Otherwise, Phase, Refused,
-    Sharing, Unfit, Unindexed, Unsorted, Wanted,
+    By, Carriers, Catalog, Finds, IndexChange, IndexId, Labeled, Name, Named, Otherwise, Phase,
+    Refused, Sharing, Unfit, Unindexed, Unsorted, Wanted,
 };
 
 use crate::catalogs::Error;
@@ -21,8 +21,9 @@ pub(crate) struct Indexing<L> {
     site: L,
 }
 
-/// What an index is to be of: what carries a label, by some properties.
-type Of<'n> = (&'n Labeled, &'n [Wanted]);
+/// What an index is to be of: what carries a label, by some properties and with
+/// some besides.
+type Of<'n> = (&'n Labeled, &'n [Wanted], &'n [Name]);
 
 impl<L: Site> Indexing<L> {
     /// Those of `site`.
@@ -51,14 +52,15 @@ impl<L: Site> Indexing<L> {
                 name,
                 of,
                 by,
-                sharing,
+                beside,
+                finds,
                 otherwise,
-            } => (self.make(name, (of, by), *sharing).await, otherwise),
+            } => (self.make(name, (of, by, beside), *finds).await, otherwise),
             IndexChange::Drop {
                 name,
-                sharing,
+                finds,
                 otherwise,
-            } => (self.drop(name, *sharing).await, otherwise),
+            } => (self.drop(name, *finds).await, otherwise),
         };
         match (done, otherwise) {
             (
@@ -71,8 +73,8 @@ impl<L: Site> Indexing<L> {
         }
     }
 
-    /// Makes an index `name` of what `of` says by `wanted`. It holds all of
-    /// that once this is done.
+    /// Makes an index `name` of what `of` says by `wanted`, with what is `beside`.
+    /// It holds all of that once this is done.
     ///
     /// # Errors
     ///
@@ -81,24 +83,30 @@ impl<L: Site> Indexing<L> {
     async fn make(
         &mut self,
         name: &Name,
-        (of, wanted): Of<'_>,
-        sharing: Sharing,
+        (of, wanted, beside): Of<'_>,
+        finds: Finds,
     ) -> Result<(), Unanswered> {
         let properties = wanted
             .iter()
             .map(|one| Named::Property(one.property.clone()));
-        let names: Vec<_> = std::iter::once(of.named()).chain(properties).collect();
+        let others = beside.iter().cloned().map(Named::Property);
+        let names = std::iter::once(of.named()).chain(properties);
+        let names: Vec<_> = names.chain(others).collect();
         let learnt = self
             .site
             .change(|held: &Catalog| held.learn(&names))
             .await?;
         let by: Option<Vec<_>> = wanted.iter().map(|one| one.sorted(&learnt)).collect();
-        let (Some(carriers), Some(by)) = (of.carriers(&learnt), by) else {
+        let beside = beside.iter().map(|one| learnt.property(one));
+        let beside: Option<Vec<_>> = beside.collect();
+        let (Some(carriers), Some(by), Some(beside)) = (of.carriers(&learnt), by, beside) else {
             return Err(Unindexed::Unknown(name.clone()).into());
         };
         let refuse = |error: Unsorted| Unfit::Refused(Refused::Unsupported(error.to_string()));
-        let by = By::new(by).map_err(refuse)?;
-        self.begin(name, (carriers, &by), sharing).await
+        let by = By::new(by)
+            .and_then(|by| by.keeping(beside))
+            .map_err(refuse)?;
+        self.begin(name, (carriers, &by), finds).await
     }
 
     /// Has only one of what carries a label have the same under some
@@ -116,7 +124,7 @@ impl<L: Site> Indexing<L> {
         if catalog.is_unique(by.0, by.1) {
             return Ok(());
         }
-        self.begin(name, by, Sharing::One).await
+        self.begin(name, by, Sharing::One.into()).await
     }
 
     /// As [`Self::make`], of `carriers`.
@@ -124,14 +132,14 @@ impl<L: Site> Indexing<L> {
         &mut self,
         name: &Name,
         (carriers, by): (Carriers, &By),
-        sharing: Sharing,
+        finds: Finds,
     ) -> Result<(), Unanswered> {
         let begin = |catalog: &Catalog| {
-            let (begun, _) = catalog.index(name, (carriers, by.clone()), sharing)?;
+            let (begun, _) = catalog.index(name, (carriers, by.clone()), finds)?;
             Ok::<_, Unindexed>(begun)
         };
         let catalog = self.site.change(begin).await?;
-        let id = called(&catalog, name, Some(sharing))?;
+        let id = called(&catalog, name, Some(finds))?;
         if catalog.building(id)?.is_none() {
             // It was there without a name.
             return Ok(());
@@ -153,9 +161,9 @@ impl<L: Site> Indexing<L> {
     /// [`Unanswered`]: with [`Unindexed::Unknown`] when there is none, and
     /// with [`Undeclared::Kept`](oleaph_gql::Undeclared::Kept) when a table
     /// needs it.
-    async fn drop(&mut self, name: &Name, sharing: Option<Sharing>) -> Result<(), Unanswered> {
+    async fn drop(&mut self, name: &Name, finds: Option<Finds>) -> Result<(), Unanswered> {
         let catalog = self.site.read().await?;
-        let id = called(&catalog, name, sharing)?;
+        let id = called(&catalog, name, finds)?;
         catalog.is_free(id)?;
         let release = |latest: &Catalog| match latest.release(id) {
             Err(Unindexed::Missing(_)) => Ok(latest.clone()),
@@ -223,7 +231,7 @@ impl<L: Site> Indexing<L> {
 }
 
 /// The index of `catalog` called `name`.
-fn called(catalog: &Catalog, name: &Name, sharing: Option<Sharing>) -> Result<IndexId, Unindexed> {
-    let id = catalog.index_called(name, sharing);
+fn called(catalog: &Catalog, name: &Name, finds: Option<Finds>) -> Result<IndexId, Unindexed> {
+    let id = catalog.index_called(name, finds);
     id.ok_or_else(|| Unindexed::Unknown(name.clone()))
 }
