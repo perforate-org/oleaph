@@ -7,9 +7,10 @@
 
 use oleaph_data::{Format, Formats};
 
+use crate::command::app::AppName;
 use crate::command::body::Digest;
 use crate::command::call::Language;
-use crate::command::install::{AppName, Install};
+use crate::command::install::{Debut, Install};
 use crate::command::kept::running::{Body, Uncatalogued, formats};
 use crate::command::kept::{Procedures, modules};
 use crate::outcome::Abort;
@@ -43,15 +44,17 @@ fn formats_in(procedures: &Procedures, (digest, bytes): (Digest, &[u8])) -> Resu
 /// # Errors
 ///
 /// [`Abort::Outdated`] when that version does not read all that the app
-/// may keep here, and why its formats cannot be told.
+/// may keep here, [`Abort::Parting`] when it cannot write the format of now and
+/// `install` does not say that the app is to leave that, and why its formats
+/// cannot be told.
 pub(super) fn turning(
     procedures: &Procedures,
     install: &Install,
 ) -> Result<Option<(AppName, Format)>, Abort> {
-    let (app, next) = if let Install::App { app, body } | Install::Trial { app, body } = install {
-        (app, Next::Comes(body))
+    let (app, next, debut) = if let Some((app, body, debut)) = install.version() {
+        (app, Next::Comes(body), debut)
     } else if let Install::Switch { app, digest } = install {
-        (app, Next::Kept(*digest))
+        (app, Next::Kept(*digest), Debut::Live)
     } else {
         return Ok(None);
     };
@@ -74,8 +77,13 @@ pub(super) fn turning(
     if !reads {
         return Err(Abort::Outdated(writing));
     }
-    let is_live = !matches!(install, Install::Trial { .. });
-    Ok((is_live && !next.writes(writing)).then(|| (app.clone(), next.newest())))
+    if !debut.is_live() || next.writes(writing) {
+        return Ok(None);
+    }
+    if !debut.leaves(writing) {
+        return Err(Abort::Parting(writing));
+    }
+    Ok(Some((app.clone(), next.newest())))
 }
 
 /// The format that `app` goes on to with its version of the digest `with`:

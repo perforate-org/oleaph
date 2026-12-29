@@ -17,7 +17,7 @@ use oleaph_link::Roll;
 use oleaph_meta::{Assurance, Enrolling, Outside, Progress, Publishers, SpaceName, stand_in};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
-use oleaph_publish::Pass;
+use oleaph_publish::{Pass, Spread};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, AppName, Config, Debut, Digest, Edition, Editions, Install};
 
@@ -74,16 +74,13 @@ impl<'a> Joined<'a> {
     /// Has it install `install`, and says so: each shard of a BFT one is told,
     /// and the meta shard of a CFT one records it.
     async fn install(&self, install: Install) -> Result<String, NodeError> {
-        if let Install::App { body, .. } | Install::Trial { body, .. } = &install {
+        if let Some((_, body, _)) = install.version() {
             // Its members compile it, and say whether it runs.
             crate::weigh_app(body)?;
         }
         let named = naming(&install, "");
-        let begun = if let Install::App { app, .. } = &install {
-            Some(app.clone())
-        } else {
-            None
-        };
+        let given = install.version().filter(|(_, _, debut)| debut.is_live());
+        let begun = given.map(|(app, _, _)| app.clone());
         if self.client.assurance(self.id) == Some(Assurance::Cft) {
             let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
             let recorded = Outside::new(&nodes, &ask)
@@ -276,13 +273,14 @@ where
             return Err(Untold::Uninstalled(app.clone()).into());
         }
         Going::Tried => (Debut::Trial, None),
-        Going::Gradually(plan) => {
+        Going::Live(Spread::Gradually(plan)) => {
             joined.is_gradual()?;
             // The first version has none before it that the others could get.
             let plan = before.is_some().then_some(plan);
             (plan.map_or(Debut::Live, |_| Debut::Trial), plan)
         }
-        Going::AtOnce => (Debut::Live, None),
+        Going::Live(Spread::Leaving(format)) => (Debut::Leaving(*format), None),
+        Going::Live(Spread::AtOnce | _) => (Debut::Live, None),
     };
     let bucket = built.bucket(joined.catalog()).await?;
     let to = Here {
@@ -377,7 +375,7 @@ fn said(deployed: &Deployed, came: &str) -> String {
 fn came(deployed: &Deployed, (app, debut): (&AppName, Debut), name: &SpaceName) -> String {
     let edition = deployed.edition;
     match debut {
-        Debut::Live => {
+        Debut::Live | Debut::Leaving(_) => {
             let within = KEPT_EVERY.as_secs();
             format!("ok: {name}'s shards run version {edition} of {app} within {within}s")
         }
@@ -447,10 +445,7 @@ impl Destination for Here<'_> {
             let _said = self.joined.install(telling).await?;
         }
         let (app, body) = (version.app.clone(), version.body);
-        let install = match version.debut {
-            Debut::Live => Install::App { app, body },
-            Debut::Trial => Install::Trial { app, body },
-        };
+        let install = Install::of((app, body), version.debut);
         let _said = self.joined.install(install).await?;
         let before = self.before.clone();
         let mut kept = before.unwrap_or_else(|| Editions::new(digest));

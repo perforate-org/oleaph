@@ -29,7 +29,7 @@ fn version(dir: &std::path::Path, name: &str, (from, to): (&str, &str)) -> Strin
 
 /// The guest as it was before its data changed its format, which it does not
 /// say then.
-pub(super) fn unchanged(dir: &std::path::Path) -> String {
+pub(crate) fn unchanged(dir: &std::path::Path) -> String {
     let without = ("oleaph:migrations", "oleaph:unspecific");
     version(dir, "old.wasm", without)
 }
@@ -130,7 +130,8 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
     let twice = http(addr, "POST", "/default/shop/wait-twice?arg=ann", "");
     assert!(twice.ends_with("\r\n\r\n3000 6000"), "{twice}");
 
-    // Another version goes on, once the order is of something.
+    // Another version goes on, though it says that it leaves the format, once
+    // the order is of something.
     let tea = set(&order, "tea");
     assert!(tea.ends_with("\r\n\r\ntea"), "{tea}");
     let new = version(
@@ -140,7 +141,7 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
     );
     drop(ask_for(
         &mut console,
-        &format!("install default shop {new}"),
+        &format!("install default shop {new} leaving 4"),
         1,
         started,
     ));
@@ -217,7 +218,8 @@ fn a_committee_changes_the_data_of_an_app_as_its_controller_says() {
         "new.wasm",
         ("an order of nothing", "an order of no tea."),
     );
-    installs(&new);
+    let (done, said) = apps(&["install", "shop", &new, "leaving", "1"]);
+    assert!(done, "{said}");
     until("s40 done");
     goes_back("\r\n\r\n6");
     assert!(console.quit().is_empty(), "nothing more");

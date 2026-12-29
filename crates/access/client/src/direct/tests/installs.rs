@@ -555,8 +555,9 @@ fn having(left: &[Left], replies: Vec<Reply>) -> Scripted {
 fn a_version_goes_on_to_its_format_once_every_shard_runs_it() {
     let (app, body) = (crate::fixture::shop(), b"body".to_vec());
     let digest = Digest::component(&body);
-    let install = Install::App { app, body };
-    let debuts = |left: &[Left], replies: Vec<Reply>| {
+    let version = (app, body);
+    let coming = |by, left: &[Left], replies: Vec<Reply>| {
+        let install = Install::of(version.clone(), by);
         let shards = having(left, replies);
         let (ended, told) = installing(&shards, &install);
         let debuts = told.into_iter().filter_map(|(shard, step)| match step {
@@ -565,6 +566,7 @@ fn a_version_goes_on_to_its_format_once_every_shard_runs_it() {
         });
         (ended, debuts.collect::<Vec<_>>(), of_data(&shards, digest))
     };
+    let debuts = |left: &[Left], replies| coming(Debut::Live, left, replies);
     let on = |debut| [(1, debut), (2, debut)];
     let goes_on = ["k1", "k2", "f1", "f2"].map(str::to_owned).to_vec();
     let told = vec![applied(); 12];
@@ -577,6 +579,12 @@ fn a_version_goes_on_to_its_format_once_every_shard_runs_it() {
         debuts(&[Left::Nothing], told.clone()),
         (Ok(()), on(Debut::Live).to_vec(), goes_on.clone()),
         "the next"
+    );
+    let leaving = Debut::Leaving(Format::FIRST);
+    assert_eq!(
+        coming(leaving, &[Left::Nothing], told.clone()),
+        (Ok(()), on(leaving).to_vec(), goes_on.clone()),
+        "with no way back"
     );
     // One shard alone may have some left that the version does not read.
     let tried = [on(Debut::Trial), on(Debut::Live)].concat();

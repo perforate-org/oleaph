@@ -23,7 +23,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::{Handing, put_each, read_each};
 use crate::across::Deadline;
-use crate::command::install::AppName;
+use crate::command::app::AppName;
 use crate::error::{Error, Result};
 use crate::outcome::Interpreted;
 use crate::version::Version;

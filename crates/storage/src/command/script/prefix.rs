@@ -120,6 +120,7 @@ impl Prefix {
             | Abort::Held { .. }
             | Abort::Unreadable(_)
             | Abort::Outdated(_)
+            | Abort::Parting(_)
             | Abort::Unlisted(_)
             | Abort::Unfounded(_)
             | Abort::Withheld

@@ -39,8 +39,8 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{
-    Came, Day, Enrolled, Entry, History, Installing, Leaving, Meta, Publishers, Registry,
-    SpaceName, Started, Unreadable, module,
+    Came, Day, Enrolled, Entry, History, Installing, Leaving, Meta, Misfit, Publishers, Registry,
+    SpaceName, Started, module,
 };
 use oleaph_net::{Inbox, Quic, Replica};
 use oleaph_raft::Deadline;
@@ -85,7 +85,7 @@ pub enum Unrecorded {
     Lent(SpaceName),
     /// The version does not read all of the data that the app has.
     #[error("{0}: `migrations` tells which there are")]
-    Unreadable(#[from] Unreadable),
+    Misfit(#[from] Misfit),
     /// A committee keeps the space, and takes versions of its apps from its
     /// controllers alone.
     #[error("{0} is kept by a committee, and has no publishers")]
@@ -130,7 +130,7 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
         Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
         Installing::Lent(_) => Err(Unrecorded::Lent(name)),
-        Installing::Unreadable(_, unreadable) => Err(Unrecorded::Unreadable(unreadable)),
+        Installing::Misfit(_, misfit) => Err(Unrecorded::Misfit(misfit)),
         Installing::Returning(_, format) => Ok(format!(
             "ok: {name}'s shards rewrite its data in format {format} first, which that version \
              reads: `migrations` tells how far they are"

@@ -13,8 +13,8 @@
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use crate::command::app::AppName;
 use crate::command::call::Call;
-use crate::command::install::AppName;
 use crate::command::outcall::Sent;
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::script::asked::{Asked, Published};

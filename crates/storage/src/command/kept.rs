@@ -47,11 +47,12 @@ use self::setups::{Begun, Setups};
 use self::shadow::{Shadowing, Shadows, Trying};
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
-    Allowance, AppName, Candidate, Config, Curb, Debut, Destinations, Editions, Grants, Install,
-    Revision, Searchable, Settings, Start, Writers,
+    Allowance, Candidate, Config, Curb, Debut, Destinations, Editions, Grants, Install, Revision,
+    Searchable, Settings, Start, Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::journal::{Journal, Told};
@@ -499,7 +500,7 @@ impl Procedures {
                 kept.take(digest, debut);
                 kept
             }
-            (None, Debut::Live) => {
+            (None, Debut::Live | Debut::Leaving(_)) => {
                 let body = Body::new(digest, &body, self.allowance());
                 Editions::new(digest).writes(begun(body))
             }
@@ -619,6 +620,7 @@ impl Procedures {
                 editions,
             } => self.revision <= *revision && editions.are_news(self.apps.get(app)),
             Install::App { .. }
+            | Install::Leaving { .. }
             | Install::Removal(_)
             | Install::Erasure(_)
             | Install::Writers(_)
@@ -646,6 +648,9 @@ impl Procedures {
         match install {
             Install::App { app, body } => self.takes(app, body, Debut::Live),
             Install::Trial { app, body } => self.takes(app, body, Debut::Trial),
+            Install::Leaving { app, body, format } => {
+                self.takes(app, body, Debut::Leaving(format));
+            }
             Install::Switch { app, digest } => {
                 let kept = self.apps.get(&app).cloned();
                 if let Some(mut editions) = kept

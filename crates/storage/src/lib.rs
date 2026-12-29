@@ -53,16 +53,16 @@ mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
+pub use command::app::{AppName, BadAppName, is_label};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};
 pub use command::call::{Call, Callee, Duty, Language, Target};
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    Allowance, AppName, Backed, BadAppName, BadBodies, BadConfig, BadCurb, BadDestination,
-    BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes,
-    BadWriters, Bodies, Candidate, Config, Curb, Debut, Destination, Destinations, Edition,
-    Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed,
-    Manifest, Measure, Packed, ReadFuel, Revision, Role, Searchable, Shown, Sizes, Start, Unmade,
-    Unpacked, Writers, is_label,
+    Allowance, Backed, BadBodies, BadConfig, BadCurb, BadDestination, BadEdition, BadFuel,
+    BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes, BadWriters, Bodies,
+    Candidate, Config, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel,
+    Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed,
+    ReadFuel, Revision, Role, Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers,
 };
 pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
