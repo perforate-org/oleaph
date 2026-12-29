@@ -45,6 +45,12 @@ impl Beats {
             saw: BTreeMap::new(),
         }
     }
+
+    /// Whether the replica of a shard last saw just `sighting` of an app, the
+    /// two that `of` names.
+    fn has_told(&self, of: &(ShardId, AppName), sighting: &Sighting) -> bool {
+        self.saw.get(of) == Some(sighting)
+    }
 }
 
 /// Reports every shard but the meta shard whose chores are the [`Duty`] of
@@ -88,7 +94,7 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
         }
         for sighting in sightings(&replica) {
             let of = (replica.shard_id(), sighting.of().1.clone());
-            if beats.saw.get(&of) != Some(&sighting) {
+            if !beats.has_told(&of, &sighting) {
                 let _recorded = meta.sight(sighting.clone()).await?;
             }
             let _was = saw.insert(of, sighting);
@@ -131,4 +137,28 @@ pub enum Unreported {
     /// A report failed.
     #[error(transparent)]
     Meta(#[from] MetaError),
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::SpaceId;
+    use oleaph_storage::{Candidate, Cohort, Digest, Share, Told};
+
+    use super::*;
+
+    #[test]
+    fn what_a_replica_saw_is_told_once() {
+        let of = (ShardId::FIRST, "shop".parse::<AppName>().unwrap());
+        let sees = |turn| {
+            let cohort = Cohort::new(turn, Share::EVERYBODY);
+            let candidate = Candidate::new(Digest::component(b"new"), cohort);
+            let app = (SpaceId::DEFAULT, of.1.clone());
+            Sighting::new(of.0, app, &candidate, &Told::default())
+        };
+        let mut beats = Beats::default();
+        assert!(!beats.has_told(&of, &sees(1)));
+        let _first = beats.saw.insert(of.clone(), sees(1));
+        assert!(beats.has_told(&of, &sees(1)));
+        assert!(!beats.has_told(&of, &sees(2)), "that is another");
+    }
 }
