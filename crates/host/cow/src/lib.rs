@@ -17,11 +17,12 @@ use oleaph_codec::{Cursor, Order};
 
 pub use self::lasting::{Lasting, Lasts};
 pub use self::mark::Mark;
-use self::packed::Packed;
+pub use self::packed::Packed;
 pub use self::sharing::{Id, Sharing};
 use self::values::Values;
 pub use self::values::{HEAD, Lent, Pack, Parts};
 
+mod each;
 mod lasting;
 mod mark;
 mod packed;
@@ -267,6 +268,19 @@ impl<V: Pack> CowMap<V> {
                     return leaf.values.get(leaf.find(key).ok()?);
                 }
                 Node::Branch(branch) => node = branch.children.get(branch.child_for(key))?,
+            }
+        }
+    }
+
+    /// Has `see` see the value of each of `keys`, with its place among them.
+    /// Of keys that ascend it looks at each node once, however many of them
+    /// lie there.
+    pub fn each<'a>(&'a self, keys: &Packed, mut see: impl FnMut(usize, Option<Lent<'a, V>>)) {
+        if keys.iter().is_sorted() {
+            each::below(&self.root, (keys, 0..keys.len()), &mut see);
+        } else {
+            for (place, key) in keys.iter().enumerate() {
+                see(place, self.get(key));
             }
         }
     }

@@ -477,7 +477,7 @@ async fn ask_queries(
         let (seen, calls) = asked(shards, people, lasting, ask).await;
         let first = given(&people[0]);
         let planned = || {
-            let parsed = Parsed::of(Text::gql(text)).expect("a query");
+            let parsed = Parsed::of(&Text::gql(text)).expect("a query");
             Query::new(&parsed, catalog, &first)
         };
         seen.print(name, calls, each(planned));
