@@ -3,7 +3,7 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
-use super::mail::{Line, Mail, MailId, Posted};
+use super::mail::{Mail, MailId, Posted};
 use super::message::Message;
 use super::{
     Method, Outcall, OutcallId, Outcalled, Recipient, Request, Response, Sent, Unanswered,
@@ -63,14 +63,14 @@ fn messages() -> impl Strategy<Value = Recipient> {
 }
 
 fn mails() -> impl Strategy<Value = Recipient> {
-    let posted = (any::<[u8; 16]>(), any::<u64>(), any::<u64>());
+    let posted = (prop::array::uniform24(any::<u8>()), any::<u64>());
     let stage = prop_oneof![any::<u64>().prop_map(Err), posted.prop_map(Ok::<_, u64>),];
     ("[a-z]{1,8}", requests(), stage).prop_map(|(daemon, request, stage)| {
         let mail = Mail::new(daemon.parse().unwrap(), request);
         Recipient::Daemon(match stage {
             Err(life) => mail.within(Duration::from_nanos(life)),
-            Ok((line, number, now)) => {
-                let id = MailId::new(Line::new(line), number);
+            Ok((id, now)) => {
+                let id = MailId::from(id);
                 mail.with(Posted::new(id, Deadline::from_millis(now)))
             }
         })

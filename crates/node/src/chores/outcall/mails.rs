@@ -252,7 +252,6 @@ mod tests {
         use oleaph_crypto::NodeSecret;
         use oleaph_net::{Endpoint, Store};
         use oleaph_raft::{Member, NodeId, Settings};
-        use oleaph_storage::Line;
 
         let me = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
         let any = "127.0.0.1:0".parse().unwrap();
@@ -273,7 +272,7 @@ mod tests {
             client: Arc::new(client),
         };
 
-        let mail = MailId::new(Line::new([7; 16]), 1);
+        let mail = MailId::from([7; MailId::LEN]);
         let asked = [(mail, b"app/shop/a".to_vec())];
         let mut change = replica.changes();
         let mut settled = post.settled(&asked).await;

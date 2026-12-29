@@ -231,7 +231,7 @@ fn look(index: Readable, compared: &[(PropertyId, CmpOp, Expr)]) -> Option<Looku
         alike.push(value);
     }
     let is_help = match index.sought() {
-        Sought::Any => !alike.is_empty() || !by.is_empty(),
+        Sought::Any | Sought::Seen => !alike.is_empty() || !by.is_empty(),
         Sought::One => alike.len() == index.by().sorted().len(),
     };
     is_help.then_some(Lookup { index, alike, by })
