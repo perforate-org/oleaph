@@ -81,7 +81,7 @@ pub(super) fn granting(block: &StatementBlock) -> Option<Result<Granting, Refuse
     }
 }
 
-fn whom(subject: &GrantSubjectLiteral) -> Whom {
+pub(super) fn whom(subject: &GrantSubjectLiteral) -> Whom {
     match subject {
         GrantSubjectLiteral::Public => Whom::Everyone,
         GrantSubjectLiteral::Principal(text) => Whom::Principal(text.clone()),
