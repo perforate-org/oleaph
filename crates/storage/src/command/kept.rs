@@ -424,12 +424,6 @@ impl Procedures {
         self.revision
     }
 
-    /// Has the library get the bodies of the versions that the apps run.
-    fn expect(&self) {
-        let live = self.apps.values().map(Editions::live);
-        self.library.expect(live);
-    }
-
     /// Keeps nothing of `app` beside its keys, which is not installed any
     /// more.
     fn forgo(&mut self, app: &AppName) {
@@ -495,11 +489,12 @@ impl Procedures {
                 for app in lineup.replace(&mut self.apps, &mut self.revision) {
                     self.forgo(&app);
                 }
-                self.expect();
+                let live = self.apps.values().map(Editions::live);
+                self.library.expect(live);
             }
             Install::Setup { app, editions, .. } => {
+                self.library.expect([editions.live()]);
                 let _was = self.apps.insert(app, editions);
-                self.expect();
             }
             Install::Removal(app) | Install::Erasure(app) => {
                 let _was = self.apps.remove(&app);
