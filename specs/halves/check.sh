@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The checks of halves.qnt, the split of a graph and the numbers it frees.
+# The checks of halves.qnt, the split of a graph, written afresh.
 # Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,14 +15,17 @@ if runs mutants; then
   quint test "${backend[@]}" --main small "$spec"
 
   mutants=(
-    "a number given twice under one name|s/v != \{ born: name, number: n \} and //"
-    "a number given while its past is read|s/ and past == Set\(\)//"
-    "a vertex sought in one half alone|s/went.get\(p.graph\).get\(p.number\)/went.get(p.graph).get(0)/"
-    "a vertex sought through one split only|s/went.keys\(\).contains\(p.graph\)/p.graph == at.graph and went.keys().contains(p.graph)/"
-    "one that moved sought where it was added|s/if \(moved.keys\(\).contains\(v\)\) moved.get\(v\) else //"
-    "a half without the ghosts of the other|s/Here\(v\) else Ghost\(v\)/Here(v) else Gone(v)/"
-    "a half with the vertices of both|s/Here\(v\) else Ghost\(v\)/Here(v) else Here(v)/"
-    "a ghost left with no edge|s/(== n\)\) Ghost\(v\) else )Gone\(v\)/\$1Ghost(v)/"
+    "a vertex sought through one split only|s/routes.keys\(\).contains\(at\)/at == name and routes.keys().contains(at)/"
+    "one that moved sought where it was added|s/if \(strays.keys\(\).contains\(v\)\) strays.get\(v\) else //"
+    "a count that starts again|s/counts.setBy\(name, c => c \+ 1\)/counts.set(name, 0)/"
+    "a half without the ghosts of the other|s/if \(needed\(n\)\) Ghost/if (not(needed(n))) Ghost/"
+    "the other half's numbers given|s/else Others\),/else Free),/"
+    "a node added to the old graph alone|s/if \(n < c.upto\) seated\(c.fresh, node, lowest\(c.fresh\)\) else c.fresh/c.fresh/"
+    "an edge added to the old graph alone|s/if \(reached\(c.old, c.upto, a, b\)\) linked\(c.fresh, a, b, more\) else c.fresh/c.fresh/"
+    "an edge added with one end copied|s/numberOf\(old, a\) < upto and numberOf\(old, b\) < upto/numberOf(old, a) < upto/"
+    "a node removed from the old graph alone|s/if \(standing\(c.fresh, v\)\) left\(c.fresh, numberOf\(c.fresh, v\)\) else c.fresh/c.fresh/"
+    "edges copied by their first end alone|s/ or \(e._2 == upto and e._1 <= upto\)//"
+    "properties left under a number given up|s/beside: g.beside.keys\(\).exclude\(Set\(n\)\).mapBy\(m => g.beside.get\(m\)\)/beside: g.beside/"
   )
   check_mutants "$spec" small
 fi
@@ -31,7 +34,7 @@ if runs simulate; then
   simulate "$spec" small
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in shared twice strayed; do
+  for witness in strayed between; do
     step "simulation reaches: not $witness"
     if quint run "${backend[@]}" --main small --invariant "$witness" \
       --max-samples 100000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then
