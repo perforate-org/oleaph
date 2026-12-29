@@ -25,7 +25,7 @@ pub(crate) use self::access::{Access, told};
 pub(crate) use self::edits::{Editor, Fitted, edits, unlearned};
 use self::explaining::explain;
 pub(crate) use self::hand::Hand;
-use self::sight::{Sight, When};
+use self::sight::{Sight, Tables, When};
 use crate::asker::Asker;
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
@@ -216,7 +216,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let parsed = match Parsed::of(text) {
+        let parsed = match Parsed::of(&text) {
             Err(
                 Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
             ) if !self.access.is_trusted() => {
@@ -275,7 +275,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let (mut parsed, mut given) = (Vec::new(), Vec::new());
         let now = self.access.now();
         for (text, parameters) in queries {
-            let one = Parsed::of(text.clone())?;
+            let one = Parsed::of(text)?;
             given.push(one.timed(parameters, || now));
             parsed.push(one);
         }
@@ -329,7 +329,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let parsed = Parsed::of(text)?;
+        let parsed = Parsed::of(&text)?;
         let parameters = &*parsed.timed(parameters, || self.access.now());
         Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
     }
@@ -351,7 +351,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let parsed = Parsed::of(text)?;
+        let parsed = Parsed::of(&text)?;
         let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
         let when = When::Then(moment);
         Box::pin(self.look(space, (&parsed, parameters), when)).await
@@ -459,8 +459,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut catalog = self.access.latest(space);
         let mut grants = self.access.last_granted(space);
         let mut is_newest = false;
+        let mut tables = Tables::Heeded;
         for _ in 0..TRIES {
-            let sight = Sight::of(self.access.asker(), &grants, Arc::clone(&catalog));
+            let sight = Sight::of(self.access.asker(), &grants, tables.of(&catalog));
             let query = Query::new(parsed, sight.names(), parameters);
             // One that is refused may be right by what was declared since. A
             // name that is unknown may be the field of a record or one that
@@ -538,8 +539,14 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             };
             if is_other {
                 catalog = newest;
-            } else if when != When::Now || !answer.as_ref().is_err_and(is_unsettled) {
-                return answer;
+                continue;
+            }
+            match answer.transpose() {
+                Some(answer) if when != When::Now || !answer.as_ref().is_err_and(is_unsettled) => {
+                    return answer;
+                }
+                Some(_) => {}
+                None => tables = Tables::Unheeded,
             }
         }
         Err(Broken::Unread(Contended).into())

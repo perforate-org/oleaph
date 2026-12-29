@@ -88,6 +88,22 @@ fn a_sequence_is_a_table_of_one_row() {
         assert_eq!(read("t_id_seq").await, row(2, true));
         let last = "SELECT pg_sequence_last_value('t_id_seq'), pg_sequence_last_value(NULL)";
         assert_eq!(asked.sql(last).await, [[Value::Int64(2), Value::Null]]);
+        let beside = "SELECT t.name, s.last_value, pg_sequence_last_value('t_id_seq') \
+                      FROM t, \"it's\" AS s WHERE t.id > 1";
+        let found = [Value::Text("b".into()), Value::Int64(5), Value::Int64(2)];
+        assert_eq!(asked.sql(beside).await, [found], "as it is set");
+        asked.does("CREATE TABLE u (name TEXT)").await;
+        asked.does("INSERT INTO u VALUES ('c')").await;
+        let other = "SELECT name, pg_sequence_last_value('t_id_seq') FROM u WHERE name > 'a'";
+        let other_row = [Value::Text("c".into()), Value::Int64(2)];
+        assert_eq!(
+            asked.sql(other).await,
+            std::slice::from_ref(&other_row),
+            "of a table not read"
+        );
+        let in_gql = "MATCH (n:u) WHERE n.name > 'a' \
+                      CALL pg_sequence_last_value(['t_id_seq']) YIELD value RETURN n.name, value";
+        assert_eq!(asked.gql(in_gql).await, [other_row], "in GQL");
         asked.sql_fails("SELECT * FROM u_id_seq", "u_id_seq").await;
     });
 }

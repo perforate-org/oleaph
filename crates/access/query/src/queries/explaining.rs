@@ -26,7 +26,7 @@ use oleaph_storage::Deadline;
 
 use self::element::{Element, Kind, Placed, Seen, Set, Sought, placed};
 use self::reason::{Granted, Of, Verdict, because};
-use super::sight::{Sight, When};
+use super::sight::{Sight, Tables, When};
 use super::{Access, TRIES, is_unlaid, is_unsettled};
 use crate::grants::Ungranted;
 use crate::unanswered::{Broken, Unanswered};
@@ -52,10 +52,11 @@ pub(super) async fn explain<S: Shards>(
     (explaining, parameters): (&Explaining, &BTreeMap<String, Value>),
 ) -> Result<Answer, Unanswered> {
     let reader = principal(explaining.of()).map_err(Ungranted::from)?;
-    let query = explaining.query().cloned().map(Parsed::of).transpose()?;
+    let query = explaining.query().map(Parsed::of).transpose()?;
     for _ in 0..TRIES {
         let told = async {
-            let catalog = access.catalog(space).await?;
+            // It looks at the graph itself, not at what tables say of it.
+            let catalog = Tables::Unheeded.of(&access.catalog(space).await?);
             let moment = access.shards().now();
             let grants = access.granted_when(space, (When::Now, moment)).await?;
             let look = Look {
@@ -100,7 +101,8 @@ impl<S: Shards> Look<'_, '_, S> {
         let query = Query::new(query, sight.names(), parameters)?;
         let (space, moment) = self.at;
         let graph = Moment::at(self.access.shards(), space, moment);
-        Box::pin(self.access.run((space, graph), &query, &sight)).await
+        let answer = Box::pin(self.access.run((space, graph), &query, &sight)).await?;
+        Ok(answer.ok_or(Broken::Unread(Contended))?)
     }
 
     /// What the reader is allowed; `None` where nobody ever said.
@@ -274,7 +276,7 @@ impl<S: Shards> Look<'_, '_, S> {
                 Kind::Edge => ("EDGES", Statement::count_edges(label)),
             };
             let (text, parameters) = count.query();
-            let query = Parsed::of(text)?;
+            let query = Parsed::of(&text)?;
             let query = (&query, parameters);
             let whole = self.ask(None, query);
             let part = self.ask(allowed.as_deref(), query);
