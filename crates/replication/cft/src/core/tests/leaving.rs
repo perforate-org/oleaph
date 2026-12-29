@@ -410,6 +410,7 @@ fn inquire(cluster: &mut Cluster, draws: &mut Draws) {
 /// members now and then, and replicas left out that drop their logs.
 fn run_with_changes(seed: u64) {
     let mut cluster = Cluster::new(3, seed);
+    cluster.memory = Memory::of(seed);
     for id in [4, 5] {
         cluster.join(node(id), seed.wrapping_add(id));
     }
