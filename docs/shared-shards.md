@@ -75,6 +75,8 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
 - When a space moves to another shard, its apps move with it. They answer as before.
 - Timers, messages to other apps, calling out over HTTP and publishing do not work yet. What an app
   prints is kept in no log yet.
+- [Migrations](apps.md#change-the-data-an-app-keeps) do not run yet. An app goes on writing the format
+  that its data has, and a version that cannot write it is refused.
 - `fuel`, `read-fuel` and `memory` can be lowered but not raised.
 
 ## Tag the names

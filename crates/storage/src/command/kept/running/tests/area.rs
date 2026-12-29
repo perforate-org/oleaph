@@ -1,6 +1,8 @@
 //! Apps of areas of a shard: each knows its own keys and name, and nothing of
 //! the others.
 
+use oleaph_data::Format;
+
 use super::apps::{command, install, shop, version};
 use super::{called, digest, interpreting};
 use crate::across::Deadline;
@@ -289,9 +291,41 @@ fn a_call_and_a_change_of_an_area_round_trip() {
 }
 
 #[test]
+fn an_app_of_an_area_keeps_the_format_of_its_data() {
+    let old = "formats map 6e 1 2\nset n x";
+    let mut state = having("set n x");
+    let [area, _] = areas();
+    let written = |kept_by: &KvState| {
+        let kept = kept_by.installed(&area).unwrap();
+        let (_, editions) = kept.apps().next().unwrap();
+        (editions.live(), editions.writing().format())
+    };
+    let installed = install(&mut state, 2, within(&area, version(old)));
+    assert_eq!(installed, Outcome::Committed(Version::new(2)));
+    let next = Digest::component(old.as_bytes());
+    assert_eq!(written(&state), (next, Format::FIRST));
+    let with = |digest| {
+        let app = shop();
+        within(&area, Install::Format { app, with: digest })
+    };
+    let told = install(&mut state, 3, with(next));
+    assert_eq!(told, Outcome::Committed(Version::new(3)));
+    assert_eq!(written(&state), (next, Format::FIRST), "it stays");
+    // One that cannot write that any more does not come.
+    let anew = "formats map 6e 1 2!\nset n x";
+    let refused = install(&mut state, 4, within(&area, version(anew)));
+    assert_eq!(refused, Outcome::Aborted(Abort::Outdated(Format::FIRST)));
+    assert_eq!(written(&state), (next, Format::FIRST));
+}
+
+#[test]
 fn a_change_of_an_area_within_another_does_not_decode() {
     let [area, _] = areas();
-    let twice = Install::Removal(shop()).within(area.clone()).within(area);
+    let once = within(&area, Install::Removal(shop()));
+    let twice = Install::Within {
+        area,
+        install: Box::new(once),
+    };
     let encoded = Command::Install(twice).encode().unwrap();
     assert!(Command::decode(encoded.payload()).is_err());
 }

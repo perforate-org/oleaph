@@ -4,7 +4,7 @@
 //! over when the machine that ran it stopped. So a call may be made again
 //! long after it ran, and carries a [`DaemonCall`]: which daemon, which of
 //! its turns, and which call of the turn. The shard of the call's first key
-//! keeps the replies to a daemon's latest turn (`command::kept::heard`),
+//! keeps the replies to a daemon's latest turn (`command::outcall::heard`),
 //! and answers from them.
 //!
 //! `specs/calls` models this.

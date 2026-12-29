@@ -13,9 +13,6 @@
 //! keep every app.
 
 pub(crate) mod area;
-pub(crate) mod bucket;
-pub(crate) mod charge;
-mod heard;
 pub(crate) mod leaving;
 pub(crate) mod modules;
 pub(crate) mod receipts;
@@ -38,8 +35,6 @@ use oleaph_cow::Sharing;
 use oleaph_data::Format;
 use oleaph_graph::{EdgeIntents, Touched};
 
-use self::charge::Charge;
-use self::heard::Heard;
 use self::leaving::Leaving;
 use self::modules::{Held, Library, Modules};
 use self::receipts::Receipts;
@@ -48,6 +43,7 @@ use self::rewriting::{Rewriting, Rewritings, Stopped};
 use self::running::{Body, Kept, formats};
 use self::setups::{Begun, Setups};
 use self::shadow::{Shadowing, Shadows, Trying};
+use self::usage::charge::Charge;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::body::{Access, Digest, Release, Writing};
@@ -57,6 +53,7 @@ use crate::command::install::{
     Revision, Searchable, Settings, Start, Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
+use crate::command::outcall::heard::Heard;
 use crate::command::outcall::journal::{Journal, Told};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};

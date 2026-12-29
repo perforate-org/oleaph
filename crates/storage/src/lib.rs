@@ -65,8 +65,6 @@ pub use command::install::{
     Unpacked, Writers, is_label,
 };
 pub use command::kept::area::Installed;
-pub use command::kept::bucket::{BadBucketName, BucketName};
-pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
@@ -79,6 +77,8 @@ pub use command::kept::running::{
 };
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;
+pub use command::kept::usage::bucket::{BadBucketName, BucketName};
+pub use command::kept::usage::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::outcall::caller::{BadDaemonName, Caller, DaemonName};
 pub use command::outcall::cause::Cause;
 pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};

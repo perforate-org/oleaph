@@ -597,24 +597,6 @@ fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Resul
 }
 
 impl Install {
-    /// The same change, to the apps of `area`.
-    pub(crate) fn within(self, area: Prefix) -> Self {
-        Self::Within {
-            area,
-            install: Box::new(self),
-        }
-    }
-
-    /// The area of the shard whose apps it changes; `None` for the shard's own.
-    #[must_use]
-    pub const fn place(&self) -> Option<&Prefix> {
-        if let Self::Within { area, .. } = self {
-            Some(area)
-        } else {
-            None
-        }
-    }
-
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
@@ -731,8 +713,7 @@ impl Install {
             }
             Self::Rewriting(app) => put_app(out, REWRITING, app)?,
             Self::Format { app, with } => {
-                out.push(FORMAT);
-                app.encode(out)?;
+                put_app(out, FORMAT, app)?;
                 with.encode(out);
             }
             Self::Within { area, install } => {
@@ -753,7 +734,8 @@ impl Install {
         match reader.read::<u8>()? {
             WITHIN => {
                 let area = Prefix::read(reader)?.ok_or(DecodeError::Invalid)?;
-                Ok(Self::plain(reader.read()?, reader)?.within(area))
+                let install = Box::new(Self::plain(reader.read()?, reader)?);
+                Ok(Self::Within { area, install })
             }
             tag => Self::plain(tag, reader),
         }
