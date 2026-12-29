@@ -661,13 +661,20 @@ fn handed(parsed: &Parsed, catalog: &Catalog) -> Catalog {
 
 #[test]
 fn a_query_in_gql_hands_on_the_sequence_that_it_reads() {
-    let (person, _) = done(&Catalog::default(), PERSON);
+    let (person, people) = done(&Catalog::default(), PERSON);
     let catalog = counting(&person, "CREATE SEQUENCE s");
     let last = "CALL pg_sequence_last_value(['s']) YIELD value RETURN value";
     for (text, wanted) in [(last, 1), ("MATCH (a:person) RETURN a.name", 0)] {
         let names = handed(&Parsed::gql(text).unwrap(), &catalog);
         assert_eq!(names.separate().count(), wanted, "{text}");
     }
+    // Without one, it is no more than whoever only reads goes by.
+    let names = handed(
+        &Parsed::gql("MATCH (a:person) RETURN a.name").unwrap(),
+        &catalog,
+    );
+    let keys = [&catalog, &names].map(|of| of.table(people).unwrap().keys().len());
+    assert_eq!(keys, [2, 1]);
 }
 
 #[test]
