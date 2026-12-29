@@ -304,16 +304,18 @@ fn run_where(
 /// The first of `numbers` that `holds` holds for, where it holds for every
 /// one after it as well, or their end.
 fn first_where(numbers: Range<u32>, holds: impl Fn(u32) -> bool) -> u32 {
-    let Range { mut start, mut end } = numbers;
-    while start < end {
-        let middle = start.midpoint(end);
+    let mut left = numbers;
+    loop {
+        if left.is_empty() {
+            return left.start;
+        }
+        let middle = left.start.midpoint(left.end);
         if holds(middle) {
-            end = middle;
+            left.end = middle;
         } else {
-            start = middle.saturating_add(1);
+            left.start = middle.saturating_add(1);
         }
     }
-    start
 }
 
 impl std::fmt::Display for Slot {
@@ -748,6 +750,9 @@ mod tests {
             assert!(super::tells_of_graph(&own(rest)), "{rest:?}");
         }
         assert!(super::is_beside_graph(&super::catalog()));
+        let mark = super::newest_mark();
+        assert_eq!(slot(&mark), slot(&super::catalog()), "one write is of both");
+        assert!(mark != super::catalog() && mark.first() == Some(&MARK));
         let numbers = super::numbers(b"s");
         assert!(super::is_beside_graph(&numbers));
         assert!(super::is_beside_graph(&[MARK, 0xFF, b'X', 1]));
