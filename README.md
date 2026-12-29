@@ -3,8 +3,8 @@
 [![CI](https://github.com/perforate-org/oleaph/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/perforate-org/oleaph/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-**A distributed database that lets you choose speed or trust for each part of your data, and
-services that run on it.**
+**A distributed platform: a database that lets you choose speed or trust for each part of your
+data, and services that run on it.**
 
 Oleaph DB stores keys and values and a graph. You reach them with Redis and PostgreSQL clients, in
 GQL and SQL, or from TypeScript, Python and Rust. Data that one operator runs is replicated with
@@ -94,7 +94,7 @@ One transaction can span both kinds, if an operator allows it.
 
 ## Services
 
-Oleaph DB is the base. The services keep their state in its spaces.
+The Oleaph platform is Oleaph DB and the services on it, which keep their state in its spaces.
 
 | Service | What it is | State |
 | --- | --- | --- |
