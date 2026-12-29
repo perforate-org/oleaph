@@ -51,9 +51,9 @@ async fn deliver<H: Host>(replica: &Replica<H>, delivery: &[u8]) -> Reply {
         Ok(Delivered::Taken | Delivered::Applied(Applied::Data(Outcome::Committed(_)))) => {
             Reply::Noted(Noted::Taken)
         }
-        Ok(Delivered::Applied(Applied::Data(Outcome::Aborted(why @ Abort::Unstarted(_))))) => {
-            Reply::Noted(Noted::Refused(why.to_string()))
-        }
+        Ok(Delivered::Applied(Applied::Data(Outcome::Aborted(
+            why @ (Abort::Unstarted(_) | Abort::Outdated(_)),
+        )))) => Reply::Noted(Noted::Refused(why.to_string())),
         Ok(Delivered::Refused(why)) => Reply::Noted(Noted::Refused(why.to_string())),
         Ok(Delivered::Applied(Applied::Data(outcome))) => Reply::Applied(outcome),
         Ok(other) => Reply::Failed(format!("the version came to {other:?}")),

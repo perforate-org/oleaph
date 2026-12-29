@@ -17,6 +17,13 @@
 //!    publisher is one still and, for one that goes live, if the live version
 //!    has changed as often as the job knew of.
 //!
+//! A version that runs from then on may keep the app's data in a newer format.
+//! Only once every shard of the space runs it, its pass has each go on to that
+//! ([`Delivery::Format`]), as a controller has for what it installs itself:
+//! `specs/shapes` says why. Whoever brings the version sees to the order. One
+//! that has a shard go on early gains nothing: calls between the shards wait
+//! until the others run the version too.
+//!
 //! A version for a pull request goes to an app that stands in for the
 //! publisher's ([`StandIns`]), with data of its own, and a token to close the
 //! pull request removes that. These say nothing of the live version, so no
@@ -111,6 +118,16 @@ struct Awaited {
     /// Where it comes from.
     from: Origin,
     until: Time,
+}
+
+impl Awaited {
+    /// How the version comes.
+    const fn debut(&self) -> Debut {
+        match self.right {
+            Right::PullRequest(_) | Right::Live => Debut::Live,
+            Right::Candidate | Right::Closing(_) | _ => Debut::Trial,
+        }
+    }
 }
 
 /// What the token of a commission lets its bringer do.
@@ -411,14 +428,17 @@ impl Publishing {
     ) -> Result<(), Disallowed> {
         match delivery {
             Delivery::Token(commission) => self.admitted(commission, committee, now).map(drop),
-            Delivery::Part(pass, _) | Delivery::Version(pass) => self.awaited(*pass).map(drop),
+            Delivery::Part(pass, _) | Delivery::Trial(pass) | Delivery::Version(pass) => {
+                self.awaited(*pass).map(drop)
+            }
+            Delivery::Format(pass) => self.running(*pass).map(drop),
         }
     }
 
     /// Takes in `delivery` at `now`, and tells what the shard applies for it,
-    /// if it is the last of its steps: the version it puts in place, and what
-    /// that does. The parts go to `bodies`, which begins to make the body once
-    /// it has them all.
+    /// if it is one of the last of its steps: the version it puts in place, and
+    /// what that does, or the format that its app goes on to. The parts go to
+    /// `bodies`, which begins to make the body once it has them all.
     ///
     /// # Errors
     ///
@@ -449,21 +469,72 @@ impl Publishing {
                 make_ready(bodies, &awaited.manifest, now)?;
                 Ok(None)
             }
+            Delivery::Trial(pass) => {
+                let awaited = self.awaited(pass)?;
+                self.put(bodies, (awaited, Debut::Trial), now).map(Some)
+            }
             Delivery::Version(pass) => {
                 let awaited = self.awaited(pass)?;
-                let app = self.app_for(awaited.publisher, awaited.right)?;
-                let stands = matches!(awaited.right, Right::PullRequest(_));
-                let assembly = self.assembly(awaited, app.clone(), now)?;
-                let by = Author::Publisher(awaited.publisher, awaited.from.clone());
-                let putting = Putting::of(&assembly, by, now);
-                let whole = bodies.read(Command::Install(assembly), now)?;
-                if stands {
+                let debut = awaited.debut();
+                let put = self.put(bodies, (awaited, debut), now)?;
+                if matches!(awaited.right, Right::PullRequest(_)) {
+                    let app = self.app_for(awaited.publisher, awaited.right)?;
                     self.stand_ins.put(app, now);
                 }
+                if debut == Debut::Trial {
+                    let _used = self.passes.remove(&pass);
+                }
+                Ok(Some(put))
+            }
+            Delivery::Format(pass) => {
+                let (app, with) = self.running(pass)?;
                 let _used = self.passes.remove(&pass);
-                Ok(Some((whole, putting)))
+                Ok(Some((
+                    Command::Install(Install::Format { app, with }),
+                    None,
+                )))
             }
         }
+    }
+
+    /// What puts the version that `awaited` is of in place as `debut` says, and
+    /// what that does.
+    fn put(
+        &self,
+        bodies: &mut Bodies,
+        (awaited, debut): (&Awaited, Debut),
+        now: Time,
+    ) -> Result<(Command, Option<Putting>), Disallowed> {
+        let app = self.app_for(awaited.publisher, awaited.right)?;
+        self.may_come(awaited, &app, now)?;
+        let assembly = Install::Assembly {
+            app,
+            debut,
+            manifest: awaited.manifest.clone(),
+        };
+        let by = Author::Publisher(awaited.publisher, awaited.from.clone());
+        let putting = Putting::of(&assembly, by, now);
+        let whole = bodies.read(Command::Install(assembly), now)?;
+        Ok((whole, putting))
+    }
+
+    /// The app that runs the version of `pass` by now, and the digest of that.
+    fn running(&self, pass: Pass) -> Result<(AppName, Digest), Disallowed> {
+        let awaited = self.awaited(pass)?;
+        let app = self.app_for(awaited.publisher, awaited.right)?;
+        let version = awaited.manifest.body();
+        if awaited.debut() == Debut::Trial || !self.runs(&app, version) {
+            return Err(Disallowed::new(format_args!(
+                "{app} does not run the version"
+            )));
+        }
+        Ok((app, version))
+    }
+
+    /// Whether `version` is the live one of `app`.
+    fn runs(&self, app: &AppName, version: Digest) -> bool {
+        let standing = self.standings.get(app);
+        standing.is_some_and(|standing| standing.live == version)
     }
 
     fn awaited(&self, pass: Pass) -> Result<&Awaited, Disallowed> {
@@ -483,35 +554,32 @@ impl Publishing {
         self.passes = passes;
     }
 
-    /// The install of the version of `app` that `awaited` is of, if it may
-    /// come at `now`.
-    fn assembly(&self, awaited: &Awaited, app: AppName, now: Time) -> Result<Install, Disallowed> {
-        let debut = match awaited.right {
+    /// That the version of `app` that `awaited` is of may come at `now`.
+    fn may_come(&self, awaited: &Awaited, app: &AppName, now: Time) -> Result<(), Disallowed> {
+        match awaited.right {
             Right::PullRequest(_) => {
-                let whose = &self.enrolled(awaited.publisher)?.app;
-                self.has_room(whose, &app, now)?;
-                Debut::Live
+                // Its pass is one still once it runs.
+                if self.runs(app, awaited.manifest.body()) {
+                    return Err(Disallowed::new(format_args!(
+                        "{app} runs the version already"
+                    )));
+                }
+                self.has_room(&self.enrolled(awaited.publisher)?.app, app, now)
             }
             Right::Live => {
-                self.is_own(&app)?;
-                self.is_turn(&app, awaited.turn)?;
-                Debut::Live
+                self.is_own(app)?;
+                self.is_turn(app, awaited.turn)
             }
             Right::Candidate | Right::Closing(_) | _ => {
-                self.is_own(&app)?;
-                if !self.standings.contains_key(&app) {
+                self.is_own(app)?;
+                if !self.standings.contains_key(app) {
                     return Err(Disallowed::new(
                         "a candidate is of an app that has a live version",
                     ));
                 }
-                Debut::Trial
+                Ok(())
             }
-        };
-        Ok(Install::Assembly {
-            app,
-            debut,
-            manifest: awaited.manifest.clone(),
-        })
+        }
     }
 
     /// The app that `publisher` does something to by `right`: its own, or the

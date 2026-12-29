@@ -91,9 +91,17 @@ pub enum Delivery {
     Token(Box<Commission>),
     /// A part of the version that the token of this pass is for.
     Part(Pass, Packed),
+    /// The version of this pass, whose parts are all there, is to be tried
+    /// before it runs: a shard that has data it does not read refuses it, and
+    /// then no shard of the space is to run it.
+    Trial(Pass),
     /// The version of this pass, whose parts are all there, is to be put in
     /// place.
     Version(Pass),
+    /// Every shard of the space runs the version of this pass by now: the app
+    /// writes its data from then on in the newest format that the version
+    /// knows.
+    Format(Pass),
 }
 
 /// What a shard did with a [`Delivery`].
@@ -111,6 +119,8 @@ pub enum Delivered {
 const TOKEN: u8 = 1;
 const PART: u8 = 2;
 const VERSION: u8 = 3;
+const TRIAL: u8 = 4;
+const FORMAT: u8 = 5;
 
 const BARE: u8 = 0;
 const LADEN: u8 = 1;
@@ -157,10 +167,9 @@ impl Delivery {
                 out.extend_from_slice(&pass.0);
                 put_bytes(&mut out, packed.bytes())?;
             }
-            Self::Version(pass) => {
-                out.push(VERSION);
-                out.extend_from_slice(&pass.0);
-            }
+            Self::Trial(pass) => put_step(&mut out, TRIAL, *pass),
+            Self::Version(pass) => put_step(&mut out, VERSION, *pass),
+            Self::Format(pass) => put_step(&mut out, FORMAT, *pass),
         }
         Ok(out)
     }
@@ -191,12 +200,20 @@ impl Delivery {
                 },
             })),
             PART => Self::Part(Pass(reader.read()?), Packed::kept(reader.bytes()?)),
+            TRIAL => Self::Trial(Pass(reader.read()?)),
             VERSION => Self::Version(Pass(reader.read()?)),
+            FORMAT => Self::Format(Pass(reader.read()?)),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
         Ok(delivery)
     }
+}
+
+/// Appends the `tag` of a step that is told with its `pass` alone, and that.
+fn put_step(out: &mut Vec<u8>, tag: u8, pass: Pass) {
+    out.push(tag);
+    out.extend_from_slice(&pass.0);
 }
 
 /// Reads a length-prefixed text off the front of `reader`.

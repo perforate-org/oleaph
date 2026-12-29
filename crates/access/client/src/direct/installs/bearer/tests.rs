@@ -37,6 +37,8 @@ struct Held {
     part: Option<Packed>,
     /// The versions of the app, if it has it.
     kept: Option<Editions>,
+    /// What it has of the app's data in a format of before.
+    left: Left,
 }
 
 /// Shards of four members each.
@@ -47,6 +49,10 @@ struct Committees {
     distrusts: Option<&'static str>,
     /// Why no version is put in place, if none is.
     outruns: Option<&'static str>,
+    /// What no member answers when it is brought, if there is something.
+    mute: Option<Delivery>,
+    /// Why no version is kept to be tried, if none is.
+    unread: Option<&'static str>,
     /// What the honest members were brought.
     brought: Mutex<Vec<&'static str>>,
     /// The shard of the app's first key.
@@ -69,6 +75,7 @@ impl Committees {
             pass: None,
             part: None,
             kept: Some(Editions::new(before())),
+            left: Left::Nothing,
         };
         let ids = (1..=shards).map(ShardId::new);
         Self {
@@ -76,6 +83,8 @@ impl Committees {
             lie: None,
             distrusts: None,
             outruns: None,
+            mute: None,
+            unread: None,
             brought: Mutex::default(),
             holder: 1,
             told: Mutex::default(),
@@ -93,7 +102,9 @@ impl Committees {
         if held.part.is_none() {
             return Noted::Refused("a part is missing".to_owned());
         }
-        held.pass = None;
+        if debut == Debut::Trial {
+            held.pass = None;
+        }
         if let Some(kept) = held.kept.as_mut() {
             kept.take(body(), debut);
         }
@@ -134,6 +145,26 @@ impl Committees {
                 let all = || Self::all(debut(), held);
                 ("version", self.outruns.map_or_else(all, refused))
             }
+            Delivery::Trial(pass) => {
+                assert_eq!(pass, PASS);
+                let keep = || {
+                    // The pass stays, by which it goes live.
+                    let told = Self::all(Debut::Trial, held);
+                    held.pass = Some(pass);
+                    told
+                };
+                ("trial", self.unread.map_or_else(keep, refused))
+            }
+            Delivery::Format(pass) => {
+                assert_eq!(pass, PASS);
+                let went = held.pass.take().is_some();
+                let told = if went {
+                    Noted::Taken
+                } else {
+                    refused("no pass")
+                };
+                ("format", told)
+            }
             other => panic!("{other:?} was brought"),
         };
         self.brought.lock().push(what);
@@ -164,9 +195,9 @@ impl Shards for Committees {
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
         assert!(matches!(call, Call::Editions(_)), "{call:?}");
-        let kept = self.held.lock()[&shard].kept.clone();
+        let Held { kept, left, .. } = self.held.lock()[&shard].clone();
         Some(kept.map_or(Reply::Refused(Abort::Uninstalled), |kept| {
-            Reply::Editions(Box::new(kept), Left::Nothing)
+            Reply::Editions(Box::new(kept), left)
         }))
     }
 
@@ -203,6 +234,10 @@ impl Shards for Committees {
                 (_, Lie::Refused) => Noted::Refused("a lie".to_owned()),
                 _ => Noted::Taken,
             }));
+        }
+        let mute = self.mute.as_ref().map(|it| it.encode().unwrap());
+        if mute.map(Publishing::Delivery) == Some(asked.clone()) {
+            return None;
         }
         let told = self.at(shard, |held| self.answer(held, asked.clone()));
         if asked == Publishing::Delivery(Delivery::Version(PASS).encode().unwrap()) {
@@ -276,8 +311,76 @@ fn a_version_goes_to_every_shard_once_none_lacks_a_part() {
     for held in shards.held.lock().values() {
         assert_eq!(held.kept.as_ref().unwrap().live(), body());
     }
+    let on = |what| brought.iter().rposition(|it| *it == what);
+    let format = brought.iter().position(|it| *it == "format");
+    assert!(on("version") < format, "all run it before one goes on");
+    assert_eq!(count("trial"), 0, "no data of before is left");
+    // Of four, two say it alike of each shard, as one may lie.
+    assert_eq!(count("format"), 4);
     assert_eq!(bring(&shards, &[]), Ok(Brought::InPlace), "again");
-    assert!(shards.brought.lock().is_empty(), "nothing is brought then");
+    let again = std::mem::take(&mut *shards.brought.lock());
+    assert_eq!(
+        again,
+        ["token", "format"].repeat(4),
+        "one may have broken off"
+    );
+}
+
+/// Two shards, of which the second has some of the app's data in a format of
+/// before.
+fn rewriting() -> Committees {
+    let shards = Committees::new(2);
+    shards.at(ShardId::new(2), |held| held.left = Left::Some);
+    shards
+}
+
+#[test]
+fn a_version_is_tried_on_each_shard_first_if_one_may_not_read_the_data() {
+    let shards = rewriting();
+    assert_eq!(bring(&shards, &parts()), Ok(Brought::InPlace));
+    let brought = std::mem::take(&mut *shards.brought.lock());
+    let steps = brought
+        .into_iter()
+        .filter(|it| !["token", "part"].contains(it));
+    let expected = [["trial"; 2], ["version"; 2], ["format"; 2], ["format"; 2]];
+    assert!(steps.eq(expected.concat()));
+}
+
+#[test]
+fn a_version_that_does_not_read_the_data_of_a_shard_runs_on_none() {
+    let shards = Committees {
+        unread: Some("it does not read format 2"),
+        ..rewriting()
+    };
+    let refused = Brought::Refused("it does not read format 2".to_owned());
+    assert_eq!(bring(&shards, &parts()), Ok(refused));
+    assert!(!shards.brought.lock().contains(&"version"), "none runs it");
+}
+
+#[test]
+fn a_shard_whose_members_do_not_answer_may_have_yet_to_go_on() {
+    let shards = Committees {
+        mute: Some(Delivery::Format(PASS)),
+        ..Committees::new(1)
+    };
+    assert_eq!(bring(&shards, &parts()), Err(Error::Uncertain));
+}
+
+#[test]
+fn a_candidate_changes_no_format() {
+    let shards = rewriting();
+    let tried = Cargo {
+        debut: Debut::Trial,
+        ..cargo()
+    };
+    let parts = parts();
+    let bearer = Bearer::new(&shards);
+    let cargo = tried.with(&parts);
+    let brought = bearer.bring(SpaceId::DEFAULT, &cargo);
+    assert_eq!(brought.now_or_never(), Some(Ok(Brought::InPlace)));
+    let taken = std::mem::take(&mut *shards.brought.lock());
+    let is_apart = |it: &&str| ["trial", "format"].contains(it);
+    assert!(!taken.iter().any(is_apart), "{taken:?}");
 }
 
 #[test]
