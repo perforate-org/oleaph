@@ -11,7 +11,8 @@ pub struct IndexId(u32);
 
 impl IndexId {
     /// The one with `number`.
-    pub(in crate::catalog) const fn new(number: u32) -> Self {
+    #[must_use]
+    pub const fn new(number: u32) -> Self {
         Self(number)
     }
 
