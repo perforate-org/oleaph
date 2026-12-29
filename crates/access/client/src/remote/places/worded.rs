@@ -237,7 +237,7 @@ mod tests {
     use oleaph_gql::{Among, Criterion, IndexId, Population, Scoring};
     use oleaph_graph::{GlobalVertexId, Vgp};
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
-    use oleaph_storage::{End, Span};
+    use oleaph_storage::{End, Span, group};
 
     use super::super::Body as _;
     use super::{Fit, Wording, put_fits, read_fits};

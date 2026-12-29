@@ -338,7 +338,7 @@ fn a_node_that_goes_by_its_number_takes_what_goes_by_names_with_it() {
         assert_eq!(again, "refused: missing");
     }
     let keys = state.kv().iter().map(|entry| entry.sure().0.into_owned());
-    let left = [Mark::key(robot_seven.vgp()), group::catalog()];
+    let left = [group::catalog(), Mark::key(robot_seven.vgp())];
     assert_eq!(keys.collect::<Vec<_>>(), left, "no record and no entry");
     let another = outline(&[added(&[robot()], Some(7), &[])]);
     assert_eq!(placed(&told(&mut state, 9, another)).len(), 1, "free again");
