@@ -47,15 +47,6 @@ const fn short(value: &Value) -> Option<i32> {
     }
 }
 
-/// `value`, if it is a text.
-fn text(value: &Value) -> Option<&str> {
-    if let Value::Text(text) = value {
-        Some(text)
-    } else {
-        None
-    }
-}
-
 impl Likeness {
     /// So many `rows`, which hold these in some places, by what makes them
     /// one.
@@ -91,7 +82,7 @@ impl Likeness {
     }
 
     /// As [`Self::alike`], of what the rows hold in one place.
-    fn by_one(self, column: &Column, rows: usize) -> Alike {
+    fn by_one<'c>(self, column: &'c Column, rows: usize) -> Alike {
         let held = match column {
             Column::Nodes(nodes) => return nodes.alike(),
             Column::Counts(counts) => return Alike::by::<_, Spread>(counts.iter().copied()),
@@ -102,6 +93,13 @@ impl Likeness {
         if let Some(alike) = integers(held) {
             return alike;
         }
+        let text = |value: &'c Value| {
+            if let Value::Text(text) = value {
+                Some(text)
+            } else {
+                None
+            }
+        };
         if let Some(texts) = all(held, text) {
             return Alike::by::<_, Spread>(texts.into_iter());
         }

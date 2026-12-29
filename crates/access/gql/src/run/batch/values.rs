@@ -265,10 +265,8 @@ pub(super) async fn columns_of<G: Graph>(
             continue;
         }
         let base = batch.base(&places_of([*expr]));
-        let is_same = |(other, _): &&mut (Option<&Arc<Column>>, _)| match (*other, base) {
-            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
-            (None, None) => true,
-            _ => false,
+        let is_same = |(other, _): &&mut (Option<&Arc<Column>>, _)| {
+            other.map(Arc::as_ptr) == base.map(Arc::as_ptr)
         };
         if let Some((_, alike)) = apart.iter_mut().find(is_same) {
             alike.push(nth);
