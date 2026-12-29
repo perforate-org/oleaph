@@ -14,6 +14,7 @@
 
 mod done;
 mod kept;
+mod natural;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,10 +34,10 @@ use crate::read::{GraphRead, Neighbors};
 use crate::refusal::{Failure, Refusal};
 use crate::value::{AnyProperty, PropertyValue};
 
-/// How many things done the past of a graph holds at most: an edge added or
-/// removed is one at each of its ends. They take some 40 MiB then, about as
-/// much as a state in memory keeps of values that were written over.
-const MOST_KEPT: u64 = 3 << 17;
+/// About how many bytes the past of a graph takes at most. An edge added or
+/// removed takes some ten at each of its ends, so it holds hundreds of
+/// thousands of them.
+const MOST: usize = 1 << 23;
 
 /// The changes a graph went through since a version, to read it as it
 /// was: see the module docs.
@@ -137,36 +138,27 @@ impl Past {
         }
     }
 
-    /// Forgets how the graph was before `horizon`, and more, a whole version
-    /// at a time, where so much was done since that keeping it takes too much
-    /// memory: a version may add thousands of edges.
+    /// Forgets how the graph was before `horizon`, and more, where so much was
+    /// done since that keeping it takes too much memory: a version may add
+    /// thousands of edges.
     pub fn forget(&mut self, horizon: u64) {
-        self.forget_past(horizon, MOST_KEPT);
+        self.forget_past(horizon, MOST);
     }
 
-    /// As [`Self::forget`], keeping no more than `most`.
-    fn forget_past(&mut self, horizon: u64, most: u64) {
-        let horizon = horizon.max(self.kept.beyond(most).unwrap_or_default());
-        self.since = self.since.max(horizon);
-        self.kept.forget(horizon);
+    /// As [`Self::forget`], keeping about `most` bytes at most.
+    fn forget_past(&mut self, horizon: u64, most: usize) {
+        let lost = self.kept.forget(horizon, most).unwrap_or_default();
+        self.since = self.since.max(horizon).max(lost);
     }
 
     /// Splits off the past of the partitions from `at` on, which the
     /// returned past holds; this keeps that of those before it.
     #[must_use]
     pub fn split_off(&mut self, at: Vgp) -> Self {
-        let mut left = Self::since(self.since);
-        let mut right = left.clone();
-        for ((version, vertex), done) in self.kept.all() {
-            let half = if vertex.vgp() >= at {
-                &mut right
-            } else {
-                &mut left
-            };
-            half.kept.push(version, vertex, &done);
+        Self {
+            since: self.since,
+            kept: self.kept.split_off(at),
         }
-        *self = left;
-        right
     }
 
     /// Runs `read` in `graph`, whose past this is, as it was once the changes
@@ -190,7 +182,7 @@ impl Past {
         if self.is_over_by(until) {
             return graph.read(read);
         }
-        self.then(read, graph.read(&whole(read)), sees)
+        self.then(read, graph.read(&whole(read)), (until, sees))
     }
 
     /// Whether nothing was done past the version `until`.
@@ -272,7 +264,7 @@ impl Past {
         }
         let labels = vertices.map(|vertex| {
             let read = GraphRead::Labels(*vertex);
-            self.then(&read, graph.read(&read), &sees)
+            self.then(&read, graph.read(&read), (until, &sees))
         });
         let carries = |found| matches!(found, Ok(Found::Labels(those)) if those.contains(&label));
         labels.map(carries).collect()
@@ -293,18 +285,18 @@ impl Past {
         let whole: Vec<_> = reads.iter().map(whole).collect();
         let found = reads.iter().zip(graph.read_each(&whole));
         found
-            .map(|(read, now)| self.then(read, now, &sees))
+            .map(|(read, now)| self.then(read, now, (until, &sees)))
             .collect()
     }
 
     /// What `read` found once the changes of the versions `sees` holds of had
     /// applied, and no others, where the [`whole`] of it finds `now`.
-    fn then(&self, read: &GraphRead, now: Finding, sees: impl Fn(u64) -> bool) -> Finding {
+    fn then(&self, read: &GraphRead, now: Finding, seen: (u64, impl Fn(u64) -> bool)) -> Finding {
         // How large a partition is, is told of now alone.
         let Some(vertex) = read.vertex() else {
             return now;
         };
-        let unseen = self.unseen(vertex, sees)?;
+        let unseen = self.unseen(vertex, seen)?;
         // One gone since has nothing now, and all it had to undo.
         let gone = matches!(unseen.last(), Some(Done::Gone));
         let mut found = if gone { Found::nothing(read) } else { now? };
@@ -366,17 +358,13 @@ impl Past {
     ) -> BTreeMap<GlobalVertexId, Standing> {
         let within = roster.vertices();
         let mut differs = BTreeMap::new();
-        for (turn, (version, vertex)) in self.kept.latest() {
-            if version <= until {
-                break;
-            }
+        for (vertex, version, done) in self.kept.latest(until) {
             if sees(version) || !within.contains(&vertex) {
                 continue;
             }
             // The first that tells says what the vertex was before it,
             // whatever came after: it is met last.
-            let done = self.kept.done(vertex, turn);
-            if let Some(standing) = done.and_then(|done| stood(&done, roster.label())) {
+            if let Some(standing) = stood(&done, roster.label()) {
                 let _later = differs.insert(vertex, standing);
             }
         }
@@ -392,9 +380,9 @@ impl Past {
     fn unseen(
         &self,
         vertex: GlobalVertexId,
-        sees: impl Fn(u64) -> bool,
+        (until, sees): (u64, impl Fn(u64) -> bool),
     ) -> Result<Vec<Done>, Refusal> {
-        let since = self.kept.at(vertex);
+        let since = self.kept.at(vertex, until);
         let unseen = since.filter(|(version, _)| !sees(*version));
         let unseen: Vec<Done> = unseen.map(|(_, done)| done).collect();
         if matches!(unseen.first(), Some(Done::Vertex)) {
@@ -576,52 +564,29 @@ mod tests {
     use crate::partitions::{Applied, Effect};
 
     #[test]
-    fn too_much_done_is_forgotten_a_version_at_a_time() {
+    fn too_much_done_is_forgotten() {
         let vertex = |node: u32| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
         let mut past = Past::since(0);
-        // Two edges at each version, of two ends each.
-        for version in 1..=5 {
-            for node in 1..=2 {
-                let link = EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(0), vertex(node)));
-                past.note_edge(version, &link, &Effect::from(Applied::Linked));
-            }
+        // An edge at each version, of two ends each: runs of 64 versions.
+        for version in 1..=200 {
+            let link = EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(0), vertex(1)));
+            past.note_edge(version, &link, &Effect::from(Applied::Linked));
         }
-        past.forget_past(0, 20);
-        assert_eq!(
-            (past.first(), past.kept.all().count()),
-            (0, 20),
-            "as many as fit"
-        );
-        past.forget_past(0, 19);
-        assert_eq!(
-            (past.first(), past.kept.all().count()),
-            (1, 16),
-            "one too many"
-        );
-        past.forget_past(0, 12);
-        assert_eq!(
-            (past.first(), past.kept.all().count()),
-            (2, 12),
-            "up to the most"
-        );
-        past.forget_past(4, 12);
-        assert_eq!(
-            (past.first(), past.kept.all().count()),
-            (4, 4),
-            "behind the horizon"
-        );
-        past.forget_past(4, 3);
-        assert_eq!(
-            (past.first(), past.kept.all().count()),
-            (5, 0),
-            "even the newest"
-        );
+        let mut firsts = Vec::new();
+        for most in [usize::MAX, 2000, 0] {
+            past.forget_past(0, most);
+            firsts.push(past.first());
+        }
+        assert_eq!(firsts, [0, 0, 192], "all of it, and what is younger");
+        past.forget_past(195, 0);
+        assert_eq!(past.first(), 195, "the horizon");
+        past.forget_past(200, 0);
         assert!(
-            past.kept.newest().is_none() && past.reaches(5),
+            past.kept.newest().is_none() && past.reaches(200),
             "as it is now"
         );
-        past.forget_past(5, 0);
-        assert_eq!(past.first(), 5, "nothing more");
+        past.forget_past(0, 0);
+        assert_eq!(past.first(), 200, "nothing more");
     }
 
     #[test]

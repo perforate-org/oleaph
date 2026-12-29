@@ -1,281 +1,256 @@
 //! What was done to a graph, as a [`Past`](super::Past) keeps it: in few
 //! bytes each, as a shard that adds many edges at once keeps hundreds of
 //! thousands of them.
+//!
+//! The newest are kept as they came. Once they are enough, they become a
+//! [`Run`], and once enough runs of a size lie side by side, those become one:
+//! a read of a vertex then looks into few, and into none that ends before what
+//! it looks for.
 
-use std::ops::{Bound, RangeInclusive};
+mod run;
 
-use oleaph_codec::Reader;
-use oleaph_cow::{CowMap, HEAD, Id, Lent, Pack, Parts, Sharing, Weigh, Weight};
+use std::sync::Arc;
 
+use self::run::{Run, Thing};
 use super::Done;
-use crate::id::GlobalVertexId;
+use crate::id::{GlobalVertexId, Vgp};
 
-/// How many turns a [`Block`] holds, as a power of two: a page of them.
-const BLOCK: u32 = 8;
+/// How many things are kept as they came, at most.
+const YOUNG: usize = 128;
 
-/// The place in the order of all things done.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Turn(u64);
+/// How many runs of a size become one.
+const FAN: usize = 8;
 
-impl Turn {
-    const fn next(self) -> Self {
-        Self(self.0.saturating_add(1))
-    }
-
-    /// The block it is in, and its place there.
-    fn at(self) -> (Block, usize) {
-        let block = self.0 >> BLOCK;
-        let within = self.0.saturating_sub(block << BLOCK);
-        (Block(block), usize::try_from(within).unwrap_or(usize::MAX))
-    }
-}
-
-/// Turns that are kept together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Block(u64);
-
-impl Id for Block {
-    fn key(&self) -> impl AsRef<[u8]> {
-        self.0.to_be_bytes()
-    }
-
-    fn of(key: &[u8]) -> Option<Self> {
-        Some(Self(u64::from_be_bytes(key.try_into().ok()?)))
-    }
-}
-
-/// The version a thing was done at, and the vertex it was done at.
-pub(super) type When = (u64, GlobalVertexId);
+/// How many things a run holds that is not to grow any more: one takes less
+/// than a millisecond to make.
+const GROWN: usize = YOUNG * FAN * FAN;
 
 /// Things done, each with its version and its vertex: they come in order, and
 /// the oldest go first.
 ///
-/// A clone costs the same however many it holds.
+/// A clone costs little, however many it holds.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Kept {
-    /// What was done, by its vertex and then its turn.
-    done: CowMap<Packed>,
-    /// When it was, by its turn.
-    order: Sharing<Block, Vec<When>>,
-    /// The turn of the oldest it holds, or the next.
-    first: Turn,
-    /// The turn of the next thing done.
-    next: Turn,
+    /// Those before `young`, the oldest first.
+    runs: Vec<Arc<Run>>,
+    /// About how many bytes the runs take.
+    size: usize,
+    /// The newest, in the order they were done.
+    young: Vec<Thing>,
 }
 
-/// A thing done, as it is kept: the version, and what was done.
-#[derive(Debug, Clone, Default)]
-struct Packed {
-    version: [u8; HEAD],
-    done: Vec<u8>,
-}
-
-impl Weigh for Packed {
-    fn weight(&self, _key: &[u8]) -> Weight {
-        Weight::new(1, 0)
+/// How often a run of `len` things was made of several.
+const fn grown(len: usize) -> u8 {
+    if len >= GROWN {
+        2
+    } else if len >= YOUNG * FAN {
+        1
+    } else {
+        0
     }
-}
-
-impl Pack for Packed {
-    fn pack(&self) -> Option<Parts<'_>> {
-        Some((self.version, &self.done))
-    }
-
-    fn unpack((version, done): Parts<'_>) -> Self {
-        let done = done.to_vec();
-        Self { version, done }
-    }
-
-    fn weight_of(_parts: Parts<'_>, _key: &[u8]) -> Weight {
-        Weight::new(1, 0)
-    }
-}
-
-/// The version and what was done, as `lent` keeps them.
-fn told(lent: Lent<'_, Packed>) -> Option<(u64, Done)> {
-    let (version, done) = match lent {
-        Lent::Packed(parts) => parts,
-        Lent::Apart(packed) => packed.pack()?,
-    };
-    let done = Done::decode(&mut Reader::new(done)).ok()?;
-    Some((u64::from_le_bytes(version), done))
-}
-
-/// Where a thing done is kept: with the others of its vertex, by its turn.
-fn place(vertex: GlobalVertexId, turn: Turn) -> [u8; 16] {
-    let bits = u128::from(vertex.to_bits()) << u64::BITS;
-    bits.saturating_add(u128::from(turn.0)).to_be_bytes()
 }
 
 impl Kept {
     /// Keeps that `done` was done at `vertex` by `version`, the newest.
     pub(super) fn push(&mut self, version: u64, vertex: GlobalVertexId, done: &Done) {
-        let turn = self.next;
-        self.next = turn.next();
-        self.done.update(&place(vertex, turn), |packed| {
-            packed.version = version.to_le_bytes();
-            done.encode(&mut packed.done);
-        });
-        let (block, _) = turn.at();
-        let keep = |held: &mut Vec<When>| held.push((version, vertex));
-        let _kept = self.order.update(&block, keep);
+        self.young.push((vertex, version, *done));
+        if self.young.len() >= YOUNG {
+            self.settle();
+        }
     }
 
-    /// When the thing of `turn` was done, if it holds it.
-    fn when(&self, turn: Turn) -> Option<When> {
-        let (block, within) = turn.at();
-        self.order.get(&block)?.get(within).copied()
+    /// Makes a run of the newest.
+    fn settle(&mut self) {
+        let young = std::mem::take(&mut self.young);
+        self.keep(young);
+        while let Some(alike) = self.alike() {
+            let runs = self.runs.split_off(alike);
+            let things: Vec<Thing> = runs.iter().flat_map(|run| run.all()).collect();
+            self.size = self.runs.iter().map(|run| run.size()).sum();
+            self.keep(things);
+        }
+    }
+
+    /// Keeps `things` in a run after the others.
+    fn keep(&mut self, things: Vec<Thing>) {
+        if let Some(run) = Run::of(things) {
+            self.size = self.size.saturating_add(run.size());
+            self.runs.push(Arc::new(run));
+        }
+    }
+
+    /// Where the runs begin that are to become one, if some are.
+    fn alike(&self) -> Option<usize> {
+        let first = self.runs.len().checked_sub(FAN)?;
+        let mut last = self.runs.get(first..)?.iter().map(|run| grown(run.len()));
+        let size = last.next().filter(|size| *size < grown(GROWN))?;
+        last.all(|other| other == size).then_some(first)
     }
 
     /// The version of the newest.
     pub(super) fn newest(&self) -> Option<u64> {
-        self.beyond(0)
+        let young = self.young.last().map(|(_, version, _)| *version);
+        young.or_else(|| self.runs.last().map(|run| run.newest()))
     }
 
-    /// The version of the newest but `most`.
-    pub(super) fn beyond(&self, most: u64) -> Option<u64> {
-        let turn = self.next.0.checked_sub(1)?.checked_sub(most)?;
-        let held = (turn >= self.first.0).then_some(Turn(turn))?;
-        self.when(held).map(|(version, _)| version)
-    }
-
-    /// Lets go of those done up to the version `horizon`.
-    pub(super) fn forget(&mut self, horizon: u64) {
-        while let Some((version, vertex)) = self.when(self.first) {
-            if version > horizon {
-                break;
-            }
-            let (block, _) = self.first.at();
-            let _done = self.done.remove(&place(vertex, self.first));
-            self.first = self.first.next();
-            if self.first == self.next || self.first.at().0 != block {
-                self.leave(block);
-            }
+    /// Lets go of those done up to the version `horizon`, once none lies beside
+    /// them that was done later, and of the oldest while they take more than
+    /// `most` bytes: the newest version of those it let go of.
+    pub(super) fn forget(&mut self, horizon: u64, most: usize) -> Option<u64> {
+        let mut left = self.size;
+        let gone = |run: &&Arc<Run>| {
+            let goes = left > most || run.newest() <= horizon;
+            left = left.saturating_sub(run.size());
+            goes
+        };
+        let gone = self.runs.iter().take_while(gone).count();
+        let last = self.runs.drain(..gone).next_back();
+        if last.is_some() {
+            self.size = self.runs.iter().map(|run| run.size()).sum();
         }
-    }
-
-    /// Lets go of `block`, of which it holds nothing any more.
-    fn leave(&mut self, block: Block) {
-        let _gone = self.order.remove(&block);
-        if self.first == self.next {
-            // The next thing done is the first of a block, as its place says.
-            let after = block.0.saturating_add(1) << BLOCK;
-            (self.first, self.next) = (Turn(after), Turn(after));
+        if self.newest() <= Some(horizon) {
+            self.young = Vec::new();
         }
+        last.map(|run| run.newest())
     }
 
-    /// When each was done, and its turn, the newest first.
-    pub(super) fn latest(&self) -> impl Iterator<Item = (Turn, When)> {
-        let turns = (self.first.0..self.next.0).rev().map(Turn);
-        turns.map_while(|turn| Some((turn, self.when(turn)?)))
+    /// What was done past the version `until`, and maybe before: of each
+    /// vertex, the newest first.
+    pub(super) fn latest(&self, until: u64) -> impl Iterator<Item = Thing> {
+        let runs = self.past(until).iter().rev();
+        let settled = runs.flat_map(|run| run.all().into_iter().rev());
+        self.young.iter().rev().copied().chain(settled)
     }
 
-    /// All of it, the oldest first.
-    pub(super) fn all(&self) -> impl Iterator<Item = (When, Done)> {
-        let turns = (self.first.0..self.next.0).map(Turn);
-        turns.filter_map(|turn| {
-            let when = self.when(turn)?;
-            Some((when, self.done(when.1, turn)?))
-        })
+    /// What was done at `vertex` past the version `until`, and maybe before,
+    /// the oldest first, each with its version.
+    pub(super) fn at(
+        &self,
+        vertex: GlobalVertexId,
+        until: u64,
+    ) -> impl Iterator<Item = (u64, Done)> {
+        let settled = self.past(until).iter().flat_map(move |run| run.at(vertex));
+        let young = self.young.iter().copied();
+        let young = young.filter(move |(there, ..)| *there == vertex);
+        settled
+            .chain(young)
+            .map(|(_, version, done)| (version, done))
     }
 
-    /// What was done at `vertex` at `turn`.
-    pub(super) fn done(&self, vertex: GlobalVertexId, turn: Turn) -> Option<Done> {
-        told(self.done.get(&place(vertex, turn))?).map(|(_, done)| done)
+    /// The runs that hold something done past the version `until`.
+    fn past(&self, until: u64) -> &[Arc<Run>] {
+        let first = self.runs.partition_point(|run| run.newest() <= until);
+        self.runs.get(first..).unwrap_or_default()
     }
 
-    /// What was done at `vertex`, the oldest first, each with its version.
-    pub(super) fn at(&self, vertex: GlobalVertexId) -> impl Iterator<Item = (u64, Done)> {
-        let ends: RangeInclusive<_> = place(vertex, Turn(0))..=place(vertex, Turn(u64::MAX));
-        let (first, last) = (Bound::Included(ends.start()), Bound::Included(ends.end()));
-        let found = self.done.range(
-            first.map(<[u8; 16]>::as_slice),
-            last.map(<[u8; 16]>::as_slice),
-        );
-        found.filter_map(|(_, lent)| told(lent))
+    /// Splits off what was done in the partitions from `at` on.
+    pub(super) fn split_off(&mut self, at: Vgp) -> Self {
+        let (mut left, mut right) = (Self::default(), Self::default());
+        let halves = |things: Vec<Thing>| -> (Vec<Thing>, Vec<Thing>) {
+            things
+                .into_iter()
+                .partition(|(vertex, ..)| vertex.vgp() < at)
+        };
+        for run in &self.runs {
+            let (before, after) = halves(run.all());
+            left.keep(before);
+            right.keep(after);
+        }
+        let (before, after) = halves(std::mem::take(&mut self.young));
+        left.young = before;
+        right.young = after;
+        *self = left;
+        right
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use lara_graph::{Direction, EdgeLabel, NodeId};
     use proptest::prelude::*;
 
     use super::super::done::tests::{done, vertex};
     use super::*;
+    use crate::partitions::removal::Side;
+
+    /// All of it past `until`, by vertex, and those of each the newest first.
+    fn latest(kept: &Kept, until: u64) -> Vec<Thing> {
+        let mut all: Vec<Thing> = kept.latest(until).collect();
+        all.retain(|(_, version, _)| *version > until);
+        all.sort_by_key(|(vertex, ..)| *vertex);
+        all
+    }
+
+    /// The same of `list`, whose oldest are first.
+    fn listed(list: &[Thing], until: u64) -> Vec<Thing> {
+        let past = list.iter().rev().filter(|(_, version, _)| *version > until);
+        let mut past: Vec<Thing> = past.copied().collect();
+        past.sort_by_key(|(vertex, ..)| *vertex);
+        past
+    }
 
     proptest! {
-        /// It holds what a list of the same things does, as they come, and as
-        /// the oldest go.
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// It holds what a list of the same things does, as they come, as the
+        /// oldest go, and as it is split.
         #[test]
         fn it_holds_what_a_list_does(
             rounds in proptest::collection::vec(
-                (proptest::collection::vec((vertex(), done()), 0..700), 0_u64..4),
+                (proptest::collection::vec((vertex(), done()), 0..1500), 0_u64..4),
                 1..4,
             ),
+            border in 0_u32..4,
         ) {
             let (mut kept, mut list, mut version) = (Kept::default(), Vec::new(), 0_u64);
+            let mut horizon = 0;
             for (things, behind) in rounds {
                 for (at, (vertex, done)) in things.into_iter().enumerate() {
                     version = version.saturating_add(u64::from(at.is_multiple_of(3)));
                     kept.push(version, vertex, &done);
-                    list.push(((version, vertex), done));
+                    list.push((vertex, version, done));
                 }
-                let horizon = version.saturating_sub(behind.saturating_mul(80));
-                let next = kept.next;
-                kept.forget(horizon);
-                prop_assert!(kept.next >= next, "a turn is given once");
-                list.retain(|((by, _), _)| *by > horizon);
+                horizon = horizon.max(version.saturating_sub(behind.saturating_mul(80)));
+                let lost = kept.forget(horizon, usize::MAX);
+                prop_assert!(lost <= Some(horizon), "nothing past the horizon went");
 
-                prop_assert_eq!(kept.all().collect::<Vec<_>>(), list.clone());
-                let newest = |most: usize| list.iter().rev().nth(most).map(|(when, _)| when.0);
-                prop_assert_eq!(kept.newest(), newest(0));
-                prop_assert_eq!(kept.beyond(300), newest(300));
-                let latest: Vec<_> = kept
-                    .latest()
-                    .map(|(turn, when)| (when, kept.done(when.1, turn).unwrap()))
-                    .collect();
-                prop_assert!(latest.iter().eq(list.iter().rev()));
-                for vertex in list.iter().map(|((_, vertex), _)| *vertex).take(9) {
-                    let there = list.iter().filter(|((_, at), _)| *at == vertex);
-                    let there = there.map(|((by, _), done)| (*by, *done));
-                    prop_assert!(kept.at(vertex).eq(there));
+                for until in [horizon, version.saturating_sub(9).max(horizon)] {
+                    prop_assert_eq!(latest(&kept, until), listed(&list, until));
+                    for (vertex, ..) in list.iter().take(9) {
+                        let there = list.iter().filter(|(there, by, _)| there == vertex && *by > until);
+                        let there = there.map(|(_, by, done)| (*by, *done));
+                        let held = kept.at(*vertex, until).filter(|(by, _)| *by > until);
+                        prop_assert!(held.eq(there));
+                    }
                 }
-                prop_assert_eq!(kept.order.len(), blocks(&kept));
+                let newest = list.last().map(|(_, by, _)| *by);
+                prop_assert_eq!(kept.newest(), newest.filter(|newest| *newest > horizon));
+                prop_assert_eq!(kept.size, kept.runs.iter().map(|run| run.size()).sum::<usize>());
             }
+            let border = Vgp::new(border);
+            let right = kept.split_off(border);
+            let (before, after): (Vec<Thing>, Vec<Thing>) =
+                list.iter().partition(|(vertex, ..)| vertex.vgp() < border);
+            prop_assert_eq!(latest(&kept, horizon), listed(&before, horizon));
+            prop_assert_eq!(latest(&right, horizon), listed(&after, horizon));
         }
     }
 
     #[test]
-    fn a_block_is_found_again_by_its_key() {
-        let block = Block(0x0102_0304_0506);
-        assert_eq!(Block::of(block.key().as_ref()), Some(block));
-        assert_eq!(Block::of(&[0; 7]), None, "too short");
-    }
-
-    #[test]
-    fn a_thing_done_weighs_as_much_packed_as_apart() {
-        let packed = Packed::default();
-        let parts = packed.pack().unwrap();
-        assert_eq!(packed.weight(b"key"), Weight::new(1, 0));
-        assert_eq!(Packed::weight_of(parts, b"key"), Weight::new(1, 0));
-    }
-
-    #[test]
-    fn a_thing_done_is_unpacked_as_it_was_packed() {
-        let packed = Packed {
-            version: [7; HEAD],
-            done: vec![1, 2, 3],
-        };
-        let again = Packed::unpack(packed.pack().unwrap());
-        assert_eq!((again.version, again.done), (packed.version, packed.done));
-    }
-
-    /// How many blocks hold the turns `kept` has.
-    fn blocks(kept: &Kept) -> usize {
-        let mut blocks: Vec<u64> = (kept.first.0..kept.next.0)
-            .map(|turn| turn >> BLOCK)
-            .collect();
-        blocks.dedup();
-        blocks.len()
+    fn runs_become_one_until_they_are_grown() {
+        let mut kept = Kept::default();
+        let mut lens = Vec::new();
+        for at in 0..2 * GROWN + YOUNG * FAN + 3 * YOUNG {
+            let node = u32::try_from(at * 7 % 100_000).unwrap();
+            let vertex = GlobalVertexId::new(Vgp::new(3), NodeId::new(node));
+            let step = Side::new(EdgeLabel::new(1), Direction::Outgoing, vertex);
+            kept.push(u64::try_from(at >> 8).unwrap(), vertex, &Done::Added(step));
+            lens = kept.runs.iter().map(|run| run.len()).collect();
+            assert!(lens.len() < 2 + 2 * FAN, "{lens:?}");
+        }
+        let settled = YOUNG * FAN;
+        assert_eq!(lens, [GROWN, GROWN, settled, YOUNG, YOUNG, YOUNG]);
+        let held: usize = lens.iter().sum();
+        assert!(kept.size < 12 * held, "{} bytes of {held}", kept.size);
     }
 }

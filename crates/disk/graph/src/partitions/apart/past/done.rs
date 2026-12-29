@@ -1,27 +1,58 @@
 //! What a change did to a graph, and how it is written.
 //!
+//! Things of one [`Sort`] are many, and it says all but this of each, relative
+//! to the vertex it was done at:
+//!
 //! ```text
-//! done = 1                             a vertex came
-//!      | 2 edge | 3 edge               an edge came, or went
-//!      | 4 property u16 (value)?       a value changed: the one before
-//!      | 5 label u16 | 6 label u16     a label came, or went
-//!      | 7                             the vertex went
-//! edge = as Side::encode writes it
+//! an edge came, or went   = other end, value
+//! a value changed         = value, the one before
+//! other end               = its bits less the vertex's, zigzag, LEB128
+//! value                   = as the graph writes it, left out where there is none
 //! ```
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
+use super::natural;
+use crate::id::{GlobalVertexId, Step};
 use crate::partitions::removal::Side;
-use crate::value::PropertyValue;
+use crate::value::{EdgeValue, PropertyValue};
 
-const VERTEX: u8 = 1;
-const ADDED: u8 = 2;
-const REMOVED: u8 = 3;
-const VALUED: u8 = 4;
-const LABELED: u8 = 5;
-const UNLABELED: u8 = 6;
-const GONE: u8 = 7;
+/// Whether a thing done says a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Valued {
+    Yes,
+    No,
+}
+
+impl Valued {
+    const fn of<T>(value: Option<&T>) -> Self {
+        if value.is_some() { Self::Yes } else { Self::No }
+    }
+
+    /// The value that `read` reads, if there is one.
+    fn then<T>(
+        self,
+        read: impl FnOnce() -> Result<T, DecodeError>,
+    ) -> Result<Option<T>, DecodeError> {
+        match self {
+            Self::Yes => read().map(Some),
+            Self::No => Ok(None),
+        }
+    }
+}
+
+/// What things done alike have in common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sort {
+    Vertex,
+    Added(Step, Valued),
+    Removed(Step, Valued),
+    Valued(u16, Valued),
+    Labeled(NodeLabel),
+    Unlabeled(NodeLabel),
+    Gone,
+}
 
 /// What a change did at a vertex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,53 +106,81 @@ impl Done {
         }
     }
 
-    /// Appends it as the module docs write it.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) {
+    /// What it has in common with others.
+    pub(super) const fn sort(&self) -> Sort {
         match self {
-            Self::Vertex => out.push(VERTEX),
-            Self::Added(side) => {
-                out.push(ADDED);
-                side.encode(out);
-            }
-            Self::Removed(side) => {
-                out.push(REMOVED);
-                side.encode(out);
-            }
-            Self::Valued { property, was } => {
-                out.push(VALUED);
-                out.extend_from_slice(&property.to_le_bytes());
-                if let Some(was) = was {
-                    was.encode(out);
-                }
-            }
-            Self::Labeled(label) => {
-                out.push(LABELED);
-                out.extend_from_slice(&label.id().to_le_bytes());
-            }
-            Self::Unlabeled(label) => {
-                out.push(UNLABELED);
-                out.extend_from_slice(&label.id().to_le_bytes());
-            }
-            Self::Gone => out.push(GONE),
+            Self::Vertex => Sort::Vertex,
+            Self::Added(side) => Sort::Added(side.step(), Valued::of(side.value().as_ref())),
+            Self::Removed(side) => Sort::Removed(side.step(), Valued::of(side.value().as_ref())),
+            Self::Valued { property, was } => Sort::Valued(*property, Valued::of(was.as_ref())),
+            Self::Labeled(label) => Sort::Labeled(*label),
+            Self::Unlabeled(label) => Sort::Unlabeled(*label),
+            Self::Gone => Sort::Gone,
         }
     }
 
-    /// Reads all that is left of `reader` as [`Self::encode`] wrote it.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(match reader.read::<u8>()? {
-            VERTEX => Self::Vertex,
-            ADDED => Self::Added(Side::decode(reader)?),
-            REMOVED => Self::Removed(Side::decode(reader)?),
-            VALUED => Self::Valued {
-                property: reader.read()?,
-                // It is the last, and is left out where there was none.
-                was: PropertyValue::decode(reader).ok(),
+    /// Appends what its sort does not say of it, done at `vertex`, as the
+    /// module docs write it.
+    pub(super) fn encode(&self, vertex: GlobalVertexId, out: &mut Vec<u8>) {
+        match self {
+            Self::Added(side) | Self::Removed(side) => {
+                natural::put(out, zigzag(vertex.to_bits(), side.other().to_bits()));
+                if let Some(value) = side.value() {
+                    value.encode(out);
+                }
+            }
+            Self::Valued { was: Some(was), .. } => was.encode(out),
+            Self::Valued { was: None, .. }
+            | Self::Vertex
+            | Self::Labeled(_)
+            | Self::Unlabeled(_)
+            | Self::Gone => {}
+        }
+    }
+
+    /// Takes a thing of `sort`, done at `vertex`, off the front of `reader`.
+    pub(super) fn decode(
+        sort: Sort,
+        vertex: GlobalVertexId,
+        reader: &mut Reader<'_>,
+    ) -> Result<Self, DecodeError> {
+        let mut side = |step: Step, valued: Valued| {
+            let other = zagzig(vertex.to_bits(), natural::take(reader)?);
+            let other = GlobalVertexId::from_bits(other).ok_or(DecodeError::Invalid)?;
+            let value = valued.then(|| EdgeValue::decode(reader))?;
+            Ok(Side::new(step.label(), step.direction(), other).carrying(value))
+        };
+        Ok(match sort {
+            Sort::Vertex => Self::Vertex,
+            Sort::Added(step, valued) => Self::Added(side(step, valued)?),
+            Sort::Removed(step, valued) => Self::Removed(side(step, valued)?),
+            Sort::Valued(property, valued) => Self::Valued {
+                property,
+                was: valued.then(|| PropertyValue::decode(reader))?,
             },
-            LABELED => Self::Labeled(NodeLabel::new(reader.read()?)),
-            UNLABELED => Self::Unlabeled(NodeLabel::new(reader.read()?)),
-            GONE => Self::Gone,
-            other => return Err(DecodeError::Tag(other)),
+            Sort::Labeled(label) => Self::Labeled(label),
+            Sort::Unlabeled(label) => Self::Unlabeled(label),
+            Sort::Gone => Self::Gone,
         })
+    }
+}
+
+/// How far `to` is from `from`, on either side, small when they are close: the
+/// distance twice, and one less on the side below.
+const fn zigzag(from: u64, to: u64) -> u64 {
+    match to.checked_sub(from) {
+        Some(past) => past.wrapping_shl(1),
+        None => from.wrapping_sub(to).wrapping_shl(1).wrapping_sub(1),
+    }
+}
+
+/// What lies as far from `from` as [`zigzag`] said.
+const fn zagzig(from: u64, far: u64) -> u64 {
+    let half = far.div_ceil(2);
+    if far.is_multiple_of(2) {
+        from.wrapping_add(half)
+    } else {
+        from.wrapping_sub(half)
     }
 }
 
@@ -167,10 +226,25 @@ pub(super) mod tests {
 
     proptest! {
         #[test]
-        fn what_was_done_comes_back_as_it_was(done in done()) {
+        fn what_was_done_comes_back_as_it_was(vertex in vertex(), done in done()) {
             let mut bytes = Vec::new();
-            done.encode(&mut bytes);
-            prop_assert_eq!(Done::decode(&mut Reader::new(&bytes)), Ok(done));
+            done.encode(vertex, &mut bytes);
+            let mut reader = Reader::new(&bytes);
+            prop_assert_eq!(Done::decode(done.sort(), vertex, &mut reader), Ok(done));
+            prop_assert_eq!(reader.finish(), Ok(()));
         }
+    }
+
+    #[test]
+    fn what_is_close_takes_few_bytes() {
+        let far = |from, to| {
+            let far = zigzag(from, to);
+            assert_eq!(zagzig(from, far), to, "{from} to {to}");
+            far
+        };
+        assert_eq!([far(7, 7), far(7, 6), far(7, 8), far(7, 5)], [0, 1, 2, 3]);
+        // The ends of the ids there are.
+        assert_eq!(far(0, 1 << 53), 1 << 54);
+        assert_eq!(far(1 << 53, 0), (1 << 54) - 1);
     }
 }
