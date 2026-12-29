@@ -237,6 +237,10 @@ impl Graph for Ring {
         Ok(Counted::Done((40..).take(count).collect()))
     }
 
+    async fn reached(&self, _: Sequence) -> Result<Option<i64>, Infallible> {
+        Ok(Some(39))
+    }
+
     fn uuids(&self, _: Uuids, count: usize) -> Result<Vec<Uuid>, Infallible> {
         Ok(vec![Uuid::from_bytes([7; 16]); count])
     }
@@ -383,6 +387,8 @@ fn what_nobody_else_has_is_of_the_graph() {
     let viewed = Viewed::new(&view, &ring);
     let numbers = viewed.numbers(sequence, 2).now_or_never().unwrap();
     assert_eq!(numbers, Ok(Counted::Done(vec![40, 41])));
+    let last = viewed.reached(sequence).now_or_never().unwrap();
+    assert_eq!(last, Ok(Some(39)));
     assert!(viewed.sure().is_ok());
     let set = viewed.resume(sequence, 7, Resume::After).now_or_never();
     assert_eq!(set.unwrap(), Ok(Counted::Gone));

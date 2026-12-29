@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use oleaph_client::Error;
-use oleaph_gql::{Allowed, Broken, Catalog, Draft, Graph, Mark, Named, Recalled, Unplaced, Writer};
+use oleaph_gql::{
+    Aftermath, Allowed, Broken, Catalog, Draft, Graph, Mark, Named, Unplaced, Writer,
+};
 use oleaph_grants::Grants;
 
 use crate::asker::{Asker, Asking};
@@ -53,7 +55,7 @@ impl Hand {
     /// That of whoever is `asking`, who may do what `grants` say, in a graph
     /// whose names are those in `catalog`.
     pub(super) fn new(asking: &Asking, grants: &Arc<Grants>, catalog: Arc<Catalog>) -> Self {
-        let by = (*asking.asker() != Asker::Trusted).then(|| Arc::clone(grants));
+        let by = (!matches!(asking.asker(), Asker::Trusted(_))).then(|| Arc::clone(grants));
         let caller = asking.may(grants).map(|allowed| {
             let allowed = Arc::new(allowed);
             Caller::new((by, allowed), Vec::new(), &catalog)
@@ -135,13 +137,14 @@ impl Hand {
         self.caller.as_ref().map(|caller| &*caller.writer)
     }
 
-    /// `answer`, by which sequences came to the numbers `recalled`, as far as
-    /// they see those: a row that they make may have some of others.
-    pub(crate) fn recalling(&self, answer: Unplaced, mut recalled: Vec<Recalled>) -> Unplaced {
-        if self.caller.is_some() {
-            recalled.retain(|one| one.is_known(self.names()));
-        }
-        answer.recalling(recalled)
+    /// `answer`, of which `aftermath` came, as far as they see the sequences
+    /// that it is of: a row that they make may have numbers of others.
+    pub(crate) fn knowing(&self, answer: Unplaced, aftermath: Aftermath) -> Unplaced {
+        answer.with(if self.caller.is_some() {
+            aftermath.known_in(self.names())
+        } else {
+            aftermath
+        })
     }
 
     /// `broken`, which is for them to know, as they are told of it.

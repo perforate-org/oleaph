@@ -59,6 +59,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         asked: &[Asked<'_>],
     ) -> Result<Vec<Answer>, Unanswered> {
         let mut fitted = self.edits(space, asked).await?;
+        self.access.allow(space, &fitted.edits)?;
         // A committee's members take no node's word for what a query read.
         let mut is_sent = self.access.shards().assurance(space) == Some(Assurance::Cft);
         let mut tries = Tries::default();
@@ -364,7 +365,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
                 Ok(done) => done,
                 Err(unmade) => return Ok(Err(unmade)),
             };
-            answers.push(hand.recalling(answer, graph.recalled()));
+            answers.push(hand.knowing(answer, graph.aftermath()));
             draft = after;
         }
         let concluded = self.conclude(basis.space(), draft, &hand).await?;

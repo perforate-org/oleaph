@@ -9,6 +9,7 @@ pub(crate) mod index;
 pub(crate) mod made;
 pub(crate) mod privilege;
 pub(crate) mod relation;
+pub(crate) mod roles;
 pub(crate) mod sequence;
 pub(crate) mod view;
 
@@ -23,48 +24,11 @@ use self::constraint::Constraint;
 use self::enumerated::Enumerated;
 use self::privilege::Privileges;
 use self::relation::{Relation, Shape};
+use self::roles::{Roles, Standing};
 use self::view::View;
+use crate::home::{Home, Searched};
 use crate::kind::Kind;
 use crate::object::{Oid, Sort};
-use crate::roles::{Roles, Standing};
-
-/// The schema that something is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Home {
-    /// `public`, where all that is declared is.
-    Public,
-    /// `pg_catalog`
-    System,
-    /// `information_schema`
-    Information,
-    /// `pg_toast`, where nothing is: `PostgreSQL` always has it.
-    Toast,
-}
-
-impl Home {
-    /// All there are.
-    pub(crate) const ALL: [Self; 4] = [Self::Public, Self::System, Self::Information, Self::Toast];
-
-    /// Its name.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Public => "public",
-            Self::System => Namespace::System.name(),
-            Self::Information => Namespace::Information.name(),
-            Self::Toast => "pg_toast",
-        }
-    }
-
-    /// What it is known by.
-    pub(crate) const fn oid(self) -> Oid {
-        Oid::new(match self {
-            Self::Public => 2200,
-            Self::System => 11,
-            Self::Information => 13256,
-            Self::Toast => 99,
-        })
-    }
-}
 
 /// How rows are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,20 +166,29 @@ pub(crate) struct Schema {
     declared: Vec<Relation>,
     constraints: Vec<Constraint>,
     comments: Vec<Comment>,
+    searched: Searched,
     privileges: Privileges,
 }
 
 impl Schema {
     /// What `catalog` declares, and who of `roles` may do what with it by
-    /// `standing`.
-    pub(crate) fn of(catalog: &Catalog, standing: &Standing, roles: &Roles) -> Self {
-        let enumerated: Vec<_> = catalog.types().filter_map(Enumerated::new).collect();
-        let (declared, constraints) = made::made(catalog, &enumerated);
+    /// `standing`, where names are looked for as `searched` says.
+    pub(crate) fn of(
+        catalog: &Catalog,
+        searched: Searched,
+        (standing, roles): (&Standing, &Roles),
+    ) -> Self {
+        let types = catalog.types();
+        let types = types.filter_map(|declared| Enumerated::new(declared, &searched));
+        let enumerated: Vec<_> = types.collect();
+        let (declared, constraints) =
+            made::made(made::Ground::new(catalog, &enumerated, &searched));
         let mut made = Self {
             enumerated,
             declared,
             constraints,
             comments: Vec::new(),
+            searched,
             privileges: Privileges::of(catalog, standing, roles),
         };
         let comments = catalog.comments();
@@ -223,7 +196,9 @@ impl Schema {
             let (shelf, on) = made.place(subject, catalog)?;
             Some(Comment::new(shelf, on, text))
         });
-        made.comments = comments.collect();
+        made.comments = std::iter::once(Comment::standing())
+            .chain(comments)
+            .collect();
         made
     }
 
@@ -263,6 +238,11 @@ impl Schema {
     /// What is said of what is declared.
     pub(crate) fn comments(&self) -> &[Comment] {
         &self.comments
+    }
+
+    /// Where names are looked for that do not say their schema.
+    pub(crate) const fn searched(&self) -> &Searched {
+        &self.searched
     }
 
     /// The enumerated types that are declared.

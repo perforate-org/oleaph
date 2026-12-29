@@ -115,6 +115,7 @@ impl Broken<Infallible> {
             Self::TooMany => Broken::TooMany,
             Self::Lost => Broken::Lost,
             Self::Certain => Broken::Certain,
+            Self::Unheard => Broken::Unheard,
         }
     }
 }
@@ -129,7 +130,7 @@ impl<E> Broken<E> {
             Self::Fault(Fault::Taken) => Cause::Taken,
             Self::Fault(Fault::Breach(breach)) => Cause::from(&breach.why()),
             Self::Fault(Fault::Cycle | Fault::Outside(_)) => Cause::Undeclared,
-            Self::Fault(_) | Self::TooMany | Self::Certain => Cause::Failed,
+            Self::Fault(_) | Self::TooMany | Self::Certain | Self::Unheard => Cause::Failed,
             Self::Unnumbered | Self::Record(_) | Self::Lost => Cause::Damaged,
         }
     }
@@ -175,6 +176,7 @@ mod tests {
             (Fault::NotAList.into(), Cause::Failed),
             (Broken::TooMany, Cause::Failed),
             (Broken::Certain, Cause::Failed),
+            (Broken::Unheard, Cause::Failed),
             (Broken::Unnumbered, Cause::Damaged),
             (Broken::Lost, Cause::Damaged),
         ] {

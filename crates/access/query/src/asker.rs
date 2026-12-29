@@ -4,15 +4,16 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use oleaph_crypto::Principal;
-use oleaph_gql::{Allowed, SubGraph};
+use oleaph_gql::{Allowed, Heeded, SubGraph};
 use oleaph_grants::Grants;
 use oleaph_storage::Delivery;
 
 /// Who asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asker {
-    /// One whom the space is open to: all of it.
-    Trusted,
+    /// One whom the space is open to: all of it, and whether anybody hears what
+    /// they have others told.
+    Trusted(Heeded),
     /// One who sees and does what they were granted: who they are, if they
     /// signed.
     Caller(Option<Principal>),
@@ -26,7 +27,7 @@ impl Asker {
     /// ask for, or nobody ever granted anything.
     fn granted<'g>(&self, grants: &'g Grants) -> Option<Cow<'g, Allowed>> {
         match self {
-            Self::Trusted => None,
+            Self::Trusted(_) => None,
             Self::Caller(caller) => grants.of(caller.as_ref()),
             Self::Signed(caller, _) => grants.of(Some(caller)),
         }
@@ -35,7 +36,7 @@ impl Asker {
     /// What tells what they ask from all else, if it is to be done once.
     pub(crate) const fn delivery(&self) -> Option<Delivery> {
         match self {
-            Self::Trusted | Self::Caller(_) => None,
+            Self::Trusted(_) | Self::Caller(_) => None,
             Self::Signed(_, delivery) => Some(*delivery),
         }
     }
@@ -92,7 +93,7 @@ impl Asking {
     /// Where nobody ever granted anything, others see all and change nothing.
     pub(crate) fn may(&self, grants: &Grants) -> Option<Allowed> {
         let granted = match self.asker {
-            Asker::Trusted => return self.part().map(SubGraph::allowed),
+            Asker::Trusted(_) => return self.part().map(SubGraph::allowed),
             Asker::Caller(_) | Asker::Signed(..) => self.asker.granted(grants),
         };
         let granted = granted.map_or_else(Allowed::to_read, Cow::into_owned);
