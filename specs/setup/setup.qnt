@@ -2,23 +2,26 @@
 
 /// Running the setup of an app once, when it is first installed.
 ///
-/// This is a design: the code does not do it yet. The setup of an app
-/// writes its first data and starts its jobs. The area of the app has a key,
-/// the mark, that says what came of it. The records of the app in the meta
-/// shard say whether it runs.
+/// The setup of an app writes its first data and starts its jobs. A key
+/// beside the app's area, the mark, says that it did. The records of the app
+/// in the meta shard say whether it runs.
+///
+/// It models `install` in `crates/node/src/chores/install.rs`,
+/// `KvState::set_up` in `crates/storage/src/state/setup.rs` and
+/// `apps::started` in `crates/meta/src/apps/starting.rs`.
 ///
 /// The rules:
 ///
 /// - An app that is installed is first `Starting`. No shard takes a call of
 ///   it then.
-/// - The shard that holds the mark runs the setup, unless the mark says that
-///   it succeeded, or that it failed for this same change of the records.
-///   What the setup writes and the mark are one write. One that fails writes
-///   the mark alone.
-/// - That shard reports what the mark says. The app runs once the meta shard
-///   hears of a success, and is gone once it hears of a failure.
-/// - The mark is a key of the app's area as any other. It moves with the
-///   others, and stays when the app is uninstalled.
+/// - The shard that holds the mark runs the setup as it applies the install,
+///   unless the mark is set. What the setup writes, the mark and that the app
+///   runs on this shard are one write. One that fails writes nothing.
+/// - The leader of that shard reports what came of it. The app runs
+///   everywhere once the meta shard hears of a success, and is gone once it
+///   hears of a failure.
+/// - The mark moves with the first key of the app's area, and stays when the
+///   app is uninstalled.
 ///
 /// Reports and records may come late, more than once and out of order. The
 /// mark may move to another shard at any time.
@@ -32,9 +35,7 @@ module setup {
 
   type Records = { stamp: int, phase: Phase }
 
-  /// What the mark says: what came of the setup, for the change of the
-  /// records with this stamp.
-  type Mark = Unset | Failed(int) | Done
+  type Mark = Unset | Done
 
   type Report = { stamp: int, worked: bool }
 
@@ -87,10 +88,10 @@ module setup {
     dataSame, early' = early,
   }
 
-  /// `s` logs what a leader read, if it is newer than what it has.
+  /// `s` logs what a leader read, now or long ago.
   action log(s: str, has: Records): bool = all {
     read.contains(has),
-    has.stamp > shards.get(s).stamp,
+    has != shards.get(s),
     shards' = shards.put(s, has),
     records' = records, holder' = holder, reports' = reports, read' = read,
     dataSame, early' = early,
@@ -104,22 +105,31 @@ module setup {
     dataSame, early' = early,
   }
 
-  /// The holder of the mark runs the setup.
-  action runs(works: bool): bool = all {
-    shards.get(holder).phase == Starting,
-    mark != Done,
-    mark != Failed(shards.get(holder).stamp),
-    mark' = if (works) Done else Failed(shards.get(holder).stamp),
-    written' = if (works) written + 1 else written,
-    records' = records, shards' = shards, holder' = holder, reports' = reports,
-    read' = read, early' = early,
+  /// The holder of the mark starts the app: it runs the setup, unless the
+  /// mark is set. The app runs there at once if that works. If not, its leader
+  /// reports so.
+  action runs(works: bool): bool = {
+    val stamp = shards.get(holder).stamp
+    all {
+      shards.get(holder).phase == Starting,
+      if (mark == Done or works) all {
+        mark' = Done,
+        written' = if (mark == Done) written else written + 1,
+        shards' = shards.put(holder, { stamp: stamp, phase: Running }),
+        reports' = reports,
+      } else all {
+        dataSame,
+        shards' = shards,
+        reports' = reports.union(Set({ stamp: stamp, worked: false })),
+      },
+      records' = records, holder' = holder, read' = read, early' = early,
+    }
   }
 
-  /// It reports what the mark says.
-  action report: bool = all {
-    shards.get(holder).phase == Starting,
-    mark == Done or mark == Failed(shards.get(holder).stamp),
-    reports' = reports.union(Set({ stamp: shards.get(holder).stamp, worked: mark == Done })),
+  /// A leader of a shard where the app runs reports so.
+  action report(s: str): bool = all {
+    shards.get(s).phase == Running,
+    reports' = reports.union(Set({ stamp: shards.get(s).stamp, worked: true })),
     records' = records, shards' = shards, holder' = holder, read' = read,
     dataSame, early' = early,
   }
@@ -143,7 +153,7 @@ module setup {
       { nondet has = read.oneOf() log(s, has) },
       give(s),
       runs(works),
-      report,
+      report(s),
       call(s),
     }
   }
@@ -188,83 +198,86 @@ module app {
   run anInstallTest =
     init
       .then(install).then(hears("first"))
-      .then(runs(true)).then(report)
+      .then(runs(true)).then(report("first"))
       .then(hear({ stamp: 1, worked: true }))
-      .then(hears("first")).then(call("first"))
+      .then(hears("second")).then(call("second"))
       .expect(safety and written == 1)
 
   /// The app takes no call before its setup is done.
   run noCallBeforeTest =
     init.then(install).then(hears("first")).then(call("first")).fail()
 
+  /// It takes some on the shard that did it before the others hear of it.
+  run theHolderIsFirstTest =
+    init
+      .then(install).then(hears("first")).then(runs(true)).then(call("first"))
+      .expect(safety and records.phase == Starting)
+
+  /// A shard without the mark takes none until then.
+  run theOthersWaitTest =
+    init
+      .then(install).then(hears("first")).then(hears("second"))
+      .then(runs(true)).then(call("second"))
+      .fail()
+
   /// One that fails is gone. The next try runs the setup again.
   run aFailureTest =
     init
       .then(install).then(hears("first"))
-      .then(runs(false)).then(report)
+      .then(runs(false))
       .then(hear({ stamp: 1, worked: false }))
       .then(all { assert(records.phase == Gone and safety), install })
       .then(hears("first"))
       .then(runs(true))
-      .expect(safety)
+      .expect(safety and written == 1)
 
-  /// It is not run twice for one install.
-  run aFailureIsFinalTest =
-    init.then(install).then(hears("first")).then(runs(false)).then(runs(true)).fail()
+  /// It may be tried again for the same install, as it wrote nothing.
+  run aSecondTryTest =
+    init
+      .then(install).then(hears("first")).then(runs(false)).then(runs(true))
+      .expect(safety and written == 1)
 
   /// What is heard of an install before says nothing of this one.
   run aLateReportTest =
     init
       .then(install).then(hears("first"))
-      .then(runs(false)).then(report)
+      .then(runs(false))
       .then(uninstall)
       .then(install)
       .then(hear({ stamp: 1, worked: false }))
       .fail()
 
-  /// Uninstalling an app keeps its data, and its mark.
+  /// Uninstalling an app keeps its data, and its mark: the setup does not run
+  /// again.
   run anAppComesBackTest =
     init
       .then(install).then(hears("first"))
-      .then(runs(true)).then(report)
+      .then(runs(true)).then(report("first"))
       .then(hear({ stamp: 1, worked: true }))
       .then(uninstall)
       .then(install).then(hears("first"))
-      .then(all { assert(mark == Done), report })
+      .then(runs(false)).then(report("first"))
       .then(hear({ stamp: 4, worked: true }))
-      .expect(records.phase == Running and safety)
+      .expect(records.phase == Running and written == 1 and safety)
 
-  /// Nor does the setup run again there.
-  run noSecondSetupTest =
-    init
-      .then(install).then(hears("first")).then(runs(true))
-      .then(uninstall)
-      .then(install).then(hears("first"))
-      .then(runs(true))
-      .fail()
-
-  /// Another shard that gets the mark does not run it again.
+  /// Another shard that gets the mark does not run it again, and reports in
+  /// place of the one that did.
   run theMarkMovesTest =
     init
       .then(install).then(hears("first")).then(runs(true))
       .then(give("second")).then(hears("second"))
-      .then(runs(true))
-      .fail()
-
-  /// It reports in place of the one that ran it.
-  run theNewHolderReportsTest =
-    init
-      .then(install).then(hears("first")).then(runs(true))
-      .then(give("second")).then(hears("second"))
-      .then(report)
+      .then(runs(true)).then(report("second"))
       .then(hear({ stamp: 1, worked: true }))
-      .expect(safety)
+      .expect(written == 1 and safety)
 
-  /// What a leader logs late changes nothing.
+  /// Records from before that a leader logs late start the app again, and do
+  /// not run its setup again.
   run lateRecordsTest =
     init
-      .then(install).then(propose)
-      .then(uninstall).then(hears("first"))
+      .then(install).then(hears("first")).then(runs(true)).then(report("first"))
+      .then(hear({ stamp: 1, worked: true }))
+      .then(hears("first"))
       .then(log("first", { stamp: 1, phase: Starting }))
-      .fail()
+      .then(runs(true)).then(call("first"))
+      .expect(written == 1 and safety)
 }
