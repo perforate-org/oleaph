@@ -458,3 +458,20 @@ impl Arriving {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::Reader;
+
+    use super::{Mark, Vgp};
+
+    #[test]
+    fn a_mark_is_read_as_it_was_written() {
+        let mark = Mark::new(Vgp::new(70_000), 9);
+        let mut written = Vec::new();
+        mark.encode(&mut written);
+        assert_eq!(written, [0x70, 0x11, 1, 0, 9, 0, 0, 0]);
+        assert_eq!(Mark::decode(&mut Reader::new(&written)), Ok(mark));
+        assert!(Mark::decode(&mut Reader::new(&written[..7])).is_err());
+    }
+}
