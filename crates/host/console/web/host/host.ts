@@ -5,12 +5,17 @@
 
 import { forget, keep, recall, SessionKey, Signer } from "@oleaph/signer";
 
-import type { Answer, Apps, Linked, Linking, Overview, Track, Wish } from "../features/api.ts";
+import type { Answer, Apps, GitHub, Linked, Linking, Overview, Sources, Track, Wish } from "../features/api.ts";
 
 /** What this browser's key is kept as. */
 const OPERATOR = "operator";
 /** How a link starts that lets a browser in, after its `#`. */
 const INVITE = "#invite=";
+/** Where the browser goes to make an app and to pick its repositories. */
+const GITHUB = "https://github.com/";
+/** What the place that the page was left at is kept as, and what GitHub gave there. */
+const LEFT = "left";
+const MADE = "made";
 
 /** Who the browser signs as: the same key each time it opens the console. */
 async function remembered(): Promise<Signer> {
@@ -46,10 +51,48 @@ function invited(): string | undefined {
   return hash.slice(INVITE.length);
 }
 
+/** Remembers where the page is, for when GitHub sends the browser back. */
+function leaving() {
+  sessionStorage.setItem(LEFT, location.hash);
+}
+
+/** What GitHub gave for the app that was made there. */
+interface Made {
+  readonly code: string;
+  readonly state: string;
+}
+
+/** What `what` was kept as, which it is no more. */
+function taken(what: string): string | null {
+  const kept = sessionStorage.getItem(what);
+  sessionStorage.removeItem(what);
+  return kept;
+}
+
+/**
+ * What GitHub sent the browser back with, if it did. The page opens again where it was left: the
+ * app reads its address before this does.
+ */
+function returned(): Made | undefined {
+  const said = new URLSearchParams(location.search);
+  const [code, state] = [said.get("code"), said.get("state")];
+  if (code !== null || said.has("setup_action")) {
+    if (code !== null && state !== null) {
+      sessionStorage.setItem(MADE, JSON.stringify({ code, state } satisfies Made));
+    }
+    location.replace(location.pathname + (taken(LEFT) ?? ""));
+    return undefined;
+  }
+  const made = taken(MADE);
+  return made === null ? undefined : (JSON.parse(made) as Made);
+}
+
 /** This browser's dealings with the node that serves the page. */
 class Session {
   /** A secret that is still to be handed in. */
   #secret = invited();
+  /** An app that the node is still to take. */
+  #made = returned();
   #signer: Promise<Signer> | undefined;
 
   /** What the node sees, or why it does not say. */
@@ -103,6 +146,54 @@ class Session {
     }
   }
 
+  /** Has the node do `what` with its GitHub App: what it answered, unless it did not. */
+  async #errand(what: object): Promise<Response | undefined> {
+    this.#signer ??= remembered();
+    const signer = await this.#signer;
+    return await signer.fetch("/api/github", { method: "POST", body: JSON.stringify(what) }).catch(() => undefined);
+  }
+
+  /** The node's GitHub App, after it took one that was just made. */
+  async github(): Promise<Sources> {
+    const made = this.#made;
+    this.#made = undefined;
+    if (made === undefined) {
+      return await this.#told({ do: "list" }, "failed");
+    }
+    return await this.#told({ do: "take", ...made }, "refused");
+  }
+
+  /** What the node tells of its app after `what`, or that this `state` came of it. */
+  async #told(what: object, state: "refused" | "failed"): Promise<Sources> {
+    const answer = await this.#errand(what);
+    if (answer === undefined) {
+      return { state, why: "the node did not answer" };
+    }
+    return answer.ok
+      ? { state: "told", ...((await answer.json()) as GitHub) }
+      : { state, why: await reason(answer) };
+  }
+
+  /** Has the browser make an app at GitHub, for `organization` or else its user: why it does not, if so. */
+  async connect(organization: string | null): Promise<string | null> {
+    const answer = await this.#errand({ do: "ask", at: location.origin, ...(organization === null ? {} : { organization }) });
+    if (answer?.ok !== true) {
+      return answer === undefined ? "the node did not answer" : await reason(answer);
+    }
+    const { action, manifest } = (await answer.json()) as { action: string; manifest: string };
+    const form = Object.assign(document.createElement("form"), { method: "post", action });
+    form.append(Object.assign(document.createElement("input"), { type: "hidden", name: "manifest", value: manifest }));
+    document.body.append(form);
+    leaving();
+    form.submit();
+    return null;
+  }
+
+  /** Has the node keep its GitHub App no more. */
+  async disconnect(): Promise<Sources> {
+    return await this.#told({ do: "forget" }, "failed");
+  }
+
   /** Hands in the secret, if there is one: what refused it, if anything did. */
   async #enrolled(signer: Signer): Promise<Answer | undefined> {
     if (this.#secret === undefined) {
@@ -125,6 +216,15 @@ class Session {
   }
 }
 
+/** Opens the page of GitHub's at `url`, which leads back here. */
+async function pick(url: string): Promise<null> {
+  if (url.startsWith(GITHUB)) {
+    leaving();
+    location.assign(url);
+  }
+  return null;
+}
+
 /** What the app may call. */
 export function createHost(): { call(name: string, data?: unknown): Promise<unknown> } {
   const session = new Session();
@@ -134,6 +234,10 @@ export function createHost(): { call(name: string, data?: unknown): Promise<unkn
     ["history", (space) => session.read<Track>(`/api/history/${encodeURIComponent(String(space))}`)],
     ["apps", (space) => session.read<Apps>(`/api/apps/${encodeURIComponent(String(space))}`)],
     ["link", (wish) => session.link(wish as Wish)],
+    ["github", () => session.github()],
+    ["connect", (organization) => session.connect(organization as string | null)],
+    ["pick", (url) => pick(String(url))],
+    ["disconnect", () => session.disconnect()],
     ["leave", () => session.leave()],
   ]);
   return {
