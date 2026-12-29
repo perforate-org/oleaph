@@ -3,18 +3,25 @@
 /// Deleting the bodies of old versions of apps from the meta shard, while a
 /// replica may still run its log from the start.
 ///
-/// This is a design: the code deletes no body yet (`module/` and `part/` in
-/// `crates/meta/src/apps/bodies.rs`). A crash fault tolerant shard logs only
-/// the digest of a version. Whoever applies a call runs the body, which it
-/// fetches from the meta shard (`FromMeta` in `crates/node/src/lib.rs`), and
-/// waits for ever if it is not there. A replica that starts again applies
-/// its log from its last image on, with the versions of that time.
+/// The code is in `crates/meta/src/apps/bodies/disuse.rs` (`discard`). The stamps are
+/// each a `Revision`, the entry `Runs` is a `Lineup`, in
+/// `crates/storage/src/command/install/lineup.rs`, and `Report` is an
+/// `ImageReport`, in `crates/meta/src/nodes/image.rs`. A crash fault
+/// tolerant shard logs only the digest of a version. Whoever applies a call
+/// runs the body, which it fetches from the meta shard (`FromMeta` in
+/// `crates/node/src/lib.rs`), and waits for ever if it is not there. A
+/// replica that starts again applies its log from its last image on, with
+/// the versions of that time.
 ///
 /// The rules:
 ///
 /// - Each change of the versions a space keeps has a stamp, one more than
 ///   the last. A shard takes the versions and their stamp in one log entry,
 ///   and skips an entry whose stamp is not newer than what it has.
+/// - An app that has yet to be set up (`specs/setup`) comes by an entry of its
+///   own, an `Install::Setup`, with the stamp of the records that it was read
+///   from. A shard skips one that is older than what it has, and keeps its own
+///   stamp, as it may still run other apps of that time.
 /// - Each replica reports what its image on disk says: the stamp and the
 ///   span of keys, with the last membership in its log.
 /// - A body that no record names since stamp `s` is deleted once the shards
@@ -56,6 +63,8 @@ module disuse {
   type Entry =
     // The versions the app runs, by the records of a stamp.
     | Runs({ stamp: int, runs: Set[str] })
+    // The same for an app that is set up as the entry is applied.
+    | SetsUp({ stamp: int, runs: Set[str] })
     // The upper half of the keys goes to the second shard.
     | Splits
     // The members from here on.
@@ -102,6 +111,9 @@ module disuse {
   pure def apply(state: State, entry: Entry): State = match entry {
     | Runs(version) =>
         if (version.stamp > state.stamp) { ...state, stamp: version.stamp, runs: version.runs }
+        else state
+    | SetsUp(version) =>
+        if (version.stamp >= state.stamp) { ...state, runs: version.runs }
         else state
     | Splits => { ...state, span: Set("low") }
     | Seats(_) => state
@@ -258,6 +270,13 @@ module disuse {
     replicas' = replicas, started' = started,
   }
 
+  /// A leader logs what it read of an app that has yet to be set up.
+  action logSetup(s: str, read: { stamp: int, runs: Set[str] }): bool = all {
+    proposals.contains(read),
+    logged(s, SetsUp(read)),
+    replicas' = replicas, started' = started,
+  }
+
   /// The first shard splits: each of its members has a replica of the second
   /// once it applies that, which starts from the state of that moment.
   action split: bool = all {
@@ -395,6 +414,7 @@ module disuse {
       { nondet live = runs.oneOf() widen(live, body, packed) },
       propose,
       { nondet read = proposals.oneOf() log(s, read) },
+      { nondet read = proposals.oneOf() logSetup(s, read) },
       split,
       seat(s, n),
       extend(s, n, count),
@@ -546,6 +566,35 @@ module two {
       .then(log("first", { stamp: 1, runs: Set("y") }))
       .then(follow("first", "A"))
       .expect(safety and stateAt(shards.get("first"), 2).runs == Set("z"))
+
+  /// Nor does an app set up late, by what a leader read before the last
+  /// change.
+  run aLateSetupIsSkippedTest =
+    begin("x")
+      .then(install("y", false))
+      .then(propose)
+      .then(runsNow("first", "z"))
+      .then(pass("first", "A"))
+      .then(pass("first", "B"))
+      .then(delete("y"))
+      .then(logSetup("first", { stamp: 1, runs: Set("y") }))
+      .then(follow("first", "A"))
+      .expect(safety and stateAt(shards.get("first"), 2).runs == Set("z"))
+
+  /// An app that was set up holds back the body of the version before until
+  /// the shard took all of the records it was read from.
+  run aSetupPassesNothingTest =
+    begin("x")
+      .then(install("y", false))
+      .then(propose)
+      .then(logSetup("first", { stamp: 1, runs: Set("y") }))
+      .then(pass("first", "A"))
+      .then(pass("first", "B"))
+      .then(all {
+        assert(stateAt(shards.get("first"), 1).runs == Set("y") and safety),
+        delete("x"),
+      })
+      .fail()
 
   /// A shard that split off, of which the meta shard has yet to hear, holds
   /// the body back.
