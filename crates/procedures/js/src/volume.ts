@@ -1,9 +1,10 @@
 /** Volumes: bytes that an app lays out itself. */
 
 import type { KeyType } from "@oleaph/data";
+import { Standard } from "@oleaph/data/wire";
 import { type Held, Pages } from "./paged.ts";
 import { PAGE } from "./pages.ts";
-import { type Of, Scope, type ScopeKey, Standard } from "./scope.ts";
+import { type Of, Scope, type ScopeKey } from "./scope.ts";
 
 /** The pages a volume has: from `first` to before `end`. */
 interface Extent {

@@ -6,9 +6,10 @@ use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::Command;
 use crate::command::ahead::{Ahead, Claim};
 use crate::command::body::Digest;
-use crate::command::call::{Call, Kept};
+use crate::command::call::Call;
 use crate::command::install::Install;
 use crate::command::kept::leaving::Leaving;
+use crate::command::kept::running::Kept;
 use crate::command::outcall::caller::DaemonName;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::daemon::{DaemonCall, DaemonTurn};
@@ -91,7 +92,7 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
     let mut scout = Scout::default();
     // Each run reads one key or span more than the one before.
     for _ in 0..64 {
-        match call().run(Deadline::ZERO, &mut scout, &kept) {
+        match kept.run(&call(), Deadline::ZERO, &mut scout) {
             Ok(ran) => {
                 assert!(ran.is_ok());
                 return scout;
@@ -128,7 +129,7 @@ fn claim_of(call: Call, body: &str, read: Scout) -> Claim {
     let digest = Digest::component(body.as_bytes());
     let shards = spans().map(|span| (span, at)).to_vec();
     let space = SpaceId::DEFAULT;
-    let ran = (digest, Deadline::ZERO);
+    let ran = (digest.into(), Deadline::ZERO);
     Claim::new((space, call), ran, read, shards).unwrap()
 }
 
@@ -315,7 +316,7 @@ fn a_claim_of_keys_on_no_shard_it_names_is_refused() {
     let told = |spans: &[&Spans]| {
         let shards = spans.iter().map(|span| ((*span).clone(), Version::new(2)));
         let made = (SpaceId::DEFAULT, call());
-        let ran = (digest, Deadline::ZERO);
+        let ran = (digest.into(), Deadline::ZERO);
         let claim = Claim::new(made, ran, read.clone(), shards.collect()).unwrap();
         send(&mut states[0].clone(), &claim, 0)
     };
@@ -339,7 +340,7 @@ fn a_call_that_writes_on_no_shard_it_names_is_refused() {
     let states = shards(body);
     let [left, _right] = spans();
     let made = (SpaceId::DEFAULT, call());
-    let ran = (Digest::component(body.as_bytes()), Deadline::ZERO);
+    let ran = (Digest::component(body.as_bytes()).into(), Deadline::ZERO);
     let shards = vec![(left, Version::new(2))];
     let claim = Claim::new(made, ran, read(&states, body), shards).unwrap();
     assert_eq!(
@@ -366,7 +367,7 @@ fn a_shard_runs_the_version_it_installed_near_its_clock() {
     let claimed = claim(SUMS, read.clone());
     let made = (SpaceId::DEFAULT, call());
     let late = (
-        Digest::component(SUMS.as_bytes()),
+        Digest::component(SUMS.as_bytes()).into(),
         Deadline::from_millis(60_001),
     );
     let shards = spans().map(|span| (span, Version::new(2))).to_vec();
@@ -404,7 +405,7 @@ fn a_claim_is_of_an_app_s_call_on_shards_apart() {
     let digest = Digest::component(SUMS.as_bytes());
     let made = |call: Call, shards: &[&Spans]| {
         let shards = shards.iter().map(|span| ((*span).clone(), at)).collect();
-        let ran = (digest, Deadline::ZERO);
+        let ran = (digest.into(), Deadline::ZERO);
         Claim::new((SpaceId::DEFAULT, call), ran, Scout::default(), shards)
     };
     assert!(made(call(), &[&left, &right]).is_some());
@@ -826,7 +827,7 @@ fn a_claim_without_the_shard_of_its_call_s_first_key_is_refused() {
     let [_, right] = states;
     let [_, held] = spans();
     let told = |call: Call| {
-        let ran = (Digest::component(body.as_bytes()), Deadline::ZERO);
+        let ran = (Digest::component(body.as_bytes()).into(), Deadline::ZERO);
         let shards = vec![(held.clone(), Version::new(2))];
         let made = (SpaceId::DEFAULT, call);
         let claim = Claim::new(made, ran, found.clone(), shards).unwrap();

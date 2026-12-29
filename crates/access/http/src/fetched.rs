@@ -6,7 +6,7 @@ mod pointed;
 
 pub(crate) use self::pointed::sent;
 
-use hyper::header::{COOKIE, HeaderMap, IF_NONE_MATCH, RANGE};
+use hyper::header::{COOKIE, HeaderMap, HeaderValue, IF_NONE_MATCH, RANGE};
 use hyper::{Method, StatusCode, Uri};
 use oleaph_crypto::Principal;
 use std::time::SystemTime;
@@ -16,7 +16,7 @@ use oleaph_objects::{
     Vouchers, When,
 };
 use oleaph_storage::Header;
-use oleaph_web::unescaped_text as text;
+use oleaph_web::{cookies, unescaped_text as text};
 
 use crate::Apps;
 use crate::answer::{Answer, names};
@@ -167,7 +167,7 @@ impl Fetch {
                 Some(_) | None => return Err(Unfetched::Malformed),
             }
         }
-        secrets.extend(cookies(headers).take(MOST_COOKIES));
+        secrets.extend(self::secrets(headers).take(MOST_COOKIES));
         Ok(Self {
             space,
             bucket,
@@ -364,16 +364,9 @@ fn ranged(header: &str) -> Option<Ranged> {
 
 /// The secrets the cookies of `headers` named [`COOKIE_NAME`] hold, those
 /// that are secrets.
-fn cookies(headers: &HeaderMap) -> impl Iterator<Item = Secret> {
-    headers
-        .get_all(COOKIE)
-        .into_iter()
-        .filter_map(|cookie| cookie.to_str().ok())
-        .flat_map(|cookie| cookie.split(';'))
-        .filter_map(|pair| {
-            let (name, value) = pair.trim().split_once('=')?;
-            (name == COOKIE_NAME).then(|| value.parse().ok()).flatten()
-        })
+fn secrets(headers: &HeaderMap) -> impl Iterator<Item = Secret> {
+    let sent = headers.get_all(COOKIE).iter().map(HeaderValue::as_bytes);
+    cookies(sent, COOKIE_NAME).filter_map(|secret| secret.parse().ok())
 }
 
 /// The headers that describe an object tagged `tag`, of `content_type`
