@@ -387,7 +387,7 @@ fn a_member_asks_no_author_whose_blocks_still_come() {
     waits.heard(node(0), first.header(), at(10));
     waits.heard(node(1), third.header(), at(10));
     let round = first.header().round();
-    let ask = |seat: usize| (node(seat), Message::Round(node(seat), round));
+    let ask = |seat: usize| (node(seat), round);
     // The first's of the round came, and the second's are on their way.
     assert_eq!(waits.late(core, at(10), at(20)), [ask(2)]);
     waits.heard(node(1), fourth.header(), at(10));
@@ -993,7 +993,7 @@ fn a_member_asks_for_the_blocks_of_a_round_that_do_not_come() {
     // An earlier round's block that comes later starts no wait.
     waits.heard(node(3), &passed(Round::new(1)), at(1));
     assert_eq!(waits.late(core, at(9), at(19)), []);
-    let ask = (node(3), Message::Round(node(3), before));
+    let ask = (node(3), before);
     assert_eq!(waits.late(core, at(10), at(20)), [ask]);
     // It is past that round: it asks no more.
     assert_eq!(waits.late(core, at(20), at(30)), []);

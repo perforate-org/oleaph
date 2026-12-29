@@ -41,6 +41,7 @@ pub(super) struct Stay {
 pub(super) struct Backlog {
     opened: Instant,
     queue: Mutex<Queue>,
+    comes: Box<dyn Fn() + Send + Sync>,
     tell: Box<dyn Fn(Standing) + Send + Sync>,
 }
 
@@ -53,11 +54,16 @@ impl fmt::Debug for Backlog {
 }
 
 impl Backlog {
-    /// One that nothing waits in yet, which will `tell`.
-    pub(super) fn open(tell: impl Fn(Standing) + Send + Sync + 'static) -> Self {
+    /// One that nothing waits in yet, which will say of each message that it
+    /// `comes`, and `tell` whether the replica keeps up.
+    pub(super) fn open(
+        comes: impl Fn() + Send + Sync + 'static,
+        tell: impl Fn(Standing) + Send + Sync + 'static,
+    ) -> Self {
         Self {
             opened: Instant::now(),
             queue: Mutex::default(),
+            comes: Box::new(comes),
             tell: Box::new(tell),
         }
     }
@@ -65,6 +71,7 @@ impl Backlog {
     /// A message that holds `room` waits from now on.
     pub(super) fn enter(&self, room: Room) -> Stay {
         self.queue.lock().enter();
+        (self.comes)();
         Stay {
             _room: room,
             came: self.opened.elapsed(),
@@ -169,7 +176,7 @@ mod tests {
 
     #[test]
     fn a_backlog_shows_what_waits() {
-        let shown = format!("{:?}", Backlog::open(drop));
+        let shown = format!("{:?}", Backlog::open(|| (), drop));
         assert!(shown.contains("waiting: 0"), "{shown}");
     }
 }
