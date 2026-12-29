@@ -50,14 +50,19 @@ impl Readable {
         self.index.plain()
     }
 
+    /// Since which mark it is there.
+    pub(super) const fn since(&self) -> Mark {
+        self.index.since()
+    }
+
     /// What may be looked for in it.
     pub(crate) const fn sought(&self) -> Sought {
         self.index.sought
     }
 
-    /// What it is called.
-    pub(crate) const fn name(&self) -> &Name {
-        self.index.name()
+    /// What it is called; `None` where the graph has none such, but only someone.
+    pub(crate) fn name(&self) -> Option<&Name> {
+        (self.sought() != Sought::Seen).then(|| self.index.name())
     }
 
     /// How many may have one value.

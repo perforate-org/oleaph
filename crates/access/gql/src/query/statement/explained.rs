@@ -549,7 +549,7 @@ impl Telltale<'_> {
         });
         let all: Vec<_> = alike.chain(next).collect();
         let scan = Explained {
-            index: Some(lookup.index.name().to_string()),
+            index: lookup.index.name().map(ToString::to_string),
             ..scan
         };
         match all.as_slice() {
