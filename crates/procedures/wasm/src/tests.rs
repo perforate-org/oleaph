@@ -199,6 +199,52 @@ fn a_cell_holds_one_value_for_each_key() {
     assert_eq!(views(50, "a", ["-1", ""]), "None");
 }
 
+//= docs/app-data.md#volume
+//# read and written at any byte
+#[test]
+fn a_volume_is_read_and_written_at_any_byte() {
+    let mut state = KvState::default();
+    let mut version = 0;
+    let mut volume = |args: &[&str]| {
+        version += 1;
+        told(&mut state, (version, 0), call("volume", &[""], args))
+    };
+    assert_eq!(volume(&["4093", "abcdef", "4095"]), "cdef\0\0");
+    assert_eq!(
+        volume(&["0", "xy", "4094"]),
+        "bc",
+        "what a call before wrote"
+    );
+    assert_eq!(volume(&["8190", "xyz", "0"]), "refused: out of bounds");
+    assert_eq!(
+        volume(&["0", "xyz", "4094"]),
+        "bcd",
+        "nothing of it is kept"
+    );
+}
+
+#[test]
+fn a_journal_and_a_queue_go_on_from_call_to_call() {
+    let mut state = KvState::default();
+    let mut version = 0;
+    let mut records = |args: &[&str]| {
+        version += 1;
+        told(&mut state, (version, 0), call("records", &[""], args))
+    };
+    assert_eq!(
+        records(&["1", "a", "b", "c"]),
+        r#"0..3 [(0, "a"), (1, "b"), (2, "c")] ["a"] 2"#
+    );
+    assert_eq!(
+        records(&["2", "d", "e"]),
+        r#"3..5 [(1, "b"), (2, "c"), (3, "d"), (4, "e")] ["b", "c"] 2"#
+    );
+    assert_eq!(
+        records(&["9"]),
+        r#"5..5 [(1, "b"), (2, "c"), (3, "d"), (4, "e")] ["d", "e"] 0"#
+    );
+}
+
 //= docs/app-data.md#map
 //# A map is sorted by its keys, so it also gives its two ends and clears a
 //# part of itself
