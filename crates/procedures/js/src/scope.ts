@@ -6,7 +6,10 @@
 import { type KeyType, t, TypedMap, type ValueType } from "@oleaph/data";
 import { SCOPE, Standard, Step } from "@oleaph/data/wire";
 import { TypedCell } from "./cell.ts";
+import { TypedJournal, type JournalOptions } from "./journal.ts";
+import { TypedQueue } from "./queue.ts";
 import { TypedSet } from "./set.ts";
+import { Volume } from "./volume.ts";
 
 /** What a scope may be split by: text, integers and bytes. */
 export type ScopeKey = string | number | bigint | Uint8Array;
@@ -96,6 +99,21 @@ export class Scope implements Of<Scope> {
   /** The cell `name` of the scope. */
   cell<V>(name: string, type: ValueType<V>): TypedCell<V> {
     return new TypedCell(this.scope(name), type);
+  }
+
+  /** The volume `name` of the scope. */
+  volume(name: string): Volume {
+    return new Volume(this.scope(name));
+  }
+
+  /** The journal `name` of the scope. */
+  journal<V>(name: string, type: ValueType<V>, options?: JournalOptions): TypedJournal<V> {
+    return new TypedJournal(this.scope(name), type, options);
+  }
+
+  /** The queue `name` of the scope. */
+  queue<V>(name: string, type: ValueType<V>): TypedQueue<V> {
+    return new TypedQueue(this.scope(name), type);
   }
 
   /** @internal The keys of the structure `standard` over the scope. */

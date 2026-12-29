@@ -62,6 +62,12 @@ pub enum Standard {
     Set,
     /// A cell: it has one key, and nothing follows its tag.
     Cell,
+    /// A volume: pages of bytes.
+    Volume,
+    /// A journal: records in order.
+    Journal,
+    /// A queue: values that leave in the order they came.
+    Queue,
 }
 
 impl Standard {
@@ -71,6 +77,9 @@ impl Standard {
             Self::Map => 0x10,
             Self::Set => 0x11,
             Self::Cell => 0x12,
+            Self::Volume => 0x13,
+            Self::Journal => 0x14,
+            Self::Queue => 0x15,
         }
     }
 }
