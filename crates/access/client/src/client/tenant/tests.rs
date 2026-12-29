@@ -20,7 +20,7 @@ use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::founding::{self, Purpose};
-use oleaph_meta::tenants::{Ask, Phase, Taking, Tenants};
+use oleaph_meta::tenants::{Ask, Naming, Phase, Taking, Tenants};
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
     Abort, Barred, Deadline, End, KvState, Limit, Span, Version, Window, WriteBatch,
@@ -90,7 +90,12 @@ impl Town {
 
     /// One whose shards but the directory have `rules`.
     fn under(rules: Shared) -> Arc<Self> {
-        let tenants = Tenants::new([principal(&key(STEWARD))]);
+        Self::calling(Naming::AsAsked, rules)
+    }
+
+    /// The same, whose directory calls the spaces by `naming`.
+    fn calling(naming: Naming, rules: Shared) -> Arc<Self> {
+        let tenants = Tenants::new([principal(&key(STEWARD))]).called(naming);
         let directory = ledger(DIRECTORY, [EAST, WEST]).ruled(Arc::new(tenants));
         let sharing = || Arc::new(rules);
         let east = ledger(EAST, [DIRECTORY, WEST]).ruled(sharing());
@@ -184,6 +189,7 @@ impl Town {
             | Call::Reshaped
             | Call::Parcel { .. }
             | Call::Search(_)
+            | Call::Words(_)
             | Call::Route(_)
             | Call::Procedures
             | Call::Query(_)
@@ -318,10 +324,16 @@ fn guest(town: &Arc<Town>, seed: u8) -> Client<Roads, Noon> {
 
 fn comes(roads: Roads, seed: u8) -> Client<Roads, Noon> {
     Client::new(roads, Noon, BTreeMap::new(), u64::from(seed))
-        .listing(DIRECTORY, standing())
+        .listing((DIRECTORY, Naming::AsAsked), standing())
         .sharing(EAST, standing())
         .sharing(WEST, standing())
         .signing(Signer::key(key(seed)))
+}
+
+/// What the space is here that `client` opens by `called`.
+fn opens(client: &Client<Roads, Noon>, called: &str) -> Result<SpaceId, Unopened> {
+    let opened = ready(client.lodging().open(&name(called)));
+    opened.map(|(space, _)| space)
 }
 
 /// What `future` comes to, which waits at most for the writes made at the
@@ -349,8 +361,8 @@ fn put(client: &Client<Roads, Noon>, space: SpaceId, key: &str, value: &str) -> 
 fn a_space_is_written_and_read_as_soon_as_it_is_open() {
     let town = Town::new();
     let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
-    let game = ready(bob.lodging().open(&name("game"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
+    let game = opens(&bob, "game").unwrap();
     put(&ann, shop, "a", "apple").unwrap();
     put(&bob, game, "a", "axe").unwrap();
     put(&bob, game, "b", "bow").unwrap();
@@ -367,7 +379,7 @@ fn a_space_is_written_and_read_as_soon_as_it_is_open() {
 fn a_window_ends_where_the_space_s_own_keys_fill_it() {
     let town = Town::new();
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     let kept = ["a", "b", "c", "d"].map(|key| (key.as_bytes().to_vec(), b"v".to_vec()));
     for (key, _) in &kept {
         put(&ann, shop, std::str::from_utf8(key).unwrap(), "v").unwrap();
@@ -431,7 +443,7 @@ fn a_shard_is_asked_on_only_where_it_stopped_too_soon() {
 fn a_client_finds_a_space_by_its_name_alone() {
     let town = Town::new();
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "apple").unwrap();
 
     let later = client(&town, 1);
@@ -439,7 +451,7 @@ fn a_client_finds_a_space_by_its_name_alone() {
     assert_eq!(get(&later, found, b"a"), Some(b"apple".to_vec()), "there");
     assert_eq!(ready(later.learn_named(&name("shop"))), Some(found), "same");
     assert_eq!(later.usable(&name("shop")), Some(found), "vouched for");
-    let other = ready(later.lodging().open(&name("stall"))).unwrap();
+    let other = opens(&later, "stall").unwrap();
     assert_ne!(other, found, "each under an id of its own");
     assert_eq!(get(&later, other, b"a"), None, "and keys of its own");
     assert_eq!(
@@ -448,7 +460,7 @@ fn a_client_finds_a_space_by_its_name_alone() {
         "no one's name"
     );
     assert!(
-        ready(ann.lodging().open(&name("shop"))).is_ok_and(|again| again == shop),
+        opens(&ann, "shop").is_ok_and(|again| again == shop),
         "opened before"
     );
 }
@@ -456,7 +468,7 @@ fn a_client_finds_a_space_by_its_name_alone() {
 #[test]
 fn a_client_without_the_directory_s_charter_reads_nothing() {
     let town = Town::new();
-    let _shop = ready(client(&town, 1).lodging().open(&name("shop"))).unwrap();
+    let _shop = opens(&client(&town, 1), "shop").unwrap();
     let astray = Client::new(Roads(town, None), Noon, BTreeMap::new(), 9);
     let astray = astray.signing(Signer::key(key(1)));
     let told = ready(astray.lodging().tenancy(&name("shop"))).err();
@@ -470,7 +482,7 @@ fn a_client_without_the_directory_s_charter_reads_nothing() {
 fn newcomer(town: &Arc<Town>, seed: u8) -> Client<Roads, Noon> {
     let roads = Roads(Arc::clone(town), None);
     Client::new(roads, Noon, BTreeMap::new(), u64::from(seed))
-        .listing(DIRECTORY, standing())
+        .listing((DIRECTORY, Naming::AsAsked), standing())
         .signing(Signer::key(key(seed)))
 }
 
@@ -479,7 +491,7 @@ fn the_directory_s_charter_leads_a_client_to_every_shard() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = newcomer(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "apple").unwrap();
     assert_eq!(ann.standings().get(&EAST), Some(&standing()));
     let steward = newcomer(&town, STEWARD);
@@ -503,7 +515,7 @@ fn a_client_goes_by_what_it_followed_a_shard_to_itself() {
     let other = Standing::new(vouchers(), elsewhere.collect());
     asked(&town, &Ask::Stand(EAST, Box::new(other)));
     let ann = client(&town, 1);
-    let _shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let _shop = opens(&ann, "shop").unwrap();
     assert_eq!(ann.standings().get(&EAST), Some(&told));
 }
 
@@ -511,12 +523,8 @@ fn a_client_goes_by_what_it_followed_a_shard_to_itself() {
 fn a_space_is_its_owner_s_alone() {
     let town = Town::new();
     let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
-    assert_eq!(
-        ready(bob.lodging().open(&name("shop"))),
-        Err(Unopened::Taken),
-        "the name"
-    );
+    let shop = opens(&ann, "shop").unwrap();
+    assert_eq!(opens(&bob, "shop"), Err(Unopened::Taken), "the name");
     let seen = ready(bob.resolve(&name("shop"))).unwrap();
     assert!(put(&bob, seen, "a", "ash").is_err(), "nor written to");
     assert_eq!(
@@ -526,23 +534,52 @@ fn a_space_is_its_owner_s_alone() {
     assert_eq!(get(&ann, shop, b"a"), None, "as it was");
 }
 
+//= docs/shared-shards.md#tag-the-names
+//# `open shop` again: you get the space you have, not another
+#[test]
+fn a_directory_that_tags_names_has_one_for_each_who_asks() {
+    let town = Town::calling(Naming::Tagged, Shared::new(DIRECTORY));
+    let tagging = (DIRECTORY, Naming::Tagged);
+    let [ann, bob] = [1, 2].map(|seed| client(&town, seed).listing(tagging, standing()));
+    let (shop, hers) = ready(ann.lodging().open(&name("shop"))).unwrap();
+    assert_eq!(hers, name("shop-r6f6zyk"));
+    let again = ready(ann.lodging().open(&name("shop")));
+    assert_eq!(again, Ok((shop, hers.clone())), "opened before");
+    let his = ready(bob.lodging().open_for(&name("shop"), principal(&key(2))));
+    assert_eq!(his, Ok(name("shop-gbtczx4")), "his own");
+
+    put(&ann, shop, "a", "apple").unwrap();
+    let found = ready(bob.resolve(&hers)).unwrap();
+    assert_eq!(get(&bob, found, b"a"), Some(b"apple".to_vec()), "found");
+    // The tag of hers after another name, no tag, and one of none.
+    for called in ["till-r6f6zyk", "shop", "shop-6h7jzvn"] {
+        let unknown = ready(bob.lodging().tenancy(&name(called))).err();
+        assert_eq!(unknown, Some(Unopened::Unnamed), "{called}");
+    }
+    let long = ready(ann.lodging().open(&name(&"a".repeat(56))));
+    assert_eq!(long, Err(Unopened::Lengthy));
+
+    assert_eq!(
+        ready(ann.lodging().erase(&name("shop"))),
+        Err(Unopened::Unnamed)
+    );
+    assert_eq!(ready(ann.lodging().erase(&hers)), Ok(()));
+    let erasing = ready(ann.lodging().open(&name("shop")));
+    assert_eq!(erasing, Err(Unopened::Taken), "until it is gone");
+}
+
 #[test]
 fn a_space_opened_for_another_is_that_one_s_alone() {
     let town = Town::new();
     let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
     let [hers, his] = [1, 2].map(|seed| principal(&key(seed)));
-    assert_eq!(ready(bob.lodging().open_for(&name("shop"), hers)), Ok(()));
-    assert_eq!(
-        ready(bob.lodging().open_for(&name("shop"), hers)),
-        Ok(()),
-        "again"
-    );
+    for again in ["at first", "again"] {
+        let opened = ready(bob.lodging().open_for(&name("shop"), hers));
+        assert_eq!(opened, Ok(name("shop")), "{again}");
+    }
     let stolen = ready(bob.lodging().open_for(&name("shop"), his));
     assert_eq!(stolen, Err(Unopened::Taken), "not his now");
-    assert_eq!(
-        ready(bob.lodging().open(&name("shop"))),
-        Err(Unopened::Taken)
-    );
+    assert_eq!(opens(&bob, "shop"), Err(Unopened::Taken));
 
     // Its shard holds it already.
     let held = Residence::tenancy(town.ledgers.lock()[&EAST].kv(), SHOP);
@@ -559,7 +596,7 @@ fn a_guest_does_with_its_own_what_anyone_does_and_sees_no_other_s() {
     let town = Town::charging();
     shares(&town, WEST);
     let [ann, bob, till] = [1, 2, STEWARD].map(|seed| guest(&town, seed));
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     for again in ["shop"; 2] {
         assert_eq!(
             ready(till.lodging().pay(&name(again), Credits::new(9))),
@@ -633,7 +670,7 @@ fn a_guest_waits_for_a_space_on_its_way_that_it_is_not_shown_yet() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = guest(&town, 1);
-    let _shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let _shop = opens(&ann, "shop").unwrap();
     asked(&town, &Ask::Move(SHOP, WEST));
     run_errands(&town);
     let lodging = Lodging::new(&ann);
@@ -651,7 +688,7 @@ fn an_erased_space_goes_by_its_name_no_more() {
         ready(ann.lodging().erase(&name("shop"))),
         Err(Unopened::Unnamed)
     );
-    let _shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let _shop = opens(&ann, "shop").unwrap();
     assert_eq!(ready(ann.lodging().erase(&name("shop"))), Ok(()));
     assert_eq!(
         ready(ann.lodging().erase(&name("shop"))),
@@ -662,7 +699,7 @@ fn an_erased_space_goes_by_its_name_no_more() {
     let found = ready(Lodging::new(&later).lodged(&name("shop")));
     assert_eq!(found, Ok(None), "gone");
     // What opens the next brings the shard the errand before its own.
-    let next = ready(later.lodging().open(&name("stall"))).unwrap();
+    let next = opens(&later, "stall").unwrap();
     put(&later, next, "a", "ale").unwrap();
     assert_eq!(get(&later, next, b"a"), Some(b"ale".to_vec()));
 }
@@ -672,7 +709,7 @@ fn a_space_its_shard_did_not_open_yet_is_told_pending() {
     let town = Town::new();
     let ann = client(&town, 1);
     town.lost.store(u32::MAX, Ordering::Relaxed);
-    let opened = ready(ann.lodging().open(&name("shop")));
+    let opened = opens(&ann, "shop");
     assert_eq!(opened, Err(Unopened::Pending), "listed, and no more");
     let left = town.lost.swap(0, Ordering::Relaxed);
     let asked = usize::try_from(u32::MAX - left).unwrap();
@@ -681,10 +718,7 @@ fn a_space_its_shard_did_not_open_yet_is_told_pending() {
         (1..8 * MOST_STEPS).contains(&asked),
         "gave up after {asked}"
     );
-    assert!(
-        ready(ann.lodging().open(&name("shop"))).is_ok(),
-        "asked again"
-    );
+    assert!(opens(&ann, "shop").is_ok(), "asked again");
 }
 
 /// Has `shard` take `command` on what proves that `from` holds `window`,
@@ -779,7 +813,7 @@ fn a_client_follows_a_space_that_moves() {
     let town = Town::new();
     shares(&town, WEST);
     let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "apple").unwrap();
     assert_eq!(ready(bob.resolve(&name("shop"))), Ok(shop));
 
@@ -793,11 +827,7 @@ fn a_client_follows_a_space_that_moves() {
     let_go(&town, SHOP, [EAST, WEST]);
     assert_eq!(get(&ann, shop, b"a"), apple, "the giver answers");
     assert!(put(&ann, shop, "a", "pear").is_err(), "neither is written");
-    assert_eq!(
-        ready(ann.lodging().open(&name("shop"))),
-        Ok(shop),
-        "still open"
-    );
+    assert_eq!(opens(&ann, "shop"), Ok(shop), "still open");
     let later = client(&town, 1);
     let found = ready(later.resolve(&name("shop"))).unwrap();
     assert_eq!(get(&later, found, b"a"), apple, "found as it moves");
@@ -832,8 +862,7 @@ fn a_steward_moves_a_space_at_once() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
-    let [shop, stall] =
-        ["shop", "stall"].map(|called| ready(ann.lodging().open(&name(called))).unwrap());
+    let [shop, stall] = ["shop", "stall"].map(|called| opens(&ann, called).unwrap());
     put(&ann, shop, "a", "apple").unwrap();
     put(&ann, stall, "a", "axe").unwrap();
 
@@ -861,7 +890,7 @@ fn whom_the_spaces_pay_says_how_much_was_paid() {
     let town = Town::charging();
     shares(&town, WEST);
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     let unpaid = put(&ann, shop, "a", "apple");
     let why = Abort::Barred(Barred::Unpaid);
     assert!(
@@ -904,7 +933,7 @@ fn whom_the_spaces_pay_says_how_much_was_paid() {
 fn a_deposit_that_is_not_answered_is_not_said_to_be_refused() {
     let town = Town::charging();
     let ann = client(&town, 1);
-    let _shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let _shop = opens(&ann, "shop").unwrap();
     let steward = steward(&town);
     let mut paid = 0;
     // Losing the first calls loses the deposit, or also what is read after it.
@@ -922,7 +951,7 @@ fn what_is_paid_for_a_space_that_moves_waits_until_it_came() {
     let town = Town::charging();
     shares(&town, WEST);
     let ann = client(&town, 1);
-    let _shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let _shop = opens(&ann, "shop").unwrap();
     asked(&town, &Ask::Move(SHOP, WEST));
     run_errands(&town);
     let steward = steward(&town);
@@ -940,7 +969,7 @@ fn a_space_that_goes_elsewhere_is_not_said_to_be_moved_here() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
-    let _shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let _shop = opens(&ann, "shop").unwrap();
     asked(&town, &Ask::Move(SHOP, WEST));
     let moved = ready(steward(&town).lodging().rehouse(&name("shop"), EAST));
     assert_eq!(moved, Err(Unopened::Refused));
@@ -962,7 +991,7 @@ fn whoever_moves_a_space_waits_until_the_directory_knows_from_anyone() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
-    let _shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let _shop = opens(&ann, "shop").unwrap();
     asked(&town, &Ask::Move(SHOP, WEST));
     let ledgers = town.ledgers.lock();
     let moving = Tenants::listed(ledgers[&DIRECTORY].kv(), SHOP).unwrap();
@@ -985,7 +1014,7 @@ fn anyone_brings_what_another_moves() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "apple").unwrap();
     let bob = client(&town, 2);
     let convey = || ready(bob.lodging().convey(DIRECTORY, SHOP));
@@ -1008,7 +1037,7 @@ fn a_move_goes_on_where_it_stopped() {
         let town = Town::new();
         shares(&town, WEST);
         let ann = client(&town, 1);
-        let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+        let shop = opens(&ann, "shop").unwrap();
         put(&ann, shop, "a", "apple").unwrap();
         asked(&town, &Ask::Move(SHOP, WEST));
         if errands {
@@ -1027,7 +1056,7 @@ fn a_move_goes_on_where_it_stopped() {
 fn only_a_steward_moves_a_space_and_only_where_some_share() {
     let town = Town::new();
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     let moved = |by: &Client<_, _>, called, to| ready(by.lodging().rehouse(&name(called), to));
     assert_eq!(moved(&ann, "shop", WEST), Err(Unopened::Refused), "hers");
     let steward = steward(&town);
@@ -1040,7 +1069,7 @@ fn only_a_steward_moves_a_space_and_only_where_some_share() {
 fn a_steward_reserves_a_shard_for_a_space_at_once() {
     let town = Town::new();
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "apple").unwrap();
     let reserved = |by: &Client<_, _>, called, to| ready(by.lodging().reserve(&name(called), to));
     assert_eq!(reserved(&ann, "shop", WEST), Err(Unopened::Refused), "hers");
@@ -1060,7 +1089,7 @@ fn a_steward_reserves_a_shard_for_a_space_at_once() {
     put(&ann, shop, "b", "pear").unwrap();
     assert_eq!(get(&ann, shop, b"a"), Some(b"apple".to_vec()), "all of it");
     let homes = ["shop", "game", "blog"].map(|called| {
-        let _open = ready(ann.lodging().open(&name(called))).unwrap();
+        let _open = opens(&ann, called).unwrap();
         ready(ann.lodging().tenancy(&name(called))).unwrap().0
     });
     assert_eq!(homes, [WEST, EAST, EAST], "no other is there");
@@ -1071,7 +1100,7 @@ fn a_steward_reserves_a_shard_for_a_space_at_once() {
 fn a_steward_has_a_shard_founded_for_a_space() {
     let town = Town::new();
     let ann = client(&town, 1);
-    let _shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let _shop = opens(&ann, "shop").unwrap();
     let new = ShardId::new(93);
     let found =
         |by: &Client<_, _>, called| ready(by.lodging().found_for(&name(called), (new, EAST)));
@@ -1089,7 +1118,7 @@ fn a_shard_is_reserved_for_a_space_that_is_on_its_way_there() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     asked(&town, &Ask::Move(SHOP, WEST));
     let steward = steward(&town);
     assert_eq!(
@@ -1108,7 +1137,7 @@ fn what_began_before_a_space_moved_does_not_commit_after() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "1").unwrap();
     let mut begun = Coordinator::new(&ann).begin(shop);
     assert_eq!(ready(begun.get(b"a")).unwrap(), Some(b"1".to_vec()));
@@ -1130,7 +1159,7 @@ fn what_began_before_a_space_moved_does_not_commit_after() {
 fn a_client_does_not_take_an_erased_space_for_an_empty_one() {
     let town = Town::new();
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "apple").unwrap();
     ready(client(&town, 1).lodging().erase(&name("shop"))).unwrap();
     run_errands(&town);
@@ -1143,7 +1172,7 @@ fn a_client_waits_for_the_shard_to_open_its_space() {
     let town = Town::new();
     let ann = client(&town, 1);
     town.lost.store(16, Ordering::Relaxed);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     assert_eq!(
         town.lost.load(Ordering::Relaxed),
         0,
@@ -1172,7 +1201,7 @@ fn a_name_opened_anew_is_another_space() {
 fn a_space_that_shares_a_shard_takes_calls_about_keys_alone() {
     let town = Town::new();
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     let own = ann.locate(shop, b"a").unwrap();
     let refused = ready(ann.call(own, Call::Reshaped));
     assert!(
@@ -1187,7 +1216,7 @@ fn a_space_that_shares_a_shard_takes_calls_about_keys_alone() {
 fn a_transaction_on_a_shared_shard_commits_whole_or_not_at_all() {
     let town = Town::new();
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "1").unwrap();
     let bump = |key: &'static str| {
         let ann = &ann;
@@ -1219,8 +1248,7 @@ fn a_transaction_on_a_shared_shard_commits_whole_or_not_at_all() {
 fn a_transaction_across_spaces_that_share_a_shard_is_refused() {
     let town = Town::new();
     let ann = client(&town, 1);
-    let [shop, game] =
-        ["shop", "game"].map(|named| ready(ann.lodging().open(&name(named))).unwrap());
+    let [shop, game] = ["shop", "game"].map(|named| opens(&ann, named).unwrap());
     let mut txn = Coordinator::new(&ann).begin(shop);
     ready(txn.put(b"a", "apple")).unwrap();
     ready(txn.put_in(game, b"a", "axe")).unwrap();
@@ -1270,16 +1298,18 @@ fn lists(town: &Town, tenant: Tenant) -> (ShardId, Phase) {
 const APPLE: Option<&[u8]> = Some(b"apple");
 const PEAR: Option<&[u8]> = Some(b"pear");
 
+//= docs/backup.md#replace-a-shared-shard
+//# Clients need no change, and the owners of the spaces do nothing.
 #[test]
 fn a_client_goes_on_where_its_shard_is_gone() {
     let town = Town::new();
     let [ann, bob] = [1, 2].map(|seed| client(&town, seed));
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "apple").unwrap();
     assert_eq!(ready(bob.resolve(&name("shop"))), Ok(shop));
     let past = town.as_it_is(EAST);
     put(&ann, shop, "a", "pear").unwrap();
-    let game = ready(ann.lodging().open(&name("game"))).unwrap();
+    let game = opens(&ann, "game").unwrap();
     put(&ann, game, "a", "pear").unwrap();
 
     goes_on(&town, past);
@@ -1317,7 +1347,7 @@ fn a_space_that_came_since_is_lost_and_can_be_erased() {
     let town = Town::new();
     shares(&town, WEST);
     let ann = client(&town, 1);
-    let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+    let shop = opens(&ann, "shop").unwrap();
     put(&ann, shop, "a", "apple").unwrap();
     let steward = steward(&town);
     let moves = |to| ready(steward.lodging().rehouse(&name("shop"), to));
@@ -1350,7 +1380,7 @@ fn a_space_whose_giver_is_gone_is_nowhere_until_the_other_tells() {
         let town = Town::new();
         shares(&town, WEST);
         let ann = client(&town, 1);
-        let shop = ready(ann.lodging().open(&name("shop"))).unwrap();
+        let shop = opens(&ann, "shop").unwrap();
         put(&ann, shop, "a", "apple").unwrap();
         let past = town.as_it_is(EAST);
         put(&ann, shop, "a", "pear").unwrap();
@@ -1371,7 +1401,7 @@ fn a_space_whose_giver_is_gone_is_nowhere_until_the_other_tells() {
 
         let late = client(&town, 1);
         assert!(ready(late.resolve(&name("shop"))).is_err());
-        assert!(ready(late.lodging().open(&name("shop"))).is_err());
+        assert!(opens(&late, "shop").is_err());
         assert!(ready(late.lodging().tenancy(&name("shop"))).is_err());
         assert!(ready(Direct::new(&ann).get(shop, b"a")).is_err());
         assert!(put(&ann, shop, "a", "plum").is_err());
@@ -1391,12 +1421,14 @@ fn a_space_whose_giver_is_gone_is_nowhere_until_the_other_tells() {
     }
 }
 
+//= docs/backup.md#replace-a-shared-shard
+//# One that had left is untouched, and its old copy on shard 93 is deleted.
 #[test]
 fn what_left_before_is_erased_where_the_shard_goes_on() {
     let town = Town::new();
     let ann = client(&town, 1);
     for one in ["shop", "game"] {
-        let space = ready(ann.lodging().open(&name(one))).unwrap();
+        let space = opens(&ann, one).unwrap();
         put(&ann, space, "a", "apple").unwrap();
     }
     shares(&town, WEST);

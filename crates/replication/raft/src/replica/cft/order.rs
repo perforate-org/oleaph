@@ -88,6 +88,14 @@ impl Order {
         let command = encoded.strip_prefix(&[COMMAND])?;
         Reader::new(command).read().ok().map(Deadline::from_nanos)
     }
+
+    /// The member the command `encoded` names, and where it is reached, when
+    /// it is one that does, without decoding any other.
+    pub(crate) fn met(encoded: &[u8]) -> Option<(NodeId, Peer)> {
+        let mut reader = Reader::new(encoded.strip_prefix(&[MEET])?);
+        let id = NodeId::new(reader.read().ok()?);
+        Some((id, Peer::decode(&mut reader).ok()?))
+    }
 }
 
 /// An order as a replica reads it from its log.
@@ -198,6 +206,12 @@ mod tests {
     fn every_order_reads_back_as_written() {
         for (order, logged) in orders() {
             let bytes = order.encode().unwrap();
+            let met = if let Order::Meet(id, peer) = order {
+                Some((id, peer))
+            } else {
+                None
+            };
+            assert_eq!(Order::met(&bytes), met, "{bytes:?}");
             assert_eq!(Logged::decode(&bytes), Ok(logged), "{bytes:?}");
         }
     }

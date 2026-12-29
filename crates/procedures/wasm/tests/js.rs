@@ -21,10 +21,10 @@ use oleaph_grants::Grants;
 use oleaph_objects::{Secret, VoucherId};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest,
-    Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState, Language, Method,
-    Noted, OutcallId, Outcalled, Outcome, Response, Said, Searched, Seek, Seeking, Sure as _,
-    Version, WriteBatch, group,
+    Abort, Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Config,
+    Deadline, Digest, Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState,
+    Language, Method, Noted, OutcallId, Outcalled, Outcome, Response, Said, Searched, Seek,
+    Seeking, Sure as _, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -79,6 +79,32 @@ fn applied(state: &mut KvState, version: u64, command: Command) {
         .apply(version, command)
         .unwrap_or_else(|never| match never {});
     assert_eq!(outcome, Outcome::Committed(version));
+}
+
+#[test]
+fn an_app_sets_itself_up_with_its_config() {
+    interpreting();
+    let install = |config: &[u8]| {
+        let mut state = KvState::default();
+        let config = Install::Config {
+            app: js(),
+            config: Config::new(config).unwrap(),
+        };
+        let _told = state
+            .apply(Version::new(1), Command::Install(config))
+            .sure();
+        let body = js_guest();
+        let install = Command::Install(Install::App { app: js(), body });
+        let ended = state.apply(Version::new(2), install).sure();
+        (ended, state)
+    };
+    let (ended, mut state) = install(br#"{"count":41}"#);
+    assert_eq!(ended, Outcome::Committed(Version::new(2)));
+    assert_eq!(get(&mut state, 3, "/count"), (200, "41".to_owned()));
+    let (ended, state) = install(br#"{"count":-1}"#);
+    let why = b"a count is not negative".to_vec();
+    assert_eq!(ended, Outcome::Aborted(Abort::Unstarted(why)));
+    assert_eq!(state.apps().count(), 0);
 }
 
 fn called(state: &mut KvState, (version, moment): (u64, u64), call: Call) -> Interpreted {
@@ -418,6 +444,36 @@ fn a_set_and_a_cell_are_apart_for_each_key() {
     assert_eq!(other, said(r#"[true,true,["bob"],"1"]"#));
     assert_eq!(ask(6, Method::Delete, bob), said("[true]"));
     assert_eq!(ask(7, Method::Delete, bob), said("[false]"));
+}
+
+//= docs/app-data.md#volume
+//# read and written at any byte
+#[test]
+fn a_volume_is_read_and_written_at_any_byte() {
+    let mut state = installed();
+    let mut post =
+        |version, path, body| visit(&mut state, (version, 1_000), (Method::Post, path, body));
+    let wrote = post(2, "/volume/4093/4095", "abcdef");
+    assert_eq!(wrote, (200, "cdef\0\0".to_owned()));
+    assert_eq!(post(3, "/volume/0/4094", "xy"), (200, "bc".to_owned()));
+    let (_, said) = post(4, "/volume/8190/0", "xyz");
+    assert!(said.starts_with("RangeError: 3 bytes from 8190"), "{said}");
+}
+
+#[test]
+fn a_journal_and_a_queue_go_on_from_call_to_call() {
+    let mut state = installed();
+    let mut post =
+        |version, path, body| visit(&mut state, (version, 1_000), (Method::Post, path, body));
+    let said = |said: &str| (200, said.to_owned());
+    assert_eq!(
+        post(2, "/records/1", r#"["a","b","c"]"#),
+        said(r#"[0,[[0,"a"],[1,"b"],[2,"c"]],["a"],2]"#)
+    );
+    assert_eq!(
+        post(3, "/records/9", r#"["d","e"]"#),
+        said(r#"[3,[[1,"b"],[2,"c"],[3,"d"],[4,"e"]],["b","c","d","e"],0]"#)
+    );
 }
 
 //= docs/app-data.md#values-that-expire

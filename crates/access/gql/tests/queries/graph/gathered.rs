@@ -8,7 +8,8 @@ use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
     Allowed, Apart, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page, Paged,
-    Parsed, Parted, Posed, Query, Question, RecordOf, Stretch, Told, Uuid, Uuids, View, Viewed,
+    Parsed, Parted, Posed, Query, Question, RecordOf, Scored, Scoring, Stretch, Told, Uuid, Uuids,
+    View, Viewed,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 
@@ -100,6 +101,10 @@ impl Graph for Gathered<'_> {
         self.held.listing(stretches).await
     }
 
+    async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Infallible> {
+        self.held.scored(scorings).await
+    }
+
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
         self.held.paged(pages).await
     }
@@ -124,6 +129,8 @@ impl Parted for Gathered<'_> {
 
     /// Answers over the wire, with little effort if that is enough.
     async fn answer(&self, question: Question) -> Result<Option<Carried>, Infallible> {
+        let shown = format!("{question:?}").to_lowercase();
+        assert!(!shown.contains("text_score("), "no part tells: {shown}");
         let posed = Posed::new(received(&question)).unwrap();
         let mut told = posed.answer(&All(self.held), Effort::rows(FEW)).await;
         if matches!(told, Ok(Told::TooMuch)) {
@@ -184,12 +191,14 @@ fn a_hop_makes_no_row_that_the_edge_which_closes_the_circle_would_drop() {
 #[test]
 fn whoever_does_not_see_all_is_answered_at_once_too() {
     let (held, _) = people();
-    let view = View::new(&Allowed::default(), held.catalog());
     let parsed = Parsed::gql("MATCH (a)-[:KNOWS]->(b) RETURN b.name").unwrap();
-    let query = Query::new(&parsed, view.catalog(), &BTreeMap::new()).unwrap();
-    let all = Gathered::new(&held);
-    let viewed = Viewed::new(&view, &all);
-    let found = query.spread(&viewed).now_or_never().unwrap();
-    assert!(found.is_ok(), "nothing, for all they know");
-    assert_eq!(held.trips(), 0, "no rows went from part to part");
+    for allowed in [Allowed::default(), Allowed::to_read()] {
+        let view = View::new(&allowed, held.catalog());
+        let query = Query::new(&parsed, view.catalog(), &BTreeMap::new()).unwrap();
+        let all = Gathered::new(&held);
+        let viewed = Viewed::new(&view, &all);
+        let found = query.spread(&viewed).now_or_never().unwrap();
+        assert!(found.is_ok(), "whatever is there for them");
+        assert_eq!(held.trips(), 0, "no rows went from part to part");
+    }
 }

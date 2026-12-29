@@ -23,14 +23,16 @@ pub use self::older::{Forgotten, Older};
 pub use self::past::{Past, Unshown};
 use self::row::{digest, label, tag, wrote};
 
+use std::borrow::Cow;
+
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::{Digest, Stand};
 
-use crate::state::versions::Row;
+use crate::state::medium::versions::{Before, Row};
 use crate::state::{Version, Versions};
 
 /// The leaf of a key: its newest version, and the root over those before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyLeaf<'a> {
     newest: Row<'a>,
     older: Option<Digest>,
@@ -45,8 +47,8 @@ impl<'a> KeyLeaf<'a> {
         }
     }
 
-    /// The same, where `older` are listed, oldest first.
-    pub(super) fn of<'r>(newest: Row<'a>, older: impl Iterator<Item = Row<'r>>) -> Self {
+    /// The same, where `older` are at hand.
+    pub(super) fn of(newest: Row<'a>, older: Before<'_>) -> Self {
         Self {
             newest,
             older: root(older),
@@ -55,7 +57,8 @@ impl<'a> KeyLeaf<'a> {
 
     /// Its content, in parts.
     fn parts<T>(&self, of: impl FnOnce([&[u8]; 5]) -> T) -> T {
-        let (version, value) = self.newest;
+        let (version, value) = &self.newest;
+        let value = value.as_deref();
         of([
             &version.get().to_le_bytes(),
             if self.older.is_some() { &[1] } else { &[0] },
@@ -97,7 +100,7 @@ impl<'a> KeyLeaf<'a> {
         };
         let value = wrote(reader.take(reader.remaining())?)?;
         Ok(Self {
-            newest: (version, value),
+            newest: (version, value.map(Cow::Borrowed)),
             older,
         })
     }
@@ -119,14 +122,15 @@ impl<'a> KeyLeaf<'a> {
     ///
     /// [`Unshown`] when `past` does not show it, or is there though the leaf
     /// does.
-    pub fn at<'p>(&self, at: Version, past: Option<&'p Past>) -> Result<Option<&'p [u8]>, Unshown>
-    where
-        'a: 'p,
-    {
-        let (newest, value) = self.newest;
+    pub fn at<'p>(
+        &'p self,
+        at: Version,
+        past: Option<&'p Past>,
+    ) -> Result<Option<&'p [u8]>, Unshown> {
+        let newest = self.newest.0;
         match (self.older.filter(|_| at < newest), past) {
             (Some(root), Some(past)) => past.at(root, at),
-            (None, None) => Ok(value.filter(|_| newest <= at)),
+            (None, None) => Ok(self.newest.1.as_deref().filter(|_| newest <= at)),
             (Some(_), None) | (None, Some(_)) => Err(Unshown::Content),
         }
     }
@@ -134,9 +138,11 @@ impl<'a> KeyLeaf<'a> {
 
 /// The root of the tree over the versions `older`, oldest first, if there
 /// are any.
-fn root<'a>(older: impl Iterator<Item = Row<'a>>) -> Option<Digest> {
+fn root(older: Before<'_>) -> Option<Digest> {
     let rows: Vec<_> = older
-        .map(|(version, value)| (label(version), digest(value)))
+        .after(None)
+        .into_iter()
+        .map(|(version, value)| (label(version), digest(value.as_deref())))
         .collect();
     let leaves = rows
         .iter()
@@ -149,10 +155,10 @@ fn root<'a>(older: impl Iterator<Item = Row<'a>>) -> Option<Digest> {
 #[must_use]
 pub(super) fn named(encoded: &[u8]) -> Option<Digest> {
     let mut reader = Reader::new(encoded);
-    let rows = Versions::read(&mut reader, |version, value| (version, value)).ok()?;
+    let versions = Versions::decode(&mut reader, Version::new(u64::MAX)).ok()?;
     reader.finish().ok()?;
-    let (newest, older) = rows.split_last()?;
-    Some(KeyLeaf::of(*newest, older.iter().copied()).digest())
+    let (newest, older) = versions.until(versions.newest()).split_last()?;
+    Some(KeyLeaf::of(newest, older).digest())
 }
 
 #[cfg(test)]
@@ -233,11 +239,11 @@ mod tests {
                 prop_assert_eq!(named(&encoded(&history)), Some(leaf.digest()));
                 let content = leaf.content();
                 prop_assert_eq!(Digest::of(&content), leaf.digest());
-                prop_assert_eq!(KeyLeaf::read(&content, versions.newest()), Ok(leaf));
+                prop_assert_eq!(KeyLeaf::read(&content, versions.newest()), Ok(leaf.clone()));
                 for at in (0..=versions.newest().get().saturating_add(1)).map(Version::new) {
                     let is_older = at < versions.newest() && versions.count() > 1;
                     let past = is_older.then(|| shown(&history, &older, at));
-                    prop_assert_eq!(leaf.at(at, past.as_ref()), Ok(versions.at(at)));
+                    prop_assert!(leaf.at(at, past.as_ref()) == Ok(versions.at(at).as_deref()));
                     let read = past.as_ref().map(round_trip);
                     prop_assert_eq!(&read, &past);
                     let needless = shown(&history, &older, at);
