@@ -64,6 +64,32 @@ mutate() {
   return "$status"
 }
 
+# The mutants, one a line, that did not build for another reason than their
+# change, in the output of `cargo mutants` in DIRECTORY. `rustc` shows the code
+# it refuses, `--> file:line`. A compiler that was killed, or never ran, shows
+# none, and one that kept its work from the mutant before may give up on a type
+# it takes otherwise (E0275).
+#
+# Usage: unjudged DIRECTORY
+unjudged() {
+  local outcomes log mutant
+  # With no mutant to test, `cargo mutants` writes no outcomes.
+  [ -s "$1/mutants.out/unviable.txt" ] || return 0
+  outcomes="$(jq -r '.outcomes[] | select(.summary == "Unviable")
+    | [.log_path, .scenario.Mutant.name] | @tsv' "$1/mutants.out/outcomes.json")" || return
+  while IFS=$'\t' read -r log mutant; do
+    [ -n "$log" ] || continue
+    awk '
+      { gsub(/\033\[[0-9;]*m/, "") }
+      /^error\[E0275\]/ { gave_up = 1 }
+      /^error/ { error = 1 }
+      /^$/ { error = 0 }
+      error && /^ *--> / { refused = 1 }
+      END { exit !(refused && !gave_up) }
+    ' "$1/mutants.out/$log" || echo "$mutant"
+  done <<< "$outcomes"
+}
+
 echo "== the tests of each mutant's own crate"
 # A crate at a time: the builds of all of them, each with the features it
 # alone asks of the others, take 22 GB for a dozen, twice over.
@@ -90,6 +116,9 @@ done
 
 left="$all/left.txt"
 cat "$own"/*/mutants.out/{missed,timeout}.txt > "$left"
+for crate in "$own"/*; do
+  unjudged "$crate" >> "$left"
+done
 count="$(wc -l < "$left")"
 if [ "$count" -eq 0 ]; then
   exit 0
@@ -117,11 +146,14 @@ echo "== the whole workspace's tests, for the $count left"
 export KACHE_PRESERVE_INCREMENTAL=1
 status=0
 mutate "$all" --workspace "${all_timeout[@]}" --iterate || status=$?
-# All of them built in the first pass: one that does not here failed for
-# another reason than its change, and no test saw it.
-if [ -s "$all/mutants.out/unviable.txt" ]; then
-  echo "these mutants did not build again:"
-  cat "$all/mutants.out/unviable.txt"
+# One that did not build in either pass was never tested, and none may be
+# taken for one that cannot. (One that cannot may well be left for this pass:
+# behind a feature that its crate leaves off on its own, the first never
+# compiled it.)
+unjudged="$(unjudged "$all")"
+if [ -n "$unjudged" ]; then
+  echo "these mutants did not build, though not for their change:"
+  echo "$unjudged"
   exit 1
 fi
 exit "$status"
