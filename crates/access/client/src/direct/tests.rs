@@ -395,6 +395,7 @@ fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
 
 /// The body of the app "shop" at its first version, for every digest
 /// asked.
+#[derive(Debug)]
 struct Shop;
 
 impl oleaph_storage::Modules for Shop {
