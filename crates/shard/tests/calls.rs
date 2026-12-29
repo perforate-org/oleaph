@@ -20,7 +20,7 @@ use oleaph_graph::{
 use oleaph_shard::{Applied, Reading, Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::group::{Slot, reserved};
 use oleaph_storage::{
-    Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft,
+    Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft, Duty,
     Graphing as _, Hand, Install, Interpret, Interpreted, KvState, Language, Library, Memory,
     Noted, Outcome, Passage, Prepare, Primary, Span, Spans, Stamp, Sure as _, TxnId, Unread,
     Unreadable, Version, WriteBatch, interpret_with,
@@ -57,12 +57,16 @@ impl Interpret for Doing {
     }
 
     /// The body of an app names what its setup does.
-    fn set_up(
+    fn own(
         &self,
+        duty: Duty,
         body: Body<'_>,
         _call: &Call,
         session: &mut Calling<'_, '_>,
     ) -> Option<Interpreted> {
+        if duty != Duty::Setup {
+            return None;
+        }
         let does = Arc::clone(DOES.lock().unwrap().get(body.bytes())?);
         let done = does(session);
         Some(done.unwrap_or_else(|unread| Interpreted::Failed(unread.to_string().into())))

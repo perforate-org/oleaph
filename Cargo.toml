@@ -86,6 +86,8 @@ oleaph-fetch = { path = "crates/host/fetch" }
 oleaph-filecoin = { path = "crates/disk/filecoin" }
 oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
+oleaph-cohort = { path = "crates/procedures/cohort" }
+oleaph-rollout = { path = "crates/procedures/rollout" }
 oleaph-web = { path = "crates/procedures/web" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-pieces = { path = "crates/disk/pieces" }
@@ -242,6 +244,8 @@ quinn = { version = "0.11.12", default-features = false, features = [
     "rustls-aws-lc-rs",
     "runtime-tokio",
 ] }
+# What a congestion controller of quinn hears of round trips.
+quinn-proto = { version = "0.11.19", default-features = false }
 socket2 = "0.6.5"
 rustls = { version = "0.23.46", default-features = false, features = [
     "aws_lc_rs",
