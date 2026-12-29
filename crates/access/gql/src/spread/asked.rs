@@ -75,3 +75,22 @@ impl Asked {
 fn read_text(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
     String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Asked, Given, Handed, Mark, Text};
+    use crate::catalog::Catalog;
+    use crate::catalog::table::tests::done;
+
+    #[test]
+    fn a_query_goes_by_the_mark_of_the_names_handed_on_with_it() {
+        let (catalog, ..) = done(&Catalog::default(), "CREATE TABLE asked (id INTEGER)");
+        let mark = catalog.mark();
+        assert_ne!(mark, Mark::default());
+        let text = Text::gql("MATCH (a:asked) RETURN a".to_owned());
+        let asked = Asked::new(text, Given::default(), Arc::new(Handed::new(catalog)));
+        assert_eq!(asked.mark(), mark);
+    }
+}

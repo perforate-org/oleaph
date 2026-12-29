@@ -1,26 +1,27 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::iter;
 use std::sync::Mutex;
 
 use futures_util::FutureExt as _;
-use lara_graph::NodeLabel;
+use lara_graph::{NodeId, NodeLabel};
 use leaph_gql::Value;
 use oleaph_data::{Record, Value as _};
 use oleaph_graph::{
     Applied, Ask, Change, Ends, GlobalVertexId, GraphRead, Partitions, Refusal, SharedMemory, Vgp,
 };
 
-use super::{Batch, Effort, Inner, Taking, batched};
+use super::column::Column;
+use super::{Batch, Effort, Inner, Once, Taking, batched};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::table::tests::done;
 use crate::catalog::{Catalog, Named};
 use crate::parsed::Parsed;
-use crate::plan::Step;
 use crate::plan::lower::{Lowered, Purpose};
+use crate::plan::{Slot, Step};
 use crate::row::{Held, Row};
 use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::run::{Broken, Run};
@@ -293,6 +294,12 @@ fn what_is_of_a_vertex_is_read_once_for_all_its_rows() {
             vec![6, 5, 4, 4, 4, 4, 4, 4],
             vec![],
         ),
+        // Also where no edge is told from another.
+        (
+            "MATCH (a:P)-[:K]->(b) MATCH (b)-[:K]->(c) MATCH (c)-[:K]->(a) RETURN b",
+            [vec![6; 3], vec![5; 3], vec![4; 6]].concat(),
+            vec![],
+        ),
         // Who knows nobody is not asked for them again, alone.
         (
             "MATCH (a:P)-[:K]->(b) WHERE a.x = 4 RETURN b",
@@ -314,6 +321,23 @@ fn what_is_of_a_vertex_is_read_once_for_all_its_rows() {
         let _rows = small.rows(text, &Effort::ANY).unwrap();
         assert_eq!(small.told(), Asked { neighbors, records }, "{text}");
     }
+}
+
+#[test]
+fn rows_of_which_a_vertex_is_read_are_one_for_each() {
+    let vertices = |of: &[u32]| {
+        let each = of
+            .iter()
+            .map(|id| GlobalVertexId::new(HERE, NodeId::new(*id)));
+        Column::Nodes(each.collect::<Vec<_>>().into())
+    };
+    let few = |of: &[u32]| {
+        let mut rows = Batch::empty(of.len());
+        rows.put(Slot::FIRST, vertices(of));
+        let once = Once::reading(&rows, &BTreeSet::from([Slot::FIRST]));
+        Once::few(once.as_ref(), &rows).len()
+    };
+    assert_eq!([few(&[3, 1, 3, 3]), few(&[3, 1])], [2, 2]);
 }
 
 #[test]
