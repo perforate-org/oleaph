@@ -225,6 +225,11 @@ impl Refusal {
         }
     }
 
+    /// Whether the pass that a client showed did not hold.
+    pub(crate) fn is_of_pass(&self) -> bool {
+        self.state == State::BadPassword
+    }
+
     /// It, where something at `place` is why.
     pub(crate) fn at(self, place: String) -> Self {
         Self {
