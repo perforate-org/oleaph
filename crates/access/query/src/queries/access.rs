@@ -9,9 +9,11 @@ use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Basis, Shards, Snapshot, Unmade};
 use oleaph_gql::{
-    Answer, Catalog, Mark, Named, Parsed, Refused, Sequence, Shape, SystemQuery, Unfit, Value, tell,
+    Answer, Catalog, Edit, Heeded, Mark, Named, Parsed, Refused, Sequence, Shape, SystemQuery,
+    Unfit, Value, tell,
 };
 use oleaph_grants::Grants;
+use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, group};
 use oleaph_system::{Standing, Told};
@@ -24,7 +26,7 @@ use crate::grants::{Ungranted, standing};
 use crate::known::Known;
 use crate::numbers::Numbering;
 use crate::site::Live;
-use crate::unanswered::Unanswered;
+use crate::unanswered::{Broken, Denial, Unanswered};
 
 /// The spaces on some shards, what is known of them, and who asks.
 #[derive(Debug)]
@@ -40,7 +42,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
         Self {
             shards,
             known,
-            asker: Asker::Trusted,
+            asker: Asker::Trusted(Heeded::Nobody),
         }
     }
 
@@ -69,8 +71,33 @@ impl<'shards, S: Shards> Access<'shards, S> {
     }
 
     /// Whether that is one whom the space is open to.
-    pub(crate) fn is_trusted(&self) -> bool {
-        self.asker == Asker::Trusted
+    pub(crate) const fn is_trusted(&self) -> bool {
+        matches!(self.asker, Asker::Trusted(_))
+    }
+
+    /// Nothing, unless one of `edits` over `space` tells others of something and
+    /// nobody sees to that, or it is not for whoever asks.
+    pub(crate) fn allow(&self, space: SpaceId, edits: &[Edit]) -> Result<(), Unanswered> {
+        if edits.iter().any(Edit::notifies) {
+            self.may_notify(space)?;
+        }
+        Ok(())
+    }
+
+    /// Nothing, if a query of `space` may tell others of something, as
+    /// [`Queries::may_notify`] says.
+    ///
+    /// [`Queries::may_notify`]: super::Queries::may_notify
+    pub(super) fn may_notify(&self, space: SpaceId) -> Result<(), Unanswered> {
+        match self.asker {
+            Asker::Trusted(Heeded::Whoever)
+                if self.shards.assurance(space) != Some(Assurance::Bft) =>
+            {
+                Ok(())
+            }
+            Asker::Trusted(_) => Err(Broken::Unheard.into()),
+            Asker::Caller(_) | Asker::Signed(..) => Err(Denial::Telling.into()),
+        }
     }
 
     /// What time it is, since the Unix epoch.

@@ -20,7 +20,7 @@ use oleaph_cft::{
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
-use oleaph_storage::{Abort, AnyMedium, Deadline, Outcome, Restrata, Spans, Version};
+use oleaph_storage::{Abort, AnyMedium, Deadline, Outcome, Restrata, Span, Spans, Version, group};
 use parking_lot::{Mutex, RwLock};
 
 use crate::error::{Error, Result, SnapshotDamage};
@@ -32,12 +32,14 @@ use crate::snapshot::staging::Staging;
 use crate::snapshot::{Drafted, Pieces, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
-use self::feed::Feed;
-pub use self::feed::Followed;
+use self::feed::Feeds;
+pub use self::feed::{Followed, Following, Looked};
 pub(crate) use self::gates::{Gates, Passage};
 use self::herald::Announcing;
 pub use self::herald::Herald;
 pub(crate) use self::herald::Heralds;
+pub use self::imprint::Footing;
+pub(crate) use self::imprint::Imprint;
 pub(crate) use self::nursery::{Ground, Nursery};
 use super::order::Logged;
 use super::pledge::Pledge;
@@ -45,6 +47,7 @@ use super::pledge::Pledge;
 mod feed;
 mod gates;
 pub(crate) mod herald;
+mod imprint;
 mod nursery;
 
 /// What a replica's state holds besides its keys: how far it holds the
@@ -73,6 +76,10 @@ pub(crate) struct Held {
 
 const UNFOUNDED: u8 = 0;
 const FOUNDED: u8 = 1;
+
+/// How many slots, and how many keys, one look for [`Following::Words`] goes
+/// through: no command applies meanwhile.
+const AT_ONCE: usize = 1024;
 
 impl Held {
     /// The first state of a shard whose log starts after `index`, with the
@@ -172,7 +179,7 @@ struct Inner {
     /// taken and stored outside the state's lock, so this has its own.
     snapshots: Arc<Mutex<Stored>>,
     /// The keys it changed, while something follows them.
-    feed: Feed,
+    feeds: Feeds,
     /// What the last command published.
     announcing: Announcing,
     /// The term of the entries from the next one it applies on, if it has
@@ -211,26 +218,34 @@ struct Stored {
     /// The last index the stored image, or the pages' checkpoint that took
     /// its place, holds the log up to.
     at: Index,
+    /// What that says.
+    imprint: Imprint,
 }
 
 impl Stored {
-    /// Stores `drafted`, the image that holds the log up to `at`, in place
-    /// of the one it stores, unless that one is newer: an image taken
-    /// outside the state's lock may come after a leader's.
-    fn store(&mut self, drafted: Drafted, at: Index) -> io::Result<Imaged<Pieces>> {
+    /// Stores `drafted`, the image that holds the log up to `at` and says
+    /// `imprint`, in place of the one it stores, unless that one is newer:
+    /// an image taken outside the state's lock may come after a leader's.
+    fn store(
+        &mut self,
+        drafted: Drafted,
+        (at, imprint): (Index, Imprint),
+    ) -> io::Result<Imaged<Pieces>> {
         if self.at > at {
             return Ok(Imaged::Overtaken);
         }
         let pieces = self.dir.put(drafted)?;
-        self.at = at;
+        (self.at, self.imprint) = (at, imprint);
         Ok(Imaged::At(at, pieces))
     }
 
     /// Removes the stored image: the pages' checkpoint that holds the log
-    /// up to `at` takes its place.
-    fn remove(&mut self, at: Index) -> Result<()> {
+    /// up to `at` and says `imprint` takes its place.
+    fn remove(&mut self, at: Index, imprint: Imprint) -> Result<()> {
         self.dir.remove()?;
-        self.at = self.at.max(at);
+        if self.at <= at {
+            (self.at, self.imprint) = (at, imprint);
+        }
         Ok(())
     }
 }
@@ -268,6 +283,7 @@ impl ShardMachine {
         let snapshots = Arc::new(Mutex::new(Stored {
             dir: snapshots,
             at: held.applied,
+            imprint: Imprint::of(&state),
         }));
         Ok(Self(Arc::new(RwLock::new(Inner {
             state,
@@ -275,7 +291,7 @@ impl ShardMachine {
             home,
             nursery,
             snapshots,
-            feed: Feed::default(),
+            feeds: Feeds::default(),
             announcing: Announcing::through(heralds),
             entering: None,
         }))))
@@ -298,24 +314,33 @@ impl ShardMachine {
     }
 
     /// Runs `follow` against the state as this replica has applied it,
-    /// with the keys it changed since `follow` last ran (see [`Followed`]).
-    /// The state does not change while `follow` runs.
+    /// with the keys of `following` it changed since who follows those last
+    /// did (see [`Followed`]). The state does not change while `follow` runs.
     pub(crate) fn follow<R>(
         &self,
+        following: Following,
         follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
     ) -> R {
         let mut inner = self.0.write();
-        let Inner { state, feed, .. } = &mut *inner;
-        let followed = feed.take(|handed| keys_in(state, handed).ok());
+        let Inner { state, feeds, .. } = &mut *inner;
+        let followed = feeds
+            .of(following)
+            .take(|handed| keys_in(state, handed, following).ok());
         let took = follow(state, followed);
         drop(inner);
         took
     }
 
-    /// Stops keeping the keys it changes, until something follows them
-    /// again.
-    pub(crate) fn unfollow(&self) {
-        self.0.write().feed.stop();
+    /// Some of the keys of [`Following::Words`] in `span` that the state has as
+    /// this replica applied it.
+    pub(crate) fn words_in(&self, span: &Span) -> Result<Looked> {
+        words_in(&self.0.read().state, span, AT_ONCE)
+    }
+
+    /// Stops keeping the keys of `following` it changes, until something
+    /// follows them again.
+    pub(crate) fn unfollow(&self, following: Following) {
+        self.0.write().feeds.of(following).stop();
     }
 
     /// Runs `read` against the state as this replica has applied it, and
@@ -362,6 +387,13 @@ impl ShardMachine {
         restrata
     }
 
+    /// What the state on its disk says, which it opens on again.
+    pub(crate) fn imprint(&self) -> Imprint {
+        let snapshots = Arc::clone(&self.0.read().snapshots);
+        let stored = snapshots.lock();
+        stored.imprint.clone()
+    }
+
     /// How far its leaders may answer past the shard's clock, as far as it
     /// applied.
     pub(crate) fn pledge(&self) -> Pledge {
@@ -380,11 +412,11 @@ impl ShardMachine {
     }
 
     /// Stores the image of the state in `chunks`, which `held` is kept
-    /// with, a chunk at a time. Its chunks are read from its file from then
+    /// with and which says `imprint`, a chunk at a time. Its chunks are read from its file from then
     /// on, so none stays in memory.
     fn store_image<C: AsRef<[u8]>>(
         &self,
-        held: &Held,
+        (held, imprint): (&Held, Imprint),
         chunks: impl IntoIterator<Item = io::Result<C>>,
     ) -> io::Result<Imaged<ShardImage>> {
         // The log this image stands in for sows the seeds of its splits
@@ -393,25 +425,59 @@ impl ShardMachine {
         let snapshots = Arc::clone(&self.0.read().snapshots);
         let dir = snapshots.lock().dir.clone();
         let drafted = dir.draft(held, chunks)?;
-        let stored = snapshots.lock().store(drafted, held.applied)?;
+        let stored = snapshots.lock().store(drafted, (held.applied, imprint))?;
         let (_, meta) = meta_of(held);
         Ok(stored.map(|pieces| ShardImage { meta, pieces }))
     }
 }
 
-/// The keys of `spans` with a value in `state`, whether or not its shard
-/// holds them.
-fn keys_in(state: &ShardStateOn<AnyMedium>, spans: &Spans) -> Result<Vec<Vec<u8>>> {
+/// The keys of `following` in `spans` with a value in `state`, whether or not
+/// its shard holds them.
+fn keys_in(
+    state: &ShardStateOn<AnyMedium>,
+    spans: &Spans,
+    following: Following,
+) -> Result<Vec<Vec<u8>>> {
     let mut keys = Vec::new();
     for span in spans.iter() {
-        for entry in state
-            .kv()
-            .range(Bound::Included(span.start()), span.end().bound())
-        {
-            keys.push(entry.map_err(Error::Medium)?.0.into_owned());
+        match following {
+            Following::Words => keys.extend(words_in(state, &span, usize::MAX)?.keys),
+            Following::Keys => {
+                let (start, end) = (Bound::Included(span.start()), span.end().bound());
+                for entry in state.kv().range(start, end) {
+                    keys.push(entry.map_err(Error::Medium)?.0.into_owned());
+                }
+            }
         }
     }
     Ok(keys)
+}
+
+/// The keys of [`Following::Words`] in `span` with a value in `state`, as far
+/// as it gets with a look at `most` slots and as many keys.
+fn words_in(state: &ShardStateOn<AnyMedium>, span: &Span, most: usize) -> Result<Looked> {
+    let toward = |key: &[u8]| group::toward_words(key).filter(|from| span.end().is_after(from));
+    let mut keys = Vec::new();
+    let mut next = toward(span.start());
+    for _ in 0..most {
+        let Some(from) = next.take() else { break };
+        let range = state.kv().range(Bound::Included(&from), span.end().bound());
+        for entry in range {
+            let key = entry.map_err(Error::Medium)?.0.into_owned();
+            if keys.len() >= most {
+                return Ok(Looked {
+                    keys,
+                    next: toward(&key),
+                });
+            }
+            if !group::tells_words(&key) {
+                next = toward(&key);
+                break;
+            }
+            keys.push(key);
+        }
+    }
+    Ok(Looked { keys, next })
 }
 
 /// Whether a checkpoint is as new as a stored image: always, as a
@@ -451,10 +517,10 @@ impl Inner {
         let applied = match order {
             Logged::Command(moment, command) => {
                 let moment = self.held.pledge.applies_at(moment);
-                let (feed, announcing) = (&mut self.feed, &mut self.announcing);
+                let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
                 self.state
                     .apply_noting(Version::new(index.get()), moment, command, |noted| {
-                        feed.noted(noted);
+                        feeds.noted(noted);
                         announcing.noted(noted);
                     })
                     .map_err(Error::Medium)?
@@ -478,7 +544,7 @@ impl Inner {
     /// too, for its replica to take as it is.
     fn split(&mut self, index: Index, split: &Split, members: Members) -> Result<Applied> {
         // The follower's index holds keys the left half no longer does.
-        self.feed.lose();
+        self.feeds.lose();
         let seed =
             Held::founding(index, members, self.held.peers.clone()).split_off(self.held.pledge);
         let layout = self.home.layout().clone();
@@ -516,7 +582,7 @@ impl Inner {
             return Err(Error::from(io::Error::other("pages staged elsewhere")));
         }
         let shard = self.state.shard().id();
-        self.feed.lose();
+        self.feeds.lose();
         drop(mem::take(&mut self.state));
         self.home.take_incoming()?;
         let (opened, state, _) = ShardStateOn::open(
@@ -532,13 +598,13 @@ impl Inner {
             return Err(stored.dir.damaged(SnapshotDamage::MetaMismatch));
         }
         self.held = opened;
-        stored.remove(held.applied)
+        stored.remove(held.applied, Imprint::of(&self.state))
     }
 
     /// Takes `state` in place of the applied one, on the medium the
     /// applied one is kept on.
     fn install(&mut self, state: ShardState) -> Result<()> {
-        self.feed.lose();
+        self.feeds.lose();
         drop(mem::take(&mut self.state));
         let (_, installed, _) = ShardStateOn::open(
             keys_at(&self.home)?,
@@ -686,9 +752,10 @@ impl Machine for ShardMachine {
                     .map_err(io::Error::other)?;
                 inner.held = held.clone();
                 inner.install(assembled).map_err(Error::into_io)?;
+                let imprint = Imprint::of(&inner.state);
                 let mut stored = inner.snapshots.lock();
                 let drafted = stored.dir.draft(&held, chunks.iter().map(Ok))?;
-                let imaged = stored.store(drafted, at);
+                let imaged = stored.store(drafted, (at, imprint));
                 drop(stored);
                 imaged.map(drop)
             }
@@ -734,21 +801,26 @@ impl Imaging for ShardImaging {
     fn take(self) -> io::Result<Imaged<ShardImage>> {
         let Self { machine, shared } = self;
         if let Some(Frozen { state, held }) = shared {
-            return machine.store_image(&held, cut(&state));
+            return machine.store_image((&held, Imprint::of(&state)), cut(&state));
         }
         // A split while it cuts starts it again, after the split.
-        let (held, taken) =
-            ShardStateOn::cut(|| machine.0.write(), |inner: &Inner| meta_of(&inner.held))
-                .map_err(|error| Error::from(error).into_io())?;
+        let says = |inner: &Inner| {
+            let (held, meta) = meta_of(&inner.held);
+            ((held, Imprint::of(&inner.state)), meta)
+        };
+        let ((held, imprint), taken) = ShardStateOn::cut(|| machine.0.write(), says)
+            .map_err(|error| Error::from(error).into_io())?;
         match taken {
-            Taken::Chunks(chunks) => machine.store_image(&held, chunks.into_iter().map(Ok)),
+            Taken::Chunks(chunks) => {
+                machine.store_image((&held, imprint), chunks.into_iter().map(Ok))
+            }
             Taken::Checkpoint(checkpoint) => {
                 machine.nursery().sown_through(held.applied)?;
                 // The pages hold it durably: a stored image is older.
                 let snapshots = Arc::clone(&machine.0.read().snapshots);
                 snapshots
                     .lock()
-                    .remove(held.applied)
+                    .remove(held.applied, imprint)
                     .map_err(Error::into_io)?;
                 let pieces = Pieces::checkpoint(&checkpoint, &mut |_| ())?;
                 let (_, meta) = meta_of(&held);

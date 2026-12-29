@@ -62,6 +62,9 @@ pub enum Denial {
     /// Change tables, indexes or who sees and does what.
     #[error("tables, indexes and grants are not for you to change")]
     Declaring,
+    /// Tell others of something, or hear what they tell.
+    #[error("only whom the whole space is open to may listen and notify")]
+    Telling,
     /// Change the graph where no committee can tell that it was granted.
     #[error("in a Byzantine fault tolerant space, change the graph through an app")]
     Unproved,

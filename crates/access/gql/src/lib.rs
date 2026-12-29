@@ -32,7 +32,7 @@ pub use catalog::by::{By, Direction, Nulls, Sorted, Unsorted};
 pub use catalog::columns::Laying;
 pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep};
 pub use catalog::index::{
-    Building, Carriers, End, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
+    Building, Carriers, End, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
 pub use catalog::layout::Unlaid;
 pub use catalog::mark::Mark;
@@ -40,6 +40,8 @@ pub use catalog::name::{BadName, Name};
 pub use catalog::permit::condition::{
     Comparison, Heading, Leg, Proviso, Test, Tip, Trail, Unconditional,
 };
+pub use catalog::permit::criterion::Criterion;
+pub use catalog::permit::rule::Fact;
 pub use catalog::permit::writable::Act;
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
@@ -48,7 +50,7 @@ pub use catalog::table::comment::Subject;
 pub use catalog::table::condition::{Clause, Condition};
 pub use catalog::table::enumeration::Enumerated;
 pub use catalog::table::key::{Key, Rank};
-pub use catalog::table::preset::{Filling, Giving, Uuids};
+pub use catalog::table::preset::{Filling, Giving, Occasion, Uuids};
 pub use catalog::table::reference::{Action, Actions, Checked, Reference};
 pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::sequence::{Resume, Separate, Sequence, Unsequenced};
@@ -70,11 +72,13 @@ pub use parsed::indexing::{Dependents, IndexChange, Labeled, Otherwise, Wanted};
 pub use parsed::permitting::{Permission, Permitting};
 pub use parsed::shape::{Asks, Shape};
 pub use parsed::text::{Text, numbered};
+pub use parsed::views::qualified;
 pub use parsed::{Parsed, Unfit};
 pub use plan::SystemQuery;
 pub use plan::column::ResultColumn;
 pub use plan::given::{NOW, USER, ZONE};
 pub use plan::lower::Refused;
+pub use query::aftermath::Aftermath;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::cause::Cause;
 pub use query::edit::{Draft, Edit, Edited, Written};
@@ -94,7 +98,10 @@ pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Sett
 pub use run::change::within::Whereabouts;
 pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::fault::Fault;
-pub use run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
+pub use run::graph::{
+    Among, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population, RecordOf,
+    Scored, Scoring, Untellable,
+};
 pub use spread::Parted;
 pub use spread::apart::Apart;
 pub use spread::fragment::{Carried, Fragment, Going, Stage};

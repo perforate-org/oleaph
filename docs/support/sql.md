@@ -262,10 +262,12 @@ unknown one is refused with `0A000`.
 | `SET LOCAL` | yes | `BEGIN; SET LOCAL TimeZone = 'Asia/Tokyo'; COMMIT` |
 | `set_config` and `current_setting` | yes | `SELECT set_config('TimeZone', 'Asia/Tokyo', false), current_setting('TimeZone')` |
 | What a pool sends between two uses | yes | `DISCARD ALL` `UNLISTEN *` `CLOSE ALL` `DEALLOCATE ALL` |
-| `PREPARE` and `EXECUTE` as statements (prepared statements of a driver work) | no | `PREPARE q AS SELECT 1` |
-| `DECLARE CURSOR` | no | `BEGIN; DECLARE c CURSOR FOR SELECT 1` |
-| `LISTEN` and `NOTIFY` | no | `LISTEN news` `NOTIFY news` `SELECT pg_notify('news', 'a')` |
-| `LOCK TABLE` | no | `BEGIN; LOCK TABLE person` |
+| `PREPARE` and `EXECUTE` as statements | yes | `PREPARE q (INT) AS SELECT name FROM person WHERE id = $1; EXECUTE q (1); DEALLOCATE q` |
+| `DECLARE CURSOR`, `FETCH`, `MOVE` and `CLOSE` | yes | `BEGIN; DECLARE c SCROLL CURSOR FOR SELECT name FROM person ORDER BY id; FETCH 2 FROM c; MOVE PRIOR FROM c; CLOSE c; COMMIT` `DECLARE c CURSOR WITH HOLD FOR SELECT 1` |
+| Binary cursors | no | `BEGIN; DECLARE c BINARY CURSOR FOR SELECT 1` |
+| `LISTEN` and `NOTIFY` | yes | `LISTEN news` `NOTIFY news` `SELECT pg_notify('news', 'a')` |
+| `LOCK TABLE … IN ACCESS SHARE MODE`, which locks nothing | yes | `BEGIN; LOCK TABLE person IN ACCESS SHARE MODE` |
+| `LOCK TABLE` in other modes | no | `BEGIN; LOCK TABLE person` |
 | Advisory locks | yes | `SELECT pg_advisory_lock(7); SELECT pg_advisory_unlock(7)` `BEGIN; SELECT pg_advisory_xact_lock(7); COMMIT` |
 | `EXPLAIN` | no | `EXPLAIN SELECT * FROM person` |
 | `ANALYZE` and `VACUUM` | no | `ANALYZE` `VACUUM` |

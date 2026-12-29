@@ -32,7 +32,7 @@ use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
-use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Spans, WriteBatch};
+use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Span, Spans, WriteBatch};
 use oleaph_wal::{Integrity, Keyring, Protection};
 
 use super::load::{Busy, Load};
@@ -48,7 +48,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Followed, Ground, Picture, ShardMachine};
+use self::machine::{Followed, Following, Footing, Ground, Looked, Picture, ShardMachine};
 use self::order::Order;
 use self::pledge::Answered;
 use self::post::{Directory, Post, Sender};
@@ -642,6 +642,13 @@ impl<C: Config> Replica<C> {
         self.handle.protect(protection);
     }
 
+    /// Writes an image of its state now, however little changed since the
+    /// last, if nothing keeps it from it: so that [`Replica::footing`] goes
+    /// on where few writes come.
+    pub fn compact(&self) {
+        self.handle.compact();
+    }
+
     /// Whether this replica's log holds every entry it acknowledged.
     #[must_use]
     pub fn recall(&self) -> Recall {
@@ -726,7 +733,8 @@ impl<C: Config> Replica<C> {
     }
 
     /// Runs `follow` against the state as this replica applied it, with
-    /// the keys it changed since `follow` last ran: [`Followed::Everything`]
+    /// the keys of `following` it changed since who follows those last ran it:
+    /// [`Followed::Everything`]
     /// the first time, and whenever the state was replaced by an image or
     /// split since, so that the follower starts over from the state it
     /// gets. Keys are kept from the first call until
@@ -736,14 +744,27 @@ impl<C: Config> Replica<C> {
     /// The search index of a replica follows its changes this way.
     pub fn follow_changes<R>(
         &self,
+        following: Following,
         follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
     ) -> R {
-        self.machine.follow(follow)
+        self.machine.follow(following, follow)
     }
 
-    /// Stops keeping the keys this replica changes for a follower.
-    pub fn unfollow_changes(&self) {
-        self.machine.unfollow();
+    /// Some of the keys of [`Following::Words`] in `span` that have a value in
+    /// the state as this replica applied it, whether or not its shard holds
+    /// them. A command may apply between two looks.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be read.
+    pub fn words_in(&self, span: &Span) -> Result<Looked> {
+        self.machine.words_in(span)
+    }
+
+    /// Stops keeping the keys of `following` this replica changes for a
+    /// follower.
+    pub fn unfollow_changes(&self, following: Following) {
+        self.machine.unfollow(following);
     }
 
     /// Adds `id`, reached as `peer`, as a learner: once every replica can
@@ -854,6 +875,17 @@ impl<C: Config> Replica<C> {
             }
             C::Runtime::sleep(self.pulse).await;
         }
+    }
+
+    /// How far back the replica goes if it starts again now, with the
+    /// members its log settled on. `None` while a change of members is under
+    /// way, as far as it knows, and once it stopped.
+    #[must_use]
+    pub fn footing(&self) -> Option<Footing> {
+        // Before the members: what is on the disk only goes on.
+        let imprint = self.machine.imprint();
+        let status = self.core().ok().filter(Status::settled)?;
+        Some(imprint.among(status.everyone(), status.changed().get()))
     }
 
     /// Makes the learner `by`, once it caught up, vote in place of `gone`,

@@ -8,10 +8,12 @@ use oleaph_cft::{
     Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position, Stage as _, Term,
 };
 use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, SpaceId, Split};
-use oleaph_storage::{Abort, Command, Deadline, End, Outcome, Span, Spans, WriteBatch};
+use oleaph_storage::{
+    Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, WriteBatch,
+};
 
 use super::herald::testing::{Heard, install, say};
-use super::{Ground, Held, Heralds, Nursery, ShardImage, ShardMachine};
+use super::{Following, Ground, Held, Heralds, Looked, Nursery, ShardImage, ShardMachine};
 use crate::layout::{Layout, Seed};
 use crate::proposal::Proposal;
 use crate::replica::cft::order::Order;
@@ -121,8 +123,53 @@ fn the_keys_of_spans_handed_over_are_the_ones_held_inside() {
     let replica = Replica::new(Keys::InMemory);
     let machine = filled(&replica, 4);
     let spans = Spans::from(&Span::new([1], End::Before(vec![3])).unwrap());
-    let found = machine.follow(|state, _| super::keys_in(state, &spans));
+    let found = machine.follow(Following::Keys, |state, _| {
+        super::keys_in(state, &spans, Following::Keys)
+    });
     assert_eq!(found.unwrap(), [[1], [2]]);
+}
+
+#[test]
+fn the_keys_that_tell_of_words_are_looked_for_past_the_others() {
+    let words = |slot: u8, node: u8| vec![0xFF, 0, slot, 0, 0, b'W', node];
+    let told = [words(1, 1), words(1, 2), words(1, 3), words(4, 1)];
+    let others = [
+        vec![7],
+        vec![0xFF, 0, 1, 0, 0, b'R'],
+        vec![0xFF, 0, 2, b'a'],
+    ];
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = replica.open();
+    for (index, key) in (1..).zip(told.iter().chain(&others)) {
+        assert!(machine.apply(Index::new(index), &put(key)).is_ok());
+    }
+    let all = Looked {
+        keys: told.to_vec(),
+        next: None,
+    };
+    assert_eq!(machine.words_in(&Span::FULL).unwrap(), all);
+    let between = Span::new(words(1, 2), End::Before(words(4, 1))).unwrap();
+    let [_, second, third, _] = told.clone();
+    let within = vec![second, third];
+    assert_eq!(machine.words_in(&between).unwrap().keys, within);
+    let spans = Spans::from(&between);
+    let handed = |state: &_| super::keys_in(state, &spans, Following::Words);
+    assert_eq!(machine.read(handed).unwrap(), within);
+    let one = machine.read(|state: &_| super::words_in(state, &Span::FULL, 1).unwrap());
+    let begun = vec![0xFF, 0, 1, 0, 0, b'W'];
+    assert_eq!((one.keys, one.next), (Vec::new(), Some(begun)), "one look");
+    for most in 1..9 {
+        let (mut found, mut span) = (Vec::new(), Span::FULL);
+        for _ in 0..20 {
+            let look = |state: &_| super::words_in(state, &span, most).unwrap();
+            let Looked { keys, next } = machine.read(look);
+            assert!(keys.len() <= most, "{most} at a time");
+            found.extend(keys);
+            let Some(next) = next else { break };
+            span = Span::new(next, End::Unbounded).unwrap();
+        }
+        assert_eq!(found, told, "{most} at a time");
+    }
 }
 
 #[test]
@@ -712,4 +759,55 @@ fn a_machine_passes_on_only_what_the_last_command_published_if_its_own() {
     );
     machine.proposed_here();
     assert_eq!(heard.so_far(), ["own"], "nor what came before a fast write");
+}
+
+/// A machine's image taken by its replica, for its disk alone.
+fn taken(machine: &mut ShardMachine) {
+    let at = machine.applied();
+    let _image = machine.image(at).unwrap();
+}
+
+fn lined_up(machine: &mut ShardMachine, changes: u64) {
+    let lineup = Lineup::new(Revision::new(changes), std::collections::BTreeMap::new());
+    let index = Index::new(machine.applied().get().checked_add(1).unwrap());
+    let installed = order(Command::Install(Install::Versions(lineup)));
+    assert!(machine.apply(index, &installed).is_ok());
+}
+
+/// The revision that the state on the disk of `machine` says.
+fn on_disk(machine: &ShardMachine) -> u64 {
+    let footing = machine.imprint().among(BTreeSet::new(), 0);
+    footing.revision().get()
+}
+
+fn a_machine_tells_what_its_disk_says(keys: Keys) {
+    let replica = Replica::new(keys);
+    let mut machine = filled(&replica, 2);
+    lined_up(&mut machine, 3);
+    assert_eq!(on_disk(&machine), 0, "no image was taken yet");
+    taken(&mut machine);
+    assert_eq!(on_disk(&machine), 3);
+    lined_up(&mut machine, 7);
+    assert_eq!(on_disk(&machine), 3, "a crash would take it back there");
+    drop(machine);
+    let mut again = replica.open();
+    assert_eq!(on_disk(&again), 3, "as it did");
+    assert_eq!(again.read(|state| state.kv().revision()).get(), 3);
+    lined_up(&mut again, 9);
+    let follower = Replica::new(keys);
+    let mut other = follower.open();
+    send(&mut again, &mut other);
+    assert_eq!(on_disk(&other), 9, "an image from another");
+    drop(other);
+    assert_eq!(on_disk(&follower.open()), 9);
+}
+
+#[test]
+fn a_machine_in_memory_tells_what_its_disk_says() {
+    a_machine_tells_what_its_disk_says(Keys::InMemory);
+}
+
+#[test]
+fn a_machine_in_pages_tells_what_its_disk_says() {
+    a_machine_tells_what_its_disk_says(Keys::InPages);
 }

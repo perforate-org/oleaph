@@ -18,7 +18,7 @@ mod archive;
 mod browser;
 #[path = "console/daemon.rs"]
 mod daemon;
-#[path = "console/deploying.rs"]
+#[path = "console/apps/deploying.rs"]
 mod deploying;
 #[path = "console/doors/edge.rs"]
 mod edge;
