@@ -246,6 +246,15 @@ type Line = (usize, &'static str, usize, Option<i64>);
 pub(crate) struct Model {
     spots: Vec<Option<Spot>>,
     lines: Vec<Option<Line>>,
+    comes_to: ComesTo,
+}
+
+/// How many graphs an edit may leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComesTo {
+    One,
+    /// Of what two nodes that go into one have, either stays.
+    OneOfSeveral,
 }
 
 /// A row of the model: what each variable is.
@@ -277,7 +286,13 @@ impl Model {
                 .map(|(spot, id)| Some((spot.labels.clone(), Some(id), spot.x)))
                 .collect(),
             lines: lines.collect(),
+            comes_to: ComesTo::One,
         }
+    }
+
+    /// Whether the model says all there is to say of the edits it had.
+    pub(crate) const fn comes_to(&self) -> ComesTo {
+        self.comes_to
     }
 
     /// The `x` of the node `at`, nothing for no node.
@@ -580,6 +595,7 @@ impl Model {
                 _ => return Err(Fault::ManyKept),
             };
         }
+        self.choose(&leaving, &into)?;
         for other in leaving {
             let (labels, id, x) = self.spots[other].take().ok_or(Fault::Gone)?;
             let keep = self.spot(into[other])?;
@@ -596,6 +612,30 @@ impl Model {
             }
         }
         self.lines.extend(moved.into_iter().map(Some));
+        Ok(())
+    }
+
+    /// Notes whether one that some of `leaving` go `into` lacks what two of
+    /// them have, each its own.
+    fn choose(&mut self, leaving: &BTreeSet<usize>, into: &[usize]) -> Result<(), Fault> {
+        let mut heirs: BTreeMap<usize, [BTreeSet<i64>; 2]> = BTreeMap::new();
+        for other in leaving {
+            let (_, id, x) = self.spots[*other].as_ref().ok_or(Fault::Gone)?;
+            let given = heirs.entry(into[*other]).or_default();
+            given[0].extend(*id);
+            given[1].extend(*x);
+        }
+        for (keep, given) in heirs {
+            let (_, id, x) = self.spot(keep)?;
+            let has = [*id, *x];
+            if has
+                .iter()
+                .zip(given)
+                .any(|(has, given)| has.is_none() && given.len() > 1)
+            {
+                self.comes_to = ComesTo::OneOfSeveral;
+            }
+        }
         Ok(())
     }
 

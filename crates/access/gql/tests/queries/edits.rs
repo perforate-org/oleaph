@@ -93,6 +93,13 @@ const EDITS: &[(&str, &str, &str, &str)] = &[
         "1, 1, 3",
     ),
     (
+        "INSERT (:Tool {no: 1}), (:Tool {no: 2, b: 2}), (:Tool {no: 3, b: 3}) \
+         MATCH (n:Tool {no: 1}), (m:Tool) CALL merge_nodes(n, m) SET n.b = 4",
+        "",
+        "MATCH (n:Tool) RETURN n.no, n.b",
+        "1, 4",
+    ),
+    (
         "MATCH (a:Admin) OPTIONAL MATCH (a)-[:OWNS]->(b) CALL merge_nodes(a, b) \
          CALL merge_nodes(a, a) CALL merge_nodes(b, a) RETURN a.name",
         "Ada",
