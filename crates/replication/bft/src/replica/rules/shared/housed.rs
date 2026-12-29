@@ -232,6 +232,8 @@ fn whoever_likes_calls_an_app_that_a_writer_alone_installs() {
     );
 }
 
+//= docs/shared-shards.md#run-apps
+//# A signed call that may write runs once, however often the request is sent.
 #[test]
 fn a_signed_request_is_to_the_space_by_its_name() {
     let opened = Residence::opened(Tenancy::new([me()]));
