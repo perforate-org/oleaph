@@ -234,9 +234,6 @@ pub enum NodeError {
     /// The judge's model is not the one its digest names.
     #[error("the judge: {0}")]
     Judge(#[source] oleaph_infer::LoadError),
-    /// The models that route questions did not load.
-    #[error(transparent)]
-    Router(#[from] oleaph_route::Unloaded),
     /// The file of the access keys S3 requests are signed by is wrong.
     #[error("{}: {error}", path.display())]
     Keyring {
@@ -458,7 +455,7 @@ fn encoder_and_router(
                 oleaph_route::Router::embedded(model),
             )
         }
-        None => (oleaph_index::Encoder::Lexical, oleaph_route::Router::new()?),
+        None => (oleaph_index::Encoder::Lexical, oleaph_route::Router::new()),
     })
 }
 

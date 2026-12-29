@@ -325,6 +325,7 @@ fn nodes_stay_within_their_bounds() {
             *kept = n;
         });
     }
+    assert!(widest(&map.root) <= MOST);
     // Keys in no order leave leaves more than half full.
     assert!(map.len() > leaves(&map.root) * (MOST >> 1));
     for n in (0..5_000_u32).filter(|n| n % 3 != 0) {
@@ -348,6 +349,38 @@ fn keys_in_order_fill_their_leaves() {
         assert!(map.len() > leaves * fill, "{what}: {leaves} leaves");
         sound(&map);
     }
+}
+
+#[test]
+fn a_leaf_splits_after_the_last_key_of_its_kind() {
+    // One more than fit, the first `like` of them of one kind.
+    let leaf = |like: usize| {
+        let mut leaf = super::Leaf::<u32>::new();
+        for at in 0..=MOST {
+            let key = [u8::from(at >= like), u8::try_from(at).expect("few")];
+            leaf.keys.insert(at, &[&key]);
+        }
+        leaf
+    };
+    let half = MOST >> 1;
+    // Added last of its kind, and past the middle.
+    for at in half..MOST {
+        assert_eq!(leaf(at + 1).parting(at), at + 1, "{at}");
+    }
+    // Last of its kind, but with few before it.
+    assert_eq!(leaf(3).parting(2), half);
+    // Among its own kind, near the end and in the middle.
+    for at in [half, MOST - 1] {
+        assert_eq!(leaf(MOST + 1).parting(at), half, "{at}");
+    }
+    // Last of all.
+    assert_eq!(leaf(MOST + 1).parting(MOST), MOST);
+    // As like the one before it as the one after.
+    let mut even = super::Leaf::<u32>::new();
+    for at in 0..=MOST {
+        even.keys.insert(at, &[&[u8::try_from(at).expect("few")]]);
+    }
+    assert_eq!(even.parting(half + 1), half);
 }
 
 #[test]
