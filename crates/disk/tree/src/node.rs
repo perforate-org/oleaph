@@ -16,7 +16,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_pages::{PAGE, PageId};
 
 use crate::TreeError;
-use crate::payload::{Cut, Held, MOST_ENTRY, Payload, next_overflow};
+use crate::payload::{Chain, Cut, Held, MOST_ENTRY, Payload, next_overflow};
 use crate::space::{Bytes, Kind, Source, Space};
 use crate::tally::{Count, Tally};
 
@@ -584,7 +584,7 @@ pub(crate) fn reaching(
 pub(crate) fn lookup(
     space: &(impl Source + ?Sized),
     key: &[u8],
-) -> Result<Option<Vec<u8>>, TreeError> {
+) -> Result<Option<Chain>, TreeError> {
     lookup_at(space, space.top(), key)
 }
 
@@ -593,7 +593,7 @@ pub(crate) fn lookup_at(
     space: &(impl Source + ?Sized),
     start: PageId,
     key: &[u8],
-) -> Result<Option<Vec<u8>>, TreeError> {
+) -> Result<Option<Chain>, TreeError> {
     let leaf = down(space, start, key, |_| {})?;
     let page = space.page(leaf)?;
     let (_, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(leaf))?;
@@ -602,7 +602,7 @@ pub(crate) fn lookup_at(
         let value = Held::decode(&mut reader, Cut::Value).map_err(TreeError::damaged(leaf))?;
         match held.cmp(space, key)? {
             Ordering::Less => {}
-            Ordering::Equal => return Ok(Some(value.load(space)?.into_owned())),
+            Ordering::Equal => return Ok(Some(value.open())),
             Ordering::Greater => return Ok(None),
         }
     }

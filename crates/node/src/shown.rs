@@ -6,6 +6,7 @@
 
 mod apps;
 mod cluster;
+mod github;
 mod linking;
 pub mod logs;
 pub mod metrics;

@@ -18,8 +18,8 @@ use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Basis, Direct, Error, Shards, Tries};
 use oleaph_gql::{
-    Catalog, Counted, Distance, Graph, Listing, Page, Paged, Recalled, RecordOf, Resume, Scored,
-    Scoring, Sequence, Stretch, Uuids,
+    Aftermath, Catalog, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Recalled,
+    RecordOf, Resume, Scored, Scoring, Sequence, Stretch, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::SpaceId;
@@ -292,6 +292,8 @@ pub(crate) struct Numbering<'a, 'shards, S> {
     own: Option<Counting>,
     /// What whoever asks may ask for again.
     recalled: Mutex<Vec<Recalled>>,
+    /// What whoever asks is to tell others.
+    notices: Mutex<Vec<Notice>>,
 }
 
 impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
@@ -307,6 +309,7 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
             numbers,
             own: None,
             recalled: Mutex::new(Vec::new()),
+            notices: Mutex::new(Vec::new()),
         }
     }
 
@@ -336,10 +339,10 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
         })
     }
 
-    /// The last number of each sequence that was given since this was asked
-    /// before, or that it was set to.
-    pub(crate) fn recalled(&self) -> Vec<Recalled> {
-        std::mem::take(&mut *self.recalled.lock().unwrap_or_else(PoisonError::into_inner))
+    /// What came of it since this was asked before: the last number of each
+    /// sequence that was given, or that it was set to, and the notices.
+    pub(crate) fn aftermath(&self) -> Aftermath {
+        Aftermath::new(taken(&self.recalled), taken(&self.notices))
     }
 
     /// Has whoever asks know of `recalled`.
@@ -383,6 +386,11 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
     const fn home(&self) -> (&'shards S, SpaceId) {
         (self.shards, self.basis.space())
     }
+}
+
+/// All of `kept`, which is empty from then on.
+fn taken<T>(kept: &Mutex<Vec<T>>) -> Vec<T> {
+    std::mem::take(&mut *kept.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// The next `count` numbers of `sequence`, of which `kept` are given.
@@ -439,6 +447,14 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
         Ok(given)
     }
 
+    async fn reached(&self, sequence: Sequence) -> Result<Option<i64>, Error> {
+        let own = self.own.as_ref();
+        match own.and_then(|own| own.with(sequence, |kept| *kept)) {
+            Some(kept) => Ok(Some(kept)),
+            None => self.basis.reached(sequence).await,
+        }
+    }
+
     async fn resume(
         &self,
         sequence: Sequence,
@@ -463,6 +479,12 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
         self.basis.uuids(uuids, count)
+    }
+
+    fn notify(&self, notices: Vec<Notice>) -> Heeded {
+        let mut all = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
+        all.extend(notices);
+        Heeded::Whoever
     }
 }
 
@@ -506,6 +528,10 @@ impl<G: Graph + Sync> Graph for Looked<'_, G> {
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, G::Error> {
         self.graph.paged(pages).await
+    }
+
+    async fn reached(&self, sequence: Sequence) -> Result<Option<i64>, G::Error> {
+        self.graph.reached(sequence).await
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, G::Error> {

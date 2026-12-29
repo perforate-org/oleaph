@@ -6,12 +6,8 @@ use std::sync::OnceLock;
 use oleaph_codec::{DecodeError, Reader};
 
 use super::rows::{Outline, Rows};
-use super::{Footprint, Versions};
+use super::{Footprint, Front, Versions};
 use crate::version::Version;
-
-/// Where the newest value begins, if there is one: after the count of
-/// versions, its version, its tag and its length.
-const VALUE: usize = 17;
 
 /// A key's versions, as [`Versions::encode`] wrote them.
 ///
@@ -46,10 +42,21 @@ impl Stored {
         Ok(Self {
             count,
             newest: last,
-            value: value.map(|value| VALUE..VALUE.saturating_add(value.len())),
+            value: value.map(|value| Front::HEAD..Front::HEAD.saturating_add(value.len())),
             all: OnceLock::new(),
             bytes,
         })
+    }
+
+    /// The last of the versions alone, which `front` [holds](Front), if it
+    /// is no newer than `newest`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Stored::new`].
+    pub(in crate::state) fn last(front: &[u8], newest: Version) -> Result<Self, DecodeError> {
+        let row = front.get(Front::COUNT..).ok_or(DecodeError::Truncated)?;
+        Self::new([&1_u32.to_le_bytes(), row].concat(), newest)
     }
 
     /// How many versions there are.
