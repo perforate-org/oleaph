@@ -123,6 +123,30 @@ fn a_statement_makes_several_changes_or_none() {
 }
 
 #[test]
+fn a_new_column_that_has_the_time_by_default_has_that_of_its_statement() {
+    let mut asked = items();
+    asked.does(
+        "ALTER TABLE item ADD COLUMN made TIMESTAMPTZ NOT NULL DEFAULT now(), \
+         ADD COLUMN day DATE NOT NULL DEFAULT CURRENT_DATE, \
+         ADD COLUMN by TEXT NOT NULL DEFAULT CURRENT_USER",
+    );
+    assert_eq!(all(&asked, "by"), [text("ann"), text("ann")]);
+    let made = "extract(epoch FROM made)::bigint::text || ' ' || day::text";
+    let wanted = text("1767225600 2026-01-01");
+    assert_eq!(all(&asked, made), [wanted.clone(), wanted]);
+    // A date is what is left of it, and a text is nothing of the kind.
+    asked.does("ALTER TABLE item ADD COLUMN again DATE DEFAULT now()");
+    assert_eq!(
+        all(&asked, "again = day"),
+        [Value::Bool(true), Value::Bool(true)]
+    );
+    let other = "ALTER TABLE item ADD COLUMN other TEXT DEFAULT now()";
+    asked.sql_fails(other, "a default that is");
+    let given = "ALTER TABLE item ADD COLUMN given INT DEFAULT $1";
+    asked.sql_fails(given, "1");
+}
+
+#[test]
 fn the_columns_of_a_primary_key_come_to_need_something() {
     let mut asked = Asked::default();
     asked.does("CREATE TABLE item (no INTEGER, at SMALLINT)");

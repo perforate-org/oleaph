@@ -86,6 +86,7 @@ pub(crate) enum State {
     NoStatement,
     DuplicateStatement,
     NoPortal,
+    DuplicateCursor,
     NoDatabase,
     /// Who the client is, it does not or cannot show here.
     Unauthorized,
@@ -170,6 +171,7 @@ impl State {
             Self::NoStatement => "26000",
             Self::DuplicateStatement => "42P05",
             Self::NoPortal => "34000",
+            Self::DuplicateCursor => "42P03",
             Self::NoDatabase => "3D000",
             Self::Unauthorized => "28000",
             Self::BadPassword => "28P01",

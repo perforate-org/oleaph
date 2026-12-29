@@ -11,16 +11,22 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
 getrandom.workspace = true
 hyper.workspace = true
 oleaph-fetch.workspace = true
 oleaph-jobs.workspace = true
 oleaph-meta.workspace = true
 oleaph-storage.workspace = true
+rustls.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "io-util"] }
 
 [lints]
 workspace = true

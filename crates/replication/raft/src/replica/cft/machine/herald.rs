@@ -104,7 +104,8 @@ pub(crate) mod testing {
         }
     }
 
-    fn chat() -> AppName {
+    /// The app that says what it is called.
+    pub(crate) fn chat() -> AppName {
         "chat".parse().unwrap()
     }
 

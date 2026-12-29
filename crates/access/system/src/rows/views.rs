@@ -5,11 +5,12 @@ use oleaph_gql::{Sheet, Value};
 
 use super::system::{company, views};
 use crate::cell::Cell as _;
-use crate::roles::{OWNER, Roles};
+use crate::home::Home;
 use crate::said::Naming;
+use crate::schema::Schema;
 use crate::schema::index::Index;
 use crate::schema::relation::{Relation, Shape};
-use crate::schema::{Home, Schema};
+use crate::schema::roles::{OWNER, Roles};
 use crate::session::Session;
 
 /// The rows of `view`, if it is one of these.
