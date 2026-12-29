@@ -130,6 +130,8 @@
 //! dismiss <id>             have a keeper that is gone for good keep nothing any more, so that others take its seats;
 //!                          one that still runs is one again once it starts again with `--room`
 //! load                     reads, writes and bytes a second, and where each shard would split evenly
+//! senders                  the addresses that asked this node for more than 100 things a second, or failed to
+//!                          prove who they are more than once a second: how often, and when. Nobody is stopped
 //! status                   role, term, leader and log positions, by shard
 //! members                  voters and learners with their peers, by shard
 //! add <id> <addr> <key>    take a node in: a learner of every shard, or once the meta shard has
@@ -187,6 +189,7 @@ use oleaph_bft::Tenure;
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
+use oleaph_doors::senders::Senders;
 use oleaph_http::Views;
 use oleaph_meta::global::Found;
 use oleaph_meta::{
@@ -230,6 +233,7 @@ mod elsewhere;
 mod gather;
 mod holding;
 mod nodes;
+mod senders;
 
 /// A key the console names: the key, and the space it is a key of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,6 +321,8 @@ pub enum Command {
     /// Shows how busy each shard is here, and where it would split so
     /// that its requests fall evenly on both sides.
     Load,
+    /// Shows who asks for more than most do, or fails to prove who it is.
+    Senders,
     /// Shows where each replica stands.
     Status,
     /// Shows the membership.
@@ -421,7 +427,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
-                    | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
+                    | load | senders | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
                     | drain <id> | undrain <id> | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | renew <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
@@ -472,6 +478,7 @@ impl Command {
                 Self::Region(Region::parse(&words)?)
             }
             ["load"] => Self::Load,
+            ["senders"] => Self::Senders,
             ["status"] => Self::Status,
             ["members"] => Self::Members,
             ["add", id, at, public] => {
@@ -582,6 +589,7 @@ pub async fn execute(
             None => no_meta(),
         },
         Command::Load => by_shard(store, |replica| busy(&replica.busy())),
+        Command::Senders => senders::list(Senders::here()),
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => nodes::add(store, ask, id, &peer).await,
@@ -1550,6 +1558,7 @@ mod tests {
         assert_eq!(Command::parse("dismiss 3"), Some(dismiss));
         assert_eq!(Command::parse("load"), Some(Command::Load));
         assert_eq!(Command::parse("load 1"), None);
+        assert_eq!(Command::parse("senders"), Some(Command::Senders));
     }
 
     #[test]
