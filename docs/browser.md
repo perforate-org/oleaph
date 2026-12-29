@@ -44,6 +44,7 @@ it, so there is no password. Signing out has the browser forget the key.
 - **Nodes**: every node, the shards it holds and leads, how many entries it lacks, and how full its
   disk is.
 - **Shards**: which keys each shard holds, on which nodes, who leads it, and how busy and large it is.
+- **GitHub**: the GitHub App of this node, if it has one, and the repositories that it may see.
 
 The node you opened asks the others how they fare every ten seconds. One that does not answer within
 three seconds is shown as "No response", with what it said last and when. A shard may stop when too
@@ -59,7 +60,23 @@ shows what is taken instead. The page then shows the files to add to the reposit
 pushed, each push to the branch puts a version, and each pull request an app of its own.
 
 A private repository needs an access token that may read it. The node asks the repository's service
-with it and does not keep it.
+with it and does not keep it. For repositories at GitHub, you can [connect GitHub](#connect-github)
+instead: you then choose the repository from a list and need no token.
+
+## Connect GitHub
+
+The page **GitHub** makes a GitHub App for the node that you opened. Press **Connect GitHub**, confirm
+the app's name at GitHub, and choose the repositories that it may see. They are then listed on this
+page and on **Link repository**. Fill in **Organization** first to make the app in an organization's
+account in place of your own.
+
+- The app may only read a repository's metadata, such as its name and number. It cannot read code or
+  change anything.
+- Each node has an app of its own, and all operators of that node share it. The node keeps the app's
+  private key in `github.json` in its directory.
+- **Choose at GitHub** changes which repositories the app may see.
+- **Disconnect** removes the app from the node. It still exists at GitHub until you delete it there.
+  Repositories that are linked already stay linked.
 
 ## What it shows of the past
 

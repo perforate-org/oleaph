@@ -55,8 +55,8 @@ export function spacesOf(seen: Overview): readonly Space[] {
 }
 
 /** `count` of `noun`, in words. */
-export function counted(count: number, noun: string): string {
-  return `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
+export function counted(count: number, noun: string, nouns = `${noun}s`): string {
+  return `${count.toLocaleString("en-US")} ${count === 1 ? noun : nouns}`;
 }
 
 /** A space in a few words: how it is kept, and where. */
