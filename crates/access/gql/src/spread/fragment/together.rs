@@ -164,6 +164,7 @@ fn hops(count: usize) -> Vec<Step> {
         taken: Taken::Of(LABEL),
         reach: Reach::One,
         closing: Vec::new(),
+        toward: None,
     };
     (0..count).map(hop).map(Step::Hop).collect()
 }
@@ -198,7 +199,7 @@ fn doubting(
 
 /// Where the rows of `way` came to: what each waits for, and its path.
 fn ends(way: Way, steps: &[Step]) -> Vec<(Standing, Row)> {
-    let rows = way.finish(steps).rows.into_iter();
+    let rows = way.finish(steps).into_iter();
     rows.map(|(standing, placed)| (standing, placed.row))
         .collect()
 }
@@ -377,7 +378,7 @@ fn of_rows_made_together_those_that_came_to_a_doubted_vertex_owe_a_look() {
     let doubted = || BTreeSet::from([there]);
     let stage = doubting(&mut way, &near, &steps, (usize::MAX, doubted));
     assert_eq!((stage, near.told()), (Stage::Over, vec![2]));
-    let came = way.finish(&steps).rows.into_iter();
+    let came = way.finish(&steps).into_iter();
     let came: Vec<_> = came.map(|(waits, placed)| (waits, placed.owes)).collect();
     let owing = (Standing::Wanting(THERE), Some(there));
     assert_eq!(came, [[(Standing::Done, None); 2], [owing; 2]].concat());
@@ -462,6 +463,7 @@ fn circle(back: Along) -> Vec<Step> {
         taken: Taken::Of(LABEL),
         reach: Reach::One,
         closing,
+        toward: None,
     };
     vec![
         Step::Hop(hop(1, Landing::Fill(slot(2)), Along::Out, vec![wanted])),

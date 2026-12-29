@@ -13,7 +13,7 @@ use oleaph_storage::{
     When, WriteBatch, Writers, interpret_with,
 };
 
-use lara_graph::{Direction, EdgeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors, Vgp,
 };
@@ -506,6 +506,18 @@ fn a_graph_reads_as_of_a_moment_while_its_replica_held_it() {
     assert_eq!(as_of(&state, 19, out), found(vec![]), "before the edge");
     assert_eq!(as_of(&state, 20, out), found(vec![high]), "with it");
     assert_eq!(as_of(&state, 30, out), found(vec![]), "once removed");
+    let degrees = Reading::from(&state).degrees_as_of(
+        Deadline::from_millis(20),
+        &[low, high],
+        (follows, Direction::Outgoing),
+    );
+    assert_eq!(degrees, Ok(Ok(vec![1, 0])), "of both at once");
+    let labeled = Reading::from(&state).carry_as_of(
+        Deadline::from_millis(20),
+        &[low, high],
+        NodeLabel::new(9),
+    );
+    assert_eq!(labeled, Ok(vec![false, false]), "neither has the label");
     let closed = Deadline::from_millis(40).before();
     assert_eq!(as_of(&state, 40, out), Err(Unsettled::Open { closed }));
 
