@@ -15,18 +15,22 @@
 //! A new version of an app is proposed only once this node has compiled
 //! it, so the shard runs the version before until then rather than wait
 //! on the compilation in its log; one that does not compile is never
-//! proposed.
+//! proposed. The apps of a space go to its shards together, with how often
+//! the records of them changed ([`Lineup`]), and one whose new version is not
+//! compiled is named as left alone.
 //!
 //! An app installed for the first time takes no call before the shard that
-//! holds its first key set it up, as that shard installs it. The leader of
-//! that shard tells the meta shard what came of it, which has the others let
-//! the app take calls, or takes the app out of its records.
+//! holds its first key set it up, by an [`Install::Setup`] of its own. The
+//! leader of that shard tells the meta shard what came of it, which has the
+//! others let the app take calls, or takes the app out of its records.
 //!
 //! What an app keeps is rewritten, as `rewriting` says, when a version of it
 //! changes the format.
 //!
 //! Each node with a replica that does not lead starts to
 //! compile the new version as soon as it sees it recorded.
+
+pub mod discard;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -43,7 +47,8 @@ use oleaph_raft::Deadline;
 use oleaph_shard::{ShardId, ShardStateOn, SpaceId};
 use oleaph_storage::{
     Abort, Allowance, AppName, Command, Config, Curb, Destinations, Digest, Editions, Grants,
-    Install, Medium, Outcome, Readiness, Searchable, Start, Unadmitted, Writers,
+    Install, Lineup, Listed, Medium, Outcome, Readiness, Revision, Searchable, Start, Unadmitted,
+    Writers,
 };
 
 use crate::args::archival::moment::Moment;
@@ -345,7 +350,7 @@ async fn apply(replica: &Replica, changes: Vec<Install>) -> (usize, Vec<Started>
 /// That the setup of the app that `change` has `space` start failed, if that
 /// is what its `outcome` says.
 fn failure(space: SpaceId, change: &Install, outcome: &Outcome) -> Option<Started> {
-    let Install::Versions { app, editions } = change else {
+    let Install::Setup { app, editions, .. } = change else {
         return None;
     };
     let (Start::Starting(number), Outcome::Aborted(Abort::Unstarted(reason))) =
@@ -383,6 +388,7 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
         .map(|(app, how)| (app.clone(), how))
         .collect();
     let recorded = Shape {
+        revision: registry.revision(space),
         apps: registry
             .apps(space)
             .filter(|(app, _)| !leaving.contains_key(*app))
@@ -414,6 +420,8 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
 /// should.
 #[derive(Debug, Clone, Default)]
 struct Shape {
+    /// How often the records of the apps had changed.
+    revision: Revision,
     /// The apps, each with the versions of it kept.
     apps: BTreeMap<AppName, Editions>,
     /// Who may write the shard.
@@ -463,6 +471,7 @@ impl Shape {
             Some((app.clone(), mark))
         });
         Self {
+            revision: kv.revision(),
             apps: kv
                 .apps()
                 .map(|(app, editions)| (app.clone(), editions.clone()))
@@ -508,19 +517,87 @@ impl Shape {
         starting.collect()
     }
 
-    /// Whether the shard has `app` as `recorded`, and nothing left to do for
-    /// it.
-    fn has(&self, app: &AppName, recorded: &Editions) -> bool {
-        if recorded.start() != Start::Running && self.marks.contains_key(app) {
-            return self.runs(app, recorded);
-        }
-        self.apps.get(app) == Some(recorded)
+    /// Whether `app`, whose versions `recorded` says, is to be set up before
+    /// it takes a call, and the shard is the one that does it.
+    fn sets_up(&self, app: &AppName, recorded: &Editions) -> bool {
+        recorded.start() != Start::Running && self.marks.contains_key(app)
     }
 }
 
+/// Whether each version that `editions` say an app is to run is `ready`, be it
+/// for some people only.
+///
+/// One only tried may be no app at all, and holds nothing up: it begins to be
+/// made ready. So does each of the others, whether the first is ready or not.
+fn is_ready(editions: &Editions, ready: impl Fn(Digest) -> bool) -> bool {
+    let _tried = editions
+        .tried()
+        .first()
+        .is_some_and(|digest| ready(*digest));
+    let lacking = editions.running().filter(|digest| !ready(*digest));
+    lacking.count() == 0
+}
+
+/// The apps that `recorded` says, for a shard that has those `installed`,
+/// with each version that is `ready`: an app of which a version to run is
+/// not is left alone, for a later round, and so is one that the shard is to set up or
+/// that goes with what it kept, by a change of its own. `None` when that would
+/// change nothing.
+fn lineup(recorded: &Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Option<Lineup> {
+    let listed = |app: &AppName, editions: &Editions| {
+        if installed.sets_up(app, editions) {
+            return if installed.runs(app, editions) {
+                Listed::Recorded(editions.clone().at(Start::Running))
+            } else {
+                Listed::Awaited
+            };
+        }
+        if installed.apps.get(app) == Some(editions) || is_ready(editions, &ready) {
+            Listed::Recorded(editions.clone())
+        } else {
+            Listed::Awaited
+        }
+    };
+    let leaving = recorded.leaving.keys();
+    let leaving = leaving.filter(|app| installed.apps.contains_key(*app));
+    let apps = recorded
+        .apps
+        .iter()
+        .map(|(app, editions)| (app.clone(), listed(app, editions)))
+        .chain(leaving.map(|app| (app.clone(), Listed::Awaited)));
+    let lineup = Lineup::new(recorded.revision, apps.collect());
+    lineup
+        .alters(&installed.apps, installed.revision)
+        .then_some(lineup)
+}
+
+/// What gives a shard that has the apps `installed` those that `recorded`
+/// says, with each version that is `ready`: first all but those that it is to
+/// set up, then each of these.
+fn versions(recorded: &Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
+    // This node's replica of the meta shard may be behind what the shard took.
+    if recorded.revision < installed.revision {
+        return Vec::new();
+    }
+    let setups = recorded.apps.iter().filter(|(app, editions)| {
+        installed.sets_up(app, editions)
+            && !installed.runs(app, editions)
+            && is_ready(editions, &ready)
+    });
+    let setups = setups.map(|(app, editions)| Install::Setup {
+        revision: recorded.revision,
+        app: app.clone(),
+        editions: editions.clone(),
+    });
+    lineup(recorded, installed, &ready)
+        .map(Install::Versions)
+        .into_iter()
+        .chain(setups)
+        .collect()
+}
+
 /// What makes a shard that is as `installed` says as `recorded` says,
-/// with each version that is `ready`: an app is left for a later round while
-/// a version it is to run is not, be it for some people only.
+/// with each version that is `ready`.
 fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
     // A setup is told the one, and reaches what the other opens to it.
     let mut changes: Vec<Install> = differing(&recorded.configs, &installed.configs)
@@ -528,35 +605,14 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
         .collect();
     let granted = differing(&recorded.grants, &installed.grants);
     changes.extend(granted.map(|(app, grants)| Install::Grants { app, grants }));
-    let versions = recorded
-        .apps
-        .iter()
-        .filter(|(app, editions)| {
-            if installed.has(app, editions) {
-                return false;
-            }
-            // One only tried may be no app at all, and holds nothing up: it
-            // begins to be made ready.
-            let _tried = editions
-                .tried()
-                .first()
-                .is_some_and(|digest| ready(*digest));
-            // Each begins to be made ready, whether the first is or not.
-            let lacking = editions.running().filter(|digest| !ready(*digest));
-            lacking.count() == 0
-        })
-        .map(|(app, editions)| Install::Versions {
-            app: app.clone(),
-            editions: editions.clone(),
-        });
-    changes.extend(versions);
+    changes.extend(versions(&recorded, installed, ready));
     changes.extend(
         installed
             .apps
             .keys()
-            .filter(|app| !recorded.apps.contains_key(*app))
-            .map(|app| {
-                if recorded.leaving.get(app) == Some(&Leaving::Erased) {
+            .filter_map(|app| Some((app, recorded.leaving.get(app)?)))
+            .map(|(app, how)| {
+                if *how == Leaving::Erased {
                     Install::Erasure(app.clone())
                 } else {
                     Install::Removal(app.clone())

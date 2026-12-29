@@ -3,6 +3,7 @@
 use crate::TreeError;
 use crate::payload::Chain;
 use crate::space::Source;
+use crate::tally::Life;
 
 /// The value of a key, read as far as it is asked for: a long one lies in
 /// pages one after another, and its first bytes cost no read of the rest.
@@ -55,6 +56,7 @@ impl<'t> Value<'t> {
 pub struct Change {
     first: usize,
     put: Vec<u8>,
+    life: Life,
 }
 
 impl Change {
@@ -67,11 +69,23 @@ impl Change {
     /// `put` in place of its first `first` bytes, or of all if it has fewer.
     #[must_use]
     pub const fn front(first: usize, put: Vec<u8>) -> Self {
-        Self { first, put }
+        Self {
+            first,
+            put,
+            life: Life::Live,
+        }
     }
 
-    /// How many bytes go, and those in their place.
-    pub(crate) fn into_parts(self) -> (usize, Vec<u8>) {
-        (self.first, self.put)
+    /// The same, the entry being `life` with it: it is live unless this
+    /// says otherwise.
+    #[must_use]
+    pub fn being(self, life: Life) -> Self {
+        Self { life, ..self }
+    }
+
+    /// How many bytes go and those in their place, and whether the entry
+    /// is live then.
+    pub(crate) fn into_parts(self) -> ((usize, Vec<u8>), Life) {
+        ((self.first, self.put), self.life)
     }
 }

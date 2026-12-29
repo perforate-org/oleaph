@@ -1,7 +1,7 @@
 use futures_util::FutureExt as _;
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
-use oleaph_storage::{Cohort, Debut, Failing, Install, Told, WriteBatch};
+use oleaph_storage::{Cohort, Debut, Failing, Install, Sure as _, Told, WriteBatch};
 use proptest::prelude::*;
 
 use super::*;
@@ -242,6 +242,32 @@ fn a_version_goes_to_more_and_more_and_then_to_everybody() {
         ]
     );
     assert_eq!(does(&meta, "stop 2", 11), OVERTOOK, "too late");
+}
+
+#[test]
+fn each_step_is_a_change_of_the_versions_and_none_leaves_a_body() {
+    let meta = meta();
+    let id = Space::founding().id();
+    let read = || {
+        let read = meta.read(|state| {
+            let apps = crate::apps::Apps::read(state.kv(), Ok).unwrap();
+            (
+                apps.revision(id).get(),
+                crate::is_any_left(state.kv()).sure(),
+            )
+        });
+        read.now_or_never().unwrap().unwrap()
+    };
+    assert_eq!(read(), (3, false), "put, set up, and one to try");
+    for (text, changes) in [
+        (begins(b"two").as_str(), 4),
+        ("next 2 0", 5),
+        ("hold 2", 5),
+        ("next 2 1", 6),
+    ] {
+        let _done = does(&meta, text, 0);
+        assert_eq!(read(), (changes, false), "{text}");
+    }
 }
 
 #[test]

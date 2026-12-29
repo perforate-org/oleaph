@@ -270,7 +270,9 @@ impl Admission {
         consignment: Consignment,
     ) -> std::result::Result<Publication, Inadmissible> {
         let is_it = |debut, body: &[u8]| {
-            consignment.is_of(&self.app) && consignment.debut() == debut && consignment.makes(body)
+            consignment.is_of(&self.app)
+                && consignment.debut() == debut
+                && consignment.body().bytes() == body
         };
         let deed = match self.asked {
             Asked::Version { turn, debut, body } if is_it(debut, &body) => {

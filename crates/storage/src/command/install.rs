@@ -19,31 +19,29 @@ use crate::command::body::Digest;
 use crate::error::{Error, Result};
 use crate::span::{End, Span, Spans};
 
-mod allowance;
-mod bodies;
 mod config;
 mod curb;
-mod destinations;
 mod editions;
 mod grants;
 mod limits;
+mod lineup;
 mod parts;
-mod searchable;
 mod settings;
 mod sizes;
 mod steer;
 
-pub use allowance::{Allowance, BadHeap, Heap};
-pub use bodies::{BadBodies, Bodies};
 pub use config::{BadConfig, Config};
 pub use curb::{BadCurb, Curb};
-pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
+pub use lineup::{Lineup, Listed, Revision};
 pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
-pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
+pub use settings::{
+    Allowance, BadBodies, BadDestination, BadHeap, BadSearchable, Bodies, Destination,
+    Destinations, Heap, Searchable,
+};
 pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
 pub use steer::Steer;
 
@@ -470,16 +468,28 @@ pub enum Install {
     /// then switches to a body that runs at once. It changes no app. Any
     /// other shard takes no notice.
     Preparation(Manifest),
-    /// The app has, from now on, these versions, which every replica's
-    /// process finds for itself where it fetches the bodies it lacks
-    /// ([`fetch_modules_with`](crate::fetch_modules_with)): the log carries
-    /// no body. It is for a crash fault tolerant shard, proposed once the
+    /// The apps are, from now on, these, with these versions, whose bodies
+    /// every replica's process finds for itself where it fetches those it
+    /// lacks ([`fetch_modules_with`](crate::fetch_modules_with)): the log
+    /// carries none. A shard at that [`Revision`] or a later one takes no
+    /// notice. It is for a crash fault tolerant shard, proposed once the
     /// meta shard records the bodies; a Byzantine fault tolerant one, whose
     /// members trust no such record, takes it from no one.
-    Versions {
+    Versions(Lineup),
+    /// The app is, from now on, of these versions, and is set up first if they
+    /// say that it [starts](Start::Starting) and the shard holds its first
+    /// key. It is for the shards that take [`Install::Versions`], which run no
+    /// setup, and like it carries no body. A shard at a later [`Revision`]
+    /// refuses it, as the body may be gone, and one at an earlier revision
+    /// stays there, as it may run other versions that were replaced since. A
+    /// Byzantine fault tolerant shard, which keeps the bodies, takes it from
+    /// its own rules alone, for a version on its way to everybody.
+    Setup {
+        /// The revision of the records that say so.
+        revision: Revision,
         /// Its name.
         app: AppName,
-        /// The versions.
+        /// Its versions.
         editions: Editions,
     },
     /// The app, which is installed, keeps this Wasm component beside the
@@ -567,12 +577,14 @@ const SWITCH: u8 = 18;
 const ERASURE: u8 = 19;
 /// The tag of [`Install::Config`].
 const CONFIG: u8 = 20;
+/// The tag of [`Install::Setup`].
+const SETUP: u8 = 21;
 /// The tag of [`Install::Rewriting`].
-const REWRITING: u8 = 21;
+const REWRITING: u8 = 22;
 /// The tag of [`Install::Format`].
-const FORMAT: u8 = 22;
+const FORMAT: u8 = 23;
 /// The tag of [`Install::Steer`].
-const STEER: u8 = 23;
+const STEER: u8 = 24;
 
 /// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
@@ -598,15 +610,16 @@ impl Install {
     /// `11 | name | debut u8 | manifest` for a body put together,
     /// `12 | manifest` for one to make ready, `13 | MiB u16`
     /// for how much memory a call may hold, `14 | bodies` for how large the
-    /// bodies of requests and responses may be, `15 | name | versions` for
-    /// an app whose bodies the log does not carry, `16 | fuel u64` for how
+    /// bodies of requests and responses may be, `15 | lineup` for
+    /// every app of the space, whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
     /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
     /// that goes with all its keys, `20 | name | config` for what a setup
-    /// is told, `21 | name` for one whose values are to be in the format
-    /// it writes now, `22 | name | digest` for one that writes what that
-    /// version knows, or `23 | name | steer` for one on its way to everybody,
-    /// the name, the body and the config length prefixed.
+    /// is told, `21 | revision u64 | name | versions` for an app to set up,
+    /// `22 | name` for one whose values are to be in the format it writes
+    /// now, `23 | name | digest` for one that writes what that version
+    /// knows, or `24 | name | steer` for one on its way to everybody, the
+    /// name, the body and the config length prefixed.
     ///
     /// # Errors
     ///
@@ -649,8 +662,7 @@ impl Install {
                 grants.encode(out)?;
             }
             Self::Config { app, config } => {
-                out.push(CONFIG);
-                app.encode(out)?;
+                put_app(out, CONFIG, app)?;
                 config.encode(out)?;
             }
             Self::Curb { app, curb } => {
@@ -682,8 +694,18 @@ impl Install {
                 out.push(PREPARATION);
                 manifest.encode(out)?;
             }
-            Self::Versions { app, editions } => {
-                put_app(out, VERSIONS, app)?;
+            Self::Versions(lineup) => {
+                out.push(VERSIONS);
+                lineup.encode(out)?;
+            }
+            Self::Setup {
+                revision,
+                app,
+                editions,
+            } => {
+                out.push(SETUP);
+                revision.encode(out);
+                app.encode(out)?;
                 editions.encode(out);
             }
             Self::Trial { app, body } => put_body(out, TRIAL, (app, body))?,
@@ -749,7 +771,9 @@ impl Install {
                 manifest: Manifest::decode(reader)?,
             }),
             PREPARATION => Ok(Self::Preparation(Manifest::decode(reader)?)),
-            VERSIONS => Ok(Self::Versions {
+            VERSIONS => Ok(Self::Versions(Lineup::decode(reader)?)),
+            SETUP => Ok(Self::Setup {
+                revision: Revision::decode(reader)?,
                 app: AppName::decode(reader)?,
                 editions: Editions::decode(reader)?,
             }),

@@ -3,7 +3,7 @@
 use oleaph_codec::Reader;
 use oleaph_data::{Format, unmarked};
 
-use super::apps::{command, install, prepare, shop, stamped, version};
+use super::apps::{command, install, listing, prepare, shop, stamped, version};
 use super::{apply, called, interpreting};
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::Command;
@@ -57,10 +57,7 @@ fn holding(entries: &[(&str, &[u8])]) -> KvState {
 fn runs(body: &str, writing: Writing) -> Install {
     let digest = Digest::component(body.as_bytes());
     modules::keep(digest, body.as_bytes().into());
-    Install::Versions {
-        app: shop(),
-        editions: Editions::new(digest).writes(writing),
-    }
+    listing(1, Editions::new(digest).writes(writing))
 }
 
 /// How the shop writes once it was switched to the format `number`, by the
