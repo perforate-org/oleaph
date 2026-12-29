@@ -739,14 +739,6 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             // One that did not say what became of it may have done it.
             return told.map(|_| Reply::Misrouted(own));
         }
-        let is_kept = matches!(&told, Some(Told::Astray(Reply::Refused(_))))
-            && listed.phase() == Phase::Open
-            && self.client.writer() != Some(listed.owner());
-        if is_kept && let Some(begin) = begins {
-            // It may call the apps still.
-            self.client.keep_from(own.id());
-            return ask(begin).await.map(|reply| begun_on(own, reply));
-        }
         Some(match (told?, listed.phase()) {
             (Told::Given(reply), _) => reply,
             // It is there, and lets the sender not write.
@@ -755,7 +747,12 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             (Told::Astray(barred @ Reply::Refused(_)), Phase::Open)
                 if self.client.writer() != Some(listed.owner()) =>
             {
-                barred
+                let Some(begin) = begins else {
+                    return Some(barred);
+                };
+                // It may call the apps still.
+                self.client.keep_from(own.id());
+                begun_on(own, ask(begin).await?)
             }
             _ => Reply::Misrouted(own),
         })
