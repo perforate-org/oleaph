@@ -1417,10 +1417,7 @@ async fn open(
     }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
-    let chunks = Arc::new(client::chunks::Chunks::open(
-        &settings.dir().join(charter::bodies::CHUNKS),
-        settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
-    )?);
+    let chunks = Arc::new(kept_chunks(settings)?);
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
     let tidying = Arc::clone(&chunks).tidy(
         settings.id(),
@@ -1464,6 +1461,13 @@ async fn open(
         me,
         said,
     })
+}
+
+/// The chunks that the node keeps on its disk, with room for those of others
+/// if `settings` make it a keeper.
+fn kept_chunks(settings: &Settings) -> io::Result<client::chunks::Chunks> {
+    let offer = settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room);
+    client::chunks::Chunks::open(&settings.dir().join(charter::bodies::CHUNKS), offer)
 }
 
 /// Whether the node waits for what never comes. One that waits to be added
