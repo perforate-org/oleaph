@@ -163,6 +163,45 @@ impl Graphing for Graphless {
     }
 }
 
+/// The graph of a shard that holds the keys in it, and no vertex.
+#[cfg(test)]
+pub(crate) struct Bare(Spans);
+
+#[cfg(test)]
+impl Bare {
+    pub(crate) const fn new(held: Spans) -> Self {
+        Self(held)
+    }
+}
+
+#[cfg(test)]
+impl Graphing for Bare {
+    fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
+        Graphless.read(read)
+    }
+
+    fn list(&mut self, _label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
+        Ok(Some(Vec::new()))
+    }
+
+    fn make(&mut self, change: Change) -> Result<Answer, Abort> {
+        Graphless.make(change)
+    }
+
+    fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Abort> {
+        Graphless.place(near)
+    }
+
+    fn touched(&self) -> &Touched {
+        static NOTHING: Touched = Touched::NONE;
+        &NOTHING
+    }
+
+    fn keys(&self) -> Option<&Spans> {
+        Some(&self.0)
+    }
+}
+
 /// The graph as a session reaches it: as far as the call that runs on the
 /// session may, and no further once something stopped it.
 pub(super) struct Bounded<'held> {
