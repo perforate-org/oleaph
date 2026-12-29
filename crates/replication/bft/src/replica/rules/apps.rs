@@ -15,6 +15,7 @@ use oleaph_storage::{
 
 use super::Disallowed;
 use super::calls::Burned;
+use super::makeup::Makeup;
 use super::shared::{Remade, Tenant};
 use crate::committee::Committee;
 use crate::rejection::{Faulty as _, Undone};
@@ -27,7 +28,6 @@ use self::answers::Answers;
 pub use self::answers::Turn;
 pub(crate) use self::answers::{given, statement};
 use self::bodies::Bodies;
-pub use self::bodies::Makeup;
 use self::errands::Errands;
 pub(crate) use self::errands::{Runs, Spent};
 use self::handlers::Handlers;

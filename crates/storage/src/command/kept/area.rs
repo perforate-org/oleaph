@@ -17,11 +17,11 @@ use oleaph_codec::Reader;
 use super::Procedures;
 use crate::command::body::Digest;
 use crate::command::install::{Allowance, AppName, Editions, Fuel, Install};
-use crate::command::script::prefix::Prefix;
 use crate::command::script::{Members, Script};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::command::{Command, OfKeys};
 use crate::group;
+use crate::span::Prefix;
 
 /// The apps installed in an area of a shard, and what they may use.
 #[derive(Debug, Clone, PartialEq, Eq)]

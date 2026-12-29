@@ -38,7 +38,7 @@ use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::lifetime::Lifetime;
-use crate::span::SpaceId;
+use crate::span::{Prefix, SpaceId};
 use crate::version::{Unreadable, Version};
 
 const COMMITTED: u8 = 1;
@@ -176,6 +176,21 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// The same, naming the keys of `area` as the area does; `None` when it
+    /// names a key of another.
+    #[must_use]
+    pub fn known_in(self, area: &Prefix) -> Option<Self> {
+        match self {
+            Self::Aborted(abort) => abort.known_in(area).map(Self::Aborted),
+            Self::Committed(_)
+            | Self::Prepared(_)
+            | Self::Decided(_)
+            | Self::Ran { .. }
+            | Self::Called { .. }
+            | Self::Graphed { .. } => Some(self),
+        }
+    }
+
     /// The same outcome, of a command that left the shard at `newest`. One
     /// that wrote nothing made no version, so it names the newest there is
     /// instead of its own: a client that reads no older a state than it was
@@ -612,6 +627,61 @@ impl Failure {
 }
 
 impl Abort {
+    /// The same, as [`Outcome::known_in`] names it.
+    #[must_use]
+    pub fn known_in(mut self, area: &Prefix) -> Option<Self> {
+        let key = match &mut self {
+            Self::Conflict { key, .. }
+            | Self::Locked { key, .. }
+            | Self::Expiring(key)
+            | Self::Undeclared(key)
+            | Self::Watched(Stale::Written { key, .. })
+            | Self::Failed(
+                Failure::NotInteger(key)
+                | Failure::Overflow(key)
+                | Failure::OutOfBounds(key)
+                | Failure::Taken(key)
+                | Failure::NotANumber(key),
+            ) => key,
+            Self::RolledBack(_)
+            | Self::Fenced(_)
+            | Self::Held { .. }
+            | Self::Unreadable(_)
+            | Self::Unlisted(_)
+            | Self::Unfounded(_)
+            | Self::Withheld
+            | Self::Watched(Stale::Unreadable(_))
+            | Self::Unscripted
+            | Self::Uninterpreted
+            | Self::Misdigested
+            | Self::Uninstalled
+            | Self::Guarded
+            | Self::Unanswerable
+            | Self::Unawaited
+            | Self::Ungranted
+            | Self::Ungraphed
+            | Self::Redrawn
+            | Self::Reinstalled
+            | Self::Expired
+            | Self::Early
+            | Self::Full
+            | Self::Exhausted
+            | Self::Unrecalled
+            | Self::Delivered
+            | Self::Unheard(_)
+            | Self::Skewed(_)
+            | Self::Crowded
+            | Self::Starting
+            | Self::Unstarted(_)
+            | Self::Overcalled
+            | Self::Graph(_)
+            | Self::Unhanded(_)
+            | Self::Barred(_) => return Some(self),
+        };
+        *key = area.strip(key)?.to_vec();
+        Some(self)
+    }
+
     /// Appends the encoding in the module docs.
     ///
     /// # Errors

@@ -433,9 +433,6 @@ fn nodes_that_share_no_shard_carry_errands_between_theirs() {
     }
 }
 
-//= docs/shared-shards.md#where-spaces-go
-//# Data, owner and usage stay the same, and clients find the new place without
-//# a change.
 /// What the owner with the keys in `who` is told who installs `file` as `app` in
 /// the space `name`.
 fn installs(who: &Path, charters: &[String], (name, app, file): (&str, &str, &str)) {
@@ -505,6 +502,9 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# Data, owner and usage stay the same, and clients find the new place without
+//# a change.
 #[test]
 fn a_steward_moves_a_space_and_its_owner_finds_it() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());

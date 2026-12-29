@@ -16,8 +16,8 @@ use std::str::FromStr;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::body::Digest;
-use crate::command::script::prefix::Prefix;
 use crate::error::{Error, Result};
+use crate::span::Prefix;
 
 mod allowance;
 mod bodies;
@@ -685,7 +685,7 @@ impl Install {
             }
             Self::Within { area, install } => {
                 out.push(WITHIN);
-                Prefix::put(Some(area), out)?;
+                Prefix::put(Some(area), out).map_err(Error::too_large)?;
                 install.encode(out)?;
             }
         }

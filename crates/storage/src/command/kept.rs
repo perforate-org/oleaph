@@ -52,11 +52,10 @@ use crate::command::outcall::journal::{Journal, Told};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
-use crate::command::script::prefix::Prefix;
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::group;
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Span, Spans};
+use crate::span::{End, Prefix, Span, Spans};
 use crate::version::Version;
 
 /// The context of [`Procedures::fingerprint`].

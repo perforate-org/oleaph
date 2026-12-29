@@ -37,13 +37,13 @@ impl Spaces {
     }
 
     /// Takes what grew so far.
-    pub(super) fn take_grown(&mut self) -> Grown {
+    fn take_grown(&mut self) -> Grown {
         mem::take(&mut self.grown)
     }
 
-    /// Goes on from `grown`, what grew so far.
-    pub(super) fn grown_to(&mut self, grown: Grown) {
-        self.grown = grown;
+    /// Counts what `grown` tells of too: it came after what was counted.
+    pub(super) fn grew(&mut self, grown: Grown) {
+        self.grown.join(grown);
     }
 
     /// Counts `command`, of `bytes`, against `quota` at `now`, for the space of

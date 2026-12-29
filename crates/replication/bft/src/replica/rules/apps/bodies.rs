@@ -41,14 +41,13 @@ use oleaph_storage::{
     Backed, Command, Debut, Digest, Install, Lacked, Manifest, Measure, Packed, Prefix, Sizes,
 };
 
-pub use self::makeup::Makeup;
 use self::making::Making;
 use super::super::Disallowed;
+use super::super::makeup::Makeup;
 use crate::replica::pieces::{Handed, Piece};
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
-mod makeup;
 mod making;
 
 /// The most bytes the parts no body installed is of hold together, packed:
@@ -497,7 +496,7 @@ impl Bodies {
         for (digest, loose) in &self.loose {
             digest.encode(out);
             out.extend_from_slice(&loose.until.get().to_le_bytes());
-            put_area(loose.of.as_ref(), out)?;
+            Prefix::put(loose.of.as_ref(), out)?;
         }
         put_count(out, self.kept.len())?;
         for (digest, kept) in &self.kept {
@@ -505,7 +504,7 @@ impl Bodies {
             put_digests(out, kept.parts.iter())?;
             put_count(out, kept.of.len())?;
             for area in &kept.of {
-                put_area(area.as_ref(), out)?;
+                Prefix::put(area.as_ref(), out)?;
             }
         }
         Ok(self.parts.values_mut().map(Stocked::cut).collect())
@@ -572,11 +571,6 @@ fn put_last<T>(map: &mut BTreeMap<Digest, T>, digest: Digest, value: T) -> Resul
     }
     drop(map.insert(digest, value));
     Ok(())
-}
-
-/// Appends `area`, as [`Prefix::put`] does.
-fn put_area(area: Option<&Prefix>, out: &mut Vec<u8>) -> io::Result<()> {
-    Prefix::put(area, out).map_err(io::Error::other)
 }
 
 /// Reads the spaces whose apps are of a body, in order, each once.

@@ -93,7 +93,7 @@ impl Query {
     /// already.
     #[cfg(feature = "bft")]
     pub(crate) fn within(self, area: &Prefix) -> Option<Self> {
-        let Command::Call(call) = area.command(Command::Call(self.call))? else {
+        let Command::Call(call) = Command::Call(self.call).under(area)? else {
             return None;
         };
         Some(Self { call, ..self })

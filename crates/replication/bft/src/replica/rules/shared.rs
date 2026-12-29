@@ -44,7 +44,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, Deadline, FieldedState, Install, Span, WriteBatch};
 
 #[cfg(doc)]
-use super::apps::Makeup;
+use super::makeup::Makeup;
 use super::{Disallowed, Proofs, Reaps, Rules, Sight, calls};
 use crate::rejection::{Faulty as _, Undone};
 use crate::wire::{put_count, put_principal, read_count, read_principal};

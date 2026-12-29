@@ -336,7 +336,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
                 .map(|span| prefix.span(span))
                 .collect::<Option<_>>()?,
         ),
-        Call::Propose(command) => Call::Propose(prefix.command(command)?),
+        Call::Propose(command) => Call::Propose(command.under(prefix)?),
         Call::Query(query) => Call::Query(Box::new(query.within(prefix)?)),
         Call::Face(_) | Call::Editions(_) | Call::Parting(Parting::Lacking { .. }) => {
             Call::Within(prefix.clone(), Box::new(call))
@@ -393,9 +393,9 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
             let on = |(key, lock): (Vec<u8>, _)| Some((prefix.strip(&key)?.to_vec(), lock));
             Reply::Locked(locks.into_iter().map(on).collect::<Option<_>>()?)
         }
-        Reply::Parcel(Some(parcel)) => Reply::Parcel(Some(prefix.parcel(parcel)?)),
-        Reply::Applied(outcome) => Reply::Applied(prefix.outcome(outcome)?),
-        Reply::Refused(abort) => Reply::Refused(prefix.abort(abort)?),
+        Reply::Parcel(Some(parcel)) => Reply::Parcel(Some(parcel.known_in(prefix)?)),
+        Reply::Applied(outcome) => Reply::Applied(outcome.known_in(prefix)?),
+        Reply::Refused(abort) => Reply::Refused(abort.known_in(prefix)?),
         same @ (Reply::Parcel(None)
         | Reply::Value(_)
         | Reply::NotLeader(_)

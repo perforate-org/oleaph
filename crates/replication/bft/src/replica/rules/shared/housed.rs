@@ -16,8 +16,8 @@ use super::{
 };
 use crate::fixture::{Tick, caller, ingress, kept, vouchers};
 use crate::order::{Order, SignedIngress};
-use crate::replica::rules::apps::Makeup;
 use crate::replica::rules::fixture::{interpreting, proving, shop, vouched};
+use crate::replica::rules::makeup::Makeup;
 use crate::replica::{Grounds, Ledger, Settled};
 use crate::view::Time;
 
@@ -142,7 +142,7 @@ fn refusal(ledger: &mut Ledger, command: Command) -> String {
 }
 
 fn within(tenant: Tenant, install: Install) -> Command {
-    let command = tenant.prefix().command(Command::Install(install));
+    let command = Command::Install(install).under(&tenant.prefix());
     command.unwrap()
 }
 
@@ -156,7 +156,7 @@ fn install(tenant: Tenant, body: &[u8]) -> Command {
 fn called(tenant: Tenant, procedure: &str, arg: &str) -> Command {
     let args = vec![arg.as_bytes().to_vec()];
     let call = Call::app(shop(), procedure.as_bytes().to_vec(), Vec::new(), args);
-    tenant.prefix().command(Command::Call(call)).unwrap()
+    Command::Call(call).under(&tenant.prefix()).unwrap()
 }
 
 /// What the shop of `tenant` keeps under `key`.
@@ -221,7 +221,7 @@ fn whoever_likes_calls_an_app_that_a_writer_alone_installs() {
     let bob = Principal::from_bytes(b"bob").unwrap();
     let by = |caller| {
         let call = call.clone().by(Caller::Principal(caller));
-        SHOP.prefix().command(Command::Call(call)).unwrap()
+        Command::Call(call).under(&SHOP.prefix()).unwrap()
     };
     done(&mut ledger, vec![by(me())]);
     says(&refusal(&mut ledger, by(bob)), "by its sender");
@@ -251,7 +251,7 @@ fn a_signed_request_is_to_the_space_by_its_name() {
         let request = head.sign(b"", Chain::direct(key.verifying_key()), &key);
         let asked = (space, &shop().into());
         let call = oleaph_web::proven(request.unwrap(), b"", asked, Face::Procedures).unwrap();
-        SHOP.prefix().command(Command::Call(call)).unwrap()
+        Command::Call(call).under(&SHOP.prefix()).unwrap()
     };
     assert_eq!(told(&ran(&mut ledger, 0, vec![by_bob("games")])), [None]);
     let count = |shard: &Ledger| kept_by(shard, SHOP, b"count").map(|notes| notes.len());
@@ -268,7 +268,7 @@ fn a_signed_request_is_to_the_space_by_its_name() {
 fn a_call_reaches_no_other_space() {
     let shared = vec![GAME.key(b"a")];
     let call = Call::app(shop(), b"tells".to_vec(), Vec::new(), Vec::new());
-    let own = SHOP.prefix().command(Command::Call(call.clone()));
+    let own = Command::Call(call.clone()).under(&SHOP.prefix());
     assert_eq!(Tenant::of(&own.unwrap()), Some(SHOP));
     assert_eq!(
         Tenant::of(&Command::Call(call.clone())),
@@ -276,7 +276,7 @@ fn a_call_reaches_no_other_space() {
         "the shard's"
     );
     // One that was put together by hand.
-    let Some(Command::Call(whole)) = SHOP.prefix().command(Command::Call(call)) else {
+    let Some(Command::Call(whole)) = Command::Call(call).under(&SHOP.prefix()) else {
         panic!("a call");
     };
     let forged = Command::Call(whole.with_shared(shared));

@@ -33,6 +33,7 @@ mod credence;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub(crate) mod grounds;
+pub(crate) mod makeup;
 mod proofs;
 mod reaps;
 pub(crate) mod shared;
