@@ -1898,6 +1898,8 @@ fn failed(error: oleaph_consensus::Error) -> Reply {
         // leader, as to any that did not take it.
         oleaph_consensus::Error::NotLeader { leader }
         | oleaph_consensus::Error::Lost { leader } => Reply::NotLeader(leader),
+        // Another member may have room for it.
+        oleaph_consensus::Error::Busy => Reply::NoReplica,
         oleaph_consensus::Error::Discarded { leader } => Reply::Discarded(leader),
         oleaph_consensus::Error::Misrouted { shard } => Reply::Misrouted(*shard),
         oleaph_consensus::Error::Storage(oleaph_storage::Error::BatchTooLarge) => Reply::TooLarge,
