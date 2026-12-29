@@ -3,23 +3,25 @@
 use leaph_sql::Column as Returned;
 use oleaph_gql::{Catalog, Name, Parsed, Regard, Virtual};
 
+use super::Ground;
+use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::said::quoted;
 use crate::scalar::Scalar;
-use crate::schema::Home;
 use crate::schema::column::Column;
-use crate::schema::enumerated::{Enumerated, Labels};
+use crate::schema::enumerated::Labels;
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::view::View;
 
-/// The view `made` of `catalog`, called `name`, where `tables` are what there is
-/// besides views, and `types` the enumerated ones.
+/// The view `made` of the catalog of `ground`, called `name`, where `tables` are
+/// what there is besides views.
 pub(super) fn shown(
     (name, made): (&Name, &Virtual),
-    (catalog, types): (&Catalog, &[Enumerated]),
+    ground: Ground<'_>,
     tables: &[Relation],
 ) -> Option<Relation> {
+    let catalog = ground.catalog;
     // It was read when it was made, and what it reads stays as it was.
     let shape = Parsed::sql(made.query()).ok()?.shape(catalog).ok()?;
     let own = shape.columns.iter().map(|column| column.name.as_str());
@@ -33,7 +35,7 @@ pub(super) fn shown(
     };
     let columns = (1..).zip(made.columns().iter().zip(&shape.columns));
     let columns = columns.map(|(number, (column, returned))| {
-        let labels = Labels::of_type(&returned.value_type, types);
+        let labels = Labels::of_type(&returned.value_type, ground.types);
         Column::new(number, column.as_str().to_owned(), kind(returned)).labelled(labels)
     });
     let mut reads = Vec::new();
@@ -48,7 +50,7 @@ pub(super) fn shown(
         reads.extend(numbers.into_iter().map(|number| (of, number)));
     }
     let known = (Oid::since(made.since())?, name.as_str().to_owned());
-    let view = Shape::View(View::new(query, reads));
+    let view = Shape::View(View::new(ground.searched.asked(query), reads));
     Some(Relation::new(known, Home::Public, columns.collect(), view))
 }
 

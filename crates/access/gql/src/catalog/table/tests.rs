@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use lara_graph::EdgeLabel;
 use leaph_gql::Value;
@@ -9,6 +10,7 @@ use leaph_sql::schema::Steps;
 
 use super::enumeration::Enumerations;
 use super::kind::Kind;
+use super::preset::Occasion;
 use super::sequence::{Sequence, Sequences};
 use super::view::{Instead, Virtual, Virtuals};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
@@ -20,6 +22,12 @@ use crate::catalog::name::Name;
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::parsed::{Parsed, Unfit};
 use crate::{Definition, Pace, TableChange, Text};
+
+/// When columns are added, and by whom.
+fn later() -> Occasion {
+    let by = Value::Text("ann".to_owned());
+    Occasion::new(Duration::new(1_000, 7), Some(&by))
+}
 
 pub(crate) const PERSON: &str = "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, \
                       age SMALLINT DEFAULT 18)";
@@ -46,7 +54,9 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
     let (change, catalog) = defined(catalog, sql);
     match change {
         TableChange::Make(rows, table, _) => (catalog.declare(rows, &table), rows),
-        TableChange::Widen(rows, column, more, _) => (catalog.widen(rows, &column, &more), rows),
+        TableChange::Widen(rows, column, more, _) => {
+            (catalog.widen(rows, (&column, &later()), &more), rows)
+        }
         TableChange::Require(rows, condition) => (catalog.require(rows, &condition), rows),
         TableChange::Refer(rows, reference) => (catalog.refer(rows, &reference), rows),
         TableChange::Narrow(rows, column, ..) => (catalog.narrow(rows, column.property()), rows),
@@ -314,7 +324,7 @@ fn a_name_that_was_taken_meanwhile_is_not_given_again() {
     let TableChange::Widen(rows, column, more, _) = change else {
         panic!("{change:?} adds no column");
     };
-    let widened = |catalog: &Catalog| catalog.widen(rows, &column, &more).map(|_| ());
+    let widened = |catalog: &Catalog| catalog.widen(rows, (&column, &later()), &more).map(|_| ());
     assert_eq!(widened(&named), Ok(()));
     let key = "ALTER TABLE pair ADD CONSTRAINT k UNIQUE (y)";
     let (keyed, _) = done(&indexed(&named, "k", rows, "y").0, key);
@@ -384,7 +394,10 @@ fn a_table_gets_a_column_at_a_time() {
     let (wider, _) = begun(&settled, add);
     let wider = wider.unwrap();
     let mail = wider.property(&name("mail")).unwrap();
-    assert_eq!(wider.table(rows).unwrap().stage, Stage::Widened(mail));
+    assert_eq!(
+        wider.table(rows).unwrap().stage,
+        Stage::Widened(mail, later())
+    );
     assert_eq!(begun(&wider, add).0, Ok(wider.clone()));
     let busy = Err(Undeclared::Busy(name("person")));
     for sql in [

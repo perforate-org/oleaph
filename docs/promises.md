@@ -359,6 +359,10 @@ below are covered so far.
 | What the committee decides about itself has a part of its own. | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
 | **A write that finds no room is refused at once.** | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
 | **A write that expired as it waited is dropped**, and takes no room in a block. | Test: [`a_command_that_expired_as_it_waited_goes_with_no_block`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs); Test: [`what_waited_for_too_long_goes_with_no_block`](../crates/replication/bft/src/vertex/lanes.rs) |
+| A node shakes hands with 1,024 of them at once, before it knows whether it trusts their keys. | Test: [`those_of_one_place_leave_room_to_shake_hands_to_others`](../crates/net/src/endpoint/knocks.rs) |
+| **Who has many under way leaves twice as much to others**: those from one address or network have a third of them at most. | Test: [`those_of_one_place_leave_room_to_shake_hands_to_others`](../crates/net/src/endpoint/knocks.rs) |
+| **While 64 or more shake hands, each has to show first that it is at the address it says** | Test: [`one_shows_that_it_is_there_first_while_many_who_did_not_shake_hands`](../crates/net/src/endpoint/knocks.rs) |
+| **A handshake has 10 seconds.** | Test: [`one_that_goes_on_with_nothing_is_not_waited_for`](../crates/net/src/endpoint/knocks.rs) |
 
 ## [GQL and SQL](queries.md)
 
@@ -443,7 +447,7 @@ below are covered so far.
 | --- | --- |
 | A space can index the text of its values and answer searches by words, in Japanese and English, and by meaning. | Test: [`a_document_is_found_by_its_words_until_it_changes`](../crates/search/index/tests/index.rs); Test: [`embeddings_find_passages_that_share_no_word_with_the_query`](../crates/search/index/tests/index.rs) |
 | has a model read the best results again and order them | Test: [`a_node_with_a_reranker_reads_what_a_reranked_search_found`](../crates/node/tests/console/search.rs) |
-| Properties of the graph's nodes and edges are not searched | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
+| Properties of the graph's nodes and edges are not searched here. | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
 | a node answers only for the spaces that a `--http-search` names, and `403` for others | Test: [`a_node_answers_searches_over_http`](../crates/node/tests/console/search.rs) |
 
 ## [Sharing a shard](shared-shards.md)
@@ -460,7 +464,7 @@ below are covered so far.
 | Such a guest can read the directory, and open, read and write a space of its own, and nothing else. | Test: [`a_guest_reads_and_writes_what_is_its_own_alone`](../crates/node/tests/console/tenants.rs); Test: [`a_guest_reads_the_spaces_it_writes_to_alone`](../crates/replication/bft/src/replica/rules/shared.rs) |
 | All guests together get at most 512 MiB of memory | Test: [`what_guests_hold_is_bounded_together`](../crates/net/src/bft/guests.rs) |
 | and half of the cores | Test: [`guests_are_worked_for_on_half_of_the_cores`](../crates/net/src/bft/guests.rs) |
-| One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB. | Test: [`so_many_are_taken_and_so_many_from_one_place`](../crates/net/src/bft/guests.rs); Test: [`those_of_one_network_are_from_one_place`](../crates/net/src/bft/guests.rs); Test: [`what_those_of_one_place_hold_is_bounded`](../crates/net/src/bft/guests.rs) |
+| One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB. | Test: [`those_of_one_network_are_from_one_place`](../crates/host/doors/src/network.rs); Test: [`so_many_are_taken_and_so_many_from_one_place`](../crates/net/src/bft/guests.rs); Test: [`what_those_of_one_place_hold_is_bounded`](../crates/net/src/bft/guests.rs) |
 | Only that key reads, writes and erases it. | Model: [`asOwnersAsked`](../specs/tenants/tenants.qnt); Test: [`only_its_owner_erases_a_space_and_once`](../crates/meta/src/space/tenants.rs); Test: [`whoever_opens_a_space_reads_and_writes_it_alone`](../crates/node/tests/console/tenants.rs) |
 | `erase` deletes everything in it for good. | Model: [`gone`](../specs/tenants/tenants.qnt) |
 | It counts as stored until the members delete it, and that deletion is free. | Test: [`a_value_that_expired_costs_its_space_nothing_more`](../crates/node/tests/console/tenants.rs) |
