@@ -13,6 +13,7 @@
 //! transaction that changes one reads and raises. `specs/indexes` has the
 //! rules, and checks that an index is trusted only while it is whole.
 
+pub(crate) mod by;
 pub(crate) mod entry;
 pub(crate) mod fence;
 mod id;
@@ -24,15 +25,15 @@ use oleaph_data::PropertyId;
 use oleaph_graph::{GlobalVertexId, Vgp};
 use std::collections::{BTreeMap, BTreeSet};
 
+use self::by::By;
 use self::entry::{Layout, Place, Seen, Stretch, Unordered, Upkeep};
 use self::fence::Fences;
 pub use self::id::IndexId;
 use self::readable::Readable;
-use super::by::By;
 use super::mark::Mark;
 use super::name::Name;
 use super::permit::visible::Visible;
-use crate::catalog::layout::bond::Numbered;
+use crate::catalog::bond::Numbered;
 
 /// How many vertices an index lets have one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -909,7 +910,7 @@ mod tests {
     use super::{
         Carriers, Finds, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing, Unindexed,
     };
-    use crate::catalog::by::{By, Direction, Sorted};
+    use crate::catalog::index::by::{By, Direction, Sorted};
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
     const OF: (Carriers, PropertyId) = (Carriers::Nodes(LABEL), PropertyId::new(0x8001));

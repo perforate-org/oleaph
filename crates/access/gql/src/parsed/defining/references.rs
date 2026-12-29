@@ -11,7 +11,7 @@ use super::column::has_documents;
 use super::keys::{column, free};
 use super::{Unmade, name, refused};
 use crate::catalog::Catalog;
-use crate::catalog::by::{By, Sorted};
+use crate::catalog::index::by::{By, Sorted};
 use crate::catalog::name::Name;
 use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::{Key, Rank};

@@ -7,10 +7,10 @@ use oleaph_data::Record;
 use oleaph_graph::{EdgeValue, Ends, GlobalVertexId, Vgp};
 
 use super::held::Properties;
+use crate::catalog::bond::{Bond, Numbered};
 use crate::catalog::columns::Laying;
 use crate::catalog::index::entry::{Place, Seen, Unordered, Upkeep};
 use crate::catalog::index::{IndexId, Indexes, Sharing};
-use crate::catalog::layout::bond::{Bond, Numbered};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::{Form, as_named};
 use crate::row::element::{Edge, Owner};

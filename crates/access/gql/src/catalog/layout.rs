@@ -12,8 +12,6 @@
 //!
 //! What vertices have with them is in [`Columns`].
 
-pub(crate) mod bond;
-
 use std::collections::BTreeMap;
 
 use lara_graph::{EdgeLabel, ValueKind};

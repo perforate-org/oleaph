@@ -50,7 +50,7 @@ use oleaph_data::{
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
 use super::{Beside, End, IndexId, Sharing};
-use crate::catalog::layout::bond::{Numbered, node_of};
+use crate::catalog::bond::{Numbered, node_of};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 
@@ -599,7 +599,7 @@ mod tests {
         Stretch, Unordered, Upkeep, Worded, WordedAs, after, against, has, node_of, stretches,
         value_to_index_key_bytes,
     };
-    use crate::catalog::by::By;
+    use crate::catalog::index::by::By;
     use crate::catalog::index::{Carriers, Finds, Indexes, Phase, Purpose};
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;

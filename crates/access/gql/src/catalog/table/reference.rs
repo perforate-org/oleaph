@@ -4,7 +4,7 @@ use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
 use super::choice;
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::name::Name;
 
 /// What becomes of a row when the one that it names goes, or gets another key.
@@ -174,7 +174,7 @@ impl Action {
 
 #[cfg(test)]
 mod tests {
-    use crate::catalog::by::{By, Sorted};
+    use crate::catalog::index::by::{By, Sorted};
     use crate::catalog::index::{IndexId, Phase, Purpose, Sharing};
     use crate::catalog::table::tests::{begun, done};
     use crate::catalog::table::{Rows, Undeclared};
