@@ -3,7 +3,7 @@
 use oleaph_data::NodeId;
 use oleaph_graph::{Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId};
 
-use crate::catalog::layout::packed;
+use super::packed;
 
 /// An edge that has properties: its ends, with the label of such edges, and
 /// the number that it carries. That says what it has, or where the graph keeps

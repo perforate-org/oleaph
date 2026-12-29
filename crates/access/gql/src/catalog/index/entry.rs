@@ -50,7 +50,7 @@ use oleaph_data::{
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
 use super::{Beside, End, IndexId, Sharing};
-use crate::catalog::bond::{Numbered, node_of};
+use crate::catalog::layout::bond::{Numbered, node_of};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 
@@ -670,7 +670,7 @@ mod tests {
             Layout::At(End::From),
             Layout::Words,
         ] {
-            let all = stretches(one, layout);
+            let all = stretches(one, layout, &[1, 3, 0x1F_FFFF].map(Vgp::new));
             let (_, first) = all.first().unwrap();
             let (_, last) = all.last().unwrap();
             for stretch in [first, last] {
