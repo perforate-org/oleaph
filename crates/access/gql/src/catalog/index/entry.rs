@@ -242,8 +242,13 @@ impl Shelf {
         Self(edge_index_prefix(node_of(vertex), id.get()))
     }
 
+    /// What `key` has beyond what all of these begin with, if it is one.
+    pub(super) fn rest<'k>(&self, key: &'k [u8]) -> Option<&'k [u8]> {
+        key.strip_prefix(self.0.as_slice())
+    }
+
     /// The key of `value`.
-    fn key(&self, value: &[u8]) -> Vec<u8> {
+    pub(super) fn key(&self, value: &[u8]) -> Vec<u8> {
         [self.0.as_slice(), value].concat()
     }
 
@@ -559,6 +564,21 @@ pub(super) fn stretches(id: IndexId, layout: Layout) -> Vec<(Vgp, Stretch)> {
         Layout::At(_) => beside(edge_index_partition),
         Layout::Words => beside(Worded::of_partition),
     }
+}
+
+/// Whether all of `stretch` lies among the entries of index `id` with such a
+/// `layout`.
+pub(super) fn has(id: IndexId, layout: Layout, stretch: &Stretch) -> bool {
+    let beside = |of: fn(u16, u32) -> Vec<u8>| {
+        let partition = stretch.start.get(1..)?.first_chunk::<2>()?;
+        beginning(&of(u16::from_be_bytes(*partition), id.get()))
+    };
+    let whole = match layout {
+        Layout::Whole(_) => Shelf::whole(id).all(),
+        Layout::At(_) => beside(edge_index_partition),
+        Layout::Words => beside(Worded::of_partition),
+    };
+    whole.is_some_and(|whole| whole.and(stretch.clone()) == *stretch)
 }
 
 #[cfg(test)]

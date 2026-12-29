@@ -25,6 +25,7 @@ use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
 use self::by::By;
 use self::columns::Cell;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
+use self::index::fence::Fences;
 use self::index::readable::Readable;
 use self::index::{
     Building, Carriers, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
@@ -230,8 +231,8 @@ impl Catalog {
         self.indexes.get(id)
     }
 
-    /// The one of which `stretch` is, if there is one.
-    pub(crate) fn index_at(&self, stretch: &Stretch) -> Option<&Index> {
+    /// The one of which `stretch` is, if there is one, and its number.
+    pub(crate) fn index_at(&self, stretch: &Stretch) -> Option<(IndexId, &Index)> {
         self.indexes.of(stretch)
     }
 
@@ -1484,6 +1485,18 @@ impl Catalog {
             | Subject::View(_)
             | Subject::Type(_) => true,
         })
+    }
+
+    /// This, which is what whoever sees what is `visible` has of `whole`, with the
+    /// indexes that only they have, and of what these are made.
+    pub(crate) fn fenced(self, whole: &Self, visible: &Visible) -> (Self, Fences) {
+        let (indexes, fences) = self
+            .indexes
+            .as_ref()
+            .clone()
+            .fenced(&whole.indexes, visible);
+        let indexes = Arc::new(indexes);
+        (Self { indexes, ..self }, fences)
     }
 
     /// What it says of `names` and of the tables they name, those that edges

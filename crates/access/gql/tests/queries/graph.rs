@@ -18,11 +18,11 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Allowed, Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes,
-    Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing, Mark, Name, Named,
-    Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Scored, Scoring, Seen,
-    Sequence, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed, Unkept, Uuids, Value, View,
-    Viewed,
+    Allowed, Answer, Answered, Apart, BadName, Bond, Broken, By, Carried, Carriers, Catalog,
+    Changes, Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing, Mark, Name,
+    Named, Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Scored, Scoring,
+    Seen, Sequence, Sharing, Sorted, Stretch, Text, Undeclared, Unfit, Unindexed, Unkept, Uuids,
+    Value, View, Viewed,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, Found, GlobalVertexId, GraphRead,
@@ -450,6 +450,19 @@ impl Held {
         changes.now_or_never().unwrap()
     }
 
+    /// This graph with an index of the vertices of `label` by all of `properties`,
+    /// in turn.
+    pub(crate) fn indexed_by(self, label: &str, properties: &[&str]) -> Self {
+        let of = Carriers::Nodes(self.catalog.node_label(&name(label)).unwrap());
+        let by = properties.iter().map(|property| {
+            let property = self.catalog.property(&name(property)).unwrap();
+            Sorted::from(property)
+        });
+        let by = By::new(by).unwrap();
+        let called = [&[label], properties].concat().join("_");
+        self.indexing(&called, (of, by), Sharing::Many)
+    }
+
     /// This graph with an index of the edges of `label`, or else of the
     /// vertices, by `property`.
     pub(crate) fn indexed(self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
@@ -457,7 +470,8 @@ impl Held {
         let edges = self.catalog.edge_label(&called).map(Carriers::Edges);
         let nodes = || self.catalog.node_label(&called).map(Carriers::Nodes);
         let of = edges.or_else(nodes).unwrap();
-        self.indexing(&format!("{label}_{property}"), of, property, sharing)
+        let by = self.catalog.property(&name(property)).unwrap().into();
+        self.indexing(&format!("{label}_{property}"), (of, by), sharing)
     }
 
     /// This graph with an index of the edges of `label` by `property`, of each
@@ -465,17 +479,12 @@ impl Held {
     pub(crate) fn indexed_at(self, end: End, [label, property]: [&str; 2]) -> Self {
         let edges = self.catalog.edge_label(&name(label)).unwrap();
         let called = format!("{label}_{property}_{end:?}");
-        self.indexing(
-            &called,
-            Carriers::EdgesAt(end, edges),
-            property,
-            Sharing::Many,
-        )
+        let by = self.catalog.property(&name(property)).unwrap().into();
+        self.indexing(&called, (Carriers::EdgesAt(end, edges), by), Sharing::Many)
     }
 
-    fn indexing(mut self, called: &str, of: Carriers, property: &str, sharing: Sharing) -> Self {
+    fn indexing(mut self, called: &str, of: (Carriers, By), sharing: Sharing) -> Self {
         let named = called.parse().unwrap();
-        let of = (of, self.catalog.property(&name(property)).unwrap());
         (self.catalog, _) = self.catalog.index(&named, of, sharing).unwrap();
         self.entries = self.wanted_entries();
         self
