@@ -23,7 +23,7 @@ pub(super) fn occasion() -> Occasion {
 /// Declares, changes or drops the table that the SQL `text` says. When it
 /// comes to nothing, the graph is as it was, and only the names are learnt.
 pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
-    let defining = match Parsed::of(Text::sql(text)) {
+    let defining = match Parsed::of(&Text::sql(text)) {
         Err(Unfit::Defining(defining)) => defining,
         Err(unfit) => return Err(unfit.into()),
         Ok(_) => return Err(Failed::Undefined),

@@ -3,6 +3,7 @@
 pub(crate) mod implied;
 pub(super) mod seek;
 mod start;
+pub(super) mod toward;
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;

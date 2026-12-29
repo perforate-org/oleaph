@@ -141,7 +141,7 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
 fn a_column_of_the_system_has_a_type_of_its_own() {
     let asked = "SELECT c.relname, c.relkind, i.indkey, i.indclass, c.relhasindex \
                  FROM pg_class c JOIN pg_index i ON i.indrelid = c.oid";
-    let shape = Parsed::of(Text::sql(asked)).unwrap();
+    let shape = Parsed::of(&Text::sql(asked)).unwrap();
     let shape = shape.shape(&Catalog::default()).unwrap();
     let kinds: Vec<_> = shape.columns.iter().map(Kind::of_column).collect();
     let scalars = [

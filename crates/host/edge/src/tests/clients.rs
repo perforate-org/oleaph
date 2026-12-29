@@ -8,6 +8,8 @@ use hyper::body::{Body as _, Bytes};
 use hyper::client::conn::{http1, http2};
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use oleaph_doors::Network;
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_tls::Tls;
 use rcgen::{CertifiedKey, KeyPair, generate_simple_self_signed};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -18,7 +20,7 @@ use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, ClientConnection, RootCertStore};
 
-use super::super::{Answered, Arriving, Entrance, Moved, Unread};
+use super::super::{Answered, Arriving, Asker, Entrance, Moved, Unread};
 
 /// Longer than a request takes.
 const LONG: Duration = Duration::from_secs(10);
@@ -138,6 +140,38 @@ async fn a_request_is_told_alike_in_either_version_of_http() {
     let long = tokio::time::timeout(LONG, two.send_request(long)).await;
     let long = long.unwrap().unwrap().into_body().collect().await.unwrap();
     assert!(long.to_bytes().ends_with(body.as_bytes()));
+}
+
+//= docs/protection.md#who-asks-too-often
+//# That is over HTTP and HTTPS, to S3, search and the console, and those of
+//# [guests](shared-shards.md).
+#[tokio::test]
+async fn each_request_goes_on_record_and_says_whom_it_comes_from() {
+    let edge = Edge::open().await;
+    let requests = || Senders::here().tally(Act::Request).all();
+    let before = requests();
+    let one = TokioIo::new(edge.met(b"http/1.1").await);
+    let (mut one, driving) = http1::handshake(one).await.unwrap();
+    drop(tokio::spawn(driving));
+    for _ in 0..3 {
+        let answered = one.send_request(asking("")).await.unwrap();
+        let _told = answered.into_body().collect().await.unwrap();
+    }
+    assert!(requests() >= before + 3);
+}
+
+#[test]
+fn one_that_fails_too_often_to_prove_who_it_is_is_remembered() {
+    let network = Network::of([203, 0, 113, 1].into());
+    let mut request = Request::new(());
+    assert_eq!(Asker::of(request.extensions()), Asker::default());
+    let _none = request.extensions_mut().insert(Asker::from(network));
+    for _ in 0..200 {
+        Asker::of(request.extensions()).failed();
+    }
+    let beyond = Senders::here().beyond(Act::Failure);
+    assert!(beyond.iter().any(|it| Some(it.network()) == network));
+    assert!(Senders::here().beyond(Act::Request).is_empty());
 }
 
 /// What a client on `stream` is told that hears it is refused only once it

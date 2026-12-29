@@ -225,6 +225,7 @@ mod tests {
             taken: Taken::Of(EdgeLabel::new(1)),
             reach: Reach::One,
             closing: Vec::new(),
+            toward: None,
         });
         let of = |slot| labeled(slot, NodeLabel::new(1));
         assert_eq!(next(&mut [hop.clone(), of(first)]), 1);

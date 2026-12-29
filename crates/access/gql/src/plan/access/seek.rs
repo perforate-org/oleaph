@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use super::{Access, Clues, Reads, labeled, start};
 use crate::catalog::Catalog;
 use crate::plan::expr::{Expr, Function};
-use crate::plan::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Worded};
+use crate::plan::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Untold, Worded};
 
 /// `steps`, with a [`Step::Seek`] for each [`Step::Scan`] of which only the
 /// vertex of an id is kept, that the rows before it have, a [`Step::Lookup`]
@@ -112,7 +112,7 @@ fn within(
 
 /// What is true of each row that is left after `steps`, and then after
 /// `after`, as it was before them.
-fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
+pub(super) fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
     let mut met = Vec::new();
     for step in steps {
         match step {
@@ -174,7 +174,10 @@ fn scores(steps: &[Step]) -> Vec<&Score> {
 fn found(slot: Slot, listed: Listed, access: Access) -> Vec<Step> {
     let (step, told) = match access {
         Access::Id(id) => (Step::Seek(slot, id), None),
-        Access::Lookup(label, lookup) => (Step::Lookup(slot, label, lookup), Some(label)),
+        Access::Lookup(label, lookup) => (
+            Step::Lookup(slot, label, lookup, Untold::Everywhere),
+            Some(label),
+        ),
         Access::Worded(score) => {
             let worded = Worded {
                 vertex: slot,

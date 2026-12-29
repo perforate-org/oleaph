@@ -68,7 +68,7 @@ mod tests {
 
     /// What `sql` has go from the tables of `catalog`.
     fn emptied(catalog: &Catalog, sql: &str) -> TableChange {
-        let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(sql)) else {
+        let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(sql)) else {
             panic!("{sql} declares nothing");
         };
         let definition = Definition::of(&defining, catalog).unwrap();

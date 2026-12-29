@@ -20,7 +20,7 @@ use leaph_gql_planner::plan::{AggregateSpec, TextMatch};
 use oleaph_data::PropertyId;
 
 use super::names::Scope;
-use super::{Nested, Refused};
+use super::{Nested, Refused, each_step};
 use crate::catalog::name::Name;
 use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
@@ -28,7 +28,7 @@ use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
 use crate::plan::given::{NOW, USER, ZONE};
-use crate::plan::{Repeats, Score, Slot};
+use crate::plan::{Repeats, Score, Slot, Step};
 
 /// The parts of an aggregate, whether the planner found it or it stands
 /// in an expression.
@@ -54,11 +54,32 @@ impl<'q> From<&'q AggregateSpec> for Aggregate<'q> {
     }
 }
 
+/// Whether `expr` reads one of the properties `among`.
+fn reads(expr: &mut Expr, among: &BTreeSet<PropertyId>) -> bool {
+    let is_one = |property: &Property| property.number.is_some_and(|one| among.contains(&one));
+    if matches!(expr, Expr::Property(_, property) if is_one(property)) {
+        return true;
+    }
+    expr.children().into_iter().any(|child| reads(child, among))
+}
+
+/// When a plan hears what the parameters of its query are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hearing {
+    /// While it is made: it is for these values.
+    Now,
+    /// When it is carried out.
+    Later,
+}
+
 /// What the names in one query stand for: what that takes to know, and
 /// what it learns.
 pub(super) struct Terms<'q> {
     catalog: &'q Catalog,
     parameters: &'q BTreeMap<String, Value>,
+    heard: Hearing,
+    /// The parameters whose values were asked for, and those.
+    settled: BTreeMap<String, Option<Value>>,
     /// The zone that the clocks are set to; `None` when that is UTC.
     zone: Option<Arc<SessionZone>>,
     nested: Nested,
@@ -87,12 +108,64 @@ impl<'q> Terms<'q> {
         Ok(Self {
             catalog,
             parameters,
+            heard: Hearing::Now,
+            settled: BTreeMap::from([(ZONE.to_owned(), parameters.get(ZONE).cloned())]),
             zone: zone.map(Arc::new),
             nested: Nested::Refused,
             known: BTreeSet::new(),
             unknown: Vec::new(),
             unlearned: BTreeSet::new(),
         })
+    }
+
+    /// These, whose parameters are `heard` then.
+    pub(super) fn heard(self, heard: Hearing) -> Self {
+        Self { heard, ..self }
+    }
+
+    /// Has `expr` hold the values of the parameters in it, for whatever is planned by
+    /// them.
+    pub(super) fn settle(&mut self, expr: &mut Expr) {
+        if let Expr::Given(name) = expr {
+            if let Some(value) = self.parameters.get(&**name).cloned() {
+                let _known = self.settled.insert(name.to_string(), Some(value.clone()));
+                *expr = Expr::Constant(value);
+            }
+            return;
+        }
+        for child in expr.children() {
+            self.settle(child);
+        }
+    }
+
+    /// Has what `steps` compare hold the values of the parameters in it where that
+    /// is to say whether the condition of an index is met: that is known of values
+    /// alone.
+    pub(super) fn settle_conditions(&mut self, steps: &mut [Step]) {
+        let mut read = BTreeSet::new();
+        for index in self.catalog.every_index() {
+            let _told = index.among(|condition| read.extend(condition.properties()));
+        }
+        if read.is_empty() {
+            return;
+        }
+        each_step(steps, &mut |step| {
+            if let Step::Filter(all) = step {
+                self.settle_compared(all.iter_mut().collect(), &read);
+            }
+        });
+    }
+
+    /// Settles all that one of `exprs` compares with one of the properties `read`.
+    fn settle_compared(&mut self, exprs: Vec<&mut Expr>, read: &BTreeSet<PropertyId>) {
+        for expr in exprs {
+            let compares = matches!(expr, Expr::Apply(Function::Compare(_) | Function::In, _));
+            if !compares {
+                self.settle_compared(expr.children(), read);
+            } else if reads(expr, read) {
+                self.settle(expr);
+            }
+        }
     }
 
     /// `expr`, a function of values or a `CAST`, by the clocks of whoever asks.
@@ -113,10 +186,12 @@ impl<'q> Terms<'q> {
         self.catalog
     }
 
-    /// The names that the catalog has a number for, and those that it has
-    /// none for.
-    pub(super) fn into_names(self) -> (BTreeSet<Name>, Vec<String>) {
-        (self.known, self.unknown)
+    /// The names that the catalog has a number for, those that it has none
+    /// for, and the parameters whose values anything went by, with those.
+    pub(super) fn into_parts(
+        self,
+    ) -> (BTreeSet<Name>, Vec<String>, BTreeMap<String, Option<Value>>) {
+        (self.known, self.unknown, self.settled)
     }
 
     /// Notes that `name` was looked up, and what for if the catalog has a
@@ -180,6 +255,15 @@ impl<'q> Terms<'q> {
         Ok(PropertyId::new(number))
     }
 
+    /// The parameter `name`.
+    fn parameter(&self, name: &str) -> Result<Expr, Refused> {
+        let value = self.given(name)?;
+        Ok(match self.heard {
+            Hearing::Now => Expr::Constant(value.clone()),
+            Hearing::Later => Expr::Given(Arc::from(name)),
+        })
+    }
+
     /// What the parameter `name` was given.
     fn given(&self, name: &str) -> Result<&'q Value, Refused> {
         let given = self.parameters.get(name);
@@ -187,8 +271,9 @@ impl<'q> Terms<'q> {
     }
 
     /// What time it is, as a `target`.
-    fn now(&self, target: &ValueType) -> Result<Expr, Refused> {
+    fn now(&mut self, target: &ValueType) -> Result<Expr, Refused> {
         let now = self.given(NOW)?;
+        let _known = self.settled.insert(NOW.to_owned(), Some(now.clone()));
         let now = self.zone.as_ref().map_or_else(
             || eval_cast_expr(now.clone(), target),
             |zone| zone.cast(now.clone(), target),
@@ -324,6 +409,10 @@ impl<'q> Terms<'q> {
                 let of = self.expr(of, scope)?;
                 let target = match (&of, self.nested) {
                     (Expr::Constant(value), Nested::Kept) => spelling::as_deep(target, value),
+                    // It is a plan for values as deep as this one alone.
+                    (Expr::Given(name), Nested::Kept) => {
+                        spelling::as_deep(target, self.given(name)?)
+                    }
                     (_, Nested::Kept | Nested::Refused) => target.clone(),
                 };
                 Ok(self.local(Expr::Cast(Box::new(of), target)))
@@ -403,19 +492,16 @@ impl<'q> Terms<'q> {
         clippy::wildcard_enum_match_arm,
         reason = "the kinds of expression not named are refused"
     )]
-    fn leaf(&self, kind: &ExprKind, scope: &Scope) -> Result<Expr, Refused> {
+    fn leaf(&mut self, kind: &ExprKind, scope: &Scope) -> Result<Expr, Refused> {
         match kind {
             ExprKind::Literal(value) => Ok(Expr::Constant(value.clone())),
-            ExprKind::Parameter(name) => {
-                let given = self.given(name.trim_start_matches('$'))?;
-                Ok(Expr::Constant(given.clone()))
-            }
+            ExprKind::Parameter(name) => self.parameter(name.trim_start_matches('$')),
             ExprKind::Variable(name) => {
                 let slot = scope.slot(name).map(Expr::Bound);
                 slot.ok_or_else(|| Refused::Unbound(name.clone()))
             }
-            ExprKind::SessionUser => self.given(USER).cloned().map(Expr::Constant),
-            ExprKind::CurrentTimestamp => self.given(NOW).cloned().map(Expr::Constant),
+            ExprKind::SessionUser => self.parameter(USER),
+            ExprKind::CurrentTimestamp => self.parameter(NOW),
             ExprKind::CurrentLocalTimestamp => self.now(&ValueType::Timestamp),
             ExprKind::CurrentDate => self.now(&ValueType::Date),
             ExprKind::CurrentTime => self.now(&ValueType::ZonedTime {

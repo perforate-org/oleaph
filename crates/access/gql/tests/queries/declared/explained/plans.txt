@@ -242,7 +242,6 @@ Nested Loop
 SELECT a, b FROM GRAPH_TABLE (MATCH (p:person)<-[k:knows]-(q:person)-[l:knows]->(p) COLUMNS (p.id AS a, q.id AS b))
 Nested Loop
   ->  Nested Loop
-        Filter: (knows.from IS LABELED person)
         ->  Seq Scan on person
         ->  Edge Scan on knows
               Direction: Backward
@@ -421,7 +420,6 @@ HashAggregate
   Group Key: person.name
   ->  Nested Loop
         ->  Seq Scan on person
-              Filter: (person IS LABELED person)
         ->  Edge Scan on knows
               Direction: Forward
               Beside: person
@@ -431,7 +429,7 @@ Aggregate
   ->  Nested Loop
         ->  Index Scan using person_pkey on person
               Index Cond: (id = 3)
-              Filter: ((person IS LABELED person) AND (person.id = 3))
+              Filter: (person.id = 3)
         ->  Edge Count Scan on knows
               Direction: Forward
               Beside: person

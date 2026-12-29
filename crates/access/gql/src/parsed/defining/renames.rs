@@ -112,7 +112,7 @@ mod tests {
         let (people, person) = done(&Catalog::default(), PERSON);
         let (catalog, _) = indexed(&people, "by_age", person, "age");
         let names = |sql: &str| {
-            let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(sql)) else {
+            let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(sql)) else {
                 panic!("{sql} declares nothing");
             };
             let definition = Definition::of(&defining, &catalog).unwrap();

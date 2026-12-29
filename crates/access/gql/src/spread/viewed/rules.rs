@@ -16,7 +16,7 @@ use crate::catalog::index::{Carriers, Indexes};
 use crate::catalog::permit::condition::{Comparison, Heading, Kept};
 use crate::catalog::permit::rule::{Fact, Lead, Rule, RuleId, Rules, Way};
 use crate::plan::expr::{Expr, Function, Labels, Property};
-use crate::plan::{Along, Hop, Landing, Lookup, Reach, Slot, Step, Taken};
+use crate::plan::{Along, Hop, Landing, Lookup, Reach, Slot, Step, Taken, Untold};
 use crate::row::Row;
 use crate::row::element::{Element, Owner};
 use crate::run::facts::Facts;
@@ -77,6 +77,7 @@ const fn hop(way: Way, heading: Heading, (from, to): (Slot, Slot)) -> Step {
         taken: Taken::Of(way.edge),
         reach: Reach::One,
         closing: Vec::new(),
+        toward: None,
     })
 }
 
@@ -328,7 +329,12 @@ impl Look {
             rows = rows.iter().flat_map(with).collect();
         }
         let by = Vec::new();
-        let step = Step::Lookup(START, label, Lookup { index, alike, by });
+        let step = Step::Lookup(
+            START,
+            label,
+            Lookup { index, alike, by },
+            Untold::Everywhere,
+        );
         Some(Self { step, rows })
     }
 

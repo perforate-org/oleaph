@@ -43,6 +43,9 @@ pub enum Fault {
     /// Labels of something that has none.
     #[error("only a node or an edge has labels")]
     NoLabels,
+    /// A parameter that the query was given nothing for.
+    #[error("a parameter has no value")]
+    NotGiven,
     /// A score of what is no node.
     #[error("TEXT_SCORE is of a property of a node")]
     NoText,

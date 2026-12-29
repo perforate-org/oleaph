@@ -20,13 +20,13 @@ use crate::plan::{Along, Taken};
 use crate::row::element::Owner;
 use crate::run::Broken;
 use crate::run::change::reckon::Reckoner;
+use crate::run::eval::known::Known;
 use crate::run::eval::{Sight, constant};
 use crate::run::facts::Facts;
 use crate::run::facts::changed::Changes;
 use crate::run::facts::held::Want;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 
 /// Some of what a table may be of.
 #[derive(Debug, Clone, Copy)]

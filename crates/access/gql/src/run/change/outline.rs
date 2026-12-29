@@ -23,12 +23,12 @@ use crate::catalog::Catalog;
 use crate::catalog::numbers::{as_named, is_given};
 use crate::row::element::{Edge, Owner};
 use crate::run::change::reckon::Reckoner;
+use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::facts::changed::{Changes, Unlinked, is_new, new_vertex};
 use crate::run::facts::held::Want;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 
 /// What queries wrote: the vertices and edges they add and take away, and
 /// what others are from now on.

@@ -69,11 +69,11 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use self::channels::Ears;
 use self::events::{EVENTS, Event};
 use self::grip::{Control, Grip, Said};
-use self::speaker::{Speaker, Told};
+use self::speaker::{Speaker, Told, Unheard};
 use crate::answer::Answer;
 use crate::asked::{Channel, Visit};
 use crate::{Apps, MOST_MESSAGE};
-use oleaph_edge::target_of;
+use oleaph_edge::{Asker, target_of};
 
 pub use self::channels::Channels;
 pub use self::speaker::{SIGNED, Speaking};
@@ -133,6 +133,7 @@ struct Asking {
     /// The opening request's headers, but those of the upgrade, with the
     /// connection's name and the type of the body.
     headers: HeaderMap,
+    whom: Asker,
 }
 
 impl Opening {
@@ -142,7 +143,7 @@ impl Opening {
     pub(crate) fn of(
         (method, uri, headers): (&Method, &Uri, &HeaderMap),
         (space, visit): (SpaceId, &Visit),
-        upgrade: OnUpgrade,
+        (upgrade, whom): (OnUpgrade, Asker),
     ) -> Option<Self> {
         let says = |name: HeaderName, word: &str| {
             headers.get_all(name).iter().any(|value| lists(value, word))
@@ -183,6 +184,7 @@ impl Opening {
                 space,
                 visit: visit.clone(),
                 headers: asked,
+                whom,
             },
             upgrade,
         })
@@ -285,6 +287,14 @@ enum Going {
 }
 
 impl Asking {
+    /// Why the connection is to close, now that a frame was `unheard`.
+    fn unheard(&self, unheard: Unheard) -> String {
+        if matches!(unheard, Unheard::Forged(_)) {
+            self.whom.failed();
+        }
+        unheard.to_string()
+    }
+
     /// What the handler answers `events` with, which the node tells it.
     async fn ask(&self, apps: &impl Apps, events: &[Event]) -> Answered {
         let call = self
@@ -393,7 +403,7 @@ enum Happened {
     /// The handler is told of nothing.
     Nothing,
     /// The client broke its subprotocol: why.
-    Broken(speaker::Unheard),
+    Broken(Unheard),
 }
 
 impl<S> Kept<S>
@@ -430,7 +440,7 @@ where
         let (speaker, told) = match Speaker::opening(line, &frame, checking(apps)) {
             Ok(opening) => opening,
             Err(unheard) => {
-                let _closed = self.fail(CloseCode::Policy, &unheard.to_string()).await;
+                let _closed = self.fail(CloseCode::Policy, &asking.unheard(unheard)).await;
                 return;
             }
         };
@@ -457,7 +467,7 @@ where
                 Ok(told) => Happened::Signed(Box::new(told)),
                 Err(unheard) => Happened::Broken(unheard),
             },
-            (Message::Text(_), Some(_)) => Happened::Broken(speaker::Unheard::Malformed),
+            (Message::Text(_), Some(_)) => Happened::Broken(Unheard::Malformed),
             // Its owner did not sign it, so it only ended.
             (Message::Close(_), Some(_)) => Happened::Told(Event::Disconnect),
             (Message::Text(text), None) => Happened::Told(Event::Text(text.as_bytes().to_vec())),
@@ -500,7 +510,7 @@ where
                 Happened::Signed(told) => (after(told.event()), asking.tell(apps, *told).await),
                 Happened::Nothing => continue,
                 Happened::Broken(unheard) => {
-                    let _closed = self.fail(CloseCode::Policy, &unheard.to_string()).await;
+                    let _closed = self.fail(CloseCode::Policy, &asking.unheard(unheard)).await;
                     let _told = asking.ask(apps, &[Event::Disconnect]).await;
                     return;
                 }

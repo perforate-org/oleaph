@@ -1,5 +1,8 @@
 //! Tables and indexes that a transaction changes among other things.
 
+mod earlier;
+mod notices;
+
 use std::collections::BTreeMap;
 
 use oleaph_client::Error::Contended;
