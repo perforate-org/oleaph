@@ -245,28 +245,40 @@ impl<'shards, S: Shards> Access<'shards, S> {
     }
 
     /// The answer of `graph`, that of `space`, to `query`, for whoever has
-    /// `sight` of it.
+    /// `sight` of it. None if the query heeds tables which did not hold yet at the
+    /// moment that the graph is of, or it may have failed for that.
     pub(super) async fn run(
         &self,
         (space, graph): (SpaceId, Moment<'_, S>),
         query: &Query,
         sight: &Sight<'_>,
-    ) -> Result<Answer, Unanswered> {
-        match sight {
+    ) -> Result<Option<Answer>, Unanswered> {
+        let answer = match sight {
             Sight::Whole(_) => {
-                let found = Box::pin(query.spread(&graph)).await?;
-                Box::pin(self.tell(space, found, sight)).await
+                let answer = async {
+                    let found = Box::pin(query.spread(&graph)).await?;
+                    let is_sure = query.is_sure(found.mark());
+                    let answer = Box::pin(self.tell(space, found, sight)).await?;
+                    Ok(is_sure.then_some(answer))
+                };
+                answer.await
             }
             Sight::Part(_, view) => {
                 let graph = Viewed::new(view, &graph);
                 let answer = async {
                     let found = Box::pin(query.spread(&graph)).await?;
-                    Box::pin(self.tell(space, found, sight)).await
+                    let is_sure = query.is_sure(found.mark());
+                    let answer = Box::pin(self.tell(space, found, sight)).await?;
+                    Ok(is_sure.then_some(answer))
                 };
                 let answer = answer.await;
                 graph.sure()?;
                 answer
             }
+        };
+        match answer {
+            Err(Unanswered::Broken(Broken::Fault(_))) if query.heeds() => Ok(None),
+            answer => answer,
         }
     }
 

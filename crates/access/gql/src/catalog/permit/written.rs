@@ -201,14 +201,14 @@ mod tests {
 
     use super::{Requirement, wording};
     use crate::catalog::permit::{Extent, Permit, Right, Selected};
-    use crate::parsed::granting::Granting;
+    use crate::parsed::permitting::granting::Granting;
     use crate::parsed::text::Text;
     use crate::parsed::{Parsed, Unfit};
 
     /// What `text`, a `GRANT` to everyone without its first and last words, gives.
     fn permits(text: &str) -> Vec<Permit> {
         let text = format!("GRANT {text} TO PUBLIC");
-        let permitting = match Parsed::of(Text::gql(&text)) {
+        let permitting = match Parsed::of(&Text::gql(&text)) {
             Err(Unfit::Granting(permitting)) => permitting,
             other => panic!("{text}: {other:?}"),
         };

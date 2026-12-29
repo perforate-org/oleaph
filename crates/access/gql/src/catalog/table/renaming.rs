@@ -9,7 +9,7 @@ use leaph_sql::schema::recalled as recalled_in;
 
 use super::alteration::Moving;
 use super::comment::Subject;
-use super::sequence::Owner;
+use super::rows::Owner;
 use super::{Column, Rows, Table, Tables, Teller, Undeclared, alteration};
 use crate::catalog::Catalog;
 use crate::catalog::index::{IndexId, Indexes};

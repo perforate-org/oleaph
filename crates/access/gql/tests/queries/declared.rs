@@ -38,7 +38,7 @@ fn an_edit_in_sql_tells_how_many_rows_it_changed_if_asked_to_count() {
     asked.does(PERSON);
     let insert = "INSERT INTO person (no, name) VALUES (1, 'Ann')";
     for (text, tells) in [(Text::sql(insert), false), (Text::counted(insert), true)] {
-        let parsed = Parsed::of(text).unwrap();
+        let parsed = Parsed::of(&text).unwrap();
         let edit = Edit::new(&parsed, asked.held().catalog(), &BTreeMap::new()).unwrap();
         assert_eq!(edit.tells(), tells);
     }

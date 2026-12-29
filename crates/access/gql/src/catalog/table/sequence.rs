@@ -4,13 +4,14 @@
 //! A space keeps one whole number of each: 0 before the first is given,
 //! and as much more after each as that is greater than the one before.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::ast::ValueType;
 use leaph_sql::schema::Steps;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
+use super::rows::Owner;
 use super::{Rows, Undeclared, choice};
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
@@ -254,9 +255,6 @@ pub(super) fn decode_steps(reader: &mut Reader<'_>) -> Result<Steps, DecodeError
     steps.map_err(|_| DecodeError::Invalid)
 }
 
-/// The column that a sequence belongs to: it goes with that.
-pub(crate) type Owner = (Rows, PropertyId);
-
 /// A sequence that is there by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Separate {
@@ -325,6 +323,35 @@ impl Sequences {
     pub(super) fn found(&self, sequence: Sequence) -> Option<&Separate> {
         let mut all = self.0.values();
         all.find(|separate| separate.sequence == sequence)
+    }
+
+    /// Those among `sequences` alone.
+    pub(super) fn only(&self, sequences: &BTreeSet<Sequence>) -> Self {
+        let mut fewer = self.clone();
+        fewer
+            .0
+            .retain(|_, separate| sequences.contains(&separate.sequence));
+        fewer
+    }
+
+    /// The rows that `sequences` number, whether these are among them or are
+    /// each the own one of a column.
+    pub(super) fn rows_of(&self, sequences: &BTreeSet<Sequence>) -> BTreeSet<Rows> {
+        let owner = |sequence: &Sequence| match sequence.of {
+            Of::Column(rows, ..) => Some(rows),
+            Of::Itself(_) => self.found(*sequence)?.owner.map(|(rows, _)| rows),
+        };
+        sequences.iter().filter_map(owner).collect()
+    }
+
+    /// These without those that go with `property` of the table of `rows`, or
+    /// with all of that without one.
+    pub(super) fn without_those_of(&self, rows: Rows, property: Option<PropertyId>) -> Self {
+        let mut fewer = self.clone();
+        fewer
+            .0
+            .retain(|_, separate| !separate.goes_with(rows, property));
+        fewer
     }
 
     /// These and `separate`, called `name`, of the catalog of `version`.

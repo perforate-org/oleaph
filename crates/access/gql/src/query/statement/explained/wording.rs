@@ -9,6 +9,7 @@ use leaph_sql::type_name;
 
 use crate::catalog::Catalog;
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order};
+use crate::plan::given::{NOW, USER};
 use crate::plan::window::Made;
 use crate::plan::{Repeats, Slot};
 
@@ -86,6 +87,11 @@ impl<'c> Wording<'c> {
     pub(super) fn expr(&self, expr: &Expr) -> String {
         match expr {
             Expr::Constant(value) => constant(value),
+            Expr::Given(name) => match &**name {
+                USER => "SESSION_USER".to_owned(),
+                NOW => "CURRENT_TIMESTAMP".to_owned(),
+                name => format!("${name}"),
+            },
             Expr::Bound(slot) => self.slot(*slot),
             Expr::Property(of, property) => {
                 let name = if property.name.starts_with("__") {

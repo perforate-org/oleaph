@@ -8,13 +8,13 @@ pub(crate) mod access;
 mod beside;
 pub(crate) mod change;
 pub(crate) mod column;
-mod early;
+pub(crate) mod early;
 pub(crate) mod expr;
 pub(crate) mod given;
 pub(crate) mod lower;
-mod narrow;
 pub(crate) mod ranked;
 pub(crate) mod returned;
+pub(crate) mod told;
 pub(crate) mod window;
 
 use std::collections::BTreeSet;
@@ -26,6 +26,7 @@ use leaph_gql::ast::{CmpOp, SetOp};
 use self::change::{Change, Drawing, Merge};
 use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
+use self::given::Given;
 use self::lower::Ending;
 use self::window::Window;
 use crate::catalog::index::IndexId;
@@ -69,13 +70,23 @@ pub(crate) struct Plan {
 pub struct SystemQuery {
     plan: Plan,
     columns: Vec<ResultColumn>,
+    given: Given,
 }
 
 impl SystemQuery {
     /// The one that `plan` is, by the names of the system, whose answer has
-    /// `columns`.
-    pub(crate) const fn new(plan: Plan, columns: Vec<ResultColumn>) -> Self {
-        Self { plan, columns }
+    /// `columns`, for parameters that have the values `given`.
+    pub(crate) const fn new(plan: Plan, columns: Vec<ResultColumn>, given: Given) -> Self {
+        Self {
+            plan,
+            columns,
+            given,
+        }
+    }
+
+    /// The values of its parameters.
+    pub(crate) const fn given(&self) -> &Given {
+        &self.given
     }
 
     /// What it does.
@@ -146,6 +157,14 @@ impl Landing {
         match self {
             Self::Fill(slot) => Some(slot),
             Self::Meet(_) => None,
+        }
+    }
+
+    /// The place, if something is there.
+    pub(crate) const fn met(self) -> Option<Slot> {
+        match self {
+            Self::Meet(slot) => Some(slot),
+            Self::Fill(_) => None,
         }
     }
 }
@@ -249,6 +268,10 @@ pub(crate) struct Hop {
     /// The edges that later hops want between the vertex it comes to and
     /// others. It may leave out one that has them not.
     pub closing: Vec<Closing>,
+    /// Where the rows may have the vertex that it is to come to, of all that it
+    /// leads to: no other is kept later. One that has nothing there may be led
+    /// anywhere.
+    pub toward: Option<Slot>,
 }
 
 /// An edge that a hop wants between two vertices, as one of them has it.
@@ -425,6 +448,16 @@ pub(crate) struct Aside {
     pub columns: Vec<(String, Slot)>,
 }
 
+/// What becomes of a row where an index does not tell what it is to find.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Untold {
+    /// It looks at all that there is.
+    Everywhere,
+    /// It goes on without. So does one that is told of several, of which there
+    /// is only one: the others were written to by the same transaction.
+    Later,
+}
+
 /// What becomes of the list that a row holds once there is a row for each of
 /// its entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,7 +497,7 @@ pub(crate) enum Step {
     Seek(Slot, Expr),
     /// A row for each vertex with a label that an index tells of, for each
     /// row.
-    Lookup(Slot, NodeLabel, Lookup),
+    Lookup(Slot, NodeLabel, Lookup, Untold),
     /// A row for each place a hop leads.
     Hop(Hop),
     /// As [`Self::Scan`], where no later step reads which vertex it is: a row
@@ -644,9 +677,19 @@ impl Step {
 
     /// Whether it, or a step within it, draws anything that is `such`.
     pub(crate) fn draws_any(&self, such: fn(&Drawing) -> bool) -> bool {
-        let any = |steps: &[Self]| steps.iter().any(|step| step.draws_any(such));
-        match self {
-            Self::Draw(_, drawing) => such(drawing),
+        self.has(&|step| matches!(step, Self::Draw(_, drawing) if such(drawing)))
+    }
+
+    /// Whether it, or a step within it, wants to know how well texts go with
+    /// some words, which no part of a graph tells.
+    pub(crate) fn scores_texts(&self) -> bool {
+        self.has(&|step| matches!(step, Self::Score(_) | Self::Worded(_)))
+    }
+
+    /// Whether it, or a step within it, is one that `is_it` says.
+    fn has(&self, is_it: &dyn Fn(&Self) -> bool) -> bool {
+        let any = |steps: &[Self]| steps.iter().any(|step| step.has(is_it));
+        let has_within = match self {
             Self::Optional(branch) | Self::Merge(branch, _) => any(&branch.steps),
             Self::Pair { left, right, .. } => any(&left.steps) || any(&right.steps),
             Self::Each { steps, .. } | Self::Combine { with: steps, .. } => any(steps),
@@ -654,7 +697,8 @@ impl Step {
             Self::Fixpoint(fixpoint) => any(&fixpoint.first) || any(&fixpoint.step),
             Self::Aside(aside) => any(&aside.steps),
             Self::Leading(leading) => any(&leading.more) || any(&leading.steps),
-            Self::Scan(..)
+            Self::Draw(..)
+            | Self::Scan(..)
             | Self::Census(..)
             | Self::Seek(..)
             | Self::Lookup(..)
@@ -677,7 +721,8 @@ impl Step {
             | Self::Slice { .. }
             | Self::Current
             | Self::Change(_) => false,
-        }
+        };
+        has_within || is_it(self)
     }
 
     /// Whether the rows that it makes are in an order.
@@ -703,7 +748,7 @@ impl Step {
             Self::Seek(_, value) | Self::Let(_, value) => vec![value],
             Self::Score(score) => vec![&mut score.of, &mut score.words],
             Self::Worded(worded) => vec![&mut worded.score.words],
-            Self::Lookup(_, _, lookup)
+            Self::Lookup(_, _, lookup, _)
             | Self::Along(_, lookup)
             | Self::Near(_, lookup)
             | Self::Page(_, lookup, _) => {
@@ -823,7 +868,7 @@ impl Step {
             | Self::Near(hop, _)
             | Self::Page(hop, ..) => {
                 let mut places = vec![hop.from, landed(hop.to)];
-                places.extend(hop.edge.map(landed));
+                places.extend(hop.edge.map(landed).into_iter().chain(hop.toward));
                 if let Reach::Many(walks) = &hop.reach {
                     places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
                 }

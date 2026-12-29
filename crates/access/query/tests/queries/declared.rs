@@ -9,7 +9,6 @@ mod enums;
 mod inline;
 mod keys;
 mod names;
-mod notices;
 mod presets;
 mod references;
 mod renames;

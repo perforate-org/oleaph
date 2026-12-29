@@ -61,8 +61,13 @@ impl Asked {
 
     /// What `text` in SQL does, as it is explained.
     pub(crate) fn explained(&self, text: &str) -> String {
+        self.explained_for(text, &BTreeMap::new())
+    }
+
+    /// The same where its parameters are `given`.
+    pub(crate) fn explained_for(&self, text: &str, given: &BTreeMap<String, Value>) -> String {
         let parsed = Parsed::sql(text).unwrap();
-        let explained = Explained::of(&parsed, self.0.catalog(), &BTreeMap::new());
+        let explained = Explained::of(&parsed, self.0.catalog(), given);
         let explained = explained.unwrap_or_else(|error| panic!("{text}: {error}"));
         explained.to_string()
     }

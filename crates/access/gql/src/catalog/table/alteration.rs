@@ -3,7 +3,8 @@
 use oleaph_data::{PropertyId, Record};
 
 use super::condition::Condition;
-use super::sequence::{Owner, Sequence};
+use super::rows::Owner;
+use super::sequence::Sequence;
 use super::{Column, Rows, Tables, Undeclared};
 use crate::catalog::Catalog;
 use crate::catalog::by::By;

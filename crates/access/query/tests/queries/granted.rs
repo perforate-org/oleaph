@@ -611,8 +611,8 @@ fn what_a_query_gives_is_told_as_far_as_it_is_seen() {
         let none = BTreeMap::new();
         let table = "CREATE TABLE t (k INT PRIMARY KEY, name TEXT, ill INT)";
         let _made = queries.ask(HERE, Text::sql(table), &none).await.unwrap();
-        let named = &Parsed::of(Text::sql("SELECT name FROM t")).unwrap();
-        let ill = &Parsed::of(Text::sql("SELECT ill FROM t")).unwrap();
+        let named = &Parsed::of(&Text::sql("SELECT name FROM t")).unwrap();
+        let ill = &Parsed::of(&Text::sql("SELECT ill FROM t")).unwrap();
         for parsed in [named, ill] {
             let whole = queries.shape(HERE, parsed).await.unwrap();
             assert_ne!(whole.columns[0].value_type, Type::Unknown);

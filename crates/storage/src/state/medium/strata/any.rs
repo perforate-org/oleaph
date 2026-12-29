@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 
 use oleaph_codec::Order;
+use oleaph_cow::Packed;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
@@ -90,6 +91,21 @@ impl Keys for AnyMedium {
         match self {
             Self::Memory(memory) => Ok(memory.versions(key, depth).sure()),
             Self::Strata(paged) => paged.versions(key, depth),
+        }
+    }
+
+    fn versions_each<'a>(
+        &'a self,
+        keys: &Packed,
+        depth: Depth,
+        see: impl FnMut(usize, Option<History<'a>>),
+    ) -> Result<(), PagedError> {
+        match self {
+            Self::Memory(memory) => {
+                memory.versions_each(keys, depth, see).sure();
+                Ok(())
+            }
+            Self::Strata(paged) => paged.versions_each(keys, depth, see),
         }
     }
 

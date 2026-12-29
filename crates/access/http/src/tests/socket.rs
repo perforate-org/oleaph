@@ -390,7 +390,8 @@ async fn a_connection_listens_before_its_client_knows_that_it_is_open() {
     let visit = Visit::of(request.uri()).unwrap();
     let asked = (request.method(), request.uri(), request.headers());
     let upgrade = hyper::upgrade::on(Request::new(()));
-    let opening = Opening::of(asked, (SpaceId::new(1), &visit), upgrade).unwrap();
+    let link = (upgrade, oleaph_edge::Asker::of(request.extensions()));
+    let opening = Opening::of(asked, (SpaceId::new(1), &visit), link).unwrap();
     let channels = Arc::new(Channels::default());
     let answer = opening.open(Arc::new(Echo::default()), &channels).await;
     assert_eq!(answer.status(), 101);

@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::socket::{opened, text};
-use super::{Echo, NOW, signer_of, soon};
+use super::{Echo, NOW, failures, signer_of, soon};
 use crate::{CONNECTION_ID, SIGNED, Speaking, Witness};
 
 /// Where the tests' connections are opened to.
@@ -169,7 +169,9 @@ async fn a_first_frame_that_does_not_check_out_opens_nothing() {
         assert!(reason.contains(why), "{why}: {reason}");
     };
     let (_, whole) = speaking(1, ROOM);
+    let before = failures();
     refused(speaking(1, ("x", "/games/chat/other")).1, "signature").await;
+    assert!(failures() > before, "it goes on record");
     refused(speaking(1, ("y", "/games/chat/room")).1, "signature").await;
     // Another nonce is another connection's.
     let mut renamed = whole.clone();

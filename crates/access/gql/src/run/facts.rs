@@ -7,6 +7,8 @@ pub(crate) mod claims;
 pub(crate) mod deeds;
 pub(crate) mod glimpse;
 pub(crate) mod held;
+pub(super) mod naming;
+pub(super) mod together;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
@@ -42,17 +44,20 @@ use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::alteration::Moving;
-use crate::catalog::table::naming::{Owed, Party, Same, Through};
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::rules::{self, Breach, Doubt};
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
+use crate::plan::given::Given;
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
+use crate::run::facts::naming::{Owed, Party, Same, Through};
 
 /// What is known of the graph: of the vertices what was read or written, and
 /// how the rest differs from what a read finds.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
+    /// The values of the query's parameters.
+    given: Given,
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
     /// Those that the graph does not have.
     absent: BTreeSet<GlobalVertexId>,
@@ -137,6 +142,16 @@ impl Facts {
         }
     }
 
+    /// These, for a query whose parameters have the values `given`.
+    pub(super) fn for_given(self, given: Given) -> Self {
+        Self { given, ..self }
+    }
+
+    /// The value of the query's parameter `name`.
+    pub(super) fn given(&self, name: &str) -> Result<&Value, Fault> {
+        self.given.get(name).ok_or(Fault::NotGiven)
+    }
+
     /// Nothing, of the system's tables, of which `lore` can tell more.
     pub(super) fn of_system(lore: Arc<dyn Lore>) -> Self {
         Self {
@@ -190,6 +205,7 @@ impl Facts {
     /// Nothing, of a graph whose edges have them as those of this one do.
     pub(super) fn apart(&self) -> Self {
         Self {
+            given: self.given.clone(),
             properties: self.properties.apart(),
             ..Self::default()
         }
@@ -1076,7 +1092,7 @@ impl Facts {
 
 /// One way to take an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Way {
+pub(super) enum Way {
     Out,
     In,
     /// In, but for a loop: it is taken the other way already.
@@ -1085,7 +1101,7 @@ enum Way {
 
 impl Way {
     /// It, as the graph says it.
-    const fn direction(self) -> Direction {
+    pub(super) const fn direction(self) -> Direction {
         match self {
             Self::Out => Direction::Outgoing,
             Self::In | Self::Back => Direction::Incoming,
@@ -1112,7 +1128,7 @@ impl Way {
 }
 
 /// The ways that a hop `along` takes edges.
-const fn ways(along: Along) -> &'static [Way] {
+pub(super) const fn ways(along: Along) -> &'static [Way] {
     match along {
         Along::Out => &[Way::Out],
         Along::In => &[Way::In],
@@ -1156,7 +1172,7 @@ fn sides(vertices: &[GlobalVertexId], ways: &[Way], number: EdgeLabel) -> Vec<Si
 }
 
 /// The numbers of the edges of `label` that carry something.
-fn carrying(label: EdgeLabel) -> impl Iterator<Item = EdgeLabel> {
+pub(super) fn carrying(label: EdgeLabel) -> impl Iterator<Item = EdgeLabel> {
     let forms = [Form::Numbered, Form::Packed].into_iter();
     forms.filter_map(move |form| form.label(label))
 }

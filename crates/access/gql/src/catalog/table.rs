@@ -12,13 +12,13 @@ pub(crate) mod condition;
 pub(crate) mod enumeration;
 pub(crate) mod key;
 pub(crate) mod kind;
-pub(crate) mod naming;
 pub(crate) mod preset;
 pub(crate) mod reference;
 pub(crate) mod renaming;
 pub(crate) mod rows;
 pub(crate) mod rules;
 pub(crate) mod sequence;
+pub(crate) mod undeclared;
 pub(crate) mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,10 +37,13 @@ use self::key::{Key, Rank};
 use self::kind::Kind;
 use self::preset::{Filling, Giving, Mint, Occasion, Preset};
 use self::reference::Reference;
+use self::rows::Owner;
 pub use self::rows::Rows;
-use self::sequence::{Owner, Separate, Sequence, Sequences};
+use self::sequence::{Separate, Sequence, Sequences};
+pub use self::undeclared::Undeclared;
 use super::by::By;
 use super::columns::Fixed;
+use super::index::End;
 use super::layout::{Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
@@ -97,6 +100,17 @@ pub(super) enum Teller {
     Condition(Name),
     /// The column for this property, which is computed.
     Column(PropertyId),
+}
+
+/// Whether a query may go by what a table says of its rows, and leave out to
+/// look at them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Telling {
+    /// It may.
+    All,
+    /// It may not: the graph is of a moment before the table held, or whoever
+    /// it is for does not see all labels at the ends of its edges.
+    Some,
 }
 
 /// What each row of a table keeps under a property.
@@ -416,12 +430,16 @@ pub struct Table {
     /// The labels that an edge goes from and to, one pair of these. None
     /// for vertices.
     ends: Vec<(NodeLabel, NodeLabel)>,
+    telling: Telling,
     orphan: Orphan,
     stage: Stage,
     /// The mark of the catalog that began what it is at or, when it is
     /// settled, came through. A table that is gone may come again: whoever
     /// is still at the first one tells it from the other by this.
     since: Mark,
+    /// The mark of the catalog in which it last came to hold: a graph that says
+    /// so, or a newer one, is as it says.
+    sure: Mark,
 }
 
 impl Table {
@@ -451,9 +469,11 @@ impl Table {
             conditions: Vec::new(),
             openness: Openness::Open,
             ends: Vec::new(),
+            telling: Telling::All,
             orphan: Orphan::Holds,
             stage: Stage::Declared,
             since: Mark::NONE,
+            sure: Mark::NONE,
         }
     }
 
@@ -499,7 +519,48 @@ impl Table {
         });
         seen.ends
             .retain(|(from, to)| visible.has_nodes(*from) && visible.has_nodes(*to));
+        if seen.ends.len() < self.ends.len() {
+            seen.telling = Telling::Some;
+        }
         seen
+    }
+
+    /// It, but for what no query that only reads goes by.
+    fn for_reading(&self) -> Self {
+        let columns = self.columns.iter();
+        let needed = columns.filter(|column| column.need == Need::Required);
+        let bare = |column: &Column| column.clone().preset_to(None);
+        Self {
+            columns: needed.map(bare).collect(),
+            keys: self.primary().into_iter().cloned().collect(),
+            references: Vec::new(),
+            conditions: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The mark from which on a graph is as it says.
+    pub(crate) const fn sure(&self) -> Mark {
+        self.sure
+    }
+
+    /// Whether a query may go by all that it says of its rows.
+    pub(crate) fn tells_all(&self) -> bool {
+        self.telling == Telling::All
+    }
+
+    /// The label that the vertex at `end` of each of its edges carries, if it
+    /// is one for all.
+    pub(crate) fn label_at(&self, end: End) -> Option<NodeLabel> {
+        if self.telling == Telling::Some {
+            return None;
+        }
+        let mut labels = self.ends.iter().map(|(from, to)| match end {
+            End::From => *from,
+            End::To => *to,
+        });
+        let label = labels.next()?;
+        labels.all(|other| other == label).then_some(label)
     }
 
     /// Its columns, in the order they were declared.
@@ -686,6 +747,7 @@ impl Table {
             Stage::Requiring => out.push(6),
         }
         out.extend_from_slice(&self.since.encode());
+        out.extend_from_slice(&self.sure.encode());
         out.push(match self.openness {
             Openness::Open => 0,
             Openness::Strict => 1,
@@ -693,6 +755,10 @@ impl Table {
         out.push(match self.orphan {
             Orphan::Holds => 0,
             Orphan::Goes => 1,
+        });
+        out.push(match self.telling {
+            Telling::All => 0,
+            Telling::Some => 1,
         });
         put_count(out, self.keys.len())?;
         self.keys.iter().try_for_each(|key| key.encode(out))?;
@@ -728,8 +794,10 @@ impl Table {
             _ => return Err(DecodeError::Invalid),
         };
         let since = Mark::read(reader)?;
+        let sure = Mark::read(reader)?;
         let openness = choice(reader, [Openness::Open, Openness::Strict])?;
         let orphan = choice(reader, [Orphan::Holds, Orphan::Goes])?;
+        let telling = choice(reader, [Telling::All, Telling::Some])?;
         let keys = (0..reader.read::<u32>()?).map(|_| Key::decode(reader));
         let keys = keys.collect::<Result<_, _>>()?;
         let references = (0..reader.read::<u32>()?).map(|_| Reference::decode(reader));
@@ -749,9 +817,11 @@ impl Table {
             conditions,
             openness,
             ends,
+            telling,
             orphan,
             stage,
             since,
+            sure,
         })
     }
 
@@ -831,125 +901,6 @@ impl Table {
     fn is_told_by(&self, by: &By) -> bool {
         self.keys.iter().any(|key| key.by().has_all_of(by))
     }
-}
-
-/// Why the tables do not change. They are as they were.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Undeclared {
-    /// The label is declared.
-    #[error("there is a table called {0}")]
-    Exists(Name),
-    /// It is not.
-    #[error("there is no table called {0}")]
-    Missing(Name),
-    /// The table has that column.
-    #[error("the table has a column called {0}")]
-    ColumnExists(Name),
-    /// It has none of that name.
-    #[error("the table has no column called {0}")]
-    NoColumn(Name),
-    /// It has a key or an index of that name.
-    #[error("the table has a constraint called {0}")]
-    KeyExists(Name),
-    /// It has no key of that name.
-    #[error("the table has no constraint called {0}")]
-    NoKey(Name),
-    /// Rows of a table name some of it by the reference of this name, which needs
-    /// what is to go.
-    #[error("the constraint {1} needs that")]
-    Referred(Rows, Name),
-    /// Another column of the table is computed of that one.
-    #[error("the column {0} is computed of that")]
-    Computing(Name),
-    /// What rows are to name others by has no key of theirs to be held against.
-    #[error("the constraint {0} is not to a key of a table that there is")]
-    Unreferred(Name),
-    /// It has one already that says which row is meant.
-    #[error("the table {0} has a primary key")]
-    Keyed(Name),
-    /// A row may have nothing in a column of what is to say which row is meant.
-    #[error("a primary key is of columns that are NOT NULL, which the table {0} has others among")]
-    Nullable(Name),
-    /// There is no index that sees to what a key says.
-    #[error("no index has the rows of the table {0} by that key")]
-    Unkept(Name),
-    /// The index sees to it that two rows of the table do not have the same.
-    #[error("the table {0} needs that index")]
-    Kept(Name),
-    /// Someone declares or drops something of it, or began to.
-    #[error("the table {0} is still being changed: try again, or drop what was begun")]
-    Busy(Name),
-    /// Edges are to go from or to its rows.
-    #[error("the edges of the table {0} go between rows of this one")]
-    Needed(Name),
-    /// Something carries the label of a table that was to go.
-    #[error("the table {0} is not empty")]
-    Occupied(Name),
-    /// How the edges of the table have their properties with them stays as it
-    /// is from the first on.
-    #[error("the edges of the table {0} have other columns stored inline already")]
-    Laid(Name),
-    /// The columns that are to be with the edges do not go there.
-    #[error("{0}")]
-    Unlaid(#[from] Unlaid),
-    /// There is a sequence of that name.
-    #[error("there is a sequence called {0}")]
-    SequenceExists(Name),
-    /// There is none.
-    #[error("there is no sequence called {0}")]
-    NoSequence(Name),
-    /// A column has the next number of the sequence as its default.
-    #[error("the default of a column needs the sequence {0}")]
-    Numbering(Name),
-    /// There is an index of that name.
-    #[error("there is an index called {0}")]
-    IndexExists(Name),
-    /// There is no index of that name.
-    #[error("there is no index called {0}")]
-    NoIndex(Name),
-    /// There is a view of that name.
-    #[error("there is a view called {0}")]
-    ViewExists(Name),
-    /// There is none.
-    #[error("there is no view called {0}")]
-    NoView(Name),
-    /// That view reads what is to go or to be of another type.
-    #[error("the view {0} needs that")]
-    Viewed(Name),
-    /// The view that is to take the place of one lacks some of its columns, or has
-    /// them in other places, by other names or of other types.
-    #[error("the view {0} is to keep the columns that it has, and may have more after them")]
-    Reshaped(Name),
-    /// The view is to read itself.
-    #[error("the view {0} would read itself")]
-    Endless(Name),
-    /// What a comment is to be on is gone.
-    #[error("what the comment is on is not there any more")]
-    Unsaid,
-    /// The sequence that a column is to have numbers of is gone, or the column
-    /// that is to own one.
-    #[error("a sequence or the column that it goes with is not there any more")]
-    Unnumbered,
-    /// There is an enumerated type of that name.
-    #[error("there is a type called {0}")]
-    TypeExists(Name),
-    /// There is none.
-    #[error("there is no type called {0}")]
-    NoType(Name),
-    /// Values of a column are of the enumerated type.
-    #[error("a column of the table {0} needs the type {2}")]
-    Typed(Name, Owner, Name),
-    /// The type has that label.
-    #[error("the type has the label \"{0}\"")]
-    LabelExists(Box<str>),
-    /// It has none like that.
-    #[error("the type has no label \"{0}\"")]
-    NoLabel(Box<str>),
-    /// The program that numbers the label itself puts it on vertices and
-    /// edges without a word to any table.
-    #[error("the label {0} is one that a program numbered: no table can be made of it")]
-    Foreign(u16),
 }
 
 /// What is declared of a new column, or of several.
@@ -1048,6 +999,11 @@ impl Tables {
     /// That of them which is called `name`.
     pub(super) fn separate_named(&self, name: &Name) -> Option<(&Name, &Separate)> {
         self.sequences.named(name)
+    }
+
+    /// The rows that `sequences` number.
+    pub(super) fn numbered_by(&self, sequences: &BTreeSet<Sequence>) -> BTreeSet<Rows> {
+        self.sequences.rows_of(sequences)
     }
 
     /// The sequence that goes with the column for `property` of the table of
@@ -1180,17 +1136,6 @@ impl Tables {
         needed.map_or(Ok(()), |(name, _)| Err(Undeclared::Numbering(name.clone())))
     }
 
-    /// The sequences, without those that go with `property` of the table of
-    /// `rows`, or with all of that without one.
-    fn sequences_without(&self, rows: Rows, property: Option<PropertyId>) -> Sequences {
-        let mut going = self.sequences.going_with(rows, property);
-        going
-            .try_fold(self.sequences.clone(), |left, (name, _)| {
-                Some(left.without(name))
-            })
-            .unwrap_or_default()
-    }
-
     /// Nothing, if each of `columns` that has numbers of a sequence has them of
     /// one that is there.
     fn has_sequences<'c>(
@@ -1275,7 +1220,7 @@ impl Tables {
             Step::Require(condition) => self.require(rows, condition, (name, mark)),
             Step::Unbind(key) => self.unbind(rows, key, (name, mark)),
             Step::Leave => self.leaving(rows, (name, mark)),
-            Step::Settle(since) => self.settled(rows, (name, since)),
+            Step::Settle(begun) => self.settled(rows, begun, (name, mark)),
             Step::Remove(since) => self.without(rows, (name, since)),
         }
     }
@@ -1398,7 +1343,7 @@ impl Tables {
                 return Err(Undeclared::Busy(table.clone()));
             }
         };
-        let sequences = self.sequences_without(rows, Some(property));
+        let sequences = self.sequences.without_those_of(rows, Some(property));
         Ok(Self {
             sequences,
             ..self.having(rows, narrower)
@@ -1559,10 +1504,18 @@ impl Tables {
     }
 
     /// These, in which the table of `rows`, called `name`, holds, which it
-    /// is on its way to since `since`: they alone, when it came through.
-    fn settled(&self, rows: Rows, (name, since): (&Name, Mark)) -> Result<Self, Undeclared> {
-        let mut table = self.since(rows, (name, since))?.clone();
-        table.stage = Stage::Settled;
+    /// is on its way to since `begun`: they alone, when it came through.
+    fn settled(
+        &self,
+        rows: Rows,
+        begun: Mark,
+        (name, mark): (&Name, Mark),
+    ) -> Result<Self, Undeclared> {
+        let mut table = self.since(rows, (name, begun))?.clone();
+        if table.stage != Stage::Settled {
+            table.stage = Stage::Settled;
+            table.sure = mark;
+        }
         Ok(self.having(rows, table))
     }
 
@@ -1594,7 +1547,7 @@ impl Tables {
         let _table = fewer.held.remove(&rows);
         // Nobody gives a sequence to a table that never came to hold or is on
         // its way out, nor counts by one of that.
-        fewer.sequences = self.sequences_without(rows, None);
+        fewer.sequences = self.sequences.without_those_of(rows, None);
         Ok(fewer)
     }
 
@@ -1746,6 +1699,48 @@ impl Tables {
         .naming(std::iter::empty(), self)
     }
 
+    /// These, with those of `sequences` that are there by themselves in `other`.
+    pub(super) fn with_sequences(self, sequences: &BTreeSet<Sequence>, other: &Self) -> Self {
+        Self {
+            sequences: other.sequences.only(sequences),
+            ..self
+        }
+    }
+
+    /// These, but for what no query that only reads goes by.
+    pub(super) fn for_reading(&self) -> Self {
+        let held = self.iter();
+        Self {
+            held: held
+                .map(|(rows, table)| (rows, table.for_reading()))
+                .collect(),
+            ..Self::default()
+        }
+        .naming(std::iter::empty(), self)
+    }
+
+    /// These, none of which a query may go by to look at less.
+    pub(super) fn unheeded(&self) -> Self {
+        let held = self.iter().map(|(rows, table)| {
+            let unheeded = Table {
+                telling: Telling::Some,
+                ..table.clone()
+            };
+            (rows, unheeded)
+        });
+        Self {
+            held: held.collect(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether one of them says less than it does of a graph that all is seen
+    /// of.
+    pub(super) fn hide(&self) -> bool {
+        let mut held = self.held.values();
+        held.any(|table| table.telling == Telling::Some)
+    }
+
     /// These, as they are to whoever sees what is `visible`, and may change what
     /// is `writable`.
     pub(super) fn seen(&self, visible: &Visible, writable: Option<&Writable>) -> Self {
@@ -1782,7 +1777,7 @@ impl Tables {
     }
 
     /// Appends `types | count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
-    /// since u64 | openness u8 | orphan u8 | keys u32 (name | rank u8 | by)* |
+    /// since u64 | sure u64 | openness u8 | orphan u8 | telling u8 | keys u32 (name | rank u8 | by)* |
     /// references u32 (reference)* | conditions u32 (condition)* |
     /// ends u32 (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
     /// storage u8 | has_preset u8 (preset)?)*)* | sequences`, the rows ascending.

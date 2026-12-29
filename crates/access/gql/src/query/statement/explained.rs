@@ -73,8 +73,8 @@ impl Explained {
         } else {
             Purpose::Read(parsed.ending())
         };
-        match parsed.lowered(purpose, catalog, parameters) {
-            Ok(lowered) => Ok(Self::plan(&lowered.plan, catalog)),
+        match parsed.answered(purpose, catalog, parameters) {
+            Ok((lowered, _)) => Ok(Self::plan(&lowered.plan, catalog)),
             Err(Unfit::System(query)) => Ok(Self::system(&query)),
             Err(unfit) => Err(unfit),
         }
@@ -251,7 +251,7 @@ impl Telltale<'_> {
                 Self::beside(from, scan)
             }
             Step::Seek(slot, id) => Self::beside(from, self.sought(*slot, id)),
-            Step::Lookup(slot, label, lookup) => {
+            Step::Lookup(slot, label, lookup, _) => {
                 let scan = self.found(*slot, "Index Scan", Listed::With(*label));
                 Self::beside(from, self.looked(scan, lookup))
             }
