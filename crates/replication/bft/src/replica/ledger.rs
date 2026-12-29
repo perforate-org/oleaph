@@ -628,13 +628,7 @@ impl Ledger {
         if self.tell(outcalled)?.is_none() {
             return Ok(None);
         }
-        let kv = self.state.kv();
-        let is_open = kv.awaited(id).is_some() && !self.apps.has_answer(id);
-        Ok(Some(if is_open {
-            Outcome::Aborted(Abort::Crowded)
-        } else {
-            Outcome::Committed(kv.version())
-        }))
+        Ok(Some(self.apps.mailed(self.state.kv(), id)))
     }
 
     /// Whether its members run calls of its apps across shards, which take
@@ -1585,11 +1579,7 @@ impl Ledger {
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
-        let mailed = if let Command::Mailed(mailed) = &whole {
-            self.state.kv().mailed(mailed.clone()).ok()
-        } else {
-            None
-        };
+        let mailed = Apps::of_mail(self.state.kv(), &whole);
         let held_back = self
             .unheard(&whole)
             .or_else(|| self.apps.holds_back(&whole));

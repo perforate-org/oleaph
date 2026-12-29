@@ -9,7 +9,7 @@ use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Lacked, LogEntry, MessageId,
-    OutcallId, Outcalled, Packed, Published, Request, Unhanded, Version, Way,
+    OutcallId, Outcalled, Outcome, Packed, Published, Request, Unhanded, Version, Way,
 };
 
 use super::Disallowed;
@@ -263,10 +263,24 @@ impl Apps {
         self.burned.is_half()
     }
 
-    /// Whether an answer to the outcall `id` came, which members run its
-    /// handler with.
-    pub(crate) fn has_answer(&self, id: OutcallId) -> bool {
-        self.handlers.until(Due::Answer(id)).is_some()
+    /// What came of a mail, if `command` brings that and an outcall awaits
+    /// it.
+    pub(crate) fn of_mail(kv: &FieldedState, command: &Command) -> Option<Outcalled> {
+        let Command::Mailed(mailed) = command else {
+            return None;
+        };
+        kv.mailed(mailed.clone()).ok()
+    }
+
+    /// What a daemon is told that brought what came of the mail of `id`, once
+    /// that was handed over: its app has it, or it is to try again.
+    pub(crate) fn mailed(&self, kv: &FieldedState, id: OutcallId) -> Outcome {
+        let has_answer = self.handlers.until(Due::Answer(id)).is_some();
+        if kv.awaited(id).is_some() && !has_answer {
+            Outcome::Aborted(Abort::Crowded)
+        } else {
+            Outcome::Committed(kv.version())
+        }
     }
 
     /// What the members of `committee` can do of what they asked for, on
