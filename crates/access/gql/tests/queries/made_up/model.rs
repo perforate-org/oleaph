@@ -61,7 +61,7 @@ pub(crate) enum Condition {
 }
 
 /// What a query returns.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Wanted {
     /// The nodes of each match, and the `x` of the first.
     Matches,
@@ -87,6 +87,8 @@ pub(crate) enum Wanted {
     Counted,
     /// As `Counted`, by the `x` of the first node.
     CountedBy,
+    /// How many nodes are the last one of a match, told apart by their `id`.
+    Reached,
 }
 
 /// A query made up of a chain of nodes and hops.
@@ -198,6 +200,7 @@ impl Display for Asked {
                  count(DISTINCT {last}.x) AS d GROUP BY a.x"
             ),
             Wanted::Counted => write!(f, " RETURN count(*) AS n, count({last}) AS l"),
+            Wanted::Reached => write!(f, " RETURN count(DISTINCT {last}.id) AS n"),
             Wanted::CountedBy => write!(
                 f,
                 " RETURN a.x, count(*) AS n, count({last}) AS l GROUP BY a.x"
@@ -266,8 +269,13 @@ impl Asked {
             let row: Vec<_> = std::iter::once(x(spots[0])).chain(nodes.map(id)).collect();
             let ends = self.optional.as_ref();
             let ends = ends.map_or_else(|| vec![Vec::new()], |leap| leap.ends(drawing, last));
+            let of = if self.wanted == Wanted::Reached {
+                id(last)
+            } else {
+                x(last)
+            };
             for end in ends {
-                rows.push((row.iter().copied().chain(end).collect::<Row>(), x(last)));
+                rows.push((row.iter().copied().chain(end).collect::<Row>(), of));
             }
         }
         self.wanted.of(rows)
@@ -420,7 +428,8 @@ fn compare(one: Option<i64>, other: Option<i64>) -> Ordering {
 }
 
 impl Wanted {
-    /// What it makes of `rows`, each with the last node's `x`.
+    /// What it makes of `rows`, each with the last node's `x`, or its `id` if
+    /// it tells them apart by that.
     fn of(&self, rows: Vec<(Row, Option<i64>)>) -> Vec<Row> {
         match self {
             Self::Matches => rows.into_iter().map(|(row, _)| row).collect(),
@@ -460,6 +469,10 @@ impl Wanted {
                 groups.collect()
             }
             Self::Counted => vec![vec![id(rows.len()); 2]],
+            Self::Reached => {
+                let different: BTreeSet<_> = rows.into_iter().map(|(_, last)| last).collect();
+                vec![vec![id(different.len())]]
+            }
             Self::CountedBy => {
                 let mut counts: BTreeMap<_, usize> = BTreeMap::new();
                 for (row, _) in rows {
