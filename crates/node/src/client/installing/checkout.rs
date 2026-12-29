@@ -43,7 +43,7 @@ pub(super) fn origin() -> Option<String> {
 
 /// `url` without the name and the password that it may hold, as it is told to
 /// others.
-fn bare(url: &str) -> String {
+pub(super) fn bare(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_owned();
     };

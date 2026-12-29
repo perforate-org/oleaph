@@ -193,8 +193,7 @@ use oleaph_shard::{ShardId, ShardMap, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{AppName, WriteBatch};
 
-use crate::args::installation::Installation;
-use crate::args::project::publishing::Publishing;
+use crate::args::installation::{Installation, Publishing};
 use crate::args::{addr, key};
 use crate::charter::amendment::{AmendmentFile, peer_lines};
 use crate::charter::bodies::{self, Asked, CHUNKS, Source};
