@@ -141,12 +141,17 @@ def places(report: dict, source: dict) -> Promise:
 
 
 def words(promise: Promise) -> str:
-    """The promise as its page has it, on one line. A block of code is a span."""
+    """The promise as its page has it, on one line."""
     page = Path(promise.page).read_bytes()
     start, end = promise.places[0][0], promise.places[-1][1]
-    said = page[start:end].decode().strip()
-    code = re.fullmatch(r"```\w*\n(?P<code>[^`]*)```", said)
-    return " ".join((f"`{code['code'].strip()}`" if code else said).split())
+    return " ".join(page[start:end].decode().split())
+
+
+def cell(promise: Promise) -> str:
+    """The promise in a table, where a block of code is a span."""
+    said = words(promise)
+    code = re.fullmatch(r"```\w* (?P<code>[^`]*) ```", said)
+    return f"`{code['code']}`" if code else said
 
 
 def letters(text: str) -> str:
@@ -169,7 +174,7 @@ def row(promise: Promise, backed: list[Backing], reason: str | None) -> str:
     order = list(Strength)
     backed = sorted(backed, key=lambda by: (order.index(by.strength), by.path, by.name))
     shown = [f"{by.strength.value}: [`{by.name}`](../{by.path})" for by in backed]
-    return f"| {words(promise)} | {'; '.join(shown) or f'**Nothing yet.** {reason}'} |"
+    return f"| {cell(promise)} | {'; '.join(shown) or f'**Nothing yet.** {reason}'} |"
 
 
 def title(page: str) -> str:
