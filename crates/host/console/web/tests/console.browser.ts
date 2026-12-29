@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -116,6 +116,43 @@ test("an operator sees what puts an app, and is told why a repository was not li
   await page.getByRole("button", { name: "Link", exact: true }).click();
   await shown("Not linked");
   await page.getByText("not https://<host>", { exact: false }).waitFor();
+});
+
+test("an operator makes a GitHub App, and is told why the node did not take it", async () => {
+  const page = await browser.newPage();
+  const shown = (text: string | RegExp) => page.getByText(text).first().waitFor();
+  const posted: { url: string; manifest: string }[] = [];
+  // GitHub, which sends the browser back with a code that it never gave.
+  await page.context().route("https://github.com/**", async (route) => {
+    const url = new URL(route.request().url());
+    posted.push({ url: url.pathname, manifest: new URLSearchParams(route.request().postData() ?? "").get("manifest") ?? "" });
+    const back = `${address}/?code=c0de&state=${url.searchParams.get("state")}`;
+    // The console's policy lets its form lead nowhere else, so this is a page of its own, as GitHub's is.
+    await route.fulfill({ contentType: "text/html", body: `<a href="${back}">Create</a>` });
+  });
+  const [link = ""] = execFileSync(OLEAPH, ["console", join(dir, "n1")], { encoding: "utf8" }).split("\n");
+  await page.goto(link);
+  await page.getByRole("link", { name: "GitHub" }).click();
+  await shown("Not connected");
+  await page.getByRole("textbox", { name: "Organization" }).fill("acme");
+  await page.getByRole("button", { name: "Connect GitHub" }).click();
+  await page.getByRole("link", { name: "Create" }).click();
+  await shown(/^GitHub (could not be asked|does not know the app|answered)/);
+  assert.equal(page.url(), `${address}/#default/github`, "the code leaves the address");
+  assert.equal(posted[0]?.url, "/organizations/acme/settings/apps/new");
+  assert.equal(JSON.parse(posted[0]?.manifest ?? "").redirect_url, `${address}/`);
+  await page.getByRole("button", { name: "Start again" }).click();
+  await shown("Connect GitHub");
+
+  // One that the node has, but whose key is none.
+  const kept = join(dir, "n1", "github.json");
+  await writeFile(kept, JSON.stringify({ slug: "oleaph-1f", client_id: "Iv23", pem: "odd" }));
+  await page.reload();
+  await shown("No answer from GitHub");
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await page.getByRole("button", { name: "Disconnect" }).last().click();
+  await shown("Not connected");
+  await assert.rejects(access(kept), "the node forgot it");
 });
 
 test("what was seen stays while the node is away", async () => {
