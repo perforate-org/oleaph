@@ -73,7 +73,7 @@ impl Errand {
             space,
             home: home.unwrap_or_else(|| draw(shards)),
             deadline: shards.now().after(LOCK_TTL),
-            settling: tries.settling(),
+            settling: tries.settling(shards),
             carrying: tries.carrying(),
         }
     }
@@ -140,10 +140,7 @@ impl Errand {
         out.extend_from_slice(&self.space.get().to_le_bytes());
         out.extend_from_slice(&self.home.get().to_le_bytes());
         out.extend_from_slice(&self.deadline.nanos().to_le_bytes());
-        out.push(match self.settling {
-            Settling::Beside => BESIDE,
-            Settling::Around => AROUND,
-        });
+        self.settling.encode(out);
         out.push(match self.carrying {
             Carrying::Properties => PROPERTIES,
             Carrying::Number => NUMBER,
@@ -161,11 +158,7 @@ impl Errand {
             space: SpaceId::new(reader.read()?),
             home: Slot::new(reader.read()?).ok_or(DecodeError::Invalid)?,
             deadline: Deadline::from_nanos(reader.read()?),
-            settling: match reader.read::<u8>()? {
-                BESIDE => Settling::Beside,
-                AROUND => Settling::Around,
-                other => return Err(DecodeError::Tag(other)),
-            },
+            settling: Settling::decode(reader)?,
             carrying: match reader.read::<u8>()? {
                 PROPERTIES => Carrying::Properties,
                 NUMBER => Carrying::Number,
@@ -175,10 +168,6 @@ impl Errand {
     }
 }
 
-/// The tag of [`Settling::Beside`].
-const BESIDE: u8 = 0;
-/// The tag of [`Settling::Around`].
-const AROUND: u8 = 1;
 /// The tag of [`Carrying::Properties`].
 const PROPERTIES: u8 = 0;
 /// The tag of [`Carrying::Number`].
@@ -192,7 +181,11 @@ mod tests {
 
     fn errand() -> impl Strategy<Value = Errand> {
         let how = (
-            prop_oneof![Just(Settling::Beside), Just(Settling::Around)],
+            prop_oneof![
+                Just(Settling::Beside),
+                Just(Settling::Apart),
+                Just(Settling::Around),
+            ],
             prop_oneof![Just(Carrying::Properties), Just(Carrying::Number)],
         );
         let home = any::<u16>().prop_filter_map("no partition", Slot::new);

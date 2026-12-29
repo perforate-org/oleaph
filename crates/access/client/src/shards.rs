@@ -1,6 +1,7 @@
 //! What the coordinator of a transaction needs of the shards: where a key
 //! is, and a way to the leader of each.
 
+pub(crate) mod meets;
 pub(crate) mod pauses;
 pub(crate) mod reach;
 pub(crate) mod time;
@@ -24,6 +25,7 @@ use oleaph_storage::{
     Version,
 };
 
+use self::meets::Meets;
 use self::untold::Untold;
 use crate::remote::{Call, Judging, Placed, Reply, Request};
 
@@ -169,6 +171,12 @@ pub trait Shards: Sync {
         None
     }
 
+    /// When a call of this client was last outrun by another: `None` when it
+    /// keeps no note of it.
+    fn meets(&self) -> Option<&Meets> {
+        None
+    }
+
     /// The shards as what runs apart from the caller, and may outlive it,
     /// reaches them: `None` unless they are shared (an [`Arc`]).
     fn shared(&self) -> Option<impl Shards + Send + 'static> {
@@ -268,6 +276,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn untold(&self) -> Option<&Untold> {
         S::untold(self)
+    }
+
+    fn meets(&self) -> Option<&Meets> {
+        S::meets(self)
     }
 
     fn shared(&self) -> Option<impl Shards + Send + 'static> {
@@ -510,6 +522,7 @@ mod tests {
     use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
+    use super::meets::Meets;
     use super::untold::Untold;
     use super::{Ended, Error, Shards, Witnesses};
     use crate::remote::{Call, Reply, Request};
@@ -532,7 +545,7 @@ mod tests {
     /// Shards that note each method called on them, and answer with
     /// what no default would.
     #[derive(Debug)]
-    struct Noted(Mutex<Vec<&'static str>>, Untold);
+    struct Noted(Mutex<Vec<&'static str>>, Untold, Meets);
 
     impl Noted {
         fn note(&self, method: &'static str) {
@@ -622,11 +635,16 @@ mod tests {
             self.note("untold");
             Some(&self.1)
         }
+
+        fn meets(&self) -> Option<&Meets> {
+            self.note("meets");
+            Some(&self.2)
+        }
     }
 
     #[test]
     fn shared_shards_are_the_shards_they_share() {
-        let noted = Arc::new(Noted(Mutex::default(), Untold::new(Err)));
+        let noted = Arc::new(Noted(Mutex::default(), Untold::new(Err), Meets::default()));
         let (space, shard) = (SpaceId::DEFAULT, ShardId::FIRST);
         let call = || Call::Latest(Vec::new());
         assert_eq!(noted.locate(space, b"k"), Some(ShardId::new(3)));
@@ -654,6 +672,7 @@ mod tests {
         assert_eq!(said, Some(Some(Reply::NoReplica)));
         noted.finished(&witnesses(), Ended::Applied);
         assert!(noted.untold().is_some());
+        assert!(noted.meets().is_some());
         let told = noted.shared().map(|shards| shards.now());
         assert_eq!(told, Some(Deadline::from_millis(100)));
         assert_eq!(
@@ -675,6 +694,7 @@ mod tests {
                 "ask_one",
                 "finished",
                 "untold",
+                "meets",
                 "now",
             ]
         );

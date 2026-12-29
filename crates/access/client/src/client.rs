@@ -44,6 +44,7 @@ use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
+use crate::shards::meets::Meets;
 use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
@@ -123,6 +124,8 @@ pub struct Client<R, T> {
     judged: AtomicU64,
     /// The shards it has yet to tell of transactions it committed.
     untold: Untold,
+    /// When a call of this client was last outrun by another.
+    meets: Meets,
     /// Which writes to Byzantine fault tolerant shards this client signs,
     /// and as whom.
     #[cfg(feature = "bft")]
@@ -387,6 +390,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             fasts: Fasts::of(origin),
             judged: AtomicU64::new(0),
             untold: Untold::new(T::apart),
+            meets: Meets::default(),
             #[cfg(feature = "bft")]
             signs: Signs::Nothing,
             #[cfg(feature = "bft")]
@@ -1744,6 +1748,10 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
 
     fn untold(&self) -> Option<&Untold> {
         Some(&self.untold)
+    }
+
+    fn meets(&self) -> Option<&Meets> {
+        Some(&self.meets)
     }
 
     fn next_txn(&self) -> TxnId {

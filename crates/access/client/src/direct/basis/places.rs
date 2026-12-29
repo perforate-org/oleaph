@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::NodeId;
 use oleaph_gql::{Newcomers, Numbers};
-use oleaph_graph::{Failure, Finding, Found, GlobalVertexId, Numbered, Place, Refusal, Vgp};
+use oleaph_graph::{Failure, Finding, Found, GlobalVertexId, Refusal, Vgp};
 use oleaph_shard::SpaceId;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{Abort, Settling};
@@ -77,8 +77,8 @@ impl Placed {
                 continue;
             }
             let near: Vec<_> = newcomers.near(vertex, &numbers).collect();
-            let (_, place) = place(shards, space, &near, (drawn, Numbered::Ahead))?;
-            let place = settled(place, settling);
+            let (_, place) = place(shards, space, &near, (drawn, settling.opening()))?;
+            let place = settling.settle(place);
             let bytes = |vgp| rooms.0.get(&vgp).map(|room| room.bytes).ok_or(vgp);
             if let Ok(vgp) = place.choose(bytes) {
                 let _none = numbers.insert(vertex, rooms.take(vgp)?);
@@ -138,14 +138,6 @@ impl Rooms {
         room.next = number.checked_add(1).ok_or_else(full)?;
         room.bytes = room.bytes.saturating_add(VERTEX);
         Ok(GlobalVertexId::new(vgp, NodeId::new(number)))
-    }
-}
-
-/// `place` as `settling` has it.
-fn settled(place: Place, settling: Settling) -> Place {
-    match settling {
-        Settling::Beside => place,
-        Settling::Around => place.around(),
     }
 }
 

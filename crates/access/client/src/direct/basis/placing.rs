@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use oleaph_graph::{GlobalVertexId, Numbered, Place, Vgp};
+use oleaph_graph::{GlobalVertexId, Opening, Place, Vgp};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::group::Slot;
 
@@ -19,13 +19,13 @@ pub(in crate::direct) fn draw(shards: &impl Shards) -> Slot {
 /// of those that hold as many, and where there a vertex may go: to their
 /// partitions, or to one close by when none is worth it, so that a community
 /// that outgrows a partition stays on its shard. `drawn`, a slot drawn at
-/// random, says which, and where a vertex without neighbors goes, as it is
-/// `numbered`.
+/// random, says which, and where a vertex without neighbors goes, by
+/// the `opening`.
 pub(in crate::direct) fn place(
     shards: &impl Shards,
     space: SpaceId,
     neighbors: &[GlobalVertexId],
-    (drawn, numbered): (Slot, Numbered),
+    (drawn, opening): (Slot, Opening),
 ) -> Result<(ShardId, Place), Error> {
     let locate = |start: [u8; 3]| shards.locate(space, &start).ok_or(Error::Unmapped(space));
     let mut held = BTreeMap::<ShardId, BTreeMap<Vgp, usize>>::new();
@@ -53,7 +53,7 @@ pub(in crate::direct) fn place(
     near.map_or_else(
         || {
             let shard = locate(drawn.start())?;
-            Ok((shard, Place::anywhere(anywhere, numbered, holds(shard))))
+            Ok((shard, Place::anywhere(anywhere, opening, holds(shard))))
         },
         Ok,
     )

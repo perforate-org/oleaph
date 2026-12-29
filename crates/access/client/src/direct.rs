@@ -21,14 +21,14 @@ use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
     Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, Finding,
-    GlobalVertexId, Numbered, Refusal,
+    GlobalVertexId, Opening, Refusal,
 };
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Shown, Span, Stamp,
-    Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Shown, Span, Stamp, Version,
+    Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -48,7 +48,7 @@ use crate::remote::{
 };
 use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
-use crate::shards::{Ended, Error, Shards, Witnesses};
+use crate::shards::{Ended, Error, Shards, Witnesses, meets};
 
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1172,7 +1172,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let anywhere = basis::placing::draw(self.shards);
         let mut pauses = pauses();
         loop {
-            let drawn = (anywhere, Numbered::InTurn);
+            let drawn = (anywhere, Opening::One);
             let (shard, place) = basis::placing::place(self.shards, space, neighbors, drawn)?;
             let labels = labels.to_vec();
             let command = Command::Graph(Change::PlaceNode { place, labels });
@@ -1429,7 +1429,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let body = oleaph_storage::module(digest);
             Ok(oleaph_storage::Kept::installed(body, allowance, digest))
         };
-        let mut settling = Settling::default();
+        let mut settling = meets::first(self.shards);
         let mut pauses = pauses();
         loop {
             let coordinator = Coordinator::new(self.shards);
@@ -1451,7 +1451,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                     }
                 }
                 Ok(Ok((_, Ending::Refused(abort)))) => {
-                    settling = settling.after(&abort);
+                    settling = meets::after(self.shards, settling, &abort);
                     outrun(abort)?
                 }
                 // What stopped it may be what it did itself, as it was

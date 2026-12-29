@@ -57,7 +57,7 @@ pub use ask::{
     PropertyOf,
 };
 pub use change::intents::EdgeIntents;
-pub use change::place::{Numbered, Place};
+pub use change::place::{Opening, Place};
 pub use change::seen::Sightings;
 pub use change::{Change, TooManyLabels};
 pub use found::{Fans, Finding, Found, TooMany};

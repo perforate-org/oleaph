@@ -57,6 +57,7 @@ pub use remote::{
     Slice, Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk, Walked, answer,
     answer_indexed,
 };
+pub use shards::meets::Meets;
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::time::Time;
 pub use shards::untold::{Task, Untold};
