@@ -240,6 +240,8 @@ quinn = { version = "0.11.12", default-features = false, features = [
     "rustls-aws-lc-rs",
     "runtime-tokio",
 ] }
+# What a congestion controller of quinn hears of round trips.
+quinn-proto = { version = "0.11.19", default-features = false }
 socket2 = "0.6.5"
 rustls = { version = "0.23.46", default-features = false, features = [
     "aws_lc_rs",
