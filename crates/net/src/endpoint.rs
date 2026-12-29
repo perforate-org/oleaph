@@ -23,6 +23,7 @@ use crate::Inbox;
 use crate::bft::guests::{self, Guests, Knock};
 #[cfg(feature = "bft")]
 use crate::bft::{Replicas, Share};
+use crate::connection::losses::Tolerant;
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::given::{
@@ -73,8 +74,8 @@ const FIRST_RTT: Duration = Duration::from_millis(100);
 /// How much a connection sends at first before it hears back. The usual, ten
 /// packets, grows only while more waits to be sent: a member's blocks, one a
 /// round, would each take several round trips while the connection is young.
-/// This lets a round's blocks go at once; a path without the room loses some
-/// and the connection slows down, as after any loss.
+/// This lets a round's blocks go at once; a path without the room loses much
+/// of it and the connection slows down (see [`Tolerant`]).
 const FIRST_WINDOW: u64 = 1_048_576;
 
 /// How much of one stream may be under way before its reader took any of it:
@@ -95,11 +96,9 @@ const UNHEARD: u64 = 32 << 20;
 
 /// How its connections are kept, in either direction.
 fn tuned() -> io::Result<quinn::TransportConfig> {
-    let mut window = quinn::congestion::CubicConfig::default();
-    let _first = window.initial_window(FIRST_WINDOW);
     let mut transport = quinn::TransportConfig::default();
     let _tuned = transport
-        .congestion_controller_factory(Arc::new(window))
+        .congestion_controller_factory(Arc::new(Tolerant::new(FIRST_WINDOW)))
         .keep_alive_interval(Some(KEEP_ALIVE))
         .initial_rtt(FIRST_RTT)
         .stream_receive_window(STREAM_WINDOW)

@@ -230,6 +230,8 @@ async fn a_whole_burst_goes_out_before_its_peer_read_any_of_it() {
     drop(server);
     store.shutdown().unwrap();
     assert_eq!(came, Ok(None), "all of it came");
+    let window = connection.stats().path.cwnd;
+    assert!(window > 2 << 20, "it goes faster as it comes: {window}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

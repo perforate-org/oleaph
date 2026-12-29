@@ -15,6 +15,8 @@
 //! next batch as soon as the last is written, in order, without waiting
 //! for the peer to take it in.
 
+pub(crate) mod losses;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;

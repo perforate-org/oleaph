@@ -29,6 +29,7 @@ oleaph-storage.workspace = true
 openraft-rt-tokio.workspace = true
 parking_lot.workspace = true
 quinn.workspace = true
+quinn-proto.workspace = true
 rustls.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
@@ -45,7 +46,7 @@ oleaph-wal.workspace = true
 oleaph-web.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [[bench]]
 name = "durability"
