@@ -62,6 +62,13 @@ below are covered so far.
 | The right is `pr`, `candidate` or `live`, as for a job but with no source | Test: [`a_machine_is_a_line`](../crates/crypto/jobs/src/publisher/text.rs); Test: [`a_machine_has_the_rights_it_was_given`](../crates/crypto/jobs/tests/machines.rs) |
 | it signs a token for one version and its files, good for 10 minutes. | Test: [`a_machine_says_what_it_built_and_what_for`](../crates/crypto/jobs/tests/machines.rs) |
 | It reads them from the checkout that it runs in, or takes them from `--repository <name>` and `--branch <name>`. | Test: [`a_machine_says_what_it_built_or_the_checkout_does`](../crates/node/src/args/project/keyed.rs) |
+| A commit that fails is tried again at longer and longer intervals, up to an hour, and a newer one at once. | Test: [`what_fails_is_tried_again_less_and_less`](../crates/node/src/client/installing/following.rs) |
+| The folder that it gets has the files of the commit only. | Test: [`a_branch_is_followed_wherever_git_is_spoken`](../crates/node/tests/console/apps/deploying.rs) |
+| a commit is only put in place if one of the SSH keys in the file signed it, and it comes after the last one. | Test: [`only_those_listed_have_a_say_and_only_forward`](../crates/node/src/client/installing/following.rs) |
+| A version that a controller went back from stays away until there is a new commit. | Test: [`a_branch_is_followed_wherever_git_is_spoken`](../crates/node/tests/console/apps/deploying.rs) |
+| The app gets what the delegates of the repository agree that its default branch is at. | Test: [`what_a_radicle_node_tells_of_is_built_and_put_in_place`](../crates/node/tests/console/apps/deploying.rs) |
+| such a push is built if the broker's filters let it, but not deployed. | Test: [`what_a_radicle_node_tells_of_is_built_and_put_in_place`](../crates/node/tests/console/apps/deploying.rs) |
+| with a number that the first 13 digits of its id make | Test: [`a_patch_has_a_number_of_its_own`](../crates/node/src/client/installing/radicle.rs) |
 | it is its principal in place of the service, and what it says of the repository, the branch and the commit | Test: [`a_machine_puts_an_app_with_a_key_of_its_own`](../crates/node/tests/console/apps/deploying.rs) |
 | The last 100 are kept, until the app is uninstalled. | Test: [`the_newest_changes_of_an_app_stay`](../crates/meta/src/apps/history/tests.rs) |
 | No file is written over, and a publisher that is there already is not added again. | Test: [`what_a_project_has_is_not_written_over`](../crates/node/src/client/installing/linking.rs); Test: [`a_linked_repository_deploys_with_no_more_said`](../crates/node/tests/console/doors/jobs.rs) |
