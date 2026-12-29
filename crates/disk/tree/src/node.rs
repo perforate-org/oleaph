@@ -1,11 +1,11 @@
 //! Nodes as a page holds them.
 //!
 //! A node page is `kind u8 | count u16 | link u64 | cells`, then zeros.
-//! A leaf's cells are entries, `key | value`, and its link is 0. A
-//! branch's link is its last child, and before its cells comes the tally
-//! of that child, `entries u64 | bytes u64`; its cells are
-//! `child u64 | entries u64 | bytes u64 | key`, each child with the tally
-//! of the entries below it. A branch's `child` holds the keys below the
+//! A leaf's cells are entries, `life u8 | key | value`, and its link is 0.
+//! A branch's link is its last child, and before its cells comes the tally
+//! of that child, `entries u64 | live u64 | bytes u64`; its cells are
+//! `child u64 | tally | key`, each child with the tally of the entries
+//! below it. A branch's `child` holds the keys below the
 //! cell's key and at or above the key before it; its last child holds the
 //! keys at or above its last key. Keys and values are [`Payload`]s.
 
@@ -18,18 +18,19 @@ use oleaph_pages::{PAGE, PageId};
 use crate::TreeError;
 use crate::payload::{Chain, Cut, Held, MOST_ENTRY, Payload, next_overflow};
 use crate::space::{Bytes, Kind, Source, Space};
-use crate::tally::{Count, Tally};
+use crate::tally::{Count, Life, Tally};
 
 /// A key and its value, in a leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
+    life: Life,
     key: Payload,
     value: Payload,
 }
 
 impl Entry {
-    pub(crate) const fn new(key: Payload, value: Payload) -> Self {
-        Self { key, value }
+    pub(crate) const fn new(key: Payload, value: Payload, life: Life) -> Self {
+        Self { life, key, value }
     }
 
     pub(crate) const fn key(&self) -> &Payload {
@@ -40,9 +41,10 @@ impl Entry {
         &self.value
     }
 
-    /// Swaps in `value` and hands the old one back.
-    pub(crate) const fn replace(&mut self, value: Payload) -> Payload {
-        std::mem::replace(&mut self.value, value)
+    /// Puts `value` in place of its own, whose pages the caller has let go
+    /// of or kept.
+    pub(crate) fn replace(&mut self, value: Payload, life: Life) {
+        (self.value, self.life) = (value, life);
     }
 
     /// Its key and value.
@@ -52,17 +54,18 @@ impl Entry {
 
     /// The tally of the entry alone.
     pub(crate) fn tally(&self) -> Tally {
-        Tally::one(self.key.len().saturating_add(self.value.len()))
+        Tally::one(self.key.len().saturating_add(self.value.len()), self.life)
     }
 
     fn encode(&self, out: &mut Vec<u8>) {
+        out.push(self.life.tag());
         self.key.encode(out);
         self.value.encode(out);
     }
 
     const fn encoded_len(&self) -> usize {
-        self.key
-            .encoded_len()
+        Life::SIZE
+            .saturating_add(self.key.encoded_len())
             .saturating_add(self.value.encoded_len())
     }
 }
@@ -83,13 +86,13 @@ impl Cell {
 
     fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.child.get().to_le_bytes());
-        encode_tally(self.tally, out);
+        out.extend_from_slice(&self.tally.to_bytes());
         self.key.encode(out);
     }
 
     const fn encoded_len(&self) -> usize {
         size_of::<u64>()
-            .saturating_add(TALLY)
+            .saturating_add(Tally::SIZE)
             .saturating_add(self.key.encoded_len())
     }
 }
@@ -166,7 +169,7 @@ impl Branch {
 
     /// Counts `change` below the child at `index`, and hands back where
     /// on the branch's page the child's tally is and its new bytes.
-    pub(crate) fn recount(&mut self, index: usize, change: Count) -> (usize, [u8; TALLY]) {
+    pub(crate) fn recount(&mut self, index: usize, change: Count) -> (usize, [u8; Tally::SIZE]) {
         let before: usize = self
             .cells
             .iter()
@@ -176,7 +179,7 @@ impl Branch {
         let (at, tally) = match self.cells.get_mut(index) {
             Some(cell) => (
                 HEADER
-                    .saturating_add(TALLY)
+                    .saturating_add(Tally::SIZE)
                     .saturating_add(before)
                     .saturating_add(size_of::<u64>()),
                 &mut cell.tally,
@@ -184,7 +187,7 @@ impl Branch {
             None => (HEADER, &mut self.last.tally),
         };
         *tally = tally.recount(change);
-        (at, tally_bytes(*tally))
+        (at, tally.to_bytes())
     }
 
     /// Which child holds `key`: the first whose cell's key is above it,
@@ -208,17 +211,17 @@ impl Branch {
     }
 
     /// The child at `index`: a cell's, or the last one past them.
-    pub(crate) fn child(&self, index: usize) -> Option<PageId> {
+    pub(crate) fn child(&self, index: usize) -> Option<Child> {
         self.cells.get(index).map_or_else(
-            || (index == self.cells.len()).then_some(self.last.id),
-            |cell| Some(cell.child),
+            || (index == self.cells.len()).then_some(self.last),
+            |cell| Some(Child::new(cell.child, cell.tally)),
         )
     }
 
     /// Splits the child at `index` into `left`, which keeps its page,
     /// below `key`, and `right`.
     pub(crate) fn split_child(&mut self, index: usize, left: Tally, key: Payload, right: Child) {
-        let Some(id) = self.child(index) else {
+        let Some(Child { id, .. }) = self.child(index) else {
             return;
         };
         match self.cells.get_mut(index) {
@@ -420,7 +423,7 @@ impl Node {
                 .cells
                 .iter()
                 .map(Cell::encoded_len)
-                .fold(TALLY, usize::saturating_add),
+                .fold(Tally::SIZE, usize::saturating_add),
         };
         HEADER.saturating_add(cells)
     }
@@ -441,7 +444,7 @@ impl Node {
                 out.push(Kind::Branch.tag());
                 out.extend_from_slice(&count(branch.cells.len()).to_le_bytes());
                 out.extend_from_slice(&branch.last.id.get().to_le_bytes());
-                encode_tally(branch.last.tally, &mut out);
+                out.extend_from_slice(&branch.last.tally.to_bytes());
                 for cell in &branch.cells {
                     cell.encode(&mut out);
                 }
@@ -463,21 +466,22 @@ impl Node {
                 }
                 let mut entries = Vec::new();
                 for _ in 0..count {
+                    let life = Life::read(&mut reader)?;
                     let key = Payload::decode(&mut reader, Cut::Key)?;
                     let value = Payload::decode(&mut reader, Cut::Value)?;
-                    entries.push(Entry::new(key, value));
+                    entries.push(Entry::new(key, value, life));
                 }
                 Self::Leaf(entries)
             }
             Kind::Branch => {
                 let last = Child {
                     id: child(link)?,
-                    tally: read_tally(&mut reader)?,
+                    tally: Tally::read(&mut reader)?,
                 };
                 let mut cells = Vec::new();
                 for _ in 0..count {
                     let child = child(reader.read()?)?;
-                    let tally = read_tally(&mut reader)?;
+                    let tally = Tally::read(&mut reader)?;
                     cells.push(Cell::new(
                         child,
                         tally,
@@ -598,6 +602,7 @@ pub(crate) fn lookup_at(
     let page = space.page(leaf)?;
     let (_, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(leaf))?;
     for _ in 0..count {
+        let _life = Life::read(&mut reader).map_err(TreeError::damaged(leaf))?;
         let held = Held::decode(&mut reader, Cut::Key).map_err(TreeError::damaged(leaf))?;
         let value = Held::decode(&mut reader, Cut::Value).map_err(TreeError::damaged(leaf))?;
         match held.cmp(space, key)? {
@@ -625,11 +630,11 @@ fn down(
         if kind == Kind::Leaf {
             return Ok(id);
         }
-        let _last = read_tally(&mut reader).map_err(TreeError::damaged(id))?;
+        let _last = Tally::read(&mut reader).map_err(TreeError::damaged(id))?;
         let mut next = None;
         for slot in 0..usize::from(count) {
             let at: u64 = reader.read().map_err(TreeError::damaged(id))?;
-            let _tally = read_tally(&mut reader).map_err(TreeError::damaged(id))?;
+            let _tally = Tally::read(&mut reader).map_err(TreeError::damaged(id))?;
             let held = Held::decode(&mut reader, Cut::Key).map_err(TreeError::damaged(id))?;
             if held.cmp(space, key)?.is_gt() {
                 next = Some((slot, at));
@@ -680,32 +685,10 @@ const HEADER: usize = size_of::<u8>() + size_of::<u16>() + size_of::<u64>();
 // An overfull leaf holds at most a page and one more entry; split by
 // bytes, either half holds at most half of that and one more entry. Three
 // of the largest entries fit a page, so either half does.
-const _: () = assert!(3 * MOST_ENTRY <= PAGE - HEADER, "a split leaf's halves fit");
-
-/// The bytes of a tally: `entries u64 | bytes u64`.
-pub(crate) const TALLY: usize = 2 * size_of::<u64>();
-
-fn encode_tally(tally: Tally, out: &mut Vec<u8>) {
-    out.extend_from_slice(&tally_bytes(tally));
-}
-
-/// A tally's bytes.
-fn tally_bytes(tally: Tally) -> [u8; TALLY] {
-    let mut bytes = [0; TALLY];
-    let parts = tally
-        .count()
-        .to_le_bytes()
-        .into_iter()
-        .chain(tally.bytes().to_le_bytes());
-    for (to, from) in bytes.iter_mut().zip(parts) {
-        *to = from;
-    }
-    bytes
-}
-
-fn read_tally(reader: &mut Reader<'_>) -> Result<Tally, DecodeError> {
-    Ok(Tally::new(reader.read()?, reader.read()?))
-}
+const _: () = assert!(
+    3 * (Life::SIZE + MOST_ENTRY) <= PAGE - HEADER,
+    "a split leaf's halves fit"
+);
 
 /// Where `key` is in `entries`, or where it would go.
 pub(crate) fn find(
@@ -811,7 +794,7 @@ mod tests {
 
     use super::{Branch, Cell, Child, Entry, Node};
     use crate::payload::{Cut, Payload};
-    use crate::tally::Tally;
+    use crate::tally::{Life, Tally};
 
     fn payload(cut: Cut) -> impl Strategy<Value = Payload> {
         (proptest::collection::vec(any::<u8>(), 0..1200), 1..9_u64)
@@ -819,17 +802,12 @@ mod tests {
     }
 
     fn node() -> impl Strategy<Value = Node> {
-        let leaf = proptest::collection::vec((payload(Cut::Key), payload(Cut::Value)), 0..4)
-            .prop_map(|entries| {
-                Node::Leaf(
-                    entries
-                        .into_iter()
-                        .map(|(key, value)| Entry::new(key, value))
-                        .collect(),
-                )
-            });
-        let tallies =
-            (any::<u64>(), any::<u64>()).prop_map(|(count, bytes)| Tally::new(count, bytes));
+        let life = prop_oneof![Just(Life::Live), Just(Life::Dead)];
+        let entry = (payload(Cut::Key), payload(Cut::Value), life)
+            .prop_map(|(key, value, life)| Entry::new(key, value, life));
+        let leaf = proptest::collection::vec(entry, 0..4).prop_map(Node::Leaf);
+        let tallies = (any::<(u64, u64)>(), any::<u64>())
+            .prop_map(|(counts, bytes)| Tally::new(counts, bytes));
         let branch = (
             proptest::collection::vec((1..9_u64, tallies.clone(), payload(Cut::Key)), 0..8),
             1..9_u64,

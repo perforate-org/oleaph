@@ -33,7 +33,7 @@ use oleaph_graph::{EdgeIntents, Touched};
 use self::charge::Charge;
 use self::heard::Heard;
 use self::leaving::Leaving;
-use self::modules::{Library, Modules};
+use self::modules::{Held, Library, Modules};
 use self::received::Received;
 use self::setups::{Begun, Setups};
 use self::usage::{Spent, Usage};
@@ -67,6 +67,8 @@ const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 pub(crate) struct Procedures {
     bodies: BTreeMap<Digest, Arc<[u8]>>,
     apps: BTreeMap<AppName, Editions>,
+    /// The bodies of their versions, for the calls of them.
+    held: Held,
     /// No app here is of a version that the space's records named only
     /// before this. The default on a Byzantine fault tolerant shard.
     revision: Revision,
@@ -404,6 +406,7 @@ impl Procedures {
             Some(editions) => self.apps.insert(app, editions),
             None => self.apps.remove(&app),
         };
+        self.hold();
     }
 
     /// The app has the version of `digest`, as `debut` says: one that is not
@@ -416,6 +419,13 @@ impl Procedures {
             }
             (Entry::Vacant(_), Debut::Trial) => {}
         }
+        self.hold();
+    }
+
+    /// Has the process keep the bodies of the versions that the apps have
+    /// now, and those alone.
+    fn hold(&mut self) {
+        self.held = holding(&self.apps);
     }
 
     /// The revision of the space's records whose apps are installed here.
@@ -475,13 +485,13 @@ impl Procedures {
         match install {
             Install::App { app, body } => {
                 let digest = Digest::component(&body);
-                modules::keep(digest, Arc::from(body));
                 self.takes(app, digest, Debut::Live);
+                modules::keep(digest, Arc::from(body));
             }
             Install::Trial { app, body } => {
                 let digest = Digest::component(&body);
-                modules::keep(digest, Arc::from(body));
                 self.takes(app, digest, Debut::Trial);
+                modules::keep(digest, Arc::from(body));
             }
             Install::Switch { app, digest } => {
                 let kept = self.apps.get_mut(&app);
@@ -491,15 +501,19 @@ impl Procedures {
                 for app in lineup.replace(&mut self.apps, &mut self.revision) {
                     self.forgo(&app);
                 }
+                self.hold();
                 let live = self.apps.values().map(Editions::live);
                 self.library.expect(live);
             }
             Install::Setup { app, editions, .. } => {
-                self.library.expect([editions.live()]);
+                let live = editions.live();
                 let _was = self.apps.insert(app, editions);
+                self.hold();
+                self.library.expect([live]);
             }
             Install::Removal(app) | Install::Erasure(app) => {
                 let _was = self.apps.remove(&app);
+                self.hold();
                 self.forgo(&app);
             }
             Install::Curb {
@@ -841,6 +855,7 @@ impl Procedures {
         }
         // A head read back from a snapshot names apps whose bodies this
         // process may lack: fetch them ahead of their first calls.
+        let held = holding(&apps);
         modules::expect(apps.values().map(Editions::live));
         let revision = Revision::new(reader.read()?);
         let settings = Settings::decode(reader)?;
@@ -890,6 +905,7 @@ impl Procedures {
         Ok(Self {
             bodies,
             apps,
+            held,
             revision,
             settings,
             outbox,
@@ -903,6 +919,11 @@ impl Procedures {
             library: Library::default(),
         })
     }
+}
+
+/// The bodies of the versions of `apps`, held.
+fn holding(apps: &BTreeMap<AppName, Editions>) -> Held {
+    Held::of(apps.values().flat_map(Editions::all))
 }
 
 #[cfg(test)]
