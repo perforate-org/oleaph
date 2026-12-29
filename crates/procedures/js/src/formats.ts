@@ -124,7 +124,7 @@ export function isChanged<K, V>(map: TypedMap<K, V>): boolean {
  */
 export function keptOf<K, V>(map: TypedMap<K, V>, writing: () => number): ValueLayout<V> {
   if (map.name.length === 0) {
-    // Every key there is: a value is all of its bytes.
+    // Every key there is, or pages: a value is all of its bytes.
     return map.value;
   }
   const values = changed.size > 0 ? (changed.get(nameOf(map)) as Changed<V> | undefined) : undefined;

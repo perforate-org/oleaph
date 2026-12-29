@@ -3938,6 +3938,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "proptest",
+ "serde_json",
  "thiserror",
  "wit-bindgen 0.64.1",
 ]
