@@ -156,3 +156,14 @@ quote = "A change fails if it would leave what it writes outside of the part"
 [[spec]]
 target = "docs/queries.md#part-of-a-graph"
 quote = "Someone with permissions finds in a part only what they may see."
+
+[[spec]]
+target = "docs/queries.md#edges-that-close-no-cycle"
+quote = """
+```text
+MATCH (f:Folder {name: 'Photos'}), (g:Folder {name: 'Trips'})
+OPTIONAL MATCH back = ANY SHORTEST (g)-[:CONTAINS]->*(f)
+FILTER back IS NULL
+INSERT (f)-[:CONTAINS]->(g)
+```
+"""
