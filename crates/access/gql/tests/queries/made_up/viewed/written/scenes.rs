@@ -743,3 +743,33 @@ fn what_is_hidden_of_a_label_that_is_given_has_its_default() {
     let _given = wrote(&mut held, &granted(&may, None), &given).unwrap();
     assert_eq!(all(&held, "MATCH (m:member) RETURN m.rank"), [3]);
 }
+
+#[test]
+fn what_is_written_in_a_part_stays_in_it() {
+    let own = |what: &str| format!("{what} ON NODES Order FOR (o:Order) WHERE o.buyer = 'ada'");
+    let may = ["MATCH", "CREATE", "UPDATE", "DELETE"].map(own);
+    let may: Vec<_> = may.iter().map(String::as_str).chain([READ]).collect();
+    let part: Allowed = granted(&may, None).into_iter().collect();
+    let done = |texts: &[&str]| {
+        let mut held = shop();
+        let texts: Vec<_> = texts.iter().copied().map(Text::gql).collect();
+        held.edits_in(&part, &texts).map(|()| held)
+    };
+
+    let held = done(&["MATCH (o:Order {no: 1}) SET o.sum = 11"]).unwrap();
+    assert_eq!(
+        all(&held, "MATCH (o:Order {buyer: 'ada'}) RETURN o.sum"),
+        [11, 20]
+    );
+    let made = "INSERT (:Order {no: 5, buyer: 'ada'})";
+    let held = done(&[made, "MATCH (o:Order {no: 5}) DELETE o"]).unwrap();
+    assert_eq!(all(&held, "MATCH (o:Order {no: 5}) RETURN o.no"), [0; 0]);
+    let left = done(&["MATCH (o:Order {no: 1}) SET o.buyer = 'bob'"]);
+    assert!(
+        matches!(
+            left,
+            Err(Failed::Broken(Broken::Fault(Fault::Outside(Act::Update))))
+        ),
+        "{left:?}"
+    );
+}
