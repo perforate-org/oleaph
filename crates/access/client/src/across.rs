@@ -54,9 +54,9 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slot as KeySlot;
 use oleaph_storage::{
-    Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Digest, Draft, KeyValue,
-    KvOp, Leaving, Lifetime, Limit, Lock, Missing, Outcome, Outline, Part as Piece, PartDigest,
-    Prepare, Primary, Scout, Span, TxnId, Version, Whole, Window, WriteBatch, run_apart,
+    Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, KeyValue, KvOp,
+    Leaving, Lifetime, Limit, Lock, LogEntry, Missing, Outcome, Outline, Part as Piece, PartDigest,
+    Prepare, Primary, Release, Scout, Span, TxnId, Version, Whole, Window, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
@@ -166,6 +166,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             mixes: BTreeSet::new(),
             parts: BTreeMap::new(),
             by: None,
+            logged: None,
             waits: Waits::ForAll,
         }
     }
@@ -421,6 +422,8 @@ pub struct Across<'shards, S> {
     /// Whose call ran ahead in it, if one did. Boxed, as the transaction
     /// lives in futures that grow with it.
     by: Option<Box<Author>>,
+    /// What is to be logged of that call, once the transaction commits.
+    logged: Option<Box<LogEntry>>,
     waits: Waits,
 }
 
@@ -434,13 +437,13 @@ enum Waits {
     ForNone,
 }
 
-/// The app, at the version of its digest, whose call ran ahead in a
+/// The app, at the version that it ran, whose call ran ahead in a
 /// transaction: each shard checks the parts against the app's area and
 /// grants, and the version it has installed.
 #[derive(Debug)]
 struct Author {
     app: AppName,
-    digest: Digest,
+    release: Release,
     /// What the call leaves on its shards besides its writes.
     left: Leaving,
 }
@@ -449,7 +452,7 @@ impl Author {
     /// `piece`, which the call wrote on `shard`.
     fn sign(&self, piece: Piece, shard: &Shard) -> Piece {
         piece
-            .by(self.app.clone(), self.digest)
+            .by(self.app.clone(), self.release)
             .leaving(self.left.within(shard.keys()))
     }
 }
@@ -719,6 +722,13 @@ impl<S: Shards> Across<'_, S> {
         self.run_on(Scout::default(), (space, call), kept).await
     }
 
+    /// Takes out what is to be logged of the call that ran ahead in it, and
+    /// the first of the shards it touched.
+    fn take_logged(&mut self) -> Option<(ShardId, LogEntry)> {
+        let shard = *self.parts.first_key_value()?.0;
+        Some((shard, *self.logged.take()?))
+    }
+
     /// Runs `call` as [`Across::run_in`] does, on what `scout` holds.
     async fn run_on(
         &mut self,
@@ -737,6 +747,7 @@ impl<S: Shards> Across<'_, S> {
                     continue;
                 }
             };
+            self.logged = ran.logged().cloned().map(Box::new);
             let (reply, writes, asked, stopped) = ran.into_parts();
             if let Some(abort) = stopped {
                 return Ok(Err(abort));
@@ -747,8 +758,8 @@ impl<S: Shards> Across<'_, S> {
             for home in left.homes() {
                 let _part = self.part(space, &home).await?;
             }
-            if let (Some(app), Some(digest)) = (call.app_name().cloned(), kept.digest()) {
-                self.by = Some(Box::new(Author { app, digest, left }));
+            if let (Some(app), Some(release)) = (call.app_name().cloned(), kept.release()) {
+                self.by = Some(Box::new(Author { app, release, left }));
             }
             return Ok(Ok(reply));
         }

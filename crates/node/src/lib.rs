@@ -30,6 +30,7 @@ use std::time::{Duration, SystemTime};
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_http::Views;
+use oleaph_logs::Logs;
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{
@@ -57,7 +58,7 @@ use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::balance::fare::Witness;
 use crate::chores::committees::{self, errand, follow};
-use crate::chores::install::Unrecorded;
+use crate::chores::install::{Unrecorded, shadow, widening};
 use crate::chores::{
     Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
 };
@@ -596,6 +597,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut indexings = Rounds::new(Chore::Index, index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
+    let _shadows = shadow::Shadows::start(store.inbox(), indexes.clone());
     let engine = engine
         .map(|(listener, serving)| {
             let client = within(&settings, me.clone(), (&store, &server), starts)?;
@@ -629,6 +631,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     turns.begin(Chore::Beat);
                     // A beat that failed is made again on the next one.
                     drop(report::heartbeat(&store, &quic, &mut told).await);
+                    let _went = widening::go_on(&store.inbox()).await;
                     turns.end(Chore::Beat);
                 }
                 () = keeps.next(&turns) => {
@@ -892,6 +895,9 @@ struct Serving {
     /// Runs the queries that clients send this node.
     #[expect(dead_code, reason = "held, as the server does not hold it")]
     runs: Arc<client::Runs>,
+    /// What the apps that run here log.
+    #[expect(dead_code, reason = "held for its drop, which writes the last of it")]
+    logs: Arc<Logs>,
 }
 
 impl Serving {
@@ -1367,6 +1373,7 @@ async fn open(
     credentials: &Credentials,
 ) -> Result<Opened, NodeError> {
     speak(settings.dir())?;
+    let logs = shown::logs::open(settings.dir())?;
     let member = Member::new(settings.id(), secret);
     let peers = settings.peers().iter();
     let bootstrap = peers.map(|(id, peer)| (*id, peer.key().clone()));
@@ -1413,10 +1420,7 @@ async fn open(
     }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
-    let chunks = Arc::new(client::chunks::Chunks::open(
-        &settings.dir().join(charter::bodies::CHUNKS),
-        settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
-    )?);
+    let chunks = Arc::new(kept_chunks(settings)?);
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
     let within = || inside(settings, me.clone(), &server, starts);
     let tidying = Arc::clone(&chunks).tidy(settings.id(), within()?);
@@ -1448,6 +1452,7 @@ async fn open(
         tidying,
         aiming,
         runs,
+        logs,
     };
     server.desk = desk(settings, (&me, &server), (&store, &replicas, &quic)).await?;
     Ok(Opened {
@@ -1464,6 +1469,13 @@ async fn open(
         me,
         said,
     })
+}
+
+/// The chunks that the node keeps on its disk, with room for those of others
+/// if `settings` make it a keeper.
+fn kept_chunks(settings: &Settings) -> io::Result<client::chunks::Chunks> {
+    let offer = settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room);
+    client::chunks::Chunks::open(&settings.dir().join(charter::bodies::CHUNKS), offer)
 }
 
 /// Whether the node waits for what never comes. One that waits to be added

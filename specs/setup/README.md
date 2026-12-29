@@ -21,7 +21,7 @@ The model is [`setup.qnt`](setup.qnt).
 | --- | --- |
 | `runs` | `change_apps` in `crates/storage/src/state/holding.rs` |
 | `log`, `report` | `crates/node/src/chores/install.rs` |
-| `install`, `hear` | `begin` and `settle` in `crates/meta/src/apps/starting.rs` |
+| `install`, `hear` | `begin` and `settle` in `crates/meta/src/apps/data/starting.rs` |
 | the controller of a committee's space | `crates/access/client/src/direct/installs.rs` |
 
 ## What it checks

@@ -199,7 +199,7 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use oleaph_storage::{Caller, Deadline, Digest, Heap};
+    use oleaph_storage::{Allowance, Body, Caller, Deadline, Digest};
     use wasmtime::component::{Component, Linker};
     use wasmtime::{Engine, Store};
 
@@ -241,11 +241,12 @@ mod tests {
         let app = Component::new(&engine, ASKING).unwrap();
         let host = || {
             let told = (Deadline::ZERO, Caller::Anonymous);
-            Host::new(Mailbox::default(), told, Heap::DEFAULT)
+            let body = Body::new(Digest::component(ASKING), ASKING, Allowance::default());
+            Host::new(Mailbox::default(), told, &body)
         };
         let store = Store::new(&engine, host());
         assert_eq!(twice(store, &linkers.procedures, &app), b"1 a\n2 b");
-        let visited = Store::new(&engine, Visitor::new(host(), &[], Printed::default()));
+        let visited = Store::new(&engine, Visitor::new(host(), &[], &Printed::default()));
         assert_eq!(twice(visited, &linkers.visitors, &app), b"1 a\n2 b");
     }
 

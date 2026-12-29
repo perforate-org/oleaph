@@ -12,7 +12,7 @@
 //! ```text
 //! rehearse  = u64(at) u64(now) bytes(command) scout
 //! rehearsed = 0 bytes(key) | 1 span
-//!           | 2 digest outcome scout u32(count) bytes(key)*
+//!           | 2 release outcome scout u32(count) bytes(key)*
 //!           | 3 u32(count) (graph read)*    at least one
 //! ```
 
@@ -26,8 +26,8 @@ use oleaph_graph::{Finding, GraphRead, Roster, Vgp, found};
 use oleaph_shard::Look;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, Command, Deadline, Digest, Graphing as _, Holding, Interpreted, KvOp, KvStateOn,
-    Leaving, Lifetime, Limit, Medium, Missing, Outcome, Scout, Scouting, Spans, Stamp, Version,
+    Abort, Command, Deadline, Graphing as _, Holding, Interpreted, KvOp, KvStateOn, Leaving,
+    Lifetime, Limit, Medium, Missing, Outcome, Release, Scout, Scouting, Spans, Stamp, Version,
     View, Window, run_apart,
 };
 
@@ -146,7 +146,7 @@ impl Rehearse {
             Ok(kept) => kept.aside(),
             Err(abort) => return Ok(aborted(abort)),
         };
-        let Some(digest) = kept.digest() else {
+        let Some(release) = kept.release() else {
             return Ok(aborted(Abort::Uninstalled));
         };
         let ran = run_apart(
@@ -180,7 +180,7 @@ impl Rehearse {
         Ok(match stopped {
             Some(abort) => aborted(abort),
             None => Reply::Rehearsed(Box::new(Rehearsed::Ran(Rehearsal {
-                digest,
+                release,
                 reply,
                 read: home.read,
                 written: writes
@@ -213,27 +213,27 @@ pub enum Rehearsed {
 /// A call run ahead to its end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rehearsal {
-    digest: Digest,
+    release: Release,
     reply: Interpreted,
     read: Scout,
     written: Vec<Vec<u8>>,
 }
 
 impl Rehearsal {
-    /// A call of the version of `digest` of its app, that replied `reply`,
+    /// A call of `release` of its app, that replied `reply`,
     /// read `read` and wrote the keys `written`: for a partition of the
     /// graph it changed, the first of the slot it goes with, and for what
     /// else it leaves on a shard, the key that goes with
     /// ([`Leaving::homes`]).
     #[must_use]
     pub const fn new(
-        digest: Digest,
+        release: Release,
         reply: Interpreted,
         read: Scout,
         written: Vec<Vec<u8>>,
     ) -> Self {
         Self {
-            digest,
+            release,
             reply,
             read,
             written,
@@ -254,8 +254,8 @@ impl Rehearsal {
 
     /// The version of the app that ran, what it replied, and all it read.
     #[must_use]
-    pub fn into_parts(self) -> (Digest, Interpreted, Scout) {
-        (self.digest, self.reply, self.read)
+    pub fn into_parts(self) -> (Release, Interpreted, Scout) {
+        (self.release, self.reply, self.read)
     }
 }
 
@@ -289,7 +289,7 @@ impl Rehearsed {
             }
             Self::Ran(rehearsal) => {
                 out.push(RAN);
-                rehearsal.digest.encode(out);
+                rehearsal.release.encode(out);
                 let called = Outcome::Called {
                     at: Stamp::new(Version::ZERO, Deadline::ZERO),
                     reply: rehearsal.reply.clone(),
@@ -340,7 +340,7 @@ impl Rehearsed {
             }
             LACKS_LISTED => Self::Lacks(Missing::Listed(Roster::decode(reader)?)),
             RAN => {
-                let digest = Digest::decode(reader)?;
+                let release = Release::decode(reader)?;
                 let Outcome::Called { reply, .. } = Outcome::decode(reader)? else {
                     return Err(DecodeError::Invalid);
                 };
@@ -349,7 +349,7 @@ impl Rehearsed {
                 for _ in 0..reader.read::<u32>()? {
                     written.push(reader.bytes()?.to_vec());
                 }
-                Self::Ran(Rehearsal::new(digest, reply, read, written))
+                Self::Ran(Rehearsal::new(release, reply, read, written))
             }
             other => return Err(DecodeError::Tag(other)),
         })
@@ -609,7 +609,7 @@ mod tests {
     fn ran(reply: &str, read: Scout, written: &[&str]) -> Reply {
         let written = written.iter().map(|key| key.as_bytes().to_vec()).collect();
         let reply = Interpreted::Replied(reply.as_bytes().to_vec());
-        let ran = Rehearsal::new(Digest::component(b"shop"), reply, read, written);
+        let ran = Rehearsal::new(Digest::component(b"shop").into(), reply, read, written);
         Reply::Rehearsed(Box::new(Rehearsed::Ran(ran)))
     }
 

@@ -17,7 +17,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::body::Digest;
 use crate::error::{Error, Result};
-use crate::span::Prefix;
+use crate::span::{End, Prefix, Span, Spans};
 
 mod allowance;
 mod bodies;
@@ -38,7 +38,7 @@ pub use bodies::{BadBodies, Bodies};
 pub use config::{BadConfig, Config};
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
-pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown, Start};
+pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
 pub use lineup::{Lineup, Listed, Revision};
@@ -98,6 +98,14 @@ impl AppName {
     #[must_use]
     pub fn area(&self) -> Vec<u8> {
         [AREA, self.0.as_bytes(), b"/"].concat()
+    }
+
+    /// The keys of the app's [area](AppName::area).
+    #[must_use]
+    pub fn keys(&self) -> Spans {
+        let area = self.area();
+        let end = End::past_prefix(&area);
+        Span::new(area, end).map_or(Spans::EMPTY, Spans::from)
     }
 
     /// What follows the app's [area](AppName::area) in `key`, if it lies
@@ -501,6 +509,21 @@ pub enum Install {
         /// The digest of its body.
         digest: Digest,
     },
+    /// Some values of the app that are not in the format it writes now are
+    /// written in that one, as the app's own code does it, a few for each
+    /// command that says so: a shard with none left takes no notice.
+    Rewriting(AppName),
+    /// The app, which is installed, writes from now on the newest format that
+    /// both the version it runs and the one of this digest, which it keeps,
+    /// can write. It is for a Byzantine fault tolerant shard, whose controller
+    /// says it once every shard of the space runs the version, as the meta
+    /// shard's records do elsewhere ([`Install::Versions`]).
+    Format {
+        /// Its name.
+        app: AppName,
+        /// The digest of a version: the one that runs, or one to go back to.
+        with: Digest,
+    },
     /// This change, to the apps of an area of the shard instead of its own.
     Within {
         /// What the area's keys start with.
@@ -554,10 +577,14 @@ const ERASURE: u8 = 19;
 const CONFIG: u8 = 20;
 /// The tag of [`Install::Setup`].
 const SETUP: u8 = 21;
+/// The tag of [`Install::Rewriting`].
+const REWRITING: u8 = 22;
+/// The tag of [`Install::Format`].
+const FORMAT: u8 = 23;
 /// The tag of [`Install::Within`].
-const WITHIN: u8 = 22;
+const WITHIN: u8 = 24;
 
-/// Appends `tag | name` for a change of `app`.
+/// Appends `tag | name` for what is done to `app`.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
     out.push(tag);
     app.encode(out)
@@ -570,24 +597,6 @@ fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Resul
 }
 
 impl Install {
-    /// The same change, to the apps of `area`.
-    pub(crate) fn within(self, area: Prefix) -> Self {
-        Self::Within {
-            area,
-            install: Box::new(self),
-        }
-    }
-
-    /// The area of the shard whose apps it changes; `None` for the shard's own.
-    #[must_use]
-    pub const fn place(&self) -> Option<&Prefix> {
-        if let Self::Within { area, .. } = self {
-            Some(area)
-        } else {
-            None
-        }
-    }
-
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
@@ -604,9 +613,11 @@ impl Install {
     /// much a call that only reads may run, `17 | name | body` for a version
     /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
     /// that goes with all its keys, `20 | name | config` for what a setup
-    /// is told, `21 | revision u64 | name | versions` for an app to set up, or
-    /// `22 | prefix | change` for a change in an area, the name, the body, the
-    /// config and the prefix length prefixed.
+    /// is told, `21 | revision u64 | name | versions` for an app to set up,
+    /// `22 | name` for one whose values are to be in the format it writes
+    /// now, `23 | name | digest` for one that writes what that version
+    /// knows, or `24 | prefix | change` for a change in an area, the name, the
+    /// body, the config and the prefix length prefixed.
     ///
     /// # Errors
     ///
@@ -700,6 +711,11 @@ impl Install {
                 put_app(out, SWITCH, app)?;
                 digest.encode(out);
             }
+            Self::Rewriting(app) => put_app(out, REWRITING, app)?,
+            Self::Format { app, with } => {
+                put_app(out, FORMAT, app)?;
+                with.encode(out);
+            }
             Self::Within { area, install } => {
                 out.push(WITHIN);
                 Prefix::put(Some(area), out).map_err(Error::too_large)?;
@@ -718,7 +734,8 @@ impl Install {
         match reader.read::<u8>()? {
             WITHIN => {
                 let area = Prefix::read(reader)?.ok_or(DecodeError::Invalid)?;
-                Ok(Self::plain(reader.read()?, reader)?.within(area))
+                let install = Box::new(Self::plain(reader.read()?, reader)?);
+                Ok(Self::Within { area, install })
             }
             tag => Self::plain(tag, reader),
         }
@@ -777,6 +794,11 @@ impl Install {
             SWITCH => Ok(Self::Switch {
                 app: AppName::decode(reader)?,
                 digest: Digest::decode(reader)?,
+            }),
+            REWRITING => Ok(Self::Rewriting(AppName::decode(reader)?)),
+            FORMAT => Ok(Self::Format {
+                app: AppName::decode(reader)?,
+                with: Digest::decode(reader)?,
             }),
             other => Err(DecodeError::Tag(other)),
         }

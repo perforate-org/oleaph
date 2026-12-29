@@ -15,9 +15,10 @@ import { AppPage, AppsPage } from "@/features/apps";
 import { NodesPage, ShardsPage } from "@/features/cluster";
 import { CommitteePage } from "@/features/committee";
 import { Away, Opening, SignIn } from "@/features/entry";
+import { GitHubPage } from "@/features/github";
 import { LinkPage } from "@/features/linking";
 import { OverviewPage } from "@/features/overview";
-import { app, look, overview, page, session, space } from "@/features/state";
+import { app, look, overview, type Page, page, session, space } from "@/features/state";
 
 function why(): string {
   const now = session();
@@ -43,6 +44,9 @@ function Entry() {
   );
 }
 
+/** The pages that no space has. */
+const OF_CLUSTER: readonly Page[] = ["nodes", "shards", "github"];
+
 /** The page that is open. */
 function Shown(props: { seen: Overview }) {
   return (
@@ -53,7 +57,10 @@ function Shown(props: { seen: Overview }) {
       <If when={page() === "shards"}>
         <ShardsPage seen={props.seen} />
       </If>
-      <If when={page() !== "nodes" && page() !== "shards"}>
+      <If when={page() === "github"}>
+        <GitHubPage seen={props.seen} />
+      </If>
+      <If when={!OF_CLUSTER.includes(page())}>
         <If when={space()} else={<Small>No spaces</Small>}>
           {(shown) => (
             <>

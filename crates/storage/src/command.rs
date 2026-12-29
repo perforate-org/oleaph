@@ -250,8 +250,11 @@ impl Command {
             Self::Call(call) if call.app_name().is_some() && call.place().is_none() => {
                 Some(Self::Call(call.within(area.clone())))
             }
-            Self::Install(install) if install.place().is_none() => {
-                Some(Self::Install(install.within(area.clone())))
+            Self::Install(install) if !matches!(install, Install::Within { .. }) => {
+                Some(Self::Install(Install::Within {
+                    area: area.clone(),
+                    install: Box::new(install),
+                }))
             }
             Self::Prepare(_)
             | Self::Whole(_)
@@ -271,8 +274,8 @@ impl Command {
     /// the shard's own.
     #[must_use]
     pub fn place(&self) -> Option<&Prefix> {
-        if let Self::Install(install) = self {
-            install.place()
+        if let Self::Install(Install::Within { area, .. }) = self {
+            Some(area)
         } else {
             self.call().and_then(Call::place)
         }

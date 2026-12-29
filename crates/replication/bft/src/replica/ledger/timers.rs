@@ -7,8 +7,17 @@ use oleaph_storage::{Command, Deadline, FieldedState, WriteBatch};
 use super::Ledger;
 use crate::rejection::Fault;
 use crate::replica::imports::moment;
-use crate::replica::rules::shared::Tenant;
-use crate::replica::rules::shared::timetable::{Fires, again};
+use crate::replica::rules::shared::timetable::{Appointment, Fires, again};
+use crate::replica::rules::shared::{Quota, Tenant};
+
+/// The moment the first of them that a shard holds in `state` is due at, if
+/// spaces share it, as it has a `quota` for each.
+pub(super) fn first(state: &FieldedState, quota: Option<Quota>) -> Option<Deadline> {
+    let _shared = quota?;
+    // One that cannot read its keys stops at the next height.
+    let first = Appointment::first(state).ok()?;
+    first.map(Appointment::at)
+}
 
 impl Fires for Ledger {
     fn held(&self) -> &FieldedState {

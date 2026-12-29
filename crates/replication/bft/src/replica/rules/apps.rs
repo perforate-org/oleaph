@@ -9,8 +9,8 @@ use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
-    KvOp, Lacked, MessageId, OutcallId, Outcalled, Packed, Prefix, Published, Request, Unhanded,
-    Way, WriteBatch,
+    KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Packed, Prefix, Published, Request,
+    Unhanded, Way, WriteBatch,
 };
 
 use super::Disallowed;
@@ -36,7 +36,7 @@ pub use self::letters::Letter;
 use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
 pub use self::posts::Posted;
-use self::posts::Posts;
+use self::posts::{Logs, Posts};
 pub(crate) use self::sitting::Sitting;
 
 mod answers;
@@ -56,6 +56,7 @@ pub(crate) struct Apps {
     handlers: Handlers,
     burned: Burned,
     posts: Posts,
+    logs: Logs,
 }
 
 impl Apps {
@@ -68,6 +69,7 @@ impl Apps {
             handlers: Handlers::new(),
             burned: Burned::new(),
             posts: Posts::new(),
+            logs: Logs::new(),
         }
     }
 
@@ -105,6 +107,7 @@ impl Apps {
         self.handlers.clear_but((here, kv));
         self.burned = Burned::new();
         self.posts = Posts::new();
+        self.logs = Logs::new();
         self.letters.advance(moment(now))
     }
 
@@ -215,6 +218,16 @@ impl Apps {
     /// taken.
     pub(crate) fn take_posted(&mut self) -> Vec<Posted> {
         self.posts.take()
+    }
+
+    /// Adds `entry`, which `app` logged at the height applied now.
+    pub(crate) fn log(&mut self, app: &AppName, entry: &LogEntry) {
+        self.logs.add(app, entry);
+    }
+
+    /// What they logged at the height applied last, unless it was taken.
+    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+        self.logs.take()
     }
 
     /// Counts `fuel` more burned at this height, by an app of `area` if that is
@@ -470,6 +483,7 @@ impl Apps {
             handlers: Handlers::decode(reader, chunks)?,
             burned: Burned::new(),
             posts: Posts::new(),
+            logs: Logs::new(),
         })
     }
 }

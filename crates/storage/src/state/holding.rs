@@ -2,6 +2,8 @@
 //! scripts apply: those of operations, and those of another language, on
 //! one shard or across several.
 
+mod reading;
+mod rewriting;
 mod setup;
 mod trial;
 
@@ -11,8 +13,12 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::Order;
+use oleaph_data::Format;
 use oleaph_graph::Touched;
+use oleaph_logs::Entry as LogEntry;
 
+use self::rewriting::Turn;
+use self::setup::Mark;
 pub use self::trial::{Trials, Tried};
 use super::medium::leading;
 use super::standing::{Fate, Lock, Sought};
@@ -20,21 +26,25 @@ use super::{Depth, Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
-use crate::command::body::Digest;
-use crate::command::call::{Call, Kept, Ran};
+use crate::command::body::{Digest, Release};
+use crate::command::call::{Call, Duty};
 use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Revision, Searchable};
+use crate::command::kept::area::receipts::Receipts;
+use crate::command::kept::area::timers::{Timer, Timers};
 use crate::command::kept::area::{Installed, guarded};
-use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::modules::Modules;
-use crate::command::kept::receipts::Receipts;
-use crate::command::kept::timers::{Timer, Timers};
+use crate::command::kept::rewriting::Rewriting;
+use crate::command::kept::running::{Kept, Ran};
+use crate::command::kept::shadow::{Shadowing, Trying};
+use crate::command::kept::usage::charge::OBJECTS;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
+use crate::command::script::asked::Published;
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch, is_ordered};
@@ -310,6 +320,28 @@ impl<M> KvStateOn<M> {
         self.procedures.told(app)
     }
 
+    /// The next request that an app answered in this process and that the
+    /// version to replace the one that did is to be tried on, which is no
+    /// part of the state either. It is told once.
+    #[must_use]
+    pub fn shadowing(&self) -> Option<Shadowing> {
+        self.procedures.shadowing()
+    }
+
+    /// Notes that `reply` answered `call` as of `at`, away from the log, as
+    /// the state does itself of those that go through it: another version may
+    /// have to be tried on it, see [`KvStateOn::shadowing`].
+    pub fn answered(&self, call: &Call, reply: &Interpreted, at: Deadline) {
+        self.procedures.answered(call, reply, at);
+    }
+
+    /// What to run `shadowing` with for it to be tried as `trying` says, or
+    /// nothing when there is no more to be learnt from it.
+    #[must_use]
+    pub fn in_shadow(&self, shadowing: &Shadowing, trying: Trying) -> Option<Kept> {
+        self.procedures.in_shadow(shadowing, trying)
+    }
+
     /// The apps granted keys outside their areas here, each with what it
     /// may reach.
     pub fn grants(&self) -> impl Iterator<Item = (&AppName, &Grants)> {
@@ -319,6 +351,19 @@ impl<M> KvStateOn<M> {
     /// The apps whose setups are told anything here, each with what.
     pub fn configs(&self) -> impl Iterator<Item = (&AppName, &Config)> {
         self.procedures.configs()
+    }
+
+    /// How far the shard is with the values of `app` that may be in a format of
+    /// before, if any may.
+    #[must_use]
+    pub fn rewriting(&self, app: &AppName) -> Option<&Rewriting> {
+        self.procedures.rewriting(app)
+    }
+
+    /// The apps whose values here may be in a format of before, each with how
+    /// far the shard is with them.
+    pub fn rewritings(&self) -> impl Iterator<Item = (&AppName, &Rewriting)> {
+        self.procedures.rewritings()
     }
 
     /// The apps installed here that spent more than their space lets
@@ -515,6 +560,36 @@ impl<M: Medium> KvStateOn<M> {
         if !self.procedures.meets(&install) {
             return Ok(Outcome::Aborted(Abort::Uninstalled));
         }
+        if let Install::Rewriting(app) = &install {
+            return self.rewrite((app, version), graph, noted);
+        }
+        if let Install::Format { app, with } = &install {
+            let format = match reading::format_with(&self.procedures, app, *with) {
+                Ok(format) => format,
+                Err(abort) => return Ok(Outcome::Aborted(abort)),
+            };
+            self.procedures.write_in(app, format);
+            return self.write(version, WriteBatch::new(), noted);
+        }
+        let turning = match reading::turning(&self.procedures, &install) {
+            Ok(turning) => turning,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
+        let ended = self.change_version(version, install, graph, noted)?;
+        if let (Some((app, format)), Outcome::Committed(_)) = (turning, &ended) {
+            self.procedures.write_in(&app, format);
+        }
+        Ok(ended)
+    }
+
+    /// Makes the change `install` says, as [`Self::change_apps`] does.
+    fn change_version(
+        &mut self,
+        version: Version,
+        install: Install,
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
         // All of an area is on the shard that has it.
         let held = graph.keys().filter(|_| !self.procedures.are_of_area());
         let Some(app) = setup::begun_by(&install, held).cloned() else {
@@ -566,7 +641,7 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(failed);
         }
         // A process that runs no apps' components runs no setup either.
-        let batch = WriteBatch::new().put(mark, group::RAN);
+        let batch = WriteBatch::new().put(mark, Mark::new(Format::FIRST).bytes());
         let _committed: Outcome = self.write(version, batch, noted)?;
         Ok(None)
     }
@@ -613,7 +688,7 @@ impl<M: Medium> KvStateOn<M> {
             None => None,
         };
         let ran = match known.map_or_else(
-            || call.run_beside(now, (&mut holding, &mut *graph), &kept),
+            || kept.run_beside(call, now, (&mut holding, &mut *graph)),
             |ran| Ok(Ok(ran)),
         )? {
             Ok(ran) => ran,
@@ -623,6 +698,7 @@ impl<M: Medium> KvStateOn<M> {
         noted(Noted::Burned(burned));
         let mut reads = call.reads();
         ran.add_reads(&mut reads);
+        let logged = ran.logged().cloned();
         let (reply, writes, asked, stopped) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&reads, &writes) {
             return Ok(Outcome::Aborted(abort));
@@ -651,7 +727,12 @@ impl<M: Medium> KvStateOn<M> {
             Interpreted::Failed(_) => &Touched::NONE,
         };
         let asks = !asked.is_empty();
-        let sets_up = call.is_setup() && matches!(reply, Interpreted::Replied(_));
+        // Up to which format an app did now what each change does once.
+        let done = match (call.duty(), &reply) {
+            (Some(Duty::Setup), Interpreted::Replied(_)) => kept.release().map(Release::writing),
+            (Some(Duty::Change), Interpreted::Replied(_)) => call.changes_to(),
+            _ => None,
+        };
         let (published, timers) = match self.procedures.ran(
             (version, self.clock.now()),
             call,
@@ -664,26 +745,19 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(app) = by_app {
             self.procedures.burned(app, burned);
         }
-        let writes = match by_app.filter(|_| sets_up) {
-            Some(app) => {
-                let mark = self.procedures.place(group::setup_of(app.as_str()));
-                writes.put(mark, group::RAN)
-            }
-            None => writes,
-        };
-        let writes = match self.said(writes, (call, &reply), (version, timers))? {
+        let done = by_app.zip(done);
+        let writes = match self.noting(writes, done, (call, &reply), (version, timers))? {
             Ok(written) => written,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
+        self.procedures.answered(call, &reply, now);
         // What it asked for is named by its version, which no later call's
         // may be; what it changed in the graph, it changed at its version.
         if asks || !writes.is_empty() || !touched.is_read_only() {
             let _committed: Outcome = self.write(version, writes, noted)?;
         }
         if let Some(app) = by_app {
-            for message in &published {
-                noted(Noted::Published(app, message));
-            }
+            tell_left(app, (&published, logged.as_ref()), noted);
         }
         Ok(Outcome::Called {
             at: Stamp::new(version, self.clock.now()),
@@ -691,15 +765,24 @@ impl<M: Medium> KvStateOn<M> {
         })
     }
 
-    /// `writes`, of `call`, which replied `reply`, and what else keys of its
-    /// area are to say of it, if it is of one: that it took a message, and
+    /// `writes`, of `call`, which replied `reply`, with what else the shard
+    /// notes among its keys: up to which format an app did now what each change
+    /// does once, if it `did`, and of one of an area that it took a message, and
     /// the timers it set at a version.
-    fn said(
+    fn noting(
         &self,
         writes: WriteBatch,
+        did: Option<(&AppName, Format)>,
         (call, reply): (&Call, &Interpreted),
         timers: (Version, Vec<Sent>),
     ) -> Result<Result<WriteBatch, Abort>, M::Error> {
+        let writes = match did {
+            Some((app, format)) => {
+                let mark = self.procedures.place(group::setup_of(app.as_str()));
+                writes.put(mark, Mark::new(format).bytes())
+            }
+            None => writes,
+        };
         let taken = match self.procedures.receipts().zip(call.delivery()) {
             Some((receipts, delivery)) => receipts.note(writes, (delivery, reply)),
             None => Ok(writes),
@@ -800,9 +883,10 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();
-        let founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
+        let mut founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
         let burned = founded.burned();
         noted(Noted::Burned(burned));
+        let logged = founded.take_logged();
         let (prepare, read) = match founded.into_part() {
             Ok(part) => part,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
@@ -817,6 +901,9 @@ impl<M: Medium> KvStateOn<M> {
         let outcome = self.prepare(version, prepare, graph)?;
         if let (Some(app), Outcome::Prepared(_)) = (app, &outcome) {
             self.procedures.burned(&app, burned);
+            if let Some(entry) = &logged {
+                noted(Noted::Logged(&app, entry));
+            }
         }
         Ok(outcome)
     }
@@ -834,6 +921,69 @@ impl<M: Medium> KvStateOn<M> {
     /// spent anything: see [`Spent`].
     pub fn usage(&self) -> impl Iterator<Item = (&AppName, Spent)> {
         self.procedures.usage()
+    }
+
+    /// Has `app` rewrite some of the values that may be in a format of
+    /// before, if any are left and it did not stop at one.
+    fn rewrite(
+        &mut self,
+        (app, version): (&AppName, Version),
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        let state = (&self.latest(), &self.locks);
+        let turn = match Turn::next(state, &self.procedures, app, graph.keys())? {
+            Ok(Some(turn)) => turn,
+            Ok(None) => return self.write(version, WriteBatch::new(), noted),
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
+        let Some(call) = turn.call() else {
+            turn.done(&mut self.procedures, 0);
+            return self.write(version, WriteBatch::new(), noted);
+        };
+        let (failed, burned) = self.have(&call, version, graph, noted)?;
+        match failed {
+            None => {
+                match turn.missed(&self.latest(), &call)? {
+                    None => turn.done(&mut self.procedures, burned),
+                    Some(stopped) => self.procedures.faltered(app, 1, stopped),
+                }
+                Ok(Outcome::Committed(version))
+            }
+            Some(Abort::Unstarted(reason)) => {
+                turn.failed(&mut self.procedures, reason);
+                self.write(version, WriteBatch::new(), noted)
+            }
+            // This may pass.
+            Some(abort) => Ok(Outcome::Aborted(abort)),
+        }
+    }
+
+    /// Has an app do what `call` says at `version`: why it did not, if it did
+    /// not, and the fuel that it burned.
+    fn have(
+        &mut self,
+        call: &Call,
+        version: Version,
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<(Option<Abort>, u64), M::Error> {
+        let call = graph
+            .keys()
+            .map_or_else(|| call.clone(), |held| self.opened(call, held).into_owned());
+        let mut burned = 0;
+        let ended = self.call(version, (&call, None), graph, &mut |note| {
+            if let Noted::Burned(fuel) = note {
+                burned = fuel;
+            }
+            noted(note);
+        })?;
+        let failed = setup::failed(ended);
+        if failed.is_none() {
+            // What the shard knows of it changes, also when it wrote nothing.
+            let _committed: Outcome = self.write(version, WriteBatch::new(), noted)?;
+        }
+        Ok((failed, burned))
     }
 
     /// The outcalls the shard awaits answers to, in the order they were
@@ -862,4 +1012,19 @@ pub(super) fn areas_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, 
         }
     }
     Ok(usage)
+}
+
+/// Tells `noted` what a call of `app` `published`, and what it leaves to be
+/// `logged`.
+fn tell_left(
+    app: &AppName,
+    (published, logged): (&[Published], Option<&LogEntry>),
+    noted: &mut impl FnMut(Noted<'_>),
+) {
+    for message in published {
+        noted(Noted::Published(app, message));
+    }
+    if let Some(entry) = logged {
+        noted(Noted::Logged(app, entry));
+    }
 }

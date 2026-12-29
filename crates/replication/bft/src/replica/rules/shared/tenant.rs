@@ -236,7 +236,7 @@ impl Tenant {
                 Self::holding(transaction.first_key()?, |own| transaction.fits(own))
             }
             Command::Script(script) => Self::holding(script.keys().next()?, |own| script.fits(own)),
-            Command::Install(install) => Self::placed(install.place()?),
+            Command::Install(_) => Self::placed(command.place()?),
             Command::Call(call) => {
                 let tenant = Self::placed(call.place()?)?;
                 let own = tenant.keys();

@@ -2,13 +2,12 @@
 
 use std::marker::PhantomData;
 
-use oleaph_data::{Key, Value};
+use oleaph_data::{Key, Path, ScopeKey, Standard, Value};
 
 use super::walk::Walk;
 use super::{Grown, Records, State};
 use crate::call::{Query, Update};
 use crate::error::Error;
-use crate::kept::path::{Path, ScopeKey, Standard};
 
 /// Values in line: added at the end, and taken from the front. The players
 /// that wait for a match, or requests to deal with in order.

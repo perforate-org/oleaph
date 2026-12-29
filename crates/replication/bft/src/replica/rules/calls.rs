@@ -153,6 +153,11 @@ fn checked(install: Install) -> Result<Install, Disallowed> {
             "the versions of an app come with their bodies",
         ));
     }
+    if matches!(install, Install::Rewriting(_)) {
+        return Err(Disallowed::new(
+            "the members have an app rewrite its data without being told",
+        ));
+    }
     Ok(install)
 }
 
@@ -169,6 +174,7 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
         Install::App { .. }
         | Install::Trial { .. }
         | Install::Switch { .. }
+        | Install::Format { .. }
         | Install::Removal(_)
         | Install::Erasure(_)
         | Install::Config { .. }

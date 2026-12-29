@@ -2,14 +2,15 @@
 //! interpreter serves every test of the process.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use oleaph_consensus::NodeId;
+use oleaph_data::{BadFormats, Formats, marked, unmarked};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    AppName, Body, Call, Calling, Command, Deadline, Digest, End, Install, Interpret, Interpreted,
-    KvState, Language, Library, Message, Outcall, Published, Readiness, Recipient, Request, Said,
-    SpaceId, Span, WriteBatch,
+    AppName, Body, Call, Calling, Command, Deadline, Digest, Duty, End, Install, Interpret,
+    Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Message, Outcall, Published,
+    Readiness, Recipient, Request, Said, Scribe, SpaceId, Span, WriteBatch,
 };
 
 use crate::committee::{Domain, Vouchers};
@@ -33,13 +34,40 @@ use crate::view::Time;
 /// request to the web, and each has `note` take the answer, which writes
 /// its last argument. `hear` burns its first argument and replies `heard`,
 /// and `post` publishes as many messages as its argument says, each its
-/// number, on the channel `room`. Told `far`, `hear` sets a timer instead,
+/// number, on the channel `room`, and prints how many. Told `far`, `hear` sets a timer instead,
 /// whose handler may touch what starts with `said`. `adds` burns its first
 /// argument and makes the value of each key its others name one longer.
 struct Shop;
 
 /// The bodies the interpreter was to make ready.
 static PREPARED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Keeps what the replicas of this process log.
+#[derive(Debug)]
+struct Notebook;
+
+/// What they logged: the shard, and the lines.
+static LOGGED: Mutex<Vec<(u64, Vec<String>)>> = Mutex::new(Vec::new());
+
+impl Scribe for Notebook {
+    fn log(&self, _space: SpaceId, app: &AppName, entry: LogEntry) {
+        assert_eq!(app, &shop());
+        LOGGED.lock().unwrap().push((entry.shard(), said(&entry)));
+    }
+}
+
+/// The lines of `entry`.
+pub(crate) fn said(entry: &LogEntry) -> Vec<String> {
+    let lines = entry.lines().iter();
+    lines.map(|line| line.text().to_owned()).collect()
+}
+
+/// How often the shard `shard` logged `line` alone so far, by any replica.
+pub(crate) fn logged(shard: u64, line: &str) -> usize {
+    let logged = LOGGED.lock().unwrap();
+    let is_it = |(on, said): &&(u64, Vec<String>)| *on == shard && *said == [line];
+    logged.iter().filter(is_it).count()
+}
 
 /// The first key each run of `adds` was to add to.
 static RUNS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
@@ -57,7 +85,9 @@ pub(crate) fn prepared(body: &[u8]) -> bool {
 
 /// Has this process run the app from now on.
 pub(crate) fn interpreting() {
+    static NOTEBOOK: LazyLock<Arc<dyn Scribe>> = LazyLock::new(|| Arc::new(Notebook));
     let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
+    let _kept = oleaph_storage::log_with(Arc::downgrade(&NOTEBOOK));
 }
 
 /// The key that the app `call` calls keeps `key` under.
@@ -71,7 +101,10 @@ fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         return Interpreted::Failed(b"nothing to add".to_vec());
     };
     RUNS.lock().unwrap().extend(keys.first().cloned());
-    session.burn(String::from_utf8_lossy(burns).parse().unwrap_or(0));
+    session.ran(
+        String::from_utf8_lossy(burns).parse().unwrap_or(0),
+        Lines::NONE,
+    );
     let mut reply = String::new();
     for key in keys {
         let key = own(call, key);
@@ -118,7 +151,7 @@ impl Interpret for Shop {
                 Recipient::Web(Request::new(method, "https://example.com/", 100))
             }
             Some(b"tells") => {
-                session.burn(text.parse().unwrap_or(0));
+                session.ran(text.parse().unwrap_or(0), Lines::NONE);
                 session.write(WriteBatch::new().put(own(call, b"n"), b"1".to_vec()));
                 return Interpreted::Replied(format!("{:?}", call.caller()).into_bytes());
             }
@@ -129,6 +162,9 @@ impl Interpret for Shop {
                 return Interpreted::Replied(vec![b'.'; kibibytes << 10]);
             }
             Some(b"post") => {
+                let mut lines = Lines::NONE;
+                lines.push(Level::Info, &format!("posting {text}"));
+                session.ran(0, lines);
                 for number in 0..text.parse().unwrap_or(0_u32) {
                     let said = Said::Text(number.to_string().into());
                     session.publish(Published::new("room", said));
@@ -148,7 +184,7 @@ impl Interpret for Shop {
                 return Interpreted::Replied(Vec::new());
             }
             Some(b"hear") => {
-                session.burn(text.parse().unwrap_or(0));
+                session.ran(text.parse().unwrap_or(0), Lines::NONE);
                 return Interpreted::Replied(b"heard".to_vec());
             }
             _ => {
@@ -165,6 +201,40 @@ impl Interpret for Shop {
         let outcall = Outcall::to(to, b"note").with_context(b"ctx".to_vec());
         session.call_out(outcall.with_prefixes(prefixes));
         Interpreted::Replied(Vec::new())
+    }
+
+    /// The body `asks anew` says that its values under `m` changed once.
+    fn formats(&self, body: Body<'_>) -> Result<Formats, String> {
+        let says = match body.bytes() {
+            ANEW => "map 6d 1 2",
+            _ => "",
+        };
+        says.parse().map_err(|bad: BadFormats| bad.to_string())
+    }
+
+    /// Puts the values that it is given in the format it writes, as they are.
+    fn own(
+        &self,
+        duty: Duty,
+        body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Option<Interpreted> {
+        if duty != Duty::Rewriting {
+            return None;
+        }
+        let values = call.args().iter().skip(1).step_by(2);
+        let keys = call.args().iter().step_by(2);
+        let area = call.area()?;
+        let batch = keys
+            .map(|key| [area.as_slice(), key].concat())
+            .zip(values)
+            .fold(WriteBatch::new(), |batch, (key, value)| {
+                let (_, value) = unmarked(value).unwrap();
+                batch.put(key, marked(body.writing(), value.to_vec()))
+            });
+        session.write(batch);
+        Some(Interpreted::Replied(Vec::new()))
     }
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
@@ -192,6 +262,9 @@ pub(crate) fn called(procedure: &str, arg: &str) -> Command {
     let procedure = procedure.as_bytes().to_vec();
     Command::Call(Call::app(shop(), procedure, Vec::new(), args))
 }
+
+/// The body of a version of the app whose data changed its format.
+pub(crate) const ANEW: &[u8] = b"asks anew";
 
 /// Installs the app.
 pub(crate) fn install() -> Command {

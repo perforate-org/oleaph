@@ -300,6 +300,40 @@ fn bodies_survive_their_encoding_and_give_the_process_what_it_runs() {
 }
 
 #[test]
+fn a_body_survives_its_encoding_with_every_space_whose_app_it_is() {
+    let mut bodies = Bodies::new();
+    let _whole = bodies.read(whole(b"of all"), NOW).unwrap();
+    let digest = Digest::component(b"of all");
+    let areas = [b"a", b"b"].map(Prefix::new);
+    for area in [None, Some(&areas[0]), Some(&areas[1])] {
+        bodies.clear_but(area, &[digest]);
+    }
+    let (listing, chunks) = cut(&bodies);
+    let mut back = decoded(&listing, &chunks).unwrap();
+    assert_eq!(back, bodies);
+    for area in [None, Some(&areas[0])] {
+        back.clear_but(area, &[]);
+        assert!(back.kept.contains_key(&digest), "the last space has it yet");
+    }
+    back.clear_but(Some(&areas[1]), &[]);
+    assert!(back.kept.is_empty());
+}
+
+#[test]
+fn an_install_weighs_what_the_body_it_puts_together_does() {
+    let bodies = holding(&[b"ab", b"cde"]);
+    let weight = |command: Command| match command {
+        Command::Install(install) => bodies.weigh(&install),
+        other @ (Command::Tick | _) => panic!("{other:?} installs nothing"),
+    };
+    assert_eq!(weight(whole(b"abcd")), Ok(4));
+    assert_eq!(weight(assembly(&[b"ab", b"cde", b"ab"])), Ok(7));
+    assert_eq!(weight(preparation(&[b"cde"])), Ok(3));
+    assert_eq!(weight(part(b"ab")), Ok(0), "it puts none together");
+    assert!(weight(assembly(&[b"ab", b"lacked"])).is_err());
+}
+
+#[test]
 fn bodies_read_only_in_the_order_of_their_digests() {
     let (own, mut chunks) = cut(&holding(&[b"a", b"b"]));
     chunks.reverse();
