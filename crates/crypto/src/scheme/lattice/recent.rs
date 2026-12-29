@@ -15,8 +15,13 @@ use std::sync::Arc;
 /// 3,600 of ML-DSA-65. It is taken only as so many are used.
 const ROOM: usize = 134_217_728;
 
-/// What names a key: the hash of its encoding.
-type Name = [u8; 32];
+/// What names a key: the hash of its encoding, which is kilobytes long.
+pub(crate) type Name = [u8; 32];
+
+/// What names the key encoded as `encoded`.
+pub(super) fn name(encoded: &[u8]) -> Name {
+    *blake3::hash(encoded).as_bytes()
+}
 
 /// Whether a key was used since its turn to go last came.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,17 +32,19 @@ enum Since {
 
 struct Held<K> {
     key: Arc<K>,
+    name: Name,
     since: Since,
 }
 
-/// Expanded keys, by name. When there is no room for another, the one that
+/// Expanded keys, by their encodings: two differ in the first few bytes,
+/// which are random, so one is found sooner than it is hashed. When there is no room for another, the one that
 /// came first goes, but one used since then is passed over once, as if it
 /// came just now (CLOCK): about what letting the least lately used go does,
 /// while using one only marks it.
 pub(crate) struct Recent<K> {
-    held: BTreeMap<Name, Held<K>>,
-    /// The names of those in `held`, the next to go first.
-    turns: VecDeque<Name>,
+    held: BTreeMap<Arc<[u8]>, Held<K>>,
+    /// The encodings of those in `held`, the next to go first.
+    turns: VecDeque<Arc<[u8]>>,
     /// How many are held at most.
     most: usize,
 }
@@ -60,28 +67,37 @@ impl<K> Recent<K> {
         }
     }
 
-    /// The key called `name`, if it is held.
-    pub(super) fn get(&mut self, name: &Name) -> Option<Arc<K>> {
-        let held = self.held.get_mut(name)?;
+    /// What names the key encoded as `encoded`, if it is held.
+    pub(super) fn name(&self, encoded: &[u8]) -> Option<Name> {
+        self.held.get(encoded).map(|held| held.name)
+    }
+
+    /// The key encoded as `encoded`, if it is held.
+    pub(super) fn get(&mut self, encoded: &[u8]) -> Option<Arc<K>> {
+        let held = self.held.get_mut(encoded)?;
         held.since = Since::Used;
         Some(Arc::clone(&held.key))
     }
 
-    /// Keeps `key`, called `name`, and returns the key that is held no
+    /// Keeps `key`, encoded as `encoded`, and returns the key that is held no
     /// longer in its place, for the caller to drop once others may go on.
-    pub(super) fn keep(&mut self, name: Name, key: Arc<K>) -> Option<Arc<K>> {
+    pub(super) fn keep(&mut self, encoded: &[u8], key: Arc<K>) -> Option<Arc<K>> {
         let gone = if self.turns.len() < self.most {
             None
         } else {
             self.let_go()
         };
-        match self.held.entry(name) {
+        let encoded: Arc<[u8]> = encoded.into();
+        match self.held.entry(Arc::clone(&encoded)) {
             // Another thread expanded it meanwhile.
             Entry::Occupied(_) => {}
             Entry::Vacant(place) => {
-                let since = Since::Unused;
-                let _new = place.insert(Held { key, since });
-                self.turns.push_back(name);
+                let _new = place.insert(Held {
+                    key,
+                    name: name(&encoded),
+                    since: Since::Unused,
+                });
+                self.turns.push_back(encoded);
             }
         }
         gone
@@ -92,13 +108,13 @@ impl<K> Recent<K> {
         // Each that is passed over is unused from then on, so after as many
         // the first one's turn comes again, and it goes.
         for _ in 0..=self.turns.len() {
-            let name = self.turns.pop_front()?;
-            match self.held.get_mut(&name) {
+            let encoded = self.turns.pop_front()?;
+            match self.held.get_mut(&encoded) {
                 Some(held) if held.since == Since::Used => {
                     held.since = Since::Unused;
-                    self.turns.push_back(name);
+                    self.turns.push_back(encoded);
                 }
-                Some(_) | None => return self.held.remove(&name).map(|held| held.key),
+                Some(_) | None => return self.held.remove(&encoded).map(|held| held.key),
             }
         }
         None
@@ -109,21 +125,22 @@ impl<K> Recent<K> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{ROOM, Recent};
+    use super::{ROOM, Recent, name};
 
     /// The names of the keys `recent` holds, each of one letter.
     fn names(recent: &Recent<u8>) -> String {
         let held = recent.held.iter();
         assert_eq!(recent.turns.len(), recent.held.len(), "a turn each");
-        held.map(|(name, held)| {
-            assert_eq!(name, &[*held.key; 32], "its own key");
+        held.map(|(encoded, held)| {
+            assert_eq!(**encoded, [*held.key; 32], "its own key");
+            assert_eq!(recent.name(encoded), Some(name(encoded)));
             char::from(*held.key)
         })
         .collect()
     }
 
-    fn keep(recent: &mut Recent<u8>, name: u8) -> Option<char> {
-        let gone = recent.keep([name; 32], Arc::new(name));
+    fn keep(recent: &mut Recent<u8>, letter: u8) -> Option<char> {
+        let gone = recent.keep(&[letter; 32], Arc::new(letter));
         gone.map(|key| char::from(*key))
     }
 
@@ -131,8 +148,9 @@ mod tests {
     fn the_first_to_come_goes_unless_it_was_used() {
         let mut recent = Recent::of(3);
         assert!(recent.get(&[b'a'; 32]).is_none(), "none yet");
-        for name in *b"abc" {
-            assert_eq!(keep(&mut recent, name), None, "there is room");
+        assert!(recent.name(&[b'a'; 32]).is_none(), "nor a name");
+        for letter in *b"abc" {
+            assert_eq!(keep(&mut recent, letter), None, "there is room");
         }
         assert_eq!(names(&recent), "abc");
         assert_eq!(recent.get(&[b'a'; 32]).as_deref(), Some(&b'a'));
@@ -146,11 +164,11 @@ mod tests {
     #[test]
     fn one_goes_even_if_all_were_used() {
         let mut recent = Recent::of(3);
-        for name in *b"abc" {
-            assert_eq!(keep(&mut recent, name), None);
+        for letter in *b"abc" {
+            assert_eq!(keep(&mut recent, letter), None);
         }
-        for name in *b"cab" {
-            assert!(recent.get(&[name; 32]).is_some(), "held");
+        for letter in *b"cab" {
+            assert!(recent.get(&[letter; 32]).is_some(), "held");
         }
         assert_eq!(keep(&mut recent, b'd'), Some('a'));
         assert_eq!(names(&recent), "bcd");
@@ -159,8 +177,8 @@ mod tests {
     #[test]
     fn a_key_kept_twice_is_held_once() {
         let mut recent = Recent::of(3);
-        for name in *b"aab" {
-            assert_eq!(keep(&mut recent, name), None);
+        for letter in *b"aab" {
+            assert_eq!(keep(&mut recent, letter), None);
         }
         assert_eq!(names(&recent), "ab");
     }
