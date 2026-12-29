@@ -124,7 +124,7 @@ impl Tally {
             | Reply::Failed(_)
             | Reply::Status(_)
             | Reply::Face(..)
-            | Reply::Editions(_)
+            | Reply::Editions(..)
             | Reply::Rollout(_)
             | Reply::Readiness(_)
             | Reply::Rehearsed(_)

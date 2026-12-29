@@ -14,7 +14,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_cohort::{Cohort, Person, Share};
 
 use super::AppName;
-use crate::command::body::Digest;
+use crate::command::body::{Digest, Release, Writing};
 
 /// The bytes of a version's digest that name it.
 const NAMING: usize = 6;
@@ -209,6 +209,26 @@ impl Debut {
     }
 }
 
+/// How far an app that is installed came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "an app takes calls or it does not yet"
+)]
+pub enum Start {
+    /// It is set up, and takes calls.
+    Running,
+    /// Its setup has yet to run on the shard that holds its first key, and it
+    /// takes no call before: as the install of this number, which tells it
+    /// from those before and after.
+    Starting(u64),
+}
+
+/// The tag of [`Start::Running`].
+const RUNNING: u8 = 0;
+/// The tag of [`Start::Starting`].
+const STARTING: u8 = 1;
+
 /// What an app keeps a version for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -272,8 +292,12 @@ impl Candidate {
 /// Beside the one it runs, some people may get another, the
 /// [`Candidate`], which the app then runs too. It is none of the others, so
 /// that no number of versions to try pushes it out.
+///
+/// With them goes the format that whichever runs writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editions {
+    start: Start,
+    writing: Writing,
     live: Digest,
     candidate: Option<Candidate>,
     before: Vec<Digest>,
@@ -294,11 +318,37 @@ impl Editions {
     #[must_use]
     pub const fn new(live: Digest) -> Self {
         Self {
+            start: Start::Running,
+            writing: Writing::FIRST,
             live,
             candidate: None,
             before: Vec::new(),
             tried: Vec::new(),
         }
+    }
+
+    /// The same of the app once it came as far as `start`.
+    #[must_use]
+    pub fn at(self, start: Start) -> Self {
+        Self { start, ..self }
+    }
+
+    /// How far the app came.
+    #[must_use]
+    pub const fn start(&self) -> Start {
+        self.start
+    }
+
+    /// The same, which write their data as `writing` says.
+    #[must_use]
+    pub fn writes(self, writing: Writing) -> Self {
+        Self { writing, ..self }
+    }
+
+    /// The format that the app writes its data in, and since when.
+    #[must_use]
+    pub const fn writing(&self) -> Writing {
+        self.writing
     }
 
     /// The version the app runs, for all but those who get the
@@ -321,18 +371,32 @@ impl Editions {
         std::iter::once(self.live).chain(candidate)
     }
 
-    /// The one that a call runs which names `edition`, if it is kept. One
-    /// that names none runs what whoever `person` tells gets.
-    pub fn called(
+    /// What a call runs which names `edition`, if that is kept. One that
+    /// names none runs what whoever `person` tells gets.
+    pub fn release(
         &self,
         edition: Option<Edition>,
         person: impl FnOnce() -> Person,
-    ) -> Option<Digest> {
-        if edition.is_some() {
-            return self.shown(edition);
-        }
-        let candidate = self.candidate.filter(|had| had.cohort.holds(person()));
-        Some(candidate.map_or(self.live, |had| had.digest))
+    ) -> Option<Release> {
+        let digest = if edition.is_some() {
+            self.shown(edition)?
+        } else {
+            let candidate = self.candidate.filter(|had| had.cohort.holds(person()));
+            candidate.map_or(self.live, |had| had.digest)
+        };
+        Some(self.releasing(digest))
+    }
+
+    /// Whether the app's calls run `release`.
+    #[must_use]
+    pub fn runs(&self, release: Release) -> bool {
+        self.running().any(|run| self.releasing(run) == release)
+    }
+
+    /// The version of `digest` as the app's calls run it.
+    #[must_use]
+    pub const fn releasing(&self, digest: Digest) -> Release {
+        Release::new(digest, self.writing.format())
     }
 
     /// Those it ran before, the last first.
@@ -401,6 +465,7 @@ impl Editions {
         self.drop_kept(candidate.digest());
         let _stopped = self.stop();
         self.candidate = Some(candidate);
+        self.writing = self.writing.stamped();
         true
     }
 
@@ -418,6 +483,7 @@ impl Editions {
                 candidate.digest,
                 candidate.cohort.widened(share),
             ));
+            self.writing = self.writing.stamped();
         }
         true
     }
@@ -429,6 +495,7 @@ impl Editions {
             return false;
         };
         self.try_first(candidate.digest());
+        self.writing = self.writing.stamped();
         true
     }
 
@@ -446,6 +513,7 @@ impl Editions {
             tried.append(&mut self.tried);
             self.tried = tried;
             self.tried.truncate(Self::TRIED);
+            self.writing = self.writing.stamped();
             return true;
         }
         self.run(digest);
@@ -460,6 +528,7 @@ impl Editions {
         if self.live == digest {
             return;
         }
+        self.writing = self.writing.stamped();
         let left = std::mem::replace(&mut self.live, digest);
         self.before.insert(0, left);
         self.before.truncate(Self::BEFORE);
@@ -474,10 +543,19 @@ impl Editions {
         }
     }
 
-    /// Appends `digest | count u8 | digest* | count u8 | digest*`: the one
-    /// it runs, those before and those tried, then `0`, or `1` and the
-    /// candidate's digest and [`Cohort`].
+    /// Appends `0`, or `1 | number u64` of an app that is starting, what
+    /// [`Writing::encode`] writes, and `digest | count u8 | digest* |
+    /// count u8 | digest*`: the one it runs, those before and those tried.
+    /// Last comes `0`, or `1` and the candidate's digest and [`Cohort`].
     pub fn encode(&self, out: &mut Vec<u8>) {
+        match self.start {
+            Start::Running => out.push(RUNNING),
+            Start::Starting(number) => {
+                out.push(STARTING);
+                out.extend_from_slice(&number.to_le_bytes());
+            }
+        }
+        self.writing.encode(out);
         self.live.encode(out);
         for kept in [&self.before, &self.tried] {
             // Each is a handful at most.
@@ -502,7 +580,14 @@ impl Editions {
     ///
     /// When it does not decode, or names more than are kept or one twice.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut editions = Self::new(Digest::decode(reader)?);
+        let start = match reader.read::<u8>()? {
+            RUNNING => Start::Running,
+            STARTING => Start::Starting(reader.read()?),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        let writing = Writing::decode(reader)?;
+        let live = Self::new(Digest::decode(reader)?);
+        let mut editions = live.at(start).writes(writing);
         for _ in 0..few(reader, Self::BEFORE)? {
             let digest = editions.another(reader)?;
             editions.before.push(digest);
@@ -559,8 +644,10 @@ mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Candidate, Cohort, Debut, Edition, Editions, Person, Share, Shown};
-    use crate::command::body::Digest;
+    use super::{
+        Candidate, Cohort, Debut, Edition, Editions, Person, Share, Shown, Start, Writing,
+    };
+    use crate::command::body::{Digest, Release};
 
     fn digest(byte: u8) -> Digest {
         Digest::component(&[byte])
@@ -568,11 +655,18 @@ mod tests {
 
     fn of(live: u8, before: &[u8], tried: &[u8]) -> Editions {
         Editions {
+            start: Start::Running,
             live: digest(live),
             candidate: None,
             before: before.iter().copied().map(digest).collect(),
             tried: tried.iter().copied().map(digest).collect(),
+            writing: Writing::FIRST,
         }
+    }
+
+    /// The same versions, whatever changed before they were so.
+    fn versions(editions: &Editions) -> Editions {
+        editions.clone().writes(Writing::FIRST)
     }
 
     fn installed(versions: &[u8]) -> Editions {
@@ -588,10 +682,17 @@ mod tests {
     //# ran before it, and the last three that were tried.
     #[test]
     fn those_it_ran_last_are_kept() {
-        assert_eq!(installed(&[1]), of(1, &[], &[]));
-        assert_eq!(installed(&[1, 2, 3, 4, 5]), of(5, &[4, 3, 2], &[]));
-        assert_eq!(installed(&[1, 1]), of(1, &[], &[]), "it ran already");
-        assert_eq!(installed(&[1, 2, 3, 1]), of(1, &[3, 2], &[]));
+        assert_eq!(versions(&installed(&[1])), of(1, &[], &[]));
+        assert_eq!(
+            versions(&installed(&[1, 2, 3, 4, 5])),
+            of(5, &[4, 3, 2], &[])
+        );
+        assert_eq!(
+            versions(&installed(&[1, 1])),
+            of(1, &[], &[]),
+            "it ran already"
+        );
+        assert_eq!(versions(&installed(&[1, 2, 3, 1])), of(1, &[3, 2], &[]));
     }
 
     #[test]
@@ -619,27 +720,27 @@ mod tests {
         for tried in [3, 4, 5, 6, 1, 2, 6] {
             editions.take(digest(tried), Debut::Trial);
         }
-        assert_eq!(editions, of(2, &[1], &[6, 5, 4]));
+        assert_eq!(versions(&editions), of(2, &[1], &[6, 5, 4]));
         assert!(editions.switch(digest(5)));
-        assert_eq!(editions, of(5, &[2, 1], &[6, 4]));
+        assert_eq!(versions(&editions), of(5, &[2, 1], &[6, 4]));
         assert!(!editions.switch(digest(3)), "it is kept no more");
         assert!(editions.switch(digest(5)), "it runs already");
-        assert_eq!(editions, of(5, &[2, 1], &[6, 4]));
+        assert_eq!(versions(&editions), of(5, &[2, 1], &[6, 4]));
         editions.take(digest(4), Debut::Live);
-        assert_eq!(editions, of(4, &[5, 2, 1], &[6]));
+        assert_eq!(versions(&editions), of(4, &[5, 2, 1], &[6]));
     }
 
     #[test]
     fn going_back_goes_on_to_older_ones() {
         let mut editions = installed(&[1, 2, 3, 4]);
         assert!(editions.switch(digest(3)));
-        assert_eq!(editions, of(3, &[2, 1], &[4]));
+        assert_eq!(versions(&editions), of(3, &[2, 1], &[4]));
         assert!(editions.switch(digest(1)), "past the one before");
-        assert_eq!(editions, of(1, &[], &[3, 2, 4]));
+        assert_eq!(versions(&editions), of(1, &[], &[3, 2, 4]));
         editions.take(digest(5), Debut::Live);
-        assert_eq!(editions, of(5, &[1], &[3, 2, 4]));
+        assert_eq!(versions(&editions), of(5, &[1], &[3, 2, 4]));
         assert!(editions.switch(digest(1)));
-        assert_eq!(editions, of(1, &[], &[5, 3, 2]));
+        assert_eq!(versions(&editions), of(1, &[], &[5, 3, 2]));
     }
 
     #[test]
@@ -684,6 +785,21 @@ mod tests {
     }
 
     #[test]
+    fn an_app_starts_as_one_install_until_it_is_set_up() {
+        let starting = Editions::new(digest(1)).at(Start::Starting(7));
+        assert_eq!(starting.start(), Start::Starting(7));
+        assert_ne!(starting, Editions::new(digest(1)).at(Start::Starting(8)));
+        let mut encoded = Vec::new();
+        starting.encode(&mut encoded);
+        let decoded = Editions::decode(&mut Reader::new(&encoded));
+        assert_eq!(decoded.as_ref(), Ok(&starting));
+        assert_eq!(starting.at(Start::Running), of(1, &[], &[]));
+        assert_eq!(of(1, &[], &[]).start(), Start::Running);
+        encoded[0] = 2;
+        assert!(Editions::decode(&mut Reader::new(&encoded)).is_err());
+    }
+
+    #[test]
     fn more_than_are_kept_and_one_twice_do_not_decode() {
         let read = |editions: &Editions| {
             let mut encoded = Vec::new();
@@ -721,7 +837,7 @@ mod tests {
         assert!(!editions.stop());
         let first = candidate(3, 9, "5%");
         assert!(editions.begin(first));
-        assert_eq!(editions, widening(of(2, &[1], &[4, 5]), first));
+        assert_eq!(versions(&editions), widening(of(2, &[1], &[4, 5]), first));
         assert!(editions.running().eq([digest(2), digest(3)]));
         assert_eq!(editions.named(Edition::of(digest(3))), Some(digest(3)));
         assert_eq!(editions.live(), digest(2));
@@ -730,7 +846,7 @@ mod tests {
         assert!(editions.widen("50%".parse().unwrap()));
         assert_eq!(editions.candidate(), Some(candidate(3, 9, "50%")));
         assert!(editions.widen(Share::EVERYBODY));
-        assert_eq!(editions, of(3, &[2, 1], &[4, 5]));
+        assert_eq!(versions(&editions), of(3, &[2, 1], &[4, 5]));
         assert!(editions.running().eq([digest(3)]));
     }
 
@@ -741,14 +857,17 @@ mod tests {
         assert_eq!(editions.candidate(), None);
         assert!(editions.begin(candidate(3, 1, "5%")));
         assert!(editions.stop());
-        assert_eq!(editions, of(2, &[1], &[3, 4, 5]));
+        assert_eq!(versions(&editions), of(2, &[1], &[3, 4, 5]));
         assert!(editions.begin(candidate(4, 2, "5%")));
         let next = candidate(7, 3, "5%");
         assert!(editions.begin(next), "in its place");
-        assert_eq!(editions, widening(of(2, &[1], &[4, 3, 5]), next));
+        assert_eq!(versions(&editions), widening(of(2, &[1], &[4, 3, 5]), next));
         let again = candidate(7, 4, "1%");
         assert!(editions.begin(again), "with other people");
-        assert_eq!(editions, widening(of(2, &[1], &[4, 3, 5]), again));
+        assert_eq!(
+            versions(&editions),
+            widening(of(2, &[1], &[4, 3, 5]), again)
+        );
     }
 
     #[test]
@@ -756,24 +875,24 @@ mod tests {
         let with = |live| widening(live, candidate(7, 1, "5%"));
         let mut tried = with(of(2, &[1], &[3, 4, 5]));
         tried.take(digest(7), Debut::Trial);
-        assert_eq!(tried, with(of(2, &[1], &[3, 4, 5])));
+        assert_eq!(versions(&tried), with(of(2, &[1], &[3, 4, 5])));
         tried.take(digest(6), Debut::Trial);
-        assert_eq!(tried, with(of(2, &[1], &[6, 3, 4])));
+        assert_eq!(versions(&tried), with(of(2, &[1], &[6, 3, 4])));
 
         let mut newer = with(of(2, &[1], &[]));
         newer.take(digest(3), Debut::Live);
-        assert_eq!(newer, of(3, &[2, 1], &[7]));
+        assert_eq!(versions(&newer), of(3, &[2, 1], &[7]));
         let mut back = with(of(2, &[1], &[]));
         assert!(!back.switch(digest(9)), "it is not kept");
-        assert_eq!(back, with(of(2, &[1], &[])));
+        assert_eq!(versions(&back), with(of(2, &[1], &[])));
         assert!(back.switch(digest(1)));
-        assert_eq!(back, of(1, &[], &[2, 7]));
+        assert_eq!(versions(&back), of(1, &[], &[2, 7]));
         let mut same = with(of(2, &[1], &[]));
         assert!(same.switch(digest(2)));
-        assert_eq!(same, of(2, &[1], &[7]));
+        assert_eq!(versions(&same), of(2, &[1], &[7]));
         let mut through = with(of(2, &[1], &[3, 4, 5]));
         assert!(through.switch(digest(7)));
-        assert_eq!(through, of(7, &[2, 1], &[3, 4, 5]));
+        assert_eq!(versions(&through), of(7, &[2, 1], &[3, 4, 5]));
     }
 
     #[test]
@@ -785,13 +904,24 @@ mod tests {
             asked.set(asked.get() + 1);
             person
         };
-        assert_eq!(alone.called(None, telling), Some(digest(1)));
+        assert_eq!(
+            alone.release(None, telling).map(Release::digest),
+            Some(digest(1))
+        );
         assert_eq!(asked.get(), 0, "there is nothing to choose");
         let of_all = |share| widening(of(1, &[], &[]), candidate(2, 1, share));
-        assert_eq!(of_all("100%").called(None, || person), Some(digest(2)));
-        assert_eq!(of_all("0%").called(None, || person), Some(digest(1)));
         assert_eq!(
-            of_all("100%").called(Some(Edition::of(digest(1))), || person),
+            of_all("100%").release(None, || person).map(Release::digest),
+            Some(digest(2))
+        );
+        assert_eq!(
+            of_all("0%").release(None, || person).map(Release::digest),
+            Some(digest(1))
+        );
+        assert_eq!(
+            of_all("100%")
+                .release(Some(Edition::of(digest(1))), || person)
+                .map(Release::digest),
             Some(digest(1)),
             "it names one"
         );

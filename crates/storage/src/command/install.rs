@@ -17,9 +17,11 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::body::Digest;
 use crate::error::{Error, Result};
+use crate::span::{End, Span, Spans};
 
 mod allowance;
 mod bodies;
+mod config;
 mod curb;
 mod destinations;
 mod editions;
@@ -33,9 +35,10 @@ mod steer;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
+pub use config::{BadConfig, Config};
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
-pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown};
+pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
 pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
@@ -95,6 +98,14 @@ impl AppName {
     #[must_use]
     pub fn area(&self) -> Vec<u8> {
         [AREA, self.0.as_bytes(), b"/"].concat()
+    }
+
+    /// The keys of the app's [area](AppName::area).
+    #[must_use]
+    pub fn keys(&self) -> Spans {
+        let area = self.area();
+        let end = End::past_prefix(&area);
+        Span::new(area, end).map_or(Spans::EMPTY, Spans::from)
     }
 
     /// What follows the app's [area](AppName::area) in `key`, if it lies
@@ -407,6 +418,13 @@ pub enum Install {
         /// What it may reach.
         grants: Grants,
     },
+    /// What the setup of the app is told from now on.
+    Config {
+        /// The app.
+        app: AppName,
+        /// What it is told.
+        config: Config,
+    },
     /// What curbs the app from now on, for what it spent beyond what its
     /// space lets it.
     Curb {
@@ -481,6 +499,21 @@ pub enum Install {
         /// The digest of its body.
         digest: Digest,
     },
+    /// Some values of the app that are not in the format it writes now are
+    /// written in that one, as the app's own code does it, a few for each
+    /// command that says so: a shard with none left takes no notice.
+    Rewriting(AppName),
+    /// The app, which is installed, writes from now on the newest format that
+    /// both the version it runs and the one of this digest, which it keeps,
+    /// can write. It is for a Byzantine fault tolerant shard, whose controller
+    /// says it once every shard of the space runs the version, as the meta
+    /// shard's records do elsewhere ([`Install::Versions`]).
+    Format {
+        /// Its name.
+        app: AppName,
+        /// The digest of a version: the one that runs, or one to go back to.
+        with: Digest,
+    },
     /// What becomes of a version of the app that some people get before
     /// everybody does, in a Byzantine fault tolerant shard. Any other goes by
     /// the meta shard's record, and takes no notice.
@@ -532,13 +565,25 @@ const TRIAL: u8 = 17;
 const SWITCH: u8 = 18;
 /// The tag of [`Install::Erasure`].
 const ERASURE: u8 = 19;
+/// The tag of [`Install::Config`].
+const CONFIG: u8 = 20;
+/// The tag of [`Install::Rewriting`].
+const REWRITING: u8 = 21;
+/// The tag of [`Install::Format`].
+const FORMAT: u8 = 22;
 /// The tag of [`Install::Steer`].
-const STEER: u8 = 20;
+const STEER: u8 = 23;
 
 /// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
     out.push(tag);
     app.encode(out)
+}
+
+/// Appends `tag | name | body` for a version of `app` with its `body`.
+fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
+    put_app(out, tag, app)?;
+    put_bytes(out, body).map_err(Error::too_large)
 }
 
 impl Install {
@@ -556,24 +601,21 @@ impl Install {
     /// bodies of requests and responses may be, `15 | name | versions` for
     /// an app whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
-    /// to try, `18 | name | digest` for one to switch to, or `20 | name | steer`
-    /// for one on its way to everybody, the name and the body length prefixed.
+    /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
+    /// that goes with all its keys, `20 | name | config` for what a setup
+    /// is told, `21 | name` for one whose values are to be in the format
+    /// it writes now, `22 | name | digest` for one that writes what that
+    /// version knows, or `23 | name | steer` for one on its way to everybody,
+    /// the name, the body and the config length prefixed.
     ///
     /// # Errors
     ///
     /// [`Error::BatchTooLarge`] when the body is too long to prefix.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
-            Self::App { app, body } => {
-                put_app(out, APP, app)?;
-                put_bytes(out, body).map_err(Error::too_large)?;
-            }
-            Self::Removal(app) => {
-                put_app(out, REMOVAL, app)?;
-            }
-            Self::Erasure(app) => {
-                put_app(out, ERASURE, app)?;
-            }
+            Self::App { app, body } => put_body(out, APP, (app, body))?,
+            Self::Removal(app) => put_app(out, REMOVAL, app)?,
+            Self::Erasure(app) => put_app(out, ERASURE, app)?,
             Self::Writers(writers) => {
                 out.push(WRITERS);
                 writers.encode(out);
@@ -605,6 +647,11 @@ impl Install {
             Self::Grants { app, grants } => {
                 put_app(out, GRANTS, app)?;
                 grants.encode(out)?;
+            }
+            Self::Config { app, config } => {
+                out.push(CONFIG);
+                app.encode(out)?;
+                config.encode(out)?;
             }
             Self::Curb { app, curb } => {
                 put_app(out, CURB, app)?;
@@ -639,10 +686,7 @@ impl Install {
                 put_app(out, VERSIONS, app)?;
                 editions.encode(out);
             }
-            Self::Trial { app, body } => {
-                put_app(out, TRIAL, app)?;
-                put_bytes(out, body).map_err(Error::too_large)?;
-            }
+            Self::Trial { app, body } => put_body(out, TRIAL, (app, body))?,
             Self::Switch { app, digest } => {
                 put_app(out, SWITCH, app)?;
                 digest.encode(out);
@@ -650,6 +694,12 @@ impl Install {
             Self::Steer { app, steer } => {
                 put_app(out, STEER, app)?;
                 steer.encode(out);
+            }
+            Self::Rewriting(app) => put_app(out, REWRITING, app)?,
+            Self::Format { app, with } => {
+                out.push(FORMAT);
+                app.encode(out)?;
+                with.encode(out);
             }
         }
         Ok(())
@@ -678,6 +728,10 @@ impl Install {
             GRANTS => Ok(Self::Grants {
                 app: AppName::decode(reader)?,
                 grants: Grants::decode(reader)?,
+            }),
+            CONFIG => Ok(Self::Config {
+                app: AppName::decode(reader)?,
+                config: Config::decode(reader)?,
             }),
             CURB => Ok(Self::Curb {
                 app: AppName::decode(reader)?,
@@ -710,6 +764,11 @@ impl Install {
             STEER => Ok(Self::Steer {
                 app: AppName::decode(reader)?,
                 steer: Steer::decode(reader)?,
+            }),
+            REWRITING => Ok(Self::Rewriting(AppName::decode(reader)?)),
+            FORMAT => Ok(Self::Format {
+                app: AppName::decode(reader)?,
+                with: Digest::decode(reader)?,
             }),
             other => Err(DecodeError::Tag(other)),
         }

@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
+use oleaph_meta::Left;
 use oleaph_rollout::Rollout;
 use oleaph_shard::Reading;
 use oleaph_storage::{
@@ -22,7 +23,7 @@ use oleaph_storage::{
 
 use super::{answering, held_apart};
 use crate::remote::procedure::spelled;
-use crate::remote::{FACED, QUERY, READIED, READINESS, ROLLED, Reply, failed};
+use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply, failed};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
@@ -178,7 +179,7 @@ impl Query {
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
         let now = self.now.max(view.moment());
-        let ran = match call.run_beside(now, (&mut view, &mut look), &kept)? {
+        let ran = match kept.run_beside(call, now, (&mut view, &mut look))? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
@@ -226,16 +227,17 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, shown: &Shown) ->
     }
 }
 
-/// The answer of `replica` to which versions of `app` its shard keeps.
+/// The answer of `replica` to which versions of `app` its shard keeps, and what
+/// it has left of a change of its data.
 pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName) -> Reply {
     let kept = replica
         .read(|state| {
             let kept = state.kv().apps().find(|(name, _)| **name == app);
-            kept.map(|(_, editions)| editions.clone())
+            kept.map(|(_, editions)| (editions.clone(), Left::of(state.kv(), &app)))
         })
         .await;
     match kept {
-        Ok(Some(editions)) => Reply::Editions(Box::new(editions)),
+        Ok(Some((editions, left))) => Reply::Editions(Box::new(editions), left),
         Ok(None) => Reply::Refused(Abort::Uninstalled),
         Err(error) => failed(error),
     }
@@ -245,6 +247,17 @@ pub(in crate::remote) async fn editions(replica: &impl Replicated, app: AppName)
 /// them.
 pub(in crate::remote) fn read_shown(reader: &mut Reader<'_>) -> Result<Shown, DecodeError> {
     spelled(reader)
+}
+
+/// Appends the `editions` of an app and what is `left` of its data, tagged.
+pub(in crate::remote) fn put_editions(
+    out: &mut Vec<u8>,
+    editions: &Editions,
+    left: &Left,
+) -> io::Result<()> {
+    out.push(KEPT);
+    editions.encode(out);
+    left.encode(out)
 }
 
 /// Appends the `digest` of an app's body and how it is `faced`, tagged.
@@ -264,12 +277,6 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Face
 pub(in crate::remote) fn put_asked(out: &mut Vec<u8>, digest: Digest) {
     out.push(READINESS);
     digest.encode(out);
-}
-
-/// Appends the versions of an app after `tag`.
-pub(in crate::remote) fn put_editions(out: &mut Vec<u8>, tag: u8, editions: &Editions) {
-    out.push(tag);
-    editions.encode(out);
 }
 
 /// Appends how far the last version of an app is that some people got first,

@@ -65,7 +65,6 @@
 #[cfg(test)]
 mod alone;
 mod apps;
-mod client;
 #[cfg(feature = "bft")]
 pub mod global;
 mod moving;
@@ -76,17 +75,16 @@ mod space;
 
 pub use apps::bodies::{Consignment, Module, module};
 pub use apps::controllers::{BadControllers, Controllers, Controlling};
+pub use apps::data::looked::{Left, Look, Looked};
+pub use apps::data::stand_ins::{Leaving, stand_in, stands_for};
+pub use apps::data::starting::{Came, Progress, Started};
+pub use apps::data::{Migration, Unreadable};
 pub use apps::history::{Author, BadEntry, Change, Entry, History};
 pub use apps::publications::{Admission, Inadmissible, Publication, Published, Standing};
 pub use apps::publishers::{BadEnrolment, Enrolled, Enrolling, Enrolment, Publishers};
 pub use apps::rollouts::seen::Sighting;
 pub use apps::rollouts::{BadSteering, Rolling, Rollout, Steering, due};
-pub use apps::stand_ins::{Leaving, stand_in, stands_for};
 pub use apps::{Day, Installing, Spending};
-pub use client::{
-    Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, enrol,
-    install, keep, mix, protect, registry, report, seat, spend, widen,
-};
 pub use moving::operator::{Handover, Operating, Unhanded};
 pub use moving::{
     Advance, Advanced, After, BadMedium, Cadence, Deletes, Destination, Flow, Flushed, Flushing,
@@ -100,6 +98,10 @@ pub use nodes::place::{BadLabel, BadPlace, Label, Place};
 pub use nodes::placement::{Placement, Reported};
 pub use oleaph_wal::Protection;
 pub use registry::Registry;
+pub use remote::client::{
+    Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, enrol,
+    install, keep, looked, mix, protect, registry, report, seat, spend, started, widen,
+};
 pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, Outside, answer, answer_client};
 pub use space::durability::{BadDurability, Durability, Period};
 pub use space::mix::Mix;

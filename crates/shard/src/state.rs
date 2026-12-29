@@ -515,6 +515,7 @@ impl<M: Keys> ShardStateOn<M> {
         let (work, outcome) = if matches!(
             command,
             Command::Call(_)
+                | Command::Install(_)
                 | Command::Outcalled(_)
                 | Command::Prepare(_)
                 | Command::Whole(_)
@@ -580,14 +581,21 @@ impl<M: Keys> ShardStateOn<M> {
             }
             (Work::Drafted(drafted), outcome) => {
                 // One that failed or aborted made nothing of it.
-                if let Outcome::Called {
+                let made = if let Outcome::Called {
                     at,
                     reply: Interpreted::Replied(_),
                 } = &outcome
-                    && !drafted.is_empty()
                 {
+                    Some(at.version())
+                } else if let Outcome::Committed(at) = &outcome {
+                    // An app was set up.
+                    Some(*at)
+                } else {
+                    None
+                };
+                if let Some(at) = made.filter(|_| !drafted.is_empty()) {
                     drafted.vgps().for_each(touched);
-                    self.adopt(at.version(), *drafted);
+                    self.adopt(at, *drafted);
                 }
                 outcome
             }

@@ -41,7 +41,8 @@ pub(crate) fn get(
     session.value(&key).map(Ok)
 }
 
-/// Sets `key` to `value`, which lives until it `ends`: the value it held.
+/// Sets `key` to `value`, which lives until it `ends`: the value it held. One
+/// that the call is to write in another format lives as long as it did.
 pub(crate) fn put(
     session: &mut Calling<'_, '_>,
     call: &Call,
@@ -52,11 +53,17 @@ pub(crate) fn put(
     let Some(area) = Area::of(call, naming) else {
         return Ok(Err(Refusal::Undeclared));
     };
+    let key = area.rooted(key);
+    let lives = if ends == Ends::Never && call.is_to_rewrite(&key) {
+        Lives::AsBefore
+    } else {
+        Lives::Ending(ends)
+    };
     let op = Op::Put {
-        key: area.rooted(key),
+        key,
         value,
         when: When::Always,
-        lives: Lives::Ending(ends),
+        lives,
     };
     run(session, call, &op).map(|ran| ran.map(held))
 }

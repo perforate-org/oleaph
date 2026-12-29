@@ -38,9 +38,10 @@ use oleaph_graph::{
 };
 
 use crate::across::{Deadline, Primary, TxnId};
-use crate::command::body::Digest;
-use crate::command::call::{Call, Kept, Ran};
+use crate::command::body::Release;
+use crate::command::call::Call;
 use crate::command::kept::leaving::Leaving;
+use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::Holding;
 use crate::command::script::graphing::{Graphing, MOST_LISTED};
 use crate::command::script::scout::{Missing, Scout, Settling, put_len};
@@ -210,7 +211,7 @@ impl Graphing for Afar<'_> {
     }
 }
 
-/// Runs `call` at `now` as [`Call::run_beside`] does, away from the shards
+/// Runs `call` at `now` as [`Kept::run_beside`] does, away from the shards
 /// its keys and vertices lie on.
 ///
 /// It runs on what the scout of `holding` read of them, and on what `near`
@@ -244,7 +245,7 @@ where
         lacks: Vec::new(),
         unlisted: None,
     };
-    let ran = call.run_beside(now, (holding, &mut afar), kept);
+    let ran = kept.run_beside(call, now, (holding, &mut afar));
     let Afar {
         gathered,
         apart,
@@ -277,7 +278,7 @@ pub struct Claim {
     space: SpaceId,
     call: Call,
     /// The version of the app it ran.
-    digest: Digest,
+    release: Release,
     /// The moment it ran at.
     now: Deadline,
     /// Everything it read.
@@ -288,7 +289,7 @@ pub struct Claim {
 }
 
 impl Claim {
-    /// That `call`, of an app of `space` at the version of `digest`, ran
+    /// That `call`, of an app of `space` at the version `release`, ran
     /// at `now` on what `read` holds, read from `shards`. `None` when the
     /// call is no app's or carries a body, or when there
     /// are no shards, more than [`MAX_PARTS`] of them, or some that hold no
@@ -296,7 +297,7 @@ impl Claim {
     #[must_use]
     pub fn new(
         (space, call): (SpaceId, Call),
-        (digest, now): (Digest, Deadline),
+        (release, now): (Release, Deadline),
         read: Scout,
         mut shards: Vec<(Spans, Version)>,
     ) -> Option<Self> {
@@ -312,7 +313,7 @@ impl Claim {
         stands.then_some(Self {
             space,
             call,
-            digest,
+            release,
             now,
             read,
             shards,
@@ -358,7 +359,7 @@ impl Claim {
             let transaction = Transaction::new(*at, reads, writes.within(keys));
             Part::new(self.space, transaction)
                 .changing(drawn.share(|vgp| holds_partition(keys, vgp)))
-                .claimed(app.clone(), self.digest, claim)
+                .claimed(app.clone(), self.release, claim)
                 .leaving(left.within(keys))
         };
         Ok(Some(self.shards.iter().map(part).collect()))
@@ -371,12 +372,12 @@ impl Claim {
         Ok(ClaimDigest::of(&encoded))
     }
 
-    /// Appends `space u32 | call | digest | now u64 | read | count u32 |
+    /// Appends `space u32 | call | release | now u64 | read | count u32 |
     /// (keys | version u64)*`, the keys as [`Spans::encode`] writes them.
     fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.space.get().to_le_bytes());
         self.call.encode(out)?;
-        self.digest.encode(out);
+        self.release.encode(out);
         self.now.encode(out);
         self.read.encode(out)?;
         put_len(out, self.shards.len())?;
@@ -391,7 +392,7 @@ impl Claim {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let space = SpaceId::new(reader.read()?);
         let call = Call::decode(reader)?;
-        let digest = Digest::decode(reader)?;
+        let release = Release::decode(reader)?;
         let now = Deadline::decode(reader)?;
         let read = Scout::decode(reader)?;
         let mut shards = Vec::new();
@@ -399,7 +400,7 @@ impl Claim {
             let keys = Spans::decode(reader)?;
             shards.push((keys, Version::new(reader.read()?)));
         }
-        Self::new((space, call), (digest, now), read, shards).ok_or(DecodeError::Invalid)
+        Self::new((space, call), (release, now), read, shards).ok_or(DecodeError::Invalid)
     }
 }
 
@@ -504,7 +505,7 @@ impl Ahead {
             return Founded::refused(0, unfounded);
         }
         let kept = match resolve(&self.claim.call) {
-            Ok(kept) if kept.digest() == Some(self.claim.digest) => kept,
+            Ok(kept) if kept.release() == Some(self.claim.release) => kept,
             Ok(_) => return Founded::refused(0, Abort::Reinstalled),
             Err(abort) => return Founded::refused(0, abort),
         };
@@ -606,6 +607,7 @@ mod tests {
     use oleaph_graph::{EdgeIntent, Ends, Found, Neighbors};
 
     use super::*;
+    use crate::Digest;
     use crate::command::Command;
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::command::script::asked::Asked;
@@ -662,7 +664,7 @@ mod tests {
         let [held, beside] = [("", End::Before(b"m".to_vec())), ("m", End::Unbounded)]
             .map(|(start, end)| Spans::from(Span::new(start, end).unwrap()));
         let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
-        let ran = (Digest::component(b"asks"), Deadline::ZERO);
+        let ran = (Digest::component(b"asks").into(), Deadline::ZERO);
         let mut read = Scout::default();
         read.read(b"a".to_vec(), None);
         let shards = [held.clone(), beside].map(|keys| (keys, Version::new(1)));
@@ -740,7 +742,7 @@ mod tests {
             });
             let claim = Claim::new(
                 (SpaceId::DEFAULT, made.clone()),
-                (Digest::component(b"shop"), Deadline::ZERO),
+                (Digest::component(b"shop").into(), Deadline::ZERO),
                 scout,
                 vec![(Spans::from(held.clone()), Version::ZERO)],
             );

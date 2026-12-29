@@ -9,11 +9,12 @@ use crate::Reported;
 use crate::alone::Alone;
 use crate::apps::bodies::tests::of_app;
 use crate::apps::controllers::Installer;
+use crate::apps::data::starting::tests::set_up;
 use crate::apps::history::Entry;
-use crate::client::{
+use crate::registry::space_key;
+use crate::remote::client::{
     deliver, history, install, sight as sighted, steer as steered, widen as widened,
 };
-use crate::registry::space_key;
 use crate::{Answer, Assurance, Call, answer_client, control};
 
 /// When the tests begin, in seconds since 1970.
@@ -121,6 +122,7 @@ fn puts(meta: &Alone, body: &[u8], debut: Debut) {
 fn meta() -> Alone {
     let meta = Alone::empty();
     puts(&meta, b"one", Debut::Live);
+    set_up(&meta, Space::founding().id());
     puts(&meta, b"two", Debut::Trial);
     meta
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use oleaph_link::Roll;
 use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
-use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent};
+use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent, Start};
 
 use super::versions::{listed, naming, steered};
 use super::{Unrecorded, enlisted, publishers_told, recounted, told};
@@ -36,6 +36,7 @@ impl<'node> Operated<'node> {
             }
             Inquiry::History(app) => self.history(app).await,
             Inquiry::Rollout(app, steer) => self.steer(app, steer).await,
+            Inquiry::Migrations(app) => self.migrations(app).await,
             Inquiry::Publishers(publishing) => publishers(&self, &self.space, publishing).await,
         }
     }
@@ -68,6 +69,13 @@ impl<'node> Operated<'node> {
             asked.await.map_err(NodeError::from)
         };
         Box::pin(steered((&self.space, &app), steer, send)).await
+    }
+
+    /// Tells how far `app` is with the data it keeps.
+    async fn migrations(self, app: AppName) -> Result<String, NodeError> {
+        let found = self.meta.migration(self.space.clone(), app).await?;
+        let found = found.ok_or(Unrecorded::Unkept(self.space))?;
+        Ok(found.to_string())
     }
 }
 
@@ -128,13 +136,22 @@ pub(crate) async fn apps(meta: &Meta<'_, Replica, Quic>) -> String {
                             .map(|(role, digest)| format!(" {role} {}", Edition::of(digest)))
                             .collect();
                         let beside = beside.concat();
+                        let starting = match editions.start() {
+                            Start::Running => "",
+                            Start::Starting(_) => " starting",
+                        };
                         format!(
-                            "{app} {}{beside}{granted} burned {} stores {}{limited}{curbed}",
+                            "{app} {}{starting}{beside}{granted} burned {} stores {}{limited}{curbed}",
                             editions.live().hex(),
                             used.fuel(),
                             used.stored()
                         )
                     })
+                    .chain(
+                        registry
+                            .failed(id)
+                            .map(|(app, reason)| format!("{app} not installed, its setup failed: {reason:?}")),
+                    )
                     .collect();
                 let may = registry.allowance(id);
                 std::iter::once(format!(

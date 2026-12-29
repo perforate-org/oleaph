@@ -123,6 +123,9 @@ views.of(&page).add(update, 1)?;
 Each `set` writes the whole value, so keep it small, 64 KiB at most as a guide. Put a long list in
 a map, one entry for each item.
 
+When a new version of the app keeps its values in another format, for example `Settings` with one
+more field, a [migration](apps.md#change-the-data-an-app-keeps) changes those that are there.
+
 ## A type of your own
 
 When two maps must always change together, make them one type. This ranking keeps the score of each

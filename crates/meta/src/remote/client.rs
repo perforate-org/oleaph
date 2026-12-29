@@ -1,7 +1,6 @@
 //! The operations on the meta shard, each run on its leader.
 
 use std::collections::BTreeSet;
-use std::future::Future;
 use std::io;
 use std::time::SystemTime;
 
@@ -15,25 +14,27 @@ use oleaph_wal::Protection;
 use crate::apps::Spending;
 use crate::apps::bodies::{self, Consignment, Weighed};
 use crate::apps::controllers::{self, Controllers, Controlling, Installer, Leave};
+use crate::apps::data::looked::Looked;
+use crate::apps::data::stand_ins::{self, Tenure};
+use crate::apps::data::starting::{self, Progress, Started, settle};
+use crate::apps::data::{self, Migration};
 use crate::apps::history::{Act, Author, History};
 use crate::apps::publications::{self, Due, Publication, Published, Standing, seconds};
 use crate::apps::publishers::{self, Enrolled, Enrolling, Entry};
 use crate::apps::rollouts::seen::Sighting;
 use crate::apps::rollouts::{self, Rolling, Steering};
-use crate::apps::stand_ins::{self, Tenure};
 use crate::apps::{self, Installing};
 use crate::nodes::announcement::Announcement;
 use crate::nodes::keepers::{LAYOUTS, Layouts};
 use crate::nodes::placement::{Placement, Reported};
-use crate::registry::{NEXT, NEXT_SPACE, Registry, next_id, next_space, shard_key, space_key};
+use crate::registry::{
+    NEXT, NEXT_SPACE, Registry, next_id, next_space, recorded, retried, shard_key, space_key,
+};
 use crate::space::durability::Durability;
 use crate::space::mix::Mix;
 use crate::space::signing::{self, Protecting};
 use crate::space::{Assurance, Space, SpaceName};
 use crate::{MetaError, Result};
-
-/// How many times a transaction that another one overtook is run again.
-const ATTEMPTS: usize = 8;
 
 const FOUNDED: u8 = 1;
 const TAKEN: u8 = 2;
@@ -59,22 +60,6 @@ const UNKNOWN: u8 = 3;
 /// [`MetaError::Contended`] when other transactions kept overtaking it.
 pub async fn allocate(meta: &impl Replicated) -> Result<ShardId> {
     retried(|| try_allocate(meta)).await
-}
-
-/// Runs `attempt` until it does not abort, [`ATTEMPTS`] times at most:
-/// an abort means another transaction overtook it, and a write a leader
-/// change lost never took effect, so running it again may succeed.
-pub(crate) async fn retried<T, F>(mut attempt: impl FnMut() -> F) -> Result<T>
-where
-    F: Future<Output = Result<T>>,
-{
-    for _ in 0..ATTEMPTS {
-        match attempt().await {
-            Err(MetaError::Consensus(error)) if error.may_run_again() => {}
-            outcome => return outcome,
-        }
-    }
-    Err(MetaError::Contended)
 }
 
 async fn try_allocate(meta: &impl Replicated) -> Result<ShardId> {
@@ -475,12 +460,14 @@ async fn try_install(
     }
     if let Install::Switch { app, digest } = install {
         let act = Act::new(Author::of(installer), seconds(SystemTime::now()));
-        if !apps::switch_version(&mut txn, (space.id(), app), *digest, &act)? {
-            return Ok(Installing::Unkept(space));
+        let turned = apps::switch_version(&mut txn, (space.id(), app), *digest, &act)?;
+        let came = turned.of(space);
+        if came.is_recorded() {
+            let _version = txn.commit().await?;
         }
-    } else {
-        apps::record(&mut txn, space.id(), install)?;
+        return Ok(came);
     }
+    apps::record(&mut txn, space.id(), install)?;
     let _version = txn.commit().await?;
     Ok(Installing::Installed(space))
 }
@@ -513,8 +500,8 @@ async fn try_deliver(
         return Ok(Installing::Uncontrolled(space));
     }
     let sizes = apps::sizes(&mut txn, space.id())?;
-    let fresh = match consignment.weigh(&mut txn, space.id(), &sizes)? {
-        Weighed::Fit(fresh) => fresh,
+    let (fresh, formats) = match consignment.weigh(&mut txn, space.id(), &sizes)? {
+        Weighed::Fit(fresh, formats) => (fresh, formats),
         Weighed::Lacking(parts) => return Ok(Installing::Lacking(parts)),
         Weighed::Unadmitted(unadmitted) => {
             return Ok(Installing::Unadmitted(space, unadmitted));
@@ -524,8 +511,8 @@ async fn try_deliver(
         retried(|| keep_part(meta, *digest, part)).await?;
     }
     let act = Act::new(Author::of(installer), now);
-    let came = consignment.record(&mut txn, space, Tenure::Own, &act)?;
-    if matches!(came, Installing::Installed(_)) {
+    let came = consignment.record(&mut txn, space, (Tenure::Own, &formats), &act)?;
+    if came.is_recorded() {
         let _version = txn.commit().await?;
     }
     Ok(came)
@@ -571,8 +558,8 @@ async fn try_publish(
         Due::Placing(consignment, tenure) => (consignment, tenure),
     };
     let sizes = apps::sizes(&mut txn, id)?;
-    let fresh = match consignment.weigh(&mut txn, id, &sizes)? {
-        Weighed::Fit(fresh) => fresh,
+    let (fresh, formats) = match consignment.weigh(&mut txn, id, &sizes)? {
+        Weighed::Fit(fresh, formats) => (fresh, formats),
         Weighed::Lacking(parts) => {
             // Its pass is to last while they are sent.
             let _version = txn.commit().await?;
@@ -587,8 +574,8 @@ async fn try_publish(
         retried(|| keep_part(meta, *digest, part)).await?;
     }
     let act = publication.act(now);
-    let came = consignment.record(&mut txn, space, tenure, &act)?;
-    if matches!(came, Installing::Installed(_)) {
+    let came = consignment.record(&mut txn, space, (tenure, &formats), &act)?;
+    if came.is_recorded() {
         if let Some(plan) = publication.plan() {
             let (app, digest) = consignment.names();
             rollouts::begin(&mut txn, (id, app), (digest, plan), &act)?;
@@ -634,6 +621,46 @@ pub(crate) async fn part(
     };
     if installer.controls(&mut txn, space.id())? {
         bodies::part(&mut txn, digest)
+    } else {
+        Ok(None)
+    }
+}
+
+/// How far the first install of `app` in the space called `name` is, as `meta`,
+/// the meta shard's leader, records it: for `installer`, if it says which apps
+/// the space runs.
+pub(crate) async fn progress(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    app: &AppName,
+    installer: Installer<'_>,
+) -> Result<Progress> {
+    let mut txn = meta.begin().await?;
+    let Ok(space) = installable(&mut txn, name)? else {
+        return Ok(Progress::Absent);
+    };
+    if installer.controls(&mut txn, space.id())? {
+        starting::progress(&mut txn, (space.id(), app))
+    } else {
+        Ok(Progress::Absent)
+    }
+}
+
+/// How far `app` in the space called `name` is with the data it keeps, as
+/// `meta`, the meta shard's leader, records it: for `installer`, if it says
+/// which apps the space runs.
+pub(crate) async fn migration(
+    meta: &impl Replicated,
+    name: &SpaceName,
+    app: &AppName,
+    installer: Installer<'_>,
+) -> Result<Option<Migration>> {
+    let mut txn = meta.begin().await?;
+    let Ok(space) = installable(&mut txn, name)? else {
+        return Ok(None);
+    };
+    if installer.controls(&mut txn, space.id())? {
+        data::migration(&mut txn, (space.id(), app))
     } else {
         Ok(None)
     }
@@ -920,15 +947,6 @@ async fn try_protect(
     Ok(Protecting::Protected(space, protection))
 }
 
-/// The space called `name`, as `txn` reads its record.
-pub(crate) fn recorded(txn: &mut impl Transaction, name: &SpaceName) -> Result<Option<Space>> {
-    if *name == SpaceName::default_name() {
-        return Ok(Some(Space::founding()));
-    }
-    let record = txn.get(&space_key(name))?;
-    Ok(record.map(|bytes| Space::decode(&bytes)).transpose()?)
-}
-
 /// Records `placement` through `meta`, the meta shard's leader, unless the
 /// registry records a newer placement of the shard, or the same one.
 ///
@@ -971,6 +989,45 @@ pub async fn spend(meta: &impl Replicated, spending: &Spending) -> Result<Report
 async fn try_spend(meta: &impl Replicated, spending: &Spending) -> Result<Reported> {
     let mut txn = meta.begin().await?;
     if !apps::spend(&mut txn, spending)? {
+        return Ok(Reported::Stale);
+    }
+    let _version = txn.commit().await?;
+    Ok(Reported::Recorded)
+}
+
+/// Records through `meta`, the meta shard's leader, what `started` says came of
+/// setting an app up: [`Reported::Stale`] when the app is not at that install.
+///
+/// # Errors
+///
+/// As [`report`].
+pub async fn started(meta: &impl Replicated, started: &Started) -> Result<Reported> {
+    retried(|| try_started(meta, started)).await
+}
+
+async fn try_started(meta: &impl Replicated, started: &Started) -> Result<Reported> {
+    let mut txn = meta.begin().await?;
+    if !settle(&mut txn, started)? {
+        return Ok(Reported::Stale);
+    }
+    let _version = txn.commit().await?;
+    Ok(Reported::Recorded)
+}
+
+/// Records through `meta`, the meta shard's leader, how far `looked` says a
+/// shard is with the data of an app: [`Reported::Stale`] when it says nothing
+/// new.
+///
+/// # Errors
+///
+/// As [`report`].
+pub async fn looked(meta: &impl Replicated, looked: &Looked) -> Result<Reported> {
+    retried(|| try_looked(meta, looked)).await
+}
+
+async fn try_looked(meta: &impl Replicated, looked: &Looked) -> Result<Reported> {
+    let mut txn = meta.begin().await?;
+    if !data::hear(&mut txn, looked)? {
         return Ok(Reported::Stale);
     }
     let _version = txn.commit().await?;
@@ -1047,11 +1104,12 @@ mod tests {
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_storage::{Abort, Deadline, Digest, Install, TxnId};
 
-    use super::{ATTEMPTS, Reported, announce, install, registry, retried, seat};
+    use super::{Reported, announce, install, registry, retried, seat};
     use crate::alone::Alone;
     use crate::apps::Installing;
     use crate::apps::bodies::{Module, module};
     use crate::keepers::{Keeper, Layouts, Room};
+    use crate::registry::ATTEMPTS;
     use crate::space::{Space, SpaceName};
     use crate::{Absence, Announcement, Away, MetaError, Result};
 

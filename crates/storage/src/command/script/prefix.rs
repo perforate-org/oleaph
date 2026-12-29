@@ -119,6 +119,7 @@ impl Prefix {
             | Abort::Fenced(_)
             | Abort::Held { .. }
             | Abort::Unreadable(_)
+            | Abort::Outdated(_)
             | Abort::Unlisted(_)
             | Abort::Unfounded(_)
             | Abort::Withheld
@@ -143,6 +144,8 @@ impl Prefix {
             | Abort::Unheard(_)
             | Abort::Skewed(_)
             | Abort::Crowded
+            | Abort::Starting
+            | Abort::Unstarted(_)
             | Abort::Overcalled
             | Abort::Graph(_)
             | Abort::Unhanded(_)

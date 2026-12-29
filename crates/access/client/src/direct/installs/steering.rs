@@ -11,7 +11,7 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{AppName, Digest, Install, Steer};
 
 use super::super::{Direct, pauses};
-use super::Controller;
+use super::{Controller, untold};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
 
@@ -89,7 +89,7 @@ impl<S: Shards> Controller<'_, S> {
     /// before the one that failed did it.
     pub async fn steer(&self, space: SpaceId, app: &AppName, steer: &Steer) -> Result<(), Error> {
         let mut told = BTreeSet::new();
-        while let Some(shard) = self.untold(space, &told).await? {
+        while let Some(shard) = untold(&self.shards_of(space).await?, &told) {
             self.steer_one(shard, app, steer).await?;
             let _first = told.insert(shard);
         }
