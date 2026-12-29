@@ -11,7 +11,7 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::{Assurance, Gateway, Mix, Placement, Registry, Space, SpaceName};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 #[cfg(feature = "bft")]
-use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
+use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Settling, Unreadable};
 use oleaph_storage::{
     Access, Allowance, AppName, Bodies, Command, Deadline, Digest, Editions, End, Fuel, Heap,
     ReadFuel, Span, TxnId, Version, WriteBatch,
@@ -26,7 +26,7 @@ use crate::remote::Progress;
 use crate::remote::{Call, Query, Reply, Request};
 use crate::shards::reach::{Mismatch, Reach, Unheard};
 use crate::shards::untold::Changed;
-use crate::shards::{Ended, Shards as _, Witnesses};
+use crate::shards::{Ended, Shards as _, Witnesses, meets};
 
 /// Of the writes a client signs and hands to a committee.
 mod kept;
@@ -1699,6 +1699,15 @@ fn transaction_ids_carry_the_origin() {
         Deadline::from_millis(10),
         "the runtime's clock"
     );
+}
+
+#[test]
+fn a_client_spreads_its_vertices_once_a_call_was_outrun() {
+    let client = client(Nodes::new(&[], registry(&[])), &[]);
+    assert_eq!(meets::first(&client), Settling::Beside, "none was");
+    let again = meets::after(&client, Settling::Beside, &Abort::Redrawn);
+    assert_eq!(again, Settling::Around, "the one outrun");
+    assert_eq!(meets::first(&client), Settling::Apart, "the next");
 }
 
 /// `registry`, in which `judges` run a judge.
