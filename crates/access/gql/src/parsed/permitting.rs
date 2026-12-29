@@ -5,13 +5,14 @@
 //! are one permit; and a `REVOKE` takes back all that it names, be it nothing.
 
 mod filter;
+pub(crate) mod granting;
 
 use leaph_gql::ast::ElementKind;
 use leaph_sql::granting::{Action, Columns, Grantee, On, Privilege, Share};
 use leaph_sql::{Lowered, SqlError, Verb};
 
+use self::granting::{Granting, Whom, refused};
 use super::Unfit;
-use super::granting::{Granting, Whom, refused};
 use super::indexing::named;
 use super::tables::Named as Schema;
 use crate::catalog::Catalog;

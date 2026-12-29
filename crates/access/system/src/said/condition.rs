@@ -23,7 +23,7 @@ pub(crate) fn condition(proviso: &Proviso, table: &str) -> String {
 
 /// What `test` says of a column, one of `row` if that is not the one asked
 /// of.
-fn compared(test: &Test, row: Option<&str>) -> String {
+pub(super) fn compared(test: &Test, row: Option<&str>) -> String {
     let column = quoted(test.property().as_str());
     let column = row.map_or_else(|| column.clone(), |row| format!("{row}.{column}"));
     let sign = test.comparison().sign();
@@ -38,7 +38,7 @@ fn compared(test: &Test, row: Option<&str>) -> String {
 }
 
 /// `value`, whose type nobody says.
-fn constant(value: Value) -> String {
+pub(super) fn constant(value: Value) -> String {
     if let Value::Bytes(bytes) = &value {
         let digits = bytes.iter().fold(String::new(), |mut digits, byte| {
             let _ok = write!(digits, "{byte:02x}");

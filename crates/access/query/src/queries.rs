@@ -2,6 +2,7 @@
 
 mod access;
 mod edits;
+mod explaining;
 mod hand;
 mod sight;
 
@@ -14,15 +15,15 @@ use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Fault, Found, Graph, Heeded, IndexChange, Occasion, Pace,
-    Parsed, Permission, Permitting, Query, Sequence, Shape, Statement, Text, USER, Unfit, Value,
-    Viewed, numbered,
+    Answer, Catalog, Defining, Fault, Heeded, IndexChange, Occasion, Pace, Parsed, Permission,
+    Permitting, Query, Sequence, Shape, Statement, Text, USER, Unfit, Value, numbered,
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
 
 pub(crate) use self::access::{Access, told};
 pub(crate) use self::edits::{Editor, Fitted, edits, unlearned};
+use self::explaining::explain;
 pub(crate) use self::hand::Hand;
 use self::sight::{Sight, Tables, When};
 use crate::asker::Asker;
@@ -130,6 +131,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// or gone. Everyone reads and writes meanwhile, and whoever asks again
     /// goes on with what was left half done.
     ///
+    /// One that explains what someone else sees answers with why they see it or
+    /// not, as of one moment.
+    ///
     /// # Errors
     ///
     /// [`Unanswered`]. Nothing is read of a query that is invalid or
@@ -213,9 +217,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let parsed = match Parsed::of(&text) {
-            Err(Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_))
-                if !self.access.is_trusted() =>
-            {
+            Err(
+                Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
+            ) if !self.access.is_trusted() => {
                 return Err(Denial::Declaring.into());
             }
             Err(Unfit::Indexing(changes)) => {
@@ -232,6 +236,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             Err(Unfit::Granting(permitting)) => {
                 Box::pin(self.grant(space, &permitting)).await?;
                 return Ok(Answer::default());
+            }
+            Err(Unfit::Explaining(explaining)) => {
+                return Box::pin(explain(&self.access, space, (&explaining, parameters))).await;
             }
             parsed => parsed?,
         };
@@ -464,7 +471,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let moment = when.moment(self.access.shards());
             let graph = || Moment::at(self.access.shards(), space, moment);
             let answer = query.as_ref().ok().map(|query| {
-                let answer = self.run((space, graph()), query, &sight);
+                let answer = self.access.run((space, graph()), query, &sight);
                 Box::pin(answer)
             });
             let is_caller = !self.access.is_trusted();
@@ -556,66 +563,6 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             Ok(self.access.catalog(space).await?)
         } else {
             Ok(self.access.latest(space))
-        }
-    }
-
-    /// The answer of `graph`, that of `space`, to `query`, for whoever has
-    /// `sight` of it. None if the query heeds tables which did not hold yet at the
-    /// moment that the graph is of, or it may have failed for that.
-    async fn run(
-        &self,
-        (space, graph): (SpaceId, Moment<'_, S>),
-        query: &Query,
-        sight: &Sight<'_>,
-    ) -> Result<Option<Answer>, Unanswered> {
-        let answer = match sight {
-            Sight::Whole(_) => {
-                let answer = async {
-                    let found = Box::pin(query.spread(&graph)).await?;
-                    let is_sure = query.is_sure(found.mark());
-                    let answer = Box::pin(self.tell(space, found, sight)).await?;
-                    Ok(is_sure.then_some(answer))
-                };
-                answer.await
-            }
-            Sight::Part(_, view) => {
-                let graph = Viewed::new(view, &graph);
-                let answer = async {
-                    let found = Box::pin(query.spread(&graph)).await?;
-                    let is_sure = query.is_sure(found.mark());
-                    let answer = Box::pin(self.tell(space, found, sight)).await?;
-                    Ok(is_sure.then_some(answer))
-                };
-                let answer = answer.await;
-                graph.sure()?;
-                answer
-            }
-        };
-        match answer {
-            Err(Unanswered::Broken(Broken::Fault(_))) if query.heeds() => Ok(None),
-            answer => answer,
-        }
-    }
-
-    /// What was `found` in `space` as an answer to whoever has `sight` of
-    /// it, by the names there are.
-    async fn tell<G: Graph<Error = Error>>(
-        &self,
-        space: SpaceId,
-        mut found: Found<'_, '_, G>,
-        sight: &Sight<'_>,
-    ) -> Result<Answer, Unanswered> {
-        self.access
-            .heed(space, found.mark(), sight.names().mark())
-            .await;
-        match Box::pin(found.answer(sight.names())).await? {
-            Answered::Named(answer) => Ok(answer),
-            Answered::Numbered(_) => {
-                let newer = sight.by(self.access.catalog(space).await?);
-                match Box::pin(found.answer(newer.names())).await? {
-                    Answered::Named(answer) | Answered::Numbered(answer) => Ok(answer),
-                }
-            }
         }
     }
 }
