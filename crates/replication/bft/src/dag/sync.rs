@@ -21,7 +21,9 @@
 //! other, and are on their way. Asked for, each would come many times over,
 //! and take longer to take in than it was still. So while it catches up and
 //! an author's blocks come, it asks for none of theirs that are yet to come
-//! ([`Waits::to_ask`]).
+//! ([`Waits::to_ask`]). Nor does a member that is slower than the others ask
+//! for what came to its node and waits for it to take in: it asks for what
+//! it lacks once it took in all that had come when it first lacked it.
 //!
 //! A member far behind lacks more than a message carries, and the others
 //! make more meanwhile. Once it took in a whole burst of one's blocks it
@@ -625,20 +627,9 @@ impl Holders {
         }
     }
 
-    /// The blocks of `names`, by the member that holds them: and those that
-    /// none is known to hold.
-    pub(super) fn of(
-        &self,
-        names: &BTreeSet<BlockId>,
-    ) -> (BTreeMap<NodeId, BTreeSet<BlockId>>, BTreeSet<BlockId>) {
-        let mut held: BTreeMap<NodeId, BTreeSet<BlockId>> = BTreeMap::new();
-        let mut rest = BTreeSet::new();
-        for name in names {
-            let holder = self.0.get(name);
-            let of = holder.map_or(&mut rest, |of| held.entry(*of).or_default());
-            let _new = of.insert(*name);
-        }
-        (held, rest)
+    /// The member that holds the block `name`, if one is known to.
+    pub(super) fn of(&self, name: BlockId) -> Option<NodeId> {
+        self.0.get(&name).copied()
     }
 }
 
@@ -717,16 +708,16 @@ impl Waits {
         }
     }
 
-    /// What `core`'s member asks at `now`: of each round due, the
-    /// blocks of the members it was sent none of, from each of them. But
-    /// not of one that sent some since it last asked, all of them of
+    /// The blocks that `core`'s member is to ask their authors for at `now`,
+    /// by author and round: of each round due, those of the members it was
+    /// sent none of. But not of one that sent some since it last asked, all of them of
     /// earlier rounds: that of the round is on its way.
     ///
     /// While it lacks some and has made no block of a later round, it
     /// asks again at `next`, a few times: after that what tells the
     /// others how far it holds blocks brings them
     /// ([`Message::holds`]).
-    pub fn late(&mut self, core: &Core, now: Time, next: Time) -> Vec<(NodeId, Message)> {
+    pub fn late(&mut self, core: &Core, now: Time, next: Time) -> Vec<(NodeId, Round)> {
         let mut asks = Vec::new();
         let mut again = Vec::new();
         self.beat(core);
@@ -740,7 +731,7 @@ impl Waits {
                 absent
                     .iter()
                     .filter(|author| !self.nears(**author, round))
-                    .map(|author| (*author, Message::Round(*author, round))),
+                    .map(|author| (*author, round)),
             );
             if let Some(less) = left.checked_sub(1)
                 && !absent.is_empty()
@@ -1124,11 +1115,13 @@ fn raise(held: &mut Held, author: NodeId, round: Round) {
 }
 
 mod burst;
+mod overdue;
 mod stash;
 mod transfer;
 
 pub use self::burst::BURST;
 use self::burst::Burst;
+pub(super) use self::overdue::{Arrivals, Lack, Overdue};
 pub(in crate::dag) use self::stash::Stash;
 pub use self::transfer::Stated;
 pub(in crate::dag) use self::transfer::{Namer, Taken, Transfer};
