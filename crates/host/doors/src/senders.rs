@@ -376,8 +376,10 @@ mod tests {
     fn a_crowd_takes_no_more_room() {
         let start = Duration::from_secs(5);
         let mut counted = Counted::default();
-        // Each has its whole budget again a second later, to the moment.
-        for number in 0..NETWORKS {
+        // Each has its whole budget again a second later, to the moment, but
+        // for one that has it sooner.
+        counted.count(network(NETWORKS - 1), PACE, start);
+        for number in 0..NETWORKS - 1 {
             for _ in 0..4 {
                 counted.count(network(number), PACE, start);
             }
@@ -392,9 +394,10 @@ mod tests {
         }
         assert_eq!(counted.beyond.len(), 1, "one that is known is not");
 
-        // All but one rest by now, but it is only just that it was searched.
+        // One rests by now, but it is only just that it was searched.
         let soon = start + Duration::from_millis(999);
         counted.count(network(NETWORKS), PACE, soon);
+        assert!(!counted.full.contains_key(&network(NETWORKS)));
         assert_eq!(counted.full.len(), 16_384);
         let later = start + Duration::from_secs(1);
         counted.count(network(NETWORKS), PACE, later);
