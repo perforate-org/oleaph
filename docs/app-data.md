@@ -128,6 +128,7 @@ a map, one entry for each item.
 
 When a new version of the app keeps its values in another format, for example `Settings` with one
 more field, a [migration](apps.md#change-the-data-an-app-keeps) changes those that are there.
+
 ## Journal
 
 A journal holds what happened, in order: the messages of a room, the versions of a note, or who
