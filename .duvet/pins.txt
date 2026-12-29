@@ -3,6 +3,9 @@ d1d2cc1d3dbf77be crates/access/client/src/across/collect.rs every_shard_is_fence
 f163be3b820f90e5 crates/access/client/src/across/tests.rs assurances_mix_only_with_leave
 872f831e13ec9f81 crates/access/client/src/across/tests.rs spaces_alike_mix_freely
 6f303bfca5de9529 crates/access/client/src/client/anchor.rs a_client_given_a_charter_follows_the_committee_on_when_it_no_longer_answers
+a617012a2d7a5a8d crates/access/client/src/client/tenant/tests.rs a_client_goes_on_where_its_shard_is_gone
+cf893ebd5c81aedc crates/access/client/src/client/tenant/tests.rs a_directory_that_tags_names_has_one_for_each_who_asks
+7d84682211945e25 crates/access/client/src/client/tenant/tests.rs what_left_before_is_erased_where_the_shard_goes_on
 86624f9c7cfec996 crates/access/client/src/client/tests.rs a_committee_s_read_holds_once_f_plus_one_agree
 5b7ad744a4151d8c crates/access/client/src/client/tests.rs a_committee_that_does_not_agree_is_not_believed
 44a0c6cbde17012e crates/access/client/src/client/tests.rs a_lying_member_is_outvoted
@@ -233,11 +236,13 @@ f4a2c3f4651715f2 crates/meta/src/nodes/keepers/tests.rs a_region_holds_no_more_t
 24e98963cc545252 crates/meta/src/nodes/keepers/tests.rs the_code_goes_by_how_many_keepers_there_are
 bcdc618ad30884c1 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
 3d572f65d0d3209f crates/meta/src/space.rs names_follow_the_rule
+0ad994a43512897c crates/meta/src/space/tenants.rs a_directory_that_tags_names_gives_each_owner_their_own
 2c7754f791c7ab36 crates/meta/src/space/tenants.rs a_space_opened_for_another_is_theirs
-8ce69c215e60440c crates/meta/src/space/tenants.rs a_space_opens_where_the_fewest_are
+feef64ac8be19315 crates/meta/src/space/tenants.rs a_space_opens_where_the_fewest_are
 f25ddc1ac6457523 crates/meta/src/space/tenants.rs a_steward_alone_says_which_shards_are_shared
 5b2cd9883ebd3ec8 crates/meta/src/space/tenants.rs only_its_owner_erases_a_space_and_once
 bc4c08888e804015 crates/meta/src/space/tenants.rs only_openers_open_where_there_are_some
+b475ce49e26b7b11 crates/meta/src/space/tenants/naming.rs a_name_leaves_room_for_its_tag
 d5c34e2a1867016d crates/meta/tests/global.rs a_committee_meets_what_the_registry_requires
 57b482f8d9bafdac crates/meta/tests/global.rs a_committee_seats_recorded_nodes_of_operators_apart
 e8331392302f94ce crates/meta/tests/global.rs a_standby_node_that_fits_replaces_a_member
@@ -251,6 +256,10 @@ f1e5a986138f911e crates/meta/tests/global.rs an_operator_says_where_its_node_lis
 2a927b2134008c22 crates/meta/tests/global/founding.rs a_steward_alone_removes_a_shard_that_all_share
 93fdd12015da87fc crates/meta/tests/global/founding.rs only_a_steward_asks_for_a_shard_beside_one_it_placed_and_under_a_free_id
 a4cf69538e2db9ec crates/meta/tests/global/founding.rs whoever_asks_has_the_shard_of_a_space_that_was_erased_removed
+76a7b47ff132a4df crates/meta/tests/global/heirs.rs a_space_opened_since_the_moment_is_opened_again
+fbb28671014b02ea crates/meta/tests/global/heirs.rs a_space_stays_where_the_directory_leads_with_what_the_archive_held
+fe2be097d9c528c1 crates/meta/tests/global/heirs.rs a_space_that_came_since_the_moment_is_lost_and_its_owner_erases_it
+a242c831bad899f1 crates/meta/tests/global/heirs.rs another_goes_on_only_as_the_operators_of_the_directory_said
 f9d776baaab12150 crates/meta/tests/global/renewing.rs a_committee_keeps_its_seats_when_the_registry_requires_more_of_others
 6804ab8b0cccb63d crates/meta/tests/global/renewing.rs a_member_that_lost_its_key_goes_on_under_the_one_it_pledged
 dc3853577002c591 crates/meta/tests/global/renewing.rs the_same_committee_goes_on_under_other_keys_once_its_term_is_over
@@ -265,6 +274,7 @@ aae1ac33f5453314 crates/meta/tests/global/tenants.rs a_space_moves_with_all_it_h
 45a8120dd782ddcb crates/meta/tests/global/tenants.rs a_space_opens_on_no_shard_that_is_nearly_full
 49b7dbef5cc2ae81 crates/meta/tests/global/tenants.rs a_space_past_its_share_writes_again_the_next_second
 82e859cb4d4411f1 crates/meta/tests/global/tenants.rs a_steward_corrects_where_a_shard_stands_until_a_space_is_on_its_way
+288879b93965c947 crates/meta/tests/global/tenants.rs a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does
 0bd48cd6efd94207 crates/meta/tests/global/tenants.rs no_steward_puts_another_committee_under_spaces_that_are_there
 56900d5f9ec1fddd crates/meta/tests/global/tenants.rs only_a_steward_moves_a_space_and_only_to_a_shared_shard
 a8dd27d5945613d1 crates/meta/tests/global/tenants.rs the_busiest_space_of_a_busy_shard_moves_to_an_idle_one
@@ -358,8 +368,9 @@ abb3a56bbb57b394 crates/node/tests/console/objects/pieces.rs the_members_of_a_co
 17bcdaae0707dd08 crates/node/tests/console/tenants.rs a_steward_moves_a_space_and_its_owner_finds_it
 e00e79cad9cae471 crates/node/tests/console/tenants.rs a_value_that_expired_costs_its_space_nothing_more
 9937f4d373589b67 crates/node/tests/console/tenants.rs shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one
+64947331c59fb89d crates/node/tests/console/tenants.rs spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs
 2d2aaec5e5b1c975 crates/node/tests/console/tenants.rs the_directory_s_charter_leads_to_shards_whose_committees_changed
-926c357baa6e4d97 crates/node/tests/console/tenants.rs where_openers_are_named_only_they_open_spaces
+317e72e1d942aa0e crates/node/tests/console/tenants.rs where_openers_are_named_only_they_open_spaces
 4faab1429170455b crates/node/tests/console/tenants.rs whoever_opens_a_space_reads_and_writes_it_alone
 1834629dc7187330 crates/procedures/deploy/src/tests.rs a_folder_that_no_build_left_is_refused
 35f0b920c5351e18 crates/procedures/deploy/src/tests.rs deploys_at_once_leave_each_other_their_files
@@ -521,6 +532,7 @@ bd5437629581b646 specs/registry/registry.qnt advancing
 6c8a93044ce09633 specs/registry/registry.qnt consentedTo
 465b99feddf723d1 specs/registry/registry.qnt required
 b273b0083ae1138b specs/registry/registry.qnt seatedOnce
+bd5bac6f4c21f5d1 specs/restoring/restoring.qnt whole
 b0f54c7e40722853 specs/settle/settle.qnt helped
 3d69fdb5004a9871 specs/snapshot/snapshot.qnt restores
 e4f5abf3d9f62275 specs/tables/tables.qnt eachKeepsToIt

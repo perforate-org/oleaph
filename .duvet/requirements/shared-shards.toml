@@ -58,6 +58,22 @@ target = "docs/shared-shards.md#use-a-space"
 quote = "It counts as stored until the members delete it, and that deletion is free."
 
 [[spec]]
+target = "docs/shared-shards.md#tag-the-names"
+quote = "Everybody can open a `shop`, and each gets a different tag."
+
+[[spec]]
+target = "docs/shared-shards.md#tag-the-names"
+quote = "`open shop` again: you get the space you have, not another"
+
+[[spec]]
+target = "docs/shared-shards.md#tag-the-names"
+quote = "No tag is ever given twice."
+
+[[spec]]
+target = "docs/shared-shards.md#tag-the-names"
+quote = "The name you ask for has at most 55 characters."
+
+[[spec]]
 target = "docs/shared-shards.md#limits"
 quote = "A write costs one unit, and one more for each KiB."
 
