@@ -106,11 +106,11 @@ impl Place {
     /// When the file of the access key, or that of the keys that seal it,
     /// does not read.
     pub fn open(&self) -> io::Result<Archive> {
-        match self {
-            Self::Directory(dir) => Ok(Archive::new(dir.clone())),
-            Self::Bucket(address, keys) => Ok(Archive::on(Shelf::open(address, keys)?)),
-            Self::Sealed(place, seal) => Ok(Archive::on(sealed(place, seal)?)),
-        }
+        Ok(match self {
+            Self::Directory(dir) => Archive::new(dir.clone()),
+            Self::Bucket(address, keys) => Archive::on(Shelf::open(address, keys)?),
+            Self::Sealed(place, seal) => Archive::on(sealed(place, seal)?),
+        })
     }
 
     /// Seals the archive there with the first of its keys alone.

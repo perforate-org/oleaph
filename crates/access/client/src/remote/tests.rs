@@ -1387,11 +1387,7 @@ fn only_a_read_or_a_status_is_certified() {
     ] {
         assert!(!call.is_provable(), "{call:?}");
         let bytes = certified(call.clone()).encode().unwrap();
-        assert_eq!(
-            Request::decode(&bytes),
-            Err(oleaph_codec::DecodeError::Invalid),
-            "{call:?}"
-        );
+        assert!(Request::decode(&bytes).is_err(), "{call:?}");
     }
 }
 

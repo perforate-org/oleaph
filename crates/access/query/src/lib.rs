@@ -25,9 +25,9 @@ pub use known::Known;
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
-    Answer, BadName, Catalog, Cause, Fault, Hop, Misread, Missing, Name, Named, NotStored, Refused,
-    ResultColumn, Statement, Text, USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why,
-    ZONE, frame, numbered,
+    Answer, BadName, Catalog, Cause, Fault, Hop, Misread, Missing, Name, Named, NotStored, Notice,
+    Refused, ResultColumn, Statement, Text, USER, Undeclared, Unfit, Unindexed, Unnamed, Value,
+    Way, Why, ZONE, frame, numbered,
 };
 pub use oleaph_grants::Mistaken;
 pub use queries::Queries;

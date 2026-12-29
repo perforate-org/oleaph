@@ -64,8 +64,8 @@ pub use command::install::{
     Allowance, AppName, Backed, BadAppName, BadBodies, BadConfig, BadCurb, BadDestination,
     BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes,
     BadWriters, Bodies, Config, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds,
-    Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Manifest, Measure, Packed, ReadFuel,
-    Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
+    Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed,
+    ReadFuel, Revision, Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
 };
 pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
@@ -116,13 +116,13 @@ pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use span::{End, Limit, Reach, SpaceId, Span, Spans, Window};
 pub use state::{
-    AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Earlier, Entry,
-    Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Forgotten, Freezing,
-    Gathered, Gathering, Gathers, Held, History, Housing, Keeping, KeyLeaf, Keys, KvState,
-    KvStateOn, Lanes, Layering, Lock, Medium, Memory, MemoryRange, Mend, Merged, Merging, Moving,
-    Noted, Notes, Older, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Past, Record,
-    Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves, Stock, Strata,
-    StrataRange, Stratified, Sure, Swept, Tile, Trials, Tried, Uncut, Unshown, Versions, View,
-    Written,
+    AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Depth, Earlier,
+    Entry, Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Forgotten,
+    Freezing, Gathered, Gathering, Gathers, Held, History, Housing, Keeping, KeyLeaf, Keys,
+    KvState, KvStateOn, Laid, Lanes, Layering, Lock, Medium, Memory, MemoryRange, Mend, Merged,
+    Merging, Moving, Noted, Notes, Older, Paged, PagedCheckpoint, PagedError, PagedRange,
+    PagedState, Past, Record, Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing,
+    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trials, Tried, Uncut,
+    Unshown, Versions, View, Written,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};
