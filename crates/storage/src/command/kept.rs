@@ -14,9 +14,11 @@
 
 pub(crate) mod bucket;
 pub(crate) mod charge;
+mod heard;
 pub(crate) mod leaving;
 pub(crate) mod modules;
 mod received;
+pub(crate) mod setups;
 pub(crate) mod usage;
 
 use std::borrow::Cow;
@@ -30,17 +32,19 @@ use oleaph_cow::Sharing;
 use oleaph_graph::{EdgeIntents, Touched};
 
 use self::charge::Charge;
+use self::heard::Heard;
 use self::leaving::Leaving;
 use self::received::Received;
+use self::setups::{Begun, Setups};
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Kept};
 use crate::command::install::{
-    Allowance, AppName, Curb, Debut, Destinations, Editions, Grants, Install, Searchable, Settings,
-    Writers,
+    Allowance, AppName, Config, Curb, Debut, Destinations, Editions, Grants, Install, Searchable,
+    Settings, Start, Writers,
 };
-use crate::command::outcall::cause::Once;
+use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::journal::{Journal, Told};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};
@@ -69,9 +73,13 @@ pub(crate) struct Procedures {
     /// What each app may reach outside its area, for the apps granted
     /// any.
     grants: BTreeMap<AppName, Grants>,
+    /// What the setup of each app is told.
+    setups: Setups,
     /// The messages the shard's apps took, until each may no longer be
     /// delivered.
     received: Received,
+    /// The daemons that called the shard's apps, and what they were replied.
+    heard: Heard,
     /// What each app spent here.
     usage: Usage,
     /// How the apps that do not keep within what their space lets
@@ -89,7 +97,8 @@ impl Procedures {
     /// # Errors
     ///
     /// [`Abort::Uninstalled`] when it calls an app the shard has not
-    /// installed, or a version of one it does not keep, [`Abort::Misdigested`] when it calls an app and carries
+    /// installed, or a version of one it does not keep, [`Abort::Starting`]
+    /// when it calls an app that is not set up yet, [`Abort::Misdigested`] when it calls an app and carries
     /// a body, [`Abort::Ungranted`] when it declares keys outside the
     /// app's area that the app is not granted, and [`Abort::Exhausted`]
     /// when the app burned the fuel its space gives it for the period.
@@ -102,6 +111,9 @@ impl Procedures {
             // graph.
             return Ok(kept.reaching(Some(Access::Write)));
         };
+        if self.awaits_setup(app) && !call.is_setup() {
+            return Err(Abort::Starting);
+        }
         if self.curb(app) == Curb::Exhausted {
             return Err(Abort::Exhausted);
         }
@@ -117,18 +129,24 @@ impl Procedures {
         Ok(kept.reaching(grants.graph()).noted(self.journal.of(app)))
     }
 
+    /// Whether `app` is installed and not set up yet.
+    fn awaits_setup(&self, app: &AppName) -> bool {
+        let installed = self.apps.get(app);
+        installed.is_some_and(|editions| matches!(editions.start(), Start::Starting(_)))
+    }
+
     /// What `app` answered HTTP requests in this process.
     pub(crate) fn told(&self, app: &AppName) -> Told {
         self.journal.told(app)
     }
 
     /// `call` as it runs on a shard of `held`: the call of an HTTP
-    /// handler also reaches the keys its app's grants open that lie in
+    /// handler or a setup also reaches the keys its app's grants open that lie in
     /// `held`, see [`Call::opened`]. A grant's keys that lie partly on
     /// another shard stay out of reach, as the shared keys of any call
     /// that does not fit one shard do.
     pub(crate) fn opening<'call>(&self, call: &'call Call, held: &Spans) -> Cow<'call, Call> {
-        let Some(app) = call.app_name().filter(|_| call.is_web()) else {
+        let Some(app) = call.app_name().filter(|_| call.is_web() || call.is_setup()) else {
             return Cow::Borrowed(call);
         };
         let prefixes: Vec<Vec<u8>> = self
@@ -214,8 +232,8 @@ impl Procedures {
         writes.ops().iter().any(|op| {
             let key = op.key();
             let of_graph = grants.graph() == Some(Access::Write) && group::is_beside_graph(key);
-            let outside =
-                !key.starts_with(&area) && !grants.admits(key, Access::Write) && !of_graph;
+            let granted = grants.admits(key, Access::Write) && !group::is_set_up(key);
+            let outside = !key.starts_with(&area) && !granted && !of_graph;
             let charges_another = match op {
                 KvOp::Put { value, .. } => {
                     Charge::of(key, value).is_some_and(|charge| charge.app() != app)
@@ -242,6 +260,7 @@ impl Procedures {
     /// # Errors
     ///
     /// [`Abort::Uninstalled`] when the app is not installed here,
+    /// [`Abort::Starting`] when it is not set up yet,
     /// [`Abort::Reinstalled`] when it is at another version,
     /// [`Abort::Ungranted`] when `writes` holds a key outside its area
     /// that its grants do not open, or they do not let it do `drawn` in the
@@ -255,6 +274,7 @@ impl Procedures {
     ) -> Result<(), Abort> {
         match self.apps.get(app) {
             None => Err(Abort::Uninstalled),
+            Some(_) if self.awaits_setup(app) => Err(Abort::Starting),
             Some(installed) if installed.live() != digest => Err(Abort::Reinstalled),
             Some(_) if self.steps_out(app, writes) || self.draws_past(app, drawn) => {
                 Err(Abort::Ungranted)
@@ -311,17 +331,16 @@ impl Procedures {
 
     /// Whether `writes` writes where only apps may: anywhere, on a shard
     /// only apps may write, or else in the area of an app installed,
-    /// which only the app's own calls write.
+    /// which only the app's own calls write, or where the shard itself says
+    /// that an app is set up.
     pub(crate) fn guards(&self, writes: &WriteBatch) -> bool {
         let mut keys = writes.ops().iter().map(KvOp::key);
         match self.writers() {
             Writers::Apps => keys.next().is_some(),
-            Writers::Anyone => {
-                !self.apps.is_empty()
-                    && keys.any(|key| {
-                        AppName::owning(key).is_some_and(|app| self.apps.contains_key(app))
-                    })
-            }
+            Writers::Anyone => keys.any(|key| {
+                group::is_set_up(key)
+                    || AppName::owning(key).is_some_and(|app| self.apps.contains_key(app))
+            }),
         }
     }
 
@@ -339,6 +358,35 @@ impl Procedures {
     /// The apps installed, each with the versions of it kept.
     pub(crate) fn apps(&self) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.apps.iter()
+    }
+
+    /// The apps whose setups are told anything, each with what.
+    pub(crate) fn configs(&self) -> impl Iterator<Item = (&AppName, &Config)> {
+        self.setups.iter()
+    }
+
+    /// Makes the change `install` says, which installs `app`, but for the
+    /// app's setup: returns the call that runs it. Whether it ran is
+    /// [settled](Self::settle) next.
+    pub(crate) fn begin(&mut self, app: AppName, install: Install) -> (Begun, Call) {
+        let before = self.apps.get(&app).cloned();
+        self.install(install);
+        let setup = self.setups.call(&app);
+        (Begun::new(app, before), setup)
+    }
+
+    /// The app that `begun` installed takes calls from now on, or it is as it
+    /// was before where its setup came to `failed`.
+    pub(crate) fn settle(&mut self, begun: Begun, failed: Option<&Abort>) {
+        let (app, before) = begun.into_parts();
+        let now = match failed {
+            None => self.apps.remove(&app).map(|kept| kept.at(Start::Running)),
+            Some(_) => before,
+        };
+        let _was = match now {
+            Some(editions) => self.apps.insert(app, editions),
+            None => self.apps.remove(&app),
+        };
     }
 
     /// The app has the version of `digest`, as `debut` says: one that is not
@@ -373,6 +421,7 @@ impl Procedures {
             | Install::Destinations(_)
             | Install::Searchable(_)
             | Install::Grants { .. }
+            | Install::Config { .. }
             | Install::Curb { .. }
             | Install::Limits { .. }
             | Install::Sizes(_)
@@ -408,6 +457,7 @@ impl Procedures {
             Install::Removal(app) | Install::Erasure(app) => {
                 let _was = self.apps.remove(&app);
                 let _granted = self.grants.remove(&app);
+                self.setups.forget(&app);
                 let _stood = self.curbs.remove(&app);
                 self.journal.forget(&app);
             }
@@ -420,6 +470,7 @@ impl Procedures {
             Install::Curb { app, curb } => {
                 let _was = self.curbs.insert(app, curb);
             }
+            Install::Config { app, config } => self.setups.tell(app, config),
             Install::Grants { app, grants } if grants == Grants::NONE => {
                 let _was = self.grants.remove(&app);
             }
@@ -466,6 +517,7 @@ impl Procedures {
         match ran {
             Once::Message(took) => self.received.took(took, at),
             Once::Answer(id) => self.forget(id),
+            Once::Daemon(served) => self.heard.served(served, at.0),
         }
     }
 
@@ -499,7 +551,8 @@ impl Procedures {
         self.outbox.get(&id)
     }
 
-    /// What the half of a split from `at` on keeps: every body and app,
+    /// What the half of a split from `at` on keeps: every body and app, all
+    /// that this half does of the daemons it heard of,
     /// the outcalls whose handlers' first keys lie there, which this half
     /// then no longer awaits, and the bytes `held` its keys hold, which
     /// this half then no longer counts.
@@ -517,7 +570,8 @@ impl Procedures {
 
     /// Takes over what `other`, of a shard whose keys came here at `at`,
     /// keeps for the same apps: the bodies, the outcalls it awaits, in the
-    /// order they were asked for, the messages it took and the fuel burned.
+    /// order they were asked for, the messages it took, the daemons it heard
+    /// of and the fuel burned.
     /// The apps installed, and what they may do, stay as they are here.
     pub(crate) fn join(&mut self, other: Self, at: Version) {
         self.bodies.extend(other.bodies);
@@ -526,16 +580,18 @@ impl Procedures {
         self.outbox
             .extend(sent.map(|(index, (_, sent))| (OutcallId::new(at, index), sent.clone())));
         self.received.join(&other.received);
+        self.heard.join(&other.heard);
         self.usage.join(&other.usage);
     }
 
     /// Whether an app awaits an answer, or remembers at `now` a message it
-    /// took, by a handler whose first key is in `span`: nothing carries either to
-    /// another shard.
+    /// took, by a handler whose first key is in `span`, or a daemon called an
+    /// app that has keys there: nothing carries any of that to another shard.
     pub(crate) fn is_at_work_in(&self, span: &Span, now: Deadline) -> bool {
         let mut awaited = self.outbox.iter();
         awaited.any(|(_, sent)| span.contains(Call::handling(sent).home().as_slice()))
             || self.received.is_from(span, now)
+            || self.heard.is_of(span)
     }
 
     /// The digest of the apps installed, the settings they run by and what
@@ -559,6 +615,7 @@ impl Procedures {
             };
             granting.encode(&mut encoded).map_err(io::Error::other)?;
         }
+        self.setups.encode_all(&mut encoded)?;
         Ok(blake3::derive_key(FINGERPRINT, &encoded))
     }
 
@@ -588,10 +645,33 @@ impl Procedures {
         self.received.admit(delivery, now)
     }
 
-    /// The version and reply of the call that took the message of
-    /// `delivery`, if one did and the shard remembers it.
-    pub(crate) fn recall(&self, delivery: Delivery) -> Option<(Version, Interpreted)> {
-        self.received.recall(delivery)
+    /// Whether a call that `cause` brought may run at `now`: `None` when it
+    /// may, or the version and reply of the call that it is again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Received::admit`] says of a message, [`Procedures::awaiting`] of
+    /// an answer, and [`Heard::admit`] of a daemon's call.
+    pub(crate) fn unmet(
+        &self,
+        cause: &Cause,
+        now: Deadline,
+    ) -> Result<Option<(Version, Interpreted)>, Abort> {
+        match cause {
+            Cause::Message(delivery) => self.admit(*delivery, now),
+            Cause::Answer(id) => self.awaiting(*id, now).map(|_sent| None),
+            Cause::Daemon(call) => self.heard.admit(call),
+        }
+    }
+
+    /// The version and reply of the call that `cause` brought before, if one
+    /// ran and the shard remembers it: it keeps no reply to an answer.
+    pub(crate) fn recall(&self, cause: &Cause) -> Option<(Version, Interpreted)> {
+        match cause {
+            Cause::Message(delivery) => self.received.recall(*delivery),
+            Cause::Answer(_) => None,
+            Cause::Daemon(call) => self.heard.recall(call),
+        }
     }
 
     /// Keeps what a call across shards that committed at `at`, on the
@@ -629,9 +709,10 @@ impl Procedures {
     /// name order, then the settings, as [`Settings`] encodes them,
     /// `count u32 | (id | sent)*` in id order, `count u32 | grants*` in app
     /// name order, each as the [`Install::Grants`] that made it, then the
-    /// messages taken and what each app spent, as [`Received`] and
-    /// [`Usage`] encode them, and `count u32 | curb*` in app name
-    /// order, each as the [`Install::Curb`] that made it.
+    /// messages taken, the daemons heard of and what each app spent, as
+    /// [`Received`], [`Heard`] and [`Usage`] encode them, `count u32 | curb*` in
+    /// app name order, each as the [`Install::Curb`] that made it, and what
+    /// the setups are told, as [`Setups`] encodes it.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -668,6 +749,7 @@ impl Procedures {
             granting.encode(&mut buffer).map_err(io::Error::other)?;
         }
         self.received.encode(&mut buffer)?;
+        self.heard.encode(&mut buffer)?;
         self.usage.encode(&mut buffer)?;
         let curbed = u32::try_from(self.curbs.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&curbed.to_le_bytes());
@@ -678,6 +760,7 @@ impl Procedures {
             };
             install.encode(&mut buffer).map_err(io::Error::other)?;
         }
+        self.setups.encode(&mut buffer)?;
         out.write_all(&buffer)
     }
 
@@ -742,6 +825,7 @@ impl Procedures {
             let _new = grants.insert(app, granted);
         }
         let received = Received::decode(reader)?;
+        let heard = Heard::decode(reader)?;
         let usage = Usage::decode(reader)?;
         let mut curbs: BTreeMap<AppName, Curb> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
@@ -756,13 +840,16 @@ impl Procedures {
             }
             let _new = curbs.insert(app, curb);
         }
+        let setups = Setups::decode(reader)?;
         Ok(Self {
             bodies,
             apps,
             settings,
             outbox,
             grants,
+            setups,
             received,
+            heard,
             usage,
             curbs,
             journal: Journal::default(),

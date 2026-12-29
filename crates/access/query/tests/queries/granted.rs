@@ -49,6 +49,8 @@ async fn counted(queries: &Queries<'_, Cluster>, reader: Option<u8>, text: Text)
     answer.rows()[0].clone()
 }
 
+//= docs/queries.md#permissions
+//# What someone may not see is answered as if it did not exist
 #[test]
 fn one_is_answered_as_if_there_were_what_they_may_see() {
     SimRuntime::with_seed(61).block_on(async {
@@ -192,6 +194,13 @@ fn each_is_told_of_what_is_their_own() {
     });
 }
 
+//= docs/tables.md#views
+//# To whoever may not see one of the tables or columns that it reads, the
+//# view itself is not there.
+//= docs/tables.md#comments
+//# show it to those who may see what it is on
+//= docs/postgresql.md#say-who-may-connect
+//# Hidden tables and columns are missing from `pg_catalog` too.
 #[test]
 fn the_system_tells_of_the_tables_that_one_may_see() {
     SimRuntime::with_seed(68).block_on(async {
@@ -201,6 +210,13 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
         for table in [
             "CREATE TABLE person (name TEXT, ill TEXT)",
             "CREATE TABLE doctor (name TEXT)",
+            "COMMENT ON TABLE person IS 'of anyone'",
+            "COMMENT ON COLUMN person.ill IS 'of illness'",
+            "COMMENT ON TABLE doctor IS 'of doctors'",
+            "CREATE VIEW names AS SELECT name FROM person",
+            "CREATE VIEW illnesses AS SELECT name, ill FROM person",
+            "CREATE VIEW both_of AS SELECT names.name FROM names, illnesses",
+            "CREATE VIEW doctors AS SELECT name FROM doctor",
         ] {
             let _made = queries.sql(HERE, table, &[]).await.unwrap();
         }
@@ -227,9 +243,41 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
             assert!(all.contains(name), "{all}");
             assert_eq!(seen.contains(name), there == "is", "{seen}");
         }
+        // Whoever may change what they never read knows its names alone.
+        let written = [
+            "GRANT UPDATE ON GRAPH CURRENT_GRAPH NODES person { ill } TO PUBLIC",
+            "GRANT UPDATE ON GRAPH CURRENT_GRAPH NODES doctor { name } TO PUBLIC",
+        ];
+        for grants in [&[][..], &written] {
+            for grant in grants {
+                say(&cluster, grant).await.unwrap();
+            }
+            let said = "SELECT description FROM pg_description";
+            let comments = public.ask(HERE, Text::sql(said), &none).await;
+            assert_eq!(comments.unwrap().rows(), [[Value::from("of anyone")]]);
+            let views = "SELECT viewname FROM pg_views WHERE schemaname = 'public'";
+            let views = public.ask(HERE, Text::sql(views), &none).await;
+            assert_eq!(views.unwrap().rows(), [[Value::from("names")]]);
+        }
+        for (view, there) in [
+            ("names", "is"),
+            ("illnesses", "is not"),
+            ("both_of", "is not"),
+            ("doctors", "is not"),
+        ] {
+            let read = format!("SELECT * FROM {view}");
+            let own = queries.read(HERE, Text::sql(&read), &none).await;
+            assert!(own.is_ok(), "{view}: {own:?}");
+            let theirs = public.ask(HERE, Text::sql(&read), &none).await;
+            assert_eq!(theirs.is_ok(), there == "is", "{view}: {theirs:?}");
+        }
     });
 }
 
+//= docs/queries.md#seeing-what-is-granted
+//# A sequence is listed only to those who see the column that it belongs to,
+//# and `has_sequence_privilege(…, 'USAGE')` says whether they may take its
+//# numbers.
 #[test]
 fn the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers() {
     SimRuntime::with_seed(71).block_on(async {
@@ -523,6 +571,9 @@ async fn listen(queries: &Queries<'_, Cluster>, told: &mut BTreeMap<String, u32>
     }
 }
 
+//= docs/queries.md#permissions
+//# A query that starts after a `REVOKE` returned answers under the new
+//# permissions
 #[test]
 fn nobody_reads_a_secret_that_was_written_once_they_may_not() {
     for seed in 63..67 {

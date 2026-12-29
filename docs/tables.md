@@ -27,6 +27,8 @@ on reading and writing meanwhile.
   leaves it unknown passes. The condition may name the columns of its row and constants.
 - `DROP TABLE` needs an empty table. `DROP COLUMN` removes the declaration, and the values stay as
   properties.
+- `DROP TABLE team, person` drops all of them or none, whatever they need of each other. `DROP` of
+  indexes, sequences, views and types takes several names too.
 
 ## Keys and references
 
@@ -48,6 +50,11 @@ on reading and writing meanwhile.
 order on the next one, such as `WHERE kind = 1 ORDER BY at DESC LIMIT 10`. On an edge table, an
 index that starts with `src` or `dst` keeps the edges of each node in order.
 
+`CREATE INDEX ON note USING bm25 (says)` is an index of the words of a text, for
+`SELECT id FROM note ORDER BY text_score(says, 'red boat') DESC LIMIT 10`.
+`INCLUDE (owner)` after the text has it keep other columns, which speeds up searches by people who may
+[see only some rows](queries.md#words-in-texts). An index of values has no `INCLUDE`.
+
 ## Numbers and UUIDs
 
 - `SERIAL` and `GENERATED … AS IDENTITY` number the rows that come without a value. No number
@@ -60,6 +67,62 @@ index that starts with `src` or `dst` keeps the edges of each node in order.
 - `UUID` takes 16 bytes. As a default, `gen_random_uuid()` (or `uuidv4()`) spreads new rows over
   the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
   order of time. In GQL write `CAST('…' AS UUID)`.
+
+## Enumerated types
+
+```sql
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE person (id bigserial PRIMARY KEY, mood mood NOT NULL DEFAULT 'ok', past mood[]);
+SELECT * FROM person WHERE mood > 'sad' ORDER BY mood;
+ALTER TYPE mood ADD VALUE 'fine' BEFORE 'happy';
+ALTER TYPE mood RENAME VALUE 'ok' TO 'so-so';
+DROP TYPE mood;
+```
+
+A column of such a type has one of its labels, and they compare and sort in the order that the type
+says. A row keeps the text of its label, which is what GQL reads.
+
+- `ALTER TYPE … ADD VALUE` and `RENAME TO` change no row. `RENAME VALUE` writes the rows that have
+  the label anew, and is refused while a condition or a view says the label, or a foreign key names
+  the column.
+- A type that a condition or a view names keeps its name.
+- PostgreSQL takes no label away. Make another type, and have the column read it by its text, as
+  Prisma's and Drizzle's migrations do: `ALTER TABLE person ALTER COLUMN mood TYPE mood_new USING
+  mood::text::mood_new`. A row with a label that the other lacks has it refused.
+- A type with columns of it cannot be dropped, unless the statement says `CASCADE`, which drops the
+  columns.
+- An index finds one label at once. `<`, `>` and `ORDER BY` go through the rows, as the index has
+  the labels in the order of their texts.
+- PostgreSQL's clients are told that the values are texts.
+
+## Views
+
+```sql
+CREATE VIEW grown AS SELECT id, name FROM person WHERE age >= 18;
+CREATE VIEW by_age (age, people) AS SELECT age, count(*) FROM person GROUP BY age;
+CREATE OR REPLACE VIEW grown AS SELECT id, name, age FROM person WHERE age >= 20;
+DROP VIEW grown;
+```
+
+A view keeps no rows: SQL reads its query in its place, together with what the statement asks, so
+`SELECT name FROM grown WHERE id = 1` goes by the index of `id`. GQL has no such names: it reads
+vertices and edges, which a view has none of. Rows cannot be changed through a view.
+
+- **It means what it meant.** Columns that its tables get later are not in it, not even where it says
+  `SELECT *`. What it reads cannot be dropped, nor change its type, unless the statement says
+  `CASCADE`, which drops the view.
+- **It shows what the reader may see.** A view opens nothing up: whoever reads it needs the
+  permissions that the tables ask for. To whoever may not see one of the tables or columns that it
+  reads, the view itself is not there.
+
+`CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them. Materialized
+and temporary views are not supported.
+
+## Comments
+
+`COMMENT ON TABLE person IS 'who signed up'` says something of a table, a column, a constraint, an
+index, a sequence or a view, and `IS NULL` takes it back. `\d+`, `obj_description` and `pg_description`
+show it to those who may see what it is on.
 
 ## Columns inside the edge
 

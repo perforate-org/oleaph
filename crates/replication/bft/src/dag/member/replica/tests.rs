@@ -25,7 +25,7 @@ use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::intake::{Charge, Handed, Waiter};
+use super::intake::{Charge, Handed, Listener, Waiter};
 use super::usher::Usher;
 use super::{Host, LONGEST_WAIT, Replica};
 use crate::Docket;
@@ -36,7 +36,7 @@ use crate::committee::{
 use crate::dag::member::tests::When;
 use crate::dag::{
     Applying, BlockId, Config, Depth, Given, Lane, Laned, Member, Message, Parcel, Parting, Passed,
-    Round, Trailed, Voter, Weight, Words,
+    Round, Standing, Trailed, Voter, Weight, Words,
 };
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, kept, key, key_in, keyring, peers, shard,
@@ -65,6 +65,7 @@ const TRAIL: u64 = 1 << 20;
 /// When the tests' ingresses expire.
 const EXPIRY: u64 = 1_000_000_000;
 
+mod crowded;
 mod letters;
 
 /// What the replicas of a test share: the messages on their way, the
@@ -523,7 +524,10 @@ fn commands_handed_in_during_a_step_travel_in_one_block() {
         let command = Order::Command(put(nonce, "a", &[nonce])).encode();
         let given = Laned::new(Lane::Node, Given::new(command.clone()).unwrap());
         let (sender, receiver) = oneshot::channel();
-        (Handed::new(command, given, Waiter::One(sender)), receiver)
+        (
+            Handed::new(command, given, Waiter::One(Listener::alone(sender))),
+            receiver,
+        )
     };
     let ((first, _), (second, mut waits)) = (handed(1), handed(2));
     assert_eq!(replica.intake.put(first), Charge::First);
@@ -639,7 +643,10 @@ fn a_command_longer_than_a_batch_waits_for_no_other_to_sign() {
     let (sender, _waits) = oneshot::channel();
     let draft = replica.draft(write("a", b"1"));
     let asked = Asked::of(&draft);
-    assert_eq!(replica.desk.put((draft, asked), sender), Charge::First);
+    assert_eq!(
+        replica.desk.put((draft, asked), Listener::alone(sender)),
+        Charge::First
+    );
     let mut fits: Waited<'_> = Box::pin(replica.issue(vec![7; SignedBatch::ROOM]));
     assert!(poll(&mut fits).is_none());
     assert_eq!(handed_in(replica), [], "it waits with the first");
@@ -654,7 +661,8 @@ fn a_command_longer_than_a_batch_waits_for_no_other_to_sign() {
 #[test]
 fn all_of_a_batch_that_settled_as_one_hear_the_same() {
     let (senders, mut waits): (Vec<_>, Vec<_>) = (0..2).map(|_| oneshot::channel()).unzip();
-    Waiter::Each(senders).tell(&Settled::Garbled);
+    let listeners = senders.into_iter().map(Listener::alone).collect();
+    Waiter::Each(listeners).tell(&Settled::Garbled);
     for each in &mut waits {
         assert_eq!(each.try_recv(), Ok(Some(Settled::Garbled)));
     }
@@ -1056,7 +1064,7 @@ fn whoever_waits_when_the_epoch_ends_learns_the_replica_knows_no_outcome() {
     // A command no block of the epoch that ends holds.
     let (sender, mut receiver) = oneshot::channel();
     let listeners = &cluster.replica(2).listeners;
-    listeners.wait(b"unheld".to_vec(), Waiter::One(sender));
+    listeners.wait(b"unheld".to_vec(), Waiter::One(Listener::alone(sender)));
     let change = Order::Change(change_to(1, &[1, 2, 3, 4])).encode();
     let mut changed = cluster.give(1, change);
     cluster.carry();
@@ -1884,3 +1892,17 @@ mod renew;
 mod sharing;
 mod split;
 mod stolen;
+
+//= docs/bft.md#read-and-write
+//# It then hands the writes it is given to the others, and the page says `1`
+//# until it caught up.
+#[test]
+fn a_replica_that_hears_late_is_behind_until_it_hears_in_time() {
+    let cluster = Cluster::new();
+    let replica = cluster.replica(1);
+    assert_eq!(replica.standing(), Standing::Abreast);
+    replica.hears(Standing::Behind);
+    assert_eq!(replica.standing(), Standing::Behind);
+    replica.hears(Standing::Abreast);
+    assert_eq!(replica.standing(), Standing::Abreast);
+}

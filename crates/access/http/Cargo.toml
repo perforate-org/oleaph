@@ -21,6 +21,7 @@ oleaph-client = { workspace = true, features = ["json"] }
 oleaph-codec.workspace = true
 oleaph-coding.workspace = true
 oleaph-crypto.workspace = true
+oleaph-doors.workspace = true
 oleaph-edge.workspace = true
 oleaph-fetch.workspace = true
 oleaph-objects.workspace = true
@@ -38,6 +39,7 @@ tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]
+oleaph-meta.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }

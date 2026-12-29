@@ -14,6 +14,151 @@ These pages promise things. Here is what each promise rests on:
 A promise can say more than what backs it. The links show what was checked exactly. Only the pages
 below are covered so far.
 
+## [What an app keeps](app-data.md)
+
+| Promise | Backed by |
+| --- | --- |
+| Everything a call writes applies together, or not at all when it fails. | Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
+| both lay it out in the same bytes | Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
+| A map is sorted by its keys, so it also gives its two ends and clears a part of itself | Test: [`a_map_does_what_a_sorted_map_does`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_map_gives_its_ends_and_removes_a_range`](../crates/procedures/wasm/src/tests.rs); Test: [`a_map_gives_its_ends_and_deletes_a_range`](../crates/procedures/wasm/tests/js.rs) |
+| `getMany` and `putMany` do in one step what `get` and `put` would do once for each entry. | Test: [`many_entries_are_put_and_got_at_once`](../crates/procedures/wasm/tests/js.rs) |
+| For a thousand entries they take about half the time | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
+| After that time the key holds nothing | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_value_put_to_expire_lives_until_then`](../crates/procedures/wasm/src/tests.rs); Test: [`a_value_put_to_expire_lives_until_then`](../crates/procedures/wasm/tests/js.rs) |
+| each post has a set of its own | Test: [`a_set_holds_each_thing_once_apart_for_each_key_and_place`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_set_holds_each_thing_once_and_apart_for_each_key`](../crates/procedures/wasm/src/tests.rs); Test: [`a_set_and_a_cell_are_apart_for_each_key`](../crates/procedures/wasm/tests/js.rs) |
+| A number is never used again | Test: [`a_journal_numbers_what_it_is_given`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| It keeps every record, or the last `maxLength` (`max_len`), or each for `maxAge` milliseconds | Test: [`a_journal_keeps_as_many_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs); Test: [`a_journal_keeps_each_as_long_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| `appendMany` (`extend` in Rust) is much faster than `append` for each. | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
+| Values leave in the order they came. | Test: [`a_queue_gives_back_in_order`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| read and written at any byte | Test: [`what_is_written_is_read_across_pages`](../crates/procedures/guest/src/kept/volume/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/src/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/tests/js.rs) |
+| A read or a write past the end fails | Test: [`nothing_is_read_or_written_out_of_bounds`](../crates/procedures/guest/src/kept/volume/tests.rs) |
+| A page of zeros takes no space. | Test: [`a_page_keeps_no_zeros_it_ends_in`](../crates/procedures/guest/src/kept/volume/tests.rs) |
+| Two types never share a key, whatever they are called. | Test: [`nothing_shares_a_key_with_another`](../crates/procedures/guest/src/kept/scope/tests.rs) |
+| Its clock stands still until the test moves it | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs) |
+
+## [Oleaph Apps](apps.md)
+
+| Promise | Backed by |
+| --- | --- |
+| A call that writes runs on every replica alike, as part of applying the write. | Test: [`a_call_draws_the_same_for_whoever_runs_it_and_nothing_twice`](../crates/procedures/wasm/src/tests/edits.rs); Test: [`a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment`](../crates/procedures/wasm/src/tests/web.rs); Test: [`each_call_burns_the_same_fuel`](../crates/procedures/wasm/tests/js.rs) |
+| Clients whose keys the console's `controllers <name> <key>…` lists can do the same from elsewhere, with `oleaph apps`. | Test: [`a_controller_installs_the_apps_of_a_cft_space_from_afar`](../crates/node/tests/console/apps.rs) |
+| Every member of the committee compiles the new version ahead of time | Test: [`a_body_is_made_ready_before_it_is_put_together`](../crates/replication/bft/src/replica/rules/apps/bodies/tests.rs) |
+| all switch at the same height | Proof: [`agreement`](../lean/Dag/Theorems.lean) |
+| Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are kept once | Test: [`apps_of_one_engine_share_its_parts_wherever_it_lies`](../crates/storage/src/command/install/parts/tests.rs) |
+| only the parts that the space does not have yet are sent | Test: [`a_body_is_sent_in_the_parts_said_to_be_lacking`](../crates/meta/src/apps/bodies/tests.rs) |
+| Where the version before has another part in the same place, the new one is packed over it | Test: [`a_version_goes_over_the_one_before`](../crates/meta/src/apps/bodies/tests.rs); Test: [`a_part_packs_over_the_one_it_replaces`](../crates/storage/src/command/install/parts/tests.rs) |
+| It runs when a space installs the app for the first time, before the first call. | Test: [`a_setup_runs_once_before_any_call`](../crates/storage/src/command/call/tests/setup.rs) |
+| What differs from one space to another goes in a config, as JSON of up to 64 KiB. | Test: [`one_that_is_too_long_is_refused_and_does_not_decode`](../crates/storage/src/command/install/config.rs) |
+| The setup runs once. A new version does not run it again, nor does the same app when it is uninstalled and installed again, as its data stays. | Test: [`a_setup_runs_once_before_any_call`](../crates/storage/src/command/call/tests/setup.rs) |
+| When it fails, the app is not installed, and nothing that it wrote is kept. | Test: [`an_app_whose_setup_fails_is_not_installed`](../crates/procedures/wasm/src/tests/setup.rs); Test: [`a_setup_that_fails_leaves_nothing`](../crates/storage/src/command/call/tests/setup.rs) |
+| is set up with the config of the app itself. | Test: [`a_stand_in_is_set_up_as_its_app_is`](../crates/meta/src/apps/publications/tests.rs) |
+| only then does the app change. Files that are there already are not sent again. | Test: [`files_go_first_and_then_the_app`](../crates/procedures/deploy/src/tests.rs) |
+| next to a script or a style that replaces one of the last four versions, what changed since that one | Test: [`the_next_version_is_told_by_what_changed`](../crates/procedures/deploy/src/tests.rs) |
+| The files of a version stay while the space keeps it, and for a day more. Then the next deploy removes them. | Test: [`the_files_of_a_version_stay_while_it_is_kept_and_a_day_more`](../crates/procedures/deploy/src/tests.rs) |
+| Several deploys may go to one bucket at once. | Test: [`deploys_at_once_leave_each_other_their_files`](../crates/procedures/deploy/src/tests.rs) |
+| Every file is checked against its name before anything is sent, and links are not followed. | Test: [`a_folder_that_no_build_left_is_refused`](../crates/procedures/deploy/src/tests.rs); Test: [`no_link_is_followed`](../crates/procedures/deploy/src/tests.rs) |
+| show the version of a pull request, on data of its own | Test: [`a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it`](../crates/host/publish/src/tests.rs) |
+| put a version next to the live one, for a controller to make live | Model: [`approved`](../specs/publish/publish.qnt) |
+| Uninstalling an app removes its publishers. | Test: [`an_app_that_is_uninstalled_loses_its_publishers`](../crates/meta/src/apps/publishers/tests.rs) |
+| The right is `pr`, `candidate` or `live`, as for a job but with no source | Test: [`a_machine_is_a_line`](../crates/crypto/jobs/src/publisher/text.rs); Test: [`a_machine_has_the_rights_it_was_given`](../crates/crypto/jobs/tests/machines.rs) |
+| it signs a token for one version and its files, good for 10 minutes. | Test: [`a_machine_says_what_it_built_and_what_for`](../crates/crypto/jobs/tests/machines.rs) |
+| It reads them from the checkout that it runs in, or takes them from `--repository <name>` and `--branch <name>`. | Test: [`a_machine_says_what_it_built_or_the_checkout_does`](../crates/node/src/args/project/keyed.rs) |
+| it is its principal in place of the service, and what it says of the repository, the branch and the commit | Test: [`a_machine_puts_an_app_with_a_key_of_its_own`](../crates/node/tests/console/deploying.rs) |
+| The last 100 are kept, until the app is uninstalled. | Test: [`the_newest_changes_of_an_app_stay`](../crates/meta/src/apps/history/tests.rs) |
+| No file is written over, and a publisher that is there already is not added again. | Test: [`what_a_project_has_is_not_written_over`](../crates/node/src/client/installing/linking.rs); Test: [`a_linked_repository_deploys_with_no_more_said`](../crates/node/tests/console/doors/jobs.rs) |
+| The app is removed 14 days after its last version if no job closes it. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |
+| An app has at most 10 of these at a time. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |
+| An app of your own gets such a name two days after the app for the pull request went, at the earliest. | Test: [`an_app_in_its_own_right_never_goes_with_a_pull_request`](../crates/meta/src/apps/publications/tests.rs) |
+| good for one version and its files | Model: [`once`](../specs/publish/publish.qnt); Test: [`a_job_puts_its_version_once`](../crates/meta/src/apps/publications/tests.rs) |
+| A job is refused when the live version changed after the job looked, so a slow job does not undo a newer one or a rollback. | Model: [`meant`](../specs/publish/publish.qnt); Test: [`a_job_that_knew_of_fewer_changes_changes_nothing`](../crates/meta/src/apps/publications/tests.rs) |
+| The node keeps a file only if it is what its name says | Test: [`the_entrance_takes_no_file_that_is_not_what_it_says`](../crates/host/publish/src/tests/files.rs) |
+| Of each app a space keeps the version that runs, the last three that ran before it, and the last three that were tried. | Test: [`those_it_ran_last_are_kept`](../crates/storage/src/command/install/editions.rs); Test: [`whatever_is_asked_keeps_few_and_none_twice`](../crates/storage/src/command/install/editions.rs) |
+| One that does not run reads the app's real data and writes nothing | Test: [`a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads`](../crates/storage/src/command/call/tests/web.rs) |
+| `GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a `403`, and no WebSocket opens. | Test: [`a_version_tried_answers_at_an_origin_of_its_own_and_only_reads`](../crates/access/http/src/tests/hosted.rs); Test: [`a_version_tried_opens_no_websocket`](../crates/access/http/src/tests/hosted.rs) |
+| what one app stores, and burns a day | Test: [`an_app_over_its_limits_is_curbed_until_its_day_is_over`](../crates/meta/src/apps/tests.rs); Test: [`a_curbed_app_runs_only_what_its_curb_lets_it`](../crates/procedures/wasm/src/tests.rs) |
+| who writes the space: its apps alone, or `anyone` | Test: [`only_apps_write_a_guarded_shard_and_anyone_reads_it`](../crates/storage/src/command/call/tests/apps.rs) |
+| A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or writes | Test: [`a_call_burns_a_unit_for_each_byte_it_writes_or_reads`](../crates/procedures/wasm/src/tests/fuel.rs); Test: [`a_handler_burns_what_it_writes_too`](../crates/procedures/wasm/src/tests/fuel.rs) |
+| One that burns more than it has stops, and none of its writes apply. | Test: [`a_call_stops_at_the_read_that_takes_it_past_its_fuel`](../crates/procedures/wasm/src/tests/fuel.rs) |
+| A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for the next height. | Test: [`a_call_across_shards_burns_its_height_s_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_height_runs_calls_until_they_burned_its_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
+| There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB. | Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_request_be_larger_than_an_order_holds`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
+| `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
+| `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
+| A call over prefixes on several shards runs as a transaction across them | Model: [`atomic`](../specs/ahead/ahead.qnt) |
+| Before every answer the node checks that the data and the app are still the same, so a change shows on the next view. | Model: [`current`](../specs/pages/pages.qnt); Model: [`ofVersion`](../specs/pages/pages.qnt); Test: [`a_page_kept_is_served_until_what_it_shows_changes`](../crates/access/http/src/pages/tests.rs) |
+| in memory and in files that outlast a restart | Test: [`a_page_on_disk_outlasts_the_server`](../crates/access/http/src/pages/tests.rs) |
+| sends the best one that the browser reads | Test: [`an_object_goes_in_the_smallest_form_the_browser_reads`](../crates/access/http/src/tests/objects.rs) |
+| So a page that is open while a new version takes over still finds the scripts it loads later. | Test: [`a_version_that_ran_before_still_has_its_files`](../crates/access/http/src/tests/objects.rs) |
+| Whoever visits sees a `500`; the reason is the operator's alone. | Test: [`an_operator_reads_why_an_app_failed_and_how_long_its_pages_took`](../crates/node/tests/console/apps.rs) |
+| the app then sees who made it. Without one, the caller is nobody. | Test: [`a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one`](../crates/access/http/src/tests.rs) |
+| Every member checks the signature and derives the call from the request, so the node in between can change neither the caller nor what was asked. | Test: [`a_call_is_whose_signed_request_it_carries_whoever_hands_it_over`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
+| The app sees only the headers that the signature covers. | Test: [`a_handler_there_sees_the_headers_the_signature_covers_alone`](../crates/access/http/src/tests/proven.rs) |
+| it is answered once `f + 1` members give the same answer at the same version | Test: [`a_committee_s_read_holds_once_f_plus_one_agree`](../crates/access/client/src/client/tests.rs); Test: [`a_committee_that_does_not_agree_is_not_believed`](../crates/access/client/src/client/tests.rs); Test: [`an_app_s_call_that_only_reads_is_answered_at_an_agreed_version`](../crates/access/client/src/direct/tests/queries.rs) |
+| Each committee checks the values that are its own and runs the call again, so no node in between is trusted. | Model: [`genuine`](../specs/ahead/ahead.qnt); Test: [`a_shard_refuses_a_claim_its_keys_do_not_bear_out`](../crates/storage/src/command/call/tests/ahead.rs) |
+| A message to an app on another shard carries a proof that the sending committee sent it, and the receiving shard runs it once. | Model: [`atMostOnce`](../specs/letters/letters.qnt); Model: [`ranWasSent`](../specs/letters/letters.qnt); Test: [`a_message_runs_once_on_the_shard_of_its_keys_and_its_reply_is_handed_on`](../crates/replication/bft/src/replica/rules/apps/letters/tests.rs) |
+| A name that resolves to a private address is refused; to call one, list the address itself. | Test: [`only_places_named_are_called_and_a_name_may_not_lead_inside`](../crates/access/http/src/calls/outcall/tests.rs) |
+| Each request carries an `Idempotency-Key`. | Test: [`an_outcall_brings_back_the_answer_and_names_itself`](../crates/access/http/src/calls/outcall/tests.rs) |
+| the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
+| or `Disagreed` after 30 seconds | Test: [`an_app_waits_for_the_silent_only_so_long`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
+| Only the status, the body and `content-type` are compared | Test: [`a_plain_response_keeps_the_kind_of_its_body_and_no_other_header`](../crates/node/src/chores/outcall/shared.rs) |
+
+## [Architecture](architecture.md)
+
+| Promise | Backed by |
+| --- | --- |
+| The leader sends an entry while its own disk still writes it, and commits once a majority of the disks hold it. | Model: [`durability`](../specs/raft/raft.qnt); Test: [`the_leader_commits_with_two_follower_disks_before_its_own`](../crates/replication/cft/src/core/tests.rs); Test: [`the_leader_sends_before_its_disk_holds_the_entry`](../crates/replication/cft/src/core/tests.rs) |
+| New nodes catch up as learners before they vote. | Test: [`a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum`](../crates/checks/sim/tests/sim/layout/membership.rs) |
+| a superquorum of the voters records a write as the leader appends it, and the client has its answer after one round trip | Test: [`a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round`](../crates/access/client/src/direct/tests.rs); Test: [`a_write_on_the_fast_path_takes_one_round_trip`](../crates/checks/sim/tests/sim/fast.rs) |
+| With `3f + 1` members, the shard stays correct even if `f` of them fail or lie. | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean); Test: [`a_lying_member_cannot_break_serializability`](../crates/checks/sim/tests/sim/byzantine.rs) |
+| a client can check an answer against `f + 1` signatures | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt) |
+| Vote keys change every epoch and the old ones are deleted. | Model: [`oneLine`](../specs/tenure/tenure.qnt) |
+| a write signed for one cluster applies in no other | Test: [`a_signed_write_speaks_for_its_key_in_its_shard_alone`](../crates/access/client/src/signed.rs); Test: [`what_is_signed_for_one_cluster_applies_in_no_other`](../crates/replication/bft/src/replica/ledger/tests/replays.rs) |
+| know each other by their public keys | Test: [`only_trusted_keys_get_through_and_only_as_themselves`](../crates/net/tests/quic.rs) |
+| exchange keys with X25519MLKEM768 only | Test: [`a_classical_key_exchange_is_refused`](../crates/net/src/tls.rs); Test: [`replicas_agree_on_the_post_quantum_key_exchange`](../crates/net/src/tls.rs) |
+| every replica cuts the state at the same key, and the right half becomes a new shard with the same members | Test: [`both_halves_keep_their_keys_and_take_writes`](../crates/checks/sim/tests/sim/layout/splits.rs) |
+| A node that missed the split opens an empty replica when it hears from the new shard, and gets its state from the leader. | Test: [`a_node_that_missed_the_split_comes_to_hold_both_halves`](../crates/checks/sim/tests/sim/layout/splits.rs) |
+| A replica moves to another node by joining as a learner, catching up, voting, and only then replacing the old one. | Test: [`a_replica_moves_and_the_registry_follows`](../crates/checks/sim/tests/sim/layout/placement.rs) |
+| it checks whether anything read was written since, and commits or aborts | Test: [`a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned`](../crates/storage/src/state/tests.rs); Test: [`a_transaction_aborts_when_a_key_it_read_changed`](../crates/storage/src/state/tests.rs) |
+| Every replica decides alike. | Model: [`stateMachineSafety`](../specs/raft/raft.qnt) |
+| This is the moment the transaction commits. | Model: [`primaryDecides`](../specs/txn/txn.qnt) |
+| If there is no decision yet, the primary aborts the transaction. | Test: [`whoever_runs_into_a_lock_past_its_deadline_resolves_it`](../crates/checks/sim/tests/sim/locks.rs) |
+| It cannot make shards decide differently. | Model: [`atomic`](../specs/txn/txn.qnt) |
+| Once all shards refuse, they delete the decisions from before that point. | Test: [`every_shard_is_fenced_before_any_forgets`](../crates/access/client/src/across/collect.rs); Test: [`decisions_long_past_their_deadline_are_forgotten`](../crates/checks/sim/tests/sim/locks.rs) |
+| A `Prepare` that arrives late is refused, so it cannot bring a lock back. | Test: [`behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten`](../crates/storage/tests/two_phase.rs) |
+| Committed transactions are **serializable**. | Model: [`serializable`](../specs/txn/txn.qnt); Test: [`committed_transactions_are_serializable`](../crates/checks/sim/tests/sim/isolation.rs) |
+| a failure repeats from its seed | Test: [`the_same_seed_replays_the_same_run`](../crates/checks/sim/tests/sim/simulation.rs) |
+
+## [Backup and restore](backup.md)
+
+| Promise | Backed by |
+| --- | --- |
+| A node with `--archive` sends what was committed to an archive every ten seconds, or sooner under many writes. | Test: [`a_round_comes_every_ten_seconds_or_once_much_waits`](../crates/node/src/chores/archive.rs) |
+| you can start a new cluster as things were at any moment it covers | Model: [`restores`](../specs/snapshot/snapshot.qnt); Test: [`an_archive_restores_as_a_new_cluster_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
+| It goes back seven days, or as many as `--archive-days <n>` says. | Test: [`an_archive_is_looked_at_alone`](../crates/node/src/args/tests.rs); Test: [`a_trim_leaves_what_the_moments_kept_need`](../crates/node/src/charter/chronicle.rs) |
+| Older files are removed every hour. | Test: [`old_files_are_removed_every_hour`](../crates/node/src/chores/archive.rs) |
+| Whoever keeps the archive cannot read it, and changes show when it is checked or restored. | Test: [`a_file_that_was_changed_moved_or_never_sealed_is_damaged`](../crates/node/src/args/archival/sealed.rs); Test: [`whoever_keeps_the_files_sees_neither_what_they_hold_nor_its_hash`](../crates/node/src/args/archival/sealed.rs) |
+| **Without the key file the archive cannot be restored, ever.** | Test: [`a_sealed_archive_restores_with_its_key_alone_even_once_lost`](../crates/node/tests/console/archive.rs) |
+| An archive that was started without a seal cannot be sealed later. | Test: [`a_file_that_was_changed_moved_or_never_sealed_is_damaged`](../crates/node/src/args/archival/sealed.rs) |
+| Nodes add copies of the sealing keys to the archive that only the recovery key opens. | Test: [`a_recovery_key_opens_the_copies_made_for_it`](../crates/disk/seal/src/recovery.rs) |
+| It stays valid when the sealing keys change. | Test: [`the_keys_come_back_from_the_archive_with_enough_shares`](../crates/node/src/args/archival/recovery.rs) |
+| With --split 2/3 it comes in three files, of which any two will do. | Test: [`a_key_reads_back_whole_or_from_enough_shares`](../crates/disk/seal/src/recovery.rs) |
+| If the key file is lost, get it back from the archive. | Test: [`the_keys_come_back_from_the_archive_with_enough_shares`](../crates/node/src/args/archival/recovery.rs); Test: [`a_sealed_archive_restores_with_its_key_alone_even_once_lost`](../crates/node/tests/console/archive.rs) |
+| a typing mistake is found | Test: [`a_miscopied_text_is_found_out`](../crates/disk/seal/src/recovery.rs) |
+| It adds a new key at the end. | Test: [`a_new_key_goes_to_the_end_of_the_file`](../crates/node/src/args/archival/key.rs) |
+| which seals the older files with the new key | Test: [`a_new_key_takes_over_from_an_old_one`](../crates/node/src/args/archival/sealed.rs) |
+| The database keeps running when the archive fails. | Test: [`a_node_tells_how_its_archiving_goes`](../crates/node/tests/console/archive.rs) |
+| it stands still when rounds fail or hang | Test: [`a_node_tells_how_its_archiving_goes`](../crates/node/tests/console/archive.rs) |
+| A restore starts a new space. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
+| It is checked against the old charter, so nobody has to trust another member. | Test: [`a_bft_space_starts_again_as_a_new_one_as_of_a_moment`](../crates/node/tests/console/archive.rs) |
+| It should be the same for all. | Test: [`every_member_of_a_committee_goes_back_to_the_same_state`](../crates/node/tests/console/archive.rs) |
+| Shards that [spaces share](shared-shards.md) are taken out one by one. | Test: [`shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one`](../crates/node/tests/console/tenants.rs) |
+| It works for any moment at which that shard already knew the other. | Test: [`shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one`](../crates/node/tests/console/tenants.rs) |
+| If the space had split and one member's archive does not cover all of it, pass the archives of several. | **Nothing yet.** A test starts a space that had split again from one archive that covers all of it, and none from the archives of several. |
+| Clients need no change, and the owners of the spaces do nothing. | Test: [`a_client_goes_on_where_its_shard_is_gone`](../crates/access/client/src/client/tenant/tests.rs); Test: [`spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs`](../crates/node/tests/console/tenants.rs) |
+| A space that was on shard 91 is as it was at the moment you chose. What was written later is lost. | Model: [`whole`](../specs/restoring/restoring.qnt); Test: [`a_space_stays_where_the_directory_leads_with_what_the_archive_held`](../crates/meta/tests/global/heirs.rs) |
+| One that was opened later is there, but empty. | Test: [`a_space_opened_since_the_moment_is_opened_again`](../crates/meta/tests/global/heirs.rs) |
+| One that had moved to shard 91 later is `lost`. Its owner can erase it and open it again. | Test: [`a_space_that_came_since_the_moment_is_lost_and_its_owner_erases_it`](../crates/meta/tests/global/heirs.rs) |
+| One that had left is untouched, and its old copy on shard 93 is deleted. | Test: [`what_left_before_is_erased_where_the_shard_goes_on`](../crates/access/client/src/client/tenant/tests.rs); Test: [`spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs`](../crates/node/tests/console/tenants.rs) |
+| A replacement cannot be taken back, and the id 91 cannot be used again. | Test: [`another_goes_on_only_as_the_operators_of_the_directory_said`](../crates/meta/tests/global/heirs.rs) |
+
 ## [Byzantine fault tolerant spaces](bft.md)
 
 | Promise | Backed by |
@@ -31,6 +176,7 @@ below are covered so far.
 | Without a charter, reads and writes of the space fail. | Test: [`a_charter_makes_a_bft_space_clients_are_routed_to`](../crates/node/tests/console.rs) |
 | hands it to `f + 1` members, so that no single one can change it or make up the answer | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt); Test: [`a_member_cannot_lie_about_a_write`](../crates/access/client/src/client/tests/signed.rs) |
 | When a member stops, the writes it held go to another | Test: [`a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then`](../crates/access/client/src/client/tests/signed.rs) |
+| It then hands the writes it is given to the others, and the page says `1` until it caught up. | Test: [`a_replica_is_behind_once_all_it_takes_in_waited_long_for_a_while`](../crates/net/src/bft/backlog.rs); Test: [`a_replica_that_hears_late_is_behind_until_it_hears_in_time`](../crates/replication/bft/src/dag/member/replica/tests.rs) |
 | No more members than the faults it survives may keep their old vote key. | Test: [`a_change_lets_no_more_seats_keep_their_key_than_may_be_faulty`](../crates/replication/bft/src/committee.rs) |
 | A new member starts with the same charter and catches up from the others. | Model: [`helped`](../specs/settle/settle.qnt) |
 | It checks each record it reads by one member's proof, or by `f + 1` members that agree. | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt); Test: [`a_lying_member_is_outvoted`](../crates/access/client/src/client/tests.rs); Test: [`one_member_s_proof_answers_a_read`](../crates/access/client/src/client/tests.rs) |
@@ -39,5 +185,370 @@ below are covered so far.
 | A committee that does not meet it is not recorded, except when the same members only change their keys. | Model: [`required`](../specs/registry/registry.qnt); Test: [`a_committee_meets_what_the_registry_requires`](../crates/meta/tests/global.rs); Test: [`a_committee_keeps_its_seats_when_the_registry_requires_more_of_others`](../crates/meta/tests/global/renewing.rs) |
 | They draw the successor from the standby nodes that meet the requirements | Test: [`a_standby_node_that_fits_replaces_a_member`](../crates/meta/tests/global.rs) |
 | endorse the change, and carry it out once a quorum agrees | Model: [`consentedTo`](../specs/registry/registry.qnt) |
+| It completes even if up to `f` members stop or lie, as long as the others can reach each other in time. | Proof: [`changes_complete`](../lean/Dag/Theorems.lean); Test: [`a_change_that_a_member_far_away_must_consent_to_completes`](../crates/replication/bft/src/dag/member/tests/change.rs) |
 | the members renew their keys when the key period ends | Test: [`the_same_committee_goes_on_under_other_keys_once_its_term_is_over`](../crates/meta/tests/global/renewing.rs) |
 | A member that lost its vote key gets its seat back through the key it posted to the registry. | Model: [`seatedOnce`](../specs/registry/registry.qnt); Test: [`a_member_that_lost_its_key_goes_on_under_the_one_it_pledged`](../crates/meta/tests/global/renewing.rs) |
+
+## [The console in a browser](browser.md)
+
+| Promise | Backed by |
+| --- | --- |
+| A link works once, within ten minutes. | Test: [`a_browser_signs_in_with_a_link_and_then_with_its_key`](../crates/host/console/src/tests.rs); Test: [`an_invitation_lasts_ten_minutes`](../crates/host/console/src/tests.rs) |
+| Each has the version that is live, those kept to try or to go back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
+| One that does not answer within three seconds | **Nothing yet.** No test has a node answer late. |
+| is shown as "No response", with what it said last and when | Test: [`what_a_node_said_last_is_kept_once_it_is_silent`](../crates/node/src/shown/others.rs) |
+| The page then shows the files to add to the repository. | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
+| A private repository needs an access token that may read it. | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
+| Each node writes down its own, in `console/history` in its directory, and removes it after a day. | Test: [`a_day_is_kept_and_no_more`](../crates/host/console/src/history.rs) |
+| Remove the file to shut the browser out at once. | Test: [`an_operator_whose_file_is_removed_is_none`](../crates/host/console/src/tests.rs) |
+| An operator can link a repository to any app | Test: [`an_operator_links_a_repository_and_nobody_else`](../crates/host/console/src/tests.rs) |
+| The page therefore opens on any node that runs, even when the others are gone. | Test: [`a_console_opens_while_no_shard_has_a_leader`](../crates/node/tests/console/browser.rs) |
+| Browsers sign only on `localhost` or over HTTPS. | Test: [`a_console_is_opened_where_a_browser_signs`](../crates/host/console/src/origin.rs) |
+
+## [Running a cluster](cluster.md)
+
+| Promise | Backed by |
+| --- | --- |
+| `oleaph key` makes the secret, or reads the one that is there, and prints the public key | Test: [`key_prints_the_same_key_every_time`](../crates/node/tests/console.rs) |
+| Nodes also split shards on their own, once they grow too large (`--split-above`) | Test: [`a_node_splits_a_shard_that_outgrows_its_ceiling`](../crates/node/tests/console/nodes.rs) |
+| or too busy (`--split-busier`) | Test: [`a_shard_is_busy_enough_to_split_by_writes_or_by_reads`](../crates/node/src/args/tests.rs) |
+| `cannot vote yet` until the node has caught up. | Test: [`a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum`](../crates/checks/sim/tests/sim/layout/membership.rs) |
+| Once three do, the node takes in `s0` alone, and shards move to it on their own. | Test: [`a_shard_moves_from_a_full_node_to_an_empty_one`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
+| The other nodes take its replicas over first, so every shard keeps three replicas throughout. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
+| Once it has not answered for 30 minutes, the other nodes copy its shards from the replicas that are left. | Test: [`a_node_waits_half_an_hour_for_another_unless_told`](../crates/node/src/args/tests.rs); Test: [`a_lost_node_is_replaced_by_the_one_that_holds_the_least`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_node_is_lost_once_it_is_silent_for_long_or_drained`](../crates/node/src/chores/balance/homes/roll.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
+| If the node comes back later, it drops the replicas it no longer owns | Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
+| While more than a third do not answer, nothing is copied | Test: [`nothing_is_copied_while_more_than_a_third_are_silent_or_in_a_small_cluster`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
+| Replicas move from the fullest nodes to those with the most room. | Test: [`a_shard_moves_from_a_full_node_to_an_empty_one`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
+| No replica moves to a node whose disk is more than 80 % full | Test: [`a_reserve_is_a_part_of_the_disk`](../crates/node/src/args/upkeep.rs); Test: [`a_node_keeps_a_fifth_of_its_disk_free`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
+| If a shard needs a new replica and no node has room, `oleaph_shards_without_room` on the `--metrics` page of the node that leads `s0` is above zero | Test: [`a_shard_is_stuck_while_no_node_has_room_for_it`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_round_tells_its_pace_and_how_many_shards_are_stuck`](../crates/node/src/chores/balance/homes/tests.rs) |
+| Replicas of a shard are spread over as many `--place`s as there are. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`voters_stand_in_as_many_data_centers_as_they_can`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
+| In a cluster of more than 12 nodes, each shares shards with about ten others. | Test: [`a_node_is_crowded_by_an_eleventh_partner`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_node_of_a_large_cluster_shares_shards_with_few_others`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
+| Three of them vote, or five in a cluster of five nodes or more. | Test: [`the_meta_shard_keeps_three_or_five_voters_and_every_node`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
+| A replica is copied before the one it replaces goes, and both change places in one step, so a shard never counts on fewer votes than before. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_lost_node_is_replaced_by_the_one_that_holds_the_least`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
+| The same key, such as `user/1`, is different data in another space. | Test: [`a_space_holds_its_own_keys_on_every_voter`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
+| A shard keeps working while a majority of them run | Test: [`another_replica_leads_once_the_leader_stops`](../crates/replication/cft/src/node/tests.rs) |
+| the data stays correct even if fewer than a third of them fail or lie | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |
+| A name is 1 to 63 lowercase letters, digits and `-`. It starts with a letter and does not end with `-`. | Test: [`names_follow_the_rule`](../crates/meta/src/space.rs) |
+| A `cft` space syncs every write to the disks of a majority before it answers. | Model: [`durability`](../specs/raft/raft.qnt); Test: [`every_acknowledged_write_survives_a_full_cluster_restart`](../crates/checks/sim/tests/sim/simulation.rs); Test: [`random_faults_never_lose_an_acknowledged_write`](../crates/checks/sim/tests/sim/simulation.rs) |
+| a power loss of a majority in between loses it | Test: [`logs_synced_every_so_often_lose_only_what_a_power_loss_caught`](../crates/checks/sim/tests/sim/simulation.rs) |
+| the leader's log holds it | Model: [`earlyApplies`](../specs/early/early.qnt); Model: [`readsSeeEarly`](../specs/early/early.qnt); Test: [`a_client_answered_early_sees_what_it_wrote`](../crates/checks/sim/tests/sim/isolation/early.rs) |
+| as safe as `sync` | Model: [`doneStays`](../specs/curp/curp.qnt); Test: [`a_write_on_the_fast_path_that_was_done_stays`](../crates/checks/sim/tests/sim/fast.rs) |
+| a write that only sets or removes keys, which no other touched for a while, takes one round trip | Test: [`a_write_on_the_fast_path_takes_one_round_trip`](../crates/checks/sim/tests/sim/fast.rs) |
+| One transaction may span spaces of the same kind freely. | Test: [`spaces_alike_mix_freely`](../crates/access/client/src/across/tests.rs); Test: [`a_transaction_spans_spaces_alike_in_assurance`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
+| To span a `cft` and a `bft` space, an operator allows that pair first, with `mix <name> <name>`. | Test: [`assurances_mix_only_with_leave`](../crates/access/client/src/across/tests.rs); Test: [`pairs_given_leave_mix_and_name_spaces_there_are`](../crates/meta/src/registry.rs) |
+| Such a transaction is decided on the `cft` side, so it is only as safe as that side | Test: [`a_mixed_transaction_is_decided_on_the_cft_side`](../crates/access/client/src/across/tests.rs) |
+| A trusted client can read everything the node holds, but cannot take part in consensus. | Test: [`a_trusted_client_writes_and_reads_through_the_leader`](../crates/net/tests/quic.rs) |
+| runs the operations it is given (`get <key>`, `put <key> <value>`, `del <key>`) as one transaction, across shards if need be | Test: [`a_trusted_client_runs_a_transaction_across_shards`](../crates/node/tests/console.rs) |
+| `committed at <version>` means that the writes are final | Model: [`final`](../specs/txn/txn.qnt); Model: [`primaryDecides`](../specs/txn/txn.qnt) |
+| What was decided about a transaction across shards is forgotten ten minutes after its deadline. | **Nothing yet.** Tests forget decisions some time after their deadline, and none checks that a node waits ten minutes. |
+
+## [Copies outside the cluster](copies.md)
+
+| Promise | Backed by |
+| --- | --- |
+| One such place and a key file are enough to get everything back after the cluster is gone. | Test: [`a_bucket_comes_back_from_its_copies_once_its_cluster_is_gone`](../crates/node/tests/console/objects/kept.rs); Test: [`a_bucket_comes_back_from_its_places_alone`](../crates/replication/keeper/src/tests.rs) |
+| What one lost is filled in from the other. | Test: [`a_place_that_lost_a_bundle_gets_it_from_another`](../crates/replication/keeper/src/tests.rs) |
+| `every` after a place has the keeper leave it alone until that many minutes passed. | Test: [`a_bucket_is_copied_no_more_often_than_a_place_is_to_have_it`](../crates/replication/keeper/src/tests.rs) |
+| With every round the keeper reads some of each copy back and repairs what is missing or damaged. | Test: [`what_a_place_damaged_is_put_again`](../crates/replication/keeper/src/tests.rs); Test: [`what_all_places_damaged_is_copied_anew`](../crates/replication/keeper/src/tests.rs) |
+| It reads a copy of up to 480 MiB in full every 30 days. | Test: [`a_period_reads_something_of_each_stretch`](../crates/replication/keeper/src/place/audit.rs); Test: [`frames_are_drawn_from_all_files`](../crates/replication/keeper/src/place/audit.rs) |
+| If an object changes while the copy is made, the copy has either the old or the new version of it. | Model: [`current`](../specs/keeping/keeping.qnt) |
+| Old copies stay | Model: [`lasting`](../specs/keeping/keeping.qnt) |
+| Without any key the place is read only. | Test: [`without_a_key_files_are_only_read`](../crates/disk/filecoin/src/shelf/tests.rs) |
+| When the deposit runs out within 60 days, the keeper says so every round. | Test: [`a_round_tells_of_a_place_that_is_not_paid_for`](../crates/node/src/client/keeping.rs); Test: [`an_operator_is_told_in_time_to_pay`](../crates/node/src/client/keeping.rs) |
+| They are encrypted | Test: [`copies_open_with_their_key_alone`](../crates/replication/keeper/src/tests.rs) |
+| Neither command opens the files, so neither needs the encryption key. | Test: [`a_copy_moves_to_another_place_with_all_its_moments`](../crates/replication/keeper/src/tests.rs); Test: [`all_that_lies_at_a_place_is_read_back`](../crates/replication/keeper/src/tests.rs) |
+| Copy what b2 has to nas, earlier moments included. | Test: [`a_copy_moves_to_another_place_with_all_its_moments`](../crates/replication/keeper/src/tests.rs) |
+| Remove what no moment of the last 90 days needs. | Model: [`whole`](../specs/keeping/keeping.qnt); Test: [`short_bundles_are_packed_anew_and_the_old_ones_go`](../crates/replication/keeper/src/tests.rs) |
+| The last copy always stays, however old | Test: [`the_last_page_stays_however_old`](../crates/replication/keeper/src/tests.rs) |
+| it first waits four hours for copies in progress to end | Test: [`files_are_removed_only_while_a_mark_keeps_others_off`](../crates/replication/keeper/src/place/visit.rs) |
+| The keeper leaves that place alone meanwhile. | Test: [`nothing_is_put_where_files_are_being_removed`](../crates/replication/keeper/src/tests.rs) |
+| Objects that exist are not overwritten; those that differ are listed. If it stops half way, run it again. | Test: [`bringing_back_again_ends_what_was_cut_short`](../crates/replication/keeper/src/tests.rs) |
+| The keeper can copy the archive too: all keys, graphs and buckets of the cluster | Test: [`a_cluster_comes_back_from_copies_of_its_archive`](../crates/node/tests/console/lasting.rs); Test: [`an_archive_comes_back_from_its_places_alone`](../crates/replication/keeper/src/keeper/archiving/tests.rs) |
+| What the last copy already has is not sent again. | Test: [`a_round_puts_what_changed_alone`](../crates/replication/keeper/src/tests.rs) |
+| If the archive is too damaged for a complete copy, none is made | Test: [`a_file_that_is_gone_or_damaged_fails_the_copy`](../crates/replication/keeper/src/keeper/archiving/tests.rs) |
+| `oleaph bring` fails if any file is missing. | Test: [`an_archive_comes_back_as_far_as_places_hold_it`](../crates/replication/keeper/src/keeper/archiving/tests.rs) |
+| Members of a `bft` committee each copy their own archive | Test: [`a_bft_space_comes_back_from_copies_of_its_archive`](../crates/node/tests/console/lasting.rs) |
+
+## [Oleaph Daemons](daemons.md)
+
+| Promise | Backed by |
+| --- | --- |
+| one of them runs the program and the others wait | Test: [`a_lease_has_one_holder_at_a_time`](../crates/access/lenticel/tests/plot/main.rs) |
+| When that machine dies, another continues from the same point within seconds. | **Nothing yet.** A trial that is run by hand measures how long it takes (crates/access/lenticel/trials/discord), and no test does. |
+| another continues from the same point | Test: [`only_the_holder_of_the_lease_claims`](../crates/access/lenticel/tests/plot/main.rs) |
+| What it writes while it handles one message is stored once, when it is done, so a counter does not count twice after a crash. | Test: [`a_turn_reaches_the_shard_as_it_ends`](../crates/access/lenticel/tests/plot/redis.rs); Test: [`a_turn_that_runs_again_gets_the_same_replies`](../crates/access/lenticel/tests/plot/redis.rs) |
+| The address is `http://`, the app's name, then `.oleaph.internal`. | Test: [`an_app_is_at_a_host_of_its_own`](../crates/node/src/client/daemon/resident.rs) |
+| The app sees which daemon called | Test: [`a_request_reaches_an_app_as_over_http`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_hono_app_reads_who_called_and_the_calls_moment`](../crates/procedures/wasm/tests/js.rs) |
+| The app does not run it a second time: the program gets the first reply. | Test: [`a_call_whose_reply_the_runner_took_with_it_runs_once`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_daemon_s_call_runs_once_until_its_next_turn`](../crates/storage/src/command/call/tests/apps.rs) |
+| A call that only reads is not kept, and reads again. | Test: [`a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number`](../crates/storage/src/command/call/tests/apps.rs) |
+| The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/kept/heard.rs) |
+
+## [HTTPS](https.md)
+
+| Promise | Backed by |
+| --- | --- |
+| It speaks HTTP/2 and HTTP/1.1. | Test: [`a_request_is_told_alike_in_either_version_of_http`](../crates/host/edge/src/tests/clients.rs) |
+| so replacing them needs no restart | Test: [`a_certificate_is_renewed_as_it_runs`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`a_certificate_of_no_use_is_told_once`](../crates/node/src/client/doors/certified.rs) |
+| it sends everyone to the HTTPS origin (308) | Test: [`whoever_comes_without_tls_is_sent_to_the_edge`](../crates/host/edge/src/tests/clients.rs) |
+| An app sees who asks in `x-forwarded-for` and `x-forwarded-proto`, as the node saw them. What a client writes there itself is dropped. | Test: [`a_request_says_whom_it_comes_from_as_the_server_saw_and_not_as_it_claims`](../crates/host/edge/src/tests.rs) |
+| Each name gets a certificate of its own, when its first client comes | Test: [`a_name_gets_a_certificate_as_the_first_client_asks_for_it`](../crates/host/acme/src/tests.rs) |
+| Nobody can have one made for a name that the node does not serve. | Test: [`a_server_is_there_for_its_base_and_the_origins_and_domains_of_its_apps`](../crates/access/http/src/tests/domains.rs); Test: [`a_node_has_certificates_made_for_the_names_it_serves`](../crates/node/tests/console/doors/edge.rs) |
+| A certificate is renewed when the authority says, or once a third of its time is left. | Test: [`a_certificate_is_renewed_in_the_window_its_authority_says`](../crates/host/acme/src/term.rs); Test: [`a_certificate_is_renewed_once_a_third_of_its_time_is_left`](../crates/host/acme/src/term.rs) |
+| the node asks it again in 5 minutes, and then after ever longer, up to an hour | Test: [`each_refusal_makes_the_next_turn_wait_longer`](../crates/host/acme/src/turn.rs) |
+| One node has a certificate made, and all of them show it. | Test: [`servers_that_share_the_records_have_one_certificate_made`](../crates/host/acme/src/tests.rs); Test: [`nodes_that_a_name_leads_to_share_its_certificate`](../crates/node/tests/console/doors/edge.rs) |
+| Whoever reads the space learns the names, but not the keys. | Test: [`nodes_that_a_name_leads_to_share_its_certificate`](../crates/node/tests/console/doors/edge.rs) |
+| The nodes seal what is there by the first key as they read it | Test: [`what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts`](../crates/node/tests/console/doors/edge.rs) |
+| goes as the app made it | Test: [`what_is_to_go_as_it_is_does`](../crates/host/coding/src/taking.rs) |
+| An answer goes uncompressed to a request with a cookie or an `authorization` header that another site has the browser make. | Test: [`what_another_site_may_have_a_user_ask_goes_as_it_is`](../crates/host/coding/src/taking.rs) |
+
+## [Getting a node](install.md)
+
+| Promise | Backed by |
+| --- | --- |
+| Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
+| Otherwise a client fails with `incompatible-release`. | Test: [`a_node_that_a_client_cannot_talk_to_is_named`](../crates/access/driver/src/failure.rs) |
+
+## [PostgreSQL clients](postgresql.md)
+
+| Promise | Backed by |
+| --- | --- |
+| a text that your key signed, for one database and for a time | Test: [`a_pass_is_changed_by_nobody_on_the_way`](../crates/access/doors/postgres/src/pass/tests.rs); Test: [`a_pass_lets_its_signer_into_its_database_for_its_time`](../crates/access/doors/postgres/src/pass/tests.rs) |
+| Only post-quantum keys are taken. | Test: [`a_key_that_a_quantum_computer_breaks_lets_nobody_in`](../crates/access/doors/postgres/src/pass/tests.rs) |
+| What was not granted fails with `42501`. | Test: [`a_reader_changes_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
+| Hidden tables and columns are missing from `pg_catalog` too. | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
+| Passes are taken over TLS or from the same machine only. | Test: [`a_pass_is_asked_for_only_where_nobody_else_reads_it`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`a_pass_is_taken_over_what_is_encrypted`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_shows_nobody_is_told_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
+| so a renewed one needs no restart | Test: [`a_certificate_is_renewed_as_it_runs`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
+| One that lost to another fails with `40001` | Test: [`of_two_transactions_that_meet_one_is_refused`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| A `READ ONLY` transaction reads one moment, and does not fail because of other writes. | Test: [`a_transaction_that_only_reads_sees_one_moment`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| If permissions change while someone other than a writer has one open, it fails with `40001`. | Test: [`a_transaction_tells_of_no_time_when_one_saw_something_else`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
+| `CREATE TABLE`, `CREATE INDEX` and other declarations can be part of a transaction, and roll back with it. | Test: [`tables_are_declared_in_a_transaction_with_their_rows`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| `ALTER TABLE` takes several changes separated by commas, all or none. | Test: [`a_statement_makes_all_of_its_changes_or_none`](../crates/access/query/tests/queries/declared/altered.rs) |
+| Such a column cannot be `UNIQUE`. | Test: [`an_index_has_no_place_for_a_document`](../crates/access/gql/tests/queries/declared.rs) |
+| `SET TimeZone = 'Asia/Tokyo'` changes how a connection shows and reads `timestamptz`. | Test: [`moments_are_found_by_the_clocks_of_the_zone_that_is_set`](../crates/access/doors/postgres/src/serve/tests.rs); Test: [`moments_are_told_by_the_clocks_of_the_zone_that_is_set`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| hold across all nodes | Model: [`oneAtATime`](../specs/locks/locks.qnt); Test: [`a_lock_keeps_others_out_until_it_is_given_back`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| A connection whose node dies or is cut off loses its locks 20 seconds later at most. | Test: [`one_who_falls_silent_loses_its_locks_for_good`](../crates/access/doors/postgres/src/connection/locks/tests.rs) |
+| a transaction that it began while it held a lock is not committed | Model: [`nonePast`](../specs/locks/locks.qnt); Test: [`what_began_with_a_lock_that_is_gone_is_not_done`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| `lock_timeout` bounds the wait. | Test: [`who_waits_too_long_is_told_so`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| one of them is told `40P01` | Test: [`of_those_who_wait_for_each_other_one_gives_up`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| All rows that a `COPY` brings are added, or none. | Test: [`rows_come_in_as_lines_all_or_none`](../crates/access/doors/postgres/src/serve/tests/copying.rs) |
+| The error for a bad row names its line and column. | Test: [`a_row_that_is_none_is_told_of_with_its_place`](../crates/access/doors/postgres/src/serve/tests/copying.rs) |
+| `src` and `dst` of an edge table are given as the primary keys of the rows at the ends. | Test: [`edges_come_between_the_rows_that_they_name`](../crates/access/doors/postgres/src/serve/tests/copying.rs) |
+
+## [Protect a node from crowds and attacks](protection.md)
+
+| Promise | Backed by |
+| --- | --- |
+| An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of those connections: 32 at least and 1,024 at most. | Test: [`those_of_one_network_are_from_one_place`](../crates/host/doors/src/network.rs); Test: [`how_many_one_network_may_take_is_bounded_both_ways`](../crates/host/doors/src/room.rs); Test: [`those_from_one_network_leave_places_to_others`](../crates/host/doors/src/room.rs) |
+| **A proxy on the same machine has no such limit,** nor has any other connection from there. | Test: [`those_from_this_machine_may_come_from_anywhere`](../crates/host/doors/src/room.rs) |
+| **Every port keeps some connections for its own clients**, 64 at most | Test: [`a_crowd_at_one_door_leaves_places_at_another`](../crates/host/doors/src/room.rs); Test: [`a_large_room_keeps_no_more_than_enough_for_a_door`](../crates/host/doors/src/room.rs) |
+| **Clients that stand still are let go.** | Test: [`a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not`](../crates/access/doors/resp/src/serve/tests.rs); Test: [`a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up`](../crates/host/doors/src/tests.rs); Test: [`a_client_without_tls_that_never_ends_what_it_asks_is_let_go`](../crates/host/edge/src/tests/clients.rs) |
+| **Who holds much leaves as much again.** Those from one address or network hold at most half of what is left | Test: [`those_from_one_network_leave_more_than_this_machine`](../crates/host/doors/src/load.rs); Test: [`whoever_holds_much_leaves_as_much_again`](../crates/host/shares/src/lib.rs) |
+| Those from the same machine as the node, as behind a proxy, together hold at most half of it all. | Test: [`those_from_one_network_leave_more_than_this_machine`](../crates/host/doors/src/load.rs) |
+| **A request that finds no room is refused**, with `503` over HTTP and `OOM` over Redis | Test: [`a_client_that_sends_too_much_unanswered_is_refused`](../crates/access/doors/resp/src/serve/tests.rs); Test: [`a_body_is_held_until_its_load_is_dropped`](../crates/host/edge/src/arriving.rs) |
+| It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second. | Test: [`only_what_keeps_coming_is_waited_for`](../crates/host/doors/src/load.rs) |
+| **What the head of an HTTP request shows to be in vain is refused without its body** | Test: [`a_body_that_would_be_read_in_vain_is_not_waited_for`](../crates/access/http/src/tests.rs) |
+| **A client that is refused while it is still sending** may go on for up to 30 seconds, of which the node keeps nothing, so that it gets to read the answer. | Test: [`a_visitor_that_goes_on_and_on_is_let_go`](../crates/host/doors/src/tests.rs); Test: [`a_client_still_sending_hears_that_it_is_refused`](../crates/host/edge/src/tests/clients.rs) |
+| **Who holds much leaves as much again.** Those who write to one space hold at most as much as they leave to others | Test: [`one_may_hold_as_much_as_it_leaves`](../crates/host/shares/src/lib.rs); Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
+| What the committee decides about itself has a part of its own. | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
+| **A write that finds no room is refused at once.** | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
+| **A write that expired as it waited is dropped**, and takes no room in a block. | Test: [`a_command_that_expired_as_it_waited_goes_with_no_block`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs); Test: [`what_waited_for_too_long_goes_with_no_block`](../crates/replication/bft/src/vertex/lanes.rs) |
+
+## [GQL and SQL](queries.md)
+
+| Promise | Backed by |
+| --- | --- |
+| what one writes, the other reads | Test: [`the_same_graph_is_asked_in_both_languages`](../crates/access/query/tests/queries/tables.rs) |
+| Every query answers as of one moment, whichever shards hold what it reads. | Test: [`an_answer_is_of_one_moment_while_partitions_move`](../crates/access/query/tests/queries/moved.rs) |
+| A change commits on all of its shards or on none. | Model: [`atomic`](../specs/txn/txn.qnt) |
+| so a node answers `403` for the other spaces | Test: [`a_node_answers_the_queries_of_a_space_it_is_told_to`](../crates/node/tests/console/apps.rs) |
+| Such a request takes effect once, however often it arrives. | Model: [`once`](../specs/grants/edits.qnt); Test: [`what_is_signed_is_done_once`](../crates/access/query/tests/queries/granted/written.rs) |
+| Table names ignore case. | Test: [`a_table_keeps_its_name_whatever_the_case_it_is_written_in`](../crates/access/query/tests/queries/tables.rs) |
+| Others read and write the graph meanwhile. | Model: [`asIfEveryVertexWereRead`](../specs/indexes/indexes.qnt); Test: [`an_index_is_made_and_dropped_while_others_write`](../crates/access/query/tests/queries/indexes.rs) |
+| An index on edges finds the edges and both of their ends | Test: [`edges_of_a_value_are_found_in_their_index_with_both_ends`](../crates/access/gql/tests/queries/lookups.rs) |
+| reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
+| With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
+| A value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| What someone may not see is answered as if it did not exist | Test: [`what_is_hidden_is_as_if_it_were_gone`](../crates/access/gql/tests/queries/made_up/viewed.rs); Test: [`one_is_answered_as_if_there_were_what_they_may_see`](../crates/access/query/tests/queries/granted.rs) |
+| A node is seen by anyone who may see one of its labels, and shows only those labels. | Test: [`a_vertex_shows_only_the_labels_that_are_seen`](../crates/access/gql/tests/queries/made_up/viewed.rs) |
+| An edge is seen when its label and both of its ends are. | Test: [`an_edge_is_seen_with_both_of_its_ends`](../crates/access/gql/tests/queries/made_up/viewed.rs) |
+| It equals nothing for someone who did not sign. | Test: [`a_condition_of_what_nobody_named_is_never_met`](../crates/access/gql/tests/queries/made_up/viewed/provided.rs) |
+| Something is seen if any one permission shows it. | Test: [`all_that_one_permit_asks_is_to_be_so_and_one_of_two_is_enough`](../crates/access/gql/tests/queries/made_up/viewed/provided.rs) |
+| `REVOKE` in GQL takes back exactly what was granted, and fails if there is no such grant | Test: [`what_nobody_was_given_is_not_taken_back`](../crates/access/gql/grants/src/lib.rs) |
+| Revoking everything does not open it again: then nobody sees anything. | Test: [`once_all_is_taken_back_nobody_sees_anything`](../crates/access/gql/grants/src/lib.rs) |
+| A query that starts after a `REVOKE` returned answers under the new permissions | Model: [`asTheyMaySee`](../specs/grants/grants.qnt); Test: [`nobody_reads_a_secret_that_was_written_once_they_may_not`](../crates/access/query/tests/queries/granted.rs) |
+| An app chooses whose permissions a query has. | Test: [`an_app_tells_its_caller_what_they_may_see`](../crates/access/query/tests/queries/app/granted.rs) |
+| A statement changes nothing at all if any part of it was not granted. | Model: [`permitted`](../specs/grants/edits.qnt); Test: [`who_was_granted_nothing_of_the_kind_changes_nothing`](../crates/access/query/tests/queries/granted/written.rs) |
+| nobody can give their post away or take one from someone else | Test: [`everyone_writes_what_is_their_own`](../crates/access/gql/tests/queries/made_up/viewed/written/scenes.rs); Test: [`nobody_makes_something_that_is_not_their_own`](../crates/access/gql/tests/queries/made_up/viewed/written/scenes.rs) |
+| Giving a label to a node that exists takes `CREATE` on that label without a condition. | Test: [`a_label_is_given_by_one_who_may_make_anything_with_it`](../crates/access/gql/tests/queries/made_up/viewed/written/scenes.rs) |
+| A statement that replaces all properties leaves the hidden ones as they are. | Test: [`what_is_hidden_stays_and_is_as_if_it_were_gone`](../crates/access/gql/tests/queries/made_up/viewed/written.rs) |
+| Deleting a node deletes its edges, hidden ones included | Test: [`hidden_edges_go_with_their_vertex`](../crates/access/gql/tests/queries/made_up/viewed/written/scenes.rs) |
+| the error would tell which values exist | Test: [`nobody_is_told_by_an_error_of_what_they_do_not_see`](../crates/access/gql/tests/queries/made_up/viewed/written/scenes.rs) |
+| In a `bft` space callers change the graph through an app only | Test: [`only_an_app_changes_what_a_committee_keeps_for_someone`](../crates/access/query/tests/queries/edits/led.rs) |
+| `REVOKE` takes back everything that it covers | Test: [`what_is_revoked_is_all_that_it_covers`](../crates/access/query/tests/queries/granted/tabled.rs) |
+| `ON ALL TABLES` grants on the tables there are now, not on later ones. | Test: [`all_tables_are_those_that_there_are`](../crates/access/gql/src/parsed/permitting/tests.rs) |
+| `GRANT` and `REVOKE`, in either language, can be part of a transaction. | Test: [`a_transaction_grants_with_all_else_that_it_does`](../crates/access/query/tests/queries/granted/tabled.rs) |
+| A sequence is listed only to those who see the column that it belongs to, and `has_sequence_privilege(…, 'USAGE')` says whether they may take its numbers. | Test: [`the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers`](../crates/access/query/tests/queries/granted.rs); Test: [`numbers_are_for_whoever_may_make_or_write_what_has_them`](../crates/access/system/tests/clients/granted.rs) |
+| Others see their own and those of `PUBLIC`, and are not told that there is a condition, since that would tell them that something is hidden. | Test: [`another_is_told_what_is_theirs_and_not_that_something_is_hidden`](../crates/access/system/tests/clients/granted.rs) |
+
+## [Redis clients](redis.md)
+
+| Promise | Backed by |
+| --- | --- |
+| `--redis-db <n>=<name>` adds other spaces, for `SELECT <n>` | Test: [`a_redis_client_selects_a_space_by_its_number`](../crates/node/tests/console/doors/redis.rs) |
+| no other write comes between | Test: [`concurrent_increments_apply_once_each`](../crates/checks/sim/tests/sim/direct.rs) |
+| An `MSET` over several shards commits all of its keys or none. | Model: [`atomic`](../specs/txn/txn.qnt); Test: [`an_mset_over_two_shards_sets_all_or_none`](../crates/checks/sim/tests/sim/direct.rs) |
+| A `DEL` over several shards removes each key on its own. | Test: [`del_removes_keys_on_several_shards_one_by_one`](../crates/access/doors/resp/src/connection/tests.rs) |
+| `EXEC` and `WATCH` answer `CROSSSLOT` when their keys are on several shards. | Test: [`keys_watched_or_queued_on_several_shards_are_refused`](../crates/access/doors/resp/src/connection/tests.rs) |
+| `EXEC` fails and writes nothing | Test: [`a_failing_command_fails_the_whole_transaction`](../crates/access/doors/resp/src/connection/tests.rs) |
+| `GET` of a hash answers nil. `SET NX` over a hash answers `WRONGTYPE`. | Test: [`a_key_holds_a_string_or_a_hash`](../crates/access/doors/resp/src/connection/tests/hash.rs) |
+| A request holds at most 64 MiB in all | Test: [`a_request_past_the_limit_is_refused_before_it_arrives`](../crates/access/doors/resp/src/frame.rs) |
+| `SCAN` and `KEYS` show only keys that were written through Redis. | Test: [`keys_written_other_ways_are_no_redis_keys`](../crates/access/doors/resp/src/connection/tests.rs) |
+| If the sum would leave the bounds, nothing is written and the answer is nil. | Test: [`an_add_within_bounds_spends_only_what_is_there`](../crates/access/doors/resp/src/connection/tests.rs) |
+| Inside `MULTI`, a sum out of bounds fails the whole `EXEC`. | Test: [`an_add_out_of_bounds_fails_the_whole_transaction`](../crates/access/doors/resp/src/connection/tests.rs) |
+| For a key that another node leads it answers `MOVED <slot> <addr>` | Test: [`a_key_of_another_gateway_s_slot_is_moved`](../crates/access/doors/resp/src/connection/tests/cluster.rs); Test: [`a_gateway_sends_a_client_to_the_slot_s_leader`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
+| If the leader serves no Redis, the node that was asked passes the command on. | Test: [`slots_without_a_leader_with_a_gateway_are_the_gateway_s_own`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
+
+## [Oleaph Search on its own](search-engine.md)
+
+| Promise | Backed by |
+| --- | --- |
+| takes the place of the one that had the same | Test: [`documents_are_put_and_found`](../crates/access/doors/search/src/tests.rs) |
+| After `200`, searches find the documents already. After `202` they are stored, and found a little later. | Test: [`what_is_indexed_later_is_accepted`](../crates/access/doors/search/src/tests.rs); Test: [`what_is_put_is_found_at_once_and_after_the_engine_starts_again`](../crates/node/tests/console/doors/engine.rs) |
+| A condition as after `WHERE` in SQL | Test: [`a_filter_finds_what_a_look_at_each_document_finds`](../crates/search/index/tests/filter.rs); Test: [`a_filter_is_true_false_or_unknown_as_in_sql`](../crates/search/index/tests/filter.rs) |
+| A request may hold several searches, 50 at most, which are answered together | Test: [`a_search_asks_for_so_much_and_no_more`](../crates/access/doors/search/src/tests.rs); Test: [`several_searches_are_answered_together`](../crates/access/doors/search/src/tests.rs) |
+| All rows are copied first, without a lock, and then every change | Test: [`rows_are_copied_and_changes_follow`](../crates/search/follow/tests/postgres.rs) |
+| Either side may stop at any time. It goes on where it was, and the documents end up the same as the rows. | Test: [`whichever_side_stops_the_documents_end_as_the_rows`](../crates/search/follow/tests/postgres.rs) |
+| A new column, or a change to this file, is copied by itself. | Test: [`a_table_that_is_altered_is_copied_again`](../crates/search/follow/tests/postgres.rs); Test: [`only_what_is_asked_for_is_shown`](../crates/search/follow/tests/postgres.rs) |
+| Except on the machine itself, the connection uses TLS | Test: [`what_goes_to_another_machine_is_private_unless_told`](../crates/search/follow/src/wire/address.rs) |
+| It never shows a password. | Test: [`what_is_told_of_a_source_has_no_password`](../crates/node/src/client/doors/engine/origins.rs); Test: [`the_password_is_not_shown`](../crates/search/follow/src/wire/address.rs) |
+| after a longer stop, everything is compared again | Test: [`a_lost_slot_is_made_again_and_what_is_gone_is_removed`](../crates/search/follow/tests/postgres.rs) |
+| `GET /sources` then shows the SQL that removes what was made in the database. | Test: [`a_record_says_how_to_remove_what_was_made`](../crates/search/follow/src/record.rs) |
+| Nobody else can change the documents of such an index: the request is refused with `409`. | Test: [`an_index_is_filled_from_a_table_and_follows_it`](../crates/node/tests/console/doors/engine.rs) |
+| rows that make no document, which `skipped` counts | Test: [`a_row_that_no_document_can_be_is_counted`](../crates/search/follow/tests/postgres.rs) |
+| Without keys, the server answers only programs on its own machine. | Test: [`web_pages_are_turned_away`](../crates/access/doors/search/src/tests.rs); Test: [`a_search_engine_runs_alone_on_this_machine`](../crates/node/src/args/tests.rs) |
+| has it ask everyone for a key instead | Test: [`nobody_is_answered_without_a_key_that_holds`](../crates/access/doors/search/src/tests/keys.rs) |
+| The answer shows the key once; the server keeps only a hash of it. | Test: [`a_grant_is_kept_without_its_key`](../crates/access/doors/search/src/grant.rs); Test: [`a_key_is_told_once_and_holds_until_it_is_removed`](../crates/access/doors/search/src/tests/keys.rs) |
+| A narrowed key only searches, and ends with the key it was made from. | Test: [`a_narrowed_key_finds_what_its_filters_let_it`](../crates/access/doors/search/src/tests/keys.rs) |
+
+## [Search](search.md)
+
+| Promise | Backed by |
+| --- | --- |
+| A space can index the text of its values and answer searches by words, in Japanese and English, and by meaning. | Test: [`a_document_is_found_by_its_words_until_it_changes`](../crates/search/index/tests/index.rs); Test: [`embeddings_find_passages_that_share_no_word_with_the_query`](../crates/search/index/tests/index.rs) |
+| has a model read the best results again and order them | Test: [`a_node_with_a_reranker_reads_what_a_reranked_search_found`](../crates/node/tests/console/search.rs) |
+| Properties of the graph's nodes and edges are not searched | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
+| a node answers only for the spaces that a `--http-search` names, and `403` for others | Test: [`a_node_answers_searches_over_http`](../crates/node/tests/console/search.rs) |
+
+## [Sharing a shard](shared-shards.md)
+
+| Promise | Backed by |
+| --- | --- |
+| `steward <principal>`: who may add shards to it | Test: [`a_steward_alone_says_which_shards_are_shared`](../crates/meta/src/space/tenants.rs) |
+| The directory then also records the committee of shard 91 and its addresses, and follows it when it changes. | Test: [`a_directory_tells_where_a_shard_stands_as_its_committees_hand_it_on`](../crates/meta/tests/global/tenants.rs) |
+| clients need only the directory's charter | Test: [`the_directory_s_charter_leads_to_shards_whose_committees_changed`](../crates/node/tests/console/tenants.rs) |
+| The shared shards learn each other's committees from the directory too | Test: [`the_shards_of_a_directory_believe_each_other_as_it_tells`](../crates/meta/tests/global/tenants.rs) |
+| correct it with `tenant 90 stand 91` before the shard holds a space | Test: [`a_steward_corrects_where_a_shard_stands_until_a_space_is_on_its_way`](../crates/meta/tests/global/tenants.rs) |
+| Once it holds one, not even the steward can replace its committee. | Test: [`no_steward_puts_another_committee_under_spaces_that_are_there`](../crates/meta/tests/global/tenants.rs) |
+| They then accept up to `<n>` connections from clients whose keys they do not know. | Test: [`so_many_are_taken_and_so_many_from_one_place`](../crates/net/src/bft/guests.rs) |
+| Such a guest can read the directory, and open, read and write a space of its own, and nothing else. | Test: [`a_guest_reads_and_writes_what_is_its_own_alone`](../crates/node/tests/console/tenants.rs); Test: [`a_guest_reads_the_spaces_it_writes_to_alone`](../crates/replication/bft/src/replica/rules/shared.rs) |
+| All guests together get at most 512 MiB of memory | Test: [`what_guests_hold_is_bounded_together`](../crates/net/src/bft/guests.rs) |
+| and half of the cores | Test: [`guests_are_worked_for_on_half_of_the_cores`](../crates/net/src/bft/guests.rs) |
+| One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB. | Test: [`so_many_are_taken_and_so_many_from_one_place`](../crates/net/src/bft/guests.rs); Test: [`those_of_one_network_are_from_one_place`](../crates/net/src/bft/guests.rs); Test: [`what_those_of_one_place_hold_is_bounded`](../crates/net/src/bft/guests.rs) |
+| Only that key reads, writes and erases it. | Model: [`asOwnersAsked`](../specs/tenants/tenants.qnt); Test: [`only_its_owner_erases_a_space_and_once`](../crates/meta/src/space/tenants.rs); Test: [`whoever_opens_a_space_reads_and_writes_it_alone`](../crates/node/tests/console/tenants.rs) |
+| `erase` deletes everything in it for good. | Model: [`gone`](../specs/tenants/tenants.qnt) |
+| It counts as stored until the members delete it, and that deletion is free. | Test: [`a_value_that_expired_costs_its_space_nothing_more`](../crates/node/tests/console/tenants.rs) |
+| Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
+| `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
+| No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |
+| The name you ask for has at most 55 characters. | Test: [`a_name_leaves_room_for_its_tag`](../crates/meta/src/space/tenants/naming.rs) |
+| A write costs one unit, and one more for each KiB. | Test: [`a_unit_is_a_command_and_each_whole_kib_of_it`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
+| Every space may use 100 units a second, and beyond that what is left of 1,000 units a second that all share. | Test: [`a_space_uses_what_the_page_says_unless_told_otherwise`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
+| the write is refused, and works again the next second | Test: [`a_space_past_its_share_writes_again_the_next_second`](../crates/meta/tests/global/tenants.rs) |
+| one busy space does not hold up the others | Model: [`within`](../specs/tenants/tenants.qnt); Test: [`a_busy_space_leaves_another_its_share`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
+| A full space can still read and delete. | Test: [`a_full_space_writes_again_once_it_made_room`](../crates/meta/tests/global/tenants.rs); Test: [`a_full_space_only_removes_until_it_made_room`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
+| New spaces go to the shard that has the fewest, among those filled to less than 85%. | Test: [`a_space_opens_where_the_fewest_are`](../crates/meta/src/space/tenants.rs); Test: [`a_space_opens_on_no_shard_that_is_nearly_full`](../crates/meta/tests/global/tenants.rs) |
+| When 80% of the shared units were used over a minute, the space that used the most of them moves to the shard with the most to spare | Test: [`a_shard_is_relieved_when_it_is_busy_and_that_helps`](../crates/meta/tests/global/tenants.rs); Test: [`the_busiest_space_of_a_busy_shard_moves_to_an_idle_one`](../crates/meta/tests/global/tenants.rs) |
+| the smallest that brings the shard below 80%, if the other shard stays below 80% too | Test: [`a_shard_makes_room_from_nine_tenths_where_there_is_ample`](../crates/meta/tests/global/tenants.rs); Test: [`a_space_moves_off_a_shard_that_is_about_to_be_full`](../crates/meta/tests/global/tenants.rs); Test: [`the_least_that_makes_ample_room_moves`](../crates/meta/tests/global/tenants.rs) |
+| by half at 95%, and to nothing at 100% | Test: [`who_holds_the_most_stops_first_where_little_room_is_left`](../crates/replication/bft/src/replica/rules/shared/meter.rs); Test: [`what_each_may_hold_shrinks_with_the_last_tenth`](../crates/replication/bft/src/replica/rules/shared/strain.rs) |
+| Writes stop for the largest spaces first. | Test: [`who_holds_the_most_stops_first_where_little_room_is_left`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
+| A steward can move one at any time | Test: [`only_a_steward_moves_a_space_and_only_to_a_shared_shard`](../crates/meta/tests/global/tenants.rs) |
+| Data, owner and usage stay the same, and clients find the new place without a change. | Model: [`found`](../specs/tenants/tenants.qnt); Model: [`kept`](../specs/tenants/tenants.qnt); Test: [`a_space_moves_with_all_it_holds_and_back`](../crates/meta/tests/global/tenants.rs); Test: [`a_steward_moves_a_space_and_its_owner_finds_it`](../crates/node/tests/console/tenants.rs) |
+| The owner can go on writing. | Model: [`nothingLost`](../specs/leaving/leaving.qnt); Model: [`oneTakes`](../specs/leaving/leaving.qnt) |
+| Only while the last changes are brought, usually for less than a second, the space can be read but not written. | Model: [`soon`](../specs/leaving/leaving.qnt) |
+| No new space goes to shard 91 after that. | Test: [`a_shard_that_is_to_be_empty_takes_no_space_until_it_is_shared_again`](../crates/meta/tests/global/emptying.rs) |
+| The directory's nodes move those that are there to the other shared shards, many at a time, but fill none of these to 80% or more. | Test: [`many_spaces_leave_at_a_time_as_far_as_there_is_room`](../crates/meta/tests/global/emptying.rs); Test: [`those_that_leave_are_spread_over_where_there_is_room`](../crates/meta/tests/global/emptying.rs); Test: [`a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty`](../crates/node/tests/console/tenants.rs) |
+| After that no other space can be opened on shard 93 or moved to it, and the nodes do not move this one away by themselves. | Model: [`alone`](../specs/tenants/tenants.qnt); Test: [`a_reserved_shard_that_is_full_keeps_its_space`](../crates/meta/tests/global/tenants.rs); Test: [`a_space_has_the_shard_reserved_for_it_to_itself`](../crates/meta/tests/global/tenants.rs) |
+| Choose an id that no shard has. | Model: [`oneFirst`](../specs/founding/founding.qnt); Test: [`only_a_steward_asks_for_a_shard_beside_one_it_placed_and_under_a_free_id`](../crates/meta/tests/global/founding.rs) |
+| a node agrees only if it was started with `--founding <n>`, and to at most `<n>` shards | Model: [`wished`](../specs/founding/founding.qnt); Test: [`a_node_founds_a_shard_for_a_space_and_brings_it_there`](../crates/node/tests/console/tenants.rs) |
+| goes by itself within a minute or so after the space moved away or was erased | Test: [`whoever_asks_has_the_shard_of_a_space_that_was_erased_removed`](../crates/meta/tests/global/founding.rs); Test: [`a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased`](../crates/node/tests/console/tenants.rs) |
+| It has to hold no space by then | Model: [`emptyLast`](../specs/founding/founding.qnt); Test: [`a_steward_alone_removes_a_shard_that_all_share`](../crates/meta/tests/global/founding.rs) |
+| No shard that was started `like` it may be left. | Test: [`a_shard_goes_after_those_that_were_founded_beside_it`](../crates/meta/tests/global/founding.rs) |
+| is given up with the same command | Test: [`a_shard_that_is_only_asked_for_is_asked_for_no_longer`](../crates/meta/tests/global/founding.rs); Test: [`a_shard_that_never_ran_is_waited_for_no_longer_once_it_is_removed`](../crates/meta/tests/global/founding.rs) |
+| The id of a removed shard cannot be used again. | Model: [`goneForGood`](../specs/founding/founding.qnt) |
+| Only that principal can tell the shard what was paid. | Test: [`a_ledger_takes_what_was_paid_from_the_cashier_alone`](../crates/replication/bft/src/replica/rules/shared.rs) |
+| telling it twice does not count twice | Model: [`credited`](../specs/tenants/tenants.qnt); Test: [`paying_as_much_again_pays_nothing`](../crates/replication/bft/src/replica/rules/shared/account.rs) |
+| When what is left covers only `<days>` more of storing what is there, writes are refused. | Model: [`lasting`](../specs/tenants/tenants.qnt); Test: [`a_space_writes_for_what_was_paid_and_keeps_some`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
+| A space that never paid cannot be written. | Test: [`a_space_that_is_not_paid_for_is_read_and_not_written`](../crates/node/tests/console/tenants.rs) |
+| Each space counts as 2 KiB even when empty. | Test: [`a_space_that_is_not_paid_for_is_read_and_not_written`](../crates/node/tests/console/tenants.rs); Test: [`one_that_holds_nothing_owes_for_itself`](../crates/replication/bft/src/replica/rules/shared/arrears.rs) |
+| A space that stopped paying stays, unless the line ends with one more number | Test: [`one_that_pays_nothing_for_what_it_holds_owes_nothing`](../crates/replication/bft/src/replica/rules/shared/arrears.rs) |
+| that many days after the balance reached zero, the nodes delete it | Model: [`warned`](../specs/tenants/tenants.qnt); Test: [`a_node_erases_a_space_that_nobody_pays_for_by_itself`](../crates/node/tests/console/tenants.rs); Test: [`one_that_nobody_pays_for_owes_and_ends_when_it_did_for_long_enough`](../crates/replication/bft/src/replica/rules/shared/arrears.rs) |
+| `balance` shows how long is left. | Test: [`a_balance_says_when_what_nobody_pays_for_is_erased`](../crates/node/src/client.rs) |
+| Paying for what is stored stops the deletion, until it has begun. | Test: [`one_that_ended_takes_neither_pay_nor_writes`](../crates/replication/bft/src/replica/rules/shared/arrears.rs); Test: [`what_is_paid_in_time_is_a_new_start`](../crates/replication/bft/src/replica/rules/shared/arrears.rs) |
+| only that principal opens spaces | Test: [`only_openers_open_where_there_are_some`](../crates/meta/src/space/tenants.rs); Test: [`where_openers_are_named_only_they_open_spaces`](../crates/node/tests/console/tenants.rs) |
+| It can neither write nor erase it afterwards. | Test: [`a_space_opened_for_another_is_theirs`](../crates/meta/src/space/tenants.rs); Test: [`where_openers_are_named_only_they_open_spaces`](../crates/node/tests/console/tenants.rs) |
+
+## [Oleaph Storage](storage.md)
+
+| Promise | Backed by |
+| --- | --- |
+| an app can change it in the same transaction as the rest of its data | Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs); Test: [`an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket`](../crates/procedures/wasm/src/tests/objects.rs) |
+| The bodies of larger ones are cut into chunks of 1 MiB, which are stored separately | Test: [`a_body_past_the_entry_lies_in_chunks_of_a_mebibyte`](../crates/access/objects/src/tests.rs) |
+| The leader picks a code by the number of such nodes | Test: [`a_chunk_outlasts_the_loss_of_its_spare_pieces`](../crates/disk/pieces/src/tests.rs); Test: [`the_code_goes_by_how_many_keepers_there_are`](../crates/meta/src/nodes/keepers/tests.rs); Test: [`a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces`](../crates/node/tests/console/objects/pieces.rs) |
+| no more of them share a region or a data center than may be lost | Test: [`a_region_holds_no_more_than_may_be_lost`](../crates/meta/src/nodes/keepers/tests.rs) |
+| A write returns once enough pieces are on disk to make the chunk again after a minority of the shard's replicas is lost. | Model: [`outlasts`](../specs/pieces/pieces.qnt) |
+| the replicas keep the chunk whole and the pieces are made later | Test: [`chunks_kept_whole_turn_into_pieces_once_there_are_keepers`](../crates/access/objects/tests/chunks.rs) |
+| pieces move to their new places first, and the old ones are deleted once everyone holds theirs | Test: [`a_piece_stays_until_every_other_is_where_it_is_to_be`](../crates/access/objects/tests/chunks.rs) |
+| `dismiss <id>` gives up a node that is gone for good | Test: [`a_node_that_offers_room_is_a_keeper_until_it_is_dismissed`](../crates/node/tests/console/objects.rs) |
+| Each member then cuts its own piece, and deletes the whole chunk once all members have theirs. | Test: [`members_of_a_committee_cut_the_whole_into_a_piece_each`](../crates/access/objects/tests/chunks.rs); Test: [`the_members_of_a_committee_keep_a_piece_each_of_a_large_object`](../crates/node/tests/console/objects/pieces.rs) |
+| While a member is down, the whole chunks stay. | Test: [`members_of_a_committee_cut_the_whole_into_a_piece_each`](../crates/access/objects/tests/chunks.rs) |
+| Nodes check that the others still have their pieces. | Test: [`keepers_show_each_other_that_they_have_their_pieces`](../crates/access/objects/tests/chunks.rs); Test: [`members_of_a_committee_and_replicas_show_that_they_have_theirs`](../crates/access/objects/tests/chunks.rs) |
+| A piece that could not be shown twice, a day or more apart, counts as failing. | Model: [`honestPass`](../specs/audit/audit.qnt); Test: [`a_node_fails_once_it_had_a_day`](../crates/access/objects/src/chunks/auditing.rs); Test: [`a_keeper_that_lost_a_piece_fails_unless_it_mends_it_within_a_day`](../crates/access/objects/tests/chunks.rs) |
+
+## [Tables](tables.md)
+
+| Promise | Backed by |
+| --- | --- |
+| The declaration then holds for writes in GQL as well as in SQL. | Test: [`whoever_writes_keeps_to_a_table_in_either_language`](../crates/access/query/tests/queries/declared.rs) |
+| Others go on reading and writing meanwhile. | Test: [`a_table_is_declared_while_others_write`](../crates/access/query/tests/queries/declared.rs) |
+| A value that does not fit, a missing value in a `NOT NULL` column, or an edge between the wrong tables fails the statement, and nothing changes. | Model: [`eachKeepsToIt`](../specs/tables/tables.qnt); Test: [`edges_go_between_the_rows_they_are_declared_to`](../crates/access/gql/tests/queries/declared.rs); Test: [`whoever_writes_keeps_to_a_table_in_either_language`](../crates/access/gql/tests/queries/declared.rs) |
+| End the declaration with `STRICT` to refuse them. | Test: [`a_strict_table_has_nothing_but_its_columns`](../crates/access/gql/tests/queries/declared.rs) |
+| If one cannot be, the declaration is undone and no value changes. | Test: [`what_was_there_is_made_to_keep_to_a_table_or_there_is_none`](../crates/access/gql/tests/queries/declared.rs) |
+| `CHECK (price > 0)` refuses rows for which the condition is false. A row whose missing value leaves it unknown passes. | Test: [`a_row_for_which_a_condition_is_false_does_not_come_to_be`](../crates/access/gql/tests/queries/declared/conditions.rs) |
+| `DROP TABLE` needs an empty table. | Model: [`noneIsLeft`](../specs/tables/tables.qnt); Test: [`a_table_goes_once_nothing_is_in_it`](../crates/access/gql/tests/queries/declared.rs) |
+| `DROP COLUMN` removes the declaration, and the values stay as properties. | Test: [`a_table_gets_and_loses_columns`](../crates/access/gql/tests/queries/declared.rs) |
+| `DROP TABLE team, person` drops all of them or none, whatever they need of each other. | Test: [`all_of_it_goes_whatever_it_needs_of_each_other`](../crates/access/gql/tests/queries/declared/gone.rs); Test: [`none_of_it_goes_where_one_of_it_is_needed_or_is_not_there`](../crates/access/gql/tests/queries/declared/gone.rs) |
+| Rows with a NULL among those columns may repeat. | Test: [`a_row_shares_no_key_of_several_and_a_null_with_none`](../crates/access/gql/tests/queries/declared.rs) |
+| allow only values that the other table has | Model: [`eachIsThere`](../specs/references/references.qnt); Test: [`a_row_names_only_what_is_there`](../crates/access/gql/tests/queries/declared/references.rs) |
+| The check comes at the end of the statement, or of the transaction with `DEFERRABLE INITIALLY DEFERRED`. | Test: [`a_statement_is_looked_at_as_a_whole`](../crates/access/gql/tests/queries/declared/references.rs); Test: [`some_wait_until_all_is_over`](../crates/access/gql/tests/queries/declared/references.rs) |
+| A node at the end of an edge cannot be deleted, unless the edge table says `ON DELETE CASCADE`. | Test: [`edges_go_between_the_rows_they_are_declared_to`](../crates/access/gql/tests/queries/declared.rs) |
+| an index that starts with `src` or `dst` keeps the edges of each node in order | Test: [`the_edges_of_a_node_have_an_index_of_their_own`](../crates/access/gql/tests/queries/declared/keys.rs) |
+| No number repeats | Model: [`inTurn`](../specs/numbers/numbers.qnt); Test: [`a_column_numbers_the_rows_that_say_nothing_of_it`](../crates/access/query/tests/queries/declared.rs) |
+| A `GENERATED ALWAYS` column takes a value only from `COPY` and from `INSERT … OVERRIDING SYSTEM VALUE` | Test: [`rows_keep_the_numbers_that_they_come_with`](../crates/access/doors/postgres/src/serve/tests/copying.rs); Test: [`a_column_that_numbers_for_good_takes_no_other_number`](../crates/access/gql/tests/queries/declared.rs); Test: [`a_row_may_say_that_it_keeps_its_number_or_has_another`](../crates/access/gql/tests/queries/declared.rs) |
+| A rollback gives no number back and takes no `setval` back. | Test: [`a_transaction_that_is_undone_gives_no_number_back`](../crates/access/doors/postgres/src/serve/tests/numbers.rs) |
+| they compare and sort in the order that the type says | Test: [`labels_are_in_the_order_that_their_type_says`](../crates/access/gql/tests/queries/declared/enums.rs) |
+| `RENAME VALUE` writes the rows that have the label anew, and is refused while a condition or a view says the label | Test: [`a_label_may_be_another`](../crates/access/gql/tests/queries/declared/enums.rs); Test: [`a_label_stays_that_a_condition_or_a_view_says`](../crates/access/gql/tests/queries/declared/enums.rs) |
+| A type that a condition or a view names keeps its name. | Test: [`a_type_keeps_the_name_that_a_condition_says`](../crates/access/gql/tests/queries/declared/enums.rs); Test: [`a_type_that_only_an_expression_names_stays_too`](../crates/access/gql/tests/queries/declared/enums.rs) |
+| A row with a label that the other lacks has it refused. | Test: [`a_type_is_made_anew_with_fewer_labels`](../crates/access/gql/tests/queries/declared/enums.rs) |
+| A type with columns of it cannot be dropped, unless the statement says `CASCADE`, which drops the columns. | Test: [`a_type_stays_as_long_as_what_is_of_it`](../crates/access/gql/tests/queries/declared/enums.rs) |
+| PostgreSQL's clients are told that the values are texts. | Test: [`labels_go_as_texts`](../crates/access/doors/postgres/src/serve/tests/enums.rs) |
+| SQL reads its query in its place, together with what the statement asks | Test: [`a_view_that_looks_for_one_value_goes_by_the_index`](../crates/access/gql/tests/queries/declared/views.rs) |
+| Rows cannot be changed through a view. | Test: [`a_change_reads_views_but_changes_none`](../crates/access/gql/tests/queries/declared/views.rs) |
+| Columns that its tables get later are not in it, not even where it says `SELECT *`. | Test: [`a_view_means_what_it_did_after_its_tables_have_more_columns`](../crates/access/gql/tests/queries/declared/views.rs) |
+| What it reads cannot be dropped, nor change its type, unless the statement says `CASCADE`, which drops the view. | Test: [`what_a_view_reads_stays_as_long_as_it_does`](../crates/access/gql/tests/queries/declared/views.rs) |
+| To whoever may not see one of the tables or columns that it reads, the view itself is not there. | Test: [`views_and_types_are_told_to_whoever_sees_what_they_are_of`](../crates/access/gql/tests/queries/declared/comments.rs); Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
+| `CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them. | Test: [`a_view_may_take_the_place_of_another`](../crates/access/gql/tests/queries/declared/views.rs) |
+| show it to those who may see what it is on | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
+| Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/inline.rs) |
+| Rows written at the same time neither repeat nor fail. | Test: [`what_queries_at_once_insert_conflicts_with_what_the_others_did`](../crates/access/query/tests/queries/edits.rs) |
+| Each reads the data as it was before the whole statement, and learns of the others' changes only from the rows they return. | Test: [`changes_beside_a_statement_do_what_postgresql_has_them_do`](../crates/access/gql/tests/queries/tables/asides.rs) |
+| It cannot be changed, and no column can be named `_id`. | Test: [`a_table_has_a_column_called_id_beside_what_the_database_calls_a_row`](../crates/access/gql/tests/queries/declared.rs) |

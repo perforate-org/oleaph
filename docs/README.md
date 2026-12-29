@@ -10,6 +10,7 @@ In a command, `…` stands for the options that you already start the node with.
 
 | Page | About |
 | --- | --- |
+| [Getting a node](install.md) | downloading or building it, and which versions go together |
 | [Running a cluster](cluster.md) | nodes, the console, spaces, durability, clients |
 | [Redis clients](redis.md) | the commands, and what differs from Redis |
 | [GQL and SQL](queries.md) | querying the graph, indexes, permissions |
@@ -36,7 +37,7 @@ Each list says yes or no with an example, and tests compare it with the code.
 | Page | About |
 | --- | --- |
 | [Oleaph Apps](apps.md) | backends that run inside the database |
-| [What an app keeps](app-data.md) | maps, sets, cells and types of your own, and testing them |
+| [What an app keeps](app-data.md) | maps, sets, cells, journals, queues, volumes and types of your own, and testing them |
 | [Oleaph Daemons](daemons.md) | bots and other programs that stay up |
 | [Oleaph Storage](storage.md) | files over the S3 protocol |
 | [Oleaph Search](search-engine.md) | a search engine for JSON documents, on its own |

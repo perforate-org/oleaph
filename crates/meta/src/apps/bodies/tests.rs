@@ -7,8 +7,9 @@ use proptest::prelude::*;
 use super::{Consignment, SENDS, module, part_key};
 use crate::alone::Alone;
 use crate::apps::controllers::Installer;
+use crate::apps::starting::tests::set_up;
 use crate::apps::{Apps, Installing};
-use crate::client::{deliver, install};
+use crate::remote::client::{deliver, install};
 use crate::space::{Space, SpaceName};
 use crate::{MetaError, Result};
 
@@ -133,6 +134,9 @@ fn recorded(meta: &Alone, digest: Digest) -> Packed {
     Packed::kept(&read.now_or_never().unwrap().unwrap().unwrap())
 }
 
+//= docs/apps.md#install-an-app
+//# Where the version before has another part in the same place, the new one is
+//# packed over it
 #[test]
 fn a_version_goes_over_the_one_before() {
     let meta = Alone::empty();
@@ -195,6 +199,7 @@ fn a_version_to_try_is_recorded_beside_that_of_an_app_installed() {
     assert_eq!(delivered(&meta, &tried), unkept, "no app to try it of");
     let old = consignment(b"old", &[b"old"]);
     assert_eq!(delivered(&meta, &old), installed());
+    set_up(&meta, Space::founding().id());
     assert_eq!(delivered(&meta, &tried), installed());
     let read = meta.read(|state| Apps::read(state.kv(), Ok).unwrap());
     let apps = read.now_or_never().unwrap().unwrap();
@@ -251,6 +256,8 @@ fn sending(body: &[u8], answers: Vec<Installing>) -> (Result<Installing>, Vec<us
     (ended, went.into_inner())
 }
 
+//= docs/apps.md#install-an-app
+//# only the parts that the space does not have yet are sent
 #[test]
 fn a_body_is_sent_in_the_parts_said_to_be_lacking() {
     let [one, two] = [1, 2].map(|byte| vec![byte; PART]);

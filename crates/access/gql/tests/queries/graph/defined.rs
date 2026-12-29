@@ -2,10 +2,10 @@
 //! keeps a graph on shards takes them.
 
 use oleaph_gql::{
-    Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
+    Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents, Finds,
     IndexChange, IndexId, Key, Labeled, Mark, More, Name, Otherwise, Parsed, Part, Phase,
-    Reference, Rows, Sharing, Table, TableChange, Text, Undeclared, Unfit, Unindexed, Wanted,
-    adapt, ends_from, fill, fill_edges, numbered_edges,
+    Reference, Relabelling, Rows, Sharing, Table, TableChange, Text, Undeclared, Unfit, Unindexed,
+    Wanted, adapt, ends_from, fill, fill_edges, numbered_edges,
 };
 
 use super::edited::{changed, learn, now};
@@ -22,23 +22,53 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
     let definition = Definition::of(&defining, &held.catalog).map_err(Unfit::from)?;
     learn(held, &definition.names().map_err(Unfit::from)?);
     let mut after = held.clone();
-    for piece in definition.pieces() {
-        let change = piece.change(&after.catalog).map_err(Unfit::from)?;
-        one(&mut after, &change)?;
+    let together = definition.together(&held.catalog)?;
+    for change in &together {
+        one(&mut after, change, &together)?;
+    }
+    if together.is_empty() {
+        for piece in definition.pieces() {
+            let change = piece.change(&after.catalog)?;
+            one(&mut after, &change, &[])?;
+        }
     }
     *held = after;
     Ok(())
 }
 
-/// Makes `change`, and what is in its way go if it says so.
-fn one(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
+/// Makes `change`, and what is in its way go if it says so or if that is
+/// `together` with it.
+fn one(held: &mut Held, change: &TableChange, together: &[TableChange]) -> Result<(), Failed> {
     loop {
-        match (once(held, change), change.dependents()) {
-            (Err(Failed::Undeclared(Undeclared::Referred(rows, name))), Dependents::Go) => {
+        let done = once(held, change);
+        let mut others = together.iter();
+        if let Err(Failed::Undeclared(why)) = &done
+            && let Some(first) = others.find(|other| other.goes_first(why, &held.catalog))
+        {
+            one(held, first, together)?;
+            continue;
+        }
+        match (done, change.dependents()) {
+            (Err(Failed::Undeclared(Undeclared::Referred(rows, name))), dependents)
+                if dependents == Dependents::Go
+                    || together.iter().any(|other| other.is_of_table(rows)) =>
+            {
                 unbind(held, rows, &name)?;
             }
             (Err(Failed::Undeclared(Undeclared::Numbering(name))), Dependents::Go) => {
                 held.catalog = held.catalog.unnumber(&name);
+            }
+            (Err(Failed::Undeclared(Undeclared::Viewed(name))), Dependents::Go) => {
+                held.catalog = held.catalog.unshown(&name);
+            }
+            (Err(Failed::Undeclared(Undeclared::Typed(_, of, _))), Dependents::Go) => {
+                let column = held
+                    .catalog
+                    .table(of.0)
+                    .and_then(|table| table.column(of.1));
+                let column = column.unwrap().clone();
+                let gone = TableChange::Narrow(of.0, column, Dependents::Go, Otherwise::Holds);
+                one(held, &gone, &[])?;
             }
             (done, _) => return done,
         }
@@ -68,17 +98,18 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             name,
             of,
             by,
-            sharing,
+            beside,
+            finds,
             otherwise,
         }) => {
-            let of = numbered(&held.catalog, of, by);
-            (index(held, name, (of.0, &of.1), *sharing), *otherwise)
+            let of = numbered(&held.catalog, of, (by, beside));
+            (index(held, name, (of.0, &of.1), *finds), *otherwise)
         }
         TableChange::Index(IndexChange::Drop {
             name,
-            sharing,
+            finds,
             otherwise,
-        }) => (drop_index(held, name, *sharing), *otherwise),
+        }) => (drop_index(held, name, *finds), *otherwise),
         TableChange::Count(name, separate, otherwise) => (
             turn(held, |catalog| catalog.count(name, separate)),
             *otherwise,
@@ -92,6 +123,25 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         TableChange::Uncount(name, _, otherwise) => {
             (turn(held, |catalog| catalog.uncount(name)), *otherwise)
         }
+        TableChange::Remark(subject, text) => {
+            let next = turn(held, |catalog| catalog.remark(subject, text.as_deref()));
+            (next, Otherwise::Fails)
+        }
+        TableChange::Show(name, view, instead) => {
+            let next = turn(held, |catalog| catalog.show(name, view, *instead));
+            (next, Otherwise::Fails)
+        }
+        TableChange::Unshow(name, _, otherwise) => {
+            (turn(held, |catalog| catalog.unshow(name)), *otherwise)
+        }
+        TableChange::Enumerate(name, labels) => {
+            let next = turn(held, |catalog| catalog.enumerate(name, labels));
+            (next, Otherwise::Fails)
+        }
+        TableChange::Relabel(change) => (relabel(held, change), change.otherwise()),
+        TableChange::Unenumerate(name, _, otherwise) => {
+            (turn(held, |catalog| catalog.unenumerate(name)), *otherwise)
+        }
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
     };
     match (done, otherwise) {
@@ -104,7 +154,10 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
                     | Undeclared::NoColumn(_)
                     | Undeclared::NoKey(_)
                     | Undeclared::SequenceExists(_)
-                    | Undeclared::NoSequence(_),
+                    | Undeclared::NoSequence(_)
+                    | Undeclared::NoView(_)
+                    | Undeclared::NoType(_)
+                    | Undeclared::LabelExists(_),
                 )
                 | Failed::Unindexed(Unindexed::Named(_) | Unindexed::Unknown(_)),
             ),
@@ -117,10 +170,27 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
     }
 }
 
+/// Has an enumerated type be as `change` says, and the rows that have its labels.
+fn relabel(held: &mut Held, change: &Relabelling) -> Result<(), Failed> {
+    turn(held, |catalog| change.begun(catalog))?;
+    for (rows, altered) in change.columns(&held.catalog) {
+        alter(held, rows, &altered)?;
+    }
+    turn(held, |catalog| change.done(catalog))
+}
+
 /// What an index is to be of, by the numbers of `catalog`.
-pub(super) fn numbered(catalog: &Catalog, of: &Labeled, by: &[Wanted]) -> (Carriers, By) {
+pub(super) fn numbered(
+    catalog: &Catalog,
+    of: &Labeled,
+    (by, beside): (&[Wanted], &[Name]),
+) -> (Carriers, By) {
     let by = by.iter().map(|one| one.sorted(catalog).unwrap());
-    (of.carriers(catalog).unwrap(), By::new(by).unwrap())
+    let beside = beside.iter().map(|one| catalog.property(one).unwrap());
+    (
+        of.carriers(catalog).unwrap(),
+        By::new(by).unwrap().keeping(beside).unwrap(),
+    )
 }
 
 /// Has the catalog of `held` be the `next` one.
@@ -187,8 +257,8 @@ fn unbind(held: &mut Held, rows: Rows, name: &Name) -> Result<(), Failed> {
     serve(held)
 }
 
-fn drop_index(held: &mut Held, name: &Name, sharing: Option<Sharing>) -> Result<(), Failed> {
-    let id = held.catalog.index_called(name, sharing);
+fn drop_index(held: &mut Held, name: &Name, finds: Option<Finds>) -> Result<(), Failed> {
+    let id = held.catalog.index_called(name, finds);
     let id = id.ok_or_else(|| Unindexed::Unknown(name.clone()))?;
     held.catalog.is_free(id)?;
     held.catalog = held.catalog.release(id)?;
@@ -240,9 +310,9 @@ fn index(
     held: &mut Held,
     name: &Name,
     (of, by): (Carriers, &By),
-    sharing: Sharing,
+    finds: impl Into<Finds>,
 ) -> Result<(), Failed> {
-    let (catalog, id) = held.catalog.index(name, (of, by.clone()), sharing)?;
+    let (catalog, id) = held.catalog.index(name, (of, by.clone()), finds)?;
     build(held, of, (&catalog, id))
 }
 

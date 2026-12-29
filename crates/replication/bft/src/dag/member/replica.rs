@@ -30,9 +30,10 @@ use self::desk::Desk;
 pub use self::foreseen::Foreseen;
 use self::foreseen::Sighted;
 use self::foresight::Foresight;
-use self::intake::{Charge, Handed, Intake, Waiter};
+use self::intake::{Charge, Handed, Intake, Listener, Waiter};
 use self::listeners::Listeners;
 pub use self::listeners::Parting;
+use self::room::Room;
 use self::usher::Usher;
 use super::{Applying, Course, Done, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
@@ -257,10 +258,13 @@ pub struct Replica<H> {
     intake: Intake,
     /// The blocks whose signatures it checked ahead lately.
     sighted: Mutex<Sighted>,
+    /// Whether it takes in in time what it is sent, as its transport says.
+    hearing: Mutex<Standing>,
     /// The commands the node issues that wait to be signed.
     desk: Desk,
     /// Which lane each command handed in waits in.
     usher: Usher,
+    room: Room,
     /// Whoever waits for what becomes of a command.
     listeners: Arc<Listeners>,
     /// What the member holds of the shard. Whoever only reads it waits for
@@ -281,6 +285,7 @@ impl<H: Host> Replica<H> {
         let holding = member.holding().clone();
         let intake = Intake::of(&member, host.now());
         let usher = Usher::of(&holding);
+        let room = Room::of(&member.shard());
         let inner = Inner {
             member,
             peers,
@@ -295,8 +300,10 @@ impl<H: Host> Replica<H> {
             pace,
             intake,
             sighted: Mutex::default(),
+            hearing: Mutex::new(Standing::Abreast),
             desk: Desk::default(),
             usher,
+            room,
             listeners,
             holding,
             inner: Mutex::new(inner),
@@ -406,11 +413,23 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the replica keeps up with the rounds the others make
-    /// ([`Member::standing`]): one behind holds what it is given until it
-    /// catches up, so a client gives it to another.
+    /// ([`Member::standing`]), and [`hears`](Replica::hears) of them in time:
+    /// one behind holds what it is given until it catches up, so a client
+    /// gives it to another.
     #[must_use]
     pub fn standing(&self) -> Standing {
-        self.inner.lock().member.standing()
+        let hearing = *self.hearing.lock();
+        match hearing {
+            Standing::Behind => Standing::Behind,
+            Standing::Abreast => self.inner.lock().member.standing(),
+        }
+    }
+
+    /// Learns from its transport whether it takes in what the others send it
+    /// in time. A member that does not learns late how far they went on: by
+    /// what it took in, it may seem to keep up.
+    pub fn hears(&self, standing: Standing) {
+        *self.hearing.lock() = standing;
     }
 
     /// The votes `member` gave in the epoch so far ([`Member::votes`]).
@@ -526,8 +545,7 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the heights this replica applied in its epoch hold its
-    /// own endorsement of `change`, through [`Replica::second`], as its
-    /// latest.
+    /// own endorsement of `change`, through [`Replica::second`].
     #[must_use]
     pub fn seconded(&self, change: &Change) -> bool {
         self.holding.consent(|consent| consent.seconded(change))
@@ -579,18 +597,16 @@ impl<H: Host> Replica<H> {
     }
 
     /// Whether the heights this replica applied in its epoch hold its
-    /// own endorsement of `reshaping`, through [`Replica::reshape`], as
-    /// its latest of a split, of a handover, or of a founding, whichever
-    /// it is.
+    /// own endorsement of `reshaping`, through [`Replica::reshape`].
     #[must_use]
     pub fn reshapes(&self, reshaping: &Reshaping) -> bool {
         self.holding.consent(|consent| consent.reshapes(reshaping))
     }
 
-    /// The split, the handover and the founding a quorum of the committee
-    /// endorsed through [`Replica::reshape`], if any, in the heights this replica
-    /// applied in its epoch, each with their signatures: what the registry
-    /// takes to record it.
+    /// Each split, handover and founding that a quorum of the committee
+    /// endorsed through [`Replica::reshape`] in the heights this replica applied
+    /// in its epoch, with their signatures: what the registry takes to
+    /// record it.
     #[must_use]
     pub fn reshaped(&self) -> Vec<Consented> {
         let shard = self.holding.ledger().shard().clone();
@@ -1109,11 +1125,15 @@ impl<H: Host> Replica<H> {
         if command.len() > SignedBatch::ROOM {
             return self.offer(self.sign(command)).await;
         }
+        let place = self.room.place(Lane::Node, command.len())?;
         let ingress = self.draft(command);
         // The ledger finds the request it may carry checked already.
         let asked = self.intake.foresight().asked(&ingress, self.host.now());
         let (sender, receiver) = oneshot::channel();
-        match self.desk.put((ingress, asked), sender) {
+        match self
+            .desk
+            .put((ingress, asked), Listener::new(sender, place))
+        {
             Charge::First => self.draw(&mut self.inner.lock()),
             // They are signed with the first.
             Charge::After => {}
@@ -1277,7 +1297,7 @@ impl<H: Host> Replica<H> {
     /// height ran it.
     async fn submit_bytes(&self, command: Vec<u8>) -> Result<Settled> {
         let (sender, receiver) = oneshot::channel();
-        self.enqueue(command, Waiter::One(sender))?;
+        self.enqueue(command, sender)?;
         self.hear(receiver).await
     }
 
@@ -1286,7 +1306,8 @@ impl<H: Host> Replica<H> {
         receiver.await.map_err(|_closed| {
             self.inner.lock().check().err().unwrap_or_else(|| {
                 Error::Failed(
-                    "the outcome is unknown: the replica went on without the blocks that tell"
+                    "the outcome is unknown: the command expired as it waited for a block, or \
+                     the replica went on without the blocks that tell"
                         .into(),
                 )
             })
@@ -1294,8 +1315,8 @@ impl<H: Host> Replica<H> {
     }
 
     /// The order of `bytes`, handed in at `now`, as a block is to carry it,
-    /// with the lane it waits in.
-    fn abridged(&self, bytes: Vec<u8>, now: Time) -> (Docket, Lane) {
+    /// with the lane it waits in, and until when it may apply.
+    fn abridged(&self, bytes: Vec<u8>, now: Time) -> (Docket, Lane, Option<Time>) {
         let foresight = self.intake.foresight();
         foresight.abridged(bytes, now, |gist| {
             let good = || foresight.good(gist, now);
@@ -1303,16 +1324,18 @@ impl<H: Host> Replica<H> {
         })
     }
 
-    /// Gives `command`, which `waiter` waits for, to the member, with
+    /// Gives `command`, of which `sender` tells, to the member, with
     /// those that others give meanwhile: a step takes long, as it signs a
     /// block and writes it down, and is the same work for one command as
     /// for many.
-    fn enqueue(&self, command: Vec<u8>, waiter: Waiter) -> Result<()> {
-        let (docket, lane) = self.abridged(command, self.host.now());
+    fn enqueue(&self, command: Vec<u8>, sender: oneshot::Sender<Settled>) -> Result<()> {
+        let (docket, lane, until) = self.abridged(command, self.host.now());
         let bytes = docket.as_bytes().to_vec();
+        let place = self.room.place(lane, bytes.len())?;
         let given = Given::of(docket);
         let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
-        let given = Laned::new(lane, given);
+        let given = Laned::new(lane, given).until(until);
+        let waiter = Waiter::One(Listener::new(sender, place));
         match self.intake.put(Handed::new(bytes, given, waiter)) {
             Charge::First => self.take_in(&mut self.inner.lock()),
             // Who put the first is yet to take them all in.
@@ -1371,6 +1394,7 @@ impl<H: Host> Replica<H> {
                 return None;
             }
         };
+        self.listeners.forget(done.late());
         for (to, message) in done.sends() {
             self.host.send(*to, message);
         }
@@ -1627,6 +1651,7 @@ mod foreseen;
 mod foresight;
 mod intake;
 mod listeners;
+mod room;
 #[cfg(test)]
 mod tests;
 mod usher;

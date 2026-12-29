@@ -37,12 +37,17 @@ export type {
 export { type Of, Scope, type ScopeKey } from "./scope.ts";
 export { defineSet, TypedSet } from "./set.ts";
 export { defineCell, TypedCell } from "./cell.ts";
+export { defineJournal, type JournalOptions, TypedJournal } from "./journal.ts";
+export { defineQueue, TypedQueue } from "./queue.ts";
+export { defineVolume, Volume } from "./volume.ts";
 export { defineType, type Defined } from "./structure.ts";
 export { Call, Failed } from "./call.ts";
 export { Card, type Kind, type Parameter } from "./cards.ts";
 export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswered } from "./replies.ts";
 export type { Message, Method, Request, Timer } from "./outcalls.ts";
 export { procedures, type Procedure } from "./procedures.ts";
+export { change, defineData, settled, type Change, type Changes, type Data } from "./formats.ts";
+export type { Setup } from "./setup.ts";
 export { every, Every, type Due, type Job } from "./every.ts";
 export { sockets, type Handlers, type Said, type Socket } from "./socket.ts";
 export * as db from "./db.ts";

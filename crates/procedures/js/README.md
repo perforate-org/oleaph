@@ -53,6 +53,9 @@ npx oleaph-js build app.ts app.wasm
   answer keeps them.
 - A response may be a stream: it is read to its end within the call, and
   answered whole.
+- `defineData({ setup(config) { … } })` says what runs once, before the first
+  call, when a space installs the app for the first time (see
+  [Oleaph Apps](../../../docs/apps.md#set-an-app-up-once)).
 - `every(name, period, job)` declares a job run every `period`
   milliseconds once `start`ed (from an update), until `stop`ped: what
   `setInterval` or node-cron do on one server. Each run is a call of its
@@ -109,10 +112,12 @@ db.put(sessions, id, user, { expiresIn: 30 * 60_000 }); // half an hour
 
 A later `put` without it has the value last. `add` leaves a value the end it had.
 
-## Sets, cells and types of your own
+## Sets, cells, journals, queues, volumes and types of your own
 
-`defineSet` declares a set, `defineCell` one value, and `defineType` a type
-that an app makes of maps, sets and cells. `of` gives one for each key:
+`defineSet` declares a set, `defineCell` one value, `defineJournal` records
+that are only ever added, `defineQueue` values in line, `defineVolume` bytes
+that an app lays out itself, and `defineType` a type that an app makes of these
+and maps. `of` gives one for each key:
 
 ```ts
 const likes = defineSet("likes", t.text);

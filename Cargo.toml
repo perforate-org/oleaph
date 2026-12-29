@@ -92,6 +92,7 @@ oleaph-acme = { path = "crates/host/acme" }
 oleaph-doors = { path = "crates/host/doors" }
 oleaph-edge = { path = "crates/host/edge" }
 oleaph-tls = { path = "crates/host/tls" }
+oleaph-shares = { path = "crates/host/shares" }
 oleaph-hands = { path = "crates/host/hands" }
 oleaph-cow = { path = "crates/host/cow" }
 oleaph-aside = { path = "crates/host/aside" }
@@ -103,6 +104,7 @@ oleaph-infer = { path = "crates/search/infer" }
 oleaph-judge = { path = "crates/search/judge" }
 oleaph-index = { path = "crates/search/index" }
 oleaph-route = { path = "crates/search/route" }
+oleaph-words = { path = "crates/search/words" }
 # glev's model runtime: the embedding model and its late-interaction head.
 glev-infer = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39", features = ["tokenizer"] }
 # glev's router: the operation cards a question is routed among, and the
@@ -114,27 +116,28 @@ glev-decide = { git = "https://github.com/perforate-org/glev", rev = "21711a79dd
 glev-judge = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39" }
 # concorde's immutable inverted-index segments, searched with BM25, and its
 # highlights.
-concorde-highlight = { git = "https://github.com/perforate-org/concorde", rev = "bc38209c19951ebcb8290731272b2440ec1c7626" }
-concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "bc38209c19951ebcb8290731272b2440ec1c7626" }
-concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "bc38209c19951ebcb8290731272b2440ec1c7626" }
+concorde-highlight = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
+concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
+concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
 # sextant's distance kernels, the same on every target.
 # GQL's syntax, planner and value-level evaluation (crates/access/gql).
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `gleaph` adds what neither
 # has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "e06f9ee1ab0df7acf9bb333cf3eb99e5a64cfa17", default-features = false, features = ["cypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "e06f9ee1ab0df7acf9bb333cf3eb99e5a64cfa17", default-features = false, features = ["cypher", "zones"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "e06f9ee1ab0df7acf9bb333cf3eb99e5a64cfa17", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "ee3a5bf270a8a528aa01e653aa47a519985379c4", default-features = false, features = ["cypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "ee3a5bf270a8a528aa01e653aa47a519985379c4", default-features = false, features = ["cypher", "zones"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "ee3a5bf270a8a528aa01e653aa47a519985379c4", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "e06f9ee1ab0df7acf9bb333cf3eb99e5a64cfa17", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "ee3a5bf270a8a528aa01e653aa47a519985379c4", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "b0862d3467f42426513c3da49bbe4fccd56eded5", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "a178fcb258f6c2e18fb62459351cb62ffb469058" }
 # Lenticel runs resident programs, such as a Discord bot, and keeps what they
 # need to go on after a crash in a store: `oleaph-lenticel` is that store.
-lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "2980eaf5ed654c78ef48b2decce4af2f7221d11a" }
-lenticel-core = { git = "https://github.com/wiyota/lenticel", rev = "2980eaf5ed654c78ef48b2decce4af2f7221d11a", features = ["serde"] }
-lenticel-runner = { git = "https://github.com/wiyota/lenticel", rev = "2980eaf5ed654c78ef48b2decce4af2f7221d11a" }
+lenticel-conformance = { git = "https://github.com/wiyota/lenticel", rev = "a9c00a6b6a025e5c86c946d6c9ef7b9da5921013" }
+lenticel-core = { git = "https://github.com/wiyota/lenticel", rev = "a9c00a6b6a025e5c86c946d6c9ef7b9da5921013", features = ["serde"] }
+lenticel-http = { git = "https://github.com/wiyota/lenticel", rev = "a9c00a6b6a025e5c86c946d6c9ef7b9da5921013" }
+lenticel-runner = { git = "https://github.com/wiyota/lenticel", rev = "a9c00a6b6a025e5c86c946d6c9ef7b9da5921013" }
 rust-stemmers = "1.2"
 unicode-normalization = "0.1"
 crc32c = "0.6.9"
@@ -416,3 +419,4 @@ oleaph-tree.opt-level = 3
 [profile.mutants]
 inherits = "test"
 debug = "none"
+

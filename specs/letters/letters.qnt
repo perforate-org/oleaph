@@ -333,9 +333,15 @@ module letters {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/apps.md#byzantine-fault-tolerant-spaces
+  //# A message to an app on another shard carries a proof that the sending
+  //# committee sent it, and the receiving shard runs it once.
   /// No message runs twice.
   val atMostOnce: bool = Ids.forall(id => runs.get(id) <= 1)
 
+  //= docs/apps.md#byzantine-fault-tolerant-spaces
+  //# A message to an app on another shard carries a proof that the sending
+  //# committee sent it, and the receiving shard runs it once.
   /// None runs that no app sent.
   val ranWasSent: bool = Ids.forall(id =>
     runs.get(id) > 0 implies attestedSent.exists(letter => letter.id == id))

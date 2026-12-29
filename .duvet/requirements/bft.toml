@@ -54,6 +54,10 @@ target = "docs/bft.md#read-and-write"
 quote = "When a member stops, the writes it held go to another"
 
 [[spec]]
+target = "docs/bft.md#read-and-write"
+quote = "It then hands the writes it is given to the others, and the page says `1` until it caught up."
+
+[[spec]]
 target = "docs/bft.md#change-the-committee"
 quote = "No more members than the faults it survives may keep their old vote key."
 
@@ -84,6 +88,10 @@ quote = "They draw the successor from the standby nodes that meet the requiremen
 [[spec]]
 target = "docs/bft.md#replacing-members-automatically"
 quote = "endorse the change, and carry it out once a quorum agrees"
+
+[[spec]]
+target = "docs/bft.md#replacing-members-automatically"
+quote = "It completes even if up to `f` members stop or lie, as long as the others can reach each other in time."
 
 [[spec]]
 target = "docs/bft.md#replacing-members-automatically"

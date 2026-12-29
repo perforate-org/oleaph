@@ -1,0 +1,86 @@
+# What docs/architecture.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/architecture.md#consensus"
+quote = "The leader sends an entry while its own disk still writes it, and commits once a majority of the disks hold it."
+
+[[spec]]
+target = "docs/architecture.md#consensus"
+quote = "New nodes catch up as learners before they vote."
+
+[[spec]]
+target = "docs/architecture.md#consensus"
+quote = "a superquorum of the voters records a write as the leader appends it, and the client has its answer after one round trip"
+
+[[spec]]
+target = "docs/architecture.md#consensus"
+quote = "With `3f + 1` members, the shard stays correct even if `f` of them fail or lie."
+
+[[spec]]
+target = "docs/architecture.md#consensus"
+quote = "a client can check an answer against `f + 1` signatures"
+
+[[spec]]
+target = "docs/architecture.md#consensus"
+quote = "Vote keys change every epoch and the old ones are deleted."
+
+[[spec]]
+target = "docs/architecture.md#consensus"
+quote = "a write signed for one cluster applies in no other"
+
+[[spec]]
+target = "docs/architecture.md#consensus"
+quote = "know each other by their public keys"
+
+[[spec]]
+target = "docs/architecture.md#consensus"
+quote = "exchange keys with X25519MLKEM768 only"
+
+[[spec]]
+target = "docs/architecture.md#splitting"
+quote = "every replica cuts the state at the same key, and the right half becomes a new shard with the same members"
+
+[[spec]]
+target = "docs/architecture.md#splitting"
+quote = "A node that missed the split opens an empty replica when it hears from the new shard, and gets its state from the leader."
+
+[[spec]]
+target = "docs/architecture.md#splitting"
+quote = "A replica moves to another node by joining as a learner, catching up, voting, and only then replacing the old one."
+
+[[spec]]
+target = "docs/architecture.md#transactions"
+quote = "it checks whether anything read was written since, and commits or aborts"
+
+[[spec]]
+target = "docs/architecture.md#transactions"
+quote = "Every replica decides alike."
+
+[[spec]]
+target = "docs/architecture.md#transactions"
+quote = "This is the moment the transaction commits."
+
+[[spec]]
+target = "docs/architecture.md#transactions"
+quote = "If there is no decision yet, the primary aborts the transaction."
+
+[[spec]]
+target = "docs/architecture.md#transactions"
+quote = "It cannot make shards decide differently."
+
+[[spec]]
+target = "docs/architecture.md#transactions"
+quote = "Once all shards refuse, they delete the decisions from before that point."
+
+[[spec]]
+target = "docs/architecture.md#transactions"
+quote = "A `Prepare` that arrives late is refused, so it cannot bring a lock back."
+
+[[spec]]
+target = "docs/architecture.md#isolation"
+quote = "Committed transactions are **serializable**."
+
+[[spec]]
+target = "docs/architecture.md#how-it-is-checked"
+quote = "a failure repeats from its seed"

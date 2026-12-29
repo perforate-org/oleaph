@@ -12,7 +12,7 @@ use oleaph_storage::{
 use super::interpreting;
 
 /// The handler of `tests/web-guest/src/main.rs`, built by its `build.sh`.
-const WEB_GUEST: &[u8] = include_bytes!("../../tests/web-guest.wasm");
+pub(super) const WEB_GUEST: &[u8] = include_bytes!("../../tests/web-guest.wasm");
 
 fn web() -> AppName {
     "web".parse().unwrap()
@@ -57,7 +57,7 @@ fn visit(
 }
 
 /// The status and body of the response `reply` holds.
-fn answered(reply: &Interpreted) -> (u16, String) {
+pub(super) fn answered(reply: &Interpreted) -> (u16, String) {
     let Interpreted::Replied(bytes) = reply else {
         panic!("no response: {reply:?}");
     };
@@ -131,6 +131,9 @@ fn a_handlers_clock_reads_the_calls_moment() {
     );
 }
 
+//= docs/apps.md#oleaph-apps
+//# A call that writes runs on every replica alike, as part of applying the
+//# write.
 #[test]
 fn a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment() {
     let random = |moment| {

@@ -25,8 +25,9 @@ async fn main() -> ExitCode {
 async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
     let shown = match invocation {
         Invocation::Key(dir, purpose) => oleaph_node::key(&dir, purpose)?.to_string(),
+        Invocation::Version => format!("oleaph {}", env!("CARGO_PKG_VERSION")),
         Invocation::Vote(dir, seating) => oleaph_node::vote(&dir, seating)?.to_string(),
-        Invocation::Caller(dir) => oleaph_node::caller(&dir)?.to_string(),
+        Invocation::Principal(dir, purpose) => oleaph_node::principal(&dir, purpose)?.to_string(),
         Invocation::Pass(passing) => passing.sign()?,
         Invocation::Operator(path) => {
             let key = oleaph_node::operator_key(&path)?;
@@ -51,6 +52,10 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
         }
         Invocation::Apps(installing) => client::installing::install(installing).await?,
         Invocation::Deploy(deploying) => client::installing::deploy(deploying).await?,
+        Invocation::Radicle(radicle) => {
+            client::installing::radicle::follow(&radicle).await?;
+            return Ok(None);
+        }
         Invocation::Link(asked) => client::installing::linking::link(&asked.0, &asked.1).await?,
         Invocation::Space(lodger) => client::lodge(&lodger).await?,
         Invocation::Mcp(joining) => {
@@ -58,7 +63,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             return Ok(None);
         }
         Invocation::Daemon(resident) => {
-            client::daemon::run(&resident).await?;
+            Box::pin(client::daemon::run(&resident)).await?;
             return Ok(None);
         }
         Invocation::Keep(told) => client::keeping::keep(&told).await?,

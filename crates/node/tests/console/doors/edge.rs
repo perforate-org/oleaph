@@ -150,6 +150,8 @@ impl Certifying {
     }
 }
 
+//= docs/https.md#certificates-from-an-authority
+//# Nobody can have one made for a name that the node does not serve.
 #[test]
 fn a_node_has_certificates_made_for_the_names_it_serves() {
     let mut nodes = Certifying::new();
@@ -186,6 +188,10 @@ fn a_node_says_why_a_name_has_no_certificate() {
     assert_eq!(told.count(), 1);
 }
 
+//= docs/https.md#nodes-that-share-certificates
+//# One node has a certificate made, and all of them show it.
+//= docs/https.md#nodes-that-share-certificates
+//# Whoever reads the space learns the names, but not the keys.
 #[test]
 fn nodes_that_a_name_leads_to_share_its_certificate() {
     let mut nodes = Certifying::new();
@@ -224,6 +230,8 @@ fn nodes_that_a_name_leads_to_share_its_certificate() {
     }
 }
 
+//= docs/https.md#nodes-that-share-certificates
+//# The nodes seal what is there by the first key as they read it
 #[test]
 fn what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts() {
     let mut nodes = Certifying::new();
