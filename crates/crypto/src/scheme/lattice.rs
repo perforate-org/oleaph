@@ -673,6 +673,34 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_called_the_same_whether_it_was_used_or_not() {
+        let mut encoded = [0xB7; Algorithm::MlDsa65.public_len()];
+        let key = LatticePublic::<MlDsa65>::from_bytes(&encoded).unwrap();
+        let name = key.name();
+        assert_eq!(name, *blake3::hash(&encoded).as_bytes(), "not used yet");
+        assert!(key.expanded().is_some());
+        assert_eq!(name, key.name(), "used");
+        encoded[1951] ^= 1;
+        let other = LatticePublic::<MlDsa65>::from_bytes(&encoded).unwrap();
+        assert_ne!(name, other.name(), "another");
+    }
+
+    #[test]
+    fn a_composite_is_called_by_both_its_halves() {
+        let key = |lattice, classic| {
+            let lattice = LatticeSecret::from_seed([lattice; 32]).1;
+            let classic = ed25519_dalek::SigningKey::from_bytes(&[classic; 32]);
+            HybridPublic::new(lattice, classic.verifying_key())
+        };
+        let one = key(1, 1);
+        let name = one.name();
+        assert_eq!(name[..32], one.lattice.name());
+        assert_eq!(&name[32..], one.classic.as_bytes());
+        assert_ne!(name, key(2, 1).name(), "another first half");
+        assert_ne!(name, key(1, 2).name(), "another second half");
+    }
+
+    #[test]
     fn contexts_know_their_length() {
         for context in [Context::Bare, Context::Composite] {
             assert_eq!(
