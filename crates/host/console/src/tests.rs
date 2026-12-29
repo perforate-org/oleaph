@@ -79,6 +79,13 @@ impl Watched for Counted {
         let refused = link.strip_prefix("no ").map(str::to_owned);
         refused.map_or_else(|| Ok(format!("{link} is linked")), Err)
     }
+
+    type Errand = String;
+    type Ran = String;
+
+    async fn github(&self, by: &Principal, errand: String) -> Result<String, String> {
+        Ok(format!("{errand} for {by}"))
+    }
 }
 
 /// A browser: a key of its own.
@@ -301,6 +308,7 @@ async fn a_request_for_what_is_not_there_is_refused() {
         (Method::POST, "/api/history/7", "GET"),
         (Method::POST, "/api/apps/7", "GET"),
         (Method::GET, "/api/links", "POST"),
+        (Method::GET, "/api/github", "POST"),
         (Method::POST, "/", "GET"),
     ] {
         let refusal = console.answer(&plain(method, path), b"", NOW);
@@ -426,6 +434,7 @@ fn only_what_names_a_repository_is_long() {
         assert_eq!(most(path), MOST_BODY, "{path}");
     }
     assert_eq!(most("/api/links"), MOST_LINK);
+    assert_eq!(most("/api/github"), MOST_LINK);
 }
 
 #[tokio::test]
@@ -443,13 +452,13 @@ async fn an_operator_reads_the_apps_of_a_space() {
     assert_eq!(none.0, StatusCode::NOT_FOUND);
 }
 
-/// What `console` answers when `browser` asks it to link what `body` names.
-async fn links(
+/// What `console` answers when `browser` posts `body` to `path`.
+async fn posts(
     console: &Arc<Console<Counted>>,
     browser: &Browser,
-    body: &'static str,
+    (path, body): (&str, &'static str),
 ) -> (StatusCode, String) {
-    let parts = browser.asks(Method::POST, "/api/links", body, NOW);
+    let parts = browser.asks(Method::POST, path, body, NOW);
     let console = Arc::clone(console);
     let answered = move || console.answer(&parts, body.as_bytes(), NOW);
     let response = tokio::task::spawn_blocking(answered).await.unwrap();
@@ -464,15 +473,15 @@ async fn links(
 async fn an_operator_links_a_repository_and_nobody_else() {
     let dir = tempfile::tempdir().unwrap();
     let console = Arc::new(console(dir.path()));
-    let stranger = links(&console, &Browser::new(2), r#""shop""#).await;
+    let stranger = posts(&console, &Browser::new(2), ("/api/links", r#""shop""#)).await;
     assert_eq!(stranger.0, StatusCode::FORBIDDEN);
     let browser = operator(&console);
-    let linked = links(&console, &browser, r#""shop""#).await;
+    let linked = posts(&console, &browser, ("/api/links", r#""shop""#)).await;
     assert_eq!(linked, (StatusCode::OK, r#""shop is linked""#.to_owned()));
-    let refused = links(&console, &browser, r#""no such branch""#).await;
+    let refused = posts(&console, &browser, ("/api/links", r#""no such branch""#)).await;
     let why = r#"{"error":"such branch"}"#.to_owned();
     assert_eq!(refused, (StatusCode::UNPROCESSABLE_ENTITY, why));
-    let illegible = links(&console, &browser, "shop").await;
+    let illegible = posts(&console, &browser, ("/api/links", "shop")).await;
     assert_eq!(illegible.0, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
@@ -525,4 +534,17 @@ async fn an_operator_reads_what_a_node_served_each_minute() {
     let nameless = browser.asks(Method::GET, "/api/history/x", "", NOW);
     let unknown = answer(&console, &nameless, "", NOW).await.0;
     assert_eq!(unknown, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_errand_at_github_is_done_for_the_operator_who_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = Arc::new(console(dir.path()));
+    let errand = ("/api/github", r#""list""#);
+    let stranger = posts(&console, &Browser::new(2), errand).await;
+    assert_eq!(stranger.0, StatusCode::FORBIDDEN);
+    let browser = operator(&console);
+    let ran = posts(&console, &browser, errand).await;
+    let told = format!(r#""list for {}""#, browser.principal());
+    assert_eq!(ran, (StatusCode::OK, told));
 }

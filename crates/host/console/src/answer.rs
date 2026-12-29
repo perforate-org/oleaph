@@ -11,6 +11,7 @@ use hyper::{Method, Response, StatusCode};
 use oleaph_crypto::{Principal, Trust};
 use oleaph_storage::Deadline;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tokio::runtime::Handle;
 
 use crate::site::{Lasting, Site};
@@ -27,6 +28,8 @@ const HISTORY: &str = "/api/history/";
 const APPS: &str = "/api/apps/";
 /// Where an operator has the jobs of a repository put versions of an app.
 const LINKS: &str = "/api/links";
+/// Where an operator has the node read repositories at GitHub.
+const GITHUB: &str = "/api/github";
 
 /// Where a page that signs asks whether its requests are for another host
 /// than its own, as an app's at a domain of its own are. A console's never
@@ -38,11 +41,11 @@ const SIGNED_FOR: &str = "/.well-known/oleaph-host";
 const TRUST: Trust = Trust::keys_only();
 
 /// What a page of the console may load and do: its own files, and nothing
-/// from elsewhere.
+/// from elsewhere. A form of it may go to GitHub, where an app is made by one.
 const POLICY: HeaderValue = HeaderValue::from_static(
     "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; \
      font-src 'self'; img-src 'self' blob: data:; connect-src 'self'; manifest-src 'self'; \
-     base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+     base-uri 'none'; form-action https://github.com; frame-ancestors 'none'",
 );
 
 /// The page of a node built without the web app.
@@ -87,6 +90,8 @@ enum Work {
     Apps(u64),
     /// To link a repository to an app.
     Link,
+    /// To do something with the GitHub App of the node.
+    GitHub,
 }
 
 impl Wanted {
@@ -100,6 +105,7 @@ impl Wanted {
             OPERATORS => return Some(Self::Enrolment),
             OVERVIEW => Some(Work::Overview),
             LINKS => Some(Work::Link),
+            GITHUB => Some(Work::GitHub),
             _ => {
                 let history = space(HISTORY).map(Work::History);
                 history.or_else(|| space(APPS).map(Work::Apps))
@@ -111,7 +117,7 @@ impl Wanted {
     /// The method of such a request.
     const fn method(self) -> Method {
         match self {
-            Self::Enrolment | Self::Work(Work::Link) => Method::POST,
+            Self::Enrolment | Self::Work(Work::Link | Work::GitHub) => Method::POST,
             Self::Page | Self::Work(Work::Overview | Work::History(_) | Work::Apps(_)) => {
                 Method::GET
             }
@@ -122,7 +128,7 @@ impl Wanted {
 /// The most bytes that the body of a request to `path` may hold.
 pub(crate) fn most(path: &str) -> usize {
     match Wanted::at(path) {
-        Some(Wanted::Work(Work::Link)) => MOST_LINK,
+        Some(Wanted::Work(Work::Link | Work::GitHub)) => MOST_LINK,
         Some(Wanted::Page | Wanted::Enrolment | Wanted::Work(_)) | None => MOST_BODY,
     }
 }
@@ -149,14 +155,19 @@ impl<W: Watched> Console<W> {
             Wanted::Enrolment => signer(parts, body, now)
                 .and_then(|signer| enrolled(&self.folder, &signer, body, now)),
             Wanted::Work(work) => signer(parts, body, now)
-                .and_then(|signer| admitted(&self.folder, &signer))
-                .map(|()| self.done(work, body, now)),
+                .and_then(|signer| admitted(&self.folder, &signer).map(|()| signer))
+                .map(|signer| self.done(work, (&signer, body), now)),
         };
         answered.unwrap_or_else(|refusal| refusal)
     }
 
-    /// The answer to an operator who asks for `work` with `body` at `now`.
-    fn done(&self, work: Work, body: &[u8], now: Deadline) -> Response<Full<Bytes>> {
+    /// The answer to the operator `by` who asks for `work` with `body` at `now`.
+    fn done(
+        &self,
+        work: Work,
+        (by, body): (&Principal, &[u8]),
+        now: Deadline,
+    ) -> Response<Full<Bytes>> {
         match work {
             Work::Overview => told(&self.watched.overview()),
             Work::History(space) => self.history(space, now),
@@ -164,7 +175,8 @@ impl<W: Watched> Console<W> {
                 || refused(StatusCode::NOT_FOUND, "the node knows of no such space"),
                 |apps| told(&apps),
             ),
-            Work::Link => self.linked(body),
+            Work::Link => did(body, |link| self.watched.link(link)),
+            Work::GitHub => did(body, |errand| self.watched.github(by, errand)),
         }
     }
 
@@ -175,18 +187,23 @@ impl<W: Watched> Console<W> {
             Err(error) => failed(&error),
         }
     }
+}
 
-    /// Links the repository that `body` names.
-    fn linked(&self, body: &[u8]) -> Response<Full<Bytes>> {
-        let undone = |why: &str| refused(StatusCode::UNPROCESSABLE_ENTITY, why);
-        let link = match serde_json::from_slice(body) {
-            Ok(link) => link,
-            Err(error) => return undone(&error.to_string()),
-        };
-        match Handle::current().block_on(self.watched.link(link)) {
-            Ok(linked) => told(&linked),
-            Err(why) => undone(&why),
-        }
+/// The answer to an operator for whom `doing` does what `body` says.
+fn did<A, T, F>(body: &[u8], doing: impl FnOnce(A) -> F) -> Response<Full<Bytes>>
+where
+    A: DeserializeOwned,
+    T: Serialize,
+    F: Future<Output = Result<T, String>>,
+{
+    let undone = |why: &str| refused(StatusCode::UNPROCESSABLE_ENTITY, why);
+    let asked = match serde_json::from_slice(body) {
+        Ok(asked) => asked,
+        Err(error) => return undone(&error.to_string()),
+    };
+    match Handle::current().block_on(doing(asked)) {
+        Ok(done) => told(&done),
+        Err(why) => undone(&why),
     }
 }
 
