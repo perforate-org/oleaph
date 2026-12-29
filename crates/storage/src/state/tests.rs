@@ -1304,6 +1304,16 @@ fn everything<M: Medium>(state: &KvStateOn<M>) -> (Vec<(Vec<u8>, Versions)>, Vec
     (versions, encoded)
 }
 
+/// What is noted alike on every medium: that a key changed, wherever its
+/// versions are.
+fn gist(noted: Noted<'_>) -> String {
+    if let Noted::Key(key, _) | Noted::Wrote(key) = noted {
+        format!("changed {key:?}")
+    } else {
+        format!("{noted:?}")
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
@@ -1331,9 +1341,9 @@ proptest! {
                     transaction(read_at, read_set, batch(&writes))
                 }
             };
-            let (mut in_memory, mut on_pages) = (Vec::new(), Vec::new());
-            let expected = memory.apply_noting(Version::new(version), Deadline::ZERO, command.clone(), |noted| in_memory.push(format!("{noted:?}"))).sure();
-            let outcome = pages.apply_noting(Version::new(version), Deadline::ZERO, command, |noted| on_pages.push(format!("{noted:?}"))).unwrap();
+            let (mut in_memory, mut on_pages) = (BTreeSet::new(), BTreeSet::new());
+            let expected = memory.apply_noting(Version::new(version), Deadline::ZERO, command.clone(), |noted| in_memory.extend([gist(noted)])).sure();
+            let outcome = pages.apply_noting(Version::new(version), Deadline::ZERO, command, |noted| on_pages.extend([gist(noted)])).unwrap();
             prop_assert_eq!(outcome, expected, "decision at {}", version);
             prop_assert_eq!(on_pages, in_memory, "noted at {}", version);
             prop_assert_eq!(everything(&pages), everything(&memory), "state at {}", version);

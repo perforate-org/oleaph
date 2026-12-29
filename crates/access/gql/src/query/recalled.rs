@@ -45,8 +45,7 @@ impl Recalled {
     }
 
     /// Whether the sequence that it is of is in `catalog`.
-    #[must_use]
-    pub fn is_known(&self, catalog: &Catalog) -> bool {
+    pub(super) fn is_known(&self, catalog: &Catalog) -> bool {
         catalog.sequence_told(&self.of).is_some()
     }
 

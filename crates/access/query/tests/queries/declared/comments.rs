@@ -5,7 +5,8 @@ use oleaph_query::Value;
 use super::{Asked, over};
 
 /// All that is said, in the order of the texts.
-const SAID: &str = "SELECT description FROM pg_description ORDER BY description";
+const SAID: &str = "SELECT description FROM pg_description \
+                    WHERE classoid <> 'pg_namespace'::regclass ORDER BY description";
 
 /// The texts that `question` comes to.
 async fn told(asked: &Asked<'_>, question: &str) -> Vec<String> {

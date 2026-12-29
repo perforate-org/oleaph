@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use futures_util::future::OptionFuture;
 use oleaph_client::Client;
-use oleaph_net::{Near, Wall};
-use oleaph_postgres::{Databases, Guard, Guests};
+use oleaph_consensus::NodeId;
+use oleaph_net::{Near, Plane, Quic, Wall};
+use oleaph_postgres::{Channels, Databases, Guard, Guests};
 use oleaph_query::Known;
 use oleaph_shard::SpaceId;
 use oleaph_tls::Spoken;
@@ -16,6 +17,7 @@ use tokio::task::JoinSet;
 
 use super::Certified;
 use crate::args::Certificate;
+use crate::client::{Hearers, Spread};
 
 /// Answers SQL over the spaces a node's client reaches, as
 /// [`oleaph_postgres`] says: what the node's own replicas answer goes no
@@ -29,7 +31,9 @@ pub struct Sql {
 
 impl Sql {
     /// Starts answering the `guests` that connect to `listener` through
-    /// `client`, and encrypts with the `certificate`, if it has one.
+    /// `client`, and encrypts with the `certificate`, if it has one. What
+    /// they tell those who listen goes on from `me` to the other nodes over
+    /// QUIC, and what others say there comes through the hearers.
     ///
     /// # Errors
     ///
@@ -38,6 +42,7 @@ impl Sql {
         listener: TcpListener,
         client: Client<Near, Wall>,
         (guests, certificate): (Guests, Option<Certificate>),
+        (me, quic, hearers): (NodeId, Quic, &Hearers),
     ) -> io::Result<Self> {
         let addr = listener.local_addr()?;
         let certified = certificate
@@ -46,14 +51,21 @@ impl Sql {
         let tls = certified.as_ref().map(|certified| certified.tls().clone());
         let guard = Guard::new(guests, tls);
         let known = Arc::new(Known::nothing());
-        let spaces = Arc::new(Spaces { client, known });
+        let spread = Arc::new(Spread::new(Plane::Postgres, quic));
+        let channels = Arc::new(Channels::relaying(Arc::<Spread>::clone(&spread)));
+        let _first = hearers.postgres.set(Arc::clone(&channels));
+        let spaces = Arc::new(Spaces {
+            client,
+            known,
+            channels,
+        });
         let looks = Arc::clone(&spaces);
         let mut task = JoinSet::new();
         let _handle = task.spawn(async move {
             tokio::select! {
                 () = oleaph_postgres::serve(listener, spaces, guard) => {}
                 Some(()) = OptionFuture::from(certified.map(Certified::renew)) => {}
-                () = crate::client::look(&looks.client, |_| {}) => {}
+                () = crate::client::look(&looks.client, |learned| spread.aim_beside(me, learned.peers())) => {}
             }
         });
         Ok(Self { _task: task, addr })
@@ -71,6 +83,8 @@ struct Spaces {
     client: Client<Near, Wall>,
     /// The catalogs its queries have read.
     known: Arc<Known>,
+    /// What its clients listen on.
+    channels: Arc<Channels>,
 }
 
 impl Databases for Spaces {
@@ -82,6 +96,10 @@ impl Databases for Spaces {
 
     fn known(&self) -> &Arc<Known> {
         &self.known
+    }
+
+    fn channels(&self) -> &Arc<Channels> {
+        &self.channels
     }
 
     async fn space(&self, name: &str) -> Option<SpaceId> {

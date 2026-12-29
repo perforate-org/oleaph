@@ -7,15 +7,13 @@ use std::time::Duration;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Access, Setting};
 use oleaph_query::{USER, Value, ZONE};
+use oleaph_system::Searched;
 
 use crate::refusal::{Refusal, State};
 use crate::startup::Startup;
 
 /// The version of `PostgreSQL` whose clients are answered as they expect.
 const VERSION: &str = concat!("16.0 (Oleaph DB ", env!("CARGO_PKG_VERSION"), ")");
-
-/// The schema that all tables are in.
-const SCHEMA: &str = "public";
 
 /// What a statement is told that asks about the connection which began as
 /// `startup` says, by the names of the parameters that it asks for.
@@ -25,10 +23,16 @@ pub(super) fn session(startup: &Startup) -> BTreeMap<String, Value> {
         (USER, startup.user.as_str()),
         (Setting::Version.parameter(), version.as_str()),
         (Setting::Database.parameter(), startup.database.as_str()),
-        (Setting::Schema.parameter(), SCHEMA),
     ];
     let said = said.map(|(name, value)| (name.to_owned(), Value::Text(value.to_owned())));
-    BTreeMap::from(said)
+    let schema = (Setting::Schema.parameter().to_owned(), current(SEARCHED.1));
+    said.into_iter().chain([schema]).collect()
+}
+
+/// The schema that `current_schema` tells where names are looked for in `path`.
+fn current(path: &str) -> Value {
+    let schema = Searched::of(path).current();
+    schema.map_or(Value::Null, |schema| Value::Text(schema.to_owned()))
 }
 
 /// The settings that a client is told as it connects.
@@ -59,17 +63,19 @@ const ASKED: [(&str, &str); 6] = [
 
 /// Those that say how a client wants to be answered, or for how long: they
 /// are kept, and change nothing that it would notice.
-const IDLE: [&str; 6] = [
+const IDLE: [&str; 5] = [
     "application_name",
     "extra_float_digits",
     "bytea_output",
     "client_min_messages",
-    "search_path",
     "row_security",
 ];
 
 /// How long a statement waits for a lock: for good, at first.
 const PATIENCE: (&str, &str) = ("lock_timeout", "0");
+
+/// Where names are looked for that do not say their schema.
+const SEARCHED: (&str, &str) = ("search_path", "\"$user\", public");
 
 /// The settings of a connection.
 #[derive(Debug, Default)]
@@ -102,7 +108,9 @@ impl Settings {
     /// All of them, as a statement is told that asks about them.
     pub(super) fn all(&self) -> Value {
         let fixed = TOLD.into_iter().chain(ASKED);
-        let first = fixed.chain(IDLE.map(|name| (name, ""))).chain([PATIENCE]);
+        let first = fixed
+            .chain(IDLE.map(|name| (name, "")))
+            .chain([PATIENCE, SEARCHED]);
         let mut all: BTreeMap<_, _> = first
             .map(|(name, value)| (name.to_ascii_lowercase(), value))
             .collect();
@@ -123,7 +131,7 @@ impl Settings {
         if let Some(value) = self.set.get(&name.to_ascii_lowercase()) {
             return Ok(value);
         }
-        let mut fixed = TOLD.iter().chain(&ASKED).chain([&PATIENCE]);
+        let mut fixed = TOLD.iter().chain(&ASKED).chain([&PATIENCE, &SEARCHED]);
         let fixed = fixed.find(|(known, _)| is_called(known));
         if let Some((_, value)) = fixed {
             return Ok(value);
@@ -196,7 +204,7 @@ impl Settings {
                 Err(Refusal::new(State::BadSetting, said))
             };
         }
-        let is_idle = IDLE.contains(&name.as_str());
+        let is_idle = IDLE.contains(&name.as_str()) || name == SEARCHED.0;
         let heard = if name == APPLICATION {
             Heard::Changed(APPLICATION, value.clone())
         } else if is_idle {
@@ -224,17 +232,23 @@ impl Settings {
         length(set).filter(|length| !length.is_zero())
     }
 
-    /// `parameters`, and the zone that a statement is to go by.
+    /// `parameters`, and the zone and the schema that a statement is to go by.
     pub(super) fn placed<'p>(
         &self,
         parameters: Cow<'p, BTreeMap<String, Value>>,
     ) -> Cow<'p, BTreeMap<String, Value>> {
-        let Some(zone) = &self.zone else {
+        let path = self.set.get(SEARCHED.0);
+        if self.zone.is_none() && path.is_none() {
             return parameters;
-        };
+        }
         let mut placed = parameters.into_owned();
-        let zone = Value::Text(zone.name().to_owned());
-        let _own = placed.insert(ZONE.to_owned(), zone);
+        if let Some(zone) = &self.zone {
+            let zone = Value::Text(zone.name().to_owned());
+            let _own = placed.insert(ZONE.to_owned(), zone);
+        }
+        if let Some(path) = path {
+            let _said = placed.insert(Setting::Schema.parameter().to_owned(), current(path));
+        }
         Cow::Owned(placed)
     }
 
@@ -348,6 +362,10 @@ mod tests {
         assert_eq!(settings.set("application_name", None), Ok(back));
         assert_eq!(settings.get("application_name"), Ok(""));
         settings.reset();
+        assert_eq!(settings.get("search_path"), Ok("\"$user\", public"));
+        // It may be nowhere.
+        let nowhere = set(&mut settings, "search_path", "");
+        assert_eq!(nowhere, Some(Heard::Quiet));
         assert_eq!(settings.get("search_path"), Ok(""));
         assert!(settings.get("nothing").is_err());
     }

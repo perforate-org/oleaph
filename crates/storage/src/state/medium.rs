@@ -12,6 +12,7 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
 pub(in crate::state) use self::checkpoints::split;
 pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
+pub use self::depth::Depth;
 pub(super) use self::due::{Due, Forgetting};
 pub use self::earlier::Earlier;
 pub use self::fielded::{
@@ -30,6 +31,7 @@ use super::Version;
 use crate::command::txn::{KeyRange, is_ordered};
 
 mod checkpoints;
+mod depth;
 mod due;
 mod earlier;
 mod fielded;
@@ -65,23 +67,22 @@ pub trait Keys: Sync {
     where
         Self: 'a;
 
-    /// The versions of `key`, if it keeps any. None of them is newer than
-    /// `newest`, the state's version.
+    /// The versions of `key`, if it keeps any, as far back as `depth` goes.
     ///
     /// # Errors
     ///
     /// When it cannot read them.
-    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, Self::Error>;
+    fn versions(&self, key: &[u8], depth: Depth) -> Result<Option<History<'_>>, Self::Error>;
 
-    /// Its keys between `start` and `end`, none of their versions newer
-    /// than `newest`. An empty or reversed range yields nothing.
+    /// Its keys between `start` and `end`, with their versions as far back
+    /// as `depth` goes. An empty or reversed range yields nothing.
     fn range<'a>(
         &'a self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
-        newest: Version,
+        depth: Depth,
     ) -> Self::Range<'a> {
-        self.walk(Order::Ascending, (start, end), newest)
+        self.walk(Order::Ascending, (start, end), depth)
     }
 
     /// Its keys as [`Keys::range`] gives them, in `order`.
@@ -89,7 +90,7 @@ pub trait Keys: Sync {
         &'a self,
         order: Order,
         bounds: (Bound<&[u8]>, Bound<&[u8]>),
-        newest: Version,
+        depth: Depth,
     ) -> Self::Range<'a>;
 
     /// How many keys it keeps.
@@ -207,7 +208,7 @@ fn until_empty<K: Keys + ?Sized>(
     found: &mut Vec<Vec<u8>>,
 ) -> Result<Option<KeyRange>, K::Error> {
     let mut empty = 0..EMPTY;
-    let mut records = keys.walk(order, (range.start(), range.end()), newest);
+    let mut records = keys.walk(order, (range.start(), range.end()), Depth::last(newest));
     while found.len() < most
         && let Some(record) = records.next()
     {
@@ -261,7 +262,7 @@ fn holding_of_all<K: Keys + ?Sized>(
     newest: Version,
 ) -> Result<u64, K::Error> {
     let mut count = 0_u64;
-    for record in keys.range(start, end, newest) {
+    for record in keys.range(start, end, Depth::last(newest)) {
         let (_, versions) = record?;
         count = count.saturating_add(u64::from(versions.at(newest).is_some()));
     }
@@ -281,7 +282,7 @@ fn nth_holding_of_all<'k, K: Keys + ?Sized>(
     newest: Version,
 ) -> Result<Option<Cow<'k, [u8]>>, K::Error> {
     let mut left = index;
-    for record in keys.range(start, Bound::Unbounded, newest) {
+    for record in keys.range(start, Bound::Unbounded, Depth::last(newest)) {
         let (key, versions) = record?;
         if versions.at(newest).is_none() {
             continue;
@@ -306,7 +307,7 @@ fn first_holding_of_all<'k, K: Keys + ?Sized>(
     bounds: (Bound<&[u8]>, Bound<&[u8]>),
     newest: Version,
 ) -> Result<Option<Cow<'k, [u8]>>, K::Error> {
-    for record in keys.walk(order, bounds, newest) {
+    for record in keys.walk(order, bounds, Depth::last(newest)) {
         let (key, versions) = record?;
         if versions.at(newest).is_some() {
             return Ok(Some(key));
@@ -327,7 +328,7 @@ pub(super) fn reaching_of_all<K: Keys + ?Sized>(
     newest: Version,
 ) -> Result<Option<Cow<'_, [u8]>>, K::Error> {
     let mut taken = 0_u64;
-    for record in keys.range(Bound::Unbounded, Bound::Unbounded, newest) {
+    for record in keys.range(Bound::Unbounded, Bound::Unbounded, Depth::whole(newest)) {
         let (key, history) = record?;
         taken = taken.saturating_add(history.footprint(&key).bytes());
         if taken >= bytes {
@@ -404,6 +405,24 @@ pub trait Medium: Keys {
         newest: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), Self::Error>;
+
+    /// Puts a version, with the value it wrote or none for a removal, over
+    /// those of `key`, if it keeps them where that costs less than to
+    /// [change](Medium::write) them: on disk, where the older ones are
+    /// then neither read nor written. `told` hears of the newest value
+    /// before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Medium::write`].
+    fn overlay(
+        &mut self,
+        _key: &[u8],
+        _row: (Version, Option<&[u8]>),
+        _told: impl FnOnce(Option<&[u8]>),
+    ) -> Result<Laid, Self::Error> {
+        Ok(Laid::Not)
+    }
 
     /// Passes every key to `sweep`, which may change its versions, and
     /// keeps what [`Swept`] says.
@@ -520,6 +539,17 @@ pub trait Lanes: Medium + Send {
         Self: Sized;
 }
 
+/// What [`Medium::overlay`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Laid {
+    /// Nothing, and `told` heard nothing.
+    Not,
+    /// It put the version over the others. The key has versions to forget
+    /// at another horizon than before, if this is one.
+    Over(Option<Version>),
+}
+
 /// What sweeping did to a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -543,7 +573,7 @@ impl Keys for Memory {
     type Error = Infallible;
     type Range<'a> = MemoryRange<'a>;
 
-    fn versions(&self, key: &[u8], _: Version) -> Result<Option<History<'_>>, Infallible> {
+    fn versions(&self, key: &[u8], _: Depth) -> Result<Option<History<'_>>, Infallible> {
         Ok(self.0.get(key).map(History::from))
     }
 
@@ -551,7 +581,7 @@ impl Keys for Memory {
         &'a self,
         order: Order,
         (start, end): (Bound<&[u8]>, Bound<&[u8]>),
-        _: Version,
+        _: Depth,
     ) -> MemoryRange<'a> {
         MemoryRange(
             is_ordered(start, end)
