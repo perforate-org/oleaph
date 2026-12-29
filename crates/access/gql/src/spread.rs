@@ -22,7 +22,7 @@ use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 use crate::catalog::index::entry::Stretch;
 use crate::plan::Step;
 use crate::row::Row;
-use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
+use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf, Scored, Scoring};
 use crate::run::wanted::{Kept, Wanted};
 use crate::run::{Broken, Run, Within, within_bounds};
 use crate::spread::apart::Apart;
@@ -89,6 +89,10 @@ impl<E: Error + Send> Graph for Nowhere<E> {
     }
 
     async fn listing(&self, _stretches: &[Stretch]) -> Result<Listing, Apart<E>> {
+        Err(Apart::Everywhere)
+    }
+
+    async fn scored(&self, _scorings: &[Scoring]) -> Result<Vec<Scored>, Apart<E>> {
         Err(Apart::Everywhere)
     }
 
