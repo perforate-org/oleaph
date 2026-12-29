@@ -1025,8 +1025,36 @@ impl Call {
         }
     }
 
+    /// Reads a call. One that holds another holds one that holds none: whoever
+    /// sends it has no say in how deep it goes.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
+            // What is certified is a read or a status.
+            CERTIFY => {
+                let call = Self::decode_plain(reader.read()?, reader)?;
+                if call.is_provable() {
+                    Ok(Self::Certified(Box::new(call)))
+                } else {
+                    Err(DecodeError::Invalid)
+                }
+            }
+            // What is asked is of an area's apps.
+            WITHIN => {
+                let area = Prefix::new(reader.bytes()?);
+                let asked = Self::decode_plain(reader.read()?, reader)?;
+                if matches!(asked, Self::Face(_) | Self::Editions(_) | Self::Parting(_)) {
+                    Ok(Self::Within(area, Box::new(asked)))
+                } else {
+                    Err(DecodeError::Invalid)
+                }
+            }
+            tag => Self::decode_plain(tag, reader),
+        }
+    }
+
+    /// Reads the rest of the call tagged `tag`, which holds no other.
+    fn decode_plain(tag: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match tag {
             BEGIN => Ok(Self::Begin),
             GET => Ok(Self::Get {
                 at: Version::new(reader.read()?),
@@ -1058,16 +1086,6 @@ impl Call {
             FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
-            // One level deep: what is asked is of an area's apps.
-            WITHIN => {
-                let area = Prefix::new(reader.bytes()?);
-                let asked = Self::decode(reader)?;
-                if matches!(asked, Self::Face(_) | Self::Editions(_) | Self::Parting(_)) {
-                    Ok(Self::Within(area, Box::new(asked)))
-                } else {
-                    Err(DecodeError::Invalid)
-                }
-            }
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -1081,15 +1099,6 @@ impl Call {
                 expiry: reader.read()?,
             }),
             WATCH => read_watch(reader),
-            // One level deep: what is certified is a read or a status.
-            CERTIFY => {
-                let call = Self::decode(reader)?;
-                if call.is_provable() {
-                    Ok(Self::Certified(Box::new(call)))
-                } else {
-                    Err(DecodeError::Invalid)
-                }
-            }
             TXN => read_txn(reader),
             DELIVER => {
                 let count: u32 = reader.read()?;

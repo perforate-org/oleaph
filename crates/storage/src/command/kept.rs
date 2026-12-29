@@ -18,6 +18,7 @@ pub(crate) mod charge;
 mod heard;
 pub(crate) mod leaving;
 pub(crate) mod modules;
+pub(crate) mod receipts;
 mod received;
 pub(crate) mod setups;
 pub(crate) mod usage;
@@ -35,6 +36,7 @@ use oleaph_graph::{EdgeIntents, Touched};
 use self::charge::Charge;
 use self::heard::Heard;
 use self::leaving::Leaving;
+use self::receipts::Receipts;
 use self::received::Received;
 use self::setups::{Begun, Setups};
 use self::usage::{Spent, Usage};
@@ -111,8 +113,9 @@ impl Procedures {
         if !self.are_where(call) {
             return Err(Abort::Uninstalled);
         }
-        if self.area.is_some() && call.cause().is_some() {
-            // An area keeps nothing of what calls ran before.
+        // An area keeps of what calls ran before the messages they took alone.
+        let brought = call.cause();
+        if self.area.is_some() && brought.is_some_and(|by| !matches!(by, Cause::Message(_))) {
             return Err(Abort::Unanswerable);
         }
         let digest = call.installed(|app| self.apps.get(app))?;
@@ -224,10 +227,17 @@ impl Procedures {
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
         }
-        if let Some(ran) = call.once(reply) {
+        // Of an area, a key says so.
+        if let Some(ran) = call.once(reply).filter(|_| self.area.is_none()) {
             self.note(ran, (at, now));
         }
         Ok(published)
+    }
+
+    /// Which messages calls of the apps took, if they are an area's: its keys
+    /// say so.
+    pub(crate) fn receipts(&self) -> Option<Receipts<'_>> {
+        self.area.as_ref().map(Receipts::of)
     }
 
     /// Whether a call of an app writes, in `writes`, a key outside the
@@ -897,8 +907,7 @@ impl Procedures {
     pub(super) fn keeps(&self, key: &[u8]) -> bool {
         let known = self.area.as_ref().map_or(Some(key), |area| area.strip(key));
         known.is_some_and(|own| {
-            let is_shards =
-                self.area.is_some() && [group::INSTALLED, group::MADE_OF].contains(&own);
+            let is_shards = self.area.is_some() && group::is_of_all_apps(own);
             let owner = || AppName::owning(own);
             is_shards
                 || group::is_set_up(own)

@@ -4,7 +4,7 @@
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
 use oleaph_storage::{
     Access, AppName, Call, Caller, Clock, Command, Deadline, Delivery, Digest, Edition, Encoded,
-    Face, Forged, Incoming, RequestHead, Shown, SignedRequest,
+    Face, Forged, Incoming, Prefix, RequestHead, Shown, SignedRequest,
 };
 
 use super::{Unasked, Unproven, asks, proven, stands, unescaped, vouched};
@@ -120,6 +120,20 @@ fn what_a_request_asks_is_the_same_whenever_and_whether_it_stands_is_not() {
     let nobody = Err(Unproven::Unsigned);
     assert_eq!(stands(&other, NOW, &TRUST), nobody, "no one's");
     assert_eq!(asks(&other, "games", Face::Procedures), nobody);
+}
+
+#[test]
+fn a_request_to_an_app_of_a_space_on_a_shared_shard_need_not_say_where_that_lies() {
+    let area = || Prefix::new(b"\x07");
+    let call = buying().within(area());
+    assert_eq!(call.place(), Some(&area()));
+    assert_eq!(told(&call, Face::Procedures), Ok(()));
+    let elsewhere = vouched(&call, ("ledger", Face::Procedures), (NOW, &TRUST));
+    assert_eq!(elsewhere, Err(Unproven::Another), "the space is told");
+    let changed = call.with_shared(vec![b"another".to_vec()]);
+    assert_eq!(told(&changed, Face::Procedures), Err(Unproven::Another));
+    let visit = posting("node", "/games/site/new").unwrap().within(area());
+    assert_eq!(told(&visit, Face::Handler), Ok(()), "a handler's");
 }
 
 #[test]

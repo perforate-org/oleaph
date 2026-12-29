@@ -1768,7 +1768,11 @@ pub(super) fn signer_of(
 
 /// Sends `method` to `target` at `addr`, signed by the key of `seed` for a
 /// minute: the whole response, and the principal it is signed as.
-pub(super) fn http_signed(addr: &str, asked: (&str, &str), seed: u8) -> (Vec<u8>, oleaph_crypto::Principal) {
+pub(super) fn http_signed(
+    addr: &str,
+    asked: (&str, &str),
+    seed: u8,
+) -> (Vec<u8>, oleaph_crypto::Principal) {
     let (request, principal) = signed_request(asked, seed);
     (respond(addr, &request), principal)
 }

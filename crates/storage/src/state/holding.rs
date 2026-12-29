@@ -27,6 +27,7 @@ use crate::command::install::{Curb, Destinations, Editions, Install, Searchable}
 use crate::command::kept::area::{Installed, guarded};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
+use crate::command::kept::receipts::Receipts;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
@@ -42,6 +43,9 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{End, Span, Spans};
 use crate::version::Version;
+
+/// Whether a call may run, as [`KvStateOn::unmet`] says.
+type Met = Result<Option<(Version, Interpreted)>, Abort>;
 
 /// Where the keys of `holding` between `start` and `end` go on after the
 /// first `skip`, if they do.
@@ -320,7 +324,7 @@ impl<M> KvStateOn<M> {
     /// says; and before that [`Abort::Held`] while a part prepared
     /// here is of a call the same brought: a message whose moment passed since
     /// may yet turn out to have been taken in time.
-    pub(super) fn unmet(&self, cause: &Cause) -> Result<Option<(Version, Interpreted)>, Abort> {
+    pub(super) fn unmet(&self, cause: &Cause) -> Met {
         if let Some(held) = self.locks.meets(cause) {
             return Err(held);
         }
@@ -563,7 +567,10 @@ impl<M: Medium> KvStateOn<M> {
                 state.call(version, (call, tried), graph, noted)
             });
         }
-        match call.cause().map_or(Ok(None), |cause| self.unmet(cause)) {
+        match call
+            .cause()
+            .map_or(Ok(Ok(None)), |cause| self.met(cause, version))?
+        {
             Ok(None) => {}
             Ok(Some((at, reply))) => {
                 let at = Stamp::new(at, self.clock.now());
@@ -637,6 +644,13 @@ impl<M: Medium> KvStateOn<M> {
             }
             None => writes,
         };
+        let writes = match self.procedures.receipts().zip(call.delivery()) {
+            Some((receipts, delivery)) => match receipts.note(writes, (delivery, &reply)) {
+                Ok(noted) => noted,
+                Err(abort) => return Ok(Outcome::Aborted(abort)),
+            },
+            None => writes,
+        };
         // What it asked for is named by its version, which no later call's
         // may be; what it changed in the graph, it changed at its version.
         if asks || !writes.is_empty() || !touched.is_read_only() {
@@ -662,6 +676,17 @@ impl<M: Medium> KvStateOn<M> {
         ran.add_reads(&mut reads);
         let conflict = self.locks.conflict(&reads, &WriteBatch::new());
         conflict.or_else(|| self.locks.holds_touched(touched))
+    }
+
+    /// As [`KvStateOn::unmet`], of the apps of an area too, which say in its
+    /// keys what they took: what such a call replied is told as of `version`.
+    fn met(&self, cause: &Cause, version: Version) -> Result<Met, M::Error> {
+        let (Some(receipts), Cause::Message(delivery)) = (self.procedures.receipts(), cause) else {
+            return Ok(self.unmet(cause));
+        };
+        let held = self.latest().get(&receipts.key(*delivery))?;
+        let taken = Receipts::admit(*delivery, self.clock.now(), held.as_deref());
+        Ok(taken.map(|taken| taken.map(|reply| (version, reply))))
     }
 
     /// Hands `outcalled` to the procedure that awaits it, at `version`. A

@@ -296,7 +296,7 @@ impl Call {
     /// The call, of an app of `area` instead of one of the shard's own: the keys
     /// it declares are the area's. A call by digest is as it was.
     #[must_use]
-    pub(crate) fn within(mut self, area: Prefix) -> Self {
+    pub fn within(mut self, area: Prefix) -> Self {
         if matches!(self.target, Target::App(_)) {
             let beyond = self.beyond.get_or_insert_default();
             for shared in &mut beyond.shared {
