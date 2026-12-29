@@ -18,7 +18,7 @@ use futures_util::future::join_all;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Among, Carried, Fragment, Mark, Page, Population, Scored, Scoring, Stretch, Uuids,
+    Among, Carried, Fragment, Mark, Page, Population, Scored, Scoring, Sequence, Stretch, Uuids,
 };
 use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
@@ -334,6 +334,14 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             }
         }
         Ok((starts, values))
+    }
+
+    /// How far `sequence` had come, if anything was kept of it.
+    pub(super) async fn reached(&self, sequence: Sequence) -> Result<Option<i64>, Error> {
+        let mut values = self.values([group::numbers(&sequence.name())]).await?;
+        let kept = values.pop().flatten();
+        let number = |digits: Vec<u8>| str::from_utf8(&digits).ok()?.parse().ok();
+        kept.map(|kept| number(kept).ok_or_else(unfit)).transpose()
     }
 
     /// What each of `keys` held, in their order: on every shard as of

@@ -63,13 +63,13 @@ below are covered so far.
 | it signs a token for one version and its files, good for 10 minutes. | Test: [`a_machine_says_what_it_built_and_what_for`](../crates/crypto/jobs/tests/machines.rs) |
 | It reads them from the checkout that it runs in, or takes them from `--repository <name>` and `--branch <name>`. | Test: [`a_machine_says_what_it_built_or_the_checkout_does`](../crates/node/src/args/project/keyed.rs) |
 | A commit that fails is tried again at longer and longer intervals, up to an hour, and a newer one at once. | Test: [`what_fails_is_tried_again_less_and_less`](../crates/node/src/client/installing/following.rs) |
-| The folder that it gets has the files of the commit only. | Test: [`a_branch_is_followed_wherever_git_is_spoken`](../crates/node/tests/console/deploying.rs) |
+| The folder that it gets has the files of the commit only. | Test: [`a_branch_is_followed_wherever_git_is_spoken`](../crates/node/tests/console/apps/deploying.rs) |
 | a commit is only put in place if one of the SSH keys in the file signed it, and it comes after the last one. | Test: [`only_those_listed_have_a_say_and_only_forward`](../crates/node/src/client/installing/following.rs) |
-| A version that a controller went back from stays away until there is a new commit. | Test: [`a_branch_is_followed_wherever_git_is_spoken`](../crates/node/tests/console/deploying.rs) |
-| The app gets what the delegates of the repository agree that its default branch is at. | Test: [`what_a_radicle_node_tells_of_is_built_and_put_in_place`](../crates/node/tests/console/deploying.rs) |
-| such a push is built if the broker's filters let it, but not deployed. | Test: [`what_a_radicle_node_tells_of_is_built_and_put_in_place`](../crates/node/tests/console/deploying.rs) |
+| A version that a controller went back from stays away until there is a new commit. | Test: [`a_branch_is_followed_wherever_git_is_spoken`](../crates/node/tests/console/apps/deploying.rs) |
+| The app gets what the delegates of the repository agree that its default branch is at. | Test: [`what_a_radicle_node_tells_of_is_built_and_put_in_place`](../crates/node/tests/console/apps/deploying.rs) |
+| such a push is built if the broker's filters let it, but not deployed. | Test: [`what_a_radicle_node_tells_of_is_built_and_put_in_place`](../crates/node/tests/console/apps/deploying.rs) |
 | with a number that the first 13 digits of its id make | Test: [`a_patch_has_a_number_of_its_own`](../crates/node/src/client/installing/radicle.rs) |
-| it is its principal in place of the service, and what it says of the repository, the branch and the commit | Test: [`a_machine_puts_an_app_with_a_key_of_its_own`](../crates/node/tests/console/deploying.rs) |
+| it is its principal in place of the service, and what it says of the repository, the branch and the commit | Test: [`a_machine_puts_an_app_with_a_key_of_its_own`](../crates/node/tests/console/apps/deploying.rs) |
 | The last 100 are kept, until the app is uninstalled. | Test: [`the_newest_changes_of_an_app_stay`](../crates/meta/src/apps/history/tests.rs) |
 | No file is written over, and a publisher that is there already is not added again. | Test: [`what_a_project_has_is_not_written_over`](../crates/node/src/client/installing/linking.rs); Test: [`a_linked_repository_deploys_with_no_more_said`](../crates/node/tests/console/doors/jobs.rs) |
 | The app is removed 14 days after its last version if no job closes it. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |
@@ -361,6 +361,10 @@ below are covered so far.
 | What the committee decides about itself has a part of its own. | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
 | **A write that finds no room is refused at once.** | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
 | **A write that expired as it waited is dropped**, and takes no room in a block. | Test: [`a_command_that_expired_as_it_waited_goes_with_no_block`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs); Test: [`what_waited_for_too_long_goes_with_no_block`](../crates/replication/bft/src/vertex/lanes.rs) |
+| A node shakes hands with 1,024 of them at once, before it knows whether it trusts their keys. | Test: [`those_of_one_place_leave_room_to_shake_hands_to_others`](../crates/net/src/endpoint/knocks.rs) |
+| **Who has many under way leaves twice as much to others**: those from one address or network have a third of them at most. | Test: [`those_of_one_place_leave_room_to_shake_hands_to_others`](../crates/net/src/endpoint/knocks.rs) |
+| **While 64 or more shake hands, each has to show first that it is at the address it says** | Test: [`one_shows_that_it_is_there_first_while_many_who_did_not_shake_hands`](../crates/net/src/endpoint/knocks.rs) |
+| **A handshake has 10 seconds.** | Test: [`one_that_goes_on_with_nothing_is_not_waited_for`](../crates/net/src/endpoint/knocks.rs) |
 
 ## [GQL and SQL](queries.md)
 
@@ -445,7 +449,7 @@ below are covered so far.
 | --- | --- |
 | A space can index the text of its values and answer searches by words, in Japanese and English, and by meaning. | Test: [`a_document_is_found_by_its_words_until_it_changes`](../crates/search/index/tests/index.rs); Test: [`embeddings_find_passages_that_share_no_word_with_the_query`](../crates/search/index/tests/index.rs) |
 | has a model read the best results again and order them | Test: [`a_node_with_a_reranker_reads_what_a_reranked_search_found`](../crates/node/tests/console/search.rs) |
-| Properties of the graph's nodes and edges are not searched | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
+| Properties of the graph's nodes and edges are not searched here. | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
 | a node answers only for the spaces that a `--http-search` names, and `403` for others | Test: [`a_node_answers_searches_over_http`](../crates/node/tests/console/search.rs) |
 
 ## [Sharing a shard](shared-shards.md)
@@ -462,7 +466,7 @@ below are covered so far.
 | Such a guest can read the directory, and open, read and write a space of its own, and nothing else. | Test: [`a_guest_reads_and_writes_what_is_its_own_alone`](../crates/node/tests/console/tenants.rs); Test: [`a_guest_reads_the_spaces_it_writes_to_alone`](../crates/replication/bft/src/replica/rules/shared.rs) |
 | All guests together get at most 512 MiB of memory | Test: [`what_guests_hold_is_bounded_together`](../crates/net/src/bft/guests.rs) |
 | and half of the cores | Test: [`guests_are_worked_for_on_half_of_the_cores`](../crates/net/src/bft/guests.rs) |
-| One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB. | Test: [`so_many_are_taken_and_so_many_from_one_place`](../crates/net/src/bft/guests.rs); Test: [`those_of_one_network_are_from_one_place`](../crates/net/src/bft/guests.rs); Test: [`what_those_of_one_place_hold_is_bounded`](../crates/net/src/bft/guests.rs) |
+| One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB. | Test: [`those_of_one_network_are_from_one_place`](../crates/host/doors/src/network.rs); Test: [`so_many_are_taken_and_so_many_from_one_place`](../crates/net/src/bft/guests.rs); Test: [`what_those_of_one_place_hold_is_bounded`](../crates/net/src/bft/guests.rs) |
 | Only that key reads, writes and erases it. | Model: [`asOwnersAsked`](../specs/tenants/tenants.qnt); Test: [`only_its_owner_erases_a_space_and_once`](../crates/meta/src/space/tenants.rs); Test: [`whoever_opens_a_space_reads_and_writes_it_alone`](../crates/node/tests/console/tenants.rs) |
 | `erase` deletes everything in it for good. | Model: [`gone`](../specs/tenants/tenants.qnt) |
 | It counts as stored until the members delete it, and that deletion is free. | Test: [`a_value_that_expired_costs_its_space_nothing_more`](../crates/node/tests/console/tenants.rs) |

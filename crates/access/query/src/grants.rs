@@ -79,7 +79,7 @@ impl Regranted {
 pub(crate) fn standing(asker: &Asker, grants: &Grants) -> Standing {
     let each = || grants.each().into_iter().flatten();
     let asker = match asker {
-        Asker::Trusted => {
+        Asker::Trusted(_) => {
             let named = each().map(|(who, allowed)| {
                 let name = who.map(ToString::to_string);
                 (name, allowed.clone())

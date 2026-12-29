@@ -118,6 +118,12 @@ class Notices(unittest.TestCase):
     def test_a_page_that_says_something_else(self):
         self.assertIn("could not find text", self.after("docs/bft.md", "one epoch", "two epochs"))
 
+    def test_a_page_where_one_character_differs(self):
+        for old, new in [("Nobody waits.", "Nobody waits, as a rule."), ("one epoch", "one epoth")]:
+            with self.subTest(new):
+                # Duvet finds the quote still, and an update does not put up with it either.
+                self.assertIn("to the letter", self.after("docs/bft.md", old, new, update=True))
+
     def test_what_backs_a_promise_says_something_else(self):
         for path, old, new in [
             (LEAN, "n = n", "n = n ∨ True"),
