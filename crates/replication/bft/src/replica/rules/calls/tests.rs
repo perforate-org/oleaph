@@ -6,12 +6,12 @@ use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Ahead, Barred, Bodies, Call, Caller, Claim, Command, Deadline, Delivery, Digest,
     Editions, Face, Fuel, Incoming, Install, Interpreted, MessageId, Method, Outcall, OutcallId,
-    Outcalled, Outcome, Primary, Recipient, RequestHead, Scout, Sent, SpaceId, Span, Stamp, TxnId,
-    Version,
+    Outcalled, Outcome, Prefix, Primary, Recipient, RequestHead, Scout, Sent, SpaceId, Span, Stamp,
+    TxnId, Version,
 };
 
 use super::super::fixture::{TOLD, called, installed, shop};
-use super::{Burned, HEIGHT_FUEL, REPLY_FUEL};
+use super::{BODY_FUEL, Burned, HEIGHT_FUEL, REPLY_FUEL};
 use crate::fixture::{caller, client, tick, vouchers};
 use crate::order::Asked;
 use crate::replica::ledger::{Ledger, Settled};
@@ -258,6 +258,22 @@ fn no_controller_installs_a_version_whose_body_no_member_was_sent() {
         matches!(ended.as_slice(), [Settled::Disallowed(_)]),
         "{ended:?}"
     );
+}
+
+#[test]
+fn a_space_owes_what_its_apps_burned_and_were_made_of_once() {
+    let [shop, game] = ["shop/", "game/"].map(Prefix::new);
+    let mut burned = Burned::new();
+    burned.burn(Some(&shop), 5);
+    burned.reply(Some(&shop), 1 << 10);
+    let ran = REPLY_FUEL + 5;
+    assert_eq!((burned.get(), burned.of(&shop)), (ran, ran));
+    burned.make(&shop, 3 << 10);
+    assert_eq!((burned.get(), burned.of(&shop)), (ran, ran), "beside it");
+    assert_eq!(burned.take_owed(&shop), ran + 3 * BODY_FUEL);
+    assert_eq!(burned.take_owed(&shop), 0, "told once");
+    burned.burn(None, 7);
+    assert_eq!((burned.of(&game), burned.take_owed(&game)), (0, 0));
 }
 
 #[test]
