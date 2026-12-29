@@ -13,14 +13,20 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_cohort::{Failed, Failing, Person};
 use oleaph_logs::{Level, Lines};
 use oleaph_metrics::Histogram;
 use parking_lot::Mutex;
 
+use self::others::{Answered, Lately};
 use super::{Header, Response};
 use crate::across::Deadline;
 use crate::command::body::Digest;
-use crate::command::install::{AppName, Edition};
+use crate::command::install::{AppName, Candidate, Edition};
+
+mod others;
+
+pub use others::Others;
 
 /// The header by which an app's HTTP handler names the kind of page it
 /// answers with, as `/items/[id]`: the shard's journal counts pages by it,
@@ -61,6 +67,7 @@ impl Journal {
         Noting {
             journal: self.clone(),
             app: app.clone(),
+            whose: Whose::Everybody,
         }
     }
 
@@ -81,6 +88,22 @@ impl Journal {
 pub(crate) struct Noting {
     journal: Journal,
     app: AppName,
+    whose: Whose,
+}
+
+/// Whom the version answers that a request is given to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// Whoever tries it, beside the one that the app runs.
+    Trial,
+    /// Everybody, as there is one version.
+    Everybody,
+    /// This person, who gets the candidate or the version that it is to
+    /// replace.
+    Either(Candidate, Person),
+    /// Nobody: the candidate is tried on a request of this person, which the
+    /// version that it is to replace answered.
+    Nobody(Candidate, Person),
 }
 
 /// A request that an app's HTTP handler was given.
@@ -104,6 +127,32 @@ impl<'call> Asked<'call> {
 }
 
 impl Noting {
+    /// The same, where `person` gets `candidate` or the version that it is
+    /// to replace: whom either fails is counted, to compare the two.
+    pub(crate) fn comparing(self, candidate: Candidate, person: Person) -> Self {
+        Self {
+            whose: Whose::Either(candidate, person),
+            ..self
+        }
+    }
+
+    /// The same, where `candidate` is tried in the shadow on a request of
+    /// `person`: only a failure is noted.
+    pub(crate) fn shadowing(self, candidate: Candidate, person: Person) -> Self {
+        Self {
+            whose: Whose::Nobody(candidate, person),
+            ..self
+        }
+    }
+
+    /// The same, for requests that name the version they are for.
+    pub(crate) fn trying(self) -> Self {
+        Self {
+            whose: Whose::Trial,
+            ..self
+        }
+    }
+
     /// Notes that the app answered `asked` within `took` with `visited`, the
     /// response or why there is none, having printed `printed`. Takes off
     /// the response what is for the journal alone.
@@ -115,17 +164,16 @@ impl Noting {
     ) {
         let route = visited.as_mut().ok().and_then(routed);
         let failed = match visited {
-            Ok(response) => (response.status() >= 500).then(String::new),
+            Ok(response) => (!response.is_answer()).then(String::new),
             Err(reason) => Some(String::from_utf8_lossy(reason).into_owned()),
         };
         let why = failed.map(|reason| joined(&printed.end(Level::Error, MOST_PRINTED), &reason));
         let app = self.app.clone();
-        self.journal
-            .0
-            .lock()
-            .entry(app)
-            .or_default()
-            .note(asked, (route.as_deref(), took), why);
+        self.journal.0.lock().entry(app).or_default().note(
+            asked,
+            (route.as_deref(), took),
+            (why, self.whose),
+        );
     }
 }
 
@@ -168,21 +216,56 @@ struct Diary {
     failed: u64,
     faults: BTreeMap<Kind, Fault>,
     pages: BTreeMap<String, Arc<Histogram>>,
+    failing: Option<Failing>,
+    lately: Lately,
 }
 
 impl Diary {
     /// Counts the answer to `asked`, a page of `route` that took `took`, or
-    /// the failure for which `why` is the reason.
+    /// the failure if there is a reason for one, and whose it is.
     fn note(
         &mut self,
         asked: Asked<'_>,
         (route, took): (Option<&str>, Duration),
-        why: Option<String>,
+        (failure, whose): (Option<String>, Whose),
     ) {
-        self.page(route).record(took);
-        if let Some(why) = why {
-            self.fail(asked, why);
+        if let Whose::Nobody(candidate, person) = whose {
+            if let Some(why) = failure {
+                self.count(candidate, Failed::InShadow(person));
+                self.fail(asked, (Toll::Nobody, why));
+            }
+            return;
         }
+        self.page(route).record(took);
+        let answered = match failure {
+            None => Answered::Well,
+            Some(_) => Answered::Badly,
+        };
+        match whose {
+            Whose::Trial | Whose::Nobody(..) => {}
+            Whose::Everybody => self.lately.count(asked.at, None, answered),
+            Whose::Either(candidate, person) => {
+                if asked.version != candidate.digest() {
+                    self.lately
+                        .count(asked.at, Some(candidate.cohort()), answered);
+                }
+                if answered == Answered::Badly {
+                    self.count(candidate, Failed::Truly(person));
+                }
+            }
+        }
+        if let Some(why) = failure {
+            self.failed = self.failed.saturating_add(1);
+            self.fail(asked, (Toll::Somebody, why));
+        }
+    }
+
+    /// Counts whom a version `failed` while `candidate` was on its way.
+    fn count(&mut self, candidate: Candidate, failed: Failed) {
+        let cohort = candidate.cohort();
+        self.failing
+            .get_or_insert_with(|| Failing::new(cohort.turn()))
+            .count(cohort, failed);
     }
 
     /// Where the times of the pages of `route` are counted.
@@ -196,11 +279,11 @@ impl Diary {
             .or_default()
     }
 
-    /// Counts a failure to answer `asked`, for which `why` is the reason.
-    fn fail(&mut self, asked: Asked<'_>, why: String) {
-        self.failed = self.failed.saturating_add(1);
+    /// Keeps a failure to answer `asked` with its `toll`, for which `why` is
+    /// the reason.
+    fn fail(&mut self, asked: Asked<'_>, (toll, why): (Toll, String)) {
         let version = Edition::of(asked.version);
-        let kind = Kind::of(version, &why);
+        let kind = Kind::of((version, toll), &why);
         if !self.faults.contains_key(&kind) && self.faults.len() >= MOST_FAULTS {
             let faults = self.faults.iter();
             let oldest = faults.min_by_key(|(_, fault)| fault.last);
@@ -210,6 +293,7 @@ impl Diary {
         }
         let fault = self.faults.entry(kind).or_insert_with(|| Fault {
             version,
+            toll,
             count: 0,
             first: asked.at,
             last: asked.at,
@@ -233,6 +317,11 @@ impl Diary {
             failed: self.failed,
             faults,
             pages: pages.collect(),
+            failing: self.failing.clone(),
+            others: self
+                .failing
+                .as_ref()
+                .map(|failing| self.lately.others(failing)),
         }
     }
 }
@@ -243,19 +332,34 @@ fn cut(text: &str, most: usize) -> &str {
     ends.find_map(|end| text.get(..end)).unwrap_or_default()
 }
 
+/// Whom a failure of an app failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "it failed somebody or not, and whoever tells of it says which"
+)]
+pub enum Toll {
+    /// Whoever asked.
+    Somebody,
+    /// Nobody: another version had answered, and this one was tried on the
+    /// request in the shadow after that.
+    Nobody,
+}
+
 /// What tells one kind of failure from another: the version of the app that
-/// failed, what the reason begins with, and the place it names first. Digits
+/// failed, its toll, what the reason begins with, and the place it names first. Digits
 /// count for nothing, as a number of an order or the time of day would make
 /// every failure one of its own.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Kind {
     version: String,
+    toll: Toll,
     says: String,
     place: String,
 }
 
 impl Kind {
-    fn of(version: Edition, why: &str) -> Self {
+    fn of((version, toll): (Edition, Toll), why: &str) -> Self {
         let mut lines = why.lines().map(str::trim).filter(|line| !line.is_empty());
         let says = lines.next().unwrap_or_default();
         // The engines of JavaScript write a place as `at name (file:1:2)`,
@@ -263,6 +367,7 @@ impl Kind {
         let place = lines.find(|line| line.starts_with("at ") || line.contains('@'));
         Self {
             version: version.to_string(),
+            toll,
             says: unnumbered(says),
             place: place.unwrap_or_default().to_owned(),
         }
@@ -288,10 +393,13 @@ pub struct Told {
     failed: u64,
     faults: Vec<Fault>,
     pages: Vec<Page>,
+    failing: Option<Failing>,
+    others: Option<Others>,
 }
 
 impl Told {
-    /// How many requests it failed to answer, of kinds no longer told too.
+    /// How many requests it failed to answer, but for those of
+    /// [`Toll::Nobody`], and of kinds no longer told too.
     #[must_use]
     pub const fn failed(&self) -> u64 {
         self.failed
@@ -308,12 +416,25 @@ impl Told {
     pub fn pages(&self) -> &[Page] {
         &self.pages
     }
+
+    /// Whom it failed in the last rollout that failed anyone here.
+    #[must_use]
+    pub const fn failing(&self) -> Option<&Failing> {
+        self.failing.as_ref()
+    }
+
+    /// How those fared lately who did not get the new version in that rollout.
+    #[must_use]
+    pub fn others(&self) -> Others {
+        self.others.unwrap_or_default()
+    }
 }
 
 /// A kind of failure of an app to answer a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fault {
     version: Edition,
+    toll: Toll,
     count: u64,
     first: Deadline,
     last: Deadline,
@@ -326,6 +447,12 @@ impl Fault {
     #[must_use]
     pub const fn version(&self) -> Edition {
         self.version
+    }
+
+    /// Whom it failed.
+    #[must_use]
+    pub const fn toll(&self) -> Toll {
+        self.toll
     }
 
     /// How often it happened.
@@ -384,7 +511,12 @@ impl Page {
 mod tests {
     use std::time::Duration;
 
-    use super::{Asked, Digest, Journal, Lines, MOST_FAULTS, MOST_ROUTES, ROUTE, Response, Told};
+    use oleaph_cohort::{Cohort, Person, Share};
+
+    use super::{
+        Asked, Candidate, Digest, Journal, Lines, MOST_FAULTS, MOST_ROUTES, ROUTE, Response, Told,
+        Toll,
+    };
     use crate::across::Deadline;
 
     /// The app that answers.
@@ -468,6 +600,45 @@ mod tests {
         assert_eq!(twice.first(), Deadline::from_millis(1000));
         assert_eq!(twice.last(), Deadline::from_millis(3000));
         assert_eq!(twice.version(), crate::Edition::of(Digest::component(b"a")));
+    }
+
+    #[test]
+    fn what_fails_in_the_shadow_fails_nobody() {
+        let journal = Journal::default();
+        let two = Candidate::new(Digest::component(b"two"), Cohort::new(3, Share::NOBODY));
+        let run = |person: &[u8], status| {
+            let asked = Asked::new("/", Digest::component(b"two"), Deadline::from_millis(1));
+            let noting = journal.of(&shop());
+            let noting = noting.shadowing(two, Person::named(person));
+            let mut visited = Ok(answered(status, None));
+            noting.note(
+                asked,
+                Duration::from_millis(3),
+                (&mut visited, &lines("boom")),
+            );
+        };
+        run(b"a", 200);
+        let told = journal.told(&shop());
+        assert!(told.failing().is_none() && told.faults().is_empty());
+        run(b"a", 500);
+        run(b"b", 503);
+        let _truly = note(&journal, (b"two", "/", 1), Ok(answered(500, None)), "boom");
+        let shadowed = journal.told(&shop());
+        assert_eq!(shadowed.failed(), 1, "that of somebody");
+        assert_eq!(shadowed.pages().len(), 1);
+        assert_eq!(shadowed.pages().first().unwrap().times().count(), 1);
+        let mut kinds: Vec<_> = shadowed
+            .faults()
+            .iter()
+            .map(|f| (f.count(), f.toll()))
+            .collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, [(1, Toll::Somebody), (2, Toll::Nobody)]);
+        let counts = shadowed.failing().unwrap().counts();
+        assert_eq!(
+            counts.into_iter().collect::<Vec<_>>(),
+            [(Share::NOBODY, (2, 0))]
+        );
     }
 
     #[test]

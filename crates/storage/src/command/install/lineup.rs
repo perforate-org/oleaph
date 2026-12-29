@@ -88,7 +88,10 @@ impl Lineup {
     #[must_use]
     pub fn alters(&self, apps: &BTreeMap<AppName, Editions>, revision: Revision) -> bool {
         let differs = || {
-            let changes = |(app, editions)| apps.get(app) != Some(editions);
+            let changes = |(app, editions): (_, &Editions)| {
+                let kept = apps.get(app);
+                kept != Some(editions) && editions.are_news(kept)
+            };
             self.recorded().any(changes) || !apps.keys().all(|app| self.apps.contains_key(app))
         };
         match revision.cmp(&self.revision) {
@@ -99,30 +102,28 @@ impl Lineup {
         }
     }
 
-    /// Makes `apps`, which are at `revision`, those it lists, and tells
-    /// which are gone. One of an earlier revision than those does nothing: a
-    /// leader may be slow to propose what it read.
-    pub(crate) fn replace(
+    /// Which of `apps`, which are at `revision`, are gone, and the new versions
+    /// of the others and of those that come: `revision` is the shard's from
+    /// then on. One of an earlier revision than that changes nothing: a leader
+    /// may be slow to propose what it read.
+    pub(crate) fn renews(
         &self,
-        apps: &mut BTreeMap<AppName, Editions>,
+        apps: &BTreeMap<AppName, Editions>,
         revision: &mut Revision,
-    ) -> Vec<AppName> {
+    ) -> (Vec<AppName>, Vec<(AppName, Editions)>) {
         if self.revision < *revision {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let unlisted = apps.keys().filter(|app| !self.apps.contains_key(*app));
-        let gone: Vec<AppName> = unlisted.cloned().collect();
-        for app in &gone {
-            let _was = apps.remove(app);
-        }
-        for (app, editions) in self.recorded() {
-            let _was = apps.insert(app.clone(), editions.clone());
-        }
+        let new = self
+            .recorded()
+            .filter(|(app, editions)| editions.are_news(apps.get(*app)))
+            .map(|(app, editions)| (app.clone(), editions.clone()));
         // An app left as it was may be of a version no longer recorded.
         if self.is_whole() {
             *revision = self.revision;
         }
-        gone
+        (unlisted.cloned().collect(), new.collect())
     }
 
     /// Whether it leaves no app as it is.
@@ -191,7 +192,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
     use super::{Lineup, Listed, Revision};
-    use crate::command::body::Digest;
+    use crate::command::body::{Digest, Writing};
     use crate::command::install::{AppName, Editions};
 
     #[test]
@@ -233,6 +234,9 @@ mod tests {
         assert!(!whole.alters(&runs(b"new"), same), "it is there");
         assert!(whole.alters(&BTreeMap::new(), same), "it went alone");
         assert!(!whole.alters(&runs(b"old"), Revision::new(5)), "late");
+        let changed = of(b"late").writes(Writing::FIRST.stamped());
+        let later = BTreeMap::from([(shop.clone(), changed)]);
+        assert!(!whole.alters(&later, same), "the app is of a later record");
         let part = lineup(Listed::Awaited);
         assert!(!part.alters(&runs(b"old"), Revision::new(3)));
         assert!(!part.alters(&BTreeMap::new(), Revision::new(3)));

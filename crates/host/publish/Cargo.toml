@@ -23,6 +23,7 @@ oleaph-fetch.workspace = true
 oleaph-jobs.workspace = true
 oleaph-meta.workspace = true
 oleaph-objects.workspace = true
+oleaph-rollout.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -34,6 +35,7 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 [dev-dependencies]
 aws-lc-rs.workspace = true
 base64.workspace = true
+oleaph-data.workspace = true
 oleaph-objects = { workspace = true, features = ["memory"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

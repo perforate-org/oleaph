@@ -10,15 +10,16 @@ use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
 
-use super::apps::{
+use super::migrations::unchanged;
+use super::{
     GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger, peer_of,
 };
-use super::objects::{SECRET, keeping, s3};
-use super::{Console, OLEAPH, ask_for, key_of, once};
+use crate::objects::{SECRET, keeping, s3};
+use crate::{Console, OLEAPH, ask_for, key_of, once};
 
 /// Waits, through rounds of the node's `chore`, until the app under the path
 /// `site.1` at `site.0` answers the path `asked.0` with `asked.1`.
-pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
+pub(crate) fn answers(console: &mut Console, chore: &str, site: (&str, &str), asked: (&str, &str)) {
     let target = format!("{}/{}", site.1, asked.0);
     let mut shown = String::new();
     let answered = console.rounds_until(chore, |_| {
@@ -28,10 +29,21 @@ pub(super) fn answers(console: &mut Console, chore: &str, site: (&str, &str), as
     assert!(answered, "{target}: {shown}");
 }
 
+/// Writes [`WEB_GUEST`] to `to` with `new` over the first `old` in it, which
+/// is as long: another version of it.
+pub(crate) fn patched(old: &[u8], new: &[u8], to: &Path) {
+    assert_eq!(old.len(), new.len(), "in its place");
+    let mut app = std::fs::read(WEB_GUEST).unwrap();
+    let at = app.windows(old.len()).position(|part| part == old).unwrap();
+    let named = app.iter_mut().skip(at).zip(new);
+    named.for_each(|(byte, other)| *byte = *other);
+    std::fs::write(to, app).unwrap();
+}
+
 /// Leaves in `folder` what a build would: the app in the file `app`, and a
 /// script of 4,000 lines which starts with `first`, for the bucket `pages`:
 /// the script's name.
-pub(super) fn built(folder: &Path, app: &str, first: &str) -> String {
+pub(crate) fn built(folder: &Path, app: &str, first: &str) -> String {
     let mut script = format!("{first}\n");
     for line in 0..4000_u32 {
         writeln!(
@@ -75,8 +87,10 @@ fn deploys(
         assert!(told.0, "{}", told.1);
         told.1
     };
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
-    let first = built(folder.path(), GUEST, "// one");
+    let before = tempfile::tempdir().unwrap();
+    let guest = unchanged(before.path());
+    let (old, new) = (edition_of(&guest), edition_of(WEB_GUEST));
+    let first = built(folder.path(), &guest, "// one");
     let (early, why) = deploy(&preview);
     assert!(!early && why.contains("site is not installed"), "{why}");
     let sent = shown(deploy(&from));
@@ -117,12 +131,7 @@ fn deploys(
 
     // The next one has another file, and pages still ask for that of this one.
     let next = folder.path().join("next");
-    let (one, two) = (b"the-file-of-one", b"the-file-of-two");
-    let mut app = std::fs::read(WEB_GUEST).unwrap();
-    let at = app.windows(one.len()).position(|part| part == one).unwrap();
-    let named = app.iter_mut().skip(at).zip(two);
-    named.for_each(|(byte, other)| *byte = *other);
-    std::fs::write(&next, app).unwrap();
+    patched(b"the-file-of-one", b"the-file-of-two", &next);
     let third = built(folder.path(), next.to_str().unwrap(), "// three");
     std::fs::remove_file(next).unwrap();
     drop(shown(deploy(&from)));
@@ -181,13 +190,21 @@ fn a_controller_deploys_on_a_bft_space() {
     console.after("record");
     let console = RefCell::new(console);
     let on = |command: &str, rest: &[&str]| on_ledger((command, afar.path(), &charter), rest);
+    let deploy = |rest: &[&str]| {
+        let afar = afar.path().to_str().unwrap();
+        let joins = ["site", "--dir", afar, "--charter", &charter];
+        let named = ["--space", "ledger"];
+        once("deploy", &[joins.as_slice(), &named, rest].concat())
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let _script = built(folder.path(), GUEST, "// one");
+    let (done, why) = deploy(&["--gradual", "--from", folder.path().to_str().unwrap()]);
+    assert!(
+        !done && why.contains("everybody gets a version of its apps at once"),
+        "{why}"
+    );
     deploys(
-        |rest| {
-            let afar = afar.path().to_str().unwrap();
-            let joins = ["site", "--dir", afar, "--charter", &charter];
-            let named = ["--space", "ledger"];
-            once("deploy", &[joins.as_slice(), &named, rest].concat())
-        },
+        deploy,
         |target, answer| {
             let site = (addr.as_str(), "/ledger/site");
             answers(&mut console.borrow_mut(), "send", site, (target, answer));
@@ -594,7 +611,7 @@ fn a_branch_is_followed_wherever_git_is_spoken() {
     // The build finds the files of the commit, and nothing else.
     let build = "test ! -e .git && test ! -e dist && mkdir dist && cp -r app dist/oleaph";
 
-    let first = commits(GUEST, "// one");
+    let first = commits(&unchanged(whole.path()), "// one");
     for (options, program, why) in [
         (["--once"].as_slice(), "exit 3", "sh failed: "),
         (&["--once", "--branch", "main"], build, "no branch main"),
