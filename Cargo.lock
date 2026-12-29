@@ -3430,6 +3430,7 @@ dependencies = [
  "blake3",
  "criterion",
  "lara-graph",
+ "leb128fmt",
  "oleaph-codec",
  "oleaph-cow",
  "oleaph-crypto",
