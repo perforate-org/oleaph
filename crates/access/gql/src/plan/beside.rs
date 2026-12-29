@@ -649,6 +649,7 @@ mod tests {
                 taken: Taken::None,
                 reach: Reach::One,
                 closing: Vec::new(),
+                toward: None,
             })
         };
         let joined = |step, sides| {
@@ -754,6 +755,7 @@ mod tests {
             taken: Taken::None,
             reach: Reach::One,
             closing: Vec::new(),
+            toward: None,
         });
         let [sort, slice] = first();
         let some = within(vec![hop.clone(), sort.clone(), slice]);
