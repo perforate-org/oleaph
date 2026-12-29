@@ -152,6 +152,12 @@ below are covered so far.
 | Shards that [spaces share](shared-shards.md) are taken out one by one. | Test: [`shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one`](../crates/node/tests/console/tenants.rs) |
 | It works for any moment at which that shard already knew the other. | Test: [`shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one`](../crates/node/tests/console/tenants.rs) |
 | If the space had split and one member's archive does not cover all of it, pass the archives of several. | **Nothing yet.** A test starts a space that had split again from one archive that covers all of it, and none from the archives of several. |
+| Clients need no change, and the owners of the spaces do nothing. | Test: [`a_client_goes_on_where_its_shard_is_gone`](../crates/access/client/src/client/tenant/tests.rs); Test: [`spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs`](../crates/node/tests/console/tenants.rs) |
+| A space that was on shard 91 is as it was at the moment you chose. What was written later is lost. | Model: [`whole`](../specs/restoring/restoring.qnt); Test: [`a_space_stays_where_the_directory_leads_with_what_the_archive_held`](../crates/meta/tests/global/heirs.rs) |
+| One that was opened later is there, but empty. | Test: [`a_space_opened_since_the_moment_is_opened_again`](../crates/meta/tests/global/heirs.rs) |
+| One that had moved to shard 91 later is `lost`. Its owner can erase it and open it again. | Test: [`a_space_that_came_since_the_moment_is_lost_and_its_owner_erases_it`](../crates/meta/tests/global/heirs.rs) |
+| One that had left is untouched, and its old copy on shard 93 is deleted. | Test: [`what_left_before_is_erased_where_the_shard_goes_on`](../crates/access/client/src/client/tenant/tests.rs); Test: [`spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs`](../crates/node/tests/console/tenants.rs) |
+| A replacement cannot be taken back, and the id 91 cannot be used again. | Test: [`another_goes_on_only_as_the_operators_of_the_directory_said`](../crates/meta/tests/global/heirs.rs) |
 
 ## [Byzantine fault tolerant spaces](bft.md)
 
@@ -336,12 +342,16 @@ below are covered so far.
 | **A proxy on the same machine has no such limit,** nor has any other connection from there. | Test: [`those_from_this_machine_may_come_from_anywhere`](../crates/host/doors/src/room.rs) |
 | **Every port keeps some connections for its own clients**, 64 at most | Test: [`a_crowd_at_one_door_leaves_places_at_another`](../crates/host/doors/src/room.rs); Test: [`a_large_room_keeps_no_more_than_enough_for_a_door`](../crates/host/doors/src/room.rs) |
 | **Clients that stand still are let go.** | Test: [`a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not`](../crates/access/doors/resp/src/serve/tests.rs); Test: [`a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up`](../crates/host/doors/src/tests.rs); Test: [`a_client_without_tls_that_never_ends_what_it_asks_is_let_go`](../crates/host/edge/src/tests/clients.rs) |
-| **Who holds much leaves as much again.** Those from one address or network hold at most half of what is left | Test: [`whoever_holds_much_leaves_as_much_again`](../crates/host/doors/src/load.rs) |
-| Those from the same machine as the node, as behind a proxy, together hold at most half of it all. | Test: [`this_machine_may_hold_half`](../crates/host/doors/src/load.rs) |
+| **Who holds much leaves as much again.** Those from one address or network hold at most half of what is left | Test: [`those_from_one_network_leave_more_than_this_machine`](../crates/host/doors/src/load.rs); Test: [`whoever_holds_much_leaves_as_much_again`](../crates/host/shares/src/lib.rs) |
+| Those from the same machine as the node, as behind a proxy, together hold at most half of it all. | Test: [`those_from_one_network_leave_more_than_this_machine`](../crates/host/doors/src/load.rs) |
 | **A request that finds no room is refused**, with `503` over HTTP and `OOM` over Redis | Test: [`a_client_that_sends_too_much_unanswered_is_refused`](../crates/access/doors/resp/src/serve/tests.rs); Test: [`a_body_is_held_until_its_load_is_dropped`](../crates/host/edge/src/arriving.rs) |
 | It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second. | Test: [`only_what_keeps_coming_is_waited_for`](../crates/host/doors/src/load.rs) |
 | **What the head of an HTTP request shows to be in vain is refused without its body** | Test: [`a_body_that_would_be_read_in_vain_is_not_waited_for`](../crates/access/http/src/tests.rs) |
 | **A client that is refused while it is still sending** may go on for up to 30 seconds, of which the node keeps nothing, so that it gets to read the answer. | Test: [`a_visitor_that_goes_on_and_on_is_let_go`](../crates/host/doors/src/tests.rs); Test: [`a_client_still_sending_hears_that_it_is_refused`](../crates/host/edge/src/tests/clients.rs) |
+| **Who holds much leaves as much again.** Those who write to one space hold at most as much as they leave to others | Test: [`one_may_hold_as_much_as_it_leaves`](../crates/host/shares/src/lib.rs); Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
+| What the committee decides about itself has a part of its own. | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
+| **A write that finds no room is refused at once.** | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
+| **A write that expired as it waited is dropped**, and takes no room in a block. | Test: [`a_command_that_expired_as_it_waited_goes_with_no_block`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs); Test: [`what_waited_for_too_long_goes_with_no_block`](../crates/replication/bft/src/vertex/lanes.rs) |
 
 ## [GQL and SQL](queries.md)
 
@@ -447,6 +457,10 @@ below are covered so far.
 | Only that key reads, writes and erases it. | Model: [`asOwnersAsked`](../specs/tenants/tenants.qnt); Test: [`only_its_owner_erases_a_space_and_once`](../crates/meta/src/space/tenants.rs); Test: [`whoever_opens_a_space_reads_and_writes_it_alone`](../crates/node/tests/console/tenants.rs) |
 | `erase` deletes everything in it for good. | Model: [`gone`](../specs/tenants/tenants.qnt) |
 | It counts as stored until the members delete it, and that deletion is free. | Test: [`a_value_that_expired_costs_its_space_nothing_more`](../crates/node/tests/console/tenants.rs) |
+| Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
+| `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
+| No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |
+| The name you ask for has at most 55 characters. | Test: [`a_name_leaves_room_for_its_tag`](../crates/meta/src/space/tenants/naming.rs) |
 | A write costs one unit, and one more for each KiB. | Test: [`a_unit_is_a_command_and_each_whole_kib_of_it`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
 | Every space may use 100 units a second, and beyond that what is left of 1,000 units a second that all share. | Test: [`a_space_uses_what_the_page_says_unless_told_otherwise`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
 | the write is refused, and works again the next second | Test: [`a_space_past_its_share_writes_again_the_next_second`](../crates/meta/tests/global/tenants.rs) |
