@@ -1,5 +1,6 @@
 //! What is read of a graph, as it travels: something of a vertex and its
-//! edges, or which vertices there are, a page at a time.
+//! edges, what two vertices share, or which vertices there are, a page at a
+//! time.
 //!
 //! ```text
 //! neighbors = vertex u64 | step
@@ -11,6 +12,7 @@
 //!      | 7 vertex u64 | most u32   its edges of every label
 //!      | 8 vgp u16                 what room a partition has
 //!      | 9 vertex u64              its value of each property it has one of
+//! common = vertex u64 | vertex u64 | step   where both lead
 //! roster = labeled u8 (0 any | 1 label u16) | from u64 | through u16 | most u32
 //! ```
 //!
@@ -258,6 +260,75 @@ impl Neighbors {
     }
 }
 
+/// The vertices that one step leads to from both of two, each once,
+/// ascending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Common {
+    of: [GlobalVertexId; 2],
+    step: Step,
+}
+
+impl Common {
+    /// The vertices that `step` leads to from both of `of`.
+    #[must_use]
+    pub const fn new(of: [GlobalVertexId; 2], step: Step) -> Self {
+        Self { of, step }
+    }
+
+    /// The two vertices.
+    pub(crate) const fn of(&self) -> [GlobalVertexId; 2] {
+        self.of
+    }
+
+    /// The step.
+    pub(crate) const fn step(&self) -> Step {
+        self.step
+    }
+
+    /// What there is to read of each of the two, for [`Self::among`].
+    #[must_use]
+    pub fn reads(&self) -> [Neighbors; 2] {
+        self.of.map(|vertex| Neighbors::along(vertex, self.step))
+    }
+
+    /// What it finds when its [`Self::reads`] find `one` and `other`.
+    #[must_use]
+    pub fn among(
+        mut one: Vec<GlobalVertexId>,
+        mut other: Vec<GlobalVertexId>,
+    ) -> Vec<GlobalVertexId> {
+        one.sort_unstable();
+        one.dedup();
+        other.sort_unstable();
+        let mut ahead = other.into_iter().peekable();
+        one.retain(|vertex| {
+            while ahead.next_if(|next| next < vertex).is_some() {}
+            ahead.peek() == Some(vertex)
+        });
+        one
+    }
+
+    /// Appends it as the module docs write it.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        for vertex in self.of {
+            out.extend_from_slice(&vertex.to_bits().to_le_bytes());
+        }
+        self.step.encode(out);
+    }
+
+    /// Takes one off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Invalid`] for a vertex with a reserved bit set, and as
+    /// [`Step::decode`].
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let one = GlobalVertexId::decode(reader)?;
+        let other = GlobalVertexId::decode(reader)?;
+        Ok(Self::new([one, other], Step::decode(reader)?))
+    }
+}
+
 /// The vertices of the partitions from one to another, or those of them
 /// that carry a label, ascending, no more than so many.
 ///
@@ -478,6 +549,22 @@ mod tests {
             read.encode(&mut out);
             let mut reader = Reader::new(&out);
             prop_assert_eq!(GraphRead::decode(&mut reader), Ok(read));
+            prop_assert!(reader.finish().is_ok(), "read whole");
+        }
+
+        #[test]
+        fn what_two_share_is_asked_for_as_it_went(
+            of in [vertices(), vertices()],
+            label: u16,
+            is_back: bool,
+        ) {
+            let back = [Direction::Outgoing, Direction::Incoming];
+            let direction = back[usize::from(is_back)];
+            let common = Common::new(of, Step::new(EdgeLabel::new(label), direction));
+            let mut out = Vec::new();
+            common.encode(&mut out);
+            let mut reader = Reader::new(&out);
+            prop_assert_eq!(Common::decode(&mut reader), Ok(common));
             prop_assert!(reader.finish().is_ok(), "read whole");
         }
 
