@@ -8,7 +8,7 @@ use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
 
-use super::model_of_edits::{At, Clause, Edit, Found, Model, Worth};
+use super::model_of_edits::{At, Clause, ComesTo, Edit, Found, Model, Worth};
 use super::{EDGE_LABELS, NODE_LABELS, drawings, held, number};
 use crate::graph::{Failed, Held};
 
@@ -101,6 +101,9 @@ pub(super) fn edits() -> impl Strategy<Value = Edit> {
 fn check(held: &mut Held, model: &mut Model, edit: &Edit) -> Result<(), TestCaseError> {
     let mut after = model.clone();
     let wanted = after.edit(edit);
+    if after.comes_to() == ComesTo::OneOfSeveral {
+        return Ok(());
+    }
     for (sight, seen) in sights().iter().zip(seen(&after)) {
         let mut copy = held.clone();
         let text = format!("{} {sight}", edit.text());

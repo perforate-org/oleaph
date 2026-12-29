@@ -75,9 +75,10 @@ CALL merge_nodes(a, b)
   that she lacked: where both have one, hers stays. Al is deleted.
 - An edge between the two is deleted too, since it would lead from Alice to herself. Two edges to
   the same friend both stay.
-- Several rows may name the same node. If Alice has three accounts, match her with each of the
-  other two. A group in which no node, or more than one, is to be kept is an error, and nothing
-  changes.
+- Several rows may name the same node. If Alice has three accounts, match her with each of the other
+  two. If those two differ in a property that she lacks, she gets one of the two values: to choose,
+  set it in the same statement. A group in which no node, or more than one, is to be kept is an
+  error, and nothing changes.
 - A statement moves up to 16,384 edges. `mergeNodes` of the clients (`merge_nodes` in Python and
   Rust) moves those of a larger node too, some at a time.
 - Someone with [permissions](#permissions) moves what they can see. As with `DETACH DELETE`, the
