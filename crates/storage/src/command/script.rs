@@ -448,6 +448,14 @@ impl Op {
         }
     }
 
+    /// Whether it changes nothing.
+    pub(crate) const fn only_reads(&self) -> bool {
+        matches!(
+            self,
+            Self::Get { .. } | Self::Lifetime { .. } | Self::Refuse { .. }
+        )
+    }
+
     /// Whether it gives no key or member a value or a lifetime.
     pub(crate) const fn only_removes(&self) -> bool {
         match self {

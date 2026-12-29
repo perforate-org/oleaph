@@ -67,7 +67,8 @@ pub enum Sight {
 /// randomness and no I/O.
 pub trait Rules: fmt::Debug + Send + Sync {
     /// What `command` does to `kv`, by who `signed` it and the moment it is by
-    /// the shard's clock.
+    /// the shard's clock. Whether a call of an app tells the truth of who makes
+    /// it is checked after.
     ///
     /// # Errors
     ///
@@ -334,6 +335,7 @@ impl Wanted {
         (asker, now): (Asker, Deadline),
         proofs: &Proofs<'_>,
     ) -> Result<Command, Unread> {
+        let vouched = |call: &Call| credence.vouches(kv, call, now);
         let wanted = match self {
             Self::Garbled => return Err(Unread::Garbled),
             Self::Ruled(rules, command) => {
@@ -342,11 +344,15 @@ impl Wanted {
                 } else {
                     rules.shown(kv, proofs, &command)
                 };
-                return read.map_err(Unread::from);
+                return match read.map_err(Unread::from)? {
+                    Command::Call(call) => {
+                        calls::call(call, asker.principal(), vouched).map_err(Unread::Disallowed)
+                    }
+                    other @ (Command::Kv(_) | _) => Ok(other),
+                };
             }
             Self::Own(wanted) => wanted,
         };
-        let vouched = |call: &Call| credence.vouches(kv, call, now);
         match (wanted, asker) {
             (Command::Install(install), Asker::Controller(_)) => calls::install(install),
             (Command::Call(call), _) => calls::call(call, asker.principal(), vouched),

@@ -1,7 +1,8 @@
 //! The apps of an area of a shard, such as one of the spaces that share it.
 //!
 //! The record of them lies in a key of the area
-//! ([`group::INSTALLED`]), and so does all that they keep: whatever moves,
+//! ([`group::INSTALLED`]), what their bodies are made of in another, and so
+//! does all that they keep: whatever moves,
 //! counts, restores or removes the keys of an area does the same to its apps,
 //! and a shard holds nothing more for an area than its keys. An app so knows
 //! its name within the area, whatever apps others have.
@@ -10,16 +11,15 @@
 //! in place of the shard's. It may not ask for what a shard keeps until it is
 //! answered: outcalls, timers, messages.
 
-use std::io;
-
 use oleaph_codec::Reader;
 
 use super::Procedures;
 use crate::command::body::Digest;
-use crate::command::call::Call;
-use crate::command::install::{Allowance, AppName, Editions};
+use crate::command::install::{Allowance, AppName, Editions, Fuel, Install};
 use crate::command::script::prefix::Prefix;
-use crate::command::txn::WriteBatch;
+use crate::command::script::{Members, Script};
+use crate::command::txn::{KvOp, WriteBatch};
+use crate::command::{Command, OfKeys};
 use crate::group;
 
 /// The apps installed in an area of a shard, and what they may use.
@@ -27,10 +27,22 @@ use crate::group;
 pub struct Installed(Procedures);
 
 impl Installed {
+    /// The most a call of one may burn, and what it may until the area says
+    /// less: a fifth of what the calls of an area's shard may together before
+    /// its other commands go on, as others have apps there too.
+    pub const FUEL: Fuel = Fuel::new(200_000_000);
+
     /// The key of the record of the apps of `area`.
     #[must_use]
     pub fn key(area: &Prefix) -> Vec<u8> {
         area.key(group::INSTALLED)
+    }
+
+    /// The key of what the bodies of the apps of `area` are made of, which its
+    /// shard writes if it holds them itself.
+    #[must_use]
+    pub fn made_of(area: &Prefix) -> Vec<u8> {
+        area.key(group::MADE_OF)
     }
 
     /// What `record`, the value of [`Installed::key`], says of `area`: there
@@ -38,10 +50,11 @@ impl Installed {
     #[must_use]
     pub fn read(area: &Prefix, record: Option<&[u8]>) -> Self {
         let read = record.and_then(|record| Procedures::decode(&mut Reader::new(record)).ok());
-        Self(Procedures {
-            area: Some(area.clone()),
-            ..read.unwrap_or_default()
-        })
+        let mut apps = read.unwrap_or_default();
+        let fuel = apps.allowance().fuel().min(Self::FUEL);
+        apps.install(Install::Fuel(fuel));
+        apps.area = Some(area.clone());
+        Self(apps)
     }
 
     /// Each app, with the versions of it kept, in name order.
@@ -60,14 +73,7 @@ impl Installed {
         self.0.allowance()
     }
 
-    /// Whether `writes`, which no call of them made, writes where only they or
-    /// the shard may.
-    #[must_use]
-    pub fn guards(&self, writes: &WriteBatch) -> bool {
-        self.0.guards(writes)
-    }
-
-    /// The same of one `key`.
+    /// Whether only a call of the app that `key` is of writes it, or the shard.
     #[must_use]
     pub fn keeps(&self, key: &[u8]) -> bool {
         self.0.keeps(key)
@@ -78,49 +84,26 @@ impl Installed {
     }
 }
 
-impl Procedures {
-    /// Whether these are the apps that `call` calls one of, if it calls one.
-    pub(super) fn are_where(&self, call: &Call) -> bool {
-        call.app_name().is_none() || call.place() == self.area.as_ref()
-    }
-
-    /// Whether they are those of an area, not the shard's own.
-    pub(crate) const fn are_of_area(&self) -> bool {
-        self.area.is_some()
-    }
-
-    /// The key the shard holds `key` under, one these apps know.
-    pub(crate) fn place(&self, key: Vec<u8>) -> Vec<u8> {
-        match &self.area {
-            Some(area) => area.key(&key),
-            None => key,
-        }
-    }
-
-    /// Whether only the app that `key` is of writes it, or the shard: it lies
-    /// in the area of one installed, or says what is, or that one is set up.
-    pub(super) fn keeps(&self, key: &[u8]) -> bool {
-        let known = match &self.area {
-            Some(area) => area.strip(key),
-            None => Some(key),
-        };
-        known.is_some_and(|key| {
-            let is_shards = self.area.is_some() && key == group::INSTALLED;
-            let owner = || AppName::owning(key);
-            is_shards
-                || group::is_set_up(key)
-                || owner().is_some_and(|app| self.apps.contains_key(app))
-        })
-    }
-
-    /// The record of them, for the key [`Installed::key`] names.
-    ///
-    /// # Errors
-    ///
-    /// When there is too much to count.
-    pub(crate) fn record(&self) -> io::Result<Vec<u8>> {
-        let mut out = Vec::new();
-        self.encode(&mut out)?;
-        Ok(out)
-    }
+/// The keys that `command` may change in `area` which an app may be the only one
+/// to write, whatever apps there are: none if it is not of
+/// [keys alone](Command::is_of_keys).
+pub(crate) fn guarded<'c>(
+    area: &'c Prefix,
+    command: &'c Command,
+) -> impl Iterator<Item = &'c [u8]> {
+    let (batch, script) = match command.of_keys() {
+        Some(OfKeys::Writes(batch)) => (Some(batch), None),
+        Some(OfKeys::Txn(transaction)) => (Some(transaction.writes()), None),
+        Some(OfKeys::Script(script)) => (None, Some(script)),
+        None => (None, None),
+    };
+    let written = batch.into_iter().flat_map(WriteBatch::ops).map(KvOp::key);
+    // Members lie with their heads: no app's area lies among any.
+    let changed = script.into_iter().flat_map(Script::ops);
+    let changed = changed.filter(|op| !op.only_reads()).flat_map(|op| {
+        let heads = op.clears().map(Members::head);
+        std::iter::once(op.key()).chain(heads)
+    });
+    let near = |key: &&[u8]| area.strip(key).is_some_and(group::is_near_apps);
+    written.chain(changed).filter(near)
 }

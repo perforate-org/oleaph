@@ -494,7 +494,7 @@ pub enum Install {
         /// What the area's keys start with.
         area: Prefix,
         /// The change, which is of no area itself.
-        install: Box<Install>,
+        install: Box<Self>,
     },
 }
 
@@ -562,9 +562,10 @@ impl Install {
     /// The area of the shard whose apps it changes; `None` for the shard's own.
     #[must_use]
     pub const fn place(&self) -> Option<&Prefix> {
-        match self {
-            Self::Within { area, .. } => Some(area),
-            _ => None,
+        if let Self::Within { area, .. } = self {
+            Some(area)
+        } else {
+            None
         }
     }
 

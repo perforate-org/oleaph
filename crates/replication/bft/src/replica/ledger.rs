@@ -15,7 +15,7 @@ use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, Lacked,
     MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request, SpaceId, Span,
-    Tried, TxnId, Version,
+    Tried, TxnId, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -32,6 +32,7 @@ pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::settled::Settled;
 pub use self::slack::{KeysIn, Slack};
+use self::spaces::Spaces;
 use self::tries::Tries;
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
@@ -45,7 +46,7 @@ use super::rules::apps::{
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::shared::{Grown, Meter, Quota, second_of};
+use super::rules::shared::{Quota, Tenant};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
@@ -66,6 +67,7 @@ mod reunion;
 mod runs;
 mod settled;
 mod slack;
+mod spaces;
 mod tries;
 
 /// A shard's state as of the last decided block: each block's commands
@@ -118,7 +120,7 @@ pub struct Ledger {
     touched: Touched,
     /// By how much what the spaces that share the shard hold grew in the
     /// height it is applying: empty between heights.
-    grown: Grown,
+    spaces: Spaces,
     /// The commands of the height it is applying that wait to apply
     /// together: empty between heights.
     group: Group,
@@ -127,9 +129,6 @@ pub struct Ledger {
     tries: Tries,
     /// How many threads it applies a height in, at most.
     hands: NonZeroUsize,
-    /// What the spaces that share it used in the height it is applying:
-    /// none before the first such command, nor between heights.
-    meter: Option<Meter>,
     /// The version the last command of the height it is applying took:
     /// none before the first, nor between heights.
     taken: Option<Version>,
@@ -188,11 +187,10 @@ impl Ledger {
             directing: Directing::Unread,
             course: Course::CHARTERED,
             touched: Touched::default(),
-            grown: Grown::default(),
+            spaces: Spaces::default(),
             group: Group::default(),
             tries: Tries::default(),
             hands: oleaph_hands::most(),
-            meter: None,
             taken: None,
             kept: Milestone::NONE,
             keeping: None,
@@ -487,61 +485,37 @@ impl Ledger {
         metered: Option<(Quota, usize)>,
         command: &Command,
     ) -> Result<Result<(), Settled>, Fault> {
-        let counted = metered.map_or(Ok(()), |metered| self.count(metered, command));
-        Ok(Undone::apart(counted)?.map_err(|disallowed| {
+        let Some(metered) = metered else {
+            return Ok(Ok(()));
+        };
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        let counted = self.spaces.charge(on, metered, command)?;
+        Ok(counted.map_err(|disallowed| {
             self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
             Settled::Disallowed(disallowed)
         }))
-    }
-
-    /// Counts `command`, of `bytes`, against `quota`.
-    fn count(
-        &mut self,
-        (quota, bytes): (Quota, usize),
-        command: &Command,
-    ) -> Result<(), Undone<Disallowed>> {
-        let kv = self.state.kv();
-        let meter = match &mut self.meter {
-            Some(meter) => meter,
-            unopened @ None => {
-                let second = second_of(moment(self.receipts.now()));
-                unopened.insert(Meter::new(kv, second, quota)?)
-            }
-        };
-        meter.charge(kv, command, bytes)
     }
 
     /// Writes down what the spaces that share the shard used in the
     /// height, and what they hold after it: once, after its commands, and
     /// before each errand among them.
     fn record_used(&mut self) -> Result<(), Fault> {
-        let grown = mem::take(&mut self.grown);
-        let Some(meter) = self.meter.take() else {
-            return Ok(());
-        };
-        // A record that does not read is of no space that wrote.
-        if let Ok(batch) = Undone::apart(meter.close(self.state.kv(), &grown))?
-            && !batch.is_empty()
-        {
-            let _applied: Option<Applied> = self.write(Command::Kv(batch))?;
-        }
-        Ok(())
+        let batch = self.spaces.used(self.state.kv())?;
+        self.record(batch)
     }
 
     /// Writes down by how much what the shard holds for the spaces that
-    /// share it grew by what was shown to it. That counts for none of them:
-    /// what it erased, no space holds any more, and what it brought counts
-    /// already where it came from.
+    /// share it grew by what was shown to it.
     fn record_moved(&mut self) -> Result<(), Fault> {
-        let grown = mem::take(&mut self.grown);
-        let Some(quota) = self.quota() else {
-            return Ok(());
-        };
-        let second = second_of(moment(self.receipts.now()));
-        let meter = Meter::new(self.state.kv(), second, quota);
-        if let Ok(batch) = Undone::apart(meter.and_then(|meter| meter.moved(&grown)))?
-            && !batch.is_empty()
-        {
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        let batch = self.spaces.moved(on, self.commands.quota())?;
+        self.record(batch)
+    }
+
+    /// Writes `batch`, of what the shard keeps for its spaces, if it says
+    /// anything.
+    fn record(&mut self, batch: WriteBatch) -> Result<(), Fault> {
+        if !batch.is_empty() {
             let _applied: Option<Applied> = self.write(Command::Kv(batch))?;
         }
         Ok(())
@@ -1537,7 +1511,9 @@ impl Ledger {
             Ok(command) => command,
             Err(ungrounded) => return Ok(Settled::Ungrounded(ungrounded)),
         };
-        let installs = matches!(command, Command::Install(_));
+        // A part that is shown is of a space still on its way.
+        let installs = matches!(command, Command::Install(_)) && !is_shown;
+        let area = command.place().cloned();
         // The rules let no request pass that its user did not sign.
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
@@ -1553,6 +1529,15 @@ impl Ledger {
             .unheard(&whole)
             .or_else(|| self.apps.holds_back(&whole));
         let tried = self.tries.take(id);
+        if is_shown {
+            match self.apps.moved(&whole) {
+                Ok(moved) => moved.into_iter().for_each(|made| self.spaces.remade(made)),
+                Err(disallowed) => {
+                    self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
+                    return Ok(Settled::Disallowed(disallowed));
+                }
+            }
+        }
         let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
         } else if let Some(applied) = self.write_tried(whole, tried)? {
@@ -1563,11 +1548,31 @@ impl Ledger {
         if is_shown {
             self.record_moved()?;
         }
+        let tenant = area.as_ref().and_then(Tenant::placed);
+        if let Some(tenant) = tenant {
+            // What its apps burned as the command ran.
+            let fuel = self.apps.take_owed(&tenant.prefix());
+            self.spaces.burn(self.state.kv(), (tenant, fuel))?;
+        }
         if installs {
-            self.apps.installed(self.state.kv());
+            self.go_by_apps(tenant)?;
         }
         self.keep(id, expiry, &Receipt::of(&applied));
         Ok(Settled::Applied(applied))
+    }
+
+    /// Goes by what the apps of `tenant` are, or the shard's own.
+    fn go_by_apps(&mut self, tenant: Option<Tenant>) -> Result<(), Fault> {
+        let Some(tenant) = tenant else {
+            self.apps.installed(self.state.kv());
+            return Ok(());
+        };
+        let made = self.apps.installed_in(self.state.kv(), tenant);
+        if let Ok(Some((batch, remade))) = Undone::apart(made)? {
+            self.record(batch)?;
+            self.spaces.remade(remade);
+        }
+        Ok(())
     }
 
     /// What becomes of `answer`, which a member of the committee of
@@ -1763,11 +1768,13 @@ impl Ledger {
     fn write_gathered(&mut self) -> Result<(), Fault> {
         let commands = self.group.take();
         let now = moment(self.receipts.now());
-        let mut notes = (mem::take(&mut self.touched), mem::take(&mut self.grown));
+        let mut notes = (mem::take(&mut self.touched), self.spaces.take_grown());
         let applied = self
             .state
             .apply_apart(now, commands, self.hands, &mut notes);
-        (self.touched, self.grown) = notes;
+        let grown;
+        (self.touched, grown) = notes;
+        self.spaces.grown_to(grown);
         let applied = applied?;
         for ((id, expiry), receipt) in self.group.keep(applied) {
             self.keep(id, expiry, &receipt);
@@ -1837,6 +1844,7 @@ impl Ledger {
             return Ok(None);
         };
         let now = moment(self.receipts.now());
+        let area = command.place().cloned();
         if let Brink::Ahead(to) = self.brink
             && self.state.now_after(now, &command) > to
         {
@@ -1845,7 +1853,7 @@ impl Ledger {
         }
         let Self {
             touched,
-            grown,
+            spaces,
             apps,
             height,
             ..
@@ -1856,7 +1864,7 @@ impl Ledger {
                 .apply_tried((next, now), (command, tried), |change| match change {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                     Noted::Published(app, published) => apps.publish(*height, app, published),
-                    Noted::Took(..) => grown.note(change),
+                    Noted::Took(..) => spaces.note(change),
                     Noted::Key(..)
                     | Noted::Txn(_)
                     | Noted::Moment(_)
@@ -1864,9 +1872,9 @@ impl Ledger {
                     | Noted::Handed(_)
                     | _ => touched.note(change),
                 })?;
-        self.apps.burn(burned);
+        self.apps.burn(area.as_ref(), burned);
         if let Applied::Data(Outcome::Called { reply, .. }) = &applied {
-            self.apps.reply(reply.bytes().len());
+            self.apps.reply(area.as_ref(), reply.bytes().len());
         }
         Ok(Some(applied))
     }

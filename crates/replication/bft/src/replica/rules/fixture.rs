@@ -59,6 +59,11 @@ pub(crate) fn interpreting() {
     let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
 }
 
+/// The key that the app `call` calls keeps `key` under.
+fn own(call: &Call, key: &[u8]) -> Vec<u8> {
+    [call.area().unwrap_or_default().as_slice(), key].concat()
+}
+
 /// Runs the procedure `adds`, which replies how long each value then is.
 fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
     let Some((burns, keys)) = call.args().split_first() else {
@@ -68,7 +73,7 @@ fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
     session.burn(String::from_utf8_lossy(burns).parse().unwrap_or(0));
     let mut reply = String::new();
     for key in keys {
-        let key = [b"app/shop/", key.as_slice()].concat();
+        let key = own(call, key);
         let Ok(value) = session.value(&key) else {
             return Interpreted::Failed(b"not told".to_vec());
         };
@@ -113,7 +118,7 @@ impl Interpret for Shop {
             }
             Some(b"tells") => {
                 session.burn(text.parse().unwrap_or(0));
-                session.write(WriteBatch::new().put(b"app/shop/n".to_vec(), b"1".to_vec()));
+                session.write(WriteBatch::new().put(own(call, b"n"), b"1".to_vec()));
                 return Interpreted::Replied(format!("{:?}", call.caller()).into_bytes());
             }
             Some(b"adds") => return adds(call, session),
@@ -141,11 +146,11 @@ impl Interpret for Shop {
             }
             _ => {
                 let said = call.args().join(&b' ');
-                let count = session.value(b"app/shop/count").ok().flatten();
+                let count = session.value(&own(call, b"count")).ok().flatten();
                 let notes = count.map_or(1, |count| count.len().saturating_add(1));
                 let batch = WriteBatch::new()
-                    .put(b"app/shop/said".to_vec(), said)
-                    .put(b"app/shop/count".to_vec(), vec![b'.'; notes]);
+                    .put(own(call, b"said"), said)
+                    .put(own(call, b"count"), vec![b'.'; notes]);
                 session.write(batch);
                 return Interpreted::Replied(Vec::new());
             }

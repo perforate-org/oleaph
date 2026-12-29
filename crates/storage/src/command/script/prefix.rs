@@ -32,7 +32,7 @@ const SOMEWHERE: u8 = 1;
 /// let whole = shop.span(&Span::FULL).unwrap();
 /// assert!(whole.contains(b"shop/apple") && !whole.contains(b"shop0"));
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Prefix(Vec<u8>);
 
 impl Prefix {
@@ -55,7 +55,11 @@ impl Prefix {
     }
 
     /// Appends `0` for no area, or `1 | prefix` for `area`, length prefixed.
-    pub(crate) fn put(area: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// When the prefix is longer than a `u32` counts.
+    pub fn put(area: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
         match area {
             None => out.push(NOWHERE),
             Some(area) => {
@@ -67,7 +71,11 @@ impl Prefix {
     }
 
     /// Reads what [`Prefix::put`] wrote off the front of `reader`.
-    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end too soon, or the tag is neither.
+    pub fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         match reader.read::<u8>()? {
             NOWHERE => Ok(None),
             SOMEWHERE => Ok(Some(Self::new(reader.bytes()?))),

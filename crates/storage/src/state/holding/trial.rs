@@ -27,7 +27,7 @@ use crate::command::script::{Held, Holding};
 use crate::command::txn::KvOp;
 use crate::outcome::Abort;
 use crate::span::Spans;
-use crate::state::{Keys, KvStateOn};
+use crate::state::{KvStateOn, Medium};
 
 /// A call that ran before its turn, with all that went into what it came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,7 +203,7 @@ impl<H: Holding + Copy + Send> Trials<H> {
     }
 }
 
-impl<M: Keys + Sync> KvStateOn<M>
+impl<M: Medium + Sync> KvStateOn<M>
 where
     Self: Sync,
 {
@@ -214,7 +214,7 @@ where
     }
 }
 
-impl<M: Keys + Sync> Trials<&KvStateOn<M>>
+impl<M: Medium + Sync> Trials<&KvStateOn<M>>
 where
     KvStateOn<M>: Sync,
 {

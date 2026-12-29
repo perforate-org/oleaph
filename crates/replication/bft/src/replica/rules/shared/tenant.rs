@@ -134,6 +134,14 @@ impl Tenant {
         Prefix::new(self.start(OWN))
     }
 
+    /// The tenant whose [`Tenant::prefix`] `area` is.
+    #[must_use]
+    pub fn placed(area: &Prefix) -> Option<Self> {
+        let first = area.key(&[]);
+        let (tenant, own) = Self::split(&first)?;
+        own.is_empty().then_some(tenant)
+    }
+
     /// The keys of its own, as the shard holds them: neither its record nor
     /// its fence.
     #[must_use]
@@ -187,11 +195,12 @@ impl Tenant {
         Some(Self(u64::from_le_bytes(number)))
     }
 
-    /// The tenant whose own keys `command` reads and writes, and no others:
-    /// `None` when it reaches past them, or is none a tenant may give.
+    /// The tenant whose own keys `command` reads and writes, and no others, or
+    /// whose apps it calls or changes: `None` when it reaches past them, or is
+    /// none a tenant may give.
     ///
-    /// Only writes, transactions and scripts are: an app, a graph partition
-    /// and a transaction across shards belong to the whole shard.
+    /// An app of the shard's own, a graph partition and a transaction across
+    /// shards belong to the whole shard.
     #[must_use]
     pub fn of(command: &Command) -> Option<Self> {
         match command {
@@ -200,12 +209,19 @@ impl Tenant {
                 Self::holding(transaction.first_key()?, |own| transaction.fits(own))
             }
             Command::Script(script) => Self::holding(script.keys().next()?, |own| script.fits(own)),
+            Command::Install(install) => Self::placed(install.place()?),
+            Command::Call(call) => {
+                let tenant = Self::placed(call.place()?)?;
+                let own = tenant.keys();
+                let mut spans = call.spans();
+                let fits =
+                    |span: Span| own.holds(Bound::Included(span.start()), span.end().bound());
+                spans.all(fits).then_some(tenant)
+            }
             Command::Prepare(_)
             | Command::Ahead(_)
             | Command::Decide(_)
             | Command::Collect(_)
-            | Command::Call(_)
-            | Command::Install(_)
             | Command::Outcalled(_)
             | Command::Graph(_)
             | Command::Hand(_)

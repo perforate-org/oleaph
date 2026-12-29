@@ -63,6 +63,15 @@ impl KvOp {
             Self::Put { key, .. } | Self::Delete { key } => key,
         }
     }
+
+    /// The value it gives the key; `None` when it removes it.
+    #[must_use]
+    pub fn value(&self) -> Option<&[u8]> {
+        match self {
+            Self::Put { value, .. } => Some(value),
+            Self::Delete { .. } => None,
+        }
+    }
 }
 
 /// Changes that are applied together or not at all, in order.
