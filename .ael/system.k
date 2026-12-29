@@ -33,7 +33,7 @@ ael.Component("metrics") {
 
 ael.Component("doors") {
     title = "Doors for clients"
-    statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself. Those from one network never take all of that room, and each door keeps some of it for those who come by it. Hands what is published to those who listen among them, and cuts off whoever reads too slowly."
+    statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself. Those from one network never take all of that room, and each door keeps some of it for those who come by it. What clients send is held within one bound until it is answered, of which nobody takes so much that nothing is left. Hands what is published to those who listen among them, and cuts off whoever reads too slowly."
 }
 
 ael.Component("tls") {
@@ -54,6 +54,11 @@ ael.Component("edge") {
 ael.Component("hands") {
     title = "Threads to split work among"
     statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long."
+}
+
+ael.Component("shares") {
+    title = "Shares of what is held"
+    statement = "How much a process holds of what those it serves send, of which whoever holds much leaves as much again to others."
 }
 
 ael.Component("cow") {
@@ -251,6 +256,11 @@ ael.Component("route") {
 ael.Component("follow") {
     title = "Following a table elsewhere"
     statement = "The rows of a PostgreSQL table are kept as JSON documents: copied in parts without a lock while changes are taken from the log by a replication slot of its own. Every document is what the last thing said of its row, and a row that was read is passed over when the log told of a change that its snapshot does not see. The slot is told that a change is done only once it is stored and readers see it, so either side may stop at any time and the documents end as the rows."
+}
+
+ael.Component("words") {
+    title = "Words of the texts of nodes"
+    statement = "Derived data outside consensus, as the search index is: each replica keeps an index of the words of the texts that a graph's catalog declares one of, beside what it applied. The leader takes what it applied before it answers, so an acknowledged text is found; until it has read every text of the shard, it answers that it has not."
 }
 
 ael.Component("judge") {
@@ -455,6 +465,7 @@ impl.Bind(ref.component("acme")) { owns = [impl.glob("crates/host/acme/**")] }
 impl.Bind(ref.component("tls")) { owns = [impl.glob("crates/host/tls/**")] }
 impl.Bind(ref.component("edge")) { owns = [impl.glob("crates/host/edge/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
+impl.Bind(ref.component("shares")) { owns = [impl.glob("crates/host/shares/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("aside")) { owns = [impl.glob("crates/host/aside/**")] }
 impl.Bind(ref.component("coding")) { owns = [impl.glob("crates/host/coding/**")] }
@@ -485,6 +496,7 @@ impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")]
 impl.Bind(ref.component("index")) { owns = [impl.glob("crates/search/index/**")] }
 impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")] }
 impl.Bind(ref.component("follow")) { owns = [impl.glob("crates/search/follow/**")] }
+impl.Bind(ref.component("words")) { owns = [impl.glob("crates/search/words/**")] }
 impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**"), impl.glob("crates/procedures/engine/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }

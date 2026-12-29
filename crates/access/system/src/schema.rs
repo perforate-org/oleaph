@@ -37,6 +37,8 @@ pub(crate) enum Method {
     Heap,
     /// The entries of an index, in their order.
     Btree,
+    /// The words of texts.
+    Words,
 }
 
 impl Method {
@@ -45,6 +47,8 @@ impl Method {
         Oid::new(match self {
             Self::Heap => 2,
             Self::Btree => 403,
+            // PostgreSQL has none: the last number that it keeps for itself.
+            Self::Words => 16_383,
         })
     }
 
@@ -53,6 +57,7 @@ impl Method {
         match self {
             Self::Heap => "heap",
             Self::Btree => "btree",
+            Self::Words => "bm25",
         }
     }
 }

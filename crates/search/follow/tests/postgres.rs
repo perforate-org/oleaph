@@ -11,7 +11,7 @@ mod server;
 mod shelf;
 
 use std::collections::BTreeMap;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use oleaph_follow::{Source, State, Status, follow, removal};
@@ -118,9 +118,36 @@ fn rows(server: &Server, query: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// A program that reads the log of `slot`, whose publication has its name.
+fn reading(server: &Server, slot: &str) -> Command {
+    let published = format!("publication_names={slot}");
+    let address = server.address("owner");
+    let mut command = server.command(
+        "pg_recvlogical",
+        [
+            "--start",
+            "--no-loop",
+            "-d",
+            &address,
+            "-S",
+            slot,
+            "-o",
+            "proto_version=1",
+            "-o",
+            &published,
+            "-f",
+            "/dev/null",
+        ],
+    );
+    let _same = command.stderr(Stdio::null());
+    command
+}
+
 /// Rows of `(id int, name text)` as documents.
 const NAMED: &str = "SELECT id, format('{\"id\":%s,\"name\":\"%s\"}', id, name) FROM t";
 
+//= docs/search-engine.md#from-postgresql
+//# All rows are copied first, without a lock, and then every change
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_are_copied_and_changes_follow() {
     let Some(server) = Server::start("") else {
@@ -197,6 +224,8 @@ async fn rows_are_copied_and_changes_follow() {
     assert_eq!(server.ask(left), "0");
 }
 
+//= docs/search-engine.md#from-postgresql
+//# A new column, or a change to this file, is copied by itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_what_is_asked_for_is_shown() {
     let Some(server) = Server::start("max_slot_wal_keep_size = 1GB") else {
@@ -261,6 +290,8 @@ async fn only_what_is_asked_for_is_shown() {
     );
 }
 
+//= docs/search-engine.md#from-postgresql
+//# A new column, or a change to this file, is copied by itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_table_that_is_altered_is_copied_again() {
     let Some(server) = Server::start("") else {
@@ -299,6 +330,44 @@ async fn a_table_that_is_altered_is_copied_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_slot_that_another_still_has_is_waited_for() {
+    let Some(server) = Server::start("") else {
+        return;
+    };
+    server.tell("CREATE TABLE t (id int PRIMARY KEY, name text);; INSERT INTO t VALUES (1, 'a')");
+    let shelf = Shelf::default();
+    let ours = source(&server, "");
+    let mut follower = Follower::new(&ours, &shelf);
+    let _following = follower
+        .until(|status| status.state == State::Following)
+        .await;
+    drop(follower);
+    let held = "(SELECT bool_or(active) FROM pg_replication_slots)";
+    server.until(&format!("NOT {held}"));
+    // Another reads the log, and does not leave yet.
+    let slot = server.ask("SELECT slot_name FROM pg_replication_slots");
+    let mut other = reading(&server, &slot).spawn().unwrap();
+    server.until(held);
+    let mut next = Follower::new(&ours, &shelf);
+    server.tell("INSERT INTO t VALUES (2, 'b');; SELECT pg_sleep(1)");
+    assert_eq!(next.status.borrow().state, State::Starting);
+    other.kill().unwrap();
+    assert!(!other.wait().unwrap().success());
+    next.fill(&shelf, || rows(&server, NAMED)).await;
+    let _again = next.until(|status| status.state == State::Following).await;
+    drop(next);
+    server.until(&format!("NOT {held}"));
+    // One who stays is told of.
+    let mut staying = reading(&server, &slot).spawn().unwrap();
+    server.until(held);
+    let error = Follower::new(&ours, &shelf).error().await;
+    assert!(error.contains(&slot), "{error}");
+    assert!(error.contains("55006"), "{error}");
+    staying.kill().unwrap();
+    assert!(!staying.wait().unwrap().success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn another_database_is_copied_and_the_one_before_is_told_of() {
     let Some(server) = Server::start("max_slot_wal_keep_size = 1GB") else {
         return;
@@ -329,6 +398,8 @@ async fn another_database_is_copied_and_the_one_before_is_told_of() {
     assert_eq!(server.ask("SELECT count(*) FROM pg_replication_slots"), "2");
 }
 
+//= docs/search-engine.md#from-postgresql
+//# after a longer stop, everything is compared again
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_slot_is_made_again_and_what_is_gone_is_removed() {
     let Some(server) = Server::start("") else {
@@ -383,6 +454,9 @@ const CHURN: &str = "DO $$
         END LOOP;
     END $$";
 
+//= docs/search-engine.md#from-postgresql
+//# Either side may stop at any time. It goes on where it was, and the
+//# documents end up the same as the rows.
 #[tokio::test(flavor = "multi_thread")]
 async fn whichever_side_stops_the_documents_end_as_the_rows() {
     let Some(server) = Server::start("deadlock_timeout = 50ms") else {
@@ -616,6 +690,8 @@ async fn what_cannot_be_followed_is_told() {
     assert_eq!(shelf.documents(), map(&[("a", "{}")]));
 }
 
+//= docs/search-engine.md#from-postgresql
+//# rows that make no document, which `skipped` counts
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_that_no_document_can_be_is_counted() {
     let Some(server) = Server::start("") else {

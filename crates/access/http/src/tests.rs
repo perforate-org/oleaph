@@ -4,10 +4,11 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use http_body_util::Full;
-use hyper::body::{Bytes, Incoming as Arriving};
+use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
 use oleaph_crypto::Principal;
+use oleaph_edge::Arriving;
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
 use oleaph_query::{
@@ -517,6 +518,30 @@ async fn what_cannot_be_called_answers_why() {
     }
 }
 
+//= docs/protection.md#memory-for-requests
+//# **What the head of an HTTP request shows to be in vain is refused
+//# without its body**
+#[tokio::test]
+async fn a_body_that_would_be_read_in_vain_is_not_waited_for() {
+    let apps = Arc::new(Echo::default());
+    let past = oleaph_storage::Deadline::from_millis(NOW - 1);
+    let (signer, _) = signer_of(1);
+    let target = "/games/shop/buy";
+    let headers = signer
+        .headers((&hyper::Method::POST, "x", target), b"whole", past)
+        .unwrap();
+    let late = request_with("POST", target, "whole", &headers);
+    for (whole, status) in [
+        (request("POST", "/other/shop/buy", "whole"), "404"),
+        (late, "401"),
+    ] {
+        let begun = whole.strip_suffix(b"hole").unwrap();
+        let answer = exchange(&apps, begun).await;
+        let line = answer.lines().next().unwrap();
+        assert!(line.starts_with(&format!("HTTP/1.1 {status} ")), "{line}");
+    }
+}
+
 #[tokio::test]
 async fn a_request_is_as_large_as_its_app_takes() {
     let apps = Arc::new(Echo::default());
@@ -698,6 +723,8 @@ async fn a_signed_update_calls_as_its_signer_and_is_delivered_once() {
     assert_ne!(theirs.delivery(), Some(delivery));
 }
 
+//= docs/apps.md#who-calls
+//# the app then sees who made it. Without one, the caller is nobody.
 #[tokio::test]
 async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
     use hyper::Method;
@@ -717,6 +744,24 @@ async fn a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one() {
     assert_eq!(by_them.caller(), Caller::Principal(principal));
     assert_eq!(by_them.delivery(), None);
     assert_eq!(by_no_one.caller(), Caller::Anonymous);
+}
+
+#[test]
+fn who_signed_a_request_to_what_is_no_app_is_told() {
+    use hyper::Method;
+    let now = oleaph_storage::Deadline::from_millis(NOW);
+    let (signer, principal) = signer_of(1);
+    let mut asked = Request::get("/seen").header("host", "x").body(());
+    let who = |request: &Request<()>, body: &[u8]| {
+        let (parts, ()) = request.clone().into_parts();
+        crate::caller(&parts, body, (now, &oleaph_crypto::Trust::keys_only()))
+    };
+    let asked = asked.as_mut().unwrap();
+    assert!(matches!(who(asked, b""), Ok(None)), "nobody");
+    let headers = signer.headers((&Method::GET, "x", "/seen"), b"", soon());
+    asked.headers_mut().extend(headers.unwrap());
+    assert_eq!(who(asked, b"").unwrap(), Some(principal));
+    let _forged = who(asked, b"more").unwrap_err();
 }
 
 #[tokio::test]

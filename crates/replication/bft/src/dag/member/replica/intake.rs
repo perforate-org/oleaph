@@ -14,36 +14,69 @@ use futures_channel::oneshot;
 use parking_lot::Mutex;
 
 use super::foresight::Foresight;
+use super::room::Place;
+#[cfg(test)]
+use super::room::Room;
+#[cfg(test)]
+use crate::dag::Lane;
 use crate::dag::{Laned, Member};
 use crate::replica::Settled;
 use crate::view::Time;
+
+/// Someone who waits for a command to run, with the room the command takes
+/// until then, whether or not they still listen.
+#[derive(Debug)]
+pub(super) struct Listener {
+    sender: oneshot::Sender<Settled>,
+    _place: Place,
+}
+
+impl Listener {
+    /// Who hears by `sender` of the command that takes `place`.
+    pub(super) const fn new(sender: oneshot::Sender<Settled>, place: Place) -> Self {
+        Self {
+            sender,
+            _place: place,
+        }
+    }
+
+    /// Who hears by `sender` of a command that takes hardly any room.
+    #[cfg(test)]
+    pub(super) fn alone(sender: oneshot::Sender<Settled>) -> Self {
+        let room = Room::of(&crate::fixture::shard());
+        Self::new(sender, room.place(Lane::Node, 0).unwrap())
+    }
+
+    /// Tells them of `settled`. One who gave up no longer listens.
+    fn tell(self, settled: Settled) {
+        let _gone = self.sender.send(settled);
+    }
+}
 
 /// Whoever waits for a command to run.
 #[derive(Debug)]
 pub(super) enum Waiter {
     /// One, for all that became of it.
-    One(oneshot::Sender<Settled>),
+    One(Listener),
     /// One for each ingress of a batch, in their order.
-    Each(Vec<oneshot::Sender<Settled>>),
+    Each(Vec<Listener>),
 }
 
 impl Waiter {
     /// Tells whoever waits that the command settled as `settled`: each of
     /// a batch what became of its own, or, when the batch settled as one,
-    /// all the same. One who gave up no longer listens.
+    /// all the same.
     pub(super) fn tell(self, settled: &Settled) {
         match (self, settled) {
-            (Self::One(sender), _) => {
-                let _gone = sender.send(settled.clone());
-            }
-            (Self::Each(senders), Settled::Batch(each)) => {
-                for (sender, own) in senders.into_iter().zip(each) {
-                    let _gone = sender.send(own.clone());
+            (Self::One(listener), _) => listener.tell(settled.clone()),
+            (Self::Each(listeners), Settled::Batch(each)) => {
+                for (listener, own) in listeners.into_iter().zip(each) {
+                    listener.tell(own.clone());
                 }
             }
-            (Self::Each(senders), _) => {
-                for sender in senders {
-                    let _gone = sender.send(settled.clone());
+            (Self::Each(listeners), _) => {
+                for listener in listeners {
+                    listener.tell(settled.clone());
                 }
             }
         }

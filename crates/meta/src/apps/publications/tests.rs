@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::FutureExt as _;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_jobs::{Contents, Grant, Issuer, Publisher, ServiceKey, Source, Token};
-use oleaph_storage::{Install, Lacked};
+use oleaph_storage::{Config, Install, Lacked};
 use proptest::prelude::*;
 
 use super::*;
@@ -18,8 +18,9 @@ use crate::apps::bodies::tests::{consignments, of_app, of_shop as consignment};
 use crate::apps::controllers::Installer;
 use crate::apps::history::Change;
 use crate::apps::stand_ins::{Leaving, stands_for};
-use crate::client::{deliver, history, publish, standing as stands};
-use crate::{Answer, Call, Enrolling, SpaceName, answer_client, control, enrol, install};
+use crate::apps::starting::tests::set_up;
+use crate::remote::client::{deliver, history, publish, standing as stands};
+use crate::{Answer, Call, Enrolling, SpaceName, answer_client, control, enrol, install, registry};
 
 /// When the tests begin, in seconds since 1970.
 const NOW: u64 = 1_800_000_000;
@@ -137,6 +138,8 @@ fn passes(meta: &Alone) -> usize {
 
 const PLACED: Published = Published::Installing(Installing::Installed(Space::founding()));
 
+//= docs/apps.md#show-a-pull-request
+//# good for one version and its files
 #[test]
 fn a_job_puts_its_version_once() {
     let meta = meta();
@@ -163,6 +166,9 @@ fn a_job_puts_its_version_once() {
     assert_eq!(turns(&meta), 2);
 }
 
+//= docs/apps.md#show-a-pull-request
+//# A job is refused when the live version changed after the job looked, so a
+//# slow job does not undo a newer one or a rollback.
 #[test]
 fn a_job_that_knew_of_fewer_changes_changes_nothing() {
     let meta = meta();
@@ -171,6 +177,7 @@ fn a_job_that_knew_of_fewer_changes_changes_nothing() {
         assert!(matches!(done, Some(Ok(Installing::Installed(_)))));
     };
     installs(&consignment(b"one", Debut::Live, &[b"one"]));
+    set_up(&meta, Space::founding().id());
     installs(&consignment(b"one", Debut::Live, &[b"one"]));
     assert_eq!(turns(&meta), 1, "the same version again is no change");
     installs(&consignment(b"two", Debut::Live, &[b"two"]));
@@ -540,7 +547,7 @@ fn names(meta: &Alone, now: u64) -> [Vec<String>; 2] {
     let mut whole = Vec::new();
     apps.encode(&mut whole).unwrap();
     let installed = apps.of(id).map(|(app, _)| app.to_string()).collect();
-    let registry = crate::registry(meta).now_or_never().unwrap().unwrap();
+    let registry = registry(meta).now_or_never().unwrap().unwrap();
     let at = UNIX_EPOCH.checked_add(Duration::from_secs(now)).unwrap();
     let leaving = registry.leaving(id, at);
     let erased = leaving.filter(|(_, how)| *how == Leaving::Erased);
@@ -594,6 +601,40 @@ fn a_pull_request_has_an_app_of_its_own_until_it_closes() {
     assert_eq!(names(&meta, NOW + 3)[1], Vec::<String>::new());
 }
 
+//= docs/apps.md#set-an-app-up-once
+//# is set up with the config of the app itself.
+#[test]
+fn a_stand_in_is_set_up_as_its_app_is() {
+    let meta = for_pulls();
+    let tells = |config: &[u8]| {
+        let telling = Install::Config {
+            app: "shop".parse().unwrap(),
+            config: Config::new(config).unwrap(),
+        };
+        let told = install(&meta, &space(), &telling).now_or_never().unwrap();
+        assert!(matches!(told, Ok(Installing::Installed(_))), "{told:?}");
+    };
+    let told = |app: &str| {
+        let registry = registry(&meta).now_or_never().unwrap().unwrap();
+        let mut configs = registry.configs(Space::founding().id());
+        let its = configs.find(|(name, _)| name.as_str() == app);
+        its.map(|(_, config)| config.bytes().to_vec())
+    };
+    tells(b"one");
+    let shows = |token, number| {
+        let its = does(token, NOW, puts(number, b"one"));
+        assert_eq!(published(&meta, &its, NOW), PLACED);
+    };
+    shows(1, 1);
+    assert_eq!(told("shop-pr-1").as_deref(), Some(&b"one"[..]));
+    tells(b"");
+    shows(2, 1);
+    assert_eq!(told("shop-pr-1"), None, "as its app is now");
+}
+
+//= docs/apps.md#show-a-pull-request
+//# An app of your own gets such a name two days after the app for the pull
+//# request went, at the earliest.
 #[test]
 fn an_app_in_its_own_right_never_goes_with_a_pull_request() {
     let meta = for_pulls();
@@ -673,6 +714,10 @@ fn a_stand_in_is_known_by_its_name() {
     }
 }
 
+//= docs/apps.md#show-a-pull-request
+//# The app is removed 14 days after its last version if no job closes it.
+//= docs/apps.md#show-a-pull-request
+//# An app has at most 10 of these at a time.
 #[test]
 fn an_app_has_so_many_stand_ins_at_once_and_each_for_so_long() {
     let days = |days: u64| NOW + days * 24 * 60 * 60;

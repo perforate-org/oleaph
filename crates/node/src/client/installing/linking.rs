@@ -3,7 +3,6 @@
 use std::fs::OpenOptions;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use oleaph_fetch::Authorities;
 use oleaph_link::{NoRepository, Page, Repository};
@@ -11,10 +10,10 @@ use oleaph_storage::AppName;
 
 use crate::NodeError;
 use crate::args::Joining;
-use crate::args::installation::linking::Linking;
-use crate::args::installation::settings::Settings;
+use crate::args::project::linking::Linking;
+use crate::args::project::settings::Settings;
 
-use super::{Joined, SETTINGS};
+use super::{Joined, SETTINGS, checkout};
 
 /// A repository is not linked to an app.
 #[derive(Debug, thiserror::Error)]
@@ -91,12 +90,8 @@ pub(crate) fn authorities(file: Option<&Path>) -> Result<Authorities, Unlinked> 
 
 /// The repository that the checkout in the folder came from.
 fn origin() -> Result<Repository, Unlinked> {
-    let mut asks = Command::new("git");
-    let told = asks.args(["remote", "get-url", "origin"]).output();
-    let told = told.ok().filter(|told| told.status.success());
-    let told = told.ok_or(Unlinked::Remoteless(None))?;
-    let url = String::from_utf8_lossy(&told.stdout);
-    let read = url.trim().parse();
+    let url = checkout::origin().ok_or(Unlinked::Remoteless(None))?;
+    let read = url.parse();
     read.map_err(|error| Unlinked::Remoteless(Some(error)))
 }
 
@@ -166,6 +161,9 @@ mod tests {
         Page::new(path.to_owned(), text.to_owned())
     }
 
+    //= docs/apps.md#link-a-repository
+    //# No file is written over, and a publisher that is there already is not
+    //# added again.
     #[test]
     fn what_a_project_has_is_not_written_over() {
         let folder = tempfile::tempdir().unwrap();

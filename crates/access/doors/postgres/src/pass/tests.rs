@@ -28,6 +28,8 @@ fn holder(pass: &Pass, database: &str) -> Result<Principal, Invalid> {
     pass.holder(database, (NOW, &Trust::keys_only()))
 }
 
+//= docs/postgresql.md#say-who-may-connect
+//# a text that your key signed, for one database and for a time
 #[test]
 fn a_pass_lets_its_signer_into_its_database_for_its_time() {
     let algorithm = Algorithm::MlDsa65Ed25519;
@@ -48,6 +50,8 @@ fn a_pass_lets_its_signer_into_its_database_for_its_time() {
     }
 }
 
+//= docs/postgresql.md#say-who-may-connect
+//# a text that your key signed, for one database and for a time
 #[test]
 fn a_pass_is_changed_by_nobody_on_the_way() {
     let mut pass = made(Algorithm::MlDsa65, NOW.after(Duration::from_secs(1)));
@@ -55,6 +59,8 @@ fn a_pass_is_changed_by_nobody_on_the_way() {
     assert_eq!(holder(&pass, "db"), Err(Invalid::Signature));
 }
 
+//= docs/postgresql.md#say-who-may-connect
+//# Only post-quantum keys are taken.
 #[test]
 fn a_key_that_a_quantum_computer_breaks_lets_nobody_in() {
     let pass = made(Algorithm::Ed25519, NOW.after(Duration::from_secs(1)));

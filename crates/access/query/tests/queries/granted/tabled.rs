@@ -96,6 +96,8 @@ fn everyone_has_the_rows_that_a_condition_says() {
     });
 }
 
+//= docs/queries.md#granting-in-sql
+//# `REVOKE` takes back everything that it covers
 #[test]
 fn what_is_revoked_is_all_that_it_covers() {
     SimRuntime::with_seed(172).block_on(async {
@@ -136,6 +138,8 @@ fn what_is_revoked_is_all_that_it_covers() {
     });
 }
 
+//= docs/queries.md#granting-in-sql
+//# `GRANT` and `REVOKE`, in either language, can be part of a transaction.
 #[test]
 fn a_transaction_grants_with_all_else_that_it_does() {
     SimRuntime::with_seed(173).block_on(async {

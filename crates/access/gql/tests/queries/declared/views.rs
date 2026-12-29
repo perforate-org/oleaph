@@ -53,6 +53,8 @@ fn a_view_is_read_as_a_table_is() {
     ]);
 }
 
+//= docs/tables.md#views
+//# Rows cannot be changed through a view.
 #[test]
 fn a_change_reads_views_but_changes_none() {
     let mut asked = there();
@@ -84,6 +86,9 @@ fn a_view_of_edges_reads_what_they_go_between() {
     )]);
 }
 
+//= docs/tables.md#views
+//# Columns that its tables get later are not in it, not even where it says
+//# `SELECT *`.
 #[test]
 fn a_view_means_what_it_did_after_its_tables_have_more_columns() {
     let mut asked = there();
@@ -107,6 +112,9 @@ fn a_view_means_what_it_did_after_its_tables_have_more_columns() {
     ]);
 }
 
+//= docs/tables.md#views
+//# What it reads cannot be dropped, nor change its type, unless the statement
+//# says `CASCADE`, which drops the view.
 #[test]
 fn what_a_view_reads_stays_as_long_as_it_does() {
     let mut asked = there();
@@ -136,6 +144,9 @@ fn a_column_that_no_view_reads_may_go() {
     asked.agrees(&[("SELECT * FROM ids ORDER BY id", "10 ; 11 ; 12 ; 13")]);
 }
 
+//= docs/tables.md#views
+//# `CREATE OR REPLACE VIEW` keeps the columns that there are and may add more
+//# after them.
 #[test]
 fn a_view_may_take_the_place_of_another() {
     let mut asked = there();
@@ -223,6 +234,8 @@ fn a_view_is_there_for_what_follows_it_at_once() {
     );
 }
 
+//= docs/tables.md#views
+//# SQL reads its query in its place, together with what the statement asks
 #[test]
 fn a_view_that_looks_for_one_value_goes_by_the_index() {
     let mut asked = there();

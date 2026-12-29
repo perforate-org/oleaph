@@ -18,7 +18,7 @@
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
 //!         | 28 graph graph-refusal
 //!         | 29 unhanded unhanded | 30 crowded | 32 ungraphed
-//!         | 35 barred barred
+//!         | 35 barred barred | 37 starting | 38 unstarted bytes(reason)
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -105,6 +105,12 @@ const DELIVERED: u8 = 34;
 const BARRED: u8 = 35;
 /// The tag of [`Abort::Unheard`].
 const UNHEARD: u8 = 36;
+/// The tag of [`Abort::Overcalled`].
+const OVERCALLED: u8 = 37;
+/// The tag of [`Abort::Starting`].
+const STARTING: u8 = 38;
+/// The tag of [`Abort::Unstarted`].
+const UNSTARTED: u8 = 39;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -504,10 +510,11 @@ pub enum Abort {
     /// until the next period, or until the operator gives it more.
     #[error("the app burned the fuel its space gives it for the period")]
     Exhausted,
-    /// A call delivering a message came so long after the message's
-    /// moment that the shard no longer remembers whether it took it: it
-    /// ran nothing, and the message ran once or never.
-    #[error("the shard no longer remembers whether it took the message")]
+    /// A call that is to run once came so late that the shard no longer
+    /// remembers whether it ran: long after the moment of the message it
+    /// delivers, or once the daemon that makes it was at a later turn. It
+    /// ran nothing now, and ran once or never before.
+    #[error("the shard no longer remembers whether it ran the call before")]
     Unrecalled,
     /// A part of a transaction across shards takes a message that a call
     /// took before it: it locked nothing. Making the call on the shard
@@ -530,6 +537,19 @@ pub enum Abort {
     /// fuel one height may: it ran nothing. Making it again may succeed.
     #[error("the shard ran as many calls as it may at once")]
     Crowded,
+    /// The app is installed, and its setup has yet to end: it takes no call.
+    /// Making it again soon may succeed.
+    #[error("the app is not set up yet: try again soon")]
+    Starting,
+    /// The setup of an app that was to be installed failed, for this reason:
+    /// it wrote nothing, and the app is not installed.
+    #[error("the app's setup failed: {}", String::from_utf8_lossy(.0))]
+    Unstarted(Vec<u8>),
+    /// The shard keeps as many bytes of replies to the calls of one turn of
+    /// a daemon as it may, so it ran no other of that turn: a later turn
+    /// starts anew.
+    #[error("the calls of this turn of the daemon were replied too much")]
+    Overcalled,
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
     /// ([`GraphRefusal::Absent`]). Running it again fails the same way
@@ -630,6 +650,9 @@ impl Abort {
             }
             Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
+            Self::Starting => out.push(STARTING),
+            Self::Unstarted(reason) => put_told(out, UNSTARTED, reason)?,
+            Self::Overcalled => out.push(OVERCALLED),
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
                 why.encode(out);
@@ -644,10 +667,7 @@ impl Abort {
                 out.push(FAILED);
                 failure.encode(out)?;
             }
-            Self::Expiring(key) => {
-                out.push(EXPIRING);
-                put_bytes(out, key)?;
-            }
+            Self::Expiring(key) => put_told(out, EXPIRING, key)?,
             Self::Withheld => out.push(WITHHELD),
             Self::Unscripted => out.push(UNSCRIPTED),
             Self::Uninterpreted => out.push(UNINTERPRETED),
@@ -674,10 +694,7 @@ impl Abort {
                 out.push(UNHEARD);
                 out.extend_from_slice(&space.get().to_le_bytes());
             }
-            Self::Undeclared(key) => {
-                out.push(UNDECLARED);
-                put_bytes(out, key)?;
-            }
+            Self::Undeclared(key) => put_told(out, UNDECLARED, key)?,
             Self::Unreadable(unreadable) => {
                 out.push(UNREADABLE);
                 put_unreadable(out, *unreadable);
@@ -717,6 +734,9 @@ impl Abort {
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             CROWDED => Self::Crowded,
+            STARTING => Self::Starting,
+            UNSTARTED => Self::Unstarted(reader.bytes()?.to_vec()),
+            OVERCALLED => Self::Overcalled,
             UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
@@ -791,6 +811,12 @@ fn read_unreadable(reader: &mut Reader<'_>) -> Result<Unreadable, DecodeError> {
         },
         other => return Err(DecodeError::Tag(other)),
     })
+}
+
+/// Appends `tag`, then the key it is about, or the reason.
+fn put_told(out: &mut Vec<u8>, tag: u8, told: &[u8]) -> io::Result<()> {
+    out.push(tag);
+    put_bytes(out, told)
 }
 
 /// Appends `tag`, then the transaction it is about.
@@ -1120,6 +1146,9 @@ mod tests {
             Just(Abort::Full),
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
+            Just(Abort::Starting),
+            proptest::collection::vec(any::<u8>(), 0..9).prop_map(Abort::Unstarted),
+            Just(Abort::Overcalled),
             Just(Abort::Unrecalled),
             Just(Abort::Delivered),
             Just(Abort::Barred(Barred::Unallowed)),

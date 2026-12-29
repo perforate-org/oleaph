@@ -98,3 +98,36 @@ fn a_transaction_asks_for_numbers_of_sequences_that_it_made() {
         follow(&mut one, &script).await;
     });
 }
+
+//= docs/tables.md#numbers-and-uuids
+//# A rollback gives no number back and takes no `setval` back.
+#[test]
+fn a_transaction_that_is_undone_gives_no_number_back() {
+    over(62, async |server| {
+        let mut one = Client::of(server).await;
+        let script = [
+            ("CREATE SEQUENCE s", "CREATE SEQUENCE, idle"),
+            ("BEGIN", "BEGIN, within"),
+            (
+                "SELECT nextval('s') AS n",
+                "gives [n:20], (1), SELECT 1, within",
+            ),
+            ("ROLLBACK", "ROLLBACK, idle"),
+            (
+                "SELECT nextval('s') AS n",
+                "gives [n:20], (2), SELECT 1, idle",
+            ),
+            ("BEGIN", "BEGIN, within"),
+            (
+                "SELECT setval('s', 40) AS n",
+                "gives [n:20], (40), SELECT 1, within",
+            ),
+            ("ROLLBACK", "ROLLBACK, idle"),
+            (
+                "SELECT nextval('s') AS n",
+                "gives [n:20], (41), SELECT 1, idle",
+            ),
+        ];
+        follow(&mut one, &script).await;
+    });
+}

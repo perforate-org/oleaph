@@ -173,9 +173,9 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
-        out.extend_from_slice(&[0; 24]);
+        out.extend_from_slice(&[0; 32]);
     } else {
-        out.extend_from_slice(&[0; 48]);
+        out.extend_from_slice(&[0; 56]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
@@ -687,6 +687,16 @@ fn a_client_learns_the_shards_from_any_node() {
 }
 
 #[test]
+fn a_client_learns_the_shards_of_a_space_from_its_region() {
+    let nodes = Nodes::new(&[(1, Node::Leads)], registry(&halves()));
+    let client = client(nodes, &[1]);
+    assert_eq!(client.shards(), [Shard::first()], "the founding map");
+    let of = |space| client.refresh_of(space).now_or_never().unwrap();
+    assert_eq!(of(SpaceId::DEFAULT), halves(), "both halves");
+    assert_eq!(of(SpaceId::new(9)), [], "none of the others");
+}
+
+#[test]
 fn a_client_keeps_its_map_when_no_node_answers() {
     let nodes = Nodes::new(&[(1, Node::Down)], registry(&halves()));
     let client = client(nodes, &[1]);
@@ -902,6 +912,23 @@ fn a_call_no_leader_answers_gives_up() {
     let tries = u32::try_from(ROUTE_TRIES).unwrap();
     assert_eq!(*client.time.pauses.lock(), tries, "every try");
     assert_eq!(client.reach.calls().len(), ROUTE_TRIES, "every try asked");
+}
+
+#[test]
+fn nodes_that_do_not_answer_are_not_waited_for_each_round() {
+    let nodes = Nodes::new(
+        &[
+            (1, Node::Down),
+            (2, Node::Loses),
+            (3, Node::Follows(None)),
+            (4, Node::Follows(None)),
+        ],
+        registry(&[Shard::first()]),
+    );
+    let client = client(nodes, &[1, 2, 3, 4]);
+    assert_eq!(begin(&client, ShardId::FIRST), None, "nobody leads");
+    let calls = client.reach.calls();
+    assert!(calls.starts_with(&[1, 2, 3, 4, 3, 4, 1]), "{calls:?}");
 }
 
 #[test]
@@ -1124,6 +1151,9 @@ fn a_follower_takes_the_listing_of_the_first_member_that_gives_one_it_would_take
     assert_eq!(refused, None, "none the shard would take");
 }
 
+//= docs/apps.md#byzantine-fault-tolerant-spaces
+//# it is answered once `f + 1` members give the same answer at the same
+//# version
 #[cfg(feature = "bft")]
 #[test]
 fn a_committee_s_read_holds_once_f_plus_one_agree() {
@@ -1352,6 +1382,9 @@ fn a_member_whose_answer_was_lost_is_asked_a_few_times_more() {
     );
 }
 
+//= docs/apps.md#byzantine-fault-tolerant-spaces
+//# it is answered once `f + 1` members give the same answer at the same
+//# version
 #[cfg(feature = "bft")]
 #[test]
 fn a_committee_that_does_not_agree_is_not_believed() {

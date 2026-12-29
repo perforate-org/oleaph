@@ -42,6 +42,8 @@ fn free() -> String {
     socket.local_addr().unwrap().to_string()
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-cft-space
+//# The leader picks a code by the number of such nodes
 #[test]
 fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     let root = tempfile::tempdir().unwrap();
@@ -83,15 +85,12 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     let dirs: Vec<PathBuf> = std::iter::once(first_dir)
         .chain((2..=6).map(node))
         .collect();
-    let mut kept = None;
-    let is_spread = first.rounds_until("follow", |_| {
-        kept = spread(&dirs);
-        kept.is_some()
-    });
+    let is_spread = first.rounds_until("follow", |_| spread(&dirs).is_some());
     assert!(is_spread, "a piece each");
-    // A put that takes long hands the replicas the whole too, and those that
-    // mended before it look again in an hour, or as they start.
-    for (id, count) in (1..).zip(kept.into_iter().flatten()) {
+    // The replicas have the whole too when the put did not know the keepers
+    // yet, or took long. Those that found nothing to do before look again in
+    // an hour, or as they start.
+    for (id, count) in (1..).zip(spread(&dirs).into_iter().flatten()) {
         match id {
             _ if count == 1 => {}
             1 => {
@@ -104,10 +103,13 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
             }
         }
     }
+    // Once is enough: one that could not reach all the others, as they start
+    // too, looks again in 10 seconds.
     let is_alone = first.rounds_until("follow", |_| {
         spread(&dirs).is_some_and(|counts| counts.iter().all(|count| *count == 1))
     });
-    assert!(is_alone, "and no more: {:?}", spread(&dirs));
+    let kept: Vec<Vec<PathBuf>> = dirs.iter().map(|dir| files(&dir.join("chunks"))).collect();
+    assert!(is_alone, "and no more: {kept:?}");
 
     // Whichever of them the archive has it from makes it whole.
     let is_archived = first.rounds_until("archive", |_| {
@@ -126,7 +128,7 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     let got = s3(&addr, ("GET", "/notes/long.typ"), SECRET, "");
     assert!(
         got.starts_with("HTTP/1.1 200 ") && got.ends_with(&long),
-        "{got:.200}"
+        "{got:.600}"
     );
     for console in others.into_iter().chain([first]) {
         assert!(console.quit().is_empty(), "nothing more");
@@ -142,6 +144,9 @@ fn parts(dir: &Path) -> Vec<String> {
     names.map(|name| part(name.to_str().unwrap())).collect()
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-bft-space
+//# Each member then cuts its own piece, and deletes the whole chunk once all
+//# members have theirs.
 #[test]
 fn the_members_of_a_committee_keep_a_piece_each_of_a_large_object() {
     let root = tempfile::tempdir().unwrap();

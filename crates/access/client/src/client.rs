@@ -15,8 +15,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
-#[cfg(feature = "bft")]
-use oleaph_crypto::Principal;
 use oleaph_graph::Vgp;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Space, SpaceName};
@@ -39,7 +37,7 @@ use self::hand::{Absent, Budget, Hearing, Keepers, Usual, Write, hand_on, settle
 #[cfg(feature = "bft")]
 use self::signs::{Signs, proposed};
 #[cfg(feature = "bft")]
-use self::tenant::{Home, Homes, Lodging};
+use self::tenant::{Home, Homes};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
@@ -48,6 +46,7 @@ use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
 use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
+use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
@@ -56,11 +55,12 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Addressee, Certified, Credits, Listed, Onward, Succession, Tenancy, Tenant, Vouched, Vouchers,
-    dag::Weight,
+    Addressee, Certified, Listed, Onward, Succession, Vouched, Vouchers, dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
+#[cfg(feature = "bft")]
+use oleaph_meta::tenants::Naming;
 #[cfg(feature = "bft")]
 use oleaph_storage::{MessageId, Window};
 
@@ -84,7 +84,7 @@ mod signs;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
-pub use self::tenant::{Unopened, Unresolved};
+pub use self::tenant::{Lodging, Unopened, Unresolved};
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -160,7 +160,7 @@ pub struct Client<R, T> {
     global: Option<ShardId>,
     /// The directory of the spaces that share shards, if any.
     #[cfg(feature = "bft")]
-    directory: Option<ShardId>,
+    directory: Option<(ShardId, Naming)>,
 }
 
 /// What a client knows of the cluster.
@@ -233,25 +233,19 @@ impl Known {
         !self.vouched.contains(&space) && named.is_none_or(|id| !self.vouched.contains(&id))
     }
 
-    /// The `attempt`th node to try for `shard`: the one that answered for
-    /// it last, or else `first`, if it may be asked, then each of its
-    /// [keepers](Known::keepers) in turn.
+    /// The node to try next for `shard`: of its [keepers](Known::keepers),
+    /// the one whose turn it is, which is at first the one that answered
+    /// for it last, or else `first`.
     fn guess(
         &self,
         shard: ShardId,
-        attempt: usize,
+        turns: &Turns,
         first: Option<NodeId>,
     ) -> Option<(NodeId, Peer)> {
         let peers = self.keepers(shard)?;
         let last = self.leaders.get(&shard).copied();
-        let last = last.or_else(|| first.filter(|id| peers.contains_key(id)));
-        let (id, peer) = if let Some(id) = last.as_ref().filter(|_| attempt == 0) {
-            (id, peers.get(id)?)
-        } else {
-            let turn = attempt.checked_rem(peers.len())?;
-            peers.iter().nth(turn)?
-        };
-        Some((*id, peer.clone()))
+        let id = turns.next(peers.keys().copied(), last.or(first))?;
+        Some((id, peers.get(&id)?.clone()))
     }
 
     /// Forgets that `id` answered for `shard` last, as it did not answer
@@ -618,18 +612,15 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 
     /// The client, finding by name the spaces that share shards in
-    /// `directory`, which stands as `standing` says: as its charter has it,
-    /// or further on. It reads and writes those on the shards it is told of
-    /// by [`Client::sharing`].
-    ///
-    /// Anyone may open a space there under a name none goes by there. A
-    /// name the client was given a charter of, or finds in the global meta
-    /// shard, is what those say; the directory goes before a region meta.
+    /// `directory`, which calls them and stands as its charter says, or stands
+    /// further on. A name the client was given a charter of, or finds in the
+    /// global meta shard, is what those say; the directory goes before a region
+    /// meta.
     #[cfg(feature = "bft")]
     #[must_use]
-    pub fn listing(mut self, directory: ShardId, standing: Standing) -> Self {
+    pub fn listing(mut self, directory: (ShardId, Naming), standing: Standing) -> Self {
         self.directory = Some(directory);
-        self.sharing(directory, standing)
+        self.sharing(directory.0, standing)
     }
 
     /// The client, believing the committee of `shard`, which many spaces
@@ -642,122 +633,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         self
     }
 
-    /// Opens a space named `name` that shares a shard with others, as
-    /// this client's signer's, and has its shard hold it: its id here, which
-    /// may be read and written at once. One this signer opened before under
-    /// the name is told as if it were new.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; after [`Unopened::Pending`] or [`Unopened::Unanswered`]
-    /// it may be open still, and asking again tells.
+    /// What finds, opens, moves and erases the spaces that share shards, in the
+    /// directory this client was given.
     #[cfg(feature = "bft")]
-    pub async fn open(&self, name: &SpaceName) -> Result<SpaceId, Unopened> {
-        Lodging::new(self).open(name).await
-    }
-
-    /// Opens a space named `name` that shares a shard with others for
-    /// `owner`, whose it then is, and has its shard hold it. One that `owner`
-    /// has under the name is told as if it were new.
-    ///
-    /// # Errors
-    ///
-    /// As [`open`](Client::open).
-    #[cfg(feature = "bft")]
-    pub async fn open_for(&self, name: &SpaceName, owner: Principal) -> Result<(), Unopened> {
-        Lodging::new(self).open_for(name, owner).await
-    }
-
-    /// Erases the space named `name`, which this client's signer opened,
-    /// and all it holds, for good. Its shard does so a little later, and the
-    /// name is free again after.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`].
-    #[cfg(feature = "bft")]
-    pub async fn erase(&self, name: &SpaceName) -> Result<(), Unopened> {
-        Lodging::new(self).erase(name).await
-    }
-
-    /// Moves the space named `name` to the shard `to`, which others
-    /// share, as this client's signer, a steward of the directory. It holds
-    /// the space there once this returns.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; asked again, it goes on where it stopped.
-    #[cfg(feature = "bft")]
-    pub async fn rehouse(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
-        Lodging::new(self).rehouse(name, to).await
-    }
-
-    /// Has the shard `to` hold the space named `name` alone from now on,
-    /// as this client's signer, a steward of the directory: a shard that
-    /// holds no other. It holds the space, with all it held elsewhere,
-    /// once this returns.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; asked again, it goes on where it stopped.
-    #[cfg(feature = "bft")]
-    pub async fn reserve(&self, name: &SpaceName, to: ShardId) -> Result<(), Unopened> {
-        Lodging::new(self).reserve(name, to).await
-    }
-
-    /// Has the directory ask the committee of the shard `beside` to found the
-    /// shard `new` on its nodes, for the space named `name` alone, as this
-    /// client's signer, a steward of the directory. The space moves there
-    /// once the nodes, whose operators have to let them, founded it, which this
-    /// does not wait for.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`].
-    #[cfg(feature = "bft")]
-    pub async fn found_for(
-        &self,
-        name: &SpaceName,
-        (new, beside): (ShardId, ShardId),
-    ) -> Result<(), Unopened> {
-        Lodging::new(self).found_for(name, (new, beside)).await
-    }
-
-    /// Brings `tenant`, which `directory` is moving, to where it goes, with
-    /// all it holds, whoever asked for the move. The shard there holds it once
-    /// this returns; one that moves nowhere stays.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; asked again, it goes on where it stopped.
-    #[cfg(feature = "bft")]
-    pub async fn convey(&self, directory: ShardId, tenant: Tenant) -> Result<(), Unopened> {
-        let lodging = Lodging::new(self);
-        lodging.convey(directory, tenant, None).await
-    }
-
-    /// Tells the shard of the space named `name`, whose spaces pay
-    /// this client's signer, that `paid` was paid for it in all since it was
-    /// opened. Telling it the same again changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`]; asked again, it goes on where it stopped.
-    #[cfg(feature = "bft")]
-    pub async fn pay(&self, name: &SpaceName, paid: Credits) -> Result<(), Unopened> {
-        Lodging::new(self).pay(name, paid).await
-    }
-
-    /// What the shard of the space named `name`, which others share,
-    /// keeps of it: what it used, what it holds and what was paid for it. And
-    /// which shard that is.
-    ///
-    /// # Errors
-    ///
-    /// [`Unopened`].
-    #[cfg(feature = "bft")]
-    pub async fn tenancy(&self, name: &SpaceName) -> Result<(ShardId, Tenancy), Unopened> {
-        Lodging::new(self).tenancy(name).await
+    #[must_use]
+    pub const fn lodging(&self) -> Lodging<'_, Self> {
+        Lodging::new(self)
     }
 
     /// The client, routing the Byzantine fault tolerant space
@@ -882,7 +763,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 return self.take_up(name, found).await;
             }
         }
-        Lodging::new(self).lodged(name).await.ok()?
+        self.lodging().lodged(name).await.ok()?
     }
 
     /// The space named `name`, by what this client believes most: the
@@ -912,7 +793,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 return taken.ok_or(Unresolved::Unnamed);
             }
         }
-        if let Some(id) = Lodging::new(self).lodged(name).await? {
+        if let Some(id) = self.lodging().lodged(name).await? {
             return Ok(id);
         }
         if known.is_none() {
@@ -957,18 +838,18 @@ impl<R: Reach, T: Time> Client<R, T> {
         }
     }
 
-    /// Finds the Byzantine fault tolerant space of `held`, a shard
+    /// Finds the Byzantine fault tolerant space `space`, of a shard
     /// that no longer holds what this client asked of it, again by the
     /// name this client found it by, so that it routes by the shards that
     /// keep it now; whether it found it again.
     #[cfg(feature = "bft")]
-    async fn found_again(&self, held: &Shard) -> bool {
+    async fn found_again(&self, space: SpaceId) -> bool {
         let name = self
             .known
             .lock()
             .spaces
             .iter()
-            .find(|(_, known)| known.id() == held.space() && known.assurance() == Assurance::Bft)
+            .find(|(_, known)| known.id() == space && known.assurance() == Assurance::Bft)
             .map(|(name, _)| name.clone());
         match name {
             Some(name) => self.learn_named(&name).await.is_some(),
@@ -1273,15 +1154,16 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// named that this client cannot reach is passed over.
     async fn route(&self, shard: ShardId, request: &Request) -> Option<Reply> {
         let mut named = None;
-        for attempt in 0..ROUTE_TRIES {
+        let mut turns = Turns::default();
+        for _ in 0..ROUTE_TRIES {
             let target = named
                 .take()
                 .and_then(|id| self.keeper(shard, id))
-                .or_else(|| self.known.lock().guess(shard, attempt, self.beside));
+                .or_else(|| self.known.lock().guess(shard, &turns, self.beside));
             if let Some((id, peer)) = target {
                 match self.ask(shard, id, &peer, request).await {
                     Ok(reply) => return Some(reply),
-                    Err(leader) => named = leader,
+                    Err(passed) => named = turns.pass(id, passed),
                 }
             }
             if named.is_none() {
@@ -1617,7 +1499,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.provers.lock().saw(shard, &reply);
         #[cfg(feature = "bft")]
         if let Reply::Misrouted(held) = &reply
-            && self.found_again(held).await
+            && self.found_again(held.space()).await
         {
             return Some(reply);
         }
@@ -1708,7 +1590,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 
     /// Makes `request` on `id`, reached at `peer`: its answer for `shard`,
-    /// or the leader it named instead, if any. A request that may have
+    /// or why the next node is to be asked instead. A request that may have
     /// been carried out is not made again unless that does no harm: its
     /// answer is then [`Reply::Discarded`].
     async fn ask(
@@ -1717,7 +1599,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         id: NodeId,
         peer: &Peer,
         request: &Request,
-    ) -> Result<Reply, Option<NodeId>> {
+    ) -> Result<Reply, Passed> {
         let once = matches!(request, Request::Shard(_, call) if !call.is_repeatable());
         let reply = match self.reach.reach(id, peer, request).await {
             Ok(reply) => reply,
@@ -1726,14 +1608,14 @@ impl<R: Reach, T: Time> Client<R, T> {
                 if once && error.kind() != io::ErrorKind::NotConnected {
                     return Ok(Reply::Discarded(None));
                 }
-                return Err(None);
+                return Err(Passed::Over);
             }
         };
         if once && matches!(reply, Reply::Discarded(_)) {
             return Ok(reply);
         }
         if let Some(leader) = reply.redirect() {
-            return Err(leader);
+            return Err(Passed::On(leader));
         }
         let _previous: Option<NodeId> = self.known.lock().leaders.insert(shard, id);
         Ok(reply)
@@ -1823,6 +1705,19 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.shards()
     }
 
+    async fn refresh_of(&self, space: SpaceId) -> Vec<Shard> {
+        #[cfg(feature = "bft")]
+        let found = self.found_again(space).await;
+        #[cfg(not(feature = "bft"))]
+        let found = false;
+        if !found {
+            let _learned: bool = self.learn().await;
+        }
+        let mut shards = self.shards();
+        shards.retain(|shard| shard.space() == space);
+        shards
+    }
+
     /// A reply that the shard does not hold the key makes the client
     /// learn the shards afresh. A read of a Byzantine fault tolerant shard
     /// is the reply its committee agrees on, and a write to one is told
@@ -1842,7 +1737,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             // Its state would weigh on every call, of any shard.
             let ask = |asked| self.call_held(home.shard(), asked);
             let own = self.mapped(shard)?;
-            return Box::pin(Lodging::new(self).call((own, home), call, ask)).await;
+            return Box::pin(self.lodging().call((own, home), call, ask)).await;
         }
         self.call_held(shard, call).await
     }

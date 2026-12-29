@@ -47,6 +47,10 @@ pub enum Error {
         /// The shard as it is.
         shard: Box<Shard>,
     },
+    /// The replica holds as many commands that are yet to run as it has room
+    /// for: it took this one in no more than one it never heard of.
+    #[error("the node has no room for more writes that wait: try again soon")]
+    Busy,
     /// The protocol failed otherwise: the replica stopped, or its storage
     /// failed.
     #[error(transparent)]
@@ -65,17 +69,18 @@ impl Error {
             Self::NotLeader { leader } | Self::Discarded { leader } | Self::Lost { leader } => {
                 Some(*leader)
             }
-            Self::Storage(_) | Self::Misrouted { .. } | Self::Failed(_) => None,
+            Self::Storage(_) | Self::Misrouted { .. } | Self::Busy | Self::Failed(_) => None,
         }
     }
 
     /// Whether the write surely did not take effect and running it again
-    /// may succeed: it aborted, or a leader change lost it.
+    /// may succeed: it aborted, a leader change lost it, or
+    /// there was no room for it.
     #[must_use]
     pub const fn may_run_again(&self) -> bool {
         matches!(
             self,
-            Self::Storage(oleaph_storage::Error::Aborted(_)) | Self::Lost { .. }
+            Self::Storage(oleaph_storage::Error::Aborted(_)) | Self::Lost { .. } | Self::Busy
         )
     }
 }
