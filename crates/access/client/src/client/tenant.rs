@@ -1163,19 +1163,14 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let mut pauses = pauses();
         let mut at = None;
         let mut gave = false;
-        let mut furnished = false;
         for _ in 0..MOST_STEPS {
+            let before = at;
             at = match self.resides(taker, tenant, at).await {
                 Ok(Some(Residence::Here { .. })) => return Ok(()),
                 Ok(Some(Residence::Awaited(awaited))) => {
                     gave = gave || self.let_go(tenant, [giver, taker], &awaited).await?;
-                    // Its owner may install another while it moves.
-                    furnished = furnished || furnish(self.client, tenant, [giver, taker]).await;
-                    let chunk = awaited.chunk(tenant).ok_or(Unopened::Refused)?;
-                    let held = self.proof(giver, chunk).await;
-                    let landed = self.show(taker, tenant.landing(), held).await;
-                    furnished = furnished && landed.is_some();
-                    landed
+                    self.next_chunk(tenant, [giver, taker], (&awaited, before))
+                        .await?
                 }
                 // Kept from its owner too, a guest, until some of it came.
                 Err(why) if why != Unopened::Taken => return Err(why),
@@ -1186,6 +1181,23 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             }
         }
         Err(Unopened::Pending)
+    }
+
+    /// Brings `taker` the next chunk of `tenant` that it awaits, and the parts
+    /// of the space's apps first where the one before did not land.
+    async fn next_chunk(
+        &self,
+        tenant: Tenant,
+        [giver, taker]: [ShardId; 2],
+        (awaited, before): (&Awaited, Option<Version>),
+    ) -> Result<Option<Version>, Unopened> {
+        if before.is_none() {
+            // Its owner may install another app while it moves.
+            furnish(self.client, tenant, [giver, taker]).await;
+        }
+        let chunk = awaited.chunk(tenant).ok_or(Unopened::Refused)?;
+        let held = self.proof(giver, chunk).await;
+        Ok(self.show(taker, tenant.landing(), held).await)
     }
 
     /// Has `giver` let `tenant` go, if `taker` has nearly all of it, as

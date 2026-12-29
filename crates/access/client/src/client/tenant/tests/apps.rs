@@ -265,6 +265,29 @@ fn a_space_takes_its_apps_along_as_it_moves() {
 }
 
 #[test]
+fn an_app_installed_while_its_space_moves_goes_along() {
+    let town = Town::new();
+    shares(&town, WEST);
+    let ann = guest(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    installs(&ann, shop, b"counts").unwrap();
+    let _added = adds(&ann, shop, "1").unwrap();
+    // After the part of the first version, and the first keys.
+    *town.meanwhile.lock() = Some((2, |same| {
+        let owner = guest(same, 1);
+        let moving = ready(owner.resolve(&name("shop"))).unwrap();
+        installs(&owner, moving, b"recounts").unwrap();
+    }));
+    let moved = ready(steward(&town).lodging().rehouse(&name("shop"), WEST));
+    assert_eq!(moved, Ok(()));
+    assert!(town.meanwhile.lock().is_none(), "it was installed");
+    let _more = adds(&ann, shop, "2").unwrap();
+    assert_eq!(tells(&ann, shop), Ok(counted("12")));
+    let kept = ready(Controller::new(&ann).versions(shop, &counter())).unwrap();
+    assert_eq!(kept.live(), Digest::component(b"recounts"));
+}
+
+#[test]
 fn a_member_tells_of_no_app_of_a_space_that_is_not_there() {
     let town = Town::new();
     let ann = client(&town, 1);
