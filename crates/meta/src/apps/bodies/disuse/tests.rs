@@ -10,6 +10,7 @@ use oleaph_storage::{
 use super::{Archived, IMAGES, LEFT, Left, is_any_left, restarted};
 use crate::alone::Alone;
 use crate::apps::bodies::{Module, carried, module};
+use crate::apps::data::know;
 use crate::nodes::image::ImageReport;
 use crate::space::SpaceName;
 use crate::{
@@ -38,6 +39,17 @@ impl Records {
         let app = app.parse().unwrap();
         let body = body.to_vec();
         self.install("default", &Install::App { app, body });
+    }
+
+    /// The body knows the formats 1 and 2 of the data of its app.
+    fn knows_formats(&self, body: &[u8]) {
+        let mut txn = self.0.begin().now_or_never().unwrap().unwrap();
+        know(
+            &mut txn,
+            Digest::component(body),
+            &"map 75 1 2\nsettled 1\n".parse().unwrap(),
+        );
+        let _at = txn.commit().now_or_never().unwrap().unwrap();
     }
 
     /// The shop is set up, whose first install had this `number`.
@@ -112,15 +124,17 @@ fn a_body_goes_once_every_member_is_past_it() {
     let whole = Shard::first();
     let (among, membership) = (&[1, 2][..], 7);
     records.runs("shop", b"one");
+    records.knows_formats(b"one");
     records.removes("shop");
     assert_eq!(records.discards(), 0, "no node said anything");
+    assert_eq!(records.count(b"formats/"), 1);
     for (says, gone) in [((1, 2), 0), ((2, 1), 0), ((2, 2), 1)] {
         assert!(records.has(b"one"), "before {says:?}");
         records.hears(says, &whole, (among, membership));
         assert_eq!(records.discards(), gone, "{says:?}");
     }
     assert!(!records.has(b"one"));
-    for prefix in [LEFT, b"module/", b"part/"] {
+    for prefix in [LEFT, b"module/", b"part/", b"formats/"] {
         assert_eq!(records.count(prefix), 0, "{prefix:?}");
     }
     assert_eq!(records.discards(), 0, "nothing left");

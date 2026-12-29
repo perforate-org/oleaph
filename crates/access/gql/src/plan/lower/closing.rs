@@ -58,14 +58,19 @@ fn wanted(slot: Slot, steps: &[Step]) -> Vec<Closing> {
 fn between(hop: &Hop, slot: Slot) -> Option<Closing> {
     let Hop {
         from,
-        to: Landing::Meet(to),
+        to,
         taken: Taken::Of(label),
         reach: Reach::One,
         along,
+        toward,
         ..
     } = *hop
     else {
         return None;
+    };
+    let to = match to {
+        Landing::Meet(to) => to,
+        Landing::Fill(_) => toward?,
     };
     let (with, along) = match (from == slot, to == slot) {
         (true, false) => (to, along.back()),
@@ -97,6 +102,7 @@ mod tests {
             taken: Taken::Of(LABEL),
             reach: Reach::One,
             closing: Vec::new(),
+            toward: None,
         }
     }
 

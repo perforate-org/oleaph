@@ -34,6 +34,7 @@
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_data::Format;
 use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
@@ -111,6 +112,8 @@ const OVERCALLED: u8 = 37;
 const STARTING: u8 = 38;
 /// The tag of [`Abort::Unstarted`].
 const UNSTARTED: u8 = 39;
+/// The tag of [`Abort::Outdated`].
+const OUTDATED: u8 = 40;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -545,6 +548,10 @@ pub enum Abort {
     /// it wrote nothing, and the app is not installed.
     #[error("the app's setup failed: {}", String::from_utf8_lossy(.0))]
     Unstarted(Vec<u8>),
+    /// The version of an app does not read all that the app keeps on this
+    /// shard, which writes this format: the values there may be in others yet.
+    #[error("the version does not read all of the app's data: it is being written in format {0}")]
+    Outdated(Format),
     /// The shard keeps as many bytes of replies to the calls of one turn of
     /// a daemon as it may, so it ran no other of that turn: a later turn
     /// starts anew.
@@ -652,6 +659,10 @@ impl Abort {
             Self::Crowded => out.push(CROWDED),
             Self::Starting => out.push(STARTING),
             Self::Unstarted(reason) => put_told(out, UNSTARTED, reason)?,
+            Self::Outdated(format) => {
+                out.push(OUTDATED);
+                out.extend_from_slice(&format.get().to_le_bytes());
+            }
             Self::Overcalled => out.push(OVERCALLED),
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
@@ -736,6 +747,7 @@ impl Abort {
             CROWDED => Self::Crowded,
             STARTING => Self::Starting,
             UNSTARTED => Self::Unstarted(reader.bytes()?.to_vec()),
+            OUTDATED => Self::Outdated(Format::new(reader.read()?)),
             OVERCALLED => Self::Overcalled,
             UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
@@ -1063,6 +1075,7 @@ impl Unhanded {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
+    use oleaph_data::Format;
     use proptest::prelude::*;
 
     use super::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
@@ -1148,6 +1161,7 @@ mod tests {
             Just(Abort::Crowded),
             Just(Abort::Starting),
             proptest::collection::vec(any::<u8>(), 0..9).prop_map(Abort::Unstarted),
+            any::<u32>().prop_map(|number| Abort::Outdated(Format::new(number))),
             Just(Abort::Overcalled),
             Just(Abort::Unrecalled),
             Just(Abort::Delivered),

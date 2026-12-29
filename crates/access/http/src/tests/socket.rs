@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use futures_util::{SinkExt as _, StreamExt as _};
+use hyper::Request;
+use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Incoming, Interpreted, Response};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -12,6 +14,8 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::{Echo, Entrance, serve};
+use crate::asked::Visit;
+use crate::socket::Opening;
 use crate::{CONNECTION_ID, Channels, Keeping, Relay, serve_with};
 
 /// The app of `games` whose handler speaks WebSocket events.
@@ -371,6 +375,27 @@ async fn what_a_handler_publishes_reaches_each_connection_that_listens() {
         Some(Ok(Message::Close(_))) | None => {}
         other => panic!("bob heard {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn a_connection_listens_before_its_client_knows_that_it_is_open() {
+    let request = Request::get("/games/chat/room")
+        .header("upgrade", "websocket")
+        .header("connection", "upgrade")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-version", "13")
+        .header("x-grip", "yes")
+        .body(())
+        .unwrap();
+    let visit = Visit::of(request.uri()).unwrap();
+    let asked = (request.method(), request.uri(), request.headers());
+    let upgrade = hyper::upgrade::on(Request::new(()));
+    let link = (upgrade, oleaph_edge::Asker::of(request.extensions()));
+    let opening = Opening::of(asked, (SpaceId::new(1), &visit), link).unwrap();
+    let channels = Arc::new(Channels::default());
+    let answer = opening.open(Arc::new(Echo::default()), &channels).await;
+    assert_eq!(answer.status(), 101);
+    assert_eq!(channels.listened(), 1, "before its own task ran");
 }
 
 #[tokio::test]

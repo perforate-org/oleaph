@@ -97,12 +97,12 @@ fn pass(token: &str) -> Pass {
     Pass::new(vouched.unwrap().fingerprint())
 }
 
-fn brings(token: &str, ask: Ask, body: &[u8]) -> Delivery {
+fn brings(token: &str, ask: &Ask, body: &[u8]) -> Delivery {
     let manifest = Manifest::of(body).0;
     Delivery::Token(Box::new(Commission::new(
         token.to_owned(),
         None,
-        ask,
+        ask.clone(),
         manifest,
     )))
 }
@@ -205,7 +205,7 @@ impl Desk {
         let ask = ask(CI, asked, body);
         let token = token(id, &ask, seconds(self.now));
         let pass = pass(&token);
-        assert_eq!(self.brings(&brings(&token, ask, body)), Settled::Delivered);
+        assert_eq!(self.brings(&brings(&token, &ask, body)), Settled::Delivered);
         for part in Manifest::of(body).1 {
             let part = Delivery::Part(pass, Packed::plain(part));
             assert_eq!(self.brings(&part), Settled::Delivered);
@@ -256,7 +256,7 @@ fn a_job_puts_a_candidate_that_a_controller_makes_live() {
     let pass = pass(&token);
     assert_eq!(desk.ledger.apps().lacked_for(pass), None);
     assert_eq!(
-        desk.brings(&brings(&token, ask, b"two")),
+        desk.brings(&brings(&token, &ask, b"two")),
         Settled::Delivered
     );
     let two = Digest::component(b"two");
@@ -319,7 +319,7 @@ fn a_key_counts_once_a_quorum_saw_it_lately() {
         std::slice::from_ref(&github)
     );
     let ask = ask(CI, (Right::Candidate, 1), b"two");
-    let commission = brings(&token("a", &ask, START), ask, b"two");
+    let commission = brings(&token("a", &ask, START), &ask, b"two");
     let mut false_one = modulus();
     *false_one.last_mut().unwrap() ^= 2;
     for (member, modulus) in [(1, modulus()), (2, modulus()), (3, false_one)] {
@@ -347,12 +347,12 @@ fn a_key_counts_once_a_quorum_saw_it_lately() {
     assert!(last(&desk, 1).is_some());
     let asked = self::ask(CI, (Right::Candidate, 1), b"three");
     let at = seconds(desk.now);
-    let second = brings(&token("b", &asked, at), asked, b"three");
+    let second = brings(&token("b", &asked, at), &asked, b"three");
     for member in [1, 2] {
         assert_eq!(desk.sees(member, "k", modulus()), Settled::Seen);
     }
     assert_eq!(desk.brings(&second), Settled::Delivered);
-    let third = brings(&token("c", &asked, at), asked, b"three");
+    let third = brings(&token("c", &asked, at), &asked, b"three");
     desk.now = late;
     refused(&desk.brings(&third), "too few");
     assert_eq!(last(&desk, 4), None);
@@ -435,21 +435,24 @@ fn a_token_is_for_what_it_says_and_once() {
     let signed = token("a", &asked, START);
     let mut fails = |delivery: &Delivery, word| refused(&desk.brings(delivery), word);
     let other = ask(CI, (Right::Candidate, 1), b"other");
-    fails(&brings(&signed, other, b"other"), "something else");
-    fails(&brings(&signed, asked, b"other"), "something else");
+    fails(&brings(&signed, &other, b"other"), "something else");
+    fails(&brings(&signed, &asked, b"other"), "something else");
     let later = ask(CI, (Right::Candidate, 2), b"two");
-    fails(&brings(&signed, later, b"two"), "something else");
+    fails(&brings(&signed, &later, b"two"), "something else");
     let stranger = ask(BOX, (Right::Candidate, 1), b"two");
-    fails(&brings(&signed, stranger, b"two"), "no such publisher");
+    fails(&brings(&signed, &stranger, b"two"), "no such publisher");
     let live = ask(CI, (Right::Live, 1), b"two");
-    fails(&brings(&token("a", &live, START), live, b"two"), "no right");
+    fails(
+        &brings(&token("a", &live, START), &live, b"two"),
+        "no right",
+    );
     let pull = ask(CI, (Right::PullRequest(7), 1), b"two");
-    fails(&brings(&token("a", &pull, START), pull, b"two"), "yet");
-    fails(&brings("a.b", asked, b"two"), "");
+    fails(&brings(&token("a", &pull, START), &pull, b"two"), "yet");
+    fails(&brings("a.b", &asked, b"two"), "");
     for at in [START - HOLDS, START + 1] {
-        fails(&brings(&token("a", &asked, at), asked, b"two"), "hold now");
+        fails(&brings(&token("a", &asked, at), &asked, b"two"), "hold now");
     }
-    let good = brings(&signed, asked, b"two");
+    let good = brings(&signed, &asked, b"two");
     assert_eq!(desk.brings(&good), Settled::Delivered);
     refused(&desk.brings(&good), "before");
     let until = Time::new((START + HOLDS) * SECOND);
@@ -470,7 +473,7 @@ fn only_so_many_versions_are_on_their_way() {
     let asked = ask(CI, (Right::Candidate, 1), b"two");
     let mut bring = |id: usize| {
         let signed = token(&id.to_string(), &asked, seconds(desk.now));
-        desk.brings(&brings(&signed, asked, b"two"))
+        desk.brings(&brings(&signed, &asked, b"two"))
     };
     for id in 0..MOST_PASSES {
         assert_eq!(bring(id), Settled::Delivered);
@@ -621,7 +624,7 @@ fn an_app_that_goes_takes_its_publishers() {
     let ask = ask(BOX, (Right::Candidate, 0), b"two");
     let token = token("b", &ask, START);
     let early = self::pass(&token);
-    let _taken = desk.brings(&brings(&token, ask, b"two"));
+    let _taken = desk.brings(&brings(&token, &ask, b"two"));
     let _part = desk.brings(&Delivery::Part(early, Packed::plain(b"two")));
     refused(&desk.brings(&Delivery::Version(early)), "live version");
 }
@@ -671,7 +674,8 @@ fn deliveries_read_back() {
     let public = ResistantKey::new(key(4).verifying_key()).unwrap();
     let manifest = Manifest::of(b"two").0;
     let asked = ask(CI, (Right::PullRequest(7), 3), b"two");
-    let commission = |key| Commission::new("a.b.c".to_owned(), key, asked, manifest.clone());
+    let commission =
+        |key| Commission::new("a.b.c".to_owned(), key, asked.clone(), manifest.clone());
     let pass = Pass::new([9; 32]);
     for delivery in [
         Delivery::Token(Box::new(commission(None))),

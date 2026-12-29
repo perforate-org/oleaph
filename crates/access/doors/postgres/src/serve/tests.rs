@@ -949,7 +949,14 @@ fn what_takes_too_long_is_stopped_by_another_connection() {
     over(11, async |server| {
         let mut client = Client::of(server).await;
         fill(&mut client).await;
-        client.send(Asks::default().query("SELECT k FROM t")).await;
+        assert_eq!(
+            client.sql("CREATE SEQUENCE s").await,
+            "CREATE SEQUENCE, idle"
+        );
+        // It waits for the replicas to keep the number, so it still runs when
+        // it is stopped.
+        let long = Asks::default().query("SELECT nextval('s')");
+        client.send(long).await;
         let mut other = Client::dialed(server);
         other.cancel(client.key()).await;
         assert_eq!(client.until(b'Z').await, "error 57014, idle");

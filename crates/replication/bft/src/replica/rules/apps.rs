@@ -404,7 +404,11 @@ impl Apps {
     /// Drops the bodies of no version of an app that `kv` keeps, and counts
     /// the changes of their live versions.
     pub(crate) fn installed(&mut self, kv: &FieldedState) {
-        let versions: Vec<_> = kv.apps().flat_map(|(_, kept)| kept.all()).collect();
+        let versions: Vec<_> = kv
+            .apps()
+            .flat_map(|(_, kept)| kept.roles())
+            .map(|(_, digest)| digest)
+            .collect();
         self.bodies.clear_but(&versions);
         self.publishing.installed(kv);
     }

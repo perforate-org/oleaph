@@ -65,7 +65,9 @@ impl Settings {
             | Install::Dismissal(_)
             | Install::Approval { .. }
             | Install::Trial { .. }
-            | Install::Switch { .. } => {}
+            | Install::Switch { .. }
+            | Install::Rewriting(_)
+            | Install::Format { .. } => {}
         }
     }
 

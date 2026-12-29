@@ -1,5 +1,6 @@
-//! The versions of an app a space keeps: the one it runs, those it ran
-//! before, and those it is only tried with.
+//! The versions of an app a space keeps: the one it runs, one that some
+//! people get before everybody does, those it ran before, and those it is only
+//! tried with.
 //!
 //! A version kept beside the one that runs is shown at an address of its
 //! own, where it reads the app's keys and writes none, and becomes the one
@@ -10,9 +11,10 @@ use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cohort::{Cohort, Person, Share};
 
 use super::AppName;
-use crate::command::body::Digest;
+use crate::command::body::{Digest, Release, Writing};
 
 /// The bytes of a version's digest that name it.
 const NAMING: usize = 6;
@@ -227,6 +229,58 @@ const RUNNING: u8 = 0;
 /// The tag of [`Start::Starting`].
 const STARTING: u8 = 1;
 
+/// What an app keeps a version for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Role {
+    /// The app runs it.
+    Live,
+    /// Some people get it before everybody does.
+    Candidate,
+    /// The app ran it before.
+    Before,
+    /// It is only tried, or the app went back from it.
+    Tried,
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Live => "live",
+            Self::Candidate => "candidate",
+            Self::Before => "before",
+            Self::Tried => "tried",
+        })
+    }
+}
+
+/// A version of an app on its way to everybody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Candidate {
+    digest: Digest,
+    cohort: Cohort,
+}
+
+impl Candidate {
+    /// The version of `digest`, which `cohort` gets.
+    #[must_use]
+    pub const fn new(digest: Digest, cohort: Cohort) -> Self {
+        Self { digest, cohort }
+    }
+
+    /// The version.
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    /// Who gets it.
+    #[must_use]
+    pub const fn cohort(&self) -> Cohort {
+        self.cohort
+    }
+}
+
 /// The versions of an app that is installed, by the digests of their
 /// bodies.
 ///
@@ -234,10 +288,18 @@ const STARTING: u8 = 1;
 /// last first, and [`Editions::TRIED`] others, the last to come first.
 /// One it went back from is among the others: going back again goes on to
 /// the one before, never to the one that was wrong.
+///
+/// Beside the one it runs, some people may get another, the
+/// [`Candidate`], which the app then runs too. It is none of the others, so
+/// that no number of versions to try pushes it out.
+///
+/// With them goes the format that whichever runs writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editions {
     start: Start,
+    writing: Writing,
     live: Digest,
+    candidate: Option<Candidate>,
     before: Vec<Digest>,
     tried: Vec<Digest>,
 }
@@ -257,7 +319,9 @@ impl Editions {
     pub const fn new(live: Digest) -> Self {
         Self {
             start: Start::Running,
+            writing: Writing::FIRST,
             live,
+            candidate: None,
             before: Vec::new(),
             tried: Vec::new(),
         }
@@ -275,10 +339,71 @@ impl Editions {
         self.start
     }
 
-    /// The version the app runs.
+    /// The same, which write their data as `writing` says.
+    #[must_use]
+    pub fn writes(self, writing: Writing) -> Self {
+        Self { writing, ..self }
+    }
+
+    /// The format that the app writes its data in, and since when.
+    #[must_use]
+    pub const fn writing(&self) -> Writing {
+        self.writing
+    }
+
+    /// Whether a shard that keeps `kept` takes these: not once it took what a
+    /// later record said, which a slow leader may not have read. Its data may
+    /// be in the format of that.
+    pub(crate) fn are_news(&self, kept: Option<&Self>) -> bool {
+        kept.is_none_or(|kept| kept.writing.stamp() <= self.writing.stamp())
+    }
+
+    /// The version the app runs, for all but those who get the
+    /// [`candidate`](Self::candidate).
     #[must_use]
     pub const fn live(&self) -> Digest {
         self.live
+    }
+
+    /// The version that some people get before everybody does, if there is
+    /// one.
+    #[must_use]
+    pub const fn candidate(&self) -> Option<Candidate> {
+        self.candidate
+    }
+
+    /// Those that the app's calls run: the one it runs, and the candidate.
+    pub fn running(&self) -> impl Iterator<Item = Digest> + '_ {
+        let candidate = self.candidate.as_ref().map(Candidate::digest);
+        std::iter::once(self.live).chain(candidate)
+    }
+
+    /// What a call runs which names `edition`, if that is kept. One that
+    /// names none runs what whoever `person` tells gets.
+    pub fn release(
+        &self,
+        edition: Option<Edition>,
+        person: impl FnOnce() -> Person,
+    ) -> Option<Release> {
+        let digest = if edition.is_some() {
+            self.shown(edition)?
+        } else {
+            let candidate = self.candidate.filter(|had| had.cohort.holds(person()));
+            candidate.map_or(self.live, |had| had.digest)
+        };
+        Some(self.releasing(digest))
+    }
+
+    /// Whether the app's calls run `release`.
+    #[must_use]
+    pub fn runs(&self, release: Release) -> bool {
+        self.running().any(|run| self.releasing(run) == release)
+    }
+
+    /// The version of `digest` as the app's calls run it.
+    #[must_use]
+    pub const fn releasing(&self, digest: Digest) -> Release {
+        Release::new(digest, self.writing.format())
     }
 
     /// Those it ran before, the last first.
@@ -294,16 +419,22 @@ impl Editions {
         &self.tried
     }
 
+    /// Every one with what it is kept for, the one it runs first.
+    pub fn roles(&self) -> impl Iterator<Item = (Role, Digest)> + '_ {
+        let candidate = self.candidate.as_ref().map(Candidate::digest);
+        std::iter::once((Role::Live, self.live))
+            .chain(candidate.map(|digest| (Role::Candidate, digest)))
+            .chain(self.before.iter().map(|digest| (Role::Before, *digest)))
+            .chain(self.tried.iter().map(|digest| (Role::Tried, *digest)))
+    }
+
     /// Every one, the one it runs first.
     pub fn all(&self) -> impl Iterator<Item = Digest> + '_ {
-        std::iter::once(self.live)
-            .chain(self.before.iter().copied())
-            .chain(self.tried.iter().copied())
+        self.roles().map(|(_, digest)| digest)
     }
 
     /// The one `edition` names, if it is kept.
-    #[must_use]
-    pub fn named(&self, edition: Edition) -> Option<Digest> {
+    fn named(&self, edition: Edition) -> Option<Digest> {
         self.all().find(|digest| Edition::of(*digest) == edition)
     }
 
@@ -315,54 +446,114 @@ impl Editions {
 
     /// Takes in the version of `digest`, as `debut` says. One it keeps
     /// already as that says changes nothing, and so does a trial of one it
-    /// ran before.
+    /// ran before. A candidate is one no more once another runs.
     pub fn take(&mut self, digest: Digest, debut: Debut) {
         match debut {
             Debut::Live => self.run(digest),
             Debut::Trial if self.all().any(|kept| kept == digest) => {}
-            Debut::Trial => {
-                self.tried.insert(0, digest);
-                self.tried.truncate(Self::TRIED);
-            }
+            Debut::Trial => self.try_first(digest),
         }
+    }
+
+    /// Keeps the version of `digest`, which it does not keep, as the last
+    /// that came to be tried.
+    fn try_first(&mut self, digest: Digest) {
+        self.tried.insert(0, digest);
+        self.tried.truncate(Self::TRIED);
+    }
+
+    /// Gives `candidate` to some people from now on, whether or not it was
+    /// kept, and stops another that some got: whether it is not the version
+    /// the app runs already.
+    pub fn begin(&mut self, candidate: Candidate) -> bool {
+        if candidate.digest() == self.live {
+            return false;
+        }
+        self.drop_kept(candidate.digest());
+        let _stopped = self.stop();
+        self.candidate = Some(candidate);
+        self.writing = self.writing.stamped();
+        true
+    }
+
+    /// Gives the candidate to `share` of the people from now on, or to
+    /// everybody when that is what it is: whether there is one, and fewer got
+    /// it.
+    pub fn widen(&mut self, share: Share) -> bool {
+        let Some(candidate) = self.candidate.filter(|had| had.cohort.share() < share) else {
+            return false;
+        };
+        if share == Share::EVERYBODY {
+            self.run(candidate.digest());
+        } else {
+            self.candidate = Some(Candidate::new(
+                candidate.digest,
+                candidate.cohort.widened(share),
+            ));
+            self.writing = self.writing.stamped();
+        }
+        true
+    }
+
+    /// Gives the candidate to nobody any more, and keeps it among those
+    /// tried: whether there was one.
+    pub fn stop(&mut self) -> bool {
+        let Some(candidate) = self.candidate.take() else {
+            return false;
+        };
+        self.try_first(candidate.digest());
+        self.writing = self.writing.stamped();
+        true
     }
 
     /// Runs the version of `digest` from now on: whether it is kept. It
     /// goes back to one it ran before, and the one it ran, and those it ran
     /// after that one, are among those tried from then on.
     pub fn switch(&mut self, digest: Digest) -> bool {
+        if !self.all().any(|kept| kept == digest) {
+            return false;
+        }
         if let Some(back) = self.before.iter().position(|kept| *kept == digest) {
+            let _stopped = self.stop();
             let mut tried = vec![std::mem::replace(&mut self.live, digest)];
             tried.extend(self.before.drain(..=back).take(back));
             tried.append(&mut self.tried);
             self.tried = tried;
             self.tried.truncate(Self::TRIED);
+            self.writing = self.writing.stamped();
             return true;
         }
-        let kept = self.all().any(|kept| kept == digest);
-        if kept {
-            self.run(digest);
-        }
-        kept
+        self.run(digest);
+        true
     }
 
-    /// Runs the version of `digest`, and keeps the one it ran as the last
-    /// before it.
+    /// Runs the version of `digest` for everybody, and keeps the one it ran
+    /// as the last before it.
     fn run(&mut self, digest: Digest) {
+        self.drop_kept(digest);
+        let _stopped = self.stop();
         if self.live == digest {
             return;
         }
-        for kept in [&mut self.before, &mut self.tried] {
-            kept.retain(|other| *other != digest);
-        }
+        self.writing = self.writing.stamped();
         let left = std::mem::replace(&mut self.live, digest);
         self.before.insert(0, left);
         self.before.truncate(Self::BEFORE);
     }
 
-    /// Appends `0`, or `1 | number u64` of an app that is starting, and
-    /// `digest | count u8 | digest* | count u8 | digest*`: the one it runs,
-    /// those before and those tried.
+    /// Has the version of `digest` be none of those kept beside the one it
+    /// runs.
+    fn drop_kept(&mut self, digest: Digest) {
+        self.candidate = self.candidate.filter(|had| had.digest() != digest);
+        for kept in [&mut self.before, &mut self.tried] {
+            kept.retain(|other| *other != digest);
+        }
+    }
+
+    /// Appends `0`, or `1 | number u64` of an app that is starting, what
+    /// [`Writing::encode`] writes, and `digest | count u8 | digest* |
+    /// count u8 | digest*`: the one it runs, those before and those tried.
+    /// Last comes `0`, or `1` and the candidate's digest and [`Cohort`].
     pub fn encode(&self, out: &mut Vec<u8>) {
         match self.start {
             Start::Running => out.push(RUNNING),
@@ -371,12 +562,21 @@ impl Editions {
                 out.extend_from_slice(&number.to_le_bytes());
             }
         }
+        self.writing.encode(out);
         self.live.encode(out);
         for kept in [&self.before, &self.tried] {
             // Each is a handful at most.
             out.push(u8::try_from(kept.len()).unwrap_or(u8::MAX));
             for digest in kept {
                 digest.encode(out);
+            }
+        }
+        match &self.candidate {
+            None => out.push(ALONE),
+            Some(candidate) => {
+                out.push(WIDENING);
+                candidate.digest.encode(out);
+                candidate.cohort.encode(out);
             }
         }
     }
@@ -392,8 +592,9 @@ impl Editions {
             STARTING => Start::Starting(reader.read()?),
             other => return Err(DecodeError::Tag(other)),
         };
-        let mut editions = Self::new(Digest::decode(reader)?);
-        editions.start = start;
+        let writing = Writing::decode(reader)?;
+        let live = Self::new(Digest::decode(reader)?);
+        let mut editions = live.at(start).writes(writing);
         for _ in 0..few(reader, Self::BEFORE)? {
             let digest = editions.another(reader)?;
             editions.before.push(digest);
@@ -402,18 +603,37 @@ impl Editions {
             let digest = editions.another(reader)?;
             editions.tried.push(digest);
         }
+        match reader.read::<u8>()? {
+            ALONE => {}
+            WIDENING => {
+                let digest = editions.another(reader)?;
+                editions.candidate = Some(Candidate::new(digest, Cohort::decode(reader)?));
+            }
+            other => return Err(DecodeError::Tag(other)),
+        }
         Ok(editions)
     }
 
     /// Reads the digest of one it does not hold yet.
     fn another(&self, reader: &mut Reader<'_>) -> Result<Digest, DecodeError> {
         let digest = Digest::decode(reader)?;
+        self.is_new(digest)?;
+        Ok(digest)
+    }
+
+    /// Checks that it does not hold the version of `digest` yet.
+    fn is_new(&self, digest: Digest) -> Result<(), DecodeError> {
         if self.all().any(|kept| kept == digest) {
             return Err(DecodeError::Invalid);
         }
-        Ok(digest)
+        Ok(())
     }
 }
+
+/// The tag of an app that everybody gets the same version of.
+const ALONE: u8 = 0;
+/// The tag of one with a candidate.
+const WIDENING: u8 = 1;
 
 /// Reads a count of `most` at most.
 fn few(reader: &mut Reader<'_>, most: usize) -> Result<usize, DecodeError> {
@@ -426,11 +646,15 @@ fn few(reader: &mut Reader<'_>, most: usize) -> Result<usize, DecodeError> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Debut, Edition, Editions, Shown, Start};
-    use crate::command::body::Digest;
+    use super::{
+        Candidate, Cohort, Debut, Edition, Editions, Person, Share, Shown, Start, Writing,
+    };
+    use crate::command::body::{Digest, Release};
 
     fn digest(byte: u8) -> Digest {
         Digest::component(&[byte])
@@ -440,9 +664,16 @@ mod tests {
         Editions {
             start: Start::Running,
             live: digest(live),
+            candidate: None,
             before: before.iter().copied().map(digest).collect(),
             tried: tried.iter().copied().map(digest).collect(),
+            writing: Writing::FIRST,
         }
+    }
+
+    /// The same versions, whatever changed before they were so.
+    fn versions(editions: &Editions) -> Editions {
+        editions.clone().writes(Writing::FIRST)
     }
 
     fn installed(versions: &[u8]) -> Editions {
@@ -458,10 +689,36 @@ mod tests {
     //# ran before it, and the last three that were tried.
     #[test]
     fn those_it_ran_last_are_kept() {
-        assert_eq!(installed(&[1]), of(1, &[], &[]));
-        assert_eq!(installed(&[1, 2, 3, 4, 5]), of(5, &[4, 3, 2], &[]));
-        assert_eq!(installed(&[1, 1]), of(1, &[], &[]), "it ran already");
-        assert_eq!(installed(&[1, 2, 3, 1]), of(1, &[3, 2], &[]));
+        assert_eq!(versions(&installed(&[1])), of(1, &[], &[]));
+        assert_eq!(
+            versions(&installed(&[1, 2, 3, 4, 5])),
+            of(5, &[4, 3, 2], &[])
+        );
+        assert_eq!(
+            versions(&installed(&[1, 1])),
+            of(1, &[], &[]),
+            "it ran already"
+        );
+        assert_eq!(versions(&installed(&[1, 2, 3, 1])), of(1, &[3, 2], &[]));
+    }
+
+    #[test]
+    fn each_is_told_with_what_it_is_kept_for() {
+        let mut editions = installed(&[1, 2, 3]);
+        editions.take(digest(4), Debut::Trial);
+        assert!(editions.begin(Candidate::new(digest(5), Cohort::new(1, Share::NOBODY))));
+        let told: Vec<_> = editions
+            .roles()
+            .map(|(role, digest)| (role.to_string(), digest))
+            .collect();
+        let roles = [
+            ("live", 3),
+            ("candidate", 5),
+            ("before", 2),
+            ("before", 1),
+            ("tried", 4),
+        ];
+        assert_eq!(told, roles.map(|(role, of)| (role.to_owned(), digest(of))));
     }
 
     #[test]
@@ -470,27 +727,27 @@ mod tests {
         for tried in [3, 4, 5, 6, 1, 2, 6] {
             editions.take(digest(tried), Debut::Trial);
         }
-        assert_eq!(editions, of(2, &[1], &[6, 5, 4]));
+        assert_eq!(versions(&editions), of(2, &[1], &[6, 5, 4]));
         assert!(editions.switch(digest(5)));
-        assert_eq!(editions, of(5, &[2, 1], &[6, 4]));
+        assert_eq!(versions(&editions), of(5, &[2, 1], &[6, 4]));
         assert!(!editions.switch(digest(3)), "it is kept no more");
         assert!(editions.switch(digest(5)), "it runs already");
-        assert_eq!(editions, of(5, &[2, 1], &[6, 4]));
+        assert_eq!(versions(&editions), of(5, &[2, 1], &[6, 4]));
         editions.take(digest(4), Debut::Live);
-        assert_eq!(editions, of(4, &[5, 2, 1], &[6]));
+        assert_eq!(versions(&editions), of(4, &[5, 2, 1], &[6]));
     }
 
     #[test]
     fn going_back_goes_on_to_older_ones() {
         let mut editions = installed(&[1, 2, 3, 4]);
         assert!(editions.switch(digest(3)));
-        assert_eq!(editions, of(3, &[2, 1], &[4]));
+        assert_eq!(versions(&editions), of(3, &[2, 1], &[4]));
         assert!(editions.switch(digest(1)), "past the one before");
-        assert_eq!(editions, of(1, &[], &[3, 2, 4]));
+        assert_eq!(versions(&editions), of(1, &[], &[3, 2, 4]));
         editions.take(digest(5), Debut::Live);
-        assert_eq!(editions, of(5, &[1], &[3, 2, 4]));
+        assert_eq!(versions(&editions), of(5, &[1], &[3, 2, 4]));
         assert!(editions.switch(digest(1)));
-        assert_eq!(editions, of(1, &[], &[5, 3, 2]));
+        assert_eq!(versions(&editions), of(1, &[], &[5, 3, 2]));
     }
 
     #[test]
@@ -504,7 +761,6 @@ mod tests {
         }
         assert_eq!(editions.named(Edition::of(digest(4))), None);
         assert_eq!(editions.shown(None), Some(digest(1)));
-        assert_eq!(editions.before(), [digest(2)]);
         assert_eq!(editions.tried(), [digest(3)]);
     }
 
@@ -570,13 +826,144 @@ mod tests {
         }
     }
 
+    fn candidate(version: u8, turn: u64, share: &str) -> Candidate {
+        Candidate::new(digest(version), Cohort::new(turn, share.parse().unwrap()))
+    }
+
+    fn widening(editions: Editions, candidate: Candidate) -> Editions {
+        Editions {
+            candidate: Some(candidate),
+            ..editions
+        }
+    }
+
+    #[test]
+    fn some_get_a_candidate_until_everybody_does() {
+        let mut editions = of(2, &[1], &[3, 4, 5]);
+        assert!(!editions.widen(Share::EVERYBODY), "there is none");
+        assert!(!editions.stop());
+        let first = candidate(3, 9, "5%");
+        assert!(editions.begin(first));
+        assert_eq!(versions(&editions), widening(of(2, &[1], &[4, 5]), first));
+        assert!(editions.running().eq([digest(2), digest(3)]));
+        assert_eq!(editions.named(Edition::of(digest(3))), Some(digest(3)));
+        assert_eq!(editions.live(), digest(2));
+        assert!(!editions.widen("5%".parse().unwrap()), "as many as do");
+        assert!(!editions.widen("1%".parse().unwrap()), "fewer than do");
+        assert!(editions.widen("50%".parse().unwrap()));
+        assert_eq!(editions.candidate(), Some(candidate(3, 9, "50%")));
+        assert!(editions.widen(Share::EVERYBODY));
+        assert_eq!(versions(&editions), of(3, &[2, 1], &[4, 5]));
+        assert!(editions.running().eq([digest(3)]));
+    }
+
+    #[test]
+    fn one_that_is_stopped_is_kept_to_be_tried() {
+        let mut editions = of(2, &[1], &[4, 5, 6]);
+        assert!(!editions.begin(candidate(2, 1, "5%")), "it runs already");
+        assert_eq!(editions.candidate(), None);
+        assert!(editions.begin(candidate(3, 1, "5%")));
+        assert!(editions.stop());
+        assert_eq!(versions(&editions), of(2, &[1], &[3, 4, 5]));
+        assert!(editions.begin(candidate(4, 2, "5%")));
+        let next = candidate(7, 3, "5%");
+        assert!(editions.begin(next), "in its place");
+        assert_eq!(versions(&editions), widening(of(2, &[1], &[4, 3, 5]), next));
+        let again = candidate(7, 4, "1%");
+        assert!(editions.begin(again), "with other people");
+        assert_eq!(
+            versions(&editions),
+            widening(of(2, &[1], &[4, 3, 5]), again)
+        );
+    }
+
+    #[test]
+    fn a_trial_leaves_a_candidate_and_another_to_run_ends_it() {
+        let with = |live| widening(live, candidate(7, 1, "5%"));
+        let mut tried = with(of(2, &[1], &[3, 4, 5]));
+        tried.take(digest(7), Debut::Trial);
+        assert_eq!(versions(&tried), with(of(2, &[1], &[3, 4, 5])));
+        tried.take(digest(6), Debut::Trial);
+        assert_eq!(versions(&tried), with(of(2, &[1], &[6, 3, 4])));
+
+        let mut newer = with(of(2, &[1], &[]));
+        newer.take(digest(3), Debut::Live);
+        assert_eq!(versions(&newer), of(3, &[2, 1], &[7]));
+        let mut back = with(of(2, &[1], &[]));
+        assert!(!back.switch(digest(9)), "it is not kept");
+        assert_eq!(versions(&back), with(of(2, &[1], &[])));
+        assert!(back.switch(digest(1)));
+        assert_eq!(versions(&back), of(1, &[], &[2, 7]));
+        let mut same = with(of(2, &[1], &[]));
+        assert!(same.switch(digest(2)));
+        assert_eq!(versions(&same), of(2, &[1], &[7]));
+        let mut through = with(of(2, &[1], &[3, 4, 5]));
+        assert!(through.switch(digest(7)));
+        assert_eq!(versions(&through), of(7, &[2, 1], &[3, 4, 5]));
+    }
+
+    #[test]
+    fn a_person_is_given_one_of_those_running() {
+        let person = Person::named(b"someone");
+        let alone = of(1, &[], &[]);
+        let asked = Cell::new(0);
+        let telling = || {
+            asked.set(asked.get() + 1);
+            person
+        };
+        assert_eq!(
+            alone.release(None, telling).map(Release::digest),
+            Some(digest(1))
+        );
+        assert_eq!(asked.get(), 0, "there is nothing to choose");
+        let of_all = |share| widening(of(1, &[], &[]), candidate(2, 1, share));
+        assert_eq!(
+            of_all("100%").release(None, || person).map(Release::digest),
+            Some(digest(2))
+        );
+        assert_eq!(
+            of_all("0%").release(None, || person).map(Release::digest),
+            Some(digest(1))
+        );
+        assert_eq!(
+            of_all("100%")
+                .release(Some(Edition::of(digest(1))), || person)
+                .map(Release::digest),
+            Some(digest(1)),
+            "it names one"
+        );
+    }
+
+    #[test]
+    fn a_candidate_that_is_another_too_does_not_decode() {
+        let encoded = |editions: &Editions| {
+            let mut encoded = Vec::new();
+            editions.encode(&mut encoded);
+            encoded
+        };
+        let read = |bytes: &[u8]| Editions::decode(&mut Reader::new(bytes)).ok();
+        let good = widening(of(1, &[2], &[3]), candidate(4, 1, "5%"));
+        assert_eq!(read(&encoded(&good)), Some(good.clone()));
+        for version in [1, 2, 3] {
+            let twice = widening(of(1, &[2], &[3]), candidate(version, 1, "5%"));
+            assert_eq!(read(&encoded(&twice)), None);
+        }
+        let mut more_than_all = encoded(&good);
+        let share = more_than_all.len() - 2;
+        more_than_all[share..].copy_from_slice(&10_001_u16.to_le_bytes());
+        assert_eq!(read(&more_than_all), None);
+        let mut neither = encoded(&of(1, &[], &[]));
+        *neither.last_mut().unwrap() = 2;
+        assert_eq!(read(&neither), None);
+    }
+
     proptest! {
         //= docs/apps.md#try-a-version-and-go-back
         //# Of each app a space keeps the version that runs, the last three
         //# that ran before it, and the last three that were tried.
         #[test]
         fn whatever_is_asked_keeps_few_and_none_twice(
-            asked in prop::collection::vec((0_u8..9, 0_u8..3), 0..24),
+            asked in prop::collection::vec((0_u8..9, 0_u8..6), 0..24),
         ) {
             let mut editions = Editions::new(digest(0));
             for (version, how) in asked {
@@ -584,6 +971,22 @@ mod tests {
                 match how {
                     0 => editions.take(version, Debut::Live),
                     1 => editions.take(version, Debut::Trial),
+                    2 => {
+                        let live = editions.live();
+                        let begun = editions.begin(Candidate::new(version, Cohort::new(1, Share::NOBODY)));
+                        prop_assert_eq!(begun, version != live);
+                        prop_assert_eq!(editions.live(), live);
+                    }
+                    3 => {
+                        let candidate = editions.candidate().map(|had| had.digest());
+                        prop_assert_eq!(editions.widen(Share::EVERYBODY), candidate.is_some());
+                        prop_assert!(candidate.is_none_or(|had| editions.live() == had));
+                    }
+                    4 => {
+                        let had = editions.candidate().is_some();
+                        prop_assert_eq!(editions.stop(), had);
+                        prop_assert_eq!(editions.candidate(), None);
+                    }
                     _ => {
                         let kept = editions.all().any(|kept| kept == version);
                         prop_assert_eq!(editions.switch(version), kept);
