@@ -9,8 +9,8 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::Callers;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Lacked, MessageId, OutcallId,
-    Outcalled, Packed, Published, Request, Unhanded, Way,
+    Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Lacked, LogEntry, MessageId,
+    OutcallId, Outcalled, Packed, Published, Request, Unhanded, Way,
 };
 
 use super::Disallowed;
@@ -33,7 +33,7 @@ pub use self::letters::Letter;
 use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
 pub use self::posts::Posted;
-use self::posts::Posts;
+use self::posts::{Logs, Posts};
 use self::publishing::Publishing;
 pub use self::publishing::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
 pub(crate) use self::sitting::Sitting;
@@ -56,6 +56,7 @@ pub(crate) struct Apps {
     handlers: Handlers,
     burned: Burned,
     posts: Posts,
+    logs: Logs,
     publishing: Publishing,
 }
 
@@ -69,6 +70,7 @@ impl Apps {
             handlers: Handlers::new(),
             burned: Burned::new(),
             posts: Posts::new(),
+            logs: Logs::new(),
             publishing: Publishing::new(),
         }
     }
@@ -110,6 +112,7 @@ impl Apps {
         self.handlers.clear_but((here, kv));
         self.burned = Burned::new();
         self.posts = Posts::new();
+        self.logs = Logs::new();
         self.letters.advance(moment(now))
     }
 
@@ -220,6 +223,16 @@ impl Apps {
     /// taken.
     pub(crate) fn take_posted(&mut self) -> Vec<Posted> {
         self.posts.take()
+    }
+
+    /// Adds `entry`, which `app` logged at the height applied now.
+    pub(crate) fn log(&mut self, app: &AppName, entry: &LogEntry) {
+        self.logs.add(app, entry);
+    }
+
+    /// What they logged at the height applied last, unless it was taken.
+    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+        self.logs.take()
     }
 
     /// Counts `fuel` more burned at this height.
@@ -443,6 +456,7 @@ impl Apps {
             publishing: Publishing::decode(reader)?,
             burned: Burned::new(),
             posts: Posts::new(),
+            logs: Logs::new(),
         })
     }
 }
