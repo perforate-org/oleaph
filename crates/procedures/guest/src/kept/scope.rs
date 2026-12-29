@@ -1,8 +1,11 @@
 //! Where a structure keeps its data, and the structures an app makes.
 
+use std::time::Duration;
+
 use oleaph_data::{Key, Map, Value};
 
 use crate::kept::cell::Cell;
+use crate::kept::limit::Limit;
 use crate::kept::path::{Path, ScopeKey, Standard};
 use crate::kept::records::journal::Journal;
 use crate::kept::records::queue::Queue;
@@ -91,6 +94,12 @@ impl Scope {
     #[must_use]
     pub fn queue<V: Value>(&self, name: &str) -> Queue<V> {
         Queue::at(self.within(name))
+    }
+
+    /// The limit `name` of the scope: see [`Limit::named`].
+    #[must_use]
+    pub fn limit(&self, name: &str, times: u32, per: Duration) -> Limit {
+        Limit::at(self.within(name), times, per)
     }
 
     /// The bytes that every key of the scope begins with: what a procedure
