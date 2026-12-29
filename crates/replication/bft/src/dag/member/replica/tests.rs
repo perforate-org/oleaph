@@ -1890,6 +1890,7 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     assert!(replica.attested(Weight::OneHonest).is_some());
 }
 
+mod overdue;
 mod owed;
 mod pledges;
 mod renew;

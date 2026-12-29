@@ -6,6 +6,9 @@ use std::io::{Read as _, Write as _};
 use oleaph_logs::{Limits, Logs, Owner, Query, Trigger};
 use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
+#[path = "apps/disuse.rs"]
+mod disuse;
+
 use super::{
     ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
     split_ledger,
@@ -873,7 +876,7 @@ fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
 
 /// The handler, with a custom section of `more` bytes after it, which
 /// changes nothing it does.
-fn padded(more: usize) -> Vec<u8> {
+pub(super) fn padded(more: usize) -> Vec<u8> {
     let named = [b"\x06images".as_slice(), &vec![7; more]].concat();
     let mut left = u32::try_from(named.len()).unwrap();
     let mut length = Vec::new();
