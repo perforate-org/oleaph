@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use crate::checkpoint::Height;
 use crate::fixture::{Tick, ingress, order, vouchers};
 use crate::replica::certified::Claim;
-use crate::replica::ledger::part;
+use crate::replica::listing::part;
 use crate::replica::{KeysIn, Ledger, Slack};
 
 /// Files for whatever changed, but for a sixteenth of the keys.
