@@ -32,7 +32,8 @@ const MOST: usize = 4096;
 /// What tells the lanes of a shard's commands apart.
 #[derive(Debug)]
 pub(super) enum Usher {
-    /// Nobody shares the shard: all clients send waits together.
+    /// Nobody shares the shard: all clients send waits together, but for
+    /// what the committee changes.
     Alone,
     /// Spaces share it. These writers were lately found to be ones, at
     /// these times.
