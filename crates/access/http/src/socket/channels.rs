@@ -135,6 +135,12 @@ impl Channels {
         }
     }
 
+    /// How many channels are listened on.
+    #[cfg(test)]
+    pub(crate) fn listened(&self) -> usize {
+        self.listening.lock().len()
+    }
+
     /// Ears for a new connection, which hear nothing until they listen.
     pub(super) fn ears(self: &Arc<Self>) -> Ears {
         let (sender, receiver) = mpsc::unbounded_channel();
