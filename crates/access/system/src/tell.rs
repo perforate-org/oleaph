@@ -24,7 +24,7 @@ use crate::schema::sequence::Sequence;
 use crate::session::Session;
 
 /// What the tables of the system tell to one who asks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Told {
     schema: Schema,
     roles: Roles,
@@ -91,8 +91,8 @@ fn size(bytes: i64) -> String {
 
 impl Told {
     /// What `catalog` has to tell, to one of `standing` of whom `parameters`
-    /// tell: whoever is [`USER`](oleaph_gql::USER), what `leaph_sql::Setting` names, and
-    /// [`SETTINGS`](crate::SETTINGS).
+    /// tell: whoever is [`USER`](oleaph_gql::USER), what `leaph_sql::Setting` names,
+    /// [`SETTINGS`](crate::SETTINGS) and [`ACTIVITY`](crate::ACTIVITY).
     #[must_use]
     pub fn new(
         catalog: &Catalog,

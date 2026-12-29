@@ -5,24 +5,25 @@
 //! `COMMIT`, and where a client sends several statements without waiting
 //! for the first, they are one transaction together.
 
+mod aside;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use leaph_sql::{Access, Lock, LockAct, Next, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence};
-use oleaph_query::{
-    Denial, Path, Queries, Saved, Text, Timing, Transaction, USER, Unanswered, Value,
-};
+use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence, Whose};
+use oleaph_query::{Denial, Path, Queries, Saved, Text, Timing, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
-use oleaph_system::SETTINGS;
 
+use self::aside::Aside;
 use super::listen::{Listens, Word};
 use super::locks::{self, Locks, Taking, Wish};
 use super::prepared::{Over, Prepared, Tables};
-use super::settings::Settings;
+use super::settings::{Presence, Settings};
+use super::temporary::{Side, Temporary};
 use crate::cancel::Entry;
 use crate::guests::Rights;
 use crate::refusal::{Refusal, State};
@@ -40,9 +41,19 @@ pub(super) enum Company {
 /// What names of a sequence stand for.
 #[derive(Debug, Clone, Copy)]
 enum Found {
-    Named(Sequence),
+    Named(Sequence, Whose),
     /// A column that nothing numbers.
     Unnumbered,
+}
+
+impl Found {
+    /// The number that it gave last as far as `memory` knows, NULL where it gives none.
+    fn last(self, memory: &Memory) -> Option<Value> {
+        match self {
+            Self::Named(sequence, whose) => memory.current(&sequence, whose).map(Value::Int64),
+            Self::Unnumbered => Some(Value::Null),
+        }
+    }
 }
 
 /// The transaction that a connection is in, if any.
@@ -55,16 +66,20 @@ pub(super) struct Block<'a, S> {
     rights: Rights,
     space: SpaceId,
     /// What statements are told that ask about the connection.
-    session: BTreeMap<String, Value>,
+    session: Presence,
     open: Option<Open<'a, S>>,
     locks: Locks<'a, S>,
     listens: Listens,
+    temporary: Temporary,
+    /// The numbers that sequences gave it.
+    memory: Memory,
 }
 
 /// A transaction that is not over.
 #[derive(Debug)]
 struct Open<'a, S> {
     begun: Begun,
+    since: Duration,
     work: Work<'a, S>,
     /// Where it can go back to, by name, the newest last, each with how many
     /// words there were.
@@ -125,7 +140,7 @@ impl<'a, S: Shards> Block<'a, S> {
     pub(super) fn new(
         (shards, space): (&'a S, SpaceId),
         (queries, rights): (Queries<'a, S>, Rights),
-        session: BTreeMap<String, Value>,
+        session: Presence,
         listens: Listens,
     ) -> Self {
         Self {
@@ -140,12 +155,14 @@ impl<'a, S: Shards> Block<'a, S> {
             open: None,
             locks: Locks::new(shards, space),
             listens,
+            temporary: Temporary::default(),
+            memory: Memory::default(),
         }
     }
 
     /// Whether the client is who is called `name`.
     pub(super) fn is_of(&self, name: &str) -> bool {
-        matches!(self.session.get(USER), Some(Value::Text(user)) if user == name)
+        self.session.is_of(name)
     }
 
     /// The one statement in `text`, whose names are looked for in `path`, as
@@ -159,11 +176,17 @@ impl<'a, S: Shards> Block<'a, S> {
         (text, path): (&str, Path),
         told: &[u32],
     ) -> Result<Prepared, Refusal> {
+        Prepared::of(self.tables(path), text, told).await
+    }
+
+    /// The tables that there are, where one is looked for in `path` that does not say its
+    /// schema.
+    fn tables(&self, path: Path) -> Tables<'_, 'a, S> {
         let over = match self.open.as_ref().map(|open| &open.work) {
             Some(Work::Changes(transaction)) => Over::Within(transaction),
             None | Some(Work::Nothing(_) | Work::Reads(..)) => Over::Of(&self.queries, self.space),
         };
-        Prepared::of(Tables::new(over, path), text, told).await
+        Tables::new((over, &self.temporary), path)
     }
 
     /// How it is, as the client is told.
@@ -185,6 +208,7 @@ impl<'a, S: Shards> Block<'a, S> {
         if let Some(open) = &mut self.open {
             if open.begun == Begun::Unsaid {
                 self.open = None;
+                self.temporary.back(0);
             } else {
                 open.begun = Begun::Failed;
             }
@@ -192,10 +216,10 @@ impl<'a, S: Shards> Block<'a, S> {
     }
 
     /// `parameters`, and what there is to know of the connection, which has these
-    /// `settings`, for a statement that `asks` that.
+    /// `settings`, for the statement `text` that `asks` that.
     fn told<'p>(
         &self,
-        asks: Asks,
+        (text, asks): (&Text, Asks),
         parameters: &'p BTreeMap<String, Value>,
         settings: &Settings,
     ) -> Cow<'p, BTreeMap<String, Value>> {
@@ -203,20 +227,25 @@ impl<'a, S: Shards> Block<'a, S> {
             return Cow::Borrowed(parameters);
         }
         let mut told = parameters.clone();
-        told.extend(self.session.clone());
-        let _was = told.insert(SETTINGS.to_owned(), settings.all());
+        let now = self.now();
+        let begun = self.open.as_ref().map_or(now, |open| open.since);
+        told.extend(self.session.during(settings, text.as_str(), (now, begun)));
         Cow::Owned(told)
     }
 
-    /// Nothing, unless a statement that is to do `verb` to the data is refused
+    /// Nothing, unless the statement `text` that is to do `verb` to the data is refused
     /// whatever else it says.
     ///
     /// # Errors
     ///
     /// Why it is.
-    pub(super) async fn may(&self, verb: Verb) -> Result<(), Refusal> {
+    pub(super) async fn may(&self, verb: Verb, text: Option<&Text>) -> Result<(), Refusal> {
         self.check()?;
         self.locks.check()?;
+        let looked = text.and_then(|text| self.temporary.look(text));
+        if looked.is_some_and(|looked| looked.side() == Side::Own) {
+            return self.may_aside(verb);
+        }
         match self.open.as_ref().map(|open| &open.work) {
             Some(Work::Changes(_)) => Ok(()),
             Some(work @ (Work::Reads(..) | Work::Nothing(Access::ReadOnly))) => {
@@ -229,6 +258,22 @@ impl<'a, S: Shards> Block<'a, S> {
                     Err(Unanswered::from(Denial::Writing).into())
                 }
             }
+        }
+    }
+
+    /// Nothing, unless what is to do `verb` to temporary tables is refused: whoever only
+    /// reads changes the rows of those, which nobody else sees, and not what tables there
+    /// are.
+    fn may_aside(&self, verb: Verb) -> Result<(), Refusal> {
+        let is_of_rows = matches!(
+            verb,
+            Verb::Select | Verb::Insert | Verb::Update | Verb::Delete | Verb::Merge
+        );
+        match self.open.as_ref().map(|open| &open.work) {
+            Some(work) if !is_of_rows && work.access() == Access::ReadOnly => {
+                Err(work.may_not(verb))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -247,7 +292,25 @@ impl<'a, S: Shards> Block<'a, S> {
     ) -> Result<Answer, Refusal> {
         self.check()?;
         self.locks.check()?;
-        let parameters = &*settings.placed(self.told(asks, parameters, settings));
+        let Some(looked) = self.temporary.look(text) else {
+            return self
+                .asked((verb, text, asks), parameters, (company, entry), settings)
+                .await;
+        };
+        let mut aside = Aside::new(self, (company, entry), settings);
+        let asked = aside.ask((verb, text, asks), &looked, parameters);
+        Box::pin(asked).await
+    }
+
+    /// The same, of a statement that has nothing to do with temporary tables.
+    async fn asked(
+        &mut self,
+        (verb, text, asks): (Verb, &Text, Asks),
+        parameters: &BTreeMap<String, Value>,
+        (company, entry): (Company, &Entry),
+        settings: &Settings,
+    ) -> Result<Answer, Refusal> {
+        let parameters = &*settings.placed(self.told((text, asks), parameters, settings));
         let queries = &self.queries;
         if self.open.is_none() && company == Company::Alone {
             let asked = queries.ask(self.space, text.clone(), parameters);
@@ -257,12 +320,14 @@ impl<'a, S: Shards> Block<'a, S> {
             } else {
                 asked.await?
             };
+            self.memory.keep(answer.recalled(), Whose::Shared);
             self.listens.heed(told(&answer).collect());
             return Ok(answer);
         }
+        let now = self.now();
         let open = self
             .open
-            .get_or_insert_with(|| Open::new(Begun::Unsaid, Access::Unsaid));
+            .get_or_insert_with(|| Open::new((Begun::Unsaid, now), Access::Unsaid));
         open.start((queries, self.space), (self.shards, &self.locks))
             .await?;
         match &mut open.work {
@@ -275,6 +340,7 @@ impl<'a, S: Shards> Block<'a, S> {
                     entry.unless_stopped(transaction.claim()).await?;
                 }
                 open.words.extend(told(&answer));
+                self.memory.keep(answer.recalled(), Whose::Shared);
                 Ok(answer)
             }
             Work::Reads(moment, _) if verb == Verb::Select => {
@@ -309,9 +375,10 @@ impl<'a, S: Shards> Block<'a, S> {
             let said = "SET CONSTRAINTS can only be used in transaction blocks";
             return Ok(Some(Refusal::warning(State::NoTransaction, said)));
         }
+        let now = self.now();
         let open = self
             .open
-            .get_or_insert_with(|| Open::new(Begun::Unsaid, Access::Unsaid));
+            .get_or_insert_with(|| Open::new((Begun::Unsaid, now), Access::Unsaid));
         open.start((queries, self.space), (self.shards, &self.locks))
             .await?;
         let transaction = match &mut open.work {
@@ -334,13 +401,29 @@ impl<'a, S: Shards> Block<'a, S> {
     ///
     /// Why it would not be answered.
     pub(super) async fn explain(
+        &mut self,
+        (text, asks): (&Text, Asks),
+        parameters: &BTreeMap<String, Value>,
+        (company, entry): (Company, &Entry),
+        settings: &Settings,
+    ) -> Result<Explained, Refusal> {
+        self.check()?;
+        let Some(looked) = self.temporary.look(text) else {
+            return self.explained((text, asks), parameters, settings).await;
+        };
+        let aside = Aside::new(self, (company, entry), settings);
+        let explained = aside.explain((text, asks), &looked, parameters);
+        Box::pin(explained).await
+    }
+
+    /// The same, of a statement that has nothing to do with temporary tables.
+    async fn explained(
         &self,
         (text, asks): (&Text, Asks),
         parameters: &BTreeMap<String, Value>,
         settings: &Settings,
     ) -> Result<Explained, Refusal> {
-        self.check()?;
-        let parameters = &*settings.placed(self.told(asks, parameters, settings));
+        let parameters = &*settings.placed(self.told((text, asks), parameters, settings));
         let explained = match self.open.as_ref().map(|open| &open.work) {
             Some(Work::Changes(transaction)) => transaction.explain(text, parameters).await?,
             None | Some(Work::Nothing(_) | Work::Reads(..)) => {
@@ -388,6 +471,7 @@ impl<'a, S: Shards> Block<'a, S> {
             Session::Rollback(next) => {
                 let follows = self.follows(*next, "ROLLBACK AND CHAIN")?;
                 let open = self.open.take().filter(|open| open.begun != Begun::Unsaid);
+                self.temporary.back(0);
                 self.locks.end(Term::Transaction).await?;
                 self.open = follows;
                 Ok(("ROLLBACK", open.is_none().then(nothing_open)))
@@ -401,12 +485,14 @@ impl<'a, S: Shards> Block<'a, S> {
                 let place = open.place(name)?;
                 open.back(place);
                 open.begun = Begun::Said;
+                self.temporary.back(place.saturating_add(1));
                 Ok(("ROLLBACK", None))
             }
             Session::Release(name) => {
                 let open = self.said("RELEASE SAVEPOINT")?;
                 let place = open.place(name)?;
                 open.release(place);
+                self.temporary.release(place.saturating_add(1));
                 Ok(("RELEASE", None))
             }
             _ => Err(Refusal::new(State::Unsupported, "it is not supported yet")),
@@ -416,7 +502,8 @@ impl<'a, S: Shards> Block<'a, S> {
     /// What comes next may be [undone](Self::undo) by itself, up to where it
     /// is [left](Self::leave).
     pub(super) fn enter(&mut self) {
-        let new = || Open::new(Begun::Unsaid, Access::Unsaid);
+        let now = self.now();
+        let new = || Open::new((Begun::Unsaid, now), Access::Unsaid);
         // No savepoint of a client is called so.
         self.open.get_or_insert_with(new).save(String::new());
     }
@@ -424,6 +511,7 @@ impl<'a, S: Shards> Block<'a, S> {
     /// What was entered last is done.
     pub(super) fn leave(&mut self) {
         if let Some(open) = &mut self.open {
+            self.temporary.release(open.saves.len());
             open.release(open.saves.len().saturating_sub(1));
         }
     }
@@ -431,6 +519,7 @@ impl<'a, S: Shards> Block<'a, S> {
     /// Nothing is done of what was entered last.
     pub(super) fn undo(&mut self) {
         if let Some(open) = &mut self.open {
+            self.temporary.back(open.saves.len());
             open.back(open.saves.len().saturating_sub(1));
         }
         self.leave();
@@ -456,7 +545,7 @@ impl<'a, S: Shards> Block<'a, S> {
     }
 
     /// The `parameters` of a statement, with the numbers that it `recalls`,
-    /// which the connection has in `memory`.
+    /// which the connection knows.
     ///
     /// # Errors
     ///
@@ -465,7 +554,6 @@ impl<'a, S: Shards> Block<'a, S> {
         &self,
         recalls: &[Recall],
         parameters: &BTreeMap<String, Value>,
-        memory: &Memory,
     ) -> Result<BTreeMap<String, Value>, Refusal> {
         self.check()?;
         let mut told = parameters.clone();
@@ -474,12 +562,10 @@ impl<'a, S: Shards> Block<'a, S> {
         } in recalls
         {
             let number = if names.is_empty() {
-                memory.last().map(Value::Int64)
+                self.memory.last().map(Value::Int64)
             } else {
-                match self.sequence(names).await? {
-                    Found::Named(sequence) => memory.current(&sequence).map(Value::Int64),
-                    Found::Unnumbered => Some(Value::Null),
-                }
+                let found = self.sequence(names).await?;
+                found.last(&self.memory)
             };
             let number = number.ok_or_else(|| {
                 let of = match &**names {
@@ -496,13 +582,40 @@ impl<'a, S: Shards> Block<'a, S> {
 
     /// The sequence that `names` name.
     async fn sequence(&self, names: &[String]) -> Result<Found, Refusal> {
+        if let Some(own) = self.temporary.sequence(names) {
+            return Ok(Found::Named(own, Whose::Own));
+        }
         let found = match self.open.as_ref().map(|open| &open.work) {
             Some(Work::Changes(transaction)) => transaction.sequence(names).await?,
             None | Some(Work::Nothing(_) | Work::Reads(..)) => {
                 self.queries.sequence(self.space, names).await?
             }
         };
-        Ok(found.map_or(Found::Unnumbered, Found::Named))
+        Ok(found.map_or(Found::Unnumbered, |found| {
+            Found::Named(found, Whose::Shared)
+        }))
+    }
+
+    /// Knows of no number that a sequence gave.
+    pub(super) fn forget_numbers(&mut self) {
+        self.memory.forget();
+    }
+
+    /// Drops the temporary tables, which was asked in `company`.
+    ///
+    /// # Errors
+    ///
+    /// The transaction is then to [fail](Self::fail).
+    pub(super) async fn discard(
+        &mut self,
+        (company, entry): (Company, &Entry),
+        settings: &Settings,
+    ) -> Result<(), Refusal> {
+        self.check()?;
+        if self.temporary.catalog().is_none() {
+            return Ok(());
+        }
+        Aside::new(self, (company, entry), settings).clear().await
     }
 
     /// Does as `locks` say, which a statement holds, one after another, as
@@ -550,7 +663,7 @@ impl<'a, S: Shards> Block<'a, S> {
             return Ok(Vec::new());
         }
         let text = Text::sql(lock.keys.clone()).within(settings.path());
-        let placed = settings.placed(self.told(Asks::of(&text), parameters, settings));
+        let placed = settings.placed(self.told((&text, Asks::of(&text)), parameters, settings));
         let answer = self.queries.ask(self.space, text, &placed).await?;
         Ok(answer.rows().first().cloned().unwrap_or_default())
     }
@@ -644,7 +757,7 @@ impl<'a, S: Shards> Block<'a, S> {
                 Some(Refusal::warning(State::Within, said))
             }
             None => {
-                self.open = Some(Open::new(Begun::Said, access));
+                self.open = Some(Open::new((Begun::Said, self.now()), access));
                 None
             }
         }
@@ -690,16 +803,24 @@ impl<'a, S: Shards> Block<'a, S> {
         if self.open.is_none() && company == Company::Alone {
             self.listens.heed(vec![word]);
         } else {
-            let new = || Open::new(Begun::Unsaid, Access::Unsaid);
+            let now = self.now();
+            let new = || Open::new((Begun::Unsaid, now), Access::Unsaid);
             self.open.get_or_insert_with(new).words.push(word);
         }
         Ok(())
     }
 
     /// Makes the changes of `open`, and then says what it has others told.
-    async fn end(&self, open: Open<'_, S>) -> Result<(), Refusal> {
-        let words = open.commit(&self.locks).await?;
-        self.listens.heed(words);
+    async fn end(&mut self, open: Open<'_, S>) -> Result<(), Refusal> {
+        let done = match self.temporary.finish().await {
+            Ok(()) => open.commit(&self.locks).await,
+            Err(refusal) => Err(refusal),
+        };
+        if done.is_err() {
+            self.temporary.back(0);
+        }
+        self.temporary.release(0);
+        self.listens.heed(done?);
         Ok(())
     }
 
@@ -708,7 +829,10 @@ impl<'a, S: Shards> Block<'a, S> {
             return Ok(("COMMIT", Some(nothing_open())));
         };
         match open.begun {
-            Begun::Failed => Ok(("ROLLBACK", None)),
+            Begun::Failed => {
+                self.temporary.back(0);
+                Ok(("ROLLBACK", None))
+            }
             Begun::Said => self.end(open).await.map(|()| ("COMMIT", None)),
             Begun::Unsaid => {
                 let done = self.end(open).await;
@@ -734,7 +858,7 @@ impl<'a, S: Shards> Block<'a, S> {
             Next::Nothing => Ok(None),
             Next::Alike => {
                 let access = self.said(what)?.work.access();
-                Ok(Some(Open::new(Begun::Said, access)))
+                Ok(Some(Open::new((Begun::Said, self.now()), access)))
             }
         }
     }
@@ -753,10 +877,11 @@ impl<'a, S: Shards> Block<'a, S> {
 }
 
 impl<'a, S: Shards> Open<'a, S> {
-    /// One that did nothing yet and may do `access`.
-    const fn new(begun: Begun, access: Access) -> Self {
+    /// One that did nothing yet `since` the Unix epoch, when it began, and may do `access`.
+    const fn new((begun, since): (Begun, Duration), access: Access) -> Self {
         Self {
             begun,
+            since,
             work: Work::Nothing(access),
             saves: Vec::new(),
             relies: Vec::new(),

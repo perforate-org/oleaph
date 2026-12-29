@@ -13,6 +13,8 @@ import {
   t,
   Temporal,
   Uuid,
+  Cidr,
+  Inet,
   ZonedTime,
 } from "../src/index.ts";
 import { asks, putRecord, Reader, readResult, readValue, Writer } from "../src/wire.ts";
@@ -52,6 +54,8 @@ test("a value is read as it was laid out", () => {
     wide: -(1n << 127n),
     price: new Decimal(-125n, 1),
     id: Uuid.parse("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+    address: Inet.parse("10.1.2.3/8"),
+    network: Cidr.parse("2001:db8::/32"),
     list: [1n, "two", [false]],
     record: { a: 1n, b: { c: null } },
   };
@@ -154,6 +158,50 @@ test("a UUID is written as it is read, in lower case", () => {
     assert.throws(() => Uuid.parse(other), RangeError);
   }
   assert.throws(() => Uuid.fromBytes(new Uint8Array(15)), RangeError);
+});
+
+test("an address is written as PostgreSQL shows it", () => {
+  for (const [written, shown] of [
+    ["10.1.2.3", "10.1.2.3"],
+    ["10.1.2.3/32", "10.1.2.3"],
+    ["10.1.2.3/8", "10.1.2.3/8"],
+    ["2001:DB8:0:0:1:0:0:1", "2001:db8::1:0:0:1"],
+    ["2001:db8:0:1:1:1:1:1", "2001:db8:0:1:1:1:1:1"],
+    ["1:0:0:2:0:0:0:3/0", "1:0:0:2::3/0"],
+    ["10:0:0:0:0:0:0:0", "10::"],
+    ["0:0:0:0:0:0:0:0", "::"],
+    ["::1", "::1"],
+    ["1::", "1::"],
+    ["::ffff:1.2.3.4", "::ffff:1.2.3.4"],
+    ["::1.2.3.4/96", "::102:304/96"],
+    ["1:2:3:4:5:6:7::", "1:2:3:4:5:6:7:0"],
+  ] as const) {
+    assert.equal(Inet.parse(written).text, shown);
+    assert.ok(Inet.parse(shown).equals(Inet.parse(written)));
+  }
+  assert.equal(Cidr.parse("10.1.2.3").text, "10.1.2.3/32");
+  assert.equal(JSON.stringify([Cidr.parse("128.0.0.0/1")]), '["128.0.0.0/1"]');
+  for (const other of ["", "10.1", "10.1.2.256", "10.1.2.3/33", "10.1.2.3/", "::1/129"]) {
+    assert.throws(() => Inet.parse(other), RangeError, other);
+  }
+  for (const other of ["1::2::3", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7", "1.2.3.4::", "::g"]) {
+    assert.throws(() => Inet.parse(other), RangeError, other);
+  }
+  for (const other of ["10.1.2.3/31", "10.0.0.1/8", "::1/64"]) {
+    assert.throws(() => Cidr.parse(other), RangeError, other);
+  }
+  assert.throws(() => new Inet(new Uint8Array(5)), RangeError);
+  const [address, network] = [Inet.parse("::1"), Cidr.parse("::/0")];
+  assert.equal(t.inet.read(address), address);
+  assert.equal(t.cidr.read(network), network);
+  assert.throws(() => t.inet.read(network), DecodeError);
+  assert.throws(() => t.cidr.read(address), DecodeError);
+  assert.throws(() => t.record({}).read(address), DecodeError);
+  const laid = (value: QueryParameter) =>
+    [...putRecord(new Writer(), { "": value }).frame.subarray(9)];
+  assert.deepEqual(laid(Inet.parse("10.1.2.3/8")), [40, 8, 4, 10, 1, 2, 3]);
+  assert.deepEqual(laid(network), [41, 0, 6, ...new Uint8Array(16)]);
+  assert.throws(() => readValue(new Reader(bytes(40, 8, 5, 1))), RangeError);
 });
 
 test("a JSON document lies as the server keeps it, and is read as JSON.parse has it", () => {

@@ -126,6 +126,7 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | Adding a duration | yes | `RETURN CAST('2026-12-28' AS DATE) + CAST('P1D' AS DURATION)` |
 | Reading inside a `JSON` value | yes | `LET doc = CAST('{"title": "x"}' AS JSON) RETURN doc.title` |
 | `UUID` | yes | `RETURN CAST('00000000-0000-0000-0000-000000000001' AS UUID)` |
+| `INET` and `CIDR`, addresses of the Internet and their networks | yes | `RETURN CAST('10.1.2.3/8' AS INET), CAST('10.0.0.0/8' AS CIDR)` |
 
 ## Changes
 

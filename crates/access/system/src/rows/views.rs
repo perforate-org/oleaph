@@ -3,6 +3,7 @@
 
 use oleaph_gql::{Sheet, Value};
 
+use super::DATABASE;
 use super::system::{company, views};
 use crate::cell::Cell as _;
 use crate::said::Naming;
@@ -94,6 +95,12 @@ pub(super) fn rows(
                 place.into_iter().chain(policy.told())
             });
             rows.collect()
+        }
+        "pg_stat_activity" => {
+            let user = roles.user();
+            let row = session.active((roles.named(user), user));
+            let row = row.map(|row| row.into_iter().chain([("datid", DATABASE.cell())]));
+            row.into_iter().collect()
         }
         "pg_settings" => session.settings().map(set).collect(),
         _ => return None,

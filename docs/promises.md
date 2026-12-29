@@ -578,7 +578,7 @@ below are covered so far.
 | A type that a condition or a view names keeps its name. | Test: [`a_type_keeps_the_name_that_a_condition_says`](../crates/access/gql/tests/queries/declared/enums.rs); Test: [`a_type_that_only_an_expression_names_stays_too`](../crates/access/gql/tests/queries/declared/enums.rs) |
 | A row with a label that the other lacks has it refused. | Test: [`a_type_is_made_anew_with_fewer_labels`](../crates/access/gql/tests/queries/declared/enums.rs) |
 | A type with columns of it cannot be dropped, unless the statement says `CASCADE`, which drops the columns. | Test: [`a_type_stays_as_long_as_what_is_of_it`](../crates/access/gql/tests/queries/declared/enums.rs) |
-| PostgreSQL's clients are told that the values are texts. | Test: [`labels_go_as_texts`](../crates/access/doors/postgres/src/serve/tests/enums.rs) |
+| PostgreSQL's clients are told that the values are texts. | Test: [`labels_go_as_texts`](../crates/access/doors/postgres/src/serve/tests/tables/enums.rs) |
 | SQL reads its query in its place, together with what the statement asks | Test: [`a_view_that_looks_for_one_value_goes_by_the_index`](../crates/access/gql/tests/queries/declared/views.rs) |
 | Rows cannot be changed through a view. | Test: [`a_change_reads_views_but_changes_none`](../crates/access/gql/tests/queries/declared/views.rs) |
 | Columns that its tables get later are not in it, not even where it says `SELECT *`. | Test: [`a_view_means_what_it_did_after_its_tables_have_more_columns`](../crates/access/gql/tests/queries/declared/views.rs) |

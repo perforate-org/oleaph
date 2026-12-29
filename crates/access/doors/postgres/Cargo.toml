@@ -22,6 +22,8 @@ oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-doors.workspace = true
 oleaph-gql = { workspace = true, features = ["json"] }
+oleaph-graph.workspace = true
+oleaph-meta.workspace = true
 oleaph-query = { workspace = true, features = ["json"] }
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true

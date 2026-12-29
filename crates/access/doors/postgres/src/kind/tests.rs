@@ -75,6 +75,8 @@ fn each_type_goes_by_its_number() {
             | Scalar::TimeTz
             | Scalar::Numeric
             | Scalar::Uuid
+            | Scalar::Inet
+            | Scalar::Cidr
             | Scalar::Jsonb) => Kind::One(itself),
         };
         let declared = declared(scalar);

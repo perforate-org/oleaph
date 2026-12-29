@@ -10,7 +10,7 @@ use super::said;
 use super::shape::Asks;
 use super::text::{Language, Text};
 use crate::catalog::Catalog;
-use crate::catalog::name::{Name, PUBLIC, Path};
+use crate::catalog::name::{Name, PUBLIC, Path, TEMPORARY};
 use crate::catalog::table::view::Virtual;
 
 /// The views and the enumerated types of a catalog, for a statement that looks for
@@ -34,10 +34,22 @@ impl Named<'_> {
     /// Where what is called `name` is looked for that does not say its schema, unless
     /// there is none to look in.
     fn found(&self, name: &str, naming: Naming) -> Option<Placed> {
-        let known = || self.catalog.searched(self.text.path());
+        if naming == Naming::Temporary {
+            return self.within(&Name::new(TEMPORARY).ok()?, name);
+        }
+        let path = self.text.path();
         if naming == Naming::There {
-            if let Some(there) = known().find(|schema| self.has(schema, name)) {
-                return self.within(there, name);
+            let temporary = Name::new(TEMPORARY).ok();
+            if let Some(there) = temporary.and_then(|schema| self.beside(&schema, name)) {
+                return Some(there);
+            }
+            let there = |schema| {
+                let there = self.within(schema, name);
+                let there = there.filter(|_| self.has(schema, name));
+                self.beside(schema, name).or(there)
+            };
+            if let Some(there) = path.names().find_map(there) {
+                return Some(there);
             }
             // The system's own say no schema.
             if is_of_the_system(name) {
@@ -45,14 +57,27 @@ impl Named<'_> {
             }
         }
         // What nothing is called yet is said to be of the first.
-        known().find_map(|schema| self.within(schema, name))
+        path.names().find_map(|schema| self.within(schema, name))
+    }
+
+    /// Where what only the text knows of is that is called `own` in `schema`, if there is
+    /// anything.
+    fn beside(&self, schema: &Name, own: &str) -> Option<Placed> {
+        let name = schema.over(own).ok()?;
+        if !self.text.views().has(&name) {
+            return None;
+        }
+        Some(match schema.as_str() {
+            PUBLIC => Placed::own(own),
+            schema => Placed::within(schema, own),
+        })
     }
 
     /// Whether anything is called `own` in `schema`.
     fn has(&self, schema: &Name, own: &str) -> bool {
         schema
             .over(own)
-            .is_ok_and(|name| is_there(&name, self.catalog))
+            .is_ok_and(|name| self.catalog.has_any(&name))
     }
 }
 
@@ -62,36 +87,39 @@ fn is_of_the_system(name: &str) -> bool {
     tables.any(|table| table.namespace() == Namespace::System && table.name() == name)
 }
 
-/// Whether something of `catalog` is called `name` that a statement may name with
-/// its schema.
-fn is_there(name: &Name, catalog: &Catalog) -> bool {
-    catalog.rows_called(name).is_some()
-        || catalog.node_label(name).is_some()
-        || catalog.edge_label(name).is_some()
-        || catalog.view(name).is_some()
-        || catalog.sequence(name.as_str()).is_some()
-        || catalog.enumerated(name).is_some()
-        || catalog.index_named(name).is_some()
-}
-
 impl Views for Named<'_> {
     fn view(&self, name: &str) -> Option<View> {
         let name = Name::new(name).ok()?;
+        if let Some(view) = self.text.views().view(&name) {
+            return Some(view);
+        }
         let view = self.catalog.view(&name).map(|(_, view)| told(view));
         view.or_else(|| counted(&name, self.catalog))
     }
 
     fn enumeration(&self, name: &str) -> Option<Enumeration> {
         let name = Name::new(name).ok()?;
+        if let Some(of) = self.text.views().enumeration(&name) {
+            return Some(of);
+        }
         let found = self.catalog.enumerated(&name);
         found.map(|(_, of)| of.says().clone())
     }
 
     fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
-        let found = schema.map_or_else(
-            || self.found(name, naming),
-            |schema| self.within(&Name::new(schema).ok()?, name),
-        );
+        let Some(schema) = schema else {
+            let found = self.found(name, naming);
+            return found.map_or(Place::Nowhere, Place::Host);
+        };
+        if naming == Naming::Temporary && schema != TEMPORARY {
+            return Place::Nowhere;
+        }
+        let schema = Name::new(schema).ok();
+        let found = schema.and_then(|schema| {
+            let beside = self.beside(&schema, name);
+            let beside = beside.filter(|_| naming == Naming::There);
+            beside.or_else(|| self.within(&schema, name))
+        });
         found.map_or(Place::Nowhere, Place::Host)
     }
 
@@ -112,8 +140,9 @@ impl Views for Unknown<'_> {
         Some(Enumeration::new(name.to_owned(), Vec::new()))
     }
 
-    fn placed(&self, schema: Option<&str>, name: &str, _: Naming) -> Place {
+    fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
         Place::Host(match schema {
+            _ if naming == Naming::Temporary => Placed::within(TEMPORARY, name),
             Some(schema) if schema != PUBLIC => Placed::within(schema, name),
             Some(_) | None => Placed::own(name),
         })
@@ -228,12 +257,12 @@ pub(super) fn opened(
     catalog: &Catalog,
 ) -> Result<Option<Parsed>, SqlError> {
     let sources = sources(parsed, text.path());
-    let is_opened = |name| catalog.view(name).is_some() || counted(name, catalog).is_some();
+    let is_opened = |name: &Name| catalog.view(name).is_some() || counted(name, catalog).is_some();
     let mentions = parsed.mentions();
     let is_typed = mentions.types().next().is_some();
     let mut mentioned = mentions.tables().chain(mentions.types());
     let is_usual = *text.path() == Path::default() && !mentioned.any(|name| name.contains('.'));
-    if is_usual && !is_typed && !sources.iter().any(is_opened) {
+    if is_usual && !is_typed && text.views().is_empty() && !sources.iter().any(is_opened) {
         return Ok(None);
     }
     by(text, catalog).map(Some)
@@ -252,7 +281,8 @@ pub(super) fn asks(text: &Text, parsed: &Parsed, catalog: &Catalog) -> Asks {
 
 #[cfg(test)]
 mod tests {
-    use leaph_sql::{Naming, Place, Placed, Views as _};
+    use leaph_gql::ast::Enumeration;
+    use leaph_sql::{Naming, Place, Placed, View, Views as _};
 
     use super::{Named, opened, qualified, read};
     use crate::Text;
@@ -353,5 +383,47 @@ mod tests {
             let expected = [there, new].map(|whole| whole.map(placed));
             assert_eq!(found, expected, "{schema:?} {name} by {path:?}");
         }
+    }
+
+    #[test]
+    fn what_only_the_text_knows_of_is_found_where_it_says() {
+        let name = |name: &str| Name::new(name).unwrap();
+        let columns = || vec!["a".to_owned()];
+        let labels = || vec!["ok".to_owned()];
+        let catalog = &Catalog::default().house(&name("shop")).unwrap();
+        let (catalog, _) = &done(catalog, "CREATE TABLE item (id INT)");
+        let (catalog, _) = &done(catalog, "CREATE TABLE pair (id INT)");
+        let text = &Text::sql("")
+            .within(Path::of("shop, public"))
+            .beside(name("pg_temp.item"), "SELECT 1", columns())
+            .beside(name("pair"), "SELECT 2", columns())
+            .beside(name("shop.own"), "SELECT 3", columns())
+            .knowing(&Enumeration::new("mood".to_owned(), labels()));
+        let named = Named { catalog, text };
+        let there = |schema, own| named.placed(schema, own, Naming::There);
+        assert_eq!(
+            there(None, "item"),
+            Place::Host(Placed::within("pg_temp", "item"))
+        );
+        assert_eq!(
+            there(Some("public"), "item"),
+            Place::Host(Placed::own("item"))
+        );
+        assert_eq!(there(None, "pair"), Place::Host(Placed::own("pair")));
+        assert_eq!(
+            there(None, "own"),
+            Place::Host(Placed::within("shop", "own"))
+        );
+        assert_eq!(there(None, "mood"), Place::Host(Placed::own("mood")));
+        assert_eq!(there(Some("pg_temp"), "item"), there(None, "item"));
+        let view = View::new("SELECT 2".to_owned(), columns());
+        assert_eq!(named.view("pair"), Some(view));
+        assert_eq!(named.view("item"), None);
+        let mood = named.enumeration("mood").unwrap();
+        assert_eq!(mood.labels(), labels());
+        let new = |schema| named.placed(schema, "item", Naming::Temporary);
+        assert_eq!(new(Some("shop")), Place::Nowhere);
+        // Nobody has made that schema.
+        assert_eq!(new(None), Place::Nowhere);
     }
 }

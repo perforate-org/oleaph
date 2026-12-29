@@ -19,6 +19,7 @@ export { Json, type JsonValue } from "./query/json.ts";
 export { QueryResult } from "./query/result.ts";
 export type { TemporalValue } from "./query/named.ts";
 export { Temporal } from "temporal-polyfill";
+export { Cidr, Inet } from "./query/network.ts";
 export { Uuid } from "./query/uuid.ts";
 export { ZonedTime } from "./query/zoned-time.ts";
 export type { Direction, EdgeOptions, NewNode } from "./query/ask.ts";

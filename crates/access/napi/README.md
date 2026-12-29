@@ -120,7 +120,7 @@ result.as({ b: t.node, n: t.number }); // [{ b: { id: bob, ... }, n: 1 }]
 `result.rows` holds the values as they came: an integer of 64 bits is a
 bigint, so none is rounded. `result.as` checks each against the type it is
 given, and types the rows so. A UUID is a `Uuid`, and is given to a query as
-one: `Uuid.parse(text)`. A JSON document is what `JSON.parse` makes of it, which
+one: `Uuid.parse(text)`. So are an `Inet` and a `Cidr`. A JSON document is what `JSON.parse` makes of it, which
 `t.json<T>()` types, and is given to a query as `new Json(value)`.
 
 Dates, times and durations are JavaScript's own `Temporal`, in queries and in

@@ -92,6 +92,27 @@ pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Vec<Recalled>, DecodeErr
     (0..count).map(|_| Recalled::decode(reader)).collect()
 }
 
+/// Whose sequences are: two that are not of the same may be told from others by the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is nobody else")]
+pub enum Whose {
+    /// Those of a space.
+    Shared,
+    /// Those of one connection only.
+    Own,
+}
+
+impl Whose {
+    /// What the one that is told by `of` among its own is told from all others by.
+    fn name(self, mut of: Vec<u8>) -> Vec<u8> {
+        of.push(match self {
+            Self::Shared => 0,
+            Self::Own => 1,
+        });
+        of
+    }
+}
+
 /// The numbers that a session had last: `currval` and `lastval`.
 #[derive(Debug, Clone, Default)]
 pub struct Memory {
@@ -101,20 +122,22 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// Has it know of `all`, the last of which came last.
-    pub fn keep(&mut self, all: &[Recalled]) {
+    /// Has it know of `all`, the last of which came last, which are of sequences that are
+    /// `there`.
+    pub fn keep(&mut self, all: &[Recalled], there: Whose) {
         for Recalled { of, number, by } in all {
+            let of = there.name(of.clone());
             let _before = self.held.insert(of.clone(), *number);
             if *by == By::Giving {
-                self.last = Some(of.clone());
+                self.last = Some(of);
             }
         }
     }
 
-    /// The number that it had last of `sequence`.
+    /// The number that it had last of `sequence`, which is `there`.
     #[must_use]
-    pub fn current(&self, sequence: &Sequence) -> Option<i64> {
-        self.held.get(&sequence.name()).copied()
+    pub fn current(&self, sequence: &Sequence, there: Whose) -> Option<i64> {
+        self.held.get(&there.name(sequence.name())).copied()
     }
 
     /// The number that it had last of the sequence that gave it one last.

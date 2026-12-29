@@ -14,12 +14,13 @@ const TIME: [&str; 5] = [
 ///
 /// The tables and the functions of the system tell of it too, and a column may
 /// have who writes by default.
-const SESSION: [&str; 9] = [
+const SESSION: [&str; 10] = [
     "current_",
     "session_user",
     "user",
     "version",
     "pg_",
+    "inet_",
     "information_schema",
     "insert",
     "update",

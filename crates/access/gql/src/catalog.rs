@@ -742,6 +742,24 @@ impl Catalog {
             .filter(|(_, name)| schema.has_within(name))
     }
 
+    /// Whether anything is called `name` that a statement may name with its schema.
+    #[must_use]
+    pub fn has_any(&self, name: &Name) -> bool {
+        self.has_declared(name)
+            || self.node_label(name).is_some()
+            || self.edge_label(name).is_some()
+    }
+
+    /// Whether anything that was declared, and that is still there, is called `name`.
+    #[must_use]
+    pub fn has_declared(&self, name: &Name) -> bool {
+        self.rows_called(name).is_some()
+            || self.view(name).is_some()
+            || self.sequence(name.as_str()).is_some()
+            || self.enumerated(name).is_some()
+            || self.index_named(name).is_some()
+    }
+
     /// The next catalog, with a schema called `name`.
     ///
     /// # Errors
@@ -1088,7 +1106,7 @@ impl Catalog {
 
     /// The rows of the declared table that is called `name`.
     #[must_use]
-    pub(crate) fn rows_called(&self, name: &Name) -> Option<Rows> {
+    pub fn rows_called(&self, name: &Name) -> Option<Rows> {
         let nodes = self.node_label(name).map(Rows::Nodes);
         let edges = self.edge_label(name).map(Rows::Edges);
         let mut declared = nodes.into_iter().chain(edges);

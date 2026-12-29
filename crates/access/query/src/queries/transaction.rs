@@ -8,8 +8,8 @@ use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
     Answer, Answered, Catalog, Defining, Derived, Draft, Explained, Graph, IndexChange, Likened,
-    Mark, Occasion, Parsed, Permission, Permitting, Refused, Sequence, Shape, Text, Timed, Timing,
-    USER, Unfit, Unplaced, Value, Written,
+    Mark, Name, Occasion, Parsed, Permission, Permitting, Refused, Sequence, Shape, Text, Timed,
+    Timing, USER, Unfit, Unplaced, Value, Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
@@ -93,6 +93,11 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             saves: Vec::new(),
             grants: None,
         }
+    }
+
+    /// It is `now`, since the Unix epoch, for whatever is asked of it after this.
+    pub const fn stand_at(&mut self, now: Duration) {
+        self.now = now;
     }
 
     /// Who may do what to its end, if that is anything to whoever asks.
@@ -261,7 +266,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             columns.push(self.told(query, parameters).await?);
         }
         let _made = Box::pin(self.ask(likened.declaring(&columns), parameters)).await?;
-        for query in likened.more() {
+        let more = likened.more().into_iter().flat_map(|(_, more)| more);
+        for query in more {
             for said in self.told(query, parameters).await? {
                 let _said = Box::pin(self.ask(likened.saying(&said), parameters)).await?;
             }
@@ -502,8 +508,23 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         self.access.sequence(self.basis.space(), names).await
     }
 
+    /// Makes a schema called `name`, whatever that is.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], also when there is one, after which it is as after a query that had
+    /// no answer.
+    pub async fn house(&mut self, name: &Name) -> Result<(), Unanswered> {
+        let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
+        let (written, mut own, counts) = self.owned(so_far).await?;
+        let _latest = own.change(|held| held.house(name))?;
+        self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
+        Ok(())
+    }
+
     /// What there is by what it declared itself, if it did.
-    fn own(&self) -> Option<&Catalog> {
+    #[must_use]
+    pub fn own(&self) -> Option<&Catalog> {
         match &self.so_far {
             Some(SoFar::Asked(edits)) => match &edits.names {
                 Names::Own(own, _) => Some(own.latest()),

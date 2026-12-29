@@ -25,8 +25,8 @@ pub use known::Known;
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
     Answer, BadName, Catalog, Cause, CheckedAt, Fault, Hop, INTERVALS, Misread, Missing, Name,
-    Named, NotStored, Notice, Path, Refused, ResultColumn, Statement, Text, Timing, USER,
-    Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, ZONE, frame, numbered,
+    Named, NotStored, Notice, Path, Refused, ResultColumn, Statement, TEMPORARY, Text, Timing,
+    USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, ZONE, frame, numbered, time,
 };
 pub use oleaph_grants::Mistaken;
 pub use queries::{Queries, Saved, Transaction};
