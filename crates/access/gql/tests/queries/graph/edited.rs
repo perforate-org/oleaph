@@ -67,7 +67,20 @@ pub(super) fn edit_as(
     texts: &[Text],
     parameters: &BTreeMap<String, Value>,
 ) -> Result<(Vec<Answer>, Changes), Failed> {
-    let made = made_as(held, allowed, texts, parameters)?;
+    let writer = writer(held, allowed, texts, parameters)?;
+    let made = made_as(held, &writer, texts, parameters)?;
+    done(held, made)
+}
+
+/// As [`edit_as`], for one who left out what they do not see.
+pub(super) fn edit_openly(
+    held: &mut Held,
+    allowed: &Allowed,
+    texts: &[Text],
+) -> Result<(Vec<Answer>, Changes), Failed> {
+    let none = BTreeMap::new();
+    let writer = writer(held, allowed, texts, &none)?.openly();
+    let made = made_as(held, &writer, texts, &none)?;
     done(held, made)
 }
 
@@ -104,13 +117,11 @@ fn writer(
 }
 
 fn made_as(
-    held: &mut Held,
-    allowed: &Allowed,
+    held: &Held,
+    writer: &Writer,
     texts: &[Text],
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Made, Failed> {
-    let writer = writer(held, allowed, texts, parameters)?;
-    let held = &*held;
     let mut draft = Draft::of(held, &held.catalog);
     let mut answers = Vec::new();
     for text in texts {

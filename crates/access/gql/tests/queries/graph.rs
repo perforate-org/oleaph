@@ -445,6 +445,12 @@ impl Held {
         edited::edit_as(self, allowed, texts, parameters)
     }
 
+    /// Carries out the edits `texts` at once in the part of the graph where all
+    /// is `allowed`.
+    pub(crate) fn edits_in(&mut self, allowed: &Allowed, texts: &[Text]) -> Result<(), Failed> {
+        edited::edit_openly(self, allowed, texts).map(|_done| ())
+    }
+
     /// What `outline` comes to over this graph.
     pub(crate) fn told(&self, outline: &Outline) -> Result<Changes, Broken<Infallible>> {
         self.told_by(self, outline)
