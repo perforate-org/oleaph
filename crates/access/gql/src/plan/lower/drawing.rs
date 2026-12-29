@@ -121,9 +121,7 @@ impl<'l, 'q> Draws<'l, 'q> {
                 "a sequence in a query that only reads",
             ));
         }
-        let found = self.named(names, scope)?;
-        self.sequences.extend(found);
-        Ok(found)
+        self.named(names, scope)
     }
 
     /// As [`Self::sequence`], for what takes no number of it.
@@ -138,7 +136,9 @@ impl<'l, 'q> Draws<'l, 'q> {
         let texts = names.iter().map(text).collect::<Option<Vec<_>>>();
         let texts = texts.ok_or_else(|| Refused::unsupported("a sequence that each row names"))?;
         let found = self.terms.catalog().sequence_by(&texts);
-        found.map_err(Refused::NoSequence)
+        let found = found.map_err(Refused::NoSequence)?;
+        self.sequences.extend(found);
+        Ok(found)
     }
 }
 

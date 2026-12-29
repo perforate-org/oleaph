@@ -211,7 +211,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         let theirs = Editor::new(&access);
         let asked = texts
             .iter()
-            .map(|(text, parameters)| Ok((Parsed::of(text.clone())?, parameters)));
+            .map(|(text, parameters)| Ok((Parsed::of(text)?, parameters)));
         let asked: Vec<_> = asked.collect::<Result<_, Unfit>>().ok()?;
         let space = errand.space();
         let basis = Basis::now(self.access.shards(), space);

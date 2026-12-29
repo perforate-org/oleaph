@@ -58,6 +58,7 @@ fn look() -> impl Strategy<Value = Look> {
         rosters.prop_map(Look::Count),
         bytes().prop_map(Look::Value),
         bytes().prop_map(Look::Start),
+        bytes().prop_map(Look::Query),
         any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
             vec![vertex(vgp, node)],
             vec![step]
