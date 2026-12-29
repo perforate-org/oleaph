@@ -1,6 +1,7 @@
 //! What a node announces of itself to the meta shard: where it serves
-//! Redis clients, and whether it runs a judge. Each node [`announce`]s
-//! them with its heartbeat. The [`Absence`] of a node, others announce.
+//! Redis clients, whether it runs a judge, and which images its replicas
+//! have on its disk. Each node [`announce`]s them with its heartbeat. The
+//! [`Absence`] of a node, others announce.
 //!
 //! The meta shard records a node that serves Redis clients under
 //! `gateway/<node u64 BE>`, with where it listens as the value, written
@@ -15,7 +16,8 @@
 //! judge and removed when it does not.
 //!
 //! What it records of a node that keeps pieces of chunks, a [`Keeper`],
-//! is in the keepers module.
+//! is in the keepers module, and of the images, each an [`ImageReport`], in
+//! the image module.
 //!
 //! [`announce`]: crate::announce
 
@@ -26,6 +28,7 @@ use oleaph_codec::{DecodeError, Reader, put_addr};
 use oleaph_consensus::NodeId;
 
 use crate::nodes::absence::Absence;
+use crate::nodes::image::ImageReport;
 use crate::nodes::keepers::{self, Keeper};
 
 /// A record of a node in the meta shard, or its removal.
@@ -46,6 +49,8 @@ pub enum Announcement {
     Away(Absence),
     /// The node is no longer away as it was.
     Back(Absence),
+    /// The node has this image of a shard on its disk.
+    Image(ImageReport),
 }
 
 /// The tags of each kind.
@@ -56,6 +61,7 @@ const KEEPER: u8 = 3;
 const NO_KEEPER: u8 = 4;
 const AWAY: u8 = 5;
 const BACK: u8 = 6;
+const IMAGE: u8 = 7;
 
 impl Announcement {
     /// The key of its record.
@@ -67,6 +73,7 @@ impl Announcement {
             Self::Keeper(keeper) => keepers::key(keeper.node()),
             Self::NoKeeper(node) => keepers::key(*node),
             Self::Away(absence) | Self::Back(absence) => absence.key(),
+            Self::Image(image) => image.key(),
         }
     }
 
@@ -77,6 +84,7 @@ impl Announcement {
             Self::Judge(judge) => Some(judge.value()),
             Self::Keeper(keeper) => Some(keeper.value()?),
             Self::Away(absence) => Some(absence.value()),
+            Self::Image(image) => Some(image.value()?),
             Self::NoJudge(_) | Self::NoKeeper(_) | Self::Back(_) => None,
         })
     }
@@ -112,6 +120,10 @@ impl Announcement {
                 out.push(BACK);
                 absence.encode(out);
             }
+            Self::Image(image) => {
+                out.push(IMAGE);
+                image.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -126,6 +138,7 @@ impl Announcement {
             NO_KEEPER => Self::NoKeeper(NodeId::new(reader.read()?)),
             AWAY => Self::Away(Absence::decode(reader)?),
             BACK => Self::Back(Absence::decode(reader)?),
+            IMAGE => Self::Image(ImageReport::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -303,6 +316,7 @@ pub(crate) mod tests {
         judge_key,
     };
     use crate::nodes::absence::tests::absences;
+    use crate::nodes::image::tests::images;
     use crate::nodes::keepers::Keeper;
     use crate::nodes::keepers::tests::keepers;
 
@@ -432,6 +446,7 @@ pub(crate) mod tests {
             any::<u64>().prop_map(|node| Announcement::NoKeeper(NodeId::new(node))),
             absences().prop_map(Announcement::Away),
             absences().prop_map(Announcement::Back),
+            images().prop_map(Announcement::Image),
         ]
     }
 
@@ -447,8 +462,8 @@ pub(crate) mod tests {
         let kept = Announcement::Judge(judge).value().unwrap();
         assert_eq!(kept, Some(vec![1; 32]));
         assert_eq!(
-            Announcement::decode(&mut Reader::new(&[7])),
-            Err(DecodeError::Tag(7))
+            Announcement::decode(&mut Reader::new(&[8])),
+            Err(DecodeError::Tag(8))
         );
     }
 

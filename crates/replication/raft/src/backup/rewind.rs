@@ -17,17 +17,21 @@
 //! - **Splits.** A split is an entry of the shard it splits: applying it
 //!   makes the new shard too, whose own entries go on from there. A split
 //!   carries no moment, so it applies if the entries before it do.
+//! - **Apps.** An entry that calls an app names it alone, and the shard's
+//!   state says which version it ran. So the bodies of the versions of that
+//!   time are to be had: see [`Rewind::reading_from`].
 //! - **Where the new cluster starts.** A backup starts a shard's new log
 //!   after the last entry the rewind saw of the old one, applied or not,
 //!   so that what the new cluster reports of the shard is newer than
 //!   anything the old one did.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use oleaph_cft::{Entry, Fast, Index, Payload};
 use oleaph_codec::DecodeError;
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Command, Deadline, Memory, Sure as _, Version};
+use oleaph_storage::{Command, Deadline, Digest, Memory, Modules, Sure as _, Version};
 
 use crate::backup::Backup;
 use crate::error::SnapshotDamage;
@@ -41,6 +45,8 @@ use crate::snapshot::SnapshotBytes;
 pub struct Rewind {
     to: Deadline,
     tracks: BTreeMap<ShardId, Track>,
+    /// What has the bodies of the apps, if not this process.
+    modules: Option<Arc<dyn Modules>>,
 }
 
 /// One shard on its way.
@@ -115,6 +121,17 @@ pub enum Unplayable {
         /// The one that came.
         found: Index,
     },
+    /// A call ran an app of which the body is not to be had: what the shard
+    /// was after it cannot be told.
+    #[error("{shard} called an app at entry {}, and the body of its version is missing", index.get())]
+    Lacking {
+        /// The shard.
+        shard: ShardId,
+        /// The entry.
+        index: Index,
+        /// The body.
+        body: Digest,
+    },
     /// The entries of the shard's log end before the moment.
     #[error("the entries of {shard} reach {} ns alone", clock.nanos())]
     Short {
@@ -132,6 +149,18 @@ impl Rewind {
         Self {
             to,
             tracks: BTreeMap::new(),
+            modules: None,
+        }
+    }
+
+    /// The same, with the bodies of the apps that the shards call from
+    /// `modules`, which has each at once or not at all: before any shard
+    /// starts.
+    #[must_use]
+    pub fn reading_from(self, modules: Arc<dyn Modules>) -> Self {
+        Self {
+            modules: Some(modules),
+            ..self
         }
     }
 
@@ -150,7 +179,7 @@ impl Rewind {
         if clock > self.to {
             return Err(Unplayable::Late { shard, clock });
         }
-        let track = Track::new(state, held.into_applied());
+        let track = Track::new(reading(state, self.modules.clone()), held.into_applied());
         drop(self.tracks.insert(shard, track));
         Ok(())
     }
@@ -159,7 +188,7 @@ impl Rewind {
     /// `founded`.
     pub fn found(&mut self, shard: Shard, founded: Index) {
         let id = shard.id();
-        let state = crate::keys::founded(shard);
+        let state = reading(crate::keys::founded(shard), self.modules.clone());
         let track = Track::new(state, (founded, Gates::new(), Pledge::new()));
         drop(self.tracks.insert(id, track));
     }
@@ -197,6 +226,11 @@ impl Rewind {
             .all(|track| track.reach == Reach::There)
     }
 
+    /// The state of `shard` as far as its entries led, if it started.
+    pub(super) fn into_state(mut self, shard: ShardId) -> Option<ShardState> {
+        self.tracks.remove(&shard).map(|track| track.state)
+    }
+
     /// Each shard's state at the moment, for a new cluster to start from.
     ///
     /// # Errors
@@ -227,15 +261,20 @@ pub(super) struct Replay {
 }
 
 impl Replay {
-    /// From `image` to the state after the entry `until`.
+    /// From `image` to the state after the entry `until`, with the bodies of
+    /// the apps it calls from `modules`.
     ///
     /// # Errors
     ///
     /// [`Unplayable::Damaged`] when the image does not decode.
-    pub(super) fn of(image: &SnapshotBytes, until: Index) -> Result<Self, Unplayable> {
+    pub(super) fn of(
+        image: &SnapshotBytes,
+        until: Index,
+        modules: Arc<dyn Modules>,
+    ) -> Result<Self, Unplayable> {
         let (held, state) = image.decode::<Held>()?;
         Ok(Self {
-            track: Track::new(state, held.into_applied()),
+            track: Track::new(state.reading_from(modules), held.into_applied()),
             until,
         })
     }
@@ -264,6 +303,14 @@ impl Replay {
     pub(super) const fn at(&self) -> ((Index, &Gates, Pledge), &ShardState) {
         let track = &self.track;
         ((track.seen, &track.gates, track.pledge), &track.state)
+    }
+}
+
+/// `state`, with the bodies of its apps from `modules`, if given.
+fn reading(state: ShardState, modules: Option<Arc<dyn Modules>>) -> ShardState {
+    match modules {
+        Some(modules) => state.reading_from(modules),
+        None => state,
     }
 }
 
@@ -308,6 +355,9 @@ impl Track {
         let right = self
             .next(to, index, entry)
             .map_err(|_: DecodeError| Unplayable::Garbled { shard, index })?;
+        if let Some(body) = self.state.kv().lacked() {
+            return Err(Unplayable::Lacking { shard, index, body });
+        }
         let played = match self.reach {
             Reach::Under => Played::Before,
             Reach::There => Played::After,
