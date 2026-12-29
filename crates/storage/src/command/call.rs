@@ -21,6 +21,7 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Person;
 use oleaph_data::Format;
+use oleaph_logs::{RequestId, Trigger};
 
 use super::body::{Access, Digest, Release};
 use super::install::{AppName, Config, Edition, Editions, Shown};
@@ -822,6 +823,46 @@ impl Call {
         };
         self.is_web()
             && Response::try_from(bytes.as_slice()).is_ok_and(|response| response.is_answer())
+    }
+
+    /// What made the call, and what it was asked: the path of a request,
+    /// without the query, where people put what is not to be kept.
+    pub(crate) fn asked(&self) -> (Trigger, String) {
+        if let Some(incoming) = self.incoming() {
+            let path = incoming.target().split('?').next().unwrap_or_default();
+            return (Trigger::Http, path.to_owned());
+        }
+        if let Some(duty) = self.duty() {
+            let trigger = match duty {
+                Duty::Setup => Trigger::Setup,
+                Duty::Rewriting | Duty::Change => Trigger::Migration,
+            };
+            return (trigger, String::new());
+        }
+        let trigger = match self.cause() {
+            Some(Cause::Message(_)) => Trigger::Message,
+            Some(Cause::Answer(_)) => Trigger::Answer,
+            Some(Cause::Daemon(_)) => Trigger::Daemon,
+            None => match self.caller() {
+                Caller::Daemon(_) => Trigger::Daemon,
+                Caller::Anonymous | Caller::Principal(_) | Caller::Shard => Trigger::Procedure,
+            },
+        };
+        let name = self.procedure_name().unwrap_or_default();
+        (trigger, String::from_utf8_lossy(name).into_owned())
+    }
+
+    /// The number of the request the call is made for, as it runs at `now`:
+    /// what every replica that runs it finds alike.
+    pub(crate) fn request(&self, now: Deadline) -> RequestId {
+        let hash = self.delivery().map_or_else(
+            || {
+                let drawn = self.draws(now).ok()?;
+                drawn.bytes().first_chunk().copied()
+            },
+            |delivery| delivery.id().bytes().first_chunk().copied(),
+        );
+        RequestId::hashed(hash.unwrap_or_default())
     }
 
     /// What the call and the moment `now` that it runs at draw: whoever runs

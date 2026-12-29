@@ -120,11 +120,8 @@ fn due<'line>(line: &'line [u8], call: &Call) -> Option<&'line [u8]> {
 /// taken through, up to the one `writing`: `bad` cannot be, and `stuck` stays
 /// as it is.
 fn rewritten(call: &Call, writing: Format, session: &mut Calling<'_, '_>) -> Interpreted {
-    session.burn(
-        u64::try_from(call.args().len())
-            .unwrap()
-            .saturating_mul(1000),
-    );
+    let given = u64::try_from(call.args().len()).unwrap();
+    session.ran(given.saturating_mul(1000), oleaph_logs::Lines::NONE);
     let entries = call.rewrites().zip(call.args().iter().skip(1).step_by(2));
     for (key, value) in entries {
         let (format, value) = unmarked(value).unwrap();
@@ -189,7 +186,7 @@ impl Interpret for Lines {
             }
             if let Some(fuel) = line.strip_prefix(b"burn ") {
                 let fuel = String::from_utf8_lossy(fuel);
-                session.burn(fuel.parse().unwrap_or(0));
+                session.ran(fuel.parse().unwrap_or(0), oleaph_logs::Lines::NONE);
                 continue;
             }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
@@ -303,8 +300,10 @@ impl Interpret for Lines {
         let (_, target, headers, sent) = incoming.into_parts();
         match body.bytes() {
             b"fail" => {
-                session.print("about ");
-                session.print("to fail\n");
+                let mut lines = oleaph_logs::Lines::NONE;
+                lines.push(oleaph_logs::Level::Info, "asked");
+                lines.push(oleaph_logs::Level::Error, "about to fail");
+                session.ran(0, lines);
                 return Err(b"failed".to_vec());
             }
             b"lines" => {
@@ -1025,6 +1024,7 @@ fn what_a_call_read_beside_the_graph_is_among_its_reads() {
         asked: Asked::default(),
         burned: 0,
         read: ReadSet::new([b"b".to_vec(), b"c".to_vec()].into(), vec![span.clone()]),
+        logged: super::Logged::default(),
     };
     let declared = call(&["a"], None).reads();
     let mut reads = declared.clone();

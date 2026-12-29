@@ -271,6 +271,8 @@ mod tests {
         assert!(shown.contains("dir") && !shown.contains(&late), "{shown}");
     }
 
+    //= docs/browser.md#connect-github
+    //# **Disconnect** removes the app from the node.
     #[tokio::test]
     async fn an_app_is_kept_until_it_is_forgotten() {
         let dir = tempfile::tempdir().unwrap();

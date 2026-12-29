@@ -13,7 +13,7 @@ use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, Lacked,
+    Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, KvState, Lacked, LogEntry,
     MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request, SpaceId, Span,
     Tried, TxnId, Version,
 };
@@ -678,6 +678,12 @@ impl Ledger {
         self.apps.take_posted()
     }
 
+    /// What the shard's apps logged at the height it applied last, in order,
+    /// unless it was taken: the member's node keeps it.
+    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+        self.apps.take_logged()
+    }
+
     /// The fuel the calls of the height it applied last burned.
     pub(crate) const fn burned(&self) -> u64 {
         self.apps.burned()
@@ -944,6 +950,7 @@ impl Ledger {
         self.upkeep.count();
         let _settled = self.pass(time, commands, vouchers)?;
         let _posted = self.take_posted();
+        let _logged = self.take_logged();
         self.keeping = kept;
         Ok(())
     }
@@ -1498,26 +1505,17 @@ impl Ledger {
         self.commands == Commands::KeyValue && asked.reaps().is_some_and(Reaps::is_one)
     }
 
-    /// Whether `asked` aborts, at its primary here, a transaction across
-    /// shards whose deadline passed, or which is decided already: whoever
-    /// runs into its locks may, so that none holds them for good once its
-    /// coordinator is gone.
+    /// Whether `asked` only [ends](grounds::frees) a transaction across shards
+    /// whose locks nobody else is to let go.
     fn resolves(&self, asked: &Asked) -> bool {
         if self.commands != Commands::KeyValue {
             return false;
         }
-        let Some(decide) = asked.decides() else {
-            return false;
-        };
-        let (here, kv) = (self.state.shard(), self.state.kv());
-        let primary = decide.primary();
-        let at_primary = here.space() == primary.space() && here.keys().contains(primary.key());
         let now = moment(self.receipts.now());
-        let expired = kv
-            .prepared(decide.id())
-            .is_some_and(|prepared| prepared.deadline().has_passed(now));
-        let decided = kv.decided(decide.id()).is_some();
-        decide.decision() == Decision::Abort && at_primary && (expired || decided)
+        let on = (self.state.shard(), self.state.kv());
+        asked
+            .decides()
+            .is_some_and(|decide| grounds::frees(on, decide, now))
     }
 
     /// What becomes of the command `wanted` of an ingress that asks `asked`,
@@ -1617,12 +1615,13 @@ impl Ledger {
     /// What becomes of `report`, which a member of the committee of `vouchers`
     /// makes of a new version of an app, if `by` signs it.
     fn reported(&mut self, report: &[u8], by: &Endorsement, vouchers: &Vouchers) -> Settled {
-        let member = match Report::made_by(report, by, vouchers) {
-            Ok(member) => member,
-            Err(rejection) => return Settled::Refused(rejection),
-        };
-        let heard = self.apps.reported(member, report);
-        heard.map_or_else(Settled::Disallowed, |()| Settled::Reported)
+        match Report::made_by(report, by, vouchers) {
+            Err(rejection) => Settled::Refused(rejection),
+            Ok(member) => {
+                let heard = self.apps.reported(member, report);
+                heard.map_or_else(Settled::Disallowed, |()| Settled::Reported)
+            }
+        }
     }
 
     /// What becomes of `carried`, a proof from another shard: messages for
@@ -1896,6 +1895,7 @@ impl Ledger {
                 .apply_tried((next, now), (command, tried), |change| match change {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                     Noted::Published(app, published) => apps.publish(*height, app, published),
+                    Noted::Logged(app, entry) => apps.log(app, entry),
                     Noted::Took(..) => grown.note(change),
                     Noted::Key(..)
                     | Noted::Txn(_)

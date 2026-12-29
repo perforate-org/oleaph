@@ -21,7 +21,7 @@ use oleaph_storage::{
     Language, Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
 };
 
-use super::{answering, held_apart};
+use super::{answering, held_apart, logs};
 use crate::remote::procedure::spelled;
 use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply, failed};
 
@@ -183,11 +183,13 @@ impl Query {
             Ok(ran) => ran,
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
+        let logged = ran.logged().cloned();
         let (reply, _nothing, asked, stopped) = ran.into_parts();
         Ok(Ok(match stopped {
             Some(abort) => Some(Outcome::Aborted(abort)),
             None if asked.is_empty() => {
                 kv.answered(call, &reply, now);
+                logs(state, call, logged);
                 Some(Outcome::Called {
                     at: Stamp::new(self.at, now),
                     reply,
