@@ -97,7 +97,7 @@ impl Channels {
     /// How many channels are listened on.
     #[cfg(test)]
     pub(crate) fn listened(&self) -> usize {
-        self.listening.lock().len()
+        self.listening.lock().places().count()
     }
 
     /// Ears for a new connection, which hear nothing until they listen.
