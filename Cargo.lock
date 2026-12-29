@@ -3770,6 +3770,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "quinn",
+ "quinn-proto",
  "rustix",
  "rustls",
  "socket2",

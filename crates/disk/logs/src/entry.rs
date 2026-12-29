@@ -489,7 +489,7 @@ pub(crate) mod tests {
         for trigger in Trigger::ALL {
             assert_eq!(Trigger::tagged(trigger.tag()), Ok(trigger));
         }
-        assert!(Trigger::tagged(6).is_err());
+        assert!(Trigger::tagged(7).is_err());
         assert!(Outcome::decode(&mut Reader::new(&[3])).is_err());
         let names = Trigger::ALL.map(Trigger::name);
         assert_eq!(
