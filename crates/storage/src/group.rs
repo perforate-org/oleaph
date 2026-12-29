@@ -622,7 +622,9 @@ fn escaped_end(key: &[u8], mut at: usize) -> Option<usize> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{MARK, PLOT, Slot, Slots, end, key, plot, prefix, slot, split, start, whole};
+    use super::{
+        MARK, PLOT, Slot, Slots, end, is_near_apps, key, plot, prefix, slot, split, start, whole,
+    };
     use crate::{End, Span};
 
     /// The mark and the slot of `name`, as its keys start.
@@ -698,6 +700,16 @@ mod tests {
         ] {
             assert!(!super::is_beside_graph(&key), "{key:?}");
             assert_eq!(super::tells_of_graph(&key), key == super::grants());
+        }
+    }
+
+    #[test]
+    fn what_apps_alone_may_write_is_near_them() {
+        for key in ["app.", "app.parts", "app/shop", "app/shop/x"] {
+            assert!(is_near_apps(key.as_bytes()), "{key}");
+        }
+        for key in ["", "app", "apple", "x/app/shop/x"] {
+            assert!(!is_near_apps(key.as_bytes()), "{key}");
         }
     }
 

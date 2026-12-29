@@ -518,6 +518,10 @@ async fn a_change_that_others_do_not_see_yet_is_not_undone() {
     // From now on, whoever commits waits for a standby that never comes: it
     // is in the log, and nobody sees it.
     server.tell("ALTER SYSTEM SET synchronous_standby_names = 'nobody';; SELECT pg_reload_conf()");
+    // The server reads that anew in its own time: whoever comes before does
+    // not wait.
+    let is_read = || server.ask("SHOW synchronous_standby_names") == "nobody";
+    assert!((0..1000).any(|_| is_read()), "it was told to wait");
     let waiting = [
         "UPDATE t SET name = 'new' WHERE id = 1",
         "DELETE FROM t WHERE id = 2",
