@@ -172,11 +172,19 @@ impl Extent {
 #[cfg(test)]
 pub(crate) mod tests {
     use leaph_gql::Value;
-    use oleaph_data::Record;
+    use oleaph_data::{PropertyId, Record};
 
-    use super::Reckons;
-    use super::Unordered;
+    use super::{Part, Reckons, Unordered};
+    use crate::catalog::by::By;
     use crate::catalog::source::Clause;
+
+    #[test]
+    fn an_index_keeps_nothing_beside_that_it_goes_by() {
+        let [one, two] = [1, 2].map(PropertyId::new);
+        let by = By::<Part>::from(one);
+        assert!(by.clone().keeping([one]).is_err());
+        assert!(by.keeping([two]).is_ok());
+    }
 
     /// Whoever knows of no clause.
     pub(crate) struct Nothing;
