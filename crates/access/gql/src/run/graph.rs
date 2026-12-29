@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::future::{Future, ready};
+use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
@@ -10,9 +11,11 @@ use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, Ends, GlobalVertexId, Refusal, Vgp};
 
 use crate::catalog::bond::{Bond, Numbered, node_of};
+use crate::catalog::index::IndexId;
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::as_named;
+use crate::catalog::permit::criterion::Criterion;
 use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
 
@@ -165,6 +168,58 @@ pub struct Paged {
     pub entries: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
+/// What is asked of an index of the words of texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "it says all that tells it")]
+pub struct Scoring {
+    /// The index.
+    pub index: IndexId,
+    /// The words that are looked for.
+    pub words: Arc<str>,
+    /// The texts that they are looked for in.
+    pub among: Among,
+    /// The texts that there are.
+    pub counted: Population,
+}
+
+/// Of which vertices there are texts, to whoever asks how well some go with
+/// words. How rare a word is, and how long a text, is told by these alone: no
+/// other has to do with an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "all are, or it is said which")]
+pub enum Population {
+    /// All that the index has.
+    All,
+    /// None but these, in ascending order.
+    Only(Arc<[GlobalVertexId]>),
+    /// Those of which this is so.
+    Where(Criterion),
+}
+
+/// Which texts words are looked for in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "some are known or none")]
+pub enum Among {
+    /// Those of these vertices.
+    These(Vec<GlobalVertexId>),
+    /// All of them, of which no more than so many are told of: the best.
+    Best(u32),
+}
+
+/// What an index of the words of texts makes of a [`Scoring`].
+#[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::exhaustive_enums, reason = "it can tell, not yet, or never")]
+pub enum Scored {
+    /// Nothing yet: it is still to be built where the vertices are.
+    Unbuilt,
+    /// Nothing ever: nobody keeps the words for whoever reads this graph.
+    Never,
+    /// How well the text of each vertex goes with the words, greater than
+    /// zero, the best first where these are asked for; none for one in which
+    /// there is none of them.
+    Told(Vec<(GlobalVertexId, f64)>),
+}
+
 /// How long it takes to hear from a graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "either it is here or it is not")]
@@ -240,6 +295,15 @@ pub trait Graph: Sync {
     /// What it has where each of `pages` is, in their order.
     fn paged(&self, pages: &[Page])
     -> impl Future<Output = Result<Vec<Paged>, Self::Error>> + Send;
+
+    /// What the indexes make of each of `scorings`, in their order: nothing
+    /// ever, unless it says otherwise.
+    fn scored(
+        &self,
+        scorings: &[Scoring],
+    ) -> impl Future<Output = Result<Vec<Scored>, Self::Error>> + Send {
+        ready(Ok(vec![Scored::Never; scorings.len()]))
+    }
 
     /// The next `count` numbers of `sequence`, in its order, which nobody else
     /// gets. One that nothing is written to keeps none, so any will do.
