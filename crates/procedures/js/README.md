@@ -112,10 +112,12 @@ db.put(sessions, id, user, { expiresIn: 30 * 60_000 }); // half an hour
 
 A later `put` without it has the value last. `add` leaves a value the end it had.
 
-## Sets, cells and types of your own
+## Sets, cells, journals, queues, volumes and types of your own
 
-`defineSet` declares a set, `defineCell` one value, and `defineType` a type
-that an app makes of maps, sets and cells. `of` gives one for each key:
+`defineSet` declares a set, `defineCell` one value, `defineJournal` records
+that are only ever added, `defineQueue` values in line, `defineVolume` bytes
+that an app lays out itself, and `defineType` a type that an app makes of these
+and maps. `of` gives one for each key:
 
 ```ts
 const likes = defineSet("likes", t.text);
