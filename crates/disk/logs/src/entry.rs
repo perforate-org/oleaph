@@ -28,15 +28,18 @@ pub enum Trigger {
     Message,
     /// The program of a daemon.
     Daemon,
+    /// The space, which sets the app up before its first call.
+    Setup,
 }
 
 impl Trigger {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Http,
         Self::Procedure,
         Self::Answer,
         Self::Message,
         Self::Daemon,
+        Self::Setup,
     ];
 
     /// What it is called.
@@ -48,6 +51,7 @@ impl Trigger {
             Self::Answer => "answer",
             Self::Message => "message",
             Self::Daemon => "daemon",
+            Self::Setup => "setup",
         }
     }
 
@@ -58,6 +62,7 @@ impl Trigger {
             Self::Answer => 2,
             Self::Message => 3,
             Self::Daemon => 4,
+            Self::Setup => 5,
         }
     }
 
@@ -479,10 +484,13 @@ pub(crate) mod tests {
         for trigger in Trigger::ALL {
             assert_eq!(Trigger::tagged(trigger.tag()), Ok(trigger));
         }
-        assert!(Trigger::tagged(5).is_err());
+        assert!(Trigger::tagged(6).is_err());
         assert!(Outcome::decode(&mut Reader::new(&[3])).is_err());
         let names = Trigger::ALL.map(Trigger::name);
-        assert_eq!(names, ["http", "procedure", "answer", "message", "daemon"]);
+        assert_eq!(
+            names,
+            ["http", "procedure", "answer", "message", "daemon", "setup"]
+        );
     }
 
     #[test]
