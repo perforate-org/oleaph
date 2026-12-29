@@ -16,6 +16,7 @@ use crate::made_up::{
     EDGE_LABELS, MOST_MATCHES, NODE_LABELS, drawings, held, held_as, queries, table,
 };
 
+mod fenced;
 mod provided;
 mod worded;
 mod written;
