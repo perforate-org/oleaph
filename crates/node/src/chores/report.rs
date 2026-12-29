@@ -24,6 +24,9 @@ use oleaph_storage::{AppName, Editions};
 /// How often a node reports the shards whose chores are its own.
 pub const EVERY: Duration = Duration::from_secs(2);
 
+/// What the replica of a shard here saw of an app, for each.
+type Seen = BTreeMap<(ShardId, AppName), Sighting>;
+
 /// What a node has yet to tell the meta shard: what it announces of
 /// itself, what it last told of the apps' spending on each shard, and what its
 /// replica of each last saw of each version on its way.
@@ -31,7 +34,7 @@ pub const EVERY: Duration = Duration::from_secs(2);
 pub struct Beats {
     unannounced: VecDeque<Announcement>,
     spent: BTreeMap<ShardId, Spending>,
-    saw: BTreeMap<(ShardId, AppName), Sighting>,
+    saw: Seen,
 }
 
 impl Beats {
@@ -46,10 +49,12 @@ impl Beats {
         }
     }
 
-    /// Whether the replica of a shard last saw just `sighting` of an app, the
-    /// two that `of` names.
-    fn has_told(&self, of: &(ShardId, AppName), sighting: &Sighting) -> bool {
-        self.saw.get(of) == Some(sighting)
+    /// What of `saw` the node did not tell last, which is to be told.
+    fn news(&self, saw: &Seen) -> Vec<Sighting> {
+        let news = saw
+            .iter()
+            .filter(|(of, now)| self.saw.get(of) != Some(*now));
+        news.map(|(_, now)| now.clone()).collect()
     }
 }
 
@@ -71,7 +76,7 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
         .replica(ShardId::META)
         .ok_or(Unreported::NoMeta)?;
     let meta = Meta::new(&meta, ask);
-    let mut saw = BTreeMap::new();
+    let mut saw = Seen::new();
     let replicas = store.replicas().into_iter();
     for replica in replicas.filter(|replica| replica.shard_id() != ShardId::META) {
         // One that holds no state yet has no membership to lead.
@@ -89,16 +94,12 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
             }
         }
         // Nor did it see anything.
-        if !replica.is_initialized() {
-            continue;
+        if replica.is_initialized() {
+            saw.extend(sightings(&replica));
         }
-        for sighting in sightings(&replica) {
-            let of = (replica.shard_id(), sighting.of().1.clone());
-            if !beats.has_told(&of, &sighting) {
-                let _recorded = meta.sight(sighting.clone()).await?;
-            }
-            let _was = saw.insert(of, sighting);
-        }
+    }
+    for sighting in beats.news(&saw) {
+        let _recorded = meta.sight(sighting).await?;
     }
     beats.saw = saw;
     while let Some(announcement) = beats.unannounced.front().cloned() {
@@ -110,18 +111,14 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
 
 /// What `replica` saw of each version of an app that its shard gives to some
 /// people.
-fn sightings(replica: &Replica) -> Vec<Sighting> {
+fn sightings(replica: &Replica) -> Seen {
     replica.read_local(|state| {
         let (space, kv) = (state.shard().space(), state.kv());
         let saw = |(app, editions): (&AppName, &Editions)| {
             let candidate = editions.candidate()?;
             let (shard, told) = (replica.shard_id(), kv.told(app));
-            Some(Sighting::new(
-                shard,
-                (space, app.clone()),
-                &candidate,
-                &told,
-            ))
+            let sighting = Sighting::new(shard, (space, app.clone()), &candidate, &told);
+            Some(((shard, app.clone()), sighting))
         };
         kv.apps().filter_map(saw).collect()
     })
@@ -148,17 +145,22 @@ mod tests {
 
     #[test]
     fn what_a_replica_saw_is_told_once() {
-        let of = (ShardId::FIRST, "shop".parse::<AppName>().unwrap());
-        let sees = |turn| {
+        let of = |app: &str| (ShardId::FIRST, app.parse::<AppName>().unwrap());
+        let sees = |app, turn| {
             let cohort = Cohort::new(turn, Share::EVERYBODY);
             let candidate = Candidate::new(Digest::component(b"new"), cohort);
-            let app = (SpaceId::DEFAULT, of.1.clone());
-            Sighting::new(of.0, app, &candidate, &Told::default())
+            let (shard, name) = of(app);
+            let app = (SpaceId::DEFAULT, name);
+            Sighting::new(shard, app, &candidate, &Told::default())
         };
         let mut beats = Beats::default();
-        assert!(!beats.has_told(&of, &sees(1)));
-        let _first = beats.saw.insert(of.clone(), sees(1));
-        assert!(beats.has_told(&of, &sees(1)));
-        assert!(!beats.has_told(&of, &sees(2)), "that is another");
+        let first = Seen::from([(of("shop"), sees("shop", 1))]);
+        assert_eq!(beats.news(&first), [sees("shop", 1)]);
+        beats.saw = first.clone();
+        assert_eq!(beats.news(&first), [], "it told that");
+        let next = Seen::from([(of("shop"), sees("shop", 1)), (of("wiki"), sees("wiki", 1))]);
+        assert_eq!(beats.news(&next), [sees("wiki", 1)], "one more app");
+        let next = Seen::from([(of("shop"), sees("shop", 2))]);
+        assert_eq!(beats.news(&next), [sees("shop", 2)], "another turn");
     }
 }
