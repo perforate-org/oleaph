@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 use oleaph_link::Roll;
 use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, SpaceName};
 use oleaph_net::{Quic, Replica};
-use oleaph_storage::{AppName, Curb, Digest, Edition, Editions, Grants, Limits, Spent, Start};
+use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent, Start};
 
-use super::{Unrecorded, enlisted, naming, publishers_told, recounted, told};
+use super::versions::{listed, naming, steered};
+use super::{Unrecorded, enlisted, publishers_told, recounted, told};
 use crate::NodeError;
-use crate::args::installation::{Installation, Publishing};
+use crate::args::installation::{Inquiry, Installation, Publishing, Steer, Untold};
 
 /// The apps of a space, as an operator of the node changes them.
 pub(crate) struct Operated<'node> {
@@ -24,8 +25,23 @@ impl<'node> Operated<'node> {
         Self { meta, space }
     }
 
+    /// Does what `inquiry` asks of them, and tells what came of it.
+    pub(crate) async fn inquire(self, inquiry: Inquiry) -> Result<String, NodeError> {
+        match inquiry {
+            Inquiry::Change(installation) => self.install(installation).await,
+            Inquiry::Versions(app) => {
+                let kept = kept(&self.meta.registry().await?, &self.space, &app);
+                Ok(listed(&kept.ok_or(Untold::Uninstalled(app))?))
+            }
+            Inquiry::History(app) => self.history(app).await,
+            Inquiry::Rollout(app, steer) => self.steer(app, steer).await,
+            Inquiry::Migrations(app) => self.migrations(app).await,
+            Inquiry::Publishers(publishing) => publishers(&self, &self.space, publishing).await,
+        }
+    }
+
     /// Has the shards of the space install `installation`.
-    pub(crate) async fn install(self, installation: Installation) -> Result<String, NodeError> {
+    async fn install(self, installation: Installation) -> Result<String, NodeError> {
         let kept = match installation.turns() {
             Some(app) => kept(&self.meta.registry().await?, &self.space, app),
             None => None,
@@ -37,16 +53,28 @@ impl<'node> Operated<'node> {
         Ok(format!("{installed}{named}"))
     }
 
-    /// Asks or changes, as `publishing` says, who the publishers are.
-    pub(crate) async fn publishers(self, publishing: Publishing) -> Result<String, NodeError> {
-        publishers(&self, &self.space, publishing).await
-    }
-
     /// Tells which versions `app` was given, when, and by whom.
-    pub(crate) async fn history(self, app: AppName) -> Result<String, NodeError> {
+    async fn history(self, app: AppName) -> Result<String, NodeError> {
         let history = self.meta.history(self.space.clone(), app.clone()).await?;
         let history = history.ok_or(Unrecorded::Untold(self.space))?;
         Ok(recounted(&app, &history))
+    }
+
+    /// Asks what `steer` says of the version of `app` that is on its way to
+    /// everybody.
+    async fn steer(self, app: AppName, steer: Steer) -> Result<String, NodeError> {
+        let send = async |steering| {
+            let asked = self.meta.steer(self.space.clone(), app.clone(), steering);
+            asked.await.map_err(NodeError::from)
+        };
+        Box::pin(steered((&self.space, &app), steer, send)).await
+    }
+
+    /// Tells how far `app` is with the data it keeps.
+    async fn migrations(self, app: AppName) -> Result<String, NodeError> {
+        let found = self.meta.migration(self.space.clone(), app).await?;
+        let found = found.ok_or(Unrecorded::Unkept(self.space))?;
+        Ok(found.to_string())
     }
 }
 
@@ -101,21 +129,18 @@ pub(crate) async fn apps(meta: &Meta<'_, Replica, Quic>) -> String {
                         let curbed = curbs
                             .get(app)
                             .map_or_else(String::new, |curb| format!(" curbed {curb}"));
-                        let shown = |stage: &str, versions: &[Digest]| {
-                            versions
-                                .iter()
-                                .map(|digest| format!(" {stage} {}", Edition::of(*digest)))
-                                .collect::<Vec<_>>()
-                                .concat()
-                        };
-                        let before = shown("before", editions.before());
-                        let tried = shown("tried", editions.tried());
+                        let beside: Vec<String> = editions
+                            .roles()
+                            .filter(|(role, _)| *role != Role::Live)
+                            .map(|(role, digest)| format!(" {role} {}", Edition::of(digest)))
+                            .collect();
+                        let beside = beside.concat();
                         let starting = match editions.start() {
                             Start::Running => "",
                             Start::Starting(_) => " starting",
                         };
                         format!(
-                            "{app} {}{starting}{before}{tried}{granted} burned {} stores {}{limited}{curbed}",
+                            "{app} {}{starting}{beside}{granted} burned {} stores {}{limited}{curbed}",
                             editions.live().hex(),
                             used.fuel(),
                             used.stored()

@@ -17,7 +17,7 @@ use oleaph_meta::SpaceName;
 use oleaph_metrics::{Exposition, Histograms, Label, Values};
 use oleaph_net::Store;
 use oleaph_shard::{Shard, SpaceId};
-use oleaph_storage::{AppName, Deadline, Fault, KvStateOn, Page, Told};
+use oleaph_storage::{AppName, Deadline, Fault, KvStateOn, Page, Told, Toll};
 
 use crate::Net;
 use crate::args::looking::Wanted;
@@ -154,10 +154,14 @@ fn failure(fault: &Fault, now: Deadline) -> String {
         ago(fault.last(), now),
         fault.request()
     );
+    let failed = match fault.toll() {
+        Toll::Somebody => "failed",
+        Toll::Nobody => "failed in the shadow",
+    };
     match fault.count() {
-        1 => format!("version {} failed once: {last}", fault.version()),
+        1 => format!("version {} {failed} once: {last}", fault.version()),
         count => format!(
-            "version {} failed {count} times since {} ago: {last}",
+            "version {} {failed} {count} times since {} ago: {last}",
             fault.version(),
             ago(fault.first(), now)
         ),

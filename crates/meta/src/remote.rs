@@ -24,8 +24,11 @@
 //!        | 18 controllers bytes(name) | 21 enrol bytes(name) bytes(enrolling)
 //!        | 22 publish bytes(name) publication
 //!        | 23 standing bytes(name) publisher [u8; 16]
-//!        | 24 history bytes(name) bytes(app) | 25 started started
-//!        | 26 progress bytes(name) bytes(app)
+//!        | 24 history bytes(name) bytes(app)
+//!        | 25 steer bytes(name) bytes(app) bytes(steering)
+//!        | 26 sight sighting | 27 started started
+//!        | 28 progress bytes(name) bytes(app) | 29 looked looked
+//!        | 30 migration bytes(name) bytes(app)
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
@@ -35,13 +38,9 @@
 //!        | 17 parted option(bytes(part))
 //!        | 18 enrolled enrolled | 19 published published
 //!        | 20 standing (0 none | 1 some standing)
-//!        | 21 history (0 none | 1 some bytes(history)) | 22 progress progress
+//!        | 21 history (0 none | 1 some bytes(history)) | 22 rolling rolling
+//!        | 23 progress progress | 24 migration (0 none | 1 some migration)
 //! nodes    = count u32 u64*, strictly ascending
-//! reported = 1 recorded | 2 stale
-//! created  = 1 founded shard | 2 taken bytes(space) | 3 spent
-//! mixing   = 1 allowed low u32 high u32 | 2 alike | 3 unknown bytes(name)
-//! keeping  = 1 kept bytes(space) durability | 2 unkept bytes(space)
-//!          | 3 unknown bytes(name)
 //! durability = 0 sync | 1 interval millis u64
 //! protecting = 1 protected bytes(space) protection
 //!            | 2 unprotected bytes(space) | 3 unknown bytes(name)
@@ -63,13 +62,15 @@
 //! `moves`, `flushed` and `announcement` are as [`Placement::encode`],
 //! [`Registry::encode`], [`Shard::encode`], [`Space::encode`],
 //! [`Handover::encode`], [`Order::encode`], [`Moves::encode`],
-//! [`Flushed::encode`] and [`Announcement::encode`]
-//! write them, `install` as [`Install::encode`] does and `spending` as
-//! [`Spending::encode`] does; `controllers` are the text of
-//! [`Controllers`], `enrolling` that of [`Enrolling`] and `publishers` that
-//! of [`Publishers`](crate::Publishers). `publication`, `published`, `standing`,
-//! `started`, `progress` and `installing` are as their own `encode` write them. An
-//! announce, a spend and a started are answered as a report is.
+//! [`Flushed::encode`] and [`Announcement::encode`] write them, and `install`,
+//! `spending` and `sighting` as [`Install::encode`], [`Spending::encode`] and
+//! [`Sighting::encode`] do. `controllers` are the text of [`Controllers`],
+//! `enrolling` that of [`Enrolling`], `steering` that of [`Steering`] and
+//! `publishers` that of [`Publishers`](crate::Publishers). `publication`,
+//! `published`, `standing`, `rolling`, `reported`, `created`, `mixing`,
+//! `keeping`, `started`, `progress`, `looked`, `migration` and `installing` are as their own `encode`
+//! write them. An announce, a spend, a sighting, a looked and a started are answered as a
+//! report is.
 
 pub(crate) mod client;
 
@@ -83,23 +84,27 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_crypto::VerifyingKey;
 use oleaph_jobs::PublisherId;
-use oleaph_shard::{Shard, ShardId, SpaceId};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AppName, Digest, Install, Packed};
 use oleaph_wal::Protection;
 
 use self::client::{
     Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, deliver,
-    enrol, enrol_as, history, install_as, keep, mix, part, progress, protect, publish, registry,
-    report, spend, standing, started,
+    enrol, enrol_as, history, install_as, keep, looked, migration, mix, part, progress, protect,
+    publish, registry, report, sight, spend, standing, started, steer,
 };
 use crate::apps::Installing;
 use crate::apps::Spending;
 use crate::apps::bodies::Consignment;
 use crate::apps::controllers::{Controllers, Controlling, Installer};
+use crate::apps::data::Migration;
+use crate::apps::data::looked::Looked;
+use crate::apps::data::starting::{Progress, Started};
 use crate::apps::history::History;
 use crate::apps::publications::{Publication, Published, Standing, seconds};
 use crate::apps::publishers::{Enrolled, Enrolling};
-use crate::apps::starting::{Progress, Started};
+use crate::apps::rollouts::seen::Sighting;
+use crate::apps::rollouts::{Rolling, Steering};
 #[cfg(doc)]
 use crate::moving::Flushed;
 use crate::moving::operator::{Handover, Operating};
@@ -109,10 +114,9 @@ use crate::moving::{
 use crate::nodes::announcement::Announcement;
 use crate::nodes::placement::{Placement, Reported};
 use crate::registry::Registry;
+use crate::space::SpaceName;
 use crate::space::durability::Durability;
-use crate::space::mix::Mix;
 use crate::space::signing::{self, Protecting};
-use crate::space::{Space, SpaceName};
 use crate::{MetaError, Result};
 
 const ALLOCATE: u8 = 1;
@@ -139,8 +143,12 @@ const ENROL: u8 = 21;
 const PUBLISH: u8 = 22;
 const STANDING: u8 = 23;
 const HISTORY: u8 = 24;
-const STARTED: u8 = 25;
-const PROGRESS: u8 = 26;
+const STEER: u8 = 25;
+const SIGHT: u8 = 26;
+const STARTED: u8 = 27;
+const PROGRESS: u8 = 28;
+const LOOKED: u8 = 29;
+const MIGRATION: u8 = 30;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -163,21 +171,9 @@ const ENROLLED: u8 = 18;
 const PUBLISHED: u8 = 19;
 const STANDS: u8 = 20;
 const RECOUNTED: u8 = 21;
-const PROGRESSED: u8 = 22;
-
-const RECORDED: u8 = 1;
-const STALE: u8 = 2;
-
-const FOUNDED: u8 = 1;
-const TAKEN: u8 = 2;
-const SPENT: u8 = 3;
-
-const ALLOWED: u8 = 1;
-const ALIKE: u8 = 2;
-const UNKNOWN: u8 = 3;
-
-const KEPT: u8 = 1;
-const UNKEPT: u8 = 2;
+const ROLLING: u8 = 22;
+const PROGRESSED: u8 = 23;
+const MIGRATING: u8 = 24;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -215,6 +211,9 @@ pub enum Call {
     /// Read how far the first install of the app of this name in the space so
     /// called is.
     Progress(SpaceName, AppName),
+    /// Read how far the app of this name in the space so called is with the data
+    /// it keeps.
+    Migration(SpaceName, AppName),
     /// Hand the region to the operator the handover names: [`operate`].
     Operate(Handover),
     /// Record a move the operator signed: [`order`].
@@ -233,6 +232,8 @@ pub enum Call {
     Spend(Spending),
     /// Record what came of setting an app up: [`started`].
     Started(Started),
+    /// Record how far a shard is with the data of an app: [`looked`].
+    Looked(Looked),
     /// Have these [`control`] the space so called.
     Control(SpaceName, Controllers),
     /// Read the [`controllers`] of the space so called.
@@ -246,6 +247,11 @@ pub enum Call {
     Standing(SpaceName, PublisherId),
     /// Read the changes of the versions of an app in the space so called.
     History(SpaceName, AppName),
+    /// Steer a version of an app in the space so called as this says.
+    Steer(SpaceName, AppName, Steering),
+    /// Record what a replica saw of a version of an app on its way: see
+    /// [`Sighting`].
+    Sight(Sighting),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant space's
@@ -279,7 +285,7 @@ impl Creation {
 
     /// Reads what [`Creation::encode`] wrote off the front of `reader`.
     fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
-        let name = SpaceName::from_bytes(reader.bytes()?)?;
+        let name = read_name(reader)?;
         let membership = reader.read()?;
         Ok(Self::new(name, read_nodes(reader)?, membership))
     }
@@ -330,42 +336,10 @@ impl Chartered {
 
     /// Reads what [`Chartered::encode`] wrote off the front of `reader`.
     fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
-        let name = SpaceName::from_bytes(reader.bytes()?)?;
+        let name = read_name(reader)?;
         let space = SpaceId::new(reader.read()?);
         let shard = ShardId::new(reader.read()?);
         Ok(Self::new(name, space, shard, read_nodes(reader)?))
-    }
-}
-
-/// Appends an [`Answer::Mixing`].
-fn put_mixing(out: &mut Vec<u8>, mixing: &Mixing) -> io::Result<()> {
-    out.push(MIXING);
-    match mixing {
-        Mixing::Allowed(mix) => {
-            out.push(ALLOWED);
-            mix.encode(out);
-        }
-        Mixing::Alike => out.push(ALIKE),
-        Mixing::Unknown(name) => put_named(out, UNKNOWN, name)?,
-    }
-    Ok(())
-}
-
-/// Appends an [`Answer::Created`].
-fn put_created(out: &mut Vec<u8>, created: &Created) -> io::Result<()> {
-    match created {
-        Created::Founded(shard) => {
-            out.extend_from_slice(&[CREATED, FOUNDED]);
-            shard.encode(out)
-        }
-        Created::Taken(space) => {
-            out.extend_from_slice(&[CREATED, TAKEN]);
-            space.put(out)
-        }
-        Created::Spent => {
-            out.extend_from_slice(&[CREATED, SPENT]);
-            Ok(())
-        }
     }
 }
 
@@ -375,24 +349,33 @@ fn put_named(out: &mut Vec<u8>, tag: u8, name: &SpaceName) -> io::Result<()> {
     put_bytes(out, name.as_str().as_bytes())
 }
 
-/// Writes what [`Call::Keep`] did, tagged.
-fn put_keeping(out: &mut Vec<u8>, keeping: &Keeping) -> io::Result<()> {
-    match keeping {
-        Keeping::Kept(space, durability) => {
-            out.extend_from_slice(&[KEEPING, KEPT]);
-            space.put(out)?;
-            durability.encode(out);
+/// Writes `tag`, `bytes(name)` and the text of `said`.
+fn put_text(
+    out: &mut Vec<u8>,
+    tag: u8,
+    (name, said): (&SpaceName, &impl ToString),
+) -> io::Result<()> {
+    put_named(out, tag, name)?;
+    put_bytes(out, said.to_string().as_bytes())
+}
+
+/// Writes `tag`, `bytes(name)` and `bytes(app)`, which the calls about one app
+/// of a space begin with.
+fn put_app(out: &mut Vec<u8>, tag: u8, (name, app): (&SpaceName, &AppName)) -> io::Result<()> {
+    put_named(out, tag, name)?;
+    put_bytes(out, app.as_str().as_bytes())
+}
+
+/// Appends an [`Answer::NotLeader`].
+fn put_leader(out: &mut Vec<u8>, leader: Option<NodeId>) {
+    out.push(NOT_LEADER);
+    match leader {
+        Some(id) => {
+            out.push(SOME);
+            out.extend_from_slice(&id.get().to_le_bytes());
         }
-        Keeping::Unkept(space) => {
-            out.extend_from_slice(&[KEEPING, UNKEPT]);
-            space.put(out)?;
-        }
-        Keeping::Unknown(name) => {
-            out.extend_from_slice(&[KEEPING, UNKNOWN]);
-            put_bytes(out, name.as_str().as_bytes())?;
-        }
+        None => out.push(NONE),
     }
-    Ok(())
 }
 
 /// Writes what [`Call::History`] found, tagged.
@@ -405,12 +388,29 @@ fn put_history(out: &mut Vec<u8>, history: Option<&History>) -> io::Result<()> {
     put_bytes(out, history.to_string().as_bytes())
 }
 
+/// Reads `bytes(name)` off the front of `reader`.
+fn read_name(reader: &mut Reader<'_>) -> std::result::Result<SpaceName, DecodeError> {
+    SpaceName::from_bytes(reader.bytes()?)
+}
+
 /// Reads `bytes(…)` of what has a text form.
 fn read_text<T: FromStr>(reader: &mut Reader<'_>) -> std::result::Result<T, DecodeError> {
     std::str::from_utf8(reader.bytes()?)
         .ok()
         .and_then(|text| text.parse().ok())
         .ok_or(DecodeError::Invalid)
+}
+
+/// Reads `0 none | 1 some`, and by `some` what comes after the latter.
+fn read_optional<'read, T>(
+    reader: &mut Reader<'read>,
+    some: impl FnOnce(&mut Reader<'read>) -> std::result::Result<T, DecodeError>,
+) -> std::result::Result<Option<T>, DecodeError> {
+    match reader.read::<u8>()? {
+        NONE => Ok(None),
+        SOME => some(reader).map(Some),
+        other => Err(DecodeError::Tag(other)),
+    }
 }
 
 /// Writes `nodes` as the module documentation lays `nodes` out.
@@ -483,10 +483,14 @@ pub enum Answer {
     /// What [`Call::History`] read, if there is such a space and whoever asked
     /// may install apps there.
     History(Option<History>),
+    /// What [`Call::Steer`] did.
+    Rolling(Rolling),
     /// The publisher [`Call::Standing`] read, if it is one.
     Standing(Option<Standing>),
     /// What [`Call::Progress`] read.
     Progress(Progress),
+    /// What [`Call::Migration`] read: nothing of an app that is not there.
+    Migration(Option<Migration>),
 }
 
 impl Call {
@@ -564,22 +568,18 @@ impl Call {
                 out.push(SPEND);
                 spending.encode(&mut out)?;
             }
-            Self::Progress(name, app) => {
-                put_named(&mut out, PROGRESS, name)?;
-                put_bytes(&mut out, app.as_str().as_bytes())?;
+            Self::Progress(name, app) => put_app(&mut out, PROGRESS, (name, app))?,
+            Self::Migration(name, app) => put_app(&mut out, MIGRATION, (name, app))?,
+            Self::Looked(looked) => {
+                out.push(LOOKED);
+                looked.encode(&mut out)?;
             }
             Self::Started(started) => {
                 out.push(STARTED);
                 started.encode(&mut out)?;
             }
-            Self::Control(name, controllers) => {
-                put_named(&mut out, CONTROL, name)?;
-                put_bytes(&mut out, controllers.to_string().as_bytes())?;
-            }
-            Self::Enrol(name, enrolling) => {
-                put_named(&mut out, ENROL, name)?;
-                put_bytes(&mut out, enrolling.to_string().as_bytes())?;
-            }
+            Self::Control(name, controllers) => put_text(&mut out, CONTROL, (name, controllers))?,
+            Self::Enrol(name, enrolling) => put_text(&mut out, ENROL, (name, enrolling))?,
             Self::Publish(name, publication) => {
                 put_named(&mut out, PUBLISH, name)?;
                 publication.encode(&mut out)?;
@@ -588,11 +588,16 @@ impl Call {
                 put_named(&mut out, STANDING, name)?;
                 out.extend_from_slice(id.as_bytes());
             }
-            Self::History(name, app) => {
-                put_named(&mut out, HISTORY, name)?;
-                put_bytes(&mut out, app.as_str().as_bytes())?;
+            Self::History(name, app) => put_app(&mut out, HISTORY, (name, app))?,
+            Self::Steer(name, app, steering) => {
+                put_app(&mut out, STEER, (name, app))?;
+                put_bytes(&mut out, steering.to_string().as_bytes())?;
             }
             Self::Controllers(name) => put_named(&mut out, CONTROLLERS, name)?,
+            Self::Sight(sighting) => {
+                out.push(SIGHT);
+                sighting.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -610,30 +615,12 @@ impl Call {
             REGISTRY => Self::Registry,
             CREATE => Self::Create(Creation::decode(&mut reader)?),
             CHARTER => Self::Charter(Chartered::decode(&mut reader)?),
-            MIX => Self::Mix(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                SpaceName::from_bytes(reader.bytes()?)?,
-            ),
-            KEEP => Self::Keep(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Durability::decode(&mut reader)?,
-            ),
-            PROTECT => Self::Protect(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                signing::decode(&mut reader)?,
-            ),
-            INSTALL => Self::Install(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Install::decode(&mut reader)?,
-            ),
-            DELIVER => Self::Deliver(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Consignment::decode(&mut reader)?,
-            ),
-            PART => Self::Part(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Digest::decode(&mut reader)?,
-            ),
+            MIX => Self::Mix(read_name(&mut reader)?, read_name(&mut reader)?),
+            KEEP => Self::Keep(read_name(&mut reader)?, Durability::decode(&mut reader)?),
+            PROTECT => Self::Protect(read_name(&mut reader)?, signing::decode(&mut reader)?),
+            INSTALL => Self::Install(read_name(&mut reader)?, Install::decode(&mut reader)?),
+            DELIVER => Self::Deliver(read_name(&mut reader)?, Consignment::decode(&mut reader)?),
+            PART => Self::Part(read_name(&mut reader)?, Digest::decode(&mut reader)?),
             OPERATE => Self::Operate(Handover::decode(&mut reader)?),
             ORDER => Self::Order(Order::decode(&mut reader)?),
             MOVES => Self::Moves,
@@ -642,31 +629,21 @@ impl Call {
             ANNOUNCE => Self::Announce(Announcement::decode(&mut reader)?),
             SPEND => Self::Spend(Spending::decode(&mut reader)?),
             STARTED => Self::Started(Started::decode(&mut reader)?),
-            PROGRESS => Self::Progress(
-                SpaceName::from_bytes(reader.bytes()?)?,
+            LOOKED => Self::Looked(Looked::decode(&mut reader)?),
+            MIGRATION => Self::Migration(read_name(&mut reader)?, read_text(&mut reader)?),
+            PROGRESS => Self::Progress(read_name(&mut reader)?, read_text(&mut reader)?),
+            CONTROL => Self::Control(read_name(&mut reader)?, read_text(&mut reader)?),
+            ENROL => Self::Enrol(read_name(&mut reader)?, read_text(&mut reader)?),
+            PUBLISH => Self::Publish(read_name(&mut reader)?, Publication::decode(&mut reader)?),
+            STANDING => Self::Standing(read_name(&mut reader)?, PublisherId::new(reader.read()?)),
+            HISTORY => Self::History(read_name(&mut reader)?, read_text(&mut reader)?),
+            STEER => Self::Steer(
+                read_name(&mut reader)?,
+                read_text(&mut reader)?,
                 read_text(&mut reader)?,
             ),
-            CONTROL => Self::Control(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                read_text(&mut reader)?,
-            ),
-            ENROL => Self::Enrol(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                read_text(&mut reader)?,
-            ),
-            PUBLISH => Self::Publish(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                Publication::decode(&mut reader)?,
-            ),
-            STANDING => Self::Standing(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                PublisherId::new(reader.read()?),
-            ),
-            HISTORY => Self::History(
-                SpaceName::from_bytes(reader.bytes()?)?,
-                read_text(&mut reader)?,
-            ),
-            CONTROLLERS => Self::Controllers(SpaceName::from_bytes(reader.bytes()?)?),
+            SIGHT => Self::Sight(Sighting::decode(&mut reader)?),
+            CONTROLLERS => Self::Controllers(read_name(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -689,32 +666,29 @@ impl Answer {
             }
             Self::Reported(reported) => {
                 out.push(REPORTED);
-                out.push(match reported {
-                    Reported::Recorded => RECORDED,
-                    Reported::Stale => STALE,
-                });
+                reported.encode(&mut out);
             }
             Self::Registry(registry) => {
                 out.push(REGISTERED);
                 registry.encode(&mut out)?;
             }
-            Self::NotLeader(leader) => {
-                out.push(NOT_LEADER);
-                match leader {
-                    Some(id) => {
-                        out.push(SOME);
-                        out.extend_from_slice(&id.get().to_le_bytes());
-                    }
-                    None => out.push(NONE),
-                }
-            }
+            Self::NotLeader(leader) => put_leader(&mut out, *leader),
             Self::Failed(reason) => {
                 out.push(FAILED);
                 put_bytes(&mut out, reason.as_bytes())?;
             }
-            Self::Created(created) => put_created(&mut out, created)?,
-            Self::Mixing(mixing) => put_mixing(&mut out, mixing)?,
-            Self::Keeping(keeping) => put_keeping(&mut out, keeping)?,
+            Self::Created(created) => {
+                out.push(CREATED);
+                created.encode(&mut out)?;
+            }
+            Self::Mixing(mixing) => {
+                out.push(MIXING);
+                mixing.encode(&mut out)?;
+            }
+            Self::Keeping(keeping) => {
+                out.push(KEEPING);
+                keeping.encode(&mut out)?;
+            }
             Self::Protecting(protecting) => {
                 out.push(PROTECTING);
                 protecting.encode(&mut out)?;
@@ -744,12 +718,21 @@ impl Answer {
                 out.push(PROGRESSED);
                 progress.encode(&mut out)?;
             }
+            Self::Migration(None) => out.extend_from_slice(&[MIGRATING, NONE]),
+            Self::Migration(Some(migration)) => {
+                out.extend_from_slice(&[MIGRATING, SOME]);
+                migration.encode(&mut out)?;
+            }
             Self::Standing(None) => out.extend_from_slice(&[STANDS, NONE]),
             Self::Standing(Some(standing)) => {
                 out.extend_from_slice(&[STANDS, SOME]);
                 standing.encode(&mut out)?;
             }
             Self::History(history) => put_history(&mut out, history.as_ref())?,
+            Self::Rolling(rolling) => {
+                out.push(ROLLING);
+                rolling.encode(&mut out)?;
+            }
             Self::Operating(operating) => {
                 out.push(OPERATING);
                 operating.encode(&mut out);
@@ -783,62 +766,30 @@ impl Answer {
         let mut reader = Reader::new(bytes);
         let answer = match reader.read::<u8>()? {
             ALLOCATED => Self::Allocated(ShardId::new(reader.read()?)),
-            REPORTED => Self::Reported(match reader.read::<u8>()? {
-                RECORDED => Reported::Recorded,
-                STALE => Reported::Stale,
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            REPORTED => Self::Reported(Reported::decode(&mut reader)?),
             REGISTERED => Self::Registry(Registry::decode(&mut reader)?),
-            NOT_LEADER => Self::NotLeader(match reader.read::<u8>()? {
-                NONE => None,
-                SOME => Some(NodeId::new(reader.read()?)),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            NOT_LEADER => Self::NotLeader(read_optional(&mut reader, |from| {
+                from.read().map(NodeId::new)
+            })?),
             FAILED => Self::Failed(
                 String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid)?,
             ),
-            CREATED => Self::Created(match reader.read::<u8>()? {
-                FOUNDED => Created::Founded(Shard::decode(&mut reader)?),
-                TAKEN => Created::Taken(Space::decode(reader.bytes()?)?),
-                SPENT => Created::Spent,
-                other => return Err(DecodeError::Tag(other)),
-            }),
-            MIXING => Self::Mixing(match reader.read::<u8>()? {
-                ALLOWED => Mixing::Allowed(Mix::decode(&mut reader)?),
-                ALIKE => Mixing::Alike,
-                UNKNOWN => Mixing::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
-            KEEPING => Self::Keeping(match reader.read::<u8>()? {
-                KEPT => Keeping::Kept(
-                    Space::decode(reader.bytes()?)?,
-                    Durability::decode(&mut reader)?,
-                ),
-                UNKEPT => Keeping::Unkept(Space::decode(reader.bytes()?)?),
-                UNKNOWN => Keeping::Unknown(SpaceName::from_bytes(reader.bytes()?)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            CREATED => Self::Created(Created::decode(&mut reader)?),
+            MIXING => Self::Mixing(Mixing::decode(&mut reader)?),
+            KEEPING => Self::Keeping(Keeping::decode(&mut reader)?),
             PROTECTING => Self::Protecting(Protecting::decode(&mut reader)?),
             INSTALLING => Self::Installing(Installing::decode(&mut reader)?),
             CONTROLLING => Self::Controlling(Controlling::decode(&mut reader)?),
-            PARTED => Self::Parted(match reader.read::<u8>()? {
-                NONE => None,
-                SOME => Some(Packed::kept(reader.bytes()?)),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            PARTED => Self::Parted(read_optional(&mut reader, |from| {
+                from.bytes().map(Packed::kept)
+            })?),
             ENROLLED => Self::Enrolled(Enrolled::decode(&mut reader)?),
             PUBLISHED => Self::Published(Published::decode(&mut reader)?),
             PROGRESSED => Self::Progress(Progress::decode(&mut reader)?),
-            STANDS => Self::Standing(match reader.read::<u8>()? {
-                NONE => None,
-                SOME => Some(Standing::decode(&mut reader)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
-            RECOUNTED => Self::History(match reader.read::<u8>()? {
-                NONE => None,
-                SOME => Some(read_text(&mut reader)?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            MIGRATING => Self::Migration(read_optional(&mut reader, Migration::decode)?),
+            STANDS => Self::Standing(read_optional(&mut reader, Standing::decode)?),
+            RECOUNTED => Self::History(read_optional(&mut reader, read_text)?),
+            ROLLING => Self::Rolling(Rolling::decode(&mut reader)?),
             OPERATING => Self::Operating(Operating::decode(&mut reader)?),
             ORDERED => Self::Ordered(Ordered::decode(&mut reader)?),
             MOVED => Self::Moves(Moves::decode(&mut reader)?),
@@ -905,6 +856,10 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
             .await
             .map(Answer::Progress),
         Call::Started(given) => started(meta, given).await.map(Answer::Reported),
+        Call::Looked(given) => looked(meta, given).await.map(Answer::Reported),
+        Call::Migration(name, app) => migration(meta, name, app, Installer::Operator)
+            .await
+            .map(Answer::Migration),
         Call::Control(name, them) => control(meta, name, them).await.map(Answer::Controlling),
         Call::Controllers(name) => controllers(meta, name).await.map(Answer::Controlling),
         Call::Enrol(name, enrolling) => enrol(meta, name, enrolling).await.map(Answer::Enrolled),
@@ -917,6 +872,15 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::History(name, app) => history(meta, (name, app), Installer::Operator)
             .await
             .map(Answer::History),
+        Call::Steer(name, app, steering) => {
+            let by = (Installer::Operator, seconds(SystemTime::now()));
+            let steered = steer(meta, (name, app), steering, by).await;
+            steered.map(Answer::Rolling)
+        }
+        Call::Sight(sighting) => {
+            let seen = sight(meta, sighting, seconds(SystemTime::now())).await;
+            seen.map(Answer::Reported)
+        }
     };
     settled(answered)
 }
@@ -924,8 +888,9 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
 /// Runs `call` as [`answer`] does, for whoever joined with `key`.
 ///
 /// `None` when it is not a client's to ask. A client reads who controls a
-/// space, and has it install what a controller may, enrols its publishers, and
-/// reads the history of its apps, if `key` is one's.
+/// space, and has it install what a controller may, enrols its publishers,
+/// reads the history of its apps, and steers their versions that are on their
+/// way, if `key` is one's.
 pub async fn answer_client(
     meta: &impl Replicated,
     call: &Call,
@@ -952,9 +917,18 @@ pub async fn answer_client(
         let found = progress(meta, name, app, Installer::Client(key)).await;
         return Some(settled(found.map(Answer::Progress)));
     }
+    if let Call::Migration(name, app) = call {
+        let found = migration(meta, name, app, Installer::Client(key)).await;
+        return Some(settled(found.map(Answer::Migration)));
+    }
     if let Call::History(name, app) = call {
         let told = history(meta, (name, app), Installer::Client(key)).await;
         return Some(settled(told.map(Answer::History)));
+    }
+    if let Call::Steer(name, app, steering) = call {
+        let by = (Installer::Client(key), seconds(SystemTime::now()));
+        let steered = steer(meta, (name, app), steering, by).await;
+        return Some(settled(steered.map(Answer::Rolling)));
     }
     if matches!(call, Call::Controllers(_)) {
         return Some(answer(meta, call).await);
@@ -985,6 +959,17 @@ pub trait Ask: Sync {
     ) -> impl Future<Output = io::Result<Answer>> + Send;
 }
 
+/// What an answer brings if it is of the kind that the call expects, and
+/// otherwise why there is none.
+macro_rules! expected {
+    ($answer:expr, $kind:ident) => {
+        match $answer {
+            Answer::$kind(brought) => Ok(brought),
+            other => Err(unanswered(other)),
+        }
+    };
+}
+
 /// The meta shard as a node sees it: its own replica of the meta shard,
 /// and an [`Ask`] to reach the others.
 #[derive(Debug)]
@@ -1007,11 +992,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`allocate`], and as [`Meta::call`].
     pub async fn allocate(&self) -> Result<ShardId> {
-        let answer = self.call(Call::Allocate).await?;
-        let Answer::Allocated(id) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(id)
+        expected!(self.call(Call::Allocate).await?, Allocated)
     }
 
     /// [`report`] on the meta shard's leader.
@@ -1020,11 +1001,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`report`], and as [`Meta::call`].
     pub async fn report(&self, placement: &Placement) -> Result<Reported> {
-        let answer = self.call(Call::Report(placement.clone())).await?;
-        let Answer::Reported(reported) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(reported)
+        expected!(self.call(Call::Report(placement.clone())).await?, Reported)
     }
 
     /// [`spend`] on the meta shard's leader.
@@ -1033,11 +1010,17 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`spend`], and as [`Meta::call`].
     pub async fn spend(&self, spending: Spending) -> Result<Reported> {
-        let answer = self.call(Call::Spend(spending)).await?;
-        let Answer::Reported(reported) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(reported)
+        expected!(self.call(Call::Spend(spending)).await?, Reported)
+    }
+
+    /// Records what a replica saw of a version of an app on its way, and stops
+    /// or holds that version if it is to be.
+    ///
+    /// # Errors
+    ///
+    /// As [`Meta::report`].
+    pub async fn sight(&self, sighting: Sighting) -> Result<Reported> {
+        expected!(self.call(Call::Sight(sighting)).await?, Reported)
     }
 
     /// [`started`] on the meta shard's leader.
@@ -1053,17 +1036,36 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
         Ok(reported)
     }
 
+    /// [`looked`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`looked`], and as [`Meta::call`].
+    pub async fn looked(&self, given: Looked) -> Result<Reported> {
+        let answer = self.call(Call::Looked(given)).await?;
+        let Answer::Reported(reported) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(reported)
+    }
+
+    /// How far `app` in the space called `name` is with the data it keeps:
+    /// nothing of one that is not there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Meta::call`].
+    pub async fn migration(&self, name: SpaceName, app: AppName) -> Result<Option<Migration>> {
+        migrating(self.call(Call::Migration(name, app)).await?)
+    }
+
     /// [`announce`] on the meta shard's leader.
     ///
     /// # Errors
     ///
     /// As [`announce`], and as [`Meta::call`].
     pub async fn announce(&self, announcement: Announcement) -> Result<Reported> {
-        let answer = self.call(Call::Announce(announcement)).await?;
-        let Answer::Reported(reported) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(reported)
+        expected!(self.call(Call::Announce(announcement)).await?, Reported)
     }
 
     /// [`registry`] on the meta shard's leader.
@@ -1072,11 +1074,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`registry`], and as [`Meta::call`].
     pub async fn registry(&self) -> Result<Registry> {
-        let answer = self.call(Call::Registry).await?;
-        let Answer::Registry(registry) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(registry)
+        expected!(self.call(Call::Registry).await?, Registry)
     }
 
     /// [`create`] on the meta shard's leader.
@@ -1103,11 +1101,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`mix`], and as [`Meta::call`].
     pub async fn mix(&self, one: SpaceName, other: SpaceName) -> Result<Mixing> {
-        let answer = self.call(Call::Mix(one, other)).await?;
-        let Answer::Mixing(mixing) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(mixing)
+        expected!(self.call(Call::Mix(one, other)).await?, Mixing)
     }
 
     /// [`keep`] on the meta shard's leader.
@@ -1116,11 +1110,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`keep`], and as [`Meta::call`].
     pub async fn keep(&self, name: SpaceName, durability: Durability) -> Result<Keeping> {
-        let answer = self.call(Call::Keep(name, durability)).await?;
-        let Answer::Keeping(keeping) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(keeping)
+        expected!(self.call(Call::Keep(name, durability)).await?, Keeping)
     }
 
     /// [`install`](crate::install) on the meta shard's leader.
@@ -1156,11 +1146,10 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`protect`], and as [`Meta::call`].
     pub async fn protect(&self, name: SpaceName, protection: Protection) -> Result<Protecting> {
-        let answer = self.call(Call::Protect(name, protection)).await?;
-        let Answer::Protecting(protecting) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(protecting)
+        expected!(
+            self.call(Call::Protect(name, protection)).await?,
+            Protecting
+        )
     }
 
     /// [`operate`] on the meta shard's leader.
@@ -1169,11 +1158,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`operate`], and as [`Meta::call`].
     pub async fn operate(&self, handover: Handover) -> Result<Operating> {
-        let answer = self.call(Call::Operate(handover)).await?;
-        let Answer::Operating(operating) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(operating)
+        expected!(self.call(Call::Operate(handover)).await?, Operating)
     }
 
     /// [`order`] on the meta shard's leader.
@@ -1182,11 +1167,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`order`], and as [`Meta::call`].
     pub async fn order(&self, given: Order) -> Result<Ordered> {
-        let answer = self.call(Call::Order(given)).await?;
-        let Answer::Ordered(ordered) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(ordered)
+        expected!(self.call(Call::Order(given)).await?, Ordered)
     }
 
     /// [`advance`] on the meta shard's leader.
@@ -1195,11 +1176,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`advance`], and as [`Meta::call`].
     pub async fn advance(&self, given: Advance) -> Result<Advanced> {
-        let answer = self.call(Call::Advance(given)).await?;
-        let Answer::Advanced(advanced) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(advanced)
+        expected!(self.call(Call::Advance(given)).await?, Advanced)
     }
 
     /// [`note`] on the meta shard's leader.
@@ -1208,11 +1185,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`note`], and as [`Meta::call`].
     pub async fn note(&self, given: Note) -> Result<Noted> {
-        let answer = self.call(Call::Note(given)).await?;
-        let Answer::Noted(noted) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(noted)
+        expected!(self.call(Call::Note(given)).await?, Noted)
     }
 
     /// [`moves`] on the meta shard's leader.
@@ -1221,11 +1194,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`moves`], and as [`Meta::call`].
     pub async fn moves(&self) -> Result<Moves> {
-        let answer = self.call(Call::Moves).await?;
-        let Answer::Moves(moves) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(moves)
+        expected!(self.call(Call::Moves).await?, Moves)
     }
 
     /// Runs `call`, which makes a space, and returns what it made.
@@ -1246,11 +1215,10 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`install`](crate::install), and as [`Meta::call`].
     pub async fn publish(&self, name: SpaceName, publication: Publication) -> Result<Published> {
-        let answer = self.call(Call::Publish(name, publication)).await?;
-        let Answer::Published(published) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(published)
+        expected!(
+            self.call(Call::Publish(name, publication)).await?,
+            Published
+        )
     }
 
     /// The publisher with the number `id` of the space called `name` as it
@@ -1260,11 +1228,7 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     ///
     /// As [`controllers`], and as [`Meta::call`].
     pub async fn standing(&self, name: SpaceName, id: PublisherId) -> Result<Option<Standing>> {
-        let answer = self.call(Call::Standing(name, id)).await?;
-        let Answer::Standing(standing) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(standing)
+        expected!(self.call(Call::Standing(name, id)).await?, Standing)
     }
 
     /// The changes of the versions of `app` in the space called `name`, the
@@ -1278,12 +1242,23 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
         told(self.call(Call::History(name, app)).await?)
     }
 
+    /// Does with the version of `app` in the space called `name` that is on its
+    /// way to everybody what `steering` says, on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`controllers`], and as [`Meta::call`].
+    pub async fn steer(
+        &self,
+        name: SpaceName,
+        app: AppName,
+        steering: Steering,
+    ) -> Result<Rolling> {
+        rolling(self.call(Call::Steer(name, app, steering)).await?)
+    }
+
     async fn created(&self, call: Call) -> Result<Created> {
-        let answer = self.call(call).await?;
-        let Answer::Created(created) = answer else {
-            return Err(unanswered(answer));
-        };
-        Ok(created)
+        expected!(self.call(call).await?, Created)
     }
 
     /// Runs `call` where this node's replica routes writes, following the
@@ -1341,42 +1316,32 @@ where
 
 /// The part of an app's body that `answer` brings, if there is one.
 fn parted(answer: Answer) -> Result<Option<Packed>> {
-    let Answer::Parted(part) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(part)
+    expected!(answer, Parted)
 }
 
 /// What installing something came to, as `answer` says.
 fn installing(answer: Answer) -> Result<Installing> {
-    let Answer::Installing(installing) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(installing)
+    expected!(answer, Installing)
 }
 
 /// Who controls a space, as `answer` says.
 fn controlling(answer: Answer) -> Result<Controlling> {
-    let Answer::Controlling(controlling) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(controlling)
+    expected!(answer, Controlling)
 }
 
 /// What became of a space's publishers, as `answer` says.
 fn enrolled(answer: Answer) -> Result<Enrolled> {
-    let Answer::Enrolled(enrolled) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(enrolled)
+    expected!(answer, Enrolled)
 }
 
 /// The history of an app, as `answer` says.
 fn told(answer: Answer) -> Result<Option<History>> {
-    let Answer::History(history) = answer else {
-        return Err(unanswered(answer));
-    };
-    Ok(history)
+    expected!(answer, History)
+}
+
+/// What became of a version on its way, as `answer` says.
+fn rolling(answer: Answer) -> Result<Rolling> {
+    expected!(answer, Rolling)
 }
 
 /// The meta shard as a controller sees it, which joined the cluster as a
@@ -1444,6 +1409,18 @@ impl<'client, A: Ask> Outside<'client, A> {
         Ok(progress)
     }
 
+    /// As [`Meta::migration`], as a controller: nothing when it is none of the
+    /// space called `name` either.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn migration(&self, name: SpaceName, app: AppName) -> Result<Option<Migration>> {
+        let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
+        let call = Call::Migration(name, app);
+        migrating(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
+    }
+
     /// As [`Meta::history`], as a controller: none when it is none of the
     /// space called `name` either.
     ///
@@ -1463,6 +1440,22 @@ impl<'client, A: Ask> Outside<'client, A> {
     /// As [`Outside::install`].
     pub async fn controllers(&self, name: SpaceName) -> Result<Controlling> {
         Ok(self.found(&Call::Controllers(name)).await?.1)
+    }
+
+    /// As [`Meta::steer`], as a controller.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn steer(
+        &self,
+        name: SpaceName,
+        app: AppName,
+        steering: Steering,
+    ) -> Result<Rolling> {
+        let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
+        let call = Call::Steer(name, app, steering);
+        rolling(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
     }
 
     /// What `question` finds of who controls a space, and the leader
@@ -1520,6 +1513,14 @@ where
     Ok(answer)
 }
 
+/// What an answer tells of an app's data.
+fn migrating(answer: Answer) -> Result<Option<Migration>> {
+    let Answer::Migration(migration) = answer else {
+        return Err(unanswered(answer));
+    };
+    Ok(migration)
+}
+
 /// The error for an answer that is not the one the call expects.
 fn unanswered(answer: Answer) -> MetaError {
     match answer {
@@ -1538,7 +1539,9 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Published(_)
         | Answer::Standing(_)
         | Answer::Progress(_)
+        | Answer::Migration(_)
         | Answer::History(_)
+        | Answer::Rolling(_)
         | Answer::Operating(_)
         | Answer::Ordered(_)
         | Answer::Moves(_)

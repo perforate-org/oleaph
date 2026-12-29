@@ -15,6 +15,7 @@ use oleaph_logs::{Entry, Lines, Logs, Moment, Outcome, Owner, RequestId, Trigger
 use crate::across::Deadline;
 use crate::command::body::Digest;
 use crate::command::install::AppName;
+use crate::outcome::Interpreted;
 use crate::span::SpaceId;
 
 /// Who keeps what the apps of a node log.
@@ -58,7 +59,7 @@ pub fn log(space: SpaceId, shard: u64, app: &AppName, entry: Entry) {
 /// What a run of a call leaves to be logged, if anything. Two runs that come
 /// to the same are the same, whatever they left.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Logged(Option<Box<Entry>>);
+pub(super) struct Logged(Option<Box<Entry>>);
 
 impl PartialEq for Logged {
     fn eq(&self, _other: &Self) -> bool {
@@ -70,14 +71,14 @@ impl Eq for Logged {}
 
 impl Logged {
     /// The entry, if there is one.
-    pub(crate) fn entry(&self) -> Option<&Entry> {
+    pub(super) fn entry(&self) -> Option<&Entry> {
         self.0.as_deref()
     }
 }
 
 /// A run of a call of an app that is to be logged.
 #[derive(Debug)]
-pub(crate) struct Logging {
+pub(super) struct Logging {
     version: Digest,
     at: Deadline,
     began: Instant,
@@ -86,7 +87,7 @@ pub(crate) struct Logging {
 impl Logging {
     /// The run that begins now, of the version `version` of an app at the
     /// shard's moment `at`: `None` when nobody keeps what is logged.
-    pub(crate) fn begun(version: Digest, at: Deadline) -> Option<Self> {
+    pub(super) fn begun(version: Digest, at: Deadline) -> Option<Self> {
         let scribe = SCRIBE.get()?;
         (scribe.strong_count() > 0).then(|| Self {
             version,
@@ -98,7 +99,7 @@ impl Logging {
     /// The run ended, having printed `lines` and burned `fuel`, and came to
     /// `outcome`: what is to be logged of it. It was made by `trigger`, which
     /// asked for `asked`, for the request of the number that `request` finds.
-    pub(crate) fn ended(
+    pub(super) fn ended(
         self,
         (trigger, asked): (Trigger, &str),
         (outcome, lines, fuel): (Outcome, Lines, u64),
@@ -114,6 +115,16 @@ impl Logging {
         let entry = Entry::new(at, work, outcome, lines).costing(took, fuel);
         // Its number may take a hash of the whole call.
         Logged((!entry.is_quiet()).then(|| Box::new(entry.of(request()))))
+    }
+}
+
+/// What a call that replied `reply` came to, unless it answered a request.
+pub(super) fn done(reply: &Interpreted) -> Outcome {
+    match reply {
+        Interpreted::Replied(_) => Outcome::Done,
+        Interpreted::Failed(reason) => {
+            Outcome::Failed(String::from_utf8_lossy(reason).into_owned())
+        }
     }
 }
 
