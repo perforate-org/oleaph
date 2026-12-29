@@ -55,6 +55,7 @@
 //! assert_eq!(group::start(b"plain"), None);
 //! ```
 
+use std::cmp::Ordering;
 use std::ops::{Range, RangeInclusive};
 
 use lara_graph::NodeLabel;
@@ -541,12 +542,10 @@ pub fn toward_words(key: &[u8]) -> Option<Vec<u8>> {
     }
     let own = Some(Vgp::new(u32::from_be_bytes(number))).filter(|vgp| vgp.is_one())?;
     let begun = words(own);
-    if key <= begun.as_slice() {
-        Some(begun)
-    } else if key.starts_with(&begun) {
-        Some(key.to_vec())
-    } else {
-        own.next().map(words)
+    match key.cmp(begun.as_slice()) {
+        Ordering::Less => Some(begun),
+        _ if key.starts_with(&begun) => Some(key.to_vec()),
+        _ => own.next().map(words),
     }
 }
 
