@@ -35,11 +35,11 @@ pub use self::holding::{Trials, Tried};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Footprint, Forgotten,
-    Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes,
-    Layering, Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged, PagedCheckpoint,
-    PagedError, PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock,
-    Strata, StrataRange, Stratified, Sure, Swept, Unshown, Versions, Written,
+    AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange, Footprint,
+    Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys,
+    Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged,
+    PagedCheckpoint, PagedError, PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving,
+    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::parcel::Export;
@@ -77,6 +77,9 @@ pub enum Noted<'key> {
     /// The versions of this key, with those it holds now: none when it
     /// went.
     Key(&'key [u8], Option<&'key Versions>),
+    /// The versions of this key, where they are not at hand: a medium that
+    /// keeps them on disk put one [over](Medium::overlay) the others.
+    Wrote(&'key [u8]),
     /// A version of this key, with the value it wrote or none for a removal,
     /// that the state is about to forget: told before the key itself.
     Forgot(&'key [u8], Version, Option<&'key [u8]>),
@@ -859,11 +862,11 @@ impl<M: Keys> KvStateOn<M> {
     /// `noted` of each key whose versions it changed and of each version
     /// whose moment it marked or forgot. The keys it does not write are
     /// left as they are: see [`KvState::forget_owed`].
-    fn write(
+    fn write<N: FnMut(Noted<'_>)>(
         &mut self,
         version: Version,
         writes: WriteBatch,
-        noted: &mut impl FnMut(Noted<'_>),
+        noted: &mut N,
     ) -> Result<Outcome, M::Error>
     where
         M: Medium,
@@ -879,14 +882,25 @@ impl<M: Keys> KvStateOn<M> {
                 continue;
             };
             let (due, procedures) = (&mut self.due, &mut self.procedures);
-            self.keys.write(&key, version, |history| {
-                let before = history.due();
-                let held = history.value();
+            let mut told = |held: Option<&[u8]>, wrote: Option<&[u8]>, tell: &mut N| {
                 let over = held.map_or(0, <[u8]>::len);
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
-                procedures.wrote(&key, held, value.as_deref());
+                procedures.wrote(&key, held, wrote);
                 let took = taken(&key, held);
-                noted(Noted::Took(&key, took, taken(&key, value.as_deref())));
+                tell(Noted::Took(&key, took, taken(&key, wrote)));
+            };
+            let row @ (_, wrote) = (version, value.as_deref());
+            if let Laid::Over(at) = self
+                .keys
+                .overlay(&key, row, |held| told(held, wrote, noted))?
+            {
+                noted(Noted::Wrote(&key));
+                due.add(key, at);
+                continue;
+            }
+            self.keys.write(&key, version, |history| {
+                let before = history.due();
+                told(history.value(), value.as_deref(), noted);
                 history.write(version, value.map(Vec::into_boxed_slice));
                 let _forgot = forgetting.forget(&key, history, noted);
                 due.moved(&key, before, history.due());
@@ -912,7 +926,7 @@ impl<M: Keys> KvStateOn<M> {
                 lifetime,
             } => Ok(Some((key, Some(Stored::new(&value, lifetime).encode())))),
             KvOp::Delete { key } => {
-                let history = self.keys.versions(&key, self.version)?;
+                let history = self.keys.versions(&key, Depth::last(self.version))?;
                 let holds = history.is_some_and(|history| history.value().is_some());
                 Ok(holds.then_some((key, None)))
             }
@@ -922,7 +936,7 @@ impl<M: Keys> KvStateOn<M> {
     /// The newest value of `key` and its lifetime, whether or not it is
     /// still there at the clock's moment.
     fn stored(&self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
-        let Some(history) = self.keys.versions(key, self.version)? else {
+        let Some(history) = self.keys.versions(key, Depth::last(self.version))? else {
             return Ok(None);
         };
         Ok(history
@@ -1212,7 +1226,7 @@ impl<M: Keys> KvStateOn<M> {
         let latest = self.latest();
         let reads = transaction.reads();
         for key in reads.keys() {
-            let history = self.keys.versions(key, self.version)?;
+            let history = self.keys.versions(key, Depth::last(self.version))?;
             if history.is_some_and(|history| history.value().is_some_and(expires)) {
                 return Ok(Some(key.clone()));
             }
@@ -1266,24 +1280,23 @@ impl<M: Keys> KvStateOn<M> {
         let (then, now) = (self.clock.at(read_at), self.clock.now());
         let written_since = |key: &[u8], history: &History<'_>| {
             let newest = history.newest();
-            let read = history.at(read_at);
-            let lifetime = read.as_deref().and_then(Stored::read).map(Stored::lifetime);
-            let expired =
-                lifetime.is_some_and(|lifetime| lifetime.lives_at(then) && !lifetime.lives_at(now));
             if newest > read_at {
-                Some(Stale::Written {
+                return Some(Stale::Written {
                     key: key.to_vec(),
                     version: newest,
-                })
-            } else {
-                expired.then(|| Stale::Written {
-                    key: key.to_vec(),
-                    version,
-                })
+                });
             }
+            // It read the value the key still has.
+            let lifetime = history.value().and_then(Stored::read).map(Stored::lifetime);
+            let expired =
+                lifetime.is_some_and(|lifetime| lifetime.lives_at(then) && !lifetime.lives_at(now));
+            expired.then(|| Stale::Written {
+                key: key.to_vec(),
+                version,
+            })
         };
         for key in reads.keys() {
-            let history = self.keys.versions(key, self.version)?;
+            let history = self.keys.versions(key, Depth::last(self.version))?;
             if let Some(stale) = history.and_then(|history| written_since(key, &history)) {
                 return Ok(Err(stale));
             }
@@ -1291,7 +1304,7 @@ impl<M: Keys> KvStateOn<M> {
         let ranged = reads
             .ranges()
             .iter()
-            .flat_map(|range| self.histories(range.start(), range.end()));
+            .flat_map(|range| self.lasts(range.start(), range.end()));
         for record in ranged {
             let (key, history) = record?;
             if let Some(stale) = written_since(&key, &history) {
@@ -1470,7 +1483,8 @@ impl<M: Keys> KvStateOn<M> {
 
     /// Every key with the versions of it still readable, in key order.
     pub fn all_versions(&self) -> M::Range<'_> {
-        self.histories(Bound::Unbounded, Bound::Unbounded)
+        let depth = Depth::whole(self.version);
+        self.keys.range(Bound::Unbounded, Bound::Unbounded, depth)
     }
 
     /// The versions of `key` still readable, if it has any.
@@ -1479,7 +1493,7 @@ impl<M: Keys> KvStateOn<M> {
     ///
     /// When the medium fails.
     pub fn versions(&self, key: &[u8]) -> Result<Option<History<'_>>, M::Error> {
-        self.keys.versions(key, self.version)
+        self.keys.versions(key, Depth::whole(self.version))
     }
 
     /// The newest value of `key`; see [`View::get`].
@@ -1601,9 +1615,7 @@ impl<M: Keys> KvStateOn<M> {
     ///
     /// When the medium fails.
     pub fn after(&self, key: &[u8]) -> Result<Option<Cow<'_, [u8]>>, M::Error> {
-        let next = self
-            .histories(Bound::Excluded(key), Bound::Unbounded)
-            .next();
+        let next = self.lasts(Bound::Excluded(key), Bound::Unbounded).next();
         Ok(next.transpose()?.map(|(after, _)| after))
     }
 
@@ -1613,16 +1625,14 @@ impl<M: Keys> KvStateOn<M> {
     ///
     /// When the medium fails.
     pub fn holds_before(&self, key: &[u8]) -> Result<bool, M::Error> {
-        let first = self
-            .histories(Bound::Unbounded, Bound::Excluded(key))
-            .next();
+        let first = self.lasts(Bound::Unbounded, Bound::Excluded(key)).next();
         Ok(first.transpose()?.is_some())
     }
 
-    /// The keys between `start` and `end` with their histories. An empty or
-    /// reversed range yields nothing.
-    fn histories<'a>(&'a self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> M::Range<'a> {
-        self.keys.range(start, end, self.version)
+    /// The keys between `start` and `end` with their last versions. An empty
+    /// or reversed range yields nothing.
+    fn lasts<'a>(&'a self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> M::Range<'a> {
+        self.keys.range(start, end, Depth::last(self.version))
     }
 
     /// Writes the state as

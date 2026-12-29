@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use leaph_sql::Setting;
 use oleaph_gql::Value;
 
+use crate::home::Searched;
+
 /// The parameter that says what a connection is set to: a record of texts, by
 /// the names of the settings in lower case.
 pub const SETTINGS: &str = "session.settings";
@@ -59,6 +61,12 @@ impl Session {
     pub(crate) fn setting(&self, name: &str) -> Option<&str> {
         let set = self.settings.get(&name.to_ascii_lowercase());
         set.map(String::as_str)
+    }
+
+    /// Where names are looked for that do not say their schema.
+    pub(crate) fn searched(&self) -> Searched {
+        self.setting("search_path")
+            .map_or_else(Searched::default, Searched::of)
     }
 
     /// All that is set.

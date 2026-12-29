@@ -27,7 +27,7 @@ use super::{
 };
 use crate::command::txn::is_ordered;
 use crate::state::medium::leaf::named;
-use crate::state::{Footprint, Version, Versions};
+use crate::state::{Depth, Footprint, Version, Versions};
 
 mod gathering;
 mod housing;
@@ -156,7 +156,7 @@ impl Fielded {
     /// cannot be read.
     pub fn mend(&mut self, parts: &[Mend], newest: Version) -> Result<Vec<Vec<u8>>, PagedError> {
         let changes = mending::changes(parts, newest, |start, end| {
-            let held = self.range(start, end, newest);
+            let held = self.range(start, end, Depth::whole(newest));
             held.map(|record| Ok(record?.0.into_owned())).collect()
         })?;
         let mut keys = Vec::with_capacity(changes.len());
@@ -228,8 +228,12 @@ impl Fielded {
     /// Every key and its versions, in order, or `None` where one cannot be
     /// read.
     fn held(&self) -> impl Iterator<Item = Option<(Cow<'_, [u8]>, History<'_>)>> {
-        self.range(Bound::Unbounded, Bound::Unbounded, Version::new(u64::MAX))
-            .map(Result::ok)
+        self.range(
+            Bound::Unbounded,
+            Bound::Unbounded,
+            Depth::whole(Version::new(u64::MAX)),
+        )
+        .map(Result::ok)
     }
 
     /// Keeps `versions` as those of `key`, or none.
@@ -250,7 +254,7 @@ impl Housing for Fielded {
         if self.kept.is_some() {
             let mut all = Memory::default();
             let newest = Version::new(u64::MAX);
-            for record in self.range(Bound::Unbounded, Bound::Unbounded, newest) {
+            for record in self.range(Bound::Unbounded, Bound::Unbounded, Depth::whole(newest)) {
                 let (key, versions) = record?;
                 let versions = versions.into_versions().into_owned();
                 all.write(&key, newest, |kept| *kept = versions).sure();
@@ -392,10 +396,10 @@ impl Keys for Fielded {
     type Error = PagedError;
     type Range<'a> = FieldedRange<'a>;
 
-    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
+    fn versions(&self, key: &[u8], depth: Depth) -> Result<Option<History<'_>>, PagedError> {
         match (self.changed.0.get(key), self.gathered()) {
             (Some(changed), _) => Ok(Some(History::from(changed)).filter(|kept| kept.count() > 0)),
-            (None, Some(kept)) => Ok(kept.versions(key, newest)?),
+            (None, Some(kept)) => Ok(kept.versions(key, depth.newest())?),
             (None, None) => Ok(None),
         }
     }
@@ -404,7 +408,7 @@ impl Keys for Fielded {
         &'a self,
         order: Order,
         (start, end): (Bound<&[u8]>, Bound<&[u8]>),
-        newest: Version,
+        depth: Depth,
     ) -> FieldedRange<'a> {
         let (first, last) = order.ends(start, end);
         let first = match first {
@@ -418,7 +422,7 @@ impl Keys for Fielded {
         }
         let gathered = self.fields().map(|fields| fields.walk(order, first));
         let changed = self.changed.0.walk(order, start, end);
-        FieldedRange::new(order, last, newest, (changed, gathered))
+        FieldedRange::new(order, last, depth.newest(), (changed, gathered))
     }
 
     fn count(&self) -> u64 {
@@ -546,7 +550,7 @@ impl Medium for Fielded {
             return Ok(swept);
         }
         let Some(versions) = self
-            .versions(key, newest)?
+            .versions(key, Depth::whole(newest))?
             .map(History::into_versions)
             .filter(|versions| due(versions))
         else {
@@ -573,7 +577,7 @@ impl Medium for Fielded {
     ) -> Result<Self, PagedError> {
         let mut read = Memory::default();
         if self.gathered().is_some() {
-            for record in self.range(Bound::Included(at), Bound::Unbounded, newest) {
+            for record in self.range(Bound::Included(at), Bound::Unbounded, Depth::whole(newest)) {
                 let (key, versions) = record?;
                 let versions = versions.into_versions().into_owned();
                 read.write(&key, newest, |kept| *kept = versions).sure();

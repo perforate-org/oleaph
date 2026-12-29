@@ -1,6 +1,5 @@
 //! The tree: finding, adding and removing keys.
 
-use std::borrow::Cow;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Order};
@@ -11,9 +10,10 @@ use crate::node::{
     load_branch, lookup, lookup_at, reaching, split_entries,
 };
 use crate::nodes::Nodes;
-use crate::payload::{Cut, Payload};
+use crate::payload::{Chain, Cut, Payload};
 use crate::space::{Checkpoints, Held, Space};
 use crate::tally::{Count, Tally};
+use crate::value::{Change, Value};
 use crate::{Range, TreeError};
 
 /// What [`Tree::insert`] did.
@@ -76,7 +76,17 @@ impl Checkpointed {
     ///
     /// When a page cannot be read or does not decode.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
-        lookup(&self.space, key)
+        self.value(key)?.map(Value::into_bytes).transpose()
+    }
+
+    /// The value of `key`, to read as far as it is asked for.
+    ///
+    /// # Errors
+    ///
+    /// When a page cannot be read or does not decode.
+    pub fn value(&self, key: &[u8]) -> Result<Option<Value<'_>>, TreeError> {
+        let found = lookup(&self.space, key)?;
+        Ok(found.map(|chain| Value::new(&self.space, chain)))
     }
 
     /// The entries from `from` up to `to`, in key order.
@@ -221,6 +231,20 @@ impl Tree {
     ///
     /// When the store fails or a page does not decode.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
+        self.value(key)?.map(Value::into_bytes).transpose()
+    }
+
+    /// The value of `key`, to read as far as it is asked for.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or a page does not decode.
+    pub fn value(&self, key: &[u8]) -> Result<Option<Value<'_>>, TreeError> {
+        let found = self.found(key)?;
+        Ok(found.map(|chain| Value::new(&self.space, chain)))
+    }
+
+    fn found(&self, key: &[u8]) -> Result<Option<Chain>, TreeError> {
         let mut id = self.space.root();
         for _ in 0..=DEPTH {
             match self.nodes.get(id) {
@@ -230,21 +254,14 @@ impl Tree {
                         .child(branch.slot(&self.space, key)?)
                         .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
                 }
-                Some(Node::Leaf(entries)) => return self.value_in(entries, key),
+                Some(Node::Leaf(entries)) => {
+                    let index = find(&self.space, entries, key)?;
+                    let entry = index.ok().and_then(|index| entries.get(index));
+                    return Ok(entry.map(|entry| entry.value().open()));
+                }
             }
         }
         Err(TreeError::damaged(id)(DecodeError::Invalid))
-    }
-
-    /// The value of `key` among a leaf's `entries`.
-    fn value_in(&self, entries: &[Entry], key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
-        let Ok(index) = find(&self.space, entries, key)? else {
-            return Ok(None);
-        };
-        entries
-            .get(index)
-            .map(|entry| entry.value().load(&self.space).map(Cow::into_owned))
-            .transpose()
     }
 
     /// Sets `key` to `value`.
@@ -254,7 +271,7 @@ impl Tree {
     /// When the store fails, a page does not decode, or `key` or `value`
     /// is longer than `u32::MAX` bytes.
     pub fn insert(&mut self, key: &[u8], value: &[u8]) -> Result<Stored, TreeError> {
-        self.update(key, |_| Ok::<_, TreeError>(value.to_vec()))
+        self.update(key, |_| Ok::<_, TreeError>(Change::whole(value.to_vec())))
     }
 
     /// Sets `key` to what `change` makes of its value, `None` when it has
@@ -267,7 +284,7 @@ impl Tree {
     pub fn update<E: From<TreeError>>(
         &mut self,
         key: &[u8],
-        change: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, E>,
+        change: impl FnOnce(Option<&mut Value<'_>>) -> Result<Change, E>,
     ) -> Result<Stored, E> {
         let mut path = Vec::new();
         let (leaf, mut entries) = self.descend(key, &mut path)?;
@@ -276,8 +293,12 @@ impl Tree {
                 let entry = entries
                     .get_mut(index)
                     .ok_or_else(|| TreeError::damaged(leaf)(DecodeError::Invalid))?;
-                let value = change(Some(&entry.value().load(&self.space)?))?;
-                let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
+                let mut value = Value::new(&self.space, entry.value().open());
+                let change = change(Some(&mut value))?;
+                let (stored, gone) =
+                    entry
+                        .value()
+                        .splice(&mut self.space, change.into_parts(), Cut::Value)?;
                 let now = stored.len();
                 let was = entry.replace(stored);
                 self.recount(
@@ -287,13 +308,15 @@ impl Tree {
                         now,
                     },
                 )?;
-                was.release(&mut self.space)?;
+                for page in gone {
+                    self.space.release(page)?;
+                }
                 // A longer value may not fit where the old one did.
                 self.place_leaf(leaf, entries, Added::Among, path)?;
                 Ok(Stored::Replaced)
             }
             Err(index) => {
-                let value = change(None)?;
+                let (_, value) = change(None)?.into_parts();
                 let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
                 let key = Payload::store(&mut self.space, key, Cut::Key)?;
                 self.recount(&path, Count::Added(key.len().saturating_add(stored.len())))?;

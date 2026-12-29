@@ -2,6 +2,7 @@
 
 mod block;
 mod copying;
+mod listen;
 mod locks;
 mod portal;
 mod prepared;
@@ -13,15 +14,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{Lock, Session, Verb};
+use leaph_sql::{Held, Lock, Session, SetOf, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Asks, Memory};
-use oleaph_query::{Known, Queries, Value};
+use oleaph_gql::{Answer, Asks, Memory, numbered};
+use oleaph_query::{Broken, Fault, Known, Notice, Queries, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
 use self::block::{Block, Company};
 use self::copying::{Arriving, Copying, Load, Stage, Then, Way};
-use self::portal::{Outcome, Portal};
+pub use self::listen::Channels;
+pub(crate) use self::listen::Gathered;
+use self::listen::{Listens, Word};
+use self::portal::{Outcome, Portal, Turned};
 use self::prepared::{Asked, Data, Prepared};
 use self::settings::{Heard, Settings, session};
 use crate::cancel::Entry;
@@ -64,17 +68,23 @@ pub(crate) enum After {
 }
 
 impl<'a, S: Shards> Connection<'a, S> {
-    /// One to `space` on `shards`, of whose catalogs some are `known`,
-    /// that began as `startup` says, may do what is its `rights` and is
+    /// One to `space` on `shards`, of whose catalogs some are `known` and
+    /// whose clients listen on `channels`, that began as `startup` says, may do what is its `rights` and is
     /// stopped by `entry`.
     pub(crate) fn new(
-        (shards, known): (&'a S, Arc<Known>),
+        (shards, known, channels): (&'a S, Arc<Known>, Arc<Channels>),
         (space, startup, rights): (SpaceId, &Startup, Rights),
         entry: Entry,
     ) -> Self {
-        let queries = Queries::knowing(shards, known);
+        let queries = Queries::knowing(shards, known).heeded();
+        let listens = Listens::new(channels, space, entry.key().process);
         Self {
-            block: Block::new((shards, space), (queries, rights), session(startup)),
+            block: Block::new(
+                (shards, space),
+                (queries, rights),
+                session(startup),
+                listens,
+            ),
             settings: Settings::default(),
             statements: BTreeMap::new(),
             portals: BTreeMap::new(),
@@ -187,22 +197,35 @@ impl<'a, S: Shards> Connection<'a, S> {
 
     /// The client waits: what came together is done.
     async fn settle(&mut self, replies: &mut Replies) {
-        if let Err(refusal) = self.block.settle().await {
+        let turned = if let Err(refusal) = self.block.settle().await {
             replies.refused(&refusal);
+            Turned::Lost
+        } else {
+            Turned::Done
+        };
+        self.end(turned);
+        if self.block.standing() == Standing::Idle {
+            replies.told(&self.block.listens().ready());
         }
-        self.end();
         replies.ready(self.block.standing());
     }
 
-    /// Forgets the portals of a transaction that is over.
-    fn end(&mut self) {
+    /// Forgets the portals of a transaction that is over, if it is, and
+    /// `turned` out so.
+    fn end(&mut self, turned: Turned) {
         if self.block.standing() == Standing::Idle {
-            self.portals.clear();
+            self.turn(turned);
         }
+    }
+
+    /// Forgets the portals that are not there once a transaction `turned` so.
+    fn turn(&mut self, turned: Turned) {
+        self.portals.retain(|_, portal| portal.outlasts(turned));
     }
 
     fn refuse(&mut self, refusal: &Refusal, replies: &mut Replies) {
         self.block.fail();
+        self.end(Turned::Lost);
         replies.refused(refusal);
     }
 
@@ -230,7 +253,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
         while let Some(statement) = statements.pop_front() {
-            let prepared = self.block.prepare(&statement, &[]).await?;
+            let prepared = self.prepare(&statement, &[]).await?;
             let values = prepared.read(&[], &Formats::TEXT, None)?;
             if let Some(copying) = prepared.copying() {
                 let rest = Then::Statements(std::mem::take(&mut statements));
@@ -258,11 +281,10 @@ impl<'a, S: Shards> Connection<'a, S> {
     ) -> Result<(), Refusal> {
         match message {
             Message::Parse { name, text, kinds } => {
-                if !name.is_empty() && self.statements.contains_key(&name) {
-                    let said = format!("prepared statement \"{name}\" already exists");
-                    return Err(Refusal::new(State::DuplicateStatement, said));
+                if !name.is_empty() {
+                    self.vacant(&name)?;
                 }
-                let prepared = self.block.prepare(&text, &kinds).await?;
+                let prepared = self.prepare(&text, &kinds).await?;
                 let _was = self.statements.insert(name, Arc::new(prepared));
                 replies.parsed();
             }
@@ -273,7 +295,11 @@ impl<'a, S: Shards> Connection<'a, S> {
                 formats,
                 results,
             } => {
-                let prepared = Arc::clone(self.statement(&statement)?);
+                let prepared = self.statement(&statement)?;
+                // Another cursor may be called so now.
+                let prepared = self
+                    .fetching(prepared)
+                    .map_or_else(|| Arc::clone(prepared), Arc::new);
                 let values = prepared.read(&values, &formats, self.settings.zone())?;
                 let bound = Portal::new(prepared, values, results);
                 let _was = self.portals.insert(portal, bound);
@@ -333,18 +359,54 @@ impl<'a, S: Shards> Connection<'a, S> {
         self.block.locks().keep()
     }
 
-    /// Whether it lost the locks that it held, and so is to end.
+    /// What it hears where it listens, once there is something and it is in no
+    /// transaction: whoever stops waiting loses nothing.
+    pub(crate) async fn hear(&mut self) -> Gathered {
+        if self.block.standing() != Standing::Idle {
+            return std::future::pending().await;
+        }
+        self.block.listens().next().await
+    }
+
+    /// Whether it lost the locks that it held, or what it was to hear, and so
+    /// is to end.
     ///
     /// # Errors
     ///
     /// It did.
     pub(crate) fn check(&mut self) -> Result<(), Refusal> {
+        self.block.listens().check()?;
         self.block.locks().check()
     }
 
     /// It is over: what it held, others may.
     pub(crate) async fn leave(&mut self) {
         self.block.locks().leave().await;
+    }
+
+    /// The one statement in `text`, whose parameters are of the types
+    /// numbered `told`, as far as the client says.
+    async fn prepare(&self, text: &str, told: &[u32]) -> Result<Prepared, Refusal> {
+        let prepared = self.block.prepare(text, told).await?;
+        if let Some(fetching) = self.fetching(&prepared) {
+            return Ok(fetching);
+        }
+        prepared.among(|name| self.statement(name))
+    }
+
+    /// `prepared` with the columns of the cursor that it sends rows of, if it
+    /// does and there is one.
+    fn fetching(&self, prepared: &Prepared) -> Option<Prepared> {
+        prepared.fetching(|name| self.portals.get(name)?.columns())
+    }
+
+    /// Nothing, unless a statement is kept as `name`.
+    fn vacant(&self, name: &str) -> Result<(), Refusal> {
+        if !self.statements.contains_key(name) {
+            return Ok(());
+        }
+        let said = format!("prepared statement \"{name}\" already exists");
+        Err(Refusal::new(State::DuplicateStatement, said))
     }
 
     /// The statement kept as `name`.
@@ -371,7 +433,23 @@ impl<'a, S: Shards> Connection<'a, S> {
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
         let run = async |asked: Asked<'_>| match asked {
-            Asked::Session(session) => self.session(session, replies).await,
+            Asked::Session(session) => Box::pin(self.session(session, company, replies)).await,
+            Asked::Execute(kept, values) => {
+                let given = match values {
+                    Some(values) => self.row(values, company, replies).await?,
+                    None => Vec::new(),
+                };
+                let parameters = numbered(kept.take(&given, self.settings.zone())?);
+                let data = kept.about().ok_or_else(unkept)?;
+                let answer = Box::pin(self.ask((data, &parameters), company, replies));
+                let answer = answer.await?;
+                Ok(Outcome::new(data.verb(), answer))
+            }
+            Asked::Declare(cursor, of) => {
+                let kept = self.declare(cursor, of, company, replies);
+                Box::pin(kept).await?;
+                Ok(Outcome::said("DECLARE CURSOR"))
+            }
             Asked::Data(data, parameters) => {
                 let answer = Box::pin(self.ask((data, parameters), company, replies));
                 let answer = answer.await?;
@@ -379,6 +457,93 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
         };
         portal.run(run).await
+    }
+
+    /// Keeps the rows that `query` comes to with `parameters` as `name`.
+    async fn declare(
+        &mut self,
+        (name, held): &(String, Held),
+        (query, parameters): (&Arc<Prepared>, &BTreeMap<String, Value>),
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        match held {
+            Held::Within => self.block.within("DECLARE CURSOR")?,
+            Held::Beyond => self.block.check()?,
+        }
+        if self.portals.contains_key(name) {
+            let said = format!("cursor \"{name}\" already exists");
+            return Err(Refusal::new(State::DuplicateCursor, said));
+        }
+        let data = query.about().ok_or_else(unkept)?;
+        let answer = self.ask((data, parameters), company, replies).await?;
+        let of = (*held, self.block.saves());
+        let cursor = Portal::declared(Arc::clone(query), answer, of);
+        let _none = self.portals.insert(name.clone(), cursor);
+        Ok(())
+    }
+
+    /// The first row that `query`, which is of the door's own, comes to.
+    async fn row(
+        &mut self,
+        query: &str,
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<Vec<Value>, Refusal> {
+        let prepared = self.block.prepare(query, &[]).await?;
+        let data = prepared.about().ok_or_else(unkept)?;
+        let answer = Box::pin(self.ask((data, &BTreeMap::new()), company, replies)).await?;
+        Ok(answer.rows().first().cloned().unwrap_or_default())
+    }
+
+    /// Keeps `statement` as `name`, whose parameters are of the `types` that
+    /// a query says, if any are told.
+    async fn keep_as(
+        &mut self,
+        (name, types, statement): (&str, Option<&str>, &str),
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        self.block.check()?;
+        self.vacant(name)?;
+        let types = match types {
+            Some(types) => self.row(types, company, replies).await?,
+            None => Vec::new(),
+        };
+        let types = types.iter().map(|oid| oid.to_string().parse().unwrap_or(0));
+        let types: Vec<_> = types.collect();
+        let prepared = self.prepare(statement, &types).await?;
+        let data = prepared.about().filter(|data| {
+            let verb = data.verb();
+            matches!(
+                verb,
+                Verb::Select | Verb::Insert | Verb::Update | Verb::Delete
+            )
+        });
+        let _data = data.ok_or_else(unkept)?;
+        let _none = self.statements.insert(name.to_owned(), Arc::new(prepared));
+        Ok(())
+    }
+
+    /// Has what is `of` a query be of its `owner`, which it is if that is who
+    /// the client is: all is of whoever asks, and there is no one else.
+    async fn own(
+        &mut self,
+        (of, owner): (Option<&str>, Option<&str>),
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        self.block.may(Verb::AlterTable).await?;
+        if let Some(of) = of {
+            let _it = self.row(of, company, replies).await?;
+        }
+        match owner {
+            Some(owner) if !self.block.is_of(owner) => {
+                let said = format!("role \"{owner}\" does not exist");
+                Err(Refusal::new(State::NoSetting, said))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The answer to `data` with its parameters, as the client is shown it.
@@ -410,8 +575,10 @@ impl<'a, S: Shards> Connection<'a, S> {
         let answer = asked?;
         self.memory.keep(answer.recalled());
         let answer = shown(answer, self.settings.zone())?;
-        for (name, value) in data.sets(parameters) {
-            self.set(name, value, replies)?;
+        for (name, value, of) in data.sets(parameters) {
+            if of == SetOf::Any || self.settings.get(name).is_ok() {
+                self.set(name, value, replies)?;
+            }
         }
         Ok(answer)
     }
@@ -549,6 +716,7 @@ impl<'a, S: Shards> Connection<'a, S> {
     async fn session(
         &mut self,
         session: &Session,
+        company: Company,
         replies: &mut Replies,
     ) -> Result<Outcome, Refusal> {
         #[expect(
@@ -581,26 +749,43 @@ impl<'a, S: Shards> Connection<'a, S> {
                 return Ok(Outcome::setting(name, self.settings.get(name)?));
             }
             Session::Discard => {
-                self.block.check()?;
-                self.block.release().await?;
-                self.settings.reset();
-                self.statements.clear();
-                self.portals.clear();
-                self.memory.forget();
+                self.discard(company).await?;
                 "DISCARD ALL"
             }
-            // There are none, and nothing else is told than what is asked.
-            Session::Close(None) => {
-                self.block.check()?;
-                "CLOSE CURSOR ALL"
+            Session::Prepare {
+                name,
+                types,
+                statement,
+            } => {
+                let of = (&**name, types.as_deref(), &**statement);
+                self.keep_as(of, company, replies).await?;
+                "PREPARE"
             }
-            Session::Close(Some(name)) => {
-                self.block.check()?;
-                let said = format!("cursor \"{name}\" does not exist");
-                return Err(Refusal::new(State::NoPortal, said));
+            Session::Lock { tables } => {
+                self.block.within("LOCK TABLE")?;
+                let _there = self.row(tables, company, replies).await?;
+                "LOCK TABLE"
             }
-            Session::Unlisten(_) => {
+            Session::Own { kind, of, owner } => {
+                let of = (of.as_deref(), owner.as_deref());
+                self.own(of, company, replies).await?;
+                return Ok(Outcome::said(format!("ALTER {kind}")));
+            }
+            Session::Fetch { .. } | Session::Close(_) => {
                 self.block.check()?;
+                return self.cursor(session);
+            }
+            Session::Notify { channel, payload } => {
+                let notice = noticed(channel, payload)?;
+                self.block.heed(Word::Tell(notice), company)?;
+                "NOTIFY"
+            }
+            Session::Listen(channel) => {
+                self.block.heed(Word::Listen(channel.clone()), company)?;
+                "LISTEN"
+            }
+            Session::Unlisten(channel) => {
+                self.block.heed(Word::Leave(channel.clone()), company)?;
                 "UNLISTEN"
             }
             Session::Deallocate(None) => {
@@ -615,8 +800,12 @@ impl<'a, S: Shards> Connection<'a, S> {
                 "DEALLOCATE"
             }
             session => {
+                let was = self.block.standing();
                 let access = |asked| self.settings.access(asked);
                 let (said, note) = self.block.control(session, access).await?;
+                if let Some(turned) = turned(session, was, self.block.saves()) {
+                    self.turn(turned);
+                }
                 if let Some(note) = note {
                     replies.noted(&note);
                 }
@@ -624,6 +813,46 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
         };
         Ok(Outcome::said(said))
+    }
+
+    /// Leaves the connection as it was when it began.
+    async fn discard(&mut self, company: Company) -> Result<(), Refusal> {
+        self.block.check()?;
+        self.block.release().await?;
+        self.block.heed(Word::Leave(None), company)?;
+        self.settings.reset();
+        self.statements.clear();
+        self.portals.clear();
+        self.memory.forget();
+        Ok(())
+    }
+
+    /// Does as `session` says of a cursor, or of all.
+    #[expect(clippy::wildcard_enum_match_arm, reason = "nothing else is of cursors")]
+    fn cursor(&mut self, session: &Session) -> Result<Outcome, Refusal> {
+        let done = match session {
+            Session::Fetch {
+                name,
+                motion,
+                passed,
+            } => {
+                let cursor = self.portals.get_mut(name);
+                let fetched = cursor.and_then(|cursor| cursor.fetch(*motion, *passed));
+                fetched.ok_or(name)
+            }
+            Session::Close(Some(name)) => {
+                let closed = self.portals.remove(name);
+                closed.map(|_| Outcome::said("CLOSE CURSOR")).ok_or(name)
+            }
+            _ => {
+                self.portals.clear();
+                Ok(Outcome::said("CLOSE CURSOR ALL"))
+            }
+        };
+        done.map_err(|name| {
+            let said = format!("cursor \"{name}\" does not exist");
+            Refusal::new(State::NoPortal, said)
+        })
     }
 
     /// Sets `name` to `value`, and tells `replies` what there is to say of
@@ -642,6 +871,34 @@ impl<'a, S: Shards> Connection<'a, S> {
         }
         Ok(())
     }
+}
+
+/// What `NOTIFY` says: `payload` on `channel`.
+fn noticed(channel: &str, payload: &str) -> Result<Notice, Unanswered> {
+    let notice = Notice::new(channel.to_owned(), payload.to_owned());
+    notice.map_err(|why| Broken::Fault(Fault::Untellable(why)).into())
+}
+
+/// What becomes of the portals of a transaction once `session` is done, where
+/// it `was` so before and there are so many `saves` now, if anything does.
+#[expect(clippy::wildcard_enum_match_arm, reason = "nothing else ends anything")]
+const fn turned(session: &Session, was: Standing, saves: usize) -> Option<Turned> {
+    match session {
+        Session::Commit => Some(match was {
+            Standing::Failed => Turned::Lost,
+            Standing::Idle | Standing::Within => Turned::Done,
+        }),
+        Session::Rollback => Some(Turned::Lost),
+        Session::RollbackTo(_) => Some(Turned::Back(saves)),
+        Session::Release(_) => Some(Turned::Joined(saves)),
+        _ => None,
+    }
+}
+
+/// That a statement is none that is prepared by name.
+fn unkept() -> Refusal {
+    let said = "PREPARE takes a statement that reads or changes data";
+    Refusal::new(State::Syntax, said)
 }
 
 /// `answer`, its moments by clocks that are set to `zone`.

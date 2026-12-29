@@ -150,7 +150,7 @@ e220fef355d2a80a crates/access/query/tests/queries/edits.rs what_queries_at_once
 10248866e500d790 crates/access/query/tests/queries/granted.rs nobody_reads_a_secret_that_was_written_once_they_may_not
 48e1b18cc25a6793 crates/access/query/tests/queries/granted.rs one_is_answered_as_if_there_were_what_they_may_see
 8e58a295cf70e1f8 crates/access/query/tests/queries/granted.rs the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers
-1eb12e73d02a8d32 crates/access/query/tests/queries/granted.rs the_system_tells_of_the_tables_that_one_may_see
+b97811c68947f794 crates/access/query/tests/queries/granted.rs the_system_tells_of_the_tables_that_one_may_see
 eeac0941b85beba7 crates/access/query/tests/queries/granted/tabled.rs a_transaction_grants_with_all_else_that_it_does
 8712029fd44d3225 crates/access/query/tests/queries/granted/tabled.rs what_is_revoked_is_all_that_it_covers
 8ba59b3d26f8eeb4 crates/access/query/tests/queries/granted/written.rs what_is_signed_is_done_once
@@ -160,7 +160,7 @@ b32ad454fb19c6c6 crates/access/query/tests/queries/indexes.rs an_index_is_made_a
 4be49fdca3f8af57 crates/access/query/tests/queries/moved.rs an_answer_is_of_one_moment_while_partitions_move
 742b6757687fe3d7 crates/access/query/tests/queries/tables.rs a_table_keeps_its_name_whatever_the_case_it_is_written_in
 d83460dc4029b606 crates/access/query/tests/queries/tables.rs the_same_graph_is_asked_in_both_languages
-2dc077a96dbae80c crates/access/system/tests/clients/granted.rs another_is_told_what_is_theirs_and_not_that_something_is_hidden
+61183916b872e944 crates/access/system/tests/clients/granted.rs another_is_told_what_is_theirs_and_not_that_something_is_hidden
 c60debc3b5661947 crates/access/system/tests/clients/granted.rs numbers_are_for_whoever_may_make_or_write_what_has_them
 46587fb27c0a4197 crates/checks/sim/tests/sim/byzantine.rs a_lying_member_cannot_break_serializability
 3f010c9120729abe crates/checks/sim/tests/sim/direct.rs an_mset_over_two_shards_sets_all_or_none
@@ -201,7 +201,7 @@ f958f4d58d33e120 crates/host/coding/src/taking.rs what_is_to_go_as_it_is_does
 daee2ce2eb2665dd crates/host/console/src/origin.rs a_console_is_opened_where_a_browser_signs
 32607024906964b3 crates/host/console/src/tests.rs a_browser_signs_in_with_a_link_and_then_with_its_key
 78a7225cfe541a47 crates/host/console/src/tests.rs an_invitation_lasts_ten_minutes
-6e40292cc9f2926f crates/host/console/src/tests.rs an_operator_links_a_repository_and_nobody_else
+89ed30b154bdb766 crates/host/console/src/tests.rs an_operator_links_a_repository_and_nobody_else
 72e078c615348051 crates/host/console/src/tests.rs an_operator_whose_file_is_removed_is_none
 f267fc4a8569bb52 crates/host/doors/src/load.rs only_what_keeps_coming_is_waited_for
 0b21da1eb2f01e99 crates/host/doors/src/load.rs those_from_one_network_leave_more_than_this_machine
@@ -284,10 +284,12 @@ a8dd27d5945613d1 crates/meta/tests/global/tenants.rs the_busiest_space_of_a_busy
 cc943c872dd471a1 crates/net/src/bft/backlog.rs a_replica_is_behind_once_all_it_takes_in_waited_long_for_a_while
 dd28959335d6d86b crates/net/src/bft/guests.rs guests_are_worked_for_on_half_of_the_cores
 44825cebe1277c2f crates/net/src/bft/guests.rs so_many_are_taken_and_so_many_from_one_place
-2a827c98a7f47688 crates/net/src/bft/guests.rs those_of_one_network_are_from_one_place
 8ef00bf473ea69bc crates/net/src/bft/guests.rs what_guests_hold_is_bounded_together
 a67b78b7b904ae04 crates/net/src/bft/guests.rs what_those_of_one_place_hold_is_bounded
 d38346462137c6d7 crates/net/src/connection/tests.rs a_client_is_told_that_a_node_is_of_another_release
+2eb811f74b3d8680 crates/net/src/endpoint/knocks.rs one_shows_that_it_is_there_first_while_many_who_did_not_shake_hands
+ee54f33b079c42eb crates/net/src/endpoint/knocks.rs one_that_goes_on_with_nothing_is_not_waited_for
+ead9693541171f3c crates/net/src/endpoint/knocks.rs those_of_one_place_leave_room_to_shake_hands_to_others
 cc25b577dc3b9bba crates/net/src/tls.rs a_classical_key_exchange_is_refused
 3fcb05f4d78b5028 crates/net/src/tls.rs replicas_agree_on_the_post_quantum_key_exchange
 128ed7950f3dd031 crates/net/tests/quic.rs a_trusted_client_writes_and_reads_through_the_leader

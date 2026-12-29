@@ -288,6 +288,18 @@ fn a_sequence_is_named_the_same_for_all_rows_and_by_whoever_may_write() {
 }
 
 #[test]
+fn only_a_graph_that_somebody_hears_takes_notices() {
+    let mut asked = people();
+    for (text, why) in [
+        ("SELECT pg_notify('a', name) FROM person", "nobody"),
+        ("SELECT pg_notify(city, 'x') FROM person", "cannot be empty"),
+        ("SELECT pg_notify('a', repeat('x', 8000))", "too long"),
+    ] {
+        asked.change_fails(text, why);
+    }
+}
+
+#[test]
 fn a_query_may_make_ids_of_either_kind() {
     let mut asked = people();
     let made = asked.returned("SELECT uuidv4() = uuidv7(), pg_typeof(uuidv7())");

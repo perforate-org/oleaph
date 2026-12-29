@@ -11,9 +11,9 @@ use oleaph_gql::{Allowed, Catalog, Extent, Permit, Proviso, Right, Rows, Selecte
 use super::column::Column;
 use crate::cell::Cell as _;
 use crate::object::{Oid, Sort};
-use crate::roles::{Conditions, Roles, Standing};
 use crate::said::condition::condition;
 use crate::said::{ENDS, quoted};
+use crate::schema::roles::{Conditions, Roles, Standing};
 
 /// Something to do with the rows of a table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
