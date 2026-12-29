@@ -20,10 +20,10 @@ use oleaph_graph::Vgp;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::group::partitions;
+use oleaph_storage::group::{beside, partitions};
 use oleaph_storage::{
-    Abort, Allowance, AppName, Deadline, Editions, Outcome, Searchable, Span, TxnId, Unsettled,
-    Version,
+    Abort, Allowance, AppName, Deadline, Editions, End, Outcome, Searchable, Span, TxnId,
+    Unsettled, Version,
 };
 
 use self::meets::Meets;
@@ -42,9 +42,11 @@ pub trait Shards: Sync {
     /// shard that holds it, ascending, as [`Shards::parts`] finds them:
     /// empty when this client knows no shards of the space.
     fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        let parts = self.parts(space, &Span::FULL).into_iter();
-        parts
-            .filter_map(|(part, shard)| Some((partitions(&part)?, shard)))
+        let end = End::Before(beside(Vgp::PAST).to_vec());
+        let all = Span::new(beside(Vgp::FIRST), end);
+        let parts = all.map(|all| self.parts(space, &all));
+        let runs = parts.into_iter().flatten();
+        runs.filter_map(|(part, shard)| Some((partitions(&part)?, shard)))
             .collect()
     }
 
@@ -201,10 +203,6 @@ pub trait Shards: Sync {
 impl<S: Shards + Send + 'static> Shards for Arc<S> {
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         S::locate(self, space, key)
-    }
-
-    fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        S::partitions(self, space)
     }
 
     fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
@@ -519,13 +517,11 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::ops::RangeInclusive;
     use std::sync::Arc;
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
     use oleaph_consensus::{FastId, NodeId};
-    use oleaph_graph::Vgp;
     use oleaph_meta::Assurance;
     use oleaph_meta::keepers::Layouts;
     use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -571,11 +567,6 @@ mod tests {
         fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             self.note("locate");
             Some(ShardId::new(3))
-        }
-
-        fn partitions(&self, _space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-            self.note("partitions");
-            vec![(Vgp::new(1)..=Vgp::new(2), ShardId::new(3))]
         }
 
         fn located(&self, space: SpaceId, _key: &[u8]) -> Option<Shard> {
@@ -665,7 +656,6 @@ mod tests {
         let (space, shard) = (SpaceId::DEFAULT, ShardId::FIRST);
         let call = || Call::Latest(Vec::new());
         assert_eq!(noted.locate(space, b"k"), Some(ShardId::new(3)));
-        assert_eq!(noted.partitions(space).len(), 1);
         let located = noted.located(space, b"k").map(|held| held.id());
         assert_eq!(located, Some(ShardId::new(3)));
         assert_eq!(noted.assurance(space), Some(Assurance::Cft));
@@ -698,7 +688,6 @@ mod tests {
             *noted.0.lock(),
             [
                 "locate",
-                "partitions",
                 "located",
                 "assurance",
                 "refresh",

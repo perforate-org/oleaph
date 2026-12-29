@@ -2,7 +2,7 @@
 
 use oleaph_gql::Carrying;
 use oleaph_gql::Unkept;
-use oleaph_storage::{Settling, Unsettled};
+use oleaph_storage::{Abort, Settling, Unsettled};
 
 use crate::shards::pauses::{Pauses, pauses};
 use crate::shards::{Error, Shards, meets};
@@ -102,8 +102,8 @@ impl Tries {
         }
         let pause = self.pauses.next().ok_or(Unmade::Outrun(error))?;
         // Others may add to the same partitions all the time.
-        self.settling = Some(Settling::Around);
-        meets::note(shards);
+        let settling = meets::after(shards, self.settling(shards), &Abort::Redrawn);
+        self.settling = Some(settling);
         shards.pause(pause).await;
         Ok(())
     }
