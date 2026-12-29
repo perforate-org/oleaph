@@ -348,11 +348,18 @@ mod tests {
 
     use super::{
         Beside, Worded, WordedAs, edge_index_partition, edge_index_prefix, edge_record_key,
-        index_mark_key,
+        index_mark_key, partition_beside,
     };
     use crate::error::Malformed;
     use crate::node::NodeId;
     use crate::record::{PropertyId, Record};
+
+    #[test]
+    fn a_key_beside_a_partition_tells_which() {
+        let key = index_mark_key(300);
+        assert_eq!(partition_beside(&key), Some(300));
+        assert_eq!(partition_beside(key.get(1..).unwrap_or_default()), None);
+    }
 
     fn node() -> impl Strategy<Value = NodeId> {
         (any::<u32>(), any::<u32>()).prop_map(|(partition, index)| NodeId::new(partition, index))

@@ -336,8 +336,38 @@ mod tests {
         }
 
         #[test]
-        fn reserved_bits_are_refused(reserved in 1_u64..=u64::from(u16::MAX), low: u32) {
-            prop_assert_eq!(GlobalVertexId::from_bits((reserved << 48) | u64::from(low)), None);
+        fn reserved_bits_are_refused(reserved in 1_u64..1 << 11, below in 0_u64..1 << 53) {
+            prop_assert_eq!(GlobalVertexId::from_bits((reserved << 53) | below), None);
+        }
+    }
+
+    #[test]
+    fn a_partition_is_named_in_21_bits_the_last_two_of_them_none() {
+        let numbers = [Vgp::FIRST, Vgp::LAST, Vgp::PAST, Vgp::NOWHERE].map(Vgp::get);
+        assert_eq!(numbers, [0, (1 << 21) - 3, (1 << 21) - 2, (1 << 21) - 1]);
+        assert!(Vgp::LAST.is_one() && !Vgp::PAST.is_one());
+        let last = GlobalVertexId::new(Vgp::NOWHERE, NodeId::new(u32::MAX));
+        assert_eq!(
+            last.to_bits(),
+            (1 << 53) - 1,
+            "a JavaScript number is exact"
+        );
+    }
+
+    #[test]
+    fn one_is_drawn_by_splitmix64() {
+        // The first numbers of the generator from 1234567, as its author's
+        // code prints them.
+        let known: [u64; 3] = [
+            6_457_827_717_110_365_317,
+            3_203_168_211_198_807_973,
+            9_817_491_932_198_370_423,
+        ];
+        let mut seed = 1_234_567_u64;
+        for number in known {
+            let share = ((number >> 32) * u64::from(Vgp::COUNT)) >> 32;
+            assert_eq!(u64::from(Vgp::drawn(seed).get()), share);
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
         }
     }
 
