@@ -201,7 +201,7 @@ fn left_beside(access: Option<Access>, keys: &[&str]) -> (Result<(), Unread>, Op
     let mut session = session.beside(&mut graph, access, &Searched::NONE);
     let writes = keys.iter().map(|key| (key.as_bytes().to_vec(), None));
     let written = session.write_beside(writes);
-    let (_batch, _asked, mut beside, stopped) = session.into_parts();
+    let (_batch, _asked, mut beside, stopped, _printed) = session.into_parts();
     let batch = beside.written_with(WriteBatch::new());
     let is_written = batch.ops().len() == keys.len();
     assert_eq!(is_written, written.is_ok(), "all of them or none");
@@ -233,7 +233,7 @@ fn a_session_that_is_stopped_goes_on_with_nothing_of_the_graph() {
     assert_eq!(session.stop(refused()), Unread::Ungraphed);
     assert_eq!(session.stop(Abort::Redrawn), Unread::Ungraphed);
     assert_eq!(session.list_graph(None), Err(Unread::Ungraphed));
-    let (_batch, _asked, _beside, stopped) = session.into_parts();
+    let (_batch, _asked, _beside, stopped, _printed) = session.into_parts();
     assert_eq!(stopped, Some(refused()), "for the first reason");
 }
 
@@ -279,7 +279,7 @@ fn keys_beside_the_graph_are_read_as_the_session_left_them() {
     assert_eq!(session.read_beside(&keys), Ok(after));
     let past = session.read_beside(&[b"a".to_vec(), b"n".to_vec()]);
     assert_eq!(past, Err(Unread::Ungraphed), "it is not here");
-    let (_batch, _asked, _beside, stopped) = session.into_parts();
+    let (_batch, _asked, _beside, stopped, _printed) = session.into_parts();
     assert_eq!(stopped, Some(Abort::Ungraphed));
 }
 
@@ -296,7 +296,7 @@ fn windows_beside_the_graph_are_read_as_the_session_left_them() {
     let before = vec![vec![entry("a"), entry("b")], vec![entry("d")]];
     assert_eq!(session.windows_beside(&both, 3), Ok(Some(before)));
     assert_eq!(session.toll(), 303, "three keys, and a byte of each");
-    session.burn(7);
+    session.ran(7, oleaph_logs::Lines::NONE);
     assert_eq!((session.toll(), session.burned()), (303, 310));
     assert_eq!(session.windows_beside(&both, 2), Ok(None));
     let writes = [("b", None), ("e", Some(b"e".to_vec()))];
@@ -321,6 +321,6 @@ fn windows_beside_the_graph_are_read_as_the_session_left_them() {
     }
     let past = session.windows_beside(&[span("l", "n").into()], 9);
     assert_eq!(past, Err(Unread::Ungraphed), "it is not all here");
-    let (_batch, _asked, _beside, stopped) = session.into_parts();
+    let (_batch, _asked, _beside, stopped, _printed) = session.into_parts();
     assert_eq!(stopped, Some(Abort::Ungraphed));
 }

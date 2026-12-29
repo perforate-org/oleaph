@@ -4,6 +4,7 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use super::bucket::BucketName;
+use super::modules::Held;
 use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
@@ -145,6 +146,40 @@ fn a_lineup_replaces_every_app_and_what_one_gone_was_granted() {
     let mut out = Vec::new();
     procedures.encode(&mut out).unwrap();
     assert_eq!(Procedures::decode(&mut Reader::new(&out)), Ok(procedures));
+}
+
+#[test]
+fn a_shard_holds_the_bodies_of_every_version_of_its_apps_alone() {
+    let shop: AppName = "shop".parse().unwrap();
+    let holds = |procedures: &Procedures, bodies: &[&[u8]]| {
+        procedures.held == Held::of(bodies.iter().map(|body| Digest::component(body)))
+    };
+    let mut procedures = Procedures::default();
+    let app = |body: &[u8]| Install::App {
+        app: shop.clone(),
+        body: body.to_vec(),
+    };
+    procedures.install(app(b"first"));
+    procedures.install(app(b"second"));
+    assert!(holds(&procedures, &[b"second", b"first"]));
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    let read = Procedures::decode(&mut Reader::new(&out)).unwrap();
+    assert!(holds(&read, &[b"second", b"first"]), "read back");
+    procedures.install(Install::Removal(shop.clone()));
+    assert!(holds(&procedures, &[]));
+    procedures.install(lineup(1, &[("shop", Some(b"third"))]));
+    assert!(holds(&procedures, &[b"third"]));
+
+    let setup = Install::Setup {
+        revision: Revision::new(1),
+        app: shop.clone(),
+        editions: Editions::new(Digest::component(b"fourth")).at(Start::Starting(1)),
+    };
+    let (begun, _call) = procedures.begin(shop, setup);
+    assert!(holds(&procedures, &[b"fourth"]), "for its setup");
+    procedures.settle(begun, Some(&Abort::Unstarted(Vec::new())));
+    assert!(holds(&procedures, &[b"third"]), "as it was before");
 }
 
 #[test]
