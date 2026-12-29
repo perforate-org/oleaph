@@ -923,9 +923,6 @@ mod tests {
         assert_eq!(righted.placement(gone.id()), None, "not restored");
     }
 
-    //= docs/cluster.md#transactions-across-spaces
-    //# To span a `cft` and a `bft` space, an operator allows that pair first,
-    //# with `mix <name> <name>`.
     #[test]
     fn records_older_than_the_shards_restored_with_them_go_past_those() {
         let mut state = KvState::default();
@@ -944,6 +941,9 @@ mod tests {
         assert_eq!(righted(5), Revision::new(6), "they would take none before");
     }
 
+    //= docs/cluster.md#transactions-across-spaces
+    //# To span a `cft` and a `bft` space, an operator allows that pair first,
+    //# with `mix <name> <name>`.
     #[test]
     fn pairs_given_leave_mix_and_name_spaces_there_are() {
         let name: SpaceName = "ledger".parse().unwrap();
