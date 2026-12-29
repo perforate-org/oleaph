@@ -10,6 +10,7 @@ use crate::command::call::Call;
 use crate::command::install::{Fuel, Install};
 use crate::command::kept::area::Installed;
 use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::script::{Script, When};
 use crate::command::txn::WriteBatch;
 use crate::group;
 use crate::outcome::{Abort, Outcome};
@@ -243,6 +244,16 @@ fn an_area_tells_what_only_its_apps_write() {
     for free in ["app", "app/other/x", "x"] {
         assert!(!apps.keeps(&area.key(free.as_bytes())), "{free}");
         assert!(lets(area.key(free.as_bytes())), "{free}");
+    }
+    let kept = area.key(b"app/shop/x");
+    let scripts = [
+        (Script::new().get(kept.clone()), true),
+        (Script::new().put(kept.clone(), "v", When::Always), false),
+        (Script::new().get(kept.clone()).take(kept), false),
+    ];
+    for (script, is_let) in scripts {
+        let command = Command::Script(script);
+        assert_eq!(state.lets(&area, &command), Ok(is_let), "{command:?}");
     }
     assert!(!apps.keeps(&other.key(b"app.")), "another's");
     assert!(

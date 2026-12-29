@@ -7,6 +7,7 @@ use super::bucket::BucketName;
 use super::usage::Usage;
 use crate::across::Deadline;
 use crate::command::body::Digest;
+use crate::command::call::Call;
 use crate::command::install::{
     Allowance, AppName, Bodies, Config, Curb, Editions, Fuel, Heap, Install, ReadFuel, Searchable,
     Start,
@@ -14,6 +15,7 @@ use crate::command::install::{
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::outcome::{Abort, Interpreted};
+use crate::span::Prefix;
 use crate::version::Version;
 
 /// `outcalls`, asked for by a call of `app` whose first key is the first of
@@ -581,4 +583,18 @@ fn configs_decode_once_each_in_order_and_never_empty() {
         let entries = entries.map(Vec::as_slice);
         assert_eq!(read(&entries), Err(DecodeError::Invalid), "{what}");
     }
+}
+
+#[test]
+fn the_apps_of_a_shard_and_of_an_area_answer_their_own_calls_alone() {
+    let app = || "shop".parse::<AppName>().unwrap();
+    let mut procedures = Procedures::default();
+    procedures.install(Install::App {
+        app: app(),
+        body: b"a".to_vec(),
+    });
+    let call = Call::app(app(), Vec::new(), Vec::new(), Vec::new());
+    let within = call.clone().within(Prefix::new("a/"));
+    assert!(procedures.resolve(&call).is_ok());
+    assert_eq!(procedures.resolve(&within).err(), Some(Abort::Uninstalled));
 }

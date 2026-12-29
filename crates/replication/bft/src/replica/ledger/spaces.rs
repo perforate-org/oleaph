@@ -18,14 +18,6 @@ pub(super) struct Spaces {
 }
 
 impl Spaces {
-    /// The same, before anything it holds grew.
-    pub(super) fn having_used(&self) -> Self {
-        Self {
-            meter: self.meter.clone(),
-            grown: Grown::default(),
-        }
-    }
-
     /// Counts what `noted` tells of the keys of one.
     pub(super) fn note(&mut self, noted: Noted<'_>) {
         self.grown.note(noted);
