@@ -23,10 +23,11 @@ use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
 use crate::command::install::{
-    Curb, DaemonName, Daemons, Destinations, Editions, Install, Searchable,
+    Curb, DaemonName, Daemons, Destinations, Editions, Install, Revision, Searchable,
 };
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
+use crate::command::kept::modules::Modules;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
@@ -285,6 +286,29 @@ impl<M> KvStateOn<M> {
     /// The apps installed here, each with the versions of it kept.
     pub fn apps(&self) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.procedures.apps()
+    }
+
+    /// The revision of the space's records that the apps installed here are
+    /// as: none is of a version that they named only before.
+    #[must_use]
+    pub const fn revision(&self) -> Revision {
+        self.procedures.revision()
+    }
+
+    /// This state, which gets the bodies of its apps from `source`, and not
+    /// where its process does: `source` has one at once or not at all.
+    #[must_use]
+    pub fn reading_from(mut self, source: Arc<dyn Modules>) -> Self {
+        self.procedures.read_from(source);
+        self
+    }
+
+    /// The first body that a call here needed and the source that the state
+    /// [reads from](Self::reading_from) did not have: the state is not what
+    /// it was from that call on.
+    #[must_use]
+    pub fn lacked(&self) -> Option<Digest> {
+        self.procedures.lacked()
     }
 
     /// What `app` answered HTTP requests in this process, which is no part of
