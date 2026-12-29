@@ -10,15 +10,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
-use oleaph_gql::{Carried, Fragment, Mark, Page, Stretch, Uuids};
+use oleaph_gql::{
+    Among, Carried, Fragment, Mark, Page, Population, Scored, Scoring, Stretch, Uuids,
+};
 use oleaph_graph::{
     Ask, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
 };
+use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group;
 use oleaph_storage::{Deadline, KeyValue, Span, Unsettled, Version};
@@ -26,7 +31,7 @@ use oleaph_storage::{Deadline, KeyValue, Span, Unsettled, Version};
 use super::swept::{Entries, Sweeping};
 use super::{Direct, answer_to, misrouted};
 use crate::across::partition_start;
-use crate::remote::{AsOf, Call, Common, Look, MOST_LATEST, Reached, Reply, Sight, Walk};
+use crate::remote::{AsOf, Call, Common, Look, MOST_LATEST, Reached, Reply, Sight, Walk, Wording};
 use crate::shards::pauses::{Pauses, pauses};
 use crate::shards::{Error, Shards};
 
@@ -46,6 +51,14 @@ type Part<K> = Vec<(K, Look)>;
 
 /// What a call found, or what it left unread and why.
 type Asked<K> = Result<Vec<(K, Sight)>, (Vec<K>, Error)>;
+
+/// Why it is not told yet how well texts go with words.
+enum Untold {
+    /// A node still reads the texts of its shard.
+    Unbuilt,
+    /// A shard answered nothing, for this.
+    Met(Error),
+}
 
 /// What calls made at once came to.
 struct Round<K> {
@@ -486,6 +499,115 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         self.sweep(marks.collect(), Sweeping::paged(pages)).await
     }
 
+    /// What the nodes that lead the shards make of each of `scorings`, in their
+    /// order. They go by the texts that there are now, not by those of the
+    /// moment.
+    pub(super) async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Error> {
+        if self.direct.shards.assurance(self.space) == Some(Assurance::Bft) {
+            // No member of a committee has an index that the others vouch for.
+            return Ok(vec![Scored::Never; scorings.len()]);
+        }
+        let told = join_all(scorings.iter().map(|scoring| self.score(scoring)));
+        told.await.into_iter().collect()
+    }
+
+    /// What they make of `scoring`, once each has read the texts of its shard;
+    /// [`Scored::Unbuilt`] when that takes long.
+    async fn score(&self, scoring: &Scoring) -> Result<Scored, Error> {
+        let mut pauses = pauses();
+        loop {
+            let untold = match self.told(scoring).await? {
+                Ok(told) => return Ok(told),
+                Err(untold) => untold,
+            };
+            match (pauses.next(), untold) {
+                (Some(pause), _) => self.direct.shards.pause(pause).await,
+                (None, Untold::Unbuilt) => return Ok(Scored::Unbuilt),
+                (None, Untold::Met(error)) => return Err(error),
+            }
+        }
+    }
+
+    /// What they make of `scoring` now.
+    async fn told(&self, scoring: &Scoring) -> Result<Result<Scored, Untold>, Error> {
+        let asked = self.wordings(scoring)?.into_iter().map(async |asked| {
+            let (shard, wording) = asked;
+            let reply = self.direct.call(shard, Call::Words(wording)).await?;
+            if let Reply::Worded(fits) = reply {
+                return Ok(fits.ok_or(Untold::Unbuilt));
+            }
+            let waits = self.waits(shard, Error::of(reply)).await?;
+            Ok(Err(Untold::Met(waits)))
+        });
+        let mut told = Vec::new();
+        for fits in join_all(asked).await {
+            match fits? {
+                Ok(fits) => told.extend(fits.into_iter().map(|fit| (fit.vertex(), fit.score()))),
+                Err(untold) => return Ok(Err(untold)),
+            }
+        }
+        if let Among::Best(most) = scoring.among {
+            told.sort_unstable_by(|(one, better), (other, worse)| {
+                worse.total_cmp(better).then(one.cmp(other))
+            });
+            told.truncate(usize::try_from(most).unwrap_or(usize::MAX));
+        }
+        Ok(Ok(Scored::Told(told)))
+    }
+
+    /// `vertices` by the shard that holds them, in their order.
+    fn vertices_by_shard(
+        &self,
+        vertices: &[GlobalVertexId],
+    ) -> Result<BTreeMap<ShardId, Vec<GlobalVertexId>>, Error> {
+        let mut shards: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for vertex in vertices {
+            let shard = self.partition(vertex.vgp())?;
+            shards.entry(shard).or_default().push(*vertex);
+        }
+        Ok(shards)
+    }
+
+    /// What each shard is to be asked for `scoring`.
+    fn wordings(&self, scoring: &Scoring) -> Result<Vec<(ShardId, Wording)>, Error> {
+        let mut counted = match &scoring.counted {
+            Population::All | Population::Where(_) => None,
+            Population::Only(vertices) => Some(self.vertices_by_shard(vertices)?),
+        };
+        // Where there is no text to whoever asks, there is nothing to ask.
+        let mut wording = |shard, among, partitions| {
+            let there = match &mut counted {
+                None => scoring.counted.clone(),
+                Some(counted) => Population::Only(counted.remove(&shard)?.into()),
+            };
+            let of_shard = Scoring {
+                index: scoring.index,
+                words: Arc::clone(&scoring.words),
+                among,
+                counted: there,
+            };
+            Some((shard, Wording::new(of_shard, partitions)))
+        };
+        match &scoring.among {
+            Among::These(vertices) => {
+                let shards = self.vertices_by_shard(vertices)?.into_iter();
+                let asked = shards
+                    .filter_map(|(shard, these)| wording(shard, Among::These(these), Vec::new()));
+                Ok(asked.collect())
+            }
+            Among::Best(most) => {
+                let mut shards: BTreeMap<ShardId, Vec<_>> = BTreeMap::new();
+                for (run, shard) in self.runs()? {
+                    shards.entry(shard).or_default().push(run);
+                }
+                let asked = shards
+                    .into_iter()
+                    .filter_map(|(shard, runs)| wording(shard, Among::Best(*most), runs));
+                Ok(asked.collect())
+            }
+        }
+    }
+
     /// The first `most` entries of the space in `span`, in their order.
     ///
     /// However many members of a Byzantine fault tolerant shard are behind,
@@ -571,6 +693,16 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         Ok(round)
     }
 
+    /// The partitions of the space, and the shard that holds them.
+    fn runs(&self) -> Result<Vec<(RangeInclusive<Vgp>, ShardId)>, Error> {
+        let runs = self.direct.shards.partitions(self.space);
+        if runs.is_empty() {
+            Err(Error::Unmapped(self.space))
+        } else {
+            Ok(runs)
+        }
+    }
+
     /// `rosters`, each cut to the partitions that one shard holds: a call
     /// for each, which looks as `look` says.
     fn rosters(
@@ -578,10 +710,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         rosters: &[Roster],
         look: fn(Roster) -> Look,
     ) -> Result<Vec<(ShardId, Part<Roster>)>, Error> {
-        let runs = self.direct.shards.partitions(self.space);
-        if runs.is_empty() {
-            return Err(Error::Unmapped(self.space));
-        }
+        let runs = self.runs()?;
         let cut = |roster: &Roster| {
             let roster = *roster;
             runs.iter().filter_map(move |(run, shard)| {

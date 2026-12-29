@@ -25,6 +25,13 @@ below are covered so far.
 | For a thousand entries they take about half the time | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
 | After that time the key holds nothing | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_value_put_to_expire_lives_until_then`](../crates/procedures/wasm/src/tests.rs); Test: [`a_value_put_to_expire_lives_until_then`](../crates/procedures/wasm/tests/js.rs) |
 | each post has a set of its own | Test: [`a_set_holds_each_thing_once_apart_for_each_key_and_place`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_set_holds_each_thing_once_and_apart_for_each_key`](../crates/procedures/wasm/src/tests.rs); Test: [`a_set_and_a_cell_are_apart_for_each_key`](../crates/procedures/wasm/tests/js.rs) |
+| A number is never used again | Test: [`a_journal_numbers_what_it_is_given`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| It keeps every record, or the last `maxLength` (`max_len`), or each for `maxAge` milliseconds | Test: [`a_journal_keeps_as_many_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs); Test: [`a_journal_keeps_each_as_long_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| `appendMany` (`extend` in Rust) is much faster than `append` for each. | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
+| Values leave in the order they came. | Test: [`a_queue_gives_back_in_order`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| read and written at any byte | Test: [`what_is_written_is_read_across_pages`](../crates/procedures/guest/src/kept/volume/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/src/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/tests/js.rs) |
+| A read or a write past the end fails | Test: [`nothing_is_read_or_written_out_of_bounds`](../crates/procedures/guest/src/kept/volume/tests.rs) |
+| A page of zeros takes no space. | Test: [`a_page_keeps_no_zeros_it_ends_in`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | Two types never share a key, whatever they are called. | Test: [`nothing_shares_a_key_with_another`](../crates/procedures/guest/src/kept/scope/tests.rs) |
 | Its clock stands still until the test moves it | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs) |
 
@@ -55,6 +62,13 @@ below are covered so far.
 | The right is `pr`, `candidate` or `live`, as for a job but with no source | Test: [`a_machine_is_a_line`](../crates/crypto/jobs/src/publisher/text.rs); Test: [`a_machine_has_the_rights_it_was_given`](../crates/crypto/jobs/tests/machines.rs) |
 | it signs a token for one version and its files, good for 10 minutes. | Test: [`a_machine_says_what_it_built_and_what_for`](../crates/crypto/jobs/tests/machines.rs) |
 | It reads them from the checkout that it runs in, or takes them from `--repository <name>` and `--branch <name>`. | Test: [`a_machine_says_what_it_built_or_the_checkout_does`](../crates/node/src/args/project/keyed.rs) |
+| A commit that fails is tried again at longer and longer intervals, up to an hour, and a newer one at once. | Test: [`what_fails_is_tried_again_less_and_less`](../crates/node/src/client/installing/following.rs) |
+| The folder that it gets has the files of the commit only. | Test: [`a_branch_is_followed_wherever_git_is_spoken`](../crates/node/tests/console/deploying.rs) |
+| a commit is only put in place if one of the SSH keys in the file signed it, and it comes after the last one. | Test: [`only_those_listed_have_a_say_and_only_forward`](../crates/node/src/client/installing/following.rs) |
+| A version that a controller went back from stays away until there is a new commit. | Test: [`a_branch_is_followed_wherever_git_is_spoken`](../crates/node/tests/console/deploying.rs) |
+| The app gets what the delegates of the repository agree that its default branch is at. | Test: [`what_a_radicle_node_tells_of_is_built_and_put_in_place`](../crates/node/tests/console/deploying.rs) |
+| such a push is built if the broker's filters let it, but not deployed. | Test: [`what_a_radicle_node_tells_of_is_built_and_put_in_place`](../crates/node/tests/console/deploying.rs) |
+| with a number that the first 13 digits of its id make | Test: [`a_patch_has_a_number_of_its_own`](../crates/node/src/client/installing/radicle.rs) |
 | it is its principal in place of the service, and what it says of the repository, the branch and the commit | Test: [`a_machine_puts_an_app_with_a_key_of_its_own`](../crates/node/tests/console/deploying.rs) |
 | The last 100 are kept, until the app is uninstalled. | Test: [`the_newest_changes_of_an_app_stay`](../crates/meta/src/apps/history/tests.rs) |
 | No file is written over, and a publisher that is there already is not added again. | Test: [`what_a_project_has_is_not_written_over`](../crates/node/src/client/installing/linking.rs); Test: [`a_linked_repository_deploys_with_no_more_said`](../crates/node/tests/console/doors/jobs.rs) |
@@ -335,12 +349,16 @@ below are covered so far.
 | **A proxy on the same machine has no such limit,** nor has any other connection from there. | Test: [`those_from_this_machine_may_come_from_anywhere`](../crates/host/doors/src/room.rs) |
 | **Every port keeps some connections for its own clients**, 64 at most | Test: [`a_crowd_at_one_door_leaves_places_at_another`](../crates/host/doors/src/room.rs); Test: [`a_large_room_keeps_no_more_than_enough_for_a_door`](../crates/host/doors/src/room.rs) |
 | **Clients that stand still are let go.** | Test: [`a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not`](../crates/access/doors/resp/src/serve/tests.rs); Test: [`a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up`](../crates/host/doors/src/tests.rs); Test: [`a_client_without_tls_that_never_ends_what_it_asks_is_let_go`](../crates/host/edge/src/tests/clients.rs) |
-| **Who holds much leaves as much again.** Those from one address or network hold at most half of what is left | Test: [`whoever_holds_much_leaves_as_much_again`](../crates/host/doors/src/load.rs) |
-| Those from the same machine as the node, as behind a proxy, together hold at most half of it all. | Test: [`this_machine_may_hold_half`](../crates/host/doors/src/load.rs) |
+| **Who holds much leaves as much again.** Those from one address or network hold at most half of what is left | Test: [`those_from_one_network_leave_more_than_this_machine`](../crates/host/doors/src/load.rs); Test: [`whoever_holds_much_leaves_as_much_again`](../crates/host/shares/src/lib.rs) |
+| Those from the same machine as the node, as behind a proxy, together hold at most half of it all. | Test: [`those_from_one_network_leave_more_than_this_machine`](../crates/host/doors/src/load.rs) |
 | **A request that finds no room is refused**, with `503` over HTTP and `OOM` over Redis | Test: [`a_client_that_sends_too_much_unanswered_is_refused`](../crates/access/doors/resp/src/serve/tests.rs); Test: [`a_body_is_held_until_its_load_is_dropped`](../crates/host/edge/src/arriving.rs) |
 | It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second. | Test: [`only_what_keeps_coming_is_waited_for`](../crates/host/doors/src/load.rs) |
 | **What the head of an HTTP request shows to be in vain is refused without its body** | Test: [`a_body_that_would_be_read_in_vain_is_not_waited_for`](../crates/access/http/src/tests.rs) |
 | **A client that is refused while it is still sending** may go on for up to 30 seconds, of which the node keeps nothing, so that it gets to read the answer. | Test: [`a_visitor_that_goes_on_and_on_is_let_go`](../crates/host/doors/src/tests.rs); Test: [`a_client_still_sending_hears_that_it_is_refused`](../crates/host/edge/src/tests/clients.rs) |
+| **Who holds much leaves as much again.** Those who write to one space hold at most as much as they leave to others | Test: [`one_may_hold_as_much_as_it_leaves`](../crates/host/shares/src/lib.rs); Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
+| What the committee decides about itself has a part of its own. | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
+| **A write that finds no room is refused at once.** | Test: [`a_replica_takes_no_more_in_than_it_has_room_for`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs) |
+| **A write that expired as it waited is dropped**, and takes no room in a block. | Test: [`a_command_that_expired_as_it_waited_goes_with_no_block`](../crates/replication/bft/src/dag/member/replica/tests/crowded.rs); Test: [`what_waited_for_too_long_goes_with_no_block`](../crates/replication/bft/src/vertex/lanes.rs) |
 
 ## [GQL and SQL](queries.md)
 
@@ -425,7 +443,7 @@ below are covered so far.
 | --- | --- |
 | A space can index the text of its values and answer searches by words, in Japanese and English, and by meaning. | Test: [`a_document_is_found_by_its_words_until_it_changes`](../crates/search/index/tests/index.rs); Test: [`embeddings_find_passages_that_share_no_word_with_the_query`](../crates/search/index/tests/index.rs) |
 | has a model read the best results again and order them | Test: [`a_node_with_a_reranker_reads_what_a_reranked_search_found`](../crates/node/tests/console/search.rs) |
-| Properties of the graph's nodes and edges are not searched. | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
+| Properties of the graph's nodes and edges are not searched | Test: [`what_tells_of_the_graph_is_not_indexed`](../crates/node/src/chores/index.rs) |
 | a node answers only for the spaces that a `--http-search` names, and `403` for others | Test: [`a_node_answers_searches_over_http`](../crates/node/tests/console/search.rs) |
 
 ## [Sharing a shard](shared-shards.md)
