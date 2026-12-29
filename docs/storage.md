@@ -34,6 +34,8 @@ the pieces of a chunk so that no more of them share a region or a data center th
 - A write returns once enough pieces are on disk to make the chunk again after a minority of the
   shard's replicas is lost. The rest arrive afterwards. If that takes more than half a second, the
   replicas keep the chunk whole and the pieces are made later.
+- A read makes the chunk from the pieces of any nodes that answer. If too few do, it asks them all
+  again for about nine seconds before it fails, as a node may be out of reach for a moment only.
 - When nodes come or go, pieces move to their new places first, and the old ones are deleted once
   everyone holds theirs.
 - The console's `rooms` lists who keeps what, and `dismiss <id>` gives up a node that is gone for
