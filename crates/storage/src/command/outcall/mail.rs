@@ -68,8 +68,7 @@ impl MailId {
     pub const LEN: usize = 24;
 
     /// The mail that has `number` in `line`, whose first has 1.
-    #[must_use]
-    pub const fn new(line: Line, number: u64) -> Self {
+    pub(crate) const fn new(line: Line, number: u64) -> Self {
         Self { line, number }
     }
 

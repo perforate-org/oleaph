@@ -99,7 +99,7 @@ impl Brought {
     fn of(sent: &Sent) -> Option<Self> {
         Some(Self {
             posted: sent.outcall().mail()?.posted()?,
-            home: Call::awaited_at(sent),
+            home: Call::handling(sent).home(),
         })
     }
 }
@@ -262,7 +262,7 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
         let telling = front.into_iter().zip(ends).filter_map(|((id, mail), end)| {
             let came = end?;
             let sent = self.outbox.awaited(id)?;
-            let mailed = Mailed::new(mail, Call::awaited_at(&sent), came);
+            let mailed = Mailed::new(mail, Call::handling(&sent).home(), came);
             let outcalled = mailed.outcalled(id, sent.outcall().mail()?);
             let telling = self.outbox.tell(sent, outcalled);
             Some(async move { (telling.await == Told::Settled).then_some((id, mail)) })

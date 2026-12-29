@@ -138,8 +138,12 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
   sign. `AND` joins conditions, and a node may have one `EXISTS` that follows one or two edges.
   Something is seen if any one permission shows it.
 - A condition looks at the whole graph, whether or not the person may see it. A missing value, or
-  one that cannot be compared, does not meet it. A condition with `=` is faster with an index on
-  that property.
+  one that cannot be compared, does not meet it.
+- An index that begins with the properties of a condition, all of them compared with `=`, finds
+  what else comes after them among only what that person sees: with `CREATE INDEX ON purchase
+  (buyer, no)`, someone who sees their own purchases finds one by its `no` without a look at those
+  of others. Where several conditions show nodes of a label, each needs such an index. Without one,
+  a search looks at all that the person sees, so that its time does not tell what is hidden.
 - Permissions go to `PUBLIC` or to a principal: whoever signed the HTTP request, or the pass of a
   PostgreSQL connection. They add up. `REVOKE` in GQL takes back exactly what was granted, and fails
   if there is no such grant; [in SQL](#granting-in-sql) it takes back all that it covers.
@@ -152,8 +156,8 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
   the space granted the app.
 
 Permissions do not limit the TypeScript and Python clients and `--postgres-writer`, which own the
-space: they alone declare tables and indexes and grant. How long an answer takes may also hint
-that something is hidden.
+space: they alone declare tables and indexes and grant. How long an answer takes may still hint
+that something is hidden, as where a key that must be unique is looked for.
 
 ### Changing the graph
 

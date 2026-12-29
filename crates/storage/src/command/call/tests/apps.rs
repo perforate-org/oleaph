@@ -599,7 +599,7 @@ fn what_came_of_a_mail_is_handed_on_once_by_the_number_of_the_mail() {
     assert_eq!(apply(&mut state, 2, of_shop()), called(2, ""));
     let (id, sent) = state.outbox().next().unwrap();
     let mail = sent.outcall().mail().unwrap();
-    let (number, home) = (mail.posted().unwrap().id(), Call::awaited_at(sent));
+    let (number, home) = (mail.posted().unwrap().id(), Call::handling(sent).home());
     assert_eq!(state.posted(number), Some((id, mail)));
     let told = |which| Mailed::new(which, home.clone(), Ok(answer(b"long")));
     assert_eq!(told(number).id(), number);

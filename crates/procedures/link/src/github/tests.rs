@@ -146,6 +146,8 @@ async fn both() -> (Application, GitHub) {
     (app(&key), stand_in(key).await)
 }
 
+//= docs/browser.md#connect-github
+//# The app may only read a repository's metadata
 #[test]
 fn an_app_is_asked_for_that_only_reads_what_repositories_are() {
     let back = "https://db.example:7600/github";

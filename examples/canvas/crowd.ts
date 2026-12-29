@@ -74,8 +74,8 @@ export class Crowd {
       const stroke = await this.#ask(signer, { cell, color });
       // What is told of a stroke may come after the answer to it.
       setTimeout(() => this.#asked.delete(cell), 1_000);
-      if (stroke === undefined) {
-        this.#audit.unanswered();
+      if (typeof stroke === "string") {
+        this.#audit.unanswered(stroke);
         await new Promise((resolve) => setTimeout(resolve, 100));
       } else {
         this.#held[cell] = color;
@@ -107,8 +107,8 @@ export class Crowd {
     return this.#held[cell] !== SCENES[this.#scene]?.[cell] && (this.#kept[cell] ?? 0) < performance.now();
   }
 
-  /** The stroke the app confirms, unless it does not. */
-  async #ask(signer: Signer, stroke: { cell: number; color: number }): Promise<Stroke | undefined> {
+  /** The stroke the app confirms, or why it does not. */
+  async #ask(signer: Signer, stroke: { cell: number; color: number }): Promise<Stroke | string> {
     const body = JSON.stringify(stroke);
     const signed = await signer.request(this.#app, {
       method: "POST",
@@ -120,12 +120,13 @@ export class Crowd {
       const asking = request(this.#app, { method: "POST", agent: this.#agent, headers }, (answer) => {
         const parts: Buffer[] = [];
         answer.on("data", (part: Buffer) => parts.push(part));
-        answer.on("error", () => resolve(undefined));
-        answer.on("end", () =>
-          resolve(answer.statusCode === 200 ? JSON.parse(Buffer.concat(parts).toString()) : undefined),
-        );
+        answer.on("error", (error) => resolve(error.message));
+        answer.on("end", () => {
+          const told = Buffer.concat(parts).toString();
+          resolve(answer.statusCode === 200 ? JSON.parse(told) : `${answer.statusCode} ${told}`);
+        });
       });
-      asking.on("error", () => resolve(undefined));
+      asking.on("error", (error) => resolve(error.message));
       asking.end(body);
     });
   }

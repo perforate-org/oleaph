@@ -19,6 +19,7 @@ oleaph-wal.workspace = true
 oleaph-codec.workspace = true
 oleaph-cow.workspace = true
 oleaph-hands.workspace = true
+oleaph-logs.workspace = true
 oleaph-metrics.workspace = true
 oleaph-field.workspace = true
 oleaph-graph = { workspace = true, features = ["replica"] }

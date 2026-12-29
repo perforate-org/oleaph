@@ -252,6 +252,7 @@ impl Tree {
                 Some(Node::Branch(branch)) => {
                     id = branch
                         .child(branch.slot(&self.space, key)?)
+                        .map(Child::id)
                         .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
                 }
                 Some(Node::Leaf(entries)) => {
@@ -264,7 +265,7 @@ impl Tree {
         Err(TreeError::damaged(id)(DecodeError::Invalid))
     }
 
-    /// Sets `key` to `value`.
+    /// Sets `key` to `value`, a live entry.
     ///
     /// # Errors
     ///
@@ -294,20 +295,12 @@ impl Tree {
                     .get_mut(index)
                     .ok_or_else(|| TreeError::damaged(leaf)(DecodeError::Invalid))?;
                 let mut value = Value::new(&self.space, entry.value().open());
-                let change = change(Some(&mut value))?;
-                let (stored, gone) =
-                    entry
-                        .value()
-                        .splice(&mut self.space, change.into_parts(), Cut::Value)?;
-                let now = stored.len();
-                let was = entry.replace(stored);
-                self.recount(
-                    &path,
-                    Count::Replaced {
-                        was: was.len(),
-                        now,
-                    },
-                )?;
+                let (front, life) = change(Some(&mut value))?.into_parts();
+                let (stored, gone) = entry.value().splice(&mut self.space, front, Cut::Value)?;
+                let was = entry.tally();
+                entry.replace(stored, life);
+                let now = entry.tally();
+                self.recount(&path, Count::Replaced { was, now })?;
                 for page in gone {
                     self.space.release(page)?;
                 }
@@ -316,16 +309,17 @@ impl Tree {
                 Ok(Stored::Replaced)
             }
             Err(index) => {
-                let (_, value) = change(None)?.into_parts();
+                let ((_, value), life) = change(None)?.into_parts();
                 let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
                 let key = Payload::store(&mut self.space, key, Cut::Key)?;
-                self.recount(&path, Count::Added(key.len().saturating_add(stored.len())))?;
+                let entry = Entry::new(key, stored, life);
+                self.recount(&path, Count::Added(entry.tally()))?;
                 let added = if index >= entries.len() {
                     Added::Last
                 } else {
                     Added::Among
                 };
-                entries.insert(index.min(entries.len()), Entry::new(key, stored));
+                entries.insert(index.min(entries.len()), entry);
                 self.place_leaf(leaf, entries, added, path)?;
                 Ok(Stored::Added)
             }
@@ -346,11 +340,9 @@ impl Tree {
         if index >= entries.len() {
             return Ok(Removed::Absent);
         }
-        let (old_key, old_value) = entries.remove(index).into_parts();
-        self.recount(
-            &path,
-            Count::Removed(old_key.len().saturating_add(old_value.len())),
-        )?;
+        let old = entries.remove(index);
+        self.recount(&path, Count::Removed(old.tally()))?;
+        let (old_key, old_value) = old.into_parts();
         old_key.release(&mut self.space)?;
         old_value.release(&mut self.space)?;
         match path.pop() {
@@ -485,7 +477,11 @@ impl Tree {
                 Node::Branch(branch) => branch,
             };
             let slot = branch.slot(&self.space, key);
-            let child = slot.as_ref().ok().and_then(|&slot| branch.child(slot));
+            let child = slot
+                .as_ref()
+                .ok()
+                .and_then(|&slot| branch.child(slot))
+                .map(Child::id);
             self.nodes.keep(id, Node::Branch(branch));
             path.push((id, slot?));
             id = child.ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
@@ -634,13 +630,15 @@ impl Tree {
 mod tests {
     use std::ops::Bound;
 
+    use oleaph_codec::Order;
     use oleaph_pages::Pages;
 
     use super::Tree;
     use crate::TreeError;
     use crate::node::{Branch, Child, Node};
     use crate::payload::{Cut, Payload};
-    use crate::tally::Tally;
+    use crate::tally::{Life, Tally};
+    use crate::value::{Change, Value};
 
     /// Keys that share a long start, so that the separators above them are
     /// long and the branches split too.
@@ -673,6 +671,38 @@ mod tests {
             "so does a range"
         );
         assert!(all.next().is_none(), "which ends after its error");
+    }
+
+    /// However many entries that are not live lie together, a walk of the
+    /// live ones passes them without a read of the pages that hold them.
+    #[test]
+    fn pages_without_a_live_entry_are_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+        let keys = keys(400);
+        for key in &keys {
+            let _stored = tree.insert(key, &[1; 800]).unwrap();
+        }
+        let (first, last) = (&keys[0], &keys[399]);
+        for key in &keys[1..399] {
+            let dead = |_: Option<&mut Value<'_>>| {
+                Ok::<_, TreeError>(Change::whole(vec![1; 800]).being(Life::Dead))
+            };
+            let _stored = tree.update(key, dead).unwrap();
+        }
+        let middle = crate::node::descend(&tree.space, &keys[200], &mut Vec::new());
+        let (page, _) = middle.unwrap();
+        tree.space.overwrite(page, &[0xff]).unwrap();
+        for (order, ends) in [
+            (Order::Ascending, [first, last]),
+            (Order::Descending, [last, first]),
+        ] {
+            let walk = || tree.walk(order, Bound::Unbounded, Bound::Unbounded);
+            let live: Result<Vec<_>, _> =
+                walk().live().map(|read| read.map(|(key, _)| key)).collect();
+            assert!(live.is_ok_and(|live| live.iter().eq(ends)), "{order:?}");
+            assert!(walk().any(|read| read.is_err()), "it is one of theirs");
+        }
     }
 
     #[test]

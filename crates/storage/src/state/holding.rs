@@ -557,6 +557,7 @@ impl<M: Medium> KvStateOn<M> {
         noted(Noted::Burned(burned));
         let mut reads = call.reads();
         ran.add_reads(&mut reads);
+        let logged = ran.logged().cloned();
         let (reply, writes, asked, stopped) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&reads, &writes) {
             return Ok(Outcome::Aborted(abort));
@@ -607,6 +608,9 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(app) = by_app {
             for message in &published {
                 noted(Noted::Published(app, message));
+            }
+            if let Some(entry) = &logged {
+                noted(Noted::Logged(app, entry));
             }
         }
         Ok(Outcome::Called {
@@ -675,9 +679,10 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();
-        let founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
+        let mut founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
         let burned = founded.burned();
         noted(Noted::Burned(burned));
+        let logged = founded.take_logged();
         let (prepare, read) = match founded.into_part() {
             Ok(part) => part,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
@@ -692,6 +697,9 @@ impl<M: Medium> KvStateOn<M> {
         let outcome = self.prepare(version, prepare, graph)?;
         if let (Some(app), Outcome::Prepared(_)) = (app, &outcome) {
             self.procedures.burned(&app, burned);
+            if let Some(entry) = &logged {
+                noted(Noted::Logged(&app, entry));
+            }
         }
         Ok(outcome)
     }
@@ -741,7 +749,7 @@ impl<M: Medium> KvStateOn<M> {
     #[must_use]
     pub fn dispatched(&self, id: OutcallId) -> Option<Vec<u8>> {
         let sent = self.awaited(id)?;
-        sent.outcall().mail()?.shown(Call::awaited_at(sent))
+        sent.outcall().mail()?.shown(Call::handling(sent).home())
     }
 
     /// `mailed`, for the outcall that awaits it.

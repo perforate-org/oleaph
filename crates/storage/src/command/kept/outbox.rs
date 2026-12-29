@@ -118,13 +118,13 @@ impl Outbox {
     /// Whether the first key of the handler of any is in `span`.
     pub(crate) fn is_from(&self, span: &Span) -> bool {
         let mut awaited = self.awaited.iter();
-        awaited.any(|(_, sent)| span.contains(&Call::awaited_at(sent)))
+        awaited.any(|(_, sent)| span.contains(&Call::handling(sent).home()))
     }
 
     /// What the half of a split from `at` on keeps, which this one then does
     /// not: the outcalls whose handlers' first keys lie there.
     pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
-        let leaves = |sent: &Sent| Call::awaited_at(sent).as_slice() >= at;
+        let leaves = |sent: &Sent| Call::handling(sent).home().as_slice() >= at;
         let moved = self.awaited.split_off(leaves);
         let daemons = self.daemons.keys();
         Self {

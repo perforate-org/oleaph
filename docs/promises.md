@@ -213,6 +213,8 @@ below are covered so far.
 | is shown as "No response", with what it said last and when | Test: [`what_a_node_said_last_is_kept_once_it_is_silent`](../crates/node/src/shown/others.rs) |
 | The page then shows the files to add to the repository. | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
 | A private repository needs an access token that may read it. | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
+| The app may only read a repository's metadata | Test: [`an_app_is_asked_for_that_only_reads_what_repositories_are`](../crates/procedures/link/src/github/tests.rs) |
+| **Disconnect** removes the app from the node. | Test: [`an_app_is_kept_until_it_is_forgotten`](../crates/node/src/shown/github.rs) |
 | Each node writes down its own, in `console/history` in its directory, and removes it after a day. | Test: [`a_day_is_kept_and_no_more`](../crates/host/console/src/history.rs) |
 | Remove the file to shut the browser out at once. | Test: [`an_operator_whose_file_is_removed_is_none`](../crates/host/console/src/tests.rs) |
 | An operator can link a repository to any app | Test: [`an_operator_links_a_repository_and_nobody_else`](../crates/host/console/src/tests.rs) |

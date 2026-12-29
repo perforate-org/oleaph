@@ -341,13 +341,14 @@ f767ec0c651e7488 crates/node/src/client/installing/following.rs only_those_liste
 e80d8f5f0a1cc88c crates/node/src/client/installing/radicle.rs a_patch_has_a_number_of_its_own
 23add74b9543b04d crates/node/src/client/keeping.rs a_round_tells_of_a_place_that_is_not_paid_for
 be316a181fc05ebe crates/node/src/client/keeping.rs an_operator_is_told_in_time_to_pay
+ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forgotten
 70e9652d61ba346f crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
 6b7ce714bd43b2ae crates/node/tests/console.rs a_charter_makes_a_bft_space_clients_are_routed_to
 1bfce36c13ab402d crates/node/tests/console.rs a_trusted_client_runs_a_transaction_across_shards
 299e56c6d341044d crates/node/tests/console.rs key_prints_the_same_key_every_time
 1d1caeb57d6b1276 crates/node/tests/console/apps.rs a_controller_installs_the_apps_of_a_cft_space_from_afar
 e5fa2fb47c8bde95 crates/node/tests/console/apps.rs a_node_answers_the_queries_of_a_space_it_is_told_to
-342b58f9d9326356 crates/node/tests/console/apps.rs an_operator_reads_why_an_app_failed_and_how_long_its_pages_took
+a05bf9b46800348d crates/node/tests/console/apps.rs an_operator_reads_why_an_app_failed_and_how_long_its_pages_took
 7a59c3eb636f38d8 crates/node/tests/console/apps/deploying.rs a_branch_is_followed_wherever_git_is_spoken
 f15b2460b15beace crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_with_a_key_of_its_own
 eca9a784c9494e22 crates/node/tests/console/apps/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
@@ -407,6 +408,7 @@ d20da5a9a23c10ae crates/procedures/guest/src/kept/volume/tests.rs nothing_is_rea
 e81976d26235b6a4 crates/procedures/guest/src/testing/tests.rs a_map_does_what_a_sorted_map_does
 fccae3a6273c3a0f crates/procedures/guest/src/testing/tests.rs a_set_holds_each_thing_once_apart_for_each_key_and_place
 8e3169e445915243 crates/procedures/guest/src/testing/tests.rs values_live_until_their_time_is_over
+46e28daeea052e4f crates/procedures/link/src/github/tests.rs an_app_is_asked_for_that_only_reads_what_repositories_are
 d17b3a0b8e8d6585 crates/procedures/wasm/src/tests.rs a_curbed_app_runs_only_what_its_curb_lets_it
 4299482658068cf8 crates/procedures/wasm/src/tests.rs a_failed_procedure_writes_nothing
 3dda0f21bd185d7a crates/procedures/wasm/src/tests.rs a_map_gives_its_ends_and_removes_a_range

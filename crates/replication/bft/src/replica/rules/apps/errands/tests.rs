@@ -137,7 +137,9 @@ fn brought(ledger: &mut Ledger, nonce: u8, id: MailId, body: &[u8]) -> Settled {
 fn what_its_daemon_brings_of_a_mail_is_handed_on_once() {
     let (mut ledger, id) = mailing(me());
     assert_eq!(noted(&ledger).0, 0);
-    let unknown = MailId::new(id.line(), id.number().saturating_add(1));
+    let mut after = <[u8; MailId::LEN]>::from(id);
+    after[MailId::LEN - 1] += 1;
+    let unknown = MailId::from(after);
     let unawaited = |settled: Settled| {
         let Settled::Disallowed(why) = settled else {
             panic!("{settled:?}");
