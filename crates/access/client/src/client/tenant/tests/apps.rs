@@ -2,55 +2,23 @@
 //! client.
 
 use std::ops::Bound;
-use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_bft::{Disallowed, Ledger};
 use oleaph_consensus::{Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction};
 use oleaph_shard::{Reading, Shard, SpaceId};
 use oleaph_storage::{
-    Abort, Access, AppName, Barred, Body, Calling, Command, Deadline, Digest, Fielded, Install,
-    Interpret, Interpreted, KeyValue, Lacked, Language, Library, Outcome, Packed, Prefix,
-    Readiness, Shown, Version, WriteBatch,
+    Abort, Access, AppName, Barred, Command, Deadline, Digest, Fielded, Install, Interpreted,
+    KeyValue, Lacked, Outcome, Packed, Prefix, Shown, Version,
 };
 
 use super::{
     EAST, Noon, Roads, SHOP, Town, WEST, client, guest, name, opens, ready, shares, steward,
 };
+use crate::fixture;
 use crate::remote::{Call, Reply};
 use crate::signed::apps::{Houses, told_of};
 use crate::{Client, Controller, Direct, Error, Shards as _};
-
-/// An app that counts: `add` adds what it is told to what it keeps, and
-/// `tell` replies that.
-#[derive(Debug)]
-struct Counter;
-
-impl Interpret for Counter {
-    fn interpret(
-        &self,
-        _body: Body<'_>,
-        call: &oleaph_storage::Call,
-        session: &mut Calling<'_, '_>,
-    ) -> Interpreted {
-        let own = [call.area().unwrap_or_default().as_slice(), b"count"].concat();
-        let held = session.value(&own).ok().flatten().unwrap_or_default();
-        if call.procedure_name() == Some(b"tell") {
-            return Interpreted::Replied(held);
-        }
-        let added = call.args().first().cloned().unwrap_or_default();
-        session.write(WriteBatch::new().put(own, [held, added].concat()));
-        Interpreted::Replied(Vec::new())
-    }
-
-    fn register(&self, _code: &[u8]) -> Result<Library, String> {
-        Err("no libraries".to_owned())
-    }
-
-    fn prepare(&self, _digest: Digest, _body: Arc<[u8]>) -> Readiness {
-        Readiness::Ready
-    }
-}
 
 /// A member that keeps a ledger, as it answers what is asked of apps.
 #[derive(Debug)]
@@ -174,7 +142,7 @@ type Caller = Client<Roads, Noon>;
 
 /// Has `client` install `body` as the counter of `space`.
 fn installs(client: &Caller, space: SpaceId, body: &[u8]) -> Result<(), Error> {
-    let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Counter));
+    fixture::know();
     let (app, body) = (counter(), body.to_vec());
     ready(Controller::new(client).install(space, &Install::App { app, body }))
 }
@@ -205,14 +173,17 @@ fn anyone_calls_the_app_of_a_space_that_only_its_owner_changes() {
     let shop = opens(&ann, "shop").unwrap();
     let game = opens(&bob, "game").unwrap();
     installs(&ann, shop, b"counts").unwrap();
-    assert_eq!(adds(&ann, shop, "1"), Ok(Interpreted::Replied(Vec::new())));
+    assert_eq!(
+        adds(&ann, shop, "1"),
+        Ok(Interpreted::Replied(b"ok".to_vec()))
+    );
 
     let [theirs, own] = ["shop", "game"].map(|called| ready(bob.resolve(&name(called))).unwrap());
     assert_eq!(own, game);
     assert_eq!(tells(&bob, theirs), Ok("1".to_owned()));
     assert_eq!(
         adds(&bob, theirs, "2"),
-        Ok(Interpreted::Replied(Vec::new()))
+        Ok(Interpreted::Replied(b"ok".to_vec()))
     );
     assert_eq!(tells(&ann, shop), Ok("12".to_owned()));
     assert_eq!(tells(&bob, theirs), Ok("12".to_owned()), "and again");

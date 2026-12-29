@@ -48,10 +48,31 @@ oleaph space --dir me --charter directory erase shop
 
 - The space belongs to the key in `--dir`. Only that key reads, writes and erases it. `erase`
   deletes everything in it for good.
-- It holds keys and values, and transactions within the space. Graphs, apps and transactions
-  with other spaces do not work in one yet.
+- It holds keys and values, transactions within the space, and [apps](#run-apps). Graphs and
+  transactions with other spaces do not work in one yet.
 - A value with an expiry cannot be read after it expires. It counts as stored until the members
   delete it, and that deletion is free.
+
+## Run apps
+
+The owner of a space installs [apps](apps.md) in it:
+
+```sh
+oleaph apps --dir me --charter directory --space shop install till till.wasm
+curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
+```
+
+- Anyone may call the apps of a space over HTTP, at a node that has the directory's charter, and need
+  not sign. An app that has to know [who calls](apps.md#who-calls) asks for a signature itself. The
+  data can still be read and written directly by the owner alone.
+- An app reads and writes the keys of its own space only.
+- What a call burns counts as units of the space: one, and one more for each 100,000 of fuel. A call
+  that only reads counts for nothing. An app of some MiB takes more units than a space has in a second,
+  so installing it can take a little longer.
+- What the apps are made of counts as stored by the space.
+- When a space moves to another shard, its apps move with it. They answer as before.
+- Timers, messages to other apps, calling out over HTTP and publishing do not work yet. `fuel`,
+  `read-fuel` and `memory` can be lowered but not raised.
 
 ## Tag the names
 
@@ -75,7 +96,7 @@ oleaph client --dir me --charter directory --space shop-r6f6zyk put apple red
 
 ## Limits
 
-A write costs one unit, and one more for each KiB. Every space may use 100 units a second, and
+A write costs one unit, and one more for each KiB. Calls of apps [cost more](#run-apps). Every space may use 100 units a second, and
 beyond that what is left of 1,000 units a second that all share. When those are used up too, the
 write is refused, and works again the next second. So one busy space does not hold up the
 others.
