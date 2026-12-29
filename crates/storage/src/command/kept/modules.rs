@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use self::shelves::{Put, Shelves};
+use super::running;
 use crate::command::body::Digest;
-use crate::command::call;
 
 mod shelves;
 
@@ -158,7 +158,7 @@ pub fn keep(digest: Digest, body: Arc<[u8]>) {
     if bodies().put(digest, &body) == Put::Had {
         return;
     }
-    let _readiness = call::prepare(digest, body);
+    let _readiness = running::prepare(digest, body);
 }
 
 /// Has the bodies of `digests` this process lacks fetched, apart from the

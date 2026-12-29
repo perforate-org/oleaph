@@ -1,9 +1,12 @@
 //! What a controller tells the shards of a Byzantine fault tolerant
 //! space, against shards that answer from a script.
 
+use std::collections::VecDeque;
+
 use futures_util::FutureExt as _;
 use oleaph_consensus::NodeId;
-use oleaph_meta::Assurance;
+use oleaph_data::Format;
+use oleaph_meta::{Assurance, Left};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Debut, Digest, Editions, Fuel, Install, Lacked, Limits, Manifest, Outcome,
@@ -16,15 +19,52 @@ use crate::direct::installs::Controller;
 use crate::remote::{Call, Parted, Reply};
 use crate::shards::Error;
 
+/// What shards tell of the data of an app, apart from the other calls.
+#[derive(Default)]
+pub(super) struct Data {
+    /// What each call for the versions kept is answered in turn, the last for
+    /// good: that there are none without any.
+    kept: Mutex<VecDeque<Reply>>,
+    /// Those calls, and the changes of format, which apply.
+    calls: Mutex<Vec<(ShardId, Call)>>,
+}
+
+impl Data {
+    /// The answer to `call` on `shard`, if it is about the data of an app.
+    pub(super) fn answer(&self, shard: ShardId, call: &Call) -> Option<Reply> {
+        let reply = match call {
+            Call::Editions(_) => {
+                let mut kept = self.kept.lock();
+                let next = if kept.len() > 1 {
+                    kept.pop_front()
+                } else {
+                    kept.front().cloned()
+                };
+                next.unwrap_or(Reply::Refused(Abort::Uninstalled))
+            }
+            Call::Propose(Command::Install(Install::Format { .. })) => {
+                Reply::Applied(Outcome::Committed(Version::new(1)))
+            }
+            Call::Begin | _ => return None,
+        };
+        self.calls.lock().push((shard, call.clone()));
+        Some(reply)
+    }
+}
+
 /// A shard that applied an install.
 fn applied() -> Reply {
     Reply::Applied(Outcome::Committed(Version::new(1)))
 }
 
 /// Shards of a Byzantine fault tolerant space, as each look finds
-/// them, which answer `replies`.
+/// them, the last for good, which answer `replies` but tell of an app's data
+/// apart.
 fn committees(looks: &[&[u64]], replies: Vec<Reply>) -> Scripted {
-    let looks = looks.iter().map(|ids| {
+    // What an app keeps is asked for first.
+    let (first, last) = (looks.first(), looks.last());
+    let each = first.into_iter().chain(looks);
+    let found = each.chain(last.into_iter().cycle().take(16)).map(|ids| {
         ids.iter()
             .map(|id| Shard::whole(SpaceId::DEFAULT, ShardId::new(*id)))
             .chain([Shard::whole(SpaceId::new(9), ShardId::new(99))])
@@ -32,7 +72,8 @@ fn committees(looks: &[&[u64]], replies: Vec<Reply>) -> Scripted {
     });
     Scripted {
         assurance: Some(Assurance::Bft),
-        looks: Mutex::new(looks.collect()),
+        looks: Mutex::new(found.collect()),
+        data: Some(Data::default()),
         ..Scripted::new(replies)
     }
 }
@@ -465,9 +506,135 @@ fn a_controller_learns_which_versions_of_an_app_are_kept() {
         kept
     };
     let editions = Editions::new(Digest::component(b"shop 1"));
-    assert_eq!(kept(Reply::Editions(editions.clone())), Ok(editions));
+    assert_eq!(
+        kept(Reply::Editions(Box::new(editions.clone()), Left::Nothing)),
+        Ok(editions)
+    );
     assert_eq!(
         kept(Reply::Refused(Abort::Uninstalled)),
         Err(Error::Refused(Abort::Uninstalled))
+    );
+}
+
+/// What `shards` were told and asked of an app's data, a letter for each, `k`
+/// for what is kept and `f` for a change of format, with the shard's number.
+fn of_data(shards: &Scripted, with: Digest) -> Vec<String> {
+    let calls = std::mem::take(&mut *shards.data.as_ref().unwrap().calls.lock());
+    let app = crate::fixture::shop();
+    let of = calls.into_iter().map(|(shard, call)| {
+        let what = if call == Call::Editions(app.clone()) {
+            "k"
+        } else {
+            let app = app.clone();
+            let format = Command::Install(Install::Format { app, with });
+            assert_eq!(call, Call::Propose(format));
+            "f"
+        };
+        format!("{what}{}", shard.get())
+    });
+    of.collect()
+}
+
+/// Shards 1 and 2, which answer `replies`, and in turn have `left` of the data
+/// that the shop keeps.
+fn having(left: &[Left], replies: Vec<Reply>) -> Scripted {
+    let editions = Editions::new(Digest::component(b"shop 1"));
+    let kept = left
+        .iter()
+        .map(|left| Reply::Editions(Box::new(editions.clone()), left.clone()));
+    Scripted {
+        data: Some(Data {
+            kept: Mutex::new(kept.collect()),
+            ..Data::default()
+        }),
+        ..committees(&[&[1, 2]], replies)
+    }
+}
+
+#[test]
+fn a_version_goes_on_to_its_format_once_every_shard_runs_it() {
+    let (app, body) = (crate::fixture::shop(), b"body".to_vec());
+    let digest = Digest::component(&body);
+    let install = Install::App { app, body };
+    let debuts = |left: &[Left], replies: Vec<Reply>| {
+        let shards = having(left, replies);
+        let (ended, told) = installing(&shards, &install);
+        let debuts = told.into_iter().filter_map(|(shard, step)| match step {
+            Install::Assembly { debut, .. } => Some((shard.get(), debut)),
+            Install::Removal(_) | _ => None,
+        });
+        (ended, debuts.collect::<Vec<_>>(), of_data(&shards, digest))
+    };
+    let on = |debut| [(1, debut), (2, debut)];
+    let goes_on = ["k1", "k2", "f1", "f2"].map(str::to_owned).to_vec();
+    let told = vec![applied(); 12];
+    assert_eq!(
+        debuts(&[], told.clone()),
+        (Ok(()), on(Debut::Live).to_vec(), goes_on.clone()),
+        "the first"
+    );
+    assert_eq!(
+        debuts(&[Left::Nothing], told.clone()),
+        (Ok(()), on(Debut::Live).to_vec(), goes_on.clone()),
+        "the next"
+    );
+    // One shard alone may have some left that the version does not read.
+    let tried = [on(Debut::Trial), on(Debut::Live)].concat();
+    assert_eq!(
+        debuts(&[Left::Nothing, Left::Some], told),
+        (Ok(()), tried, goes_on),
+        "tried on each first"
+    );
+    let outdated = Abort::Outdated(Format::FIRST);
+    let mut replies = vec![applied(); 12];
+    replies[5] = Reply::Applied(Outcome::Aborted(outdated.clone()));
+    let (ended, debuts, asked) = debuts(&[Left::Some], replies);
+    assert_eq!(ended, Err(Error::Refused(outdated)));
+    assert_eq!(debuts, on(Debut::Trial), "no shard runs it");
+    assert_eq!(asked, ["k1", "k2"], "nor goes on");
+}
+
+#[test]
+fn a_switch_waits_for_the_data_to_be_as_the_version_reads_it() {
+    let (app, digest) = (crate::fixture::shop(), Digest::component(b"shop 1"));
+    let switch = Install::Switch { app, digest };
+    let aborted = |abort| Reply::Applied(Outcome::Aborted(abort));
+    let outdated = || aborted(Abort::Outdated(Format::new(2)));
+    let switched = |left: &[Left], replies: Vec<Reply>| {
+        let shards = having(left, replies);
+        let (ended, told) = installing(&shards, &switch);
+        assert!(told.iter().all(|(_, step)| *step == switch), "{told:?}");
+        let on = told
+            .iter()
+            .map(|(shard, _)| shard.get())
+            .collect::<Vec<_>>();
+        let waited = shards.pauses.lock().len();
+        (ended, on, of_data(&shards, digest).concat(), waited)
+    };
+    assert_eq!(
+        switched(&[], vec![applied(); 2]),
+        (Ok(()), vec![1, 2], "f1f2".to_owned(), 0),
+        "it reads all"
+    );
+    let replies = vec![outdated(), applied(), applied()];
+    let left = [Left::Nothing, Left::Some, Left::Nothing];
+    assert_eq!(
+        switched(&left, replies.clone()),
+        (Ok(()), vec![1, 1, 2], "f1f2k1k2k1k2f1f2".to_owned(), 1),
+        "once each has no other"
+    );
+    let stopping = [Left::Some, Left::Stopped("no tea".to_owned())];
+    let (ended, on, asked, _) = switched(&stopping, replies);
+    let Err(Error::Failed(why)) = ended else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(why, "s2 cannot rewrite shop: no tea");
+    assert_eq!((on, asked), (vec![1], "f1f2k1k2".to_owned()));
+    let refused = switched(&[], vec![aborted(Abort::Uninstalled)]);
+    let uninstalled = Err(Error::Refused(Abort::Uninstalled));
+    assert_eq!(
+        refused,
+        (uninstalled, vec![1], String::new(), 0),
+        "another reason"
     );
 }
