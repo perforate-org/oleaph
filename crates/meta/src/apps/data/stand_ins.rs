@@ -24,9 +24,9 @@ use oleaph_storage::{AppName, Install};
 use crate::Result;
 
 /// What the key of a stand-in begins with.
-pub(super) const STANDS: &[u8] = b"stands/";
+pub(in crate::apps) const STANDS: &[u8] = b"stands/";
 /// The first key after every stand-in's.
-pub(super) const STANDS_END: &[u8] = b"stands0";
+pub(in crate::apps) const STANDS_END: &[u8] = b"stands0";
 /// How many seconds a stand-in lasts after its last version was put.
 const LASTS: u64 = 14 * 24 * 60 * 60;
 /// For how many seconds shards erase what a stand-in kept that is no more.
@@ -93,7 +93,7 @@ pub(crate) fn room(
             others = others.saturating_add(1);
         }
     }
-    let installed = txn.get(&super::app_key(space, name))?.is_some();
+    let installed = txn.get(&crate::apps::app_key(space, name))?.is_some();
     Ok(if installed && !stands {
         Room::Taken
     } else if others >= MOST {
@@ -151,7 +151,7 @@ pub enum Leaving {
 }
 
 /// How a stand-in that lasts `until` then leaves at `now`, if it does.
-pub(super) fn leaving(until: u64, now: u64) -> Option<Leaving> {
+pub(in crate::apps) fn leaving(until: u64, now: u64) -> Option<Leaving> {
     let since = now.checked_sub(until)?;
     Some(if since < ERASING {
         Leaving::Erased
@@ -162,7 +162,8 @@ pub(super) fn leaving(until: u64, now: u64) -> Option<Leaving> {
 
 /// Uninstalls `name` from `space`, and has it stand in for none.
 fn forget(txn: &mut impl Transaction, space: SpaceId, name: &AppName) -> Result<()> {
-    super::record(txn, space, &Install::Removal(name.clone()))?;
+    crate::apps::record(txn, space, &Install::Removal(name.clone()))?;
+    super::forget(txn, (space, name))?;
     txn.delete(key(space, name));
     Ok(())
 }
@@ -176,7 +177,7 @@ pub(crate) fn close(
 ) -> Result<()> {
     let key = key(space, name);
     if let Some(until) = txn.get(&key)? {
-        super::record(txn, space, &Install::Removal(name.clone()))?;
+        crate::apps::record(txn, space, &Install::Removal(name.clone()))?;
         txn.put(key, read(&until)?.min(now).to_le_bytes());
     }
     Ok(())
@@ -187,7 +188,7 @@ pub(crate) fn close(
 pub(crate) fn sweep(txn: &mut impl Transaction, space: SpaceId, now: u64) -> Result<()> {
     for (name, until) in all(txn, space)? {
         if until <= now {
-            super::record(txn, space, &Install::Removal(name.clone()))?;
+            crate::apps::record(txn, space, &Install::Removal(name.clone()))?;
         }
         if until.saturating_add(TAKEN) <= now {
             forget(txn, space, &name)?;
@@ -202,18 +203,18 @@ fn all(txn: &mut impl Transaction, space: SpaceId) -> Result<Vec<(AppName, u64)>
     let end = [start.as_slice(), &[u8::MAX]].concat();
     let within = txn.range(Bound::Included(&start), Bound::Excluded(&end))?;
     let read = |(key, until): (Vec<u8>, Vec<u8>)| {
-        let (_, name) = super::named_in(&key, STANDS)?;
+        let (_, name) = crate::apps::named_in(&key, STANDS)?;
         Ok((name, read(&until)?))
     };
     within.into_iter().map(read).collect()
 }
 
 /// Until when a record says that a stand-in lasts.
-pub(super) fn read(until: &[u8]) -> std::result::Result<u64, DecodeError> {
+pub(in crate::apps) fn read(until: &[u8]) -> std::result::Result<u64, DecodeError> {
     let until = until.try_into().map_err(|_| DecodeError::Invalid)?;
     Ok(u64::from_le_bytes(until))
 }
 
 fn key(space: SpaceId, name: &AppName) -> Vec<u8> {
-    super::named_key(STANDS, space, name)
+    crate::apps::named_key(STANDS, space, name)
 }

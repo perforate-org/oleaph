@@ -2,11 +2,10 @@
 
 use std::time::Duration;
 
-use oleaph_data::{Counter, Key, Map, Value};
+use oleaph_data::{Counter, Key, Map, Path, ScopeKey, Standard, Value};
 
 use crate::call::{Query, Update};
 use crate::error::Error;
-use crate::kept::path::{Path, ScopeKey, Standard};
 
 /// One value of type `V`, or none: an app's settings, how often a page was
 /// seen, or the state of a game's room.
@@ -82,6 +81,13 @@ impl<V: Value> Cell<V> {
     #[must_use]
     pub fn prefix(&self) -> &[u8] {
         self.held.prefix()
+    }
+
+    /// The map of one key that keeps its value: what
+    /// [`Migrations::of`](crate::Migrations::of) is told of a cell that changed.
+    #[must_use]
+    pub const fn as_map(&self) -> &Map<(), V> {
+        &self.held
     }
 
     /// The value it holds, if any.
@@ -166,6 +172,16 @@ impl<V: Value + 'static> Cell<V> {
         Cell {
             path: self.path,
             held: self.held.change(number, up, down),
+        }
+    }
+
+    /// The same cell, and the change `number` does something with its value: see
+    /// [`Map::revisit`].
+    #[must_use]
+    pub fn revisit(self, number: u32) -> Self {
+        Self {
+            path: self.path,
+            held: self.held.revisit(number),
         }
     }
 

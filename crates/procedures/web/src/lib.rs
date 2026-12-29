@@ -350,6 +350,21 @@ fn parted(target: &str) -> (&str, Option<&str>) {
         .map_or((target, None), |(path, query)| (path, Some(query)))
 }
 
+/// What the cookies named `named` hold, of those that the `Cookie` headers
+/// `sent` carry, in their order. A header that is no text carries none.
+pub fn cookies<'sent>(
+    sent: impl IntoIterator<Item = &'sent [u8]>,
+    named: &str,
+) -> impl Iterator<Item = &'sent str> {
+    sent.into_iter()
+        .filter_map(|header| str::from_utf8(header).ok())
+        .flat_map(|header| header.split(';'))
+        .filter_map(move |cookie| {
+            let (name, value) = cookie.trim().split_once('=')?;
+            (name == named).then_some(value)
+        })
+}
+
 /// `escaped` percent-decoded, as UTF-8.
 #[must_use]
 pub fn unescaped_text(escaped: &str) -> Option<String> {
