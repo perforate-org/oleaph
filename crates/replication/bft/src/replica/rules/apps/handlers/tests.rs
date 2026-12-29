@@ -117,7 +117,7 @@ fn parts_at(primary: &Primary, call: &Call, moment: u64) -> [Command; 2] {
 
 /// Where the transaction stands on `ledger`, of shard `id`.
 fn standing(ledger: &Ledger, id: u64) -> Certified {
-    vouched(ledger, id, ledger.prove_txn(txn()).unwrap())
+    vouched(ledger, id, ledger.prove(&Shown::Txn(txn())).unwrap())
 }
 
 fn is_prepared(settled: &Settled) -> bool {
@@ -209,7 +209,7 @@ fn a_proof_of_another_shard_s_part_shows_nothing_of_the_first() {
     prepares(&mut here, (1, &first), &[], 3);
     let unheard = Settled::Ungrounded(Ungrounded::Unheard);
     // No committee it believes certified it.
-    let forged = vouched(&here, 2, here.prove_txn(txn()).unwrap());
+    let forged = vouched(&here, 2, here.prove(&Shown::Txn(txn())).unwrap());
     assert_eq!(tells(&mut there, 2, &second, &[forged], 2), unheard);
     // Its part is decided elsewhere.
     let aside = Primary::new(SpaceId::DEFAULT, "app/shop/other");

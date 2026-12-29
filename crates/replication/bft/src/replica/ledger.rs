@@ -15,27 +15,24 @@ use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Decision, Fielded, FieldedState, Footprint, KvState,
     Lacked, LogEntry, MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request,
-    SpaceId, Span, Tried, TxnId, Version,
+    SpaceId, Span, Tried, Version,
 };
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::FieldError;
 use oleaph_storage::{
-    End, Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf, Shelved,
-    Window,
+    Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf, Shelved, Window,
 };
 
-pub use self::allowance::{Allowance, Share};
+pub use self::allowance::{Allowance, KeysIn, Share, Slack};
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
 pub(crate) use self::haul::{Haul, Load, Owns, Placed, Spool, Spooled};
 pub use self::parted::Parted;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
-use self::reunion::part;
 pub use self::reunion::{Unwhole, reunite};
 pub use self::settled::Settled;
-pub use self::slack::{KeysIn, Slack};
 use self::tries::Tries;
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
@@ -65,11 +62,11 @@ mod course;
 mod group;
 mod haul;
 mod parted;
+mod proofs;
 mod rehearsal;
 mod reunion;
 mod runs;
 mod settled;
-mod slack;
 mod tries;
 
 /// About how many bytes a key in memory takes beside what
@@ -1079,29 +1076,6 @@ impl Ledger {
         Ok(self.tree.prove_keys(self.summary(), kv, window, at)?)
     }
 
-    /// A proof of what became of ingress `id`, which expires at
-    /// `expiry`, against [`Ledger::attested`].
-    ///
-    /// # Errors
-    ///
-    /// When a key beside it cannot be read.
-    pub fn prove_receipt(&self, id: IngressId, expiry: Time) -> Result<Proof, Fault> {
-        let held = (self.state.kv(), &self.receipts);
-        let proof = self.tree.prove_receipt(self.summary(), held, (id, expiry));
-        Ok(proof?)
-    }
-
-    /// A proof of where the transaction across shards `id` stands,
-    /// against [`Ledger::attested`].
-    ///
-    /// # Errors
-    ///
-    /// When a key beside it cannot be read.
-    pub fn prove_txn(&self, id: TxnId) -> Result<Proof, Fault> {
-        let proof = self.tree.prove_txn(self.summary(), self.state.kv(), id);
-        Ok(proof?)
-    }
-
     /// A proof of `claim`, against [`Ledger::attested`]. The shard and
     /// its version come with any proof: one of the shard's first key is
     /// as small as any.
@@ -1110,26 +1084,7 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub fn prove(&self, claim: &Claim) -> Result<Proof, Fault> {
-        Ok(match claim {
-            Claim::Keys(window) => self.prove_keys_at(window, self.state.kv().version())?,
-            Claim::KeysAt(window, at) => self.prove_keys_at(window, *at)?,
-            Claim::Newest(keys) => {
-                let kv = self.state.kv();
-                self.tree.prove_newest(self.summary(), kv, keys)?
-            }
-            Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry)?,
-            Claim::Txn(id) => self.prove_txn(*id)?,
-            Claim::Sent(ids) => self.tree.prove_sent(self.summary(), self.state.kv(), ids)?,
-            Claim::Taken(ids) => {
-                let came = self.came_to(ids);
-                self.tree
-                    .prove_taken(self.summary(), self.state.kv(), came)?
-            }
-            Claim::Graph(read) => self
-                .tree
-                .prove_graph(self.summary(), self.state.graph(), read),
-            Claim::State => self.prove_keys(&self.first_key())?,
-        })
+        proofs::newest(self, claim)
     }
 
     /// What each of the messages `ids` came to, of those it was brought and
@@ -1142,12 +1097,6 @@ impl Ledger {
         came.filter_map(|id| Some((*id, self.apps.came_to(*id)?)))
     }
 
-    /// The first key its shard holds, alone.
-    fn first_key(&self) -> Span {
-        let start = self.shard().start();
-        Span::new(start, End::Before([start, &[0]].concat())).unwrap_or(Span::FULL)
-    }
-
     /// [`Ledger::prove`] against the state it reached at `height`, one
     /// of the last few it applied: unless `claim` is of a receipt or the
     /// graph, the ledger no longer keeps that state, or the transaction
@@ -1157,28 +1106,7 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub fn prove_back(&self, height: Height, claim: &Claim) -> Result<Option<Proof>, Fault> {
-        if height == self.height {
-            return self.prove(claim).map(Some);
-        }
-        let kv = self.state.kv();
-        Ok(match claim {
-            Claim::Keys(window) => self.tree.prove_keys_back(height, kv, window, None)?,
-            Claim::KeysAt(window, at) => {
-                self.tree.prove_keys_back(height, kv, window, Some(*at))?
-            }
-            Claim::Newest(keys) => self.tree.prove_newest_back(height, kv, keys)?,
-            Claim::State => {
-                let first = self.first_key().into();
-                self.tree.prove_keys_back(height, kv, &first, None)?
-            }
-            Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id)?,
-            Claim::Sent(ids) => self.tree.prove_sent_back(height, kv, ids)?,
-            Claim::Taken(ids) => {
-                let came = self.came_to(ids);
-                self.tree.prove_taken_back(height, came)?
-            }
-            Claim::Receipt(..) | Claim::Graph(_) => None,
-        })
+        proofs::back(self, height, claim)
     }
 
     /// How many blocks it applied.
@@ -1252,7 +1180,7 @@ impl Ledger {
         // and leaves.
         let version = listing.follow(terms, |issue, born| match issue {
             Issue::Split(_) if !imports.is_empty() => Err(Unlisted::Importing.into()),
-            Issue::Split(split) => part(state, touched, split).map(|made| {
+            Issue::Split(split) => listing::part(state, touched, split).map(|made| {
                 parted.extend(made.map(|right| Parted::new(right, born).with(apps.split_off())));
             }),
             Issue::Founded(shard) => {
