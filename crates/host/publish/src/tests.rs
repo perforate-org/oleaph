@@ -15,6 +15,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt as _;
 use hyper::header::CONTENT_TYPE;
 use oleaph_codec::put_bytes;
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_jobs::{Grant, Issuer, Publisher, Source};
 use oleaph_meta::{Enrolment, Installing, Space};
 use oleaph_objects::Memory;
@@ -382,8 +383,11 @@ async fn a_token_is_good_for_what_it_was_asked_for() {
         (&format!("{games}&turn=3"), &live, &one, 400),
         (&format!("{games}&more=1"), &live, &one, 400),
     ] {
+        let failures = || Senders::here().tally(Act::Failure).all();
+        let before = failures();
         let (status, why) = entrance.sent(path, token, body.clone()).await;
         assert_eq!(status, answer, "{path}: {why}");
+        assert!(status != 401 || failures() > before, "it goes on record");
     }
     let none = Request::post(&games)
         .body(Full::<Bytes>::default())
