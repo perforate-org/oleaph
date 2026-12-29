@@ -53,6 +53,9 @@ npx oleaph-js build app.ts app.wasm
   answer keeps them.
 - A response may be a stream: it is read to its end within the call, and
   answered whole.
+- `defineData({ setup(config) { … } })` says what runs once, before the first
+  call, when a space installs the app for the first time (see
+  [Oleaph Apps](../../../docs/apps.md#set-an-app-up-once)).
 - `every(name, period, job)` declares a job run every `period`
   milliseconds once `start`ed (from an update), until `stop`ped: what
   `setInterval` or node-cron do on one server. Each run is a call of its
