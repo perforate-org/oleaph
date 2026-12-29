@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use super::{Consignment, SENDS, module, part_key};
 use crate::alone::Alone;
 use crate::apps::controllers::Installer;
-use crate::apps::starting::tests::set_up;
+use crate::apps::data::starting::tests::set_up;
 use crate::apps::{Apps, Installing};
 use crate::remote::client::{deliver, install};
 use crate::space::{Space, SpaceName};

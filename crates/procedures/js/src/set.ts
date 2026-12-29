@@ -1,8 +1,9 @@
 /** Sets: whether something is there, and nothing more about it. */
 
 import { type Bounds, type KeyType, type RangeOptions, t, type TypedMap } from "@oleaph/data";
+import { Standard } from "@oleaph/data/wire";
 import * as db from "./db.ts";
-import { type Of, Scope, type ScopeKey, Standard } from "./scope.ts";
+import { type Of, Scope, type ScopeKey } from "./scope.ts";
 
 /** The things that are in it, each once and in order: what {@link defineSet} defines. */
 export class TypedSet<T> implements Of<TypedSet<T>> {
