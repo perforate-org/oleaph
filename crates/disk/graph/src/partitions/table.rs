@@ -195,7 +195,7 @@ mod tests {
         prop_oneof![
             120..136_u32,
             0..4_u32,
-            Vgp::LAST.get() - 3..=Vgp::LAST.get()
+            Vgp::LAST.get().saturating_sub(3)..=Vgp::LAST.get(),
         ]
     }
 

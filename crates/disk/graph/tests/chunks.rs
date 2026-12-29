@@ -252,7 +252,7 @@ fn stage(into: &mut Partitions, from: &Partitions) -> usize {
     }
     assert_eq!(
         into.digests(all.clone()),
-        from.digests(all.clone()),
+        from.digests(all),
         "nothing is missing"
     );
     missing.len()

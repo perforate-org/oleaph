@@ -376,17 +376,17 @@ impl GraphMut<'_> {
 
 /// The integer the host knows `node` as: its key's bytes, from the highest.
 const fn bits(node: NodeId) -> u64 {
-    let [a, b, c, d] = node.partition().to_be_bytes();
-    let [e, f, g, h] = node.index().to_be_bytes();
-    u64::from_be_bytes([a, b, c, d, e, f, g, h])
+    let [p0, p1, p2, p3] = node.partition().to_be_bytes();
+    let [n0, n1, n2, n3] = node.index().to_be_bytes();
+    u64::from_be_bytes([p0, p1, p2, p3, n0, n1, n2, n3])
 }
 
 /// The node the host knows as `bits`.
 const fn node(bits: u64) -> NodeId {
-    let [a, b, c, d, e, f, g, h] = bits.to_be_bytes();
+    let [p0, p1, p2, p3, n0, n1, n2, n3] = bits.to_be_bytes();
     NodeId::new(
-        u32::from_be_bytes([a, b, c, d]),
-        u32::from_be_bytes([e, f, g, h]),
+        u32::from_be_bytes([p0, p1, p2, p3]),
+        u32::from_be_bytes([n0, n1, n2, n3]),
     )
 }
 
