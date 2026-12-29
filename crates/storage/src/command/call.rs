@@ -21,11 +21,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
+use oleaph_logs::{Entry, Lines, Outcome, RequestId, Trigger};
 
 use super::body::{Access, Card, Digest};
 use super::install::{
-    Allowance, AppName, Bodies, Config, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown,
-    Sizes,
+    Allowance, AppName, Bodies, Config, Edition, Editions, Fuel, Heap, Measure, Shown, Sizes,
+    Unadmitted,
 };
 use super::outcall::caller::{Caller, DaemonName};
 use super::outcall::cause::{Cause, Once};
@@ -34,6 +35,7 @@ use super::outcall::daemon::{DaemonCall, Served};
 use super::outcall::inbound::Incoming;
 use super::outcall::journal::{self, Noting};
 use super::outcall::keeping::given_by;
+use super::outcall::log::{self, Logged, Logging};
 use super::outcall::message::{Delivery, Took};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
@@ -788,25 +790,30 @@ impl Call {
         self.run_beside(now, (holding, &mut Graphless), kept)
     }
 
-    /// What the app's HTTP handler, `running` in `language`, answers the
-    /// request it is called with `now`, or why it does not. The journal that
-    /// `kept` has of the app notes it, as the version `digest`'s.
-    fn visited(
+    /// Has `language` run the call in `running` on `session`.
+    fn came(
         &self,
         (language, running): (&'static dyn Interpret, Body<'_>),
-        (now, digest): (Deadline, Digest),
-        kept: &Kept,
         session: &mut Calling<'_, '_>,
-    ) -> Result<Response, Vec<u8>> {
-        let sent = self.args.first();
-        let incoming = sent.and_then(|bytes| Incoming::try_from(bytes.as_slice()).ok());
-        let incoming = incoming.ok_or_else(|| b"ERR the call holds no HTTP request".to_vec())?;
-        let target = incoming.target().to_owned();
-        let began = Instant::now();
-        let mut visited = language.visit(running, self, incoming, session);
-        let asked = journal::Asked::new(&target, digest, now);
-        kept.note(asked, began.elapsed(), (&mut visited, session.printed()));
-        visited
+    ) -> Came {
+        match (&self.callee, self.incoming()) {
+            (Callee::Web, Some(incoming)) => {
+                let target = incoming.target().to_owned();
+                let began = Instant::now();
+                let visited = language.visit(running, self, incoming, session);
+                Came::Visited(target, began.elapsed(), visited)
+            }
+            (Callee::Web, None) => Came::Ran(Interpreted::Failed(
+                b"ERR the call holds no HTTP request".to_vec(),
+            )),
+            (Callee::Script | Callee::Function(_) | Callee::Wasm(_), _) => {
+                Came::Ran(language.interpret(running, self, session))
+            }
+            (Callee::Setup, _) => {
+                let done = language.set_up(running, self, session);
+                Came::Ran(done.unwrap_or_else(|| Interpreted::Replied(Vec::new())))
+            }
+        }
     }
 
     /// Runs the call as [`Call::run`] does, with `graph` beside its keys, as
@@ -856,24 +863,20 @@ impl Call {
         let mut declared = Declared::new(self, here.clone(), holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = kept.open(Session::new(now, keys), graph, self.access);
+        // The logs of a node tell apps apart by their space's own number and
+        // their name, which an area's share with others.
+        let named = self.app_name().filter(|_app| self.place().is_none());
+        let logging = named.and_then(|_app| Logging::begun(digest, now));
         let running = Body::new(digest, &script, kept.allowance()).awaited_so(kept.awaited);
-        let (interpreted, effect) = match self.callee {
-            Callee::Web => {
-                let visited = self.visited((language, running), (now, digest), kept, &mut session);
-                replied(visited.map(|response| given_by(response, digest)))
-            }
-            Callee::Script | Callee::Function(_) | Callee::Wasm(_) => {
-                let interpreted = language.interpret(running, self, &mut session);
-                (interpreted, Effect::Applied)
-            }
-            Callee::Setup => {
-                let done = language.set_up(running, self, &mut session);
-                let none = || Interpreted::Replied(Vec::new());
-                (done.unwrap_or_else(none), Effect::Applied)
-            }
-        };
+        let came = self.came((language, running), &mut session);
         let burned = session.burned();
-        let (batch, mut asked, mut by_graph, stopped) = session.into_parts();
+        let (batch, mut asked, mut by_graph, stopped, printed) = session.into_parts();
+        let (outcome, (interpreted, effect)) = came.noted(kept, (digest, now), &printed);
+        let logged = logging.map(|logging| {
+            let (trigger, wanted) = self.asked();
+            let left = (outcome, printed, burned);
+            logging.ended((trigger, &wanted), left, || self.request(now))
+        });
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -911,7 +914,44 @@ impl Call {
             asked,
             burned,
             beside: by_graph.into_read(),
+            logged: logged.unwrap_or_default(),
         }))
+    }
+
+    /// What made the call, and what it was asked: the path of a request,
+    /// without the query, where people put what is not to be kept.
+    fn asked(&self) -> (Trigger, String) {
+        if let Some(incoming) = self.incoming() {
+            let path = incoming.target().split('?').next().unwrap_or_default();
+            return (Trigger::Http, path.to_owned());
+        }
+        if self.is_setup() {
+            return (Trigger::Setup, String::new());
+        }
+        let trigger = match self.cause() {
+            Some(Cause::Message(_)) => Trigger::Message,
+            Some(Cause::Answer(_)) => Trigger::Answer,
+            Some(Cause::Daemon(_)) => Trigger::Daemon,
+            None => match self.caller() {
+                Caller::Daemon(_) => Trigger::Daemon,
+                Caller::Anonymous | Caller::Principal(_) | Caller::Shard => Trigger::Procedure,
+            },
+        };
+        let name = self.procedure_name().unwrap_or_default();
+        (trigger, String::from_utf8_lossy(name).into_owned())
+    }
+
+    /// The number of the request the call is made for, as it runs at `now`:
+    /// what every replica that runs it finds alike.
+    fn request(&self, now: Deadline) -> RequestId {
+        let hash = self.delivery().map_or_else(
+            || {
+                let drawn = self.draws(now).ok()?;
+                drawn.bytes().first_chunk().copied()
+            },
+            |delivery| delivery.id().bytes().first_chunk().copied(),
+        );
+        RequestId::hashed(hash.unwrap_or_default())
     }
 
     /// What the call and the moment `now` that it runs at draw: whoever runs
@@ -1092,9 +1132,19 @@ pub struct Ran {
     burned: u64,
     /// What it read of the keys that lie beside the graph.
     beside: ReadSet,
+    /// What is to be logged of it.
+    logged: Logged,
 }
 
 impl Ran {
+    /// What is to be logged of the call, with [`log`](crate::log), by whoever
+    /// takes what it came to: nothing when it is no app's, or there is
+    /// nothing to learn from it.
+    #[must_use]
+    pub fn logged(&self) -> Option<&Entry> {
+        self.logged.entry()
+    }
+
     /// The fuel the interpreter burned running it.
     #[must_use]
     pub const fn burned(&self) -> u64 {
@@ -1396,6 +1446,39 @@ impl Effect {
     }
 }
 
+/// What a call came to, as its interpreter ran it.
+enum Came {
+    /// A script, a function or a procedure ran, or nothing could.
+    Ran(Interpreted),
+    /// The app's HTTP handler was asked for the target, took so long and
+    /// answered, or gave the reason why it did not.
+    Visited(String, Duration, Result<Response, Vec<u8>>),
+}
+
+impl Came {
+    /// What it is logged as, and what is replied. An answer to an HTTP
+    /// request, as the version `digest` gave it at `now` having `printed`, is
+    /// noted in the journal that `kept` has of the app.
+    fn noted(
+        self,
+        kept: &Kept,
+        (digest, now): (Digest, Deadline),
+        printed: &Lines,
+    ) -> (Outcome, (Interpreted, Effect)) {
+        let (target, took, mut visited) = match self {
+            Self::Ran(interpreted) => {
+                return (log::done(&interpreted), (interpreted, Effect::Applied));
+            }
+            Self::Visited(target, took, visited) => (target, took, visited),
+        };
+        let asked = journal::Asked::new(&target, digest, now);
+        kept.note(asked, took, (&mut visited, printed));
+        let outcome = log::answered(&visited);
+        let given = visited.map(|response| given_by(response, digest));
+        (outcome, replied(given))
+    }
+}
+
 /// What a call of an HTTP handler replies, as the handler `visited`:
 /// the response it gave, as `Response::try_from` reads it, or why it
 /// gave none; and what becomes of what it did.
@@ -1528,69 +1611,6 @@ pub fn admit(language: Language, body: &[u8], sizes: &Sizes) -> Result<(), Unadm
     interpreter(language)
         .ok_or(Unadmitted::Uninterpreted)?
         .admit(body, sizes)
-}
-
-/// Why a body may not be installed as an app's.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unadmitted {
-    /// It, or a module it holds, is larger than its space lets it be.
-    #[error(transparent)]
-    Exceeds(#[from] Exceeds),
-    /// The process has no interpreter of its language.
-    #[error("the process runs no procedures of the language")]
-    Uninterpreted,
-    /// It is not of its language, or breaks a rule of it, as this says.
-    #[error("{0}")]
-    Unfit(String),
-}
-
-/// The tag of [`Unadmitted::Exceeds`].
-const EXCEEDS: u8 = 0;
-/// The tag of [`Unadmitted::Uninterpreted`].
-const UNINTERPRETED: u8 = 1;
-/// The tag of [`Unadmitted::Unfit`].
-const UNFIT: u8 = 2;
-
-impl Unadmitted {
-    /// Appends `0 | exceeds`, `1`, or `2 | says` with what it says length
-    /// prefixed.
-    ///
-    /// # Errors
-    ///
-    /// When what it says is too long to prefix.
-    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        match self {
-            Self::Exceeds(exceeds) => {
-                out.push(EXCEEDS);
-                exceeds.encode(out);
-            }
-            Self::Uninterpreted => out.push(UNINTERPRETED),
-            Self::Unfit(says) => {
-                out.push(UNFIT);
-                put_bytes(out, says.as_bytes()).map_err(Error::too_large)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Reads what [`Unadmitted::encode`] wrote off the front of `reader`.
-    ///
-    /// # Errors
-    ///
-    /// When it does not decode.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read::<u8>()? {
-            EXCEEDS => Ok(Self::Exceeds(Exceeds::decode(reader)?)),
-            UNINTERPRETED => Ok(Self::Uninterpreted),
-            UNFIT => {
-                let says =
-                    std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
-                Ok(Self::Unfit(says.to_owned()))
-            }
-            other => Err(DecodeError::Tag(other)),
-        }
-    }
 }
 
 /// Why the cards of a body could not be read.
@@ -1860,7 +1880,7 @@ impl Kept {
         &self,
         asked: journal::Asked<'_>,
         took: Duration,
-        answered: (&mut Result<Response, Vec<u8>>, &str),
+        answered: (&mut Result<Response, Vec<u8>>, &Lines),
     ) {
         if let Some(noting) = &self.noting {
             noting.note(asked, took, answered);

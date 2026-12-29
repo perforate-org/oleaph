@@ -9,6 +9,7 @@ use oleaph_pages::PageId;
 use crate::TreeError;
 use crate::node::{Branch, DEPTH, Entry, Node, descend, find, load_branch};
 use crate::space::Source;
+use crate::tally::Tally;
 use crate::value::Value;
 
 /// The entries of a [`Tree`](crate::Tree) between two bounds, in key order from
@@ -28,7 +29,25 @@ pub struct Range<'t> {
     entries: VecDeque<Entry>,
     /// Where to stop.
     last: Bound<Vec<u8>>,
+    passed: Passed,
     state: State,
+}
+
+/// The entries a [`Range`] does not stop at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Passed {
+    None,
+    Dead,
+}
+
+impl Passed {
+    /// Whether it stops at any of the entries of `tally`.
+    const fn stops_at(self, tally: Tally) -> bool {
+        match self {
+            Self::None => true,
+            Self::Dead => tally.live() > 0,
+        }
+    }
 }
 
 /// How far a [`Range`] got.
@@ -55,6 +74,7 @@ impl<'t> Range<'t> {
             stack: Vec::new(),
             entries: VecDeque::new(),
             last: last.map(<[u8]>::to_vec),
+            passed: Passed::None,
             state: State::Start(first.map(<[u8]>::to_vec)),
         }
     }
@@ -63,7 +83,7 @@ impl<'t> Range<'t> {
     /// its entries ahead of that.
     fn start(&mut self, first: &Bound<Vec<u8>>) -> Result<(), TreeError> {
         let (Bound::Included(key) | Bound::Excluded(key)) = first else {
-            return self.outermost(self.space.top());
+            return self.enter(self.space.top());
         };
         let mut path = Vec::new();
         let (_, entries) = descend(self.space, key, &mut path)?;
@@ -90,48 +110,64 @@ impl<'t> Range<'t> {
         Ok(())
     }
 
-    /// Goes down from `id` to a leaf, by the children the walk comes to
-    /// first.
-    fn outermost(&mut self, mut id: PageId) -> Result<(), TreeError> {
-        for _ in 0..=DEPTH {
-            match Node::load(self.space, id)? {
-                Node::Leaf(entries) => {
-                    self.entries = entries.into();
-                    return Ok(());
-                }
-                Node::Branch(branch) => {
-                    let mut cursor = Cursor::start(self.order, branch.children());
-                    let child = cursor
-                        .next(branch.children())
-                        .and_then(|index| branch.child(index))
-                        .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
-                    self.stack.push((branch, cursor));
-                    id = child;
-                }
+    /// Goes into the node on page `id`: the walk comes to its children, or
+    /// its entries, next.
+    fn enter(&mut self, id: PageId) -> Result<(), TreeError> {
+        if !(0..=DEPTH).contains(&self.stack.len()) {
+            return Err(TreeError::damaged(id)(DecodeError::Invalid));
+        }
+        match Node::load(self.space, id)? {
+            Node::Leaf(entries) => self.entries = entries.into(),
+            Node::Branch(branch) => {
+                let cursor = Cursor::start(self.order, branch.children());
+                self.stack.push((branch, cursor));
             }
         }
-        Err(TreeError::damaged(id)(DecodeError::Invalid))
+        Ok(())
     }
 
-    /// The next entry, from this leaf or the ones the walk comes to next.
+    /// The next of this leaf's entries that it stops at.
+    fn next_of_leaf(&mut self) -> Option<Entry> {
+        let Self {
+            order,
+            entries,
+            passed,
+            ..
+        } = self;
+        std::iter::from_fn(|| match order {
+            Order::Ascending => entries.pop_front(),
+            Order::Descending => entries.pop_back(),
+        })
+        .find(|entry| passed.stops_at(entry.tally()))
+    }
+
+    /// The next entry of those it comes to, from this leaf or the ones after
+    /// it. A child with none of them below it is not read.
     fn entry(&mut self) -> Result<Option<Entry>, TreeError> {
         loop {
-            let entry = match self.order {
-                Order::Ascending => self.entries.pop_front(),
-                Order::Descending => self.entries.pop_back(),
-            };
-            if entry.is_some() {
-                return Ok(entry);
+            if let Some(entry) = self.next_of_leaf() {
+                return Ok(Some(entry));
             }
             let Some((branch, cursor)) = self.stack.last_mut() else {
                 return Ok(None);
             };
             let next = cursor.next(branch.children());
-            if let Some(child) = next.and_then(|index| branch.child(index)) {
-                self.outermost(child)?;
-            } else {
-                let _done = self.stack.pop();
+            match next.and_then(|index| branch.child(index)) {
+                Some(child) if self.passed.stops_at(child.tally()) => self.enter(child.id())?,
+                Some(_) => {}
+                None => {
+                    let _done = self.stack.pop();
+                }
             }
+        }
+    }
+
+    /// Of the entries left, the live ones alone: those between them cost no
+    /// more to pass than a way down the tree, however many lie together.
+    pub fn live(self) -> Self {
+        Self {
+            passed: Passed::Dead,
+            ..self
         }
     }
 

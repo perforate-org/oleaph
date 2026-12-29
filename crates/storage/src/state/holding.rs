@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use oleaph_codec::Order;
 use oleaph_graph::Touched;
+use oleaph_logs::Entry as LogEntry;
 
 pub use self::trial::{Trials, Tried};
 use super::medium::leading;
@@ -34,6 +35,7 @@ use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
+use crate::command::script::asked::Published;
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch, is_ordered};
@@ -622,6 +624,7 @@ impl<M: Medium> KvStateOn<M> {
         noted(Noted::Burned(burned));
         let mut reads = call.reads();
         ran.add_reads(&mut reads);
+        let logged = ran.logged().cloned();
         let (reply, writes, asked, stopped) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&reads, &writes) {
             return Ok(Outcome::Aborted(abort));
@@ -680,9 +683,7 @@ impl<M: Medium> KvStateOn<M> {
             let _committed: Outcome = self.write(version, writes, noted)?;
         }
         if let Some(app) = by_app {
-            for message in &published {
-                noted(Noted::Published(app, message));
-            }
+            tell_left(app, (&published, logged.as_ref()), noted);
         }
         Ok(Outcome::Called {
             at: Stamp::new(version, self.clock.now()),
@@ -761,9 +762,10 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();
-        let founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
+        let mut founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
         let burned = founded.burned();
         noted(Noted::Burned(burned));
+        let logged = founded.take_logged();
         let (prepare, read) = match founded.into_part() {
             Ok(part) => part,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
@@ -778,6 +780,9 @@ impl<M: Medium> KvStateOn<M> {
         let outcome = self.prepare(version, prepare, graph)?;
         if let (Some(app), Outcome::Prepared(_)) = (app, &outcome) {
             self.procedures.burned(&app, burned);
+            if let Some(entry) = &logged {
+                noted(Noted::Logged(&app, entry));
+            }
         }
         Ok(outcome)
     }
@@ -823,4 +828,19 @@ pub(super) fn areas_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, 
         }
     }
     Ok(usage)
+}
+
+/// Tells `noted` what a call of `app` `published`, and what it leaves to be
+/// `logged`.
+fn tell_left(
+    app: &AppName,
+    (published, logged): (&[Published], Option<&LogEntry>),
+    noted: &mut impl FnMut(Noted<'_>),
+) {
+    for message in published {
+        noted(Noted::Published(app, message));
+    }
+    if let Some(entry) = logged {
+        noted(Noted::Logged(app, entry));
+    }
 }
