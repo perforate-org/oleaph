@@ -39,6 +39,11 @@ below are covered so far.
 | Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are kept once | Test: [`apps_of_one_engine_share_its_parts_wherever_it_lies`](../crates/storage/src/command/install/parts/tests.rs) |
 | only the parts that the space does not have yet are sent | Test: [`a_body_is_sent_in_the_parts_said_to_be_lacking`](../crates/meta/src/apps/bodies/tests.rs) |
 | Where the version before has another part in the same place, the new one is packed over it | Test: [`a_version_goes_over_the_one_before`](../crates/meta/src/apps/bodies/tests.rs); Test: [`a_part_packs_over_the_one_it_replaces`](../crates/storage/src/command/install/parts/tests.rs) |
+| It runs when a space installs the app for the first time, before the first call. | Test: [`a_setup_runs_once_before_any_call`](../crates/storage/src/command/call/tests/setup.rs) |
+| What differs from one space to another goes in a config, as JSON of up to 64 KiB. | Test: [`one_that_is_too_long_is_refused_and_does_not_decode`](../crates/storage/src/command/install/config.rs) |
+| The setup runs once. A new version does not run it again, nor does the same app when it is uninstalled and installed again, as its data stays. | Test: [`a_setup_runs_once_before_any_call`](../crates/storage/src/command/call/tests/setup.rs) |
+| When it fails, the app is not installed, and nothing that it wrote is kept. | Test: [`an_app_whose_setup_fails_is_not_installed`](../crates/procedures/wasm/src/tests/setup.rs); Test: [`a_setup_that_fails_leaves_nothing`](../crates/storage/src/command/call/tests/setup.rs) |
+| is set up with the config of the app itself. | Test: [`a_stand_in_is_set_up_as_its_app_is`](../crates/meta/src/apps/publications/tests.rs) |
 | only then does the app change. Files that are there already are not sent again. | Test: [`files_go_first_and_then_the_app`](../crates/procedures/deploy/src/tests.rs) |
 | next to a script or a style that replaces one of the last four versions, what changed since that one | Test: [`the_next_version_is_told_by_what_changed`](../crates/procedures/deploy/src/tests.rs) |
 | The files of a version stay while the space keeps it, and for a day more. Then the next deploy removes them. | Test: [`the_files_of_a_version_stay_while_it_is_kept_and_a_day_more`](../crates/procedures/deploy/src/tests.rs) |
@@ -441,6 +446,10 @@ below are covered so far.
 | Only that key reads, writes and erases it. | Model: [`asOwnersAsked`](../specs/tenants/tenants.qnt); Test: [`only_its_owner_erases_a_space_and_once`](../crates/meta/src/space/tenants.rs); Test: [`whoever_opens_a_space_reads_and_writes_it_alone`](../crates/node/tests/console/tenants.rs) |
 | `erase` deletes everything in it for good. | Model: [`gone`](../specs/tenants/tenants.qnt) |
 | It counts as stored until the members delete it, and that deletion is free. | Test: [`a_value_that_expired_costs_its_space_nothing_more`](../crates/node/tests/console/tenants.rs) |
+| Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
+| `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
+| No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |
+| The name you ask for has at most 55 characters. | Test: [`a_name_leaves_room_for_its_tag`](../crates/meta/src/space/tenants/naming.rs) |
 | A write costs one unit, and one more for each KiB. | Test: [`a_unit_is_a_command_and_each_whole_kib_of_it`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
 | Every space may use 100 units a second, and beyond that what is left of 1,000 units a second that all share. | Test: [`a_space_uses_what_the_page_says_unless_told_otherwise`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |
 | the write is refused, and works again the next second | Test: [`a_space_past_its_share_writes_again_the_next_second`](../crates/meta/tests/global/tenants.rs) |

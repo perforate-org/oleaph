@@ -143,6 +143,8 @@ impl Prefix {
             | Abort::Unheard(_)
             | Abort::Skewed(_)
             | Abort::Crowded
+            | Abort::Starting
+            | Abort::Unstarted(_)
             | Abort::Overcalled
             | Abort::Graph(_)
             | Abort::Unhanded(_)

@@ -41,6 +41,8 @@ and `Tenants` in `crates/meta`. The model is [`tenants.qnt`](tenants.qnt).
 
 - Copying the contents piece by piece while the owner writes. In the model they move in one step,
   and [`leaving`](../leaving/README.md) checks the rest.
+- The tags a directory may put after names. In the model a name is one space's at a time. The tests
+  of `Naming` check that no tag comes twice.
 - Who gets the common reserve first. A lying member can also delay somebody's writes.
 - That a proof about one space shows nothing of its neighbours. The tests of the state tree
   check that.
