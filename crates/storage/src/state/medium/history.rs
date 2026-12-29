@@ -7,7 +7,7 @@ use oleaph_codec::put_bytes;
 use oleaph_crypto::merkle::Digest;
 
 use super::leaf::{KeyLeaf, Older};
-use crate::state::versions::{Entry, Row, row};
+use crate::state::medium::versions::{Before, Row, Stored};
 use crate::state::{Footprint, Version, Versions};
 
 /// The versions of a key's value that a medium keeps, to read.
@@ -24,6 +24,8 @@ enum Held<'a> {
     /// The only version, and its value.
     Lone(Version, &'a [u8]),
     Whole(Cow<'a, Versions>),
+    /// As a disk holds them.
+    Stored(Box<Stored>),
 }
 
 impl<'a> History<'a> {
@@ -32,12 +34,32 @@ impl<'a> History<'a> {
         Self(Held::Lone(version, value))
     }
 
-    /// The value at version `at`, or `None` if the key had none then.
+    /// The value at version `at`, or `None` if the key had none then: lent
+    /// when it is the newest.
     #[must_use]
-    pub fn at(&self, at: Version) -> Option<&[u8]> {
+    pub fn at(&self, at: Version) -> Option<Cow<'_, [u8]>> {
         match &self.0 {
-            Held::Lone(version, value) => (*version <= at).then_some(value),
+            Held::Lone(version, value) => (*version <= at).then_some(Cow::Borrowed(value)),
             Held::Whole(versions) => versions.at(at),
+            // The newest value is there without the older being read.
+            Held::Stored(stored) => {
+                if stored.newest() <= at {
+                    stored.value().map(Cow::Borrowed)
+                } else {
+                    stored.versions().at(at)
+                }
+            }
+        }
+    }
+
+    /// The value the version that wrote the key last wrote: `None` when it
+    /// removed it.
+    #[must_use]
+    pub fn value(&self) -> Option<&[u8]> {
+        match &self.0 {
+            Held::Lone(_, value) => Some(value),
+            Held::Whole(versions) => versions.value(),
+            Held::Stored(stored) => stored.value(),
         }
     }
 
@@ -45,9 +67,17 @@ impl<'a> History<'a> {
     pub(in crate::state) fn into_value(self, at: Version) -> Option<Cow<'a, [u8]>> {
         match self.0 {
             Held::Lone(version, value) => (version <= at).then_some(Cow::Borrowed(value)),
-            Held::Whole(Cow::Borrowed(versions)) => versions.at(at).map(Cow::Borrowed),
+            Held::Whole(Cow::Borrowed(versions)) => versions.at(at),
             Held::Whole(Cow::Owned(versions)) => {
-                versions.at(at).map(|value| Cow::Owned(value.to_vec()))
+                versions.at(at).map(|value| Cow::Owned(value.into_owned()))
+            }
+            Held::Stored(stored) => {
+                let value = if stored.newest() <= at {
+                    stored.into_value()
+                } else {
+                    stored.versions().at(at).map(Cow::into_owned)
+                };
+                value.map(Cow::Owned)
             }
         }
     }
@@ -58,6 +88,7 @@ impl<'a> History<'a> {
         match &self.0 {
             Held::Lone(version, _) => *version,
             Held::Whole(versions) => versions.newest(),
+            Held::Stored(stored) => stored.newest(),
         }
     }
 
@@ -67,6 +98,7 @@ impl<'a> History<'a> {
         match &self.0 {
             Held::Lone(..) => 1,
             Held::Whole(versions) => versions.count(),
+            Held::Stored(stored) => stored.count(),
         }
     }
 
@@ -75,6 +107,9 @@ impl<'a> History<'a> {
         match &self.0 {
             Held::Lone(written, _) => *written == version,
             Held::Whole(versions) => versions.wrote_at(version),
+            Held::Stored(stored) => {
+                stored.newest() == version || stored.versions().wrote_at(version)
+            }
         }
     }
 
@@ -87,6 +122,13 @@ impl<'a> History<'a> {
                 (*version <= at).then_some(History(Held::Lone(*version, value)))
             }
             Held::Whole(versions) => Some(History(Held::Whole(versions.as_of(at)?))),
+            Held::Stored(stored) => {
+                if stored.newest() <= at {
+                    Some(self.clone())
+                } else {
+                    Some(History(Held::Whole(stored.versions().as_of(at)?)))
+                }
+            }
         }
     }
 
@@ -95,6 +137,7 @@ impl<'a> History<'a> {
         match &self.0 {
             Held::Lone(_, value) => Footprint::of_lone(key, value),
             Held::Whole(versions) => Footprint::of(key, versions),
+            Held::Stored(stored) => stored.footprint(key),
         }
     }
 
@@ -113,6 +156,7 @@ impl<'a> History<'a> {
                 put_bytes(out, value)
             }
             Held::Whole(versions) => versions.encode(out),
+            Held::Stored(stored) => out.write_all(stored.encoded()),
         }
     }
 
@@ -121,7 +165,7 @@ impl<'a> History<'a> {
     #[must_use]
     pub fn digest(&self) -> Digest {
         let (newest, older) = self.rows();
-        KeyLeaf::of(newest, older.iter().map(row)).digest()
+        KeyLeaf::of(newest, older).digest()
     }
 
     /// The key's leaf, where `older` are its versions before the newest, as
@@ -135,21 +179,18 @@ impl<'a> History<'a> {
 
     /// The newest version with what it wrote, and those before it. A key
     /// without any was never written: as if it was removed at the start.
-    pub(in crate::state) fn rows(&self) -> (Row<'_>, &[Entry]) {
+    pub(in crate::state) fn rows(&self) -> (Row<'_>, Before<'_>) {
         self.until(self.newest()).unwrap_or_default()
     }
 
     /// The newest version at or before `at` with what it wrote, and those
     /// before it, if there is one.
-    pub(in crate::state) fn until(&self, at: Version) -> Option<(Row<'_>, &[Entry])> {
+    pub(in crate::state) fn until(&self, at: Version) -> Option<(Row<'_>, Before<'_>)> {
         match &self.0 {
-            Held::Lone(version, value) => {
-                (*version <= at).then_some(((*version, Some(value)), &[]))
-            }
-            Held::Whole(versions) => {
-                let (newest, older) = versions.until(at).split_last()?;
-                Some((row(newest), older))
-            }
+            Held::Lone(version, value) => (*version <= at)
+                .then_some(((*version, Some(Cow::Borrowed(*value))), Before::default())),
+            Held::Whole(versions) => versions.until(at).split_last(),
+            Held::Stored(stored) => stored.versions().until(at).split_last(),
         }
     }
 
@@ -159,6 +200,7 @@ impl<'a> History<'a> {
         match self.0 {
             Held::Lone(version, value) => Cow::Owned(Versions::once(version, value)),
             Held::Whole(versions) => versions,
+            Held::Stored(stored) => Cow::Owned(stored.into_versions()),
         }
     }
 
@@ -184,6 +226,12 @@ impl<'a> From<&'a Versions> for History<'a> {
     }
 }
 
+impl From<Stored> for History<'_> {
+    fn from(stored: Stored) -> Self {
+        Self(Held::Stored(Box::new(stored)))
+    }
+}
+
 impl From<Versions> for History<'_> {
     fn from(versions: Versions) -> Self {
         Self(Held::Whole(Cow::Owned(versions)))
@@ -196,7 +244,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::History;
+    use super::{History, Stored};
     use crate::state::Versions;
     use crate::version::Version;
 
@@ -223,8 +271,56 @@ mod tests {
             prop_assert_eq!(bare, encoded);
             let owned = History::from(versions.clone()).into_value(at).map(Cow::into_owned);
             prop_assert_eq!(lone.clone().into_value(at), whole.clone().into_value(at));
-            prop_assert_eq!(owned.as_deref(), lone.at(at));
+            prop_assert_eq!(owned, lone.at(at).map(Cow::into_owned));
+            prop_assert_eq!(lone.value(), whole.value());
             prop_assert_eq!(lone.into_versions(), whole.into_versions());
+        }
+    }
+
+    /// What a history says of itself at `at`.
+    type Said = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Versions>, bool);
+
+    fn said(history: &History<'_>, at: Version) -> Said {
+        (
+            history.at(at).map(Cow::into_owned),
+            history.clone().into_value(at).map(Cow::into_owned),
+            history.as_of(at).map(History::into_owned),
+            history.wrote_at(at),
+        )
+    }
+
+    proptest! {
+        /// Versions as a disk holds them read as they do in memory.
+        #[test]
+        fn stored_versions_read_as_they_are(
+            writes in proptest::collection::vec((1_u64..3, proptest::option::of(0_u8..9)), 1..20),
+        ) {
+            let mut versions = Versions::default();
+            let mut newest = 0_u64;
+            for (later, byte) in writes {
+                newest = newest.saturating_add(later);
+                let value = byte.map(|byte| [vec![7; 90], vec![byte]].concat().into());
+                versions.write(Version::new(newest), value);
+            }
+            let whole = History::from(&versions);
+            let mut encoded = Vec::new();
+            whole.encode(&mut encoded).unwrap();
+            let read = |last| Stored::new(encoded.clone(), Version::new(last));
+            prop_assert!(read(newest.saturating_sub(1)).is_err(), "newer than the state");
+            let stored = History::from(read(newest).unwrap());
+            for at in (0..=newest).map(Version::new) {
+                prop_assert_eq!(said(&stored, at), said(&whole, at));
+            }
+            prop_assert_eq!(stored.value(), whole.value());
+            prop_assert_eq!(stored.newest(), whole.newest());
+            prop_assert_eq!(stored.count(), whole.count());
+            prop_assert_eq!(stored.footprint(b"key"), whole.footprint(b"key"));
+            prop_assert_eq!(stored.digest(), whole.digest());
+            let mut again = Vec::new();
+            stored.encode(&mut again).unwrap();
+            prop_assert_eq!(&again, &encoded);
+            let longer = [encoded.as_slice(), &[0]].concat();
+            prop_assert!(Stored::new(longer, Version::new(newest)).is_err());
         }
     }
 
