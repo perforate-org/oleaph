@@ -197,26 +197,42 @@ fn subscribed(addr: &str, channel: &str) -> std::net::TcpStream {
     stream
 }
 
-#[test]
-fn a_message_published_at_one_node_reaches_listeners_at_the_others() {
-    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
-    let keys: Vec<String> = dirs.iter().map(|dir| key_of(dir.path())).collect();
-    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
-    let peer = |i: usize| format!("{}=127.0.0.1:{},{}", i + 1, ports[i], keys[i]);
-    let start = |i: usize, founds: bool| {
-        let (id, listen) = ((i + 1).to_string(), format!("127.0.0.1:{}", ports[i]));
-        let others: Vec<String> = (0..3).filter(|j| *j != i).map(peer).collect();
-        let mut args = vec!["--id", &id, "--listen", &listen, "--redis", "127.0.0.1:0"];
+/// Nodes that start with `options`, of which the first founds the cluster and
+/// the others follow it, each in one of `dirs`.
+pub(super) fn cluster<const N: usize>(
+    dirs: &[tempfile::TempDir; N],
+    options: &[&str],
+) -> [Console; N] {
+    let mut ids = 1_u64..;
+    let nodes = dirs.each_ref().map(|dir| {
+        let listen = format!("127.0.0.1:{}", free_port());
+        (ids.next().unwrap(), listen, key_of(dir.path()), dir)
+    });
+    let start = |(id, listen, _, dir): &(u64, String, String, &tempfile::TempDir)| {
+        let others = nodes.iter().filter(|(other, ..)| other != id);
+        let others: Vec<_> = others
+            .map(|(node, place, key, _)| format!("{node}={place},{key}"))
+            .collect();
+        let id = id.to_string();
+        let mut args = vec!["--id", &id, "--listen", listen];
+        args.extend(options);
         for other in &others {
             args.extend(["--peer", other.as_str()]);
         }
-        if founds {
+        if id == "1" {
             args.push("--found");
         }
-        Console::start(&args, dirs[i].path())
+        Console::start(&args, dir.path())
     };
-    let (second, third) = (start(1, false), start(2, false));
-    let mut first = start(0, true);
+    // The founder starts last: it finds the others there.
+    let mut started: Vec<_> = nodes.iter().rev().map(start).collect();
+    std::array::from_fn(|_| started.pop().unwrap())
+}
+
+#[test]
+fn a_message_published_at_one_node_reaches_listeners_at_the_others() {
+    let dirs = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let [mut first, second, third] = cluster(&dirs, &["--redis", "127.0.0.1:0"]);
     let addrs: Vec<String> = [&first, &second, &third].map(serving).into();
     // The two that joined follow the first: neither leads a shard.
     let mut listener = subscribed(&addrs[2], "news");

@@ -23,9 +23,10 @@ impl View {
         Self { query, reads }
     }
 
-    /// What a statement says after `AS` that makes it, if it was made by one.
+    /// What a statement says after `AS` that makes it, if it was made by one:
+    /// after a space, as `PostgreSQL` has it.
     pub(crate) fn definition(&self) -> Option<String> {
-        self.query.as_ref().map(|query| format!("{query};"))
+        self.query.as_ref().map(|query| format!(" {query};"))
     }
 
     /// Its row of `pg_rewrite`, where it is known by `id`: `PostgreSQL` has a

@@ -4,12 +4,13 @@ use oleaph_gql::{Need, Sheet, Value};
 
 use super::system::views;
 use crate::cell::{Cell as _, NO, YES};
-use crate::roles::Roles;
+use crate::home::Home;
+use crate::schema::Schema;
 use crate::schema::column::Column;
 use crate::schema::constraint::Constraint;
 use crate::schema::privilege::{Part, Privilege};
 use crate::schema::relation::{Relation, Shape};
-use crate::schema::{Home, Schema};
+use crate::schema::roles::Roles;
 use crate::session::Session;
 
 /// The rows of `view`, if anything is known of it.
