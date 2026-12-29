@@ -27,6 +27,7 @@ mod tell;
 
 pub use home::Searched;
 pub use kind::modifier;
+pub use said::granted::granted;
 pub use scalar::Scalar;
 pub use schema::roles::Standing;
 pub use session::SETTINGS;
