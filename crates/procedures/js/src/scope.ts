@@ -4,21 +4,13 @@
  */
 
 import { type KeyType, t, TypedMap, type ValueType } from "@oleaph/data";
+import { SCOPE, Standard, Step } from "@oleaph/data/wire";
 import { TypedCell } from "./cell.ts";
 import { TypedJournal, type JournalOptions } from "./journal.ts";
 import { Limit, type Rate } from "./limit.ts";
 import { TypedQueue } from "./queue.ts";
 import { TypedSet } from "./set.ts";
 import { Volume } from "./volume.ts";
-
-/** The first byte of every scope, which no text has. */
-const SCOPE = 0xfe;
-
-/** What a step of a path is. */
-const Step = { name: 1, text: 2, integer: 3, bytes: 4, kind: 5 } as const;
-
-/** What a structure is, of those the SDK has: the byte its keys follow. */
-export const Standard = { map: 0x10, set: 0x11, cell: 0x12, volume: 0x13, journal: 0x14, queue: 0x15, limit: 0x16 } as const;
 
 /** What a scope may be split by: text, integers and bytes. */
 export type ScopeKey = string | number | bigint | Uint8Array;

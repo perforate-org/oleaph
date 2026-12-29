@@ -394,8 +394,8 @@ impl<S: Shards + Send + 'static> Keyspace for Area<S> {
 
     async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {
         self.on(&[], |view, now| {
-            let (reply, batch, _asked, stopped) = call
-                .run(now, view, &Kept::new(None, Allowance::DEFAULT))
+            let (reply, batch, _asked, stopped) = Kept::new(None, Allowance::DEFAULT)
+                .run(&call, now, view)
                 .map_err(|unread| Error::Failed(unread.to_string()))?
                 .map_err(Error::Refused)?
                 .into_parts();
