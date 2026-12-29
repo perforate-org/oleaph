@@ -251,16 +251,22 @@ fn what_calls_reply_counts_as_burned_at_their_height() {
 #[test]
 fn no_controller_installs_a_version_whose_body_no_member_was_sent() {
     let mut ledger = installed();
+    let nowhere = Editions::new(Digest::component(b"nowhere"));
     let version = Command::Install(Install::Versions(Lineup::new(
         Revision::new(1),
-        BTreeMap::from([(
-            shop(),
-            Listed::Recorded(Editions::new(Digest::component(b"nowhere"))),
-        )]),
+        BTreeMap::from([(shop(), Listed::Recorded(nowhere.clone()))]),
     )));
-    let ended = settled(&mut ledger, 1, vec![version]);
+    let setup = Command::Install(Install::Setup {
+        revision: Revision::new(1),
+        app: shop(),
+        editions: nowhere,
+    });
+    let ended = settled(&mut ledger, 1, vec![version, setup]);
     assert!(
-        matches!(ended.as_slice(), [Settled::Disallowed(_)]),
+        matches!(
+            ended.as_slice(),
+            [Settled::Disallowed(_), Settled::Disallowed(_)]
+        ),
         "{ended:?}"
     );
 }
@@ -277,6 +283,13 @@ fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
         burned.holds_back(&Command::Call(burning(0))),
         "ten MiB fill it"
     );
+    let app = Command::Install(Install::App {
+        app: shop(),
+        body: Vec::new(),
+    });
+    assert!(burned.holds_back(&app), "a setup is a call");
+    let removal = Command::Install(Install::Removal(shop()));
+    assert!(!burned.holds_back(&removal));
 }
 
 /// The call that the client of `seed` signed a request of `method` for, to

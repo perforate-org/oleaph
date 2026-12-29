@@ -8,7 +8,7 @@
 //!                         their digests
 //! ```
 //!
-//! until nothing needs it any more, which `disuse.rs` tells.
+//! until nothing needs it any more, which [`disuse`] tells.
 //!
 //! A body lies here in the parts its [`Manifest`] names, so what apps have
 //! in common, such as the engine of their language, is kept once. Whoever
@@ -29,6 +29,8 @@ use oleaph_storage::{
     AppName, Backed, Debut, Digest, End, Install, KvStateOn, Lacked, Language, Manifest, Medium,
     Packed, Sizes, Unadmitted, Unmade, WriteBatch,
 };
+
+pub(crate) mod disuse;
 
 use super::Installing;
 use super::history::Act;
@@ -472,7 +474,7 @@ pub(crate) fn record(txn: &mut impl Transaction, manifest: &Manifest) -> Result<
 
 /// Deletes the bodies `gone`, and each part of theirs unless a body left is
 /// of it or a part left is packed over it.
-pub(super) fn delete(txn: &mut impl Transaction, gone: &BTreeSet<Digest>) -> Result<()> {
+fn delete(txn: &mut impl Transaction, gone: &BTreeSet<Digest>) -> Result<()> {
     let mut needed = BTreeSet::new();
     let mut parts = Vec::new();
     for (_, record) in txn.range(Bound::Included(MODULES), Bound::Excluded(MODULES_END))? {

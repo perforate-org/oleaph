@@ -5,7 +5,7 @@ use proptest::prelude::*;
 use super::{
     AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant,
     Grants, Heap, Install, Limits, Lineup, Listed, Manifest, Packed, ReadFuel, Revision,
-    Searchable, Sizes, Writers, is_label,
+    Searchable, Sizes, Start, Writers, is_label,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -114,6 +114,13 @@ fn installs() -> impl Strategy<Value = Install> {
             .prop_map(|(changes, apps)| {
                 Install::Versions(Lineup::new(Revision::new(changes), apps))
             }),
+        (any::<u64>(), names(), any::<[u8; 20]>(), any::<u64>()).prop_map(
+            |(changes, app, digest, number)| Install::Setup {
+                revision: Revision::new(changes),
+                app,
+                editions: Editions::new(Digest::new(digest)).at(Start::Starting(number)),
+            }
+        ),
         (names(), prop::collection::vec(any::<u8>(), 0..32))
             .prop_map(|(app, body)| Install::Trial { app, body }),
         (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Switch {
