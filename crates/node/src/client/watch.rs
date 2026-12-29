@@ -143,7 +143,14 @@ fn failure(fault: &Fault, now: Deadline) -> String {
 
 /// How long before `now` `then` was, in the largest unit it fills.
 fn ago(then: Deadline, now: Deadline) -> String {
-    let passed = now.millis().saturating_sub(then.millis());
+    rounded(Duration::from_millis(
+        now.millis().saturating_sub(then.millis()),
+    ))
+}
+
+/// `long`, in the largest unit it fills.
+pub(crate) fn rounded(long: Duration) -> String {
+    let passed = long.as_millis();
     let units = [(86_400_000, "d"), (3_600_000, "h"), (60_000, "min")];
     let filled = units.into_iter().find(|(unit, _)| passed >= *unit);
     let (unit, name) = filled.unwrap_or((1000, "s"));
