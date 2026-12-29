@@ -290,6 +290,7 @@ fn a_status_tells_who_leads_and_how_far_each_member_holds_the_log() {
     assert_eq!(leader.last().index(), index);
     assert_eq!(leader.applied(), index);
     assert_eq!(leader.snapshotted(), Index::ZERO);
+    assert_eq!(leader.shed(), index, "every disk holds what it applied");
     assert_eq!(leader.voters().len(), 3);
     assert_eq!(
         leader.everyone(),
@@ -306,6 +307,7 @@ fn a_status_tells_who_leads_and_how_far_each_member_holds_the_log() {
     let follower = paced.handle(2).status().unwrap();
     assert_eq!(follower.leader(), Some(node(1)), "n2 follows n1");
     assert_eq!(follower.applied(), index, "and applied the command");
+    assert_eq!(follower.shed(), index, "which n1 told it every disk holds");
     assert_eq!(follower.matched(node(3)), None);
     let (stopped, _) = paced.nodes.remove(&node(3)).unwrap();
     let handle = stopped.handle();

@@ -246,10 +246,20 @@ impl Base {
     }
 }
 
-/// The log in memory: where a snapshot ends and the last change of
-/// members among its entries, as [`Base`] says, and the entries after it.
+/// The log in memory: where it starts and the last change of members
+/// before that, as the [`Base`] of a snapshot that ends there would say,
+/// and the entries after it.
+///
+/// It starts where its snapshot ends, or later: what every member's disk
+/// holds nobody asks for again, so it goes from memory ([`Log::shed`])
+/// while the disk keeps it until the next snapshot. One that joins later
+/// gets a snapshot, as if this one ended where the log starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Log {
+    /// Where its snapshot ends.
+    snapshotted: Index,
+    /// How much of it every member's disk is known to hold.
+    everywhere: Index,
     start: Position,
     change: Option<(Index, Members)>,
     entries: Vec<Entry>,
@@ -363,6 +373,8 @@ impl Log {
     pub(crate) fn new(base: Base, entries: Vec<Entry>) -> Self {
         let (start, change) = base.into_parts();
         Self {
+            snapshotted: start.index(),
+            everywhere: Index::ZERO,
             start,
             change,
             dropped: Dropped::of(&entries),
@@ -370,23 +382,28 @@ impl Log {
         }
     }
 
-    /// Whether one of its entries after the snapshot drops the write `id`
-    /// on the fast path.
+    /// Whether one of its entries in memory drops the write `id` on the
+    /// fast path.
     pub(crate) fn drops(&self, id: FastId) -> bool {
         self.dropped.holds(id)
     }
 
-    /// Its snapshot's base.
+    /// The base of a snapshot that ends where it starts.
     pub(crate) fn snapshot(&self) -> Base {
         Base::new(self.start, self.change.clone())
     }
 
     /// The index its snapshot ends at: 0 for none.
+    pub(crate) const fn snapshotted(&self) -> Index {
+        self.snapshotted
+    }
+
+    /// The index before its first entry in memory.
     pub(crate) const fn start(&self) -> Index {
         self.start.index()
     }
 
-    /// The entries after its snapshot.
+    /// The entries in memory.
     #[cfg(test)]
     pub(crate) fn tail(&self) -> &[Entry] {
         &self.entries
@@ -406,16 +423,15 @@ impl Log {
         Position::new(self.last_index(), term)
     }
 
-    /// The entry at `index`, unless the snapshot holds it.
+    /// The entry at `index`, unless it starts after it.
     pub(crate) fn get(&self, index: Index) -> Option<&Entry> {
         let after = index.get().checked_sub(self.start().get())?;
         let at = usize::try_from(after.checked_sub(1)?).ok()?;
         self.entries.get(at)
     }
 
-    /// The term of the entry at `index`: the snapshot's last term at its
-    /// end (term 0 at index 0 with no snapshot), `None` inside it or past
-    /// the end.
+    /// The term of the entry at `index`, or of the last before its first
+    /// (term 0 at index 0), `None` before that or past the end.
     pub(crate) fn term_at(&self, index: Index) -> Option<Term> {
         if index == self.start() {
             Some(self.start.term())
@@ -429,14 +445,14 @@ impl Log {
         self.term_at(index).map(|term| Position::new(index, term))
     }
 
-    /// Whether the log holds an entry at `position`: inside the snapshot,
-    /// whose entries are committed, it holds any that the leader of a
+    /// Whether the log holds an entry at `position`: before its start,
+    /// where the entries are committed, it holds any that the leader of a
     /// later term sends.
     pub(crate) fn holds(&self, position: Position) -> bool {
         position.index() < self.start() || self.term_at(position.index()) == Some(position.term())
     }
 
-    /// The entries after the first `after`, and after the snapshot.
+    /// The entries after the first `after`, of those in memory.
     pub(crate) fn after(&self, after: Index) -> &[Entry] {
         self.entries
             .get(after.since(self.start())..)
@@ -527,14 +543,50 @@ impl Log {
         }
     }
 
-    /// Puts a snapshot in place of the entries up to `upto`, which it
-    /// holds after its base. Returns the new base and the entries after
-    /// it, or `None` if `upto` is not past the base or past the end.
+    /// Puts a snapshot in place of the entries up to `upto`. Returns its
+    /// base and the entries after it, or `None` if a snapshot holds as much
+    /// already, it no longer has the entries after `upto` in memory, or
+    /// `upto` is past the end.
     pub(crate) fn compact(&mut self, upto: Index) -> Option<(Base, Vec<Entry>)> {
-        let start = self.start();
-        if upto <= start {
+        if upto <= self.snapshotted {
             return None;
         }
+        self.start_after(upto)?;
+        self.snapshotted = upto;
+        Some((self.snapshot(), self.entries.clone()))
+    }
+
+    /// Learns that every member's disk holds it up to `upto`.
+    pub(crate) fn spread(&mut self, upto: Index) {
+        self.everywhere = self.everywhere.max(upto);
+    }
+
+    /// How much of it every member's disk is known to hold.
+    pub(crate) const fn everywhere(&self) -> Index {
+        self.everywhere
+    }
+
+    /// Lets the entries up to `upto` go from memory, but none that a disk
+    /// may lack, and none that changed the members so that `node` left:
+    /// it needs those as it comes back. It waits until they are half of
+    /// those it has, so that each entry after them moves once at most for
+    /// each that goes.
+    pub(crate) fn shed(&mut self, upto: Index, node: oleaph_consensus::NodeId) {
+        let upto = upto.min(self.everywhere);
+        let count = upto.since(self.start());
+        let left = self.entries.len().saturating_sub(count);
+        if count == 0 || count < left || self.absences(node, upto).gone().is_some() {
+            return;
+        }
+        if self.start_after(upto).is_some() {
+            self.entries.shrink_to(left.saturating_mul(2));
+        }
+    }
+
+    /// Drops the entries up to `upto` from memory: `None`, and it drops
+    /// nothing, if it starts after it or ends before.
+    fn start_after(&mut self, upto: Index) -> Option<()> {
+        let start = self.start();
         let last = self.position(upto)?;
         let change = self
             .last_change(upto)
@@ -543,14 +595,12 @@ impl Log {
         self.dropped.remove(&gone);
         self.start = last;
         self.change = change;
-        Some((self.snapshot(), self.entries.clone()))
+        Some(())
     }
 
     /// Puts the snapshot `base` in place of the whole log.
     pub(crate) fn reset(&mut self, base: Base) {
-        self.entries.clear();
-        self.dropped = Dropped::default();
-        (self.start, self.change) = base.into_parts();
+        *self = Self::new(base, Vec::new());
     }
 }
 
@@ -743,6 +793,7 @@ mod tests {
         Push(Entry),
         Merge(u64, Vec<Entry>),
         Compact(u64),
+        Shed(u64),
         Reset,
     }
 
@@ -763,6 +814,7 @@ mod tests {
             2 => (0..12_u64, proptest::collection::vec(any_entry(), 0..5))
                 .prop_map(|(prev, entries)| Change::Merge(prev, entries)),
             1 => (0..12_u64).prop_map(Change::Compact),
+            1 => (0..12_u64).prop_map(Change::Shed),
             1 => Just(Change::Reset),
         ]
     }
@@ -780,6 +832,10 @@ mod tests {
                     Change::Push(entry) => drop(held.push(entry)),
                     Change::Merge(prev, entries) => drop(held.merge(Index::new(prev), &entries)),
                     Change::Compact(upto) => drop(held.compact(Index::new(upto))),
+                    Change::Shed(upto) => {
+                        held.spread(Index::new(upto));
+                        held.shed(Index::new(upto), oleaph_consensus::NodeId::new(1));
+                    }
                     Change::Reset => held.reset(held.snapshot()),
                 }
                 let entries = held.after(held.start());
@@ -804,6 +860,56 @@ mod tests {
             late.given_up().clone().into_iter().collect::<Vec<_>>(),
             [1, 2]
         );
+    }
+
+    #[test]
+    fn a_log_lets_go_of_what_every_disk_holds() {
+        let one = oleaph_consensus::NodeId::new(1);
+        let entries = [1, 2, 3, 4, 5].map(|value| entry(1, value));
+        let mut held = log(&entries);
+        held.shed(Index::new(5), one);
+        assert_eq!(held.tail(), entries, "no other disk is known to hold any");
+        held.spread(Index::new(4));
+        held.spread(Index::new(3));
+        assert_eq!(held.everywhere(), Index::new(4), "it goes no way back");
+        held.shed(Index::new(2), one);
+        assert_eq!(held.tail(), entries, "fewer than stay");
+        held.shed(Index::new(3), one);
+        assert_eq!(held.tail(), [entry(1, 4), entry(1, 5)], "no more than told");
+        held.shed(Index::new(5), one);
+        assert_eq!(held.tail(), [entry(1, 5)], "nor than every disk holds");
+        assert_eq!(held.start(), Index::new(4));
+        assert_eq!(held.snapshotted(), Index::ZERO, "which is no snapshot");
+        assert_eq!(held.compact(Index::new(3)), None, "a gap would follow");
+        assert_eq!(held.compact(Index::new(6)), None, "past the end");
+        assert_eq!(held.snapshotted(), Index::ZERO, "nor did it take one");
+        let (base, tail) = held.compact(Index::new(4)).unwrap();
+        assert_eq!(base.last(), Position::new(Index::new(4), Term::new(1)));
+        assert_eq!(tail, [entry(1, 5)]);
+        assert_eq!(held.snapshotted(), Index::new(4));
+        assert_eq!(held.compact(Index::new(4)), None, "it has one there");
+    }
+
+    #[test]
+    fn a_log_gives_back_the_room_of_what_it_lets_go() {
+        let entries = vec![entry(1, 1); 1000];
+        let mut held = log(&entries);
+        held.spread(Index::new(990));
+        held.shed(Index::new(990), oleaph_consensus::NodeId::new(1));
+        assert_eq!(held.tail().len(), 10);
+        assert!(held.entries.capacity() < 100, "{}", held.entries.capacity());
+        assert!(held.entries.capacity() >= 20, "with room for as many more");
+    }
+
+    #[test]
+    fn a_log_keeps_what_left_its_replica_out() {
+        let (gone, stays) = (2, 1);
+        let mut held = log(&[change(1, gone), change(1, stays), entry(1, 3)]);
+        held.spread(Index::new(3));
+        held.shed(Index::new(3), oleaph_consensus::NodeId::new(gone));
+        assert_eq!(held.tail().len(), 3, "it needs that as it comes back");
+        held.shed(Index::new(3), oleaph_consensus::NodeId::new(stays));
+        assert_eq!(held.tail(), [], "the others do not");
     }
 
     #[test]
