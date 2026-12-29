@@ -82,7 +82,7 @@ impl Leaving {
     pub fn homes(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
         let home = self.stays_home().then(|| self.home.clone());
         home.into_iter()
-            .chain(self.sent.iter().map(Call::awaited_at))
+            .chain(self.sent.iter().map(|sent| Call::handling(sent).home()))
     }
 
     /// What of it a shard that holds `held` keeps.
@@ -95,7 +95,7 @@ impl Leaving {
         };
         let sent = self.sent.iter().cloned();
         here.sent = sent
-            .filter(|sent| held.contains(&Call::awaited_at(sent)))
+            .filter(|sent| held.contains(&Call::handling(sent).home()))
             .collect();
         here
     }
@@ -124,7 +124,7 @@ impl Leaving {
     /// handler's first key.
     pub(super) fn into_parts(self) -> (Option<Once>, Vec<Published>, Vec<Homed>) {
         let sent = self.sent.into_iter();
-        let sent = sent.map(|sent| (Call::awaited_at(&sent), sent));
+        let sent = sent.map(|sent| (Call::handling(&sent).home(), sent));
         (self.ran, self.published, sent.collect())
     }
 
@@ -178,7 +178,7 @@ impl Leaving {
 pub(crate) fn stays(app: &AppName, asked: &Asked, keys: Option<&Spans>) -> bool {
     let holds = |key: Vec<u8>| keys.is_none_or(|keys| keys.contains(&key));
     let mut sent = asked.outcalls().iter();
-    sent.all(|outcall| holds(Call::awaited_at(&Sent::new(app.clone(), outcall.clone()))))
+    sent.all(|outcall| holds(Call::handling(&Sent::new(app.clone(), outcall.clone())).home()))
 }
 
 /// Appends `count u32`.

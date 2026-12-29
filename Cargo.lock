@@ -3651,6 +3651,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-logs"
+version = "0.0.1"
+dependencies = [
+ "crc32c",
+ "oleaph-codec",
+ "parking_lot",
+ "proptest",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "zstd",
+]
+
+[[package]]
 name = "oleaph-lua"
 version = "0.0.1"
 dependencies = [
@@ -3792,6 +3806,7 @@ dependencies = [
  "oleaph-keeper",
  "oleaph-lenticel",
  "oleaph-link",
+ "oleaph-logs",
  "oleaph-lua",
  "oleaph-mcp",
  "oleaph-meta",
@@ -4181,6 +4196,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-hands",
  "oleaph-itf",
+ "oleaph-logs",
  "oleaph-metrics",
  "oleaph-pages",
  "oleaph-tree",

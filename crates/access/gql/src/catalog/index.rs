@@ -14,6 +14,7 @@
 //! rules, and checks that an index is trusted only while it is whole.
 
 pub(crate) mod entry;
+pub(crate) mod fence;
 mod id;
 pub(crate) mod readable;
 
@@ -24,6 +25,7 @@ use oleaph_graph::{GlobalVertexId, Vgp};
 use std::collections::{BTreeMap, BTreeSet};
 
 use self::entry::{Layout, Place, Seen, Stretch, Unordered, Upkeep};
+use self::fence::Fences;
 pub use self::id::IndexId;
 use self::readable::Readable;
 use super::by::By;
@@ -67,6 +69,9 @@ pub(crate) enum Sought {
     /// What has one value under each of its properties: how long it takes to
     /// look through more would tell how many there are of what is hidden.
     One,
+    /// Whatever it has in order: it has nothing but what is seen, for it is made
+    /// of the parts of others where that lies ([`fence`]).
+    Seen,
 }
 
 /// Whom an index is for.
@@ -226,6 +231,21 @@ pub struct Index {
 }
 
 impl Index {
+    /// One of the vertices with `label` that only someone has who sees some of
+    /// them, `by` some properties, which is there `since` a mark.
+    fn fenced((label, by): (NodeLabel, By), since: Mark) -> Self {
+        Self {
+            name: Name::numbered(0),
+            of: label.into(),
+            by,
+            finds: Sharing::Many.into(),
+            sought: Sought::Seen,
+            purpose: Purpose::Referring,
+            phase: Phase::Ready,
+            since,
+        }
+    }
+
     /// What it is called.
     #[must_use]
     pub const fn name(&self) -> &Name {
@@ -359,7 +379,7 @@ impl Index {
     /// may be hidden from whoever looks into it.
     pub(crate) fn secret(&self) -> Option<NodeLabel> {
         match self.carriers() {
-            Carriers::Nodes(label) if self.sought == Sought::One => Some(label),
+            Carriers::Nodes(label) if self.sought != Sought::Any => Some(label),
             Carriers::Nodes(_) | Carriers::Edges(_) | Carriers::EdgesAt(..) => None,
         }
     }
@@ -367,10 +387,11 @@ impl Index {
     /// The number of what it can be used for.
     const fn use_tag(&self) -> u8 {
         match (self.finds, self.sought) {
-            (Finds::Values(Sharing::Many), _) => 0,
+            (Finds::Values(Sharing::Many), Sought::Any | Sought::One) => 0,
             (Finds::Values(Sharing::One), Sought::Any) => 1,
             (Finds::Values(Sharing::One), Sought::One) => 2,
             (Finds::Words, _) => 3,
+            (Finds::Values(_), Sought::Seen) => 4,
         }
     }
 
@@ -381,6 +402,7 @@ impl Index {
             1 => Some((Finds::Values(Sharing::One), Sought::Any)),
             2 => Some((Finds::Values(Sharing::One), Sought::One)),
             3 => Some((Finds::Words, Sought::Any)),
+            4 => Some((Finds::Values(Sharing::Many), Sought::Seen)),
             _ => None,
         }
     }
@@ -559,16 +581,37 @@ impl Indexes {
     /// Whether one of them is not there for all that it was made for.
     pub(super) fn hide(&self) -> bool {
         let mut held = self.held.values();
-        held.any(|index| index.sought == Sought::One)
+        held.any(|index| index.sought != Sought::Any)
     }
 
-    /// The index among whose entries all of `stretch` lies.
-    pub(crate) fn of(&self, stretch: &Stretch) -> Option<&Index> {
-        let is_in = |(id, index): &(IndexId, &Index)| {
-            let mut whole = index.stretches(*id).into_iter();
-            whole.any(|(_, whole)| whole.and(stretch.clone()) == *stretch)
-        };
-        self.iter().find(is_in).map(|(_, index)| index)
+    /// These, which whoever sees what is `visible` has of `whole`, with those that
+    /// only they have, of the vertices of which they see only some; and of what
+    /// each of these is made.
+    pub(super) fn fenced(mut self, whole: &Self, visible: &Visible) -> (Self, Fences) {
+        let mut fences = Fences::new();
+        let labels = visible.node_labels();
+        let some = labels.filter(|label| !visible.always_has_nodes(*label));
+        let made = some.flat_map(|label| {
+            let indexes: Vec<_> = whole.readable(label.into()).collect();
+            fence::made(&indexes, visible, label)
+        });
+        for (index, made_of) in made {
+            // None is numbered as one that there is.
+            let id = IndexId::new(self.next);
+            let Some(next) = self.next.checked_add(1) else {
+                break;
+            };
+            self.next = next;
+            let _none = self.held.insert(id, index);
+            let _new = fences.insert(id, made_of);
+        }
+        (self, fences)
+    }
+
+    /// The index among whose entries all of `stretch` lies, and its number.
+    pub(crate) fn of(&self, stretch: &Stretch) -> Option<(IndexId, &Index)> {
+        let has = |(id, index): &(IndexId, &Index)| entry::has(*id, index.layout(), stretch);
+        self.iter().find(has)
     }
 
     /// Each index, by its number.
@@ -621,12 +664,19 @@ impl Indexes {
     }
 
     /// The indexes that tell which of `carriers` have which values, if queries
-    /// read them.
+    /// read them. One that would tell of what is hidden, by how long a look into
+    /// it takes, is none of them where another finds the same without.
     pub(crate) fn readable(&self, carriers: Carriers) -> impl Iterator<Item = Readable> {
         let of_values = self.iter().filter(|(_, index)| index.finds != Finds::Words);
         let ready =
             of_values.filter(move |(_, index)| index.phase == Phase::Ready && index.of == carriers);
-        ready.map(|(id, index)| Readable::new(id, index.clone(), self.mark))
+        let is_better = |(_, other): (IndexId, &Index), index: &Index| {
+            other.sought == Sought::Seen && other.of == index.of && other.by.leads(&index.by)
+        };
+        let best = ready.filter(move |(_, index)| {
+            index.sought != Sought::One || !self.iter().any(|other| is_better(other, index))
+        });
+        best.map(|(id, index)| Readable::new(id, index.clone(), self.mark))
     }
 
     /// The indexes of the words that vertices have under `property`, each with the
