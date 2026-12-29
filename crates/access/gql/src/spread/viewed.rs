@@ -25,6 +25,7 @@ pub(crate) use self::rules::{Held, Judge};
 use crate::catalog::Catalog;
 use crate::catalog::by::By;
 use crate::catalog::index::entry::Stretch;
+use crate::catalog::index::fence::{Fences, Made};
 use crate::catalog::index::{Carriers, Index, IndexId, Indexes};
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
@@ -56,6 +57,8 @@ pub struct View {
     /// All that the graph has, to look by them for what is seen; `None` where
     /// labels alone say what that is.
     indexes: Option<Indexes>,
+    /// Of what the indexes are made that only they have.
+    fences: Fences,
     /// The sequences whose numbers are for whoever sees it to give.
     sequences: BTreeSet<Sequence>,
 }
@@ -73,8 +76,11 @@ impl View {
     pub(crate) fn of(allowed: &Allowed, catalog: &Catalog, writable: Option<&Writable>) -> Self {
         let visible = catalog.visible(allowed);
         let has_rules = visible.each_rule().next().is_some();
+        let seen = catalog.seen(&visible, writable);
+        let (seen, fences) = seen.fenced(catalog, &visible);
         Self {
-            catalog: catalog.seen(&visible, writable),
+            catalog: seen,
+            fences,
             indexes: has_rules.then(|| catalog.indexes().clone()),
             sequences: writable.map_or_else(BTreeSet::new, |by| catalog.countable(by)),
             visible,
@@ -198,12 +204,15 @@ impl<'v> Names<'v> {
     }
 
     /// The index that each of `stretches` is of, if all are of some that is
-    /// seen.
-    fn indexes(self, stretches: &[Stretch]) -> Option<Vec<&'v Index>> {
+    /// seen, and of what it is made where the graph has none such.
+    fn indexes(self, stretches: &[Stretch]) -> Option<Vec<(&'v Index, Option<Made<'v>>)>> {
         let Self::Seen(view) = self else {
             return None;
         };
-        let indexes = stretches.iter().map(|at| view.catalog.index_at(at));
+        let indexes = stretches.iter().map(|at| {
+            let of = view.catalog.index_at(at)?;
+            Some((of.1, Made::of(&view.fences, of)))
+        });
         indexes.collect()
     }
 
@@ -938,10 +947,14 @@ impl<'v, G: Graph> Viewed<'v, G> {
 
     /// Leaves in `listing`, of a stretch of each of `indexes`, only what tells
     /// of a vertex that is seen for its label.
-    async fn sift(&self, indexes: &[&Index], listing: &mut Listing) -> Result<(), G::Error> {
+    async fn sift(
+        &self,
+        indexes: &[(&Index, Option<Made<'_>>)],
+        listing: &mut Listing,
+    ) -> Result<(), G::Error> {
         let sifted = || {
             let all = indexes.iter().zip(&listing.entries);
-            all.filter_map(|(index, entries)| Some((index, index.secret()?, entries)))
+            all.filter_map(|((index, _), entries)| Some((index, index.secret()?, entries)))
         };
         let vertices = sifted().flat_map(|(index, _, entries)| {
             let entries = entries.iter();
@@ -956,7 +969,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
             });
         };
         self.met(|met| {
-            for (index, entries) in indexes.iter().zip(&mut listing.entries) {
+            for ((index, _), entries) in indexes.iter().zip(&mut listing.entries) {
                 keep(met, index, entries);
             }
         });
@@ -1159,7 +1172,24 @@ impl<G: Graph> Graph for Viewed<'_, G> {
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, G::Error> {
         if let Some(indexes) = self.names.indexes(stretches) {
-            let mut listing = self.graph.listing(stretches).await?;
+            let parts = stretches
+                .iter()
+                .zip(&indexes)
+                .flat_map(|(stretch, (_, made))| {
+                    let own = made.is_none().then(|| stretch.clone());
+                    let made = made.iter().flat_map(|made| made.parts(stretch));
+                    own.into_iter().chain(made)
+                });
+            let told = self.graph.listing(&parts.collect::<Vec<_>>()).await?;
+            let mut entries = told.entries.into_iter();
+            let whole = indexes.iter().map(|(_, made)| match made {
+                None => entries.next().unwrap_or_default(),
+                Some(made) => made.joined(entries.by_ref()),
+            });
+            let mut listing = Listing {
+                entries: whole.collect(),
+                ..told
+            };
             self.sift(&indexes, &mut listing).await?;
             return Ok(listing);
         }
