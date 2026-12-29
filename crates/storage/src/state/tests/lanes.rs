@@ -18,7 +18,7 @@ use crate::lifetime::Lifetime;
 use crate::outcome::Outcome;
 use crate::span::SpaceId;
 use crate::state::medium::{Fielded, Gathers as _, Housing as _, Keys as _, Lanes, Memory};
-use crate::state::{KvState, KvStateOn, Noted, Notes, Versions};
+use crate::state::{Depth, KvState, KvStateOn, Noted, Notes, Versions};
 use crate::version::{HistoryLimit, Version};
 
 /// How many keys there are, one byte each.
@@ -276,7 +276,9 @@ impl Notes for Taken {
 
 /// The bytes of the keys of `state`, each with its newest value.
 fn newest_bytes(state: &KvState) -> usize {
-    let keys = state.keys.range(Unbounded, Unbounded, state.version());
+    let keys = state
+        .keys
+        .range(Unbounded, Unbounded, Depth::whole(state.version()));
     keys.map(|record| {
         let (key, history) = record.unwrap();
         let newest = history.at(history.newest());

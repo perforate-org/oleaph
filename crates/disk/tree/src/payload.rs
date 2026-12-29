@@ -71,12 +71,12 @@ pub(crate) struct Payload {
 }
 
 impl Payload {
-    /// All of its length.
     /// The first of its overflow pages, if it has any.
     pub(crate) const fn first_overflow(&self) -> Option<PageId> {
         self.overflow
     }
 
+    /// All of its length.
     pub(crate) fn len(&self) -> u64 {
         u64::from(self.len)
     }
@@ -84,27 +84,68 @@ impl Payload {
     /// Stores `bytes`, writing what does not stay in the node to overflow
     /// pages.
     pub(crate) fn store(space: &mut Space, bytes: &[u8], cut: Cut) -> Result<Self, TreeError> {
-        let len = u32::try_from(bytes.len()).map_err(|_| TreeError::TooLong(bytes.len()))?;
-        let (inline, rest) = bytes.split_at(cut.inline(bytes.len()));
-        let mut ids = Vec::new();
-        for _ in rest.chunks(OVERFLOW) {
-            ids.push(space.allocate()?);
-        }
-        let nexts = ids.iter().skip(1).map(|id| id.get()).chain([0]);
-        for ((&id, next), chunk) in ids.iter().zip(nexts).zip(rest.chunks(OVERFLOW)) {
+        Self::store_over(space, bytes, (0, None), cut)
+    }
+
+    /// Stores `front` and after it the `more` bytes that the overflow pages
+    /// from `rest` on hold already. The node takes its share of them out of
+    /// `front` alone: see [`Payload::splice`].
+    ///
+    /// The page that is not full comes first, so that a front put in place
+    /// of this one takes it along, and pages do not run low as fronts
+    /// follow each other.
+    fn store_over(
+        space: &mut Space,
+        front: &[u8],
+        (more, rest): (usize, Option<PageId>),
+        cut: Cut,
+    ) -> Result<Self, TreeError> {
+        let whole = front.len().saturating_add(more);
+        let len = u32::try_from(whole).map_err(|_| TreeError::TooLong(whole))?;
+        let (inline, paged) = front.split_at(cut.inline(whole).min(front.len()));
+        let mut next = rest;
+        for chunk in paged.rchunks(OVERFLOW) {
             let chunk_len =
                 u16::try_from(chunk.len()).map_err(|_| TreeError::TooLong(chunk.len()))?;
             let mut page = vec![Kind::Overflow.tag()];
-            page.extend_from_slice(&next.to_le_bytes());
+            page.extend_from_slice(&next.map_or(0, PageId::get).to_le_bytes());
             page.extend_from_slice(&chunk_len.to_le_bytes());
             page.extend_from_slice(chunk);
+            let id = space.allocate()?;
             space.overwrite(id, &page)?;
+            next = Some(id);
         }
         Ok(Self {
             len,
             inline: inline.to_vec(),
-            overflow: ids.first().copied(),
+            overflow: next,
         })
+    }
+
+    /// It with `front` in place of the first `first` of its bytes, and the
+    /// pages that are none of its own then, for the caller to release. It
+    /// reads and writes no page past those bytes but the one they end in, or
+    /// the few the node takes its share from.
+    pub(crate) fn splice(
+        &self,
+        space: &mut Space,
+        (first, front): (usize, Vec<u8>),
+        cut: Cut,
+    ) -> Result<(Self, Vec<PageId>), TreeError> {
+        let mut chain = self.held().open();
+        chain.reach(space, first)?;
+        let mut front = front;
+        let mut taken = first.min(chain.bytes.len());
+        loop {
+            front.extend_from_slice(chain.bytes.get(taken..).unwrap_or_default());
+            taken = chain.bytes.len();
+            let more = self.byte_len().saturating_sub(taken);
+            if front.len() >= cut.inline(front.len().saturating_add(more)) {
+                let spliced = Self::store_over(space, &front, (more, chain.next), cut)?;
+                return Ok((spliced, chain.pages));
+            }
+            chain.reach(space, taken.saturating_add(1))?;
+        }
     }
 
     /// `bytes` as a node holds them when what does not stay in the node
@@ -131,6 +172,11 @@ impl Payload {
         key: &[u8],
     ) -> Result<Ordering, TreeError> {
         self.held().cmp(space, key)
+    }
+
+    /// Its bytes, to read as far as they are asked for.
+    pub(crate) fn open(&self) -> Chain {
+        self.held().open()
     }
 
     /// It as a node holds it, borrowed.
@@ -229,26 +275,20 @@ impl<'a> Held<'a> {
 
     /// All of its bytes.
     pub(crate) fn load(self, space: &(impl Source + ?Sized)) -> Result<Cow<'a, [u8]>, TreeError> {
-        let Some(first) = self.overflow else {
+        if self.overflow.is_none() {
             return Ok(Cow::Borrowed(self.inline));
-        };
-        let whole = usize::try_from(self.len).unwrap_or(usize::MAX);
-        let mut bytes = self.inline.to_vec();
-        let mut next = Some(first);
-        while let Some(id) = next {
-            let page = space.page(id)?;
-            let (chunk, after) = overflow(&page[..]).map_err(TreeError::damaged(id))?;
-            bytes.extend_from_slice(chunk);
-            next = after;
-            // A chain longer than its length allows loops: stop it.
-            if bytes.len() > whole {
-                return Err(TreeError::damaged(id)(DecodeError::Invalid));
-            }
         }
-        if bytes.len() != whole {
-            return Err(TreeError::damaged(first)(DecodeError::Truncated));
+        Ok(Cow::Owned(self.open().into_bytes(space)?))
+    }
+
+    /// Its bytes, to read as far as they are asked for.
+    pub(crate) fn open(self) -> Chain {
+        Chain {
+            len: usize::try_from(self.len).unwrap_or(usize::MAX),
+            bytes: self.inline.to_vec(),
+            pages: Vec::new(),
+            next: self.overflow,
         }
-        Ok(Cow::Owned(bytes))
     }
 
     /// How its bytes order against `key`: from the bytes in the node
@@ -269,12 +309,79 @@ impl<'a> Held<'a> {
     }
 }
 
-/// An overflow page's bytes and the page after it.
+/// The bytes of a key or value, read as far as they were asked for.
+#[derive(Debug, Clone)]
+pub(crate) struct Chain {
+    /// How many there are.
+    len: usize,
+    /// The first of them, which were read.
+    bytes: Vec<u8>,
+    /// The overflow pages those lay in.
+    pages: Vec<PageId>,
+    /// The page the next of them lie in, if any are left.
+    next: Option<PageId>,
+}
+
+impl Chain {
+    /// How many bytes there are.
+    pub(crate) const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The first `count` of them, or all if there are fewer, reading the
+    /// pages they lie in that were not read yet.
+    pub(crate) fn read(
+        &mut self,
+        space: &(impl Source + ?Sized),
+        count: usize,
+    ) -> Result<&[u8], TreeError> {
+        self.reach(space, count)?;
+        Ok(self.bytes.get(..count).unwrap_or(&self.bytes))
+    }
+
+    /// Reads pages until it has the first `count` bytes, or all.
+    fn reach(&mut self, space: &(impl Source + ?Sized), count: usize) -> Result<(), TreeError> {
+        while self.bytes.len() < count.min(self.len) {
+            self.step(space)?;
+        }
+        Ok(())
+    }
+
+    /// Reads one more page.
+    fn step(&mut self, space: &(impl Source + ?Sized)) -> Result<(), TreeError> {
+        let Some(id) = self.next else {
+            // No page is left, though there is more to come.
+            let last = self.pages.last().copied().unwrap_or_else(|| space.top());
+            return Err(TreeError::damaged(last)(DecodeError::Truncated));
+        };
+        let page = space.page(id)?;
+        let (chunk, after) = overflow(&page[..]).map_err(TreeError::damaged(id))?;
+        self.bytes.extend_from_slice(chunk);
+        self.pages.push(id);
+        self.next = after;
+        // They end where the pages do: a longer chain may be a loop.
+        if self.bytes.len() > self.len || (self.bytes.len() == self.len && after.is_some()) {
+            return Err(TreeError::damaged(id)(DecodeError::Invalid));
+        }
+        Ok(())
+    }
+
+    /// All of them.
+    pub(crate) fn into_bytes(
+        mut self,
+        space: &(impl Source + ?Sized),
+    ) -> Result<Vec<u8>, TreeError> {
+        self.reach(space, self.len)?;
+        Ok(self.bytes)
+    }
+}
+
 /// The overflow page after the one whose bytes `page` are, if any.
 pub(crate) fn next_overflow(page: &[u8]) -> Result<Option<PageId>, DecodeError> {
     overflow(page).map(|(_, next)| next)
 }
 
+/// An overflow page's bytes, of which there are some, and the page after it.
 fn overflow(page: &[u8]) -> Result<(&[u8], Option<PageId>), DecodeError> {
     let mut reader = Reader::new(page);
     if Kind::read(&mut reader)? != Kind::Overflow {
@@ -286,6 +393,9 @@ fn overflow(page: &[u8]) -> Result<(&[u8], Option<PageId>), DecodeError> {
         .rest()
         .get(..usize::from(len))
         .ok_or(DecodeError::Truncated)?;
+    if chunk.is_empty() {
+        return Err(DecodeError::Invalid);
+    }
     Ok((chunk, (next != 0).then_some(PageId::new(next))))
 }
 
@@ -312,9 +422,11 @@ mod proofs {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_pages::PageId;
+    use oleaph_pages::{PageId, Pages};
 
     use super::{Cut, KEY_INLINE, MOST_ENTRY, OVERFLOW, Payload, VALUE_INLINE};
+    use crate::TreeError;
+    use crate::space::Space;
 
     /// The longest key and value a leaf holds take [`MOST_ENTRY`] bytes:
     /// both cut short, with links to their overflow pages.
@@ -324,5 +436,28 @@ mod tests {
         let key = Payload::spilled(&[1; KEY_INLINE + 1], Cut::Key, first);
         let value = Payload::spilled(&[2; VALUE_INLINE + OVERFLOW], Cut::Value, first);
         assert_eq!(key.encoded_len() + value.encoded_len(), MOST_ENTRY);
+    }
+
+    /// A chain with more in it than the value has may never end.
+    #[test]
+    fn a_chain_past_the_end_of_its_value_is_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = Pages::open(dir.path()).unwrap();
+        let mut space = Space::open(pages, &[], |_| Ok(Vec::new())).unwrap();
+        let bytes = vec![7; VALUE_INLINE + 2 * OVERFLOW];
+        let stored = Payload::store_over(&mut space, &bytes, (0, None), Cut::Value).unwrap();
+        assert_eq!(*stored.load(&space).unwrap(), *bytes, "as it was stored");
+        let page = u32::try_from(OVERFLOW).unwrap();
+        for (less, what) in [(1, "within a page"), (page, "with a page left")] {
+            let len = stored.len - less;
+            let short = Payload {
+                len,
+                ..stored.clone()
+            };
+            assert!(
+                matches!(short.load(&space), Err(TreeError::Damaged { .. })),
+                "it ends {what}"
+            );
+        }
     }
 }
