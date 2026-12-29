@@ -241,6 +241,19 @@ mod tests {
     }
 
     #[test]
+    fn a_permit_of_all_labels_allows_a_column_by_both_of_its_names() {
+        let recall = Recall::column(nodes("a"), [name("x"), name("y")]);
+        let before = [
+            read(Selected::AllNodes, "x"),
+            read(Selected::AllEdges, "x"),
+            read(Selected::AllNodes, "z"),
+        ];
+        let [nodes_x, edges_x, nodes_z] = before.clone();
+        let after = [nodes_x, edges_x, nodes_z, read(nodes("a"), "y")];
+        becomes(&recall, &before, &after);
+    }
+
+    #[test]
     fn a_permit_of_what_was_called_so_before_goes() {
         let recall = Recall::label(nodes("a"), name("b"));
         becomes(

@@ -289,6 +289,7 @@ fn a_column_has_all_that_it_had_by_another_name() {
              team INT CONSTRAINT in_team REFERENCES team, \
              age INT DEFAULT 18 CONSTRAINT grown CHECK (age > 17 AND team IS NOT NULL))",
             "CREATE INDEX by_age ON person (age, team)",
+            "CREATE INDEX by_double ON person ((age * 2))",
             "INSERT INTO team (name) VALUES ('red'), ('blue')",
             "INSERT INTO person VALUES (1, 1, 20), (2, 2, 30)",
             "COMMENT ON COLUMN person.age IS 'in years'",
@@ -328,6 +329,7 @@ fn a_column_has_all_that_it_had_by_another_name() {
             told(&asked, INDEXES).await,
             [
                 "CREATE INDEX by_age ON public.person USING btree (years, side)",
+                "CREATE INDEX by_double ON public.person USING btree (((years * 2)))",
                 "CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)",
                 "CREATE UNIQUE INDEX team_name_key ON public.team USING btree (name)",
                 "CREATE UNIQUE INDEX team_pkey ON public.team USING btree (no)",
@@ -647,6 +649,29 @@ fn a_table_is_emptied_with_what_needs_its_rows() {
             .await;
         again.commit().await;
         assert_eq!(asked.sql("SELECT id FROM apart").await.len(), 2);
+    });
+}
+
+#[test]
+fn what_has_a_label_besides_that_is_emptied_is_still_needed() {
+    over(772, async |cluster| {
+        let asked = Asked(cluster);
+        for statement in [
+            "CREATE TABLE apart (id INT PRIMARY KEY)",
+            "CREATE TABLE worker (no INT PRIMARY KEY)",
+            "CREATE TABLE tool (id INT PRIMARY KEY, held INT REFERENCES worker)",
+        ] {
+            asked.does(statement).await;
+        }
+        asked
+            .writes("INSERT (:apart&worker {id: 1, no: 7}), (:apart {id: 2})")
+            .await;
+        asked.does("INSERT INTO tool VALUES (1, 7)").await;
+        asked.sql_fails("TRUNCATE apart", "tool_held_fkey").await;
+        assert_eq!(asked.sql("SELECT id FROM apart").await.len(), 2);
+        asked.does("DELETE FROM tool").await;
+        asked.does("TRUNCATE apart").await;
+        assert_eq!(asked.sql("SELECT no FROM worker").await.len(), 0);
     });
 }
 
