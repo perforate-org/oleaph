@@ -183,7 +183,7 @@ fn a_shard_allows_what_was_installed_last() {
     let mut reader = Reader::new(&out);
     assert_eq!(Procedures::decode(&mut reader), Ok(procedures.clone()));
     assert!(reader.finish().is_ok());
-    let call = crate::command::call::Call::procedure(
+    let call = Call::procedure(
         Digest::component(b"x"),
         b"p".to_vec(),
         Vec::new(),
