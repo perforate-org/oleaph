@@ -481,6 +481,7 @@ impl Error {
             | Reply::Fate(_)
             | Reply::Locked(_)
             | Reply::Found(..)
+            | Reply::Worded(_)
             | Reply::Judged(_)
             | Reply::Routed(_)
             | Reply::Procedures(_)
