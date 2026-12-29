@@ -562,7 +562,14 @@ fn bound<'a>(reader: &mut Reader<'a>) -> Result<Bound<&'a [u8]>, DecodeError> {
 mod tests {
     use std::ops::Bound::{Excluded, Included, Unbounded};
 
-    use super::KeyRange;
+    use super::{KeyRange, WriteBatch};
+
+    #[test]
+    fn a_change_tells_the_value_it_writes() {
+        let batch = WriteBatch::new().put("a", "apple").delete("b");
+        let values: Vec<_> = batch.ops().iter().map(|op| op.value()).collect();
+        assert_eq!(values, [Some(b"apple".as_slice()), None]);
+    }
 
     #[test]
     fn ranges_hold_their_bounds() {

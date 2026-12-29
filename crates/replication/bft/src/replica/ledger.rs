@@ -1511,8 +1511,7 @@ impl Ledger {
             Ok(command) => command,
             Err(ungrounded) => return Ok(Settled::Ungrounded(ungrounded)),
         };
-        // A part that is shown is of a space still on its way.
-        let installs = matches!(command, Command::Install(_)) && !is_shown;
+        let installs = matches!(command, Command::Install(_));
         let area = command.place().cloned();
         // The rules let no request pass that its user did not sign.
         if let Some(request) = command.call().and_then(Call::proof) {

@@ -11,7 +11,7 @@ use std::mem;
 
 use oleaph_storage::Notes as _;
 
-use super::{Brink, Ledger, Settled, StateTree, Touched};
+use super::{Brink, Ledger, Settled, Spaces, StateTree, Touched};
 use crate::checkpoint::Height;
 use crate::committee::Vouchers;
 use crate::order::Docket;
@@ -77,7 +77,7 @@ impl Rehearsing {
             commands: ledger.commands.clone(),
             directing: ledger.directing.clone(),
             touched: Touched::default(),
-            spaces: ledger.spaces.having_used(),
+            spaces: Spaces::default(),
             group: ledger.group.clone(),
             tries: ledger.tries.clone(),
             hands: ledger.hands,
