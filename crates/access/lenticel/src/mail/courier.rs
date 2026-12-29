@@ -104,6 +104,27 @@ impl Brought {
     }
 }
 
+/// Mails that one write brings to the mailbox.
+#[derive(Debug, Default)]
+struct Batch {
+    mails: Vec<(OutcallId, Brought)>,
+    letters: Vec<Letter>,
+    bytes: usize,
+}
+
+impl Batch {
+    fn add(&mut self, mail: (OutcallId, Brought), letter: Letter) {
+        self.bytes = self.bytes.saturating_add(letter.size());
+        self.mails.push(mail);
+        self.letters.push(letter);
+    }
+
+    /// Whether it is to be brought before another mail is added.
+    const fn is_full(&self) -> bool {
+        self.bytes >= MOST_BYTES || self.letters.len() == MOST_LETTERS
+    }
+}
+
 impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
     /// Carries what `outbox` holds to `mailbox`.
     #[must_use]
@@ -185,28 +206,11 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
 
     /// Brings those of `awaited` that are not in the mailbox.
     async fn bring(&mut self, awaited: &BTreeSet<OutcallId>) -> Result<bool, Error> {
+        let before = self.brought.len();
         let left = awaited.iter().filter(|id| !self.brought.contains_key(id));
-        let mut left: BTreeSet<_> = left.copied().collect();
-        let mut moved = false;
-        while !left.is_empty() {
-            let (mails, letters) = self.batch(&mut left);
-            if !letters.is_empty() {
-                self.mailbox.bring(&letters).await?;
-                self.brought.extend(mails);
-                moved = true;
-            }
-        }
-        Ok(moved)
-    }
-
-    /// The mails from the front of `left` that one write brings.
-    fn batch(&self, left: &mut BTreeSet<OutcallId>) -> (Vec<(OutcallId, Brought)>, Vec<Letter>) {
-        let mut room = MOST_BYTES;
-        let (mut mails, mut letters) = (Vec::new(), Vec::new());
-        while room != 0 && letters.len() != MOST_LETTERS {
-            let Some(id) = left.pop_first() else {
-                break;
-            };
+        let left: Vec<_> = left.copied().collect();
+        let mut batch = Batch::default();
+        for id in left {
             let Some(sent) = self.outbox.awaited(id) else {
                 continue;
             };
@@ -214,11 +218,23 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
                 continue;
             };
             let letter = Letter::new(brought.posted.id(), brought.home.clone(), mail.request());
-            room = room.saturating_sub(letter.size());
-            letters.push(letter);
-            mails.push((id, brought));
+            batch.add((id, brought), letter);
+            if batch.is_full() {
+                self.hand_in(std::mem::take(&mut batch)).await?;
+            }
         }
-        (mails, letters)
+        self.hand_in(batch).await?;
+        Ok(self.brought.len() > before)
+    }
+
+    /// Brings the mails of `batch`, if there are any.
+    async fn hand_in(&mut self, batch: Batch) -> Result<(), Error> {
+        if batch.letters.is_empty() {
+            return Ok(());
+        }
+        self.mailbox.bring(&batch.letters).await?;
+        self.brought.extend(batch.mails);
+        Ok(())
     }
 
     /// Gives up the mails that waited too long.
