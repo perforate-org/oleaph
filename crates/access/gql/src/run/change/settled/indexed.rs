@@ -114,21 +114,34 @@ impl Indexed {
         entries.map(|(_, key, _)| key.clone())
     }
 
-    /// What is to be written where the keys in doubt are `held` so.
+    /// Whether the changes are the first of a partition, where the keys in
+    /// doubt are `held` so. Nothing there tells who knows less: whoever makes
+    /// them reads the catalog of the space for [`Indexed::writes`], and has
+    /// them be made only while it stays so.
+    #[must_use]
+    pub fn opens(&self, held: &Held) -> bool {
+        let mut marks = self.marks.iter();
+        marks.any(|key| held.get(key).is_none_or(Option::is_none))
+    }
+
+    /// What is to be written where the keys in doubt are `held` so, and the
+    /// catalog of the space has the mark `newest`, if that was read.
     ///
     /// # Errors
     ///
-    /// [`Unkept::Outdated`] when someone knew of newer indexes, and
+    /// [`Unkept::Outdated`] when there are newer indexes than the changes
+    /// keep, as a mark says, or `newest` of a partition that has none, and
     /// [`Unkept::Taken`] when a value that only one may have is another's.
-    pub fn writes(self, held: &Held) -> Result<Held, Unkept> {
+    pub fn writes(self, held: &Held, newest: Option<Mark>) -> Result<Held, Unkept> {
         let holds = |key: &Vec<u8>| held.get(key).and_then(Option::as_ref);
         let mut writes = BTreeMap::new();
         for key in self.marks {
-            let mark = Mark::decode(holds(&key).map(Vec::as_slice))?;
-            if mark > self.mark {
+            let kept = holds(&key).map(|kept| Mark::decode(Some(kept)));
+            let kept = kept.transpose()?;
+            if kept.or(newest).is_none_or(|mark| mark > self.mark) {
                 return Err(Unkept::Outdated);
             }
-            if mark < self.mark {
+            if kept.is_none_or(|mark| mark < self.mark) {
                 let _none = writes.insert(key, Some(self.mark.encode()));
             }
         }
@@ -216,15 +229,27 @@ mod tests {
         let [old, mine, new] = marks();
         let writes = |mark: Option<Mark>| {
             let held = Held::from([(key.clone(), mark.map(Mark::encode))]);
-            indexed(&[], &[]).writes(&held)
+            indexed(&[], &[]).writes(&held, Some(old))
         };
         let raised = Ok(Held::from([(key.clone(), Some(mine.encode()))]));
         assert_eq!(writes(None), raised);
         assert_eq!(writes(Some(old)), raised);
         assert_eq!(writes(Some(mine)), Ok(Held::new()));
         assert_eq!(writes(Some(new)), Err(Unkept::Outdated));
+        let first = |newest| {
+            let held = Held::from([(key.clone(), None)]);
+            assert!(indexed(&[], &[]).opens(&held));
+            indexed(&[], &[]).writes(&held, newest)
+        };
+        assert_eq!(first(Some(mine)), raised, "the first, by the newest");
+        assert_eq!(first(Some(new)), Err(Unkept::Outdated), "by an older");
+        assert_eq!(first(None), Err(Unkept::Outdated), "by who knows which");
+        let marked = Held::from([(key.clone(), Some(old.encode()))]);
+        assert!(!indexed(&[], &[]).opens(&marked));
+        assert!(indexed(&[], &[]).opens(&Held::new()));
+        assert_eq!(indexed(&[], &[]).writes(&marked, None), raised);
         let garbled = Held::from([(key, Some(b"garbled".to_vec()))]);
-        let read = indexed(&[], &[]).writes(&garbled);
+        let read = indexed(&[], &[]).writes(&garbled, None);
         assert!(matches!(read, Err(Unkept::Malformed(_))), "{read:?}");
     }
 
@@ -249,13 +274,16 @@ mod tests {
         let touched: Vec<_> = indexed.touched().collect();
         assert_eq!(touched, [b"a", b"b", b"c", b"d"]);
         let all = [("a", None), ("b", None), ("c", Some("me")), ("d", Some(""))];
-        assert_eq!(indexed.writes(&held(&[("b", "me")])), Ok(written(&all)));
+        assert_eq!(
+            indexed.writes(&held(&[("b", "me")]), None),
+            Ok(written(&all))
+        );
     }
 
     #[test]
     fn a_value_of_ones_own_is_given_if_it_is_free_or_let_go() {
         let mine = [entry(One, "a", "me")];
-        let writes = |lost: &[Entry], entries| indexed(lost, &mine).writes(&held(entries));
+        let writes = |lost: &[Entry], entries| indexed(lost, &mine).writes(&held(entries), None);
         let given = Ok(written(&[("a", Some("me"))]));
         assert_eq!(writes(&[], &[]), given);
         assert_eq!(writes(&[], &[("a", "me")]), given, "it was added before");
@@ -264,7 +292,7 @@ mod tests {
         assert_eq!(writes(&yours, &[("a", "you")]), given, "you gave it up");
         // The index is being built, and has a third's already.
         assert_eq!(writes(&yours, &[("a", "third")]), Err(Unkept::Taken));
-        let gone = indexed(&yours, &[]).writes(&held(&[("a", "third")]));
+        let gone = indexed(&yours, &[]).writes(&held(&[("a", "third")]), None);
         assert_eq!(gone, Ok(Held::new()), "the third's stays");
     }
 }

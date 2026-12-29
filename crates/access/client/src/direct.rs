@@ -58,6 +58,8 @@ pub enum Next {
     Keep,
     /// Gives it this value.
     Put(Vec<u8>),
+    /// Gives it this value, and another key of its shard one of its own.
+    PutWith(Vec<u8>, KeyValue),
     /// Removes it.
     Delete,
 }
@@ -756,7 +758,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Failed`] when the vertex's partition names no slot, and as
+    /// [`Error::Failed`] when the vertex's partition is none that may be, and as
     /// [`Direct::range`].
     pub async fn read_graph<A: Ask>(
         self,
@@ -1086,7 +1088,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Failed`] when a partition names no slot, and as
+    /// [`Error::Failed`] when a partition is none that may be, and as
     /// [`Direct::write`].
     pub async fn change_graph(self, space: SpaceId, change: Change) -> Result<GraphAnswer, Error> {
         let starts = change
@@ -1095,7 +1097,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             .collect::<Result<Vec<_>, _>>()?;
         let mut pauses = pauses();
         loop {
-            let on = self.one_shard(space, starts.iter().map(<[u8; 3]>::as_slice))?;
+            let on = self.one_shard(space, starts.iter().map(<[u8; 6]>::as_slice))?;
             let error = if let Some(shard) = on {
                 let command = Command::Graph(change.clone());
                 match self.propose(shard, command, graphed).await {
@@ -1521,6 +1523,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             match next {
                 Next::Keep => return Ok(answer),
                 Next::Put(value) => draft.put(key, value),
+                Next::PutWith(value, (other, beside)) => {
+                    draft.put(key, value);
+                    draft.put(other, beside);
+                }
                 Next::Delete => draft.delete(key),
             }
             let Finished::Writes(transaction) = draft.finish() else {

@@ -1,13 +1,13 @@
 //! The graph of a shard as a call that runs there reads and changes it.
 
+use std::ops::RangeInclusive;
+
 use lara_graph::NodeLabel;
 use oleaph_graph::{
     Answer, Change, Draft, Drafted, EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead,
     Opening, Partitions, Past, Place, Roster, Touched, Vgp,
 };
-use oleaph_storage::group::{
-    Slot, Slots, holds_partition, holds_partitions, holds_reached, roster,
-};
+use oleaph_storage::group::{holds_partition, holds_partitions, holds_reached, partitions, roster};
 use oleaph_storage::{Abort, Graphing, MOST_LISTED, Spans, Unreadable, Version};
 
 /// A shard's graph as it is now, and as the changes of one call leave it:
@@ -55,18 +55,17 @@ impl<'shard> Sketch<'shard> {
     /// One of the partitions the shard holds, drawn by the version the call
     /// runs at: every replica draws the same.
     fn drawn(&self) -> Option<Vgp> {
-        let drawn = Slot::of(&self.at.get().to_le_bytes());
-        let slots = || self.keys.iter().filter_map(|span| Slots::of(&span));
-        let count = |some: Slots| {
-            let past = some.last().get().saturating_sub(some.first().get());
+        let runs = || self.keys.iter().filter_map(|span| partitions(&span));
+        let count = |run: &RangeInclusive<Vgp>| {
+            let past = run.end().get().saturating_sub(run.start().get());
             past.saturating_add(1)
         };
-        // Those of all spans come to no more than there are slots.
-        let all = slots().fold(0_u16, |all, some| all.saturating_add(count(some)));
-        let mut left = drawn.get().checked_rem(all)?;
-        for some in slots() {
-            let Some(after) = left.checked_sub(count(some)) else {
-                return Some(Vgp::new(some.first().get().saturating_add(left)));
+        // Those of all spans come to no more than there may be.
+        let all = runs().fold(0_u32, |all, run| all.saturating_add(count(&run)));
+        let mut left = Vgp::drawn(self.at.get()).get().checked_rem(all)?;
+        for run in runs() {
+            let Some(after) = left.checked_sub(count(&run)) else {
+                return Some(Vgp::new(run.start().get().saturating_add(left)));
             };
             left = after;
         }

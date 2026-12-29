@@ -228,21 +228,18 @@ export const i32 = small(integer(4, true));
 export const i64 = integer(8, true);
 export const i128 = integer(16, true);
 
-/**
- * A node of a graph: two zero bytes, which a later format may give meaning,
- * then its partition and its number there.
- */
+/** A node of a graph: its partition and its number there. */
 export const nodeId: PartLayout<NodeId> = part(
   (value, out) => {
-    u16.encode(0, out);
-    u16.encode(NodeId.partition(value), out);
+    u32.encode(NodeId.partition(value), out);
     u32.encode(NodeId.index(value), out);
   },
   (reader) => {
-    if (u16.read(reader) !== 0) {
+    const [partition, index] = [u32.read(reader), u32.read(reader)];
+    if (!NodeId.exists(partition, index)) {
       throw new DecodeError("not a node");
     }
-    return NodeId.at(u16.read(reader), u32.read(reader));
+    return NodeId.at(partition, index);
   },
 );
 

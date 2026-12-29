@@ -743,7 +743,7 @@ mod tests {
         use lara_graph::EdgeLabel;
         use oleaph_graph::{Change, Ends, GlobalVertexId, Place, Vgp};
 
-        use crate::group::Slot;
+        use crate::group::beside;
         use crate::span::{End, Span, Spans};
 
         let vertex = |vgp: u64| GlobalVertexId::from_bits(vgp << 32).unwrap();
@@ -754,7 +754,7 @@ mod tests {
         )));
         let encoded = edge.clone().encode().unwrap();
         assert_eq!(Command::decode(encoded.payload()), Ok(edge.clone()));
-        let middle = Slot::new(8192).unwrap().start().to_vec();
+        let middle = beside(Vgp::new(8192)).to_vec();
         let left = Span::new("", End::Before(middle.clone())).unwrap();
         let right = Span::new(middle, End::Unbounded).unwrap();
         assert!(
@@ -770,14 +770,14 @@ mod tests {
             "an end on the left"
         );
         let past = Command::Graph(Change::AddNode {
-            vgp: Vgp::new(Slot::COUNT),
+            vgp: Vgp::PAST,
             labels: Vec::new(),
         });
         assert!(
             !past.fits(SpaceId::DEFAULT, &Spans::from(Span::FULL)),
-            "no slot"
+            "no partition"
         );
-        let placed = |near: u16, otherwise| {
+        let placed = |near: u32, otherwise| {
             let place = Place::near([Vgp::new(near)], Vgp::new(otherwise));
             let labels = Vec::new();
             let command = Command::Graph(Change::PlaceNode { place, labels });

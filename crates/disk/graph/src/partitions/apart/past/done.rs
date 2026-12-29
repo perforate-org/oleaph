@@ -148,7 +148,7 @@ pub(super) mod tests {
     }
 
     pub(in super::super) fn vertex() -> impl Strategy<Value = GlobalVertexId> {
-        (0_u16..3, 0_u32..3)
+        (0_u32..3, 0_u32..3)
             .prop_map(|(vgp, node)| GlobalVertexId::new(Vgp::new(vgp), NodeId::from(node)))
     }
 

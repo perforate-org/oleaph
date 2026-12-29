@@ -815,11 +815,8 @@ fn vertex(node: NodeId) -> GlobalVertexId {
 
 /// The node `vertex` is.
 const fn node(vertex: GlobalVertexId) -> NodeId {
-    let [_, _, high, low, a, b, c, d] = vertex.to_bits().to_be_bytes();
-    NodeId::new(
-        u16::from_be_bytes([high, low]),
-        u32::from_be_bytes([a, b, c, d]),
-    )
+    let [_, _, _, _, number @ ..] = vertex.to_bits().to_be_bytes();
+    NodeId::new(vertex.vgp().get(), u32::from_be_bytes(number))
 }
 
 fn nodes(vertices: impl IntoIterator<Item = GlobalVertexId>) -> Vec<NodeId> {

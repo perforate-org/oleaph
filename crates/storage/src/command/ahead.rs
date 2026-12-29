@@ -47,7 +47,7 @@ use crate::command::script::scout::{Missing, Scout, Settling, put_len};
 use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, OutlineDigest, Part, Prepare};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
-use crate::group::{Slot, holds_partition, holds_reached, roster};
+use crate::group::{holds_partition, holds_reached, roster};
 use crate::outcome::Abort;
 use crate::span::{SpaceId, Spans};
 use crate::version::Version;
@@ -106,7 +106,8 @@ impl Afar<'_> {
         let drawn = self.call.draws(self.now);
         // One too large to write down never came here.
         let drawn = drawn.map_err(|_too_large| Abort::Ungraphed)?;
-        Ok(Vgp::new(Slot::of(drawn.bytes()).get()))
+        let (seed, _) = drawn.bytes().split_first_chunk().unwrap_or((&[0; 8], &[]));
+        Ok(Vgp::drawn(u64::from_le_bytes(*seed)))
     }
 }
 
@@ -191,7 +192,7 @@ impl Graphing for Afar<'_> {
     /// try draws another.
     fn place(&mut self, near: &[GlobalVertexId]) -> Result<Place, Abort> {
         let drawn = self.drawn()?;
-        let anywhere = |_vgp: Vgp| true;
+        let anywhere = Vgp::is_one;
         let near = near.iter().map(|vertex| vertex.vgp());
         let last = self.apart.last_added().map(GlobalVertexId::vgp);
         let near = Place::among(near, drawn, anywhere).map(|place| self.settling.settle(place));
@@ -720,10 +721,10 @@ mod tests {
 
     #[test]
     fn a_claim_has_parts_for_its_own_shards_alone() {
-        let at = |slot| Slot::new(slot).unwrap().start().to_vec();
+        let at = |slot| crate::group::beside(Vgp::new(slot)).to_vec();
         let held = Span::new(at(1), End::Before(at(2))).unwrap();
         let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
-        let parts_of = |made: &Call, (read, written, linked): (&[u16], &[u16], &[u16])| {
+        let parts_of = |made: &Call, (read, written, linked): (&[u32], &[u32], &[u32])| {
             let mut scout = Scout::default();
             for slot in read {
                 scout.read(at(*slot), None);

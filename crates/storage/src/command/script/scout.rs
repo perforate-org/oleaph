@@ -847,7 +847,7 @@ mod tests {
             let vertex = GlobalVertexId::new(Vgp::new(vgp), 1.into());
             GraphRead::Labels(vertex)
         };
-        let scouting = |vgps: &[u16]| {
+        let scouting = |vgps: &[u32]| {
             let mut scout = Scout::new(Settling::Around);
             for vgp in vgps {
                 scout.looked(looking(*vgp), Ok(Found::Labels(Vec::new())));
@@ -855,14 +855,14 @@ mod tests {
             scout
         };
         let both = scouting(&[1, 9000]);
-        let at = crate::group::Slot::new(8192).unwrap().start().to_vec();
+        let at = crate::group::beside(Vgp::new(8192)).to_vec();
         let left = held([Span::new("", End::Before(at.clone())).unwrap()]);
         let right = held([Span::new(at, End::Unbounded).unwrap()]);
         assert_eq!(both.within(&left), scouting(&[1]));
         assert_eq!(both.within(&right), scouting(&[9000]));
         assert!(!both.lies_in(&left) && !both.lies_in(&right));
         assert!(scouting(&[1]).lies_in(&left));
-        let listing = |pages: &[(u16, u16)]| {
+        let listing = |pages: &[(u32, u32)]| {
             let mut scout = Scout::default();
             for (first, last) in pages {
                 let page = Roster::new(None, Vgp::new(*first)..=Vgp::new(*last), 9);

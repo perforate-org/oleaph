@@ -21,7 +21,7 @@ use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Spac
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
-use oleaph_storage::group::Slots;
+use oleaph_storage::group::partitions;
 use oleaph_storage::{Allowance, AppName, Deadline, Editions, Searchable, Span, TxnId};
 use parking_lot::Mutex;
 
@@ -1687,11 +1687,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         let Some(map) = self.known.lock().maps.get(&space).cloned() else {
             return Vec::new();
         };
-        let run = |(part, shard): (Span, &Shard)| {
-            let slots = Slots::of(&part)?;
-            let [first, last] = [slots.first(), slots.last()].map(|slot| Vgp::new(slot.get()));
-            Some((first..=last, shard.id()))
-        };
+        let run = |(part, shard): (Span, &Shard)| Some((partitions(&part)?, shard.id()));
         map.parts(&Span::FULL).filter_map(run).collect()
     }
 

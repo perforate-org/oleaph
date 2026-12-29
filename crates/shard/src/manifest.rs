@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Mark, Partitions, Vgp};
-use oleaph_storage::group::Slots;
+use oleaph_graph::{Mark, Partitions};
+use oleaph_storage::group::partitions;
 use oleaph_storage::{Belongings, Contents, Keys, KvStateOn, ParcelDigest, Piece, Span, Tile};
 
 /// The context of a manifest's digest.
@@ -37,13 +37,10 @@ impl Manifest {
     ) -> Result<io::Result<Self>, M::Error> {
         let tiles = kv.moving().tiles(span)?;
         Ok(tiles.and_then(|tiles| {
-            let chunks = Slots::of(span).map_or_else(Vec::new, |slots| {
-                let (first, last) = (slots.first().get(), slots.last().get());
-                graph.digests(Vgp::new(first), Vgp::new(last))
-            });
+            let chunks = partitions(span).map(|vgps| graph.digests(vgps));
             Ok(Self {
                 tiles,
-                chunks,
+                chunks: chunks.unwrap_or_default(),
                 belongings: kv.moving().belongings(span)?,
             })
         }))

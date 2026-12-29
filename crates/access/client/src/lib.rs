@@ -75,7 +75,7 @@ mod fixture {
     use oleaph_graph::{
         Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors, Vgp,
     };
-    use oleaph_storage::group::{Slot, reserved};
+    use oleaph_storage::group;
     use oleaph_storage::{
         AppName, Body, Call, Calling, Deadline, Digest, End, Face, Interpret, Interpreted,
         Language, Library, Outcall, Published, Readiness, Recipient, Said, Unread, WriteBatch,
@@ -340,7 +340,7 @@ mod fixture {
 
     /// A key beside the vertices of the partition `vgp`.
     pub(crate) fn beside(vgp: Vgp) -> Vec<u8> {
-        reserved(Slot::new(vgp.get()).unwrap(), b"R")
+        [&group::beside(vgp)[..], b"R"].concat()
     }
 
     /// The app's name.

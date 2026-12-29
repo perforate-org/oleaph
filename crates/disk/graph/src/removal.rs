@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! removal = vertex u64 | here | beyond
-//! here, beyond = count u16 | vgp u16 * count, ascending
+//! here, beyond = count u32 | vgp u32 * count, ascending
 //! ```
 
 use std::collections::BTreeSet;
@@ -90,13 +90,10 @@ impl Removal {
     fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.vertex.to_bits().to_le_bytes());
         for vgps in [&self.here, &self.beyond] {
-            // Partitions are numbered by a u16 and those of the slots are
-            // fewer, so the count is one too.
-            let count = u16::try_from(vgps.len()).unwrap_or(u16::MAX);
+            // There are fewer partitions than a u32 counts.
+            let count = u32::try_from(vgps.len()).unwrap_or(u32::MAX);
             out.extend_from_slice(&count.to_le_bytes());
-            for vgp in vgps.iter().take(usize::from(count)) {
-                out.extend_from_slice(&vgp.get().to_le_bytes());
-            }
+            vgps.iter().for_each(|vgp| vgp.encode(out));
         }
     }
 
@@ -183,10 +180,10 @@ impl Removals {
 
 /// Takes partitions, ascending, off the front of `reader`.
 fn ascending(reader: &mut Reader<'_>) -> Result<BTreeSet<Vgp>, DecodeError> {
-    let count = reader.read::<u16>()?;
+    let count = reader.read::<u32>()?;
     let mut vgps = BTreeSet::new();
     for _ in 0..count {
-        let vgp = Vgp::new(reader.read::<u16>()?);
+        let vgp = Vgp::decode(reader)?;
         if vgps.last().is_some_and(|last| *last >= vgp) {
             return Err(DecodeError::Invalid);
         }
@@ -203,13 +200,13 @@ pub(crate) mod tests {
 
     use super::*;
 
-    fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+    fn vertex(vgp: u32, node: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
     }
 
     /// Shares of the removal of one of a few vertices.
     pub(crate) fn removals() -> impl Strategy<Value = Removal> {
-        (0..4_u16, 0..2_u32, vec(0..4_u16, 0..3), 0..5_u16).prop_map(|(vgp, node, reach, held)| {
+        (0..4_u32, 0..2_u32, vec(0..4_u32, 0..3), 0..5_u32).prop_map(|(vgp, node, reach, held)| {
             let whole = Removal::new(vertex(vgp, node), reach.into_iter().map(Vgp::new));
             whole.share(|at| at.get() < held)
         })
@@ -238,14 +235,14 @@ pub(crate) mod tests {
 
     #[test]
     fn partitions_out_of_order_are_refused() {
-        for vgps in [[2_u16, 1], [1, 1]] {
+        for vgps in [[2_u32, 1], [1, 1]] {
             let mut out = Vec::new();
             out.extend_from_slice(&vertex(1, 0).to_bits().to_le_bytes());
-            out.extend_from_slice(&2_u16.to_le_bytes());
+            out.extend_from_slice(&2_u32.to_le_bytes());
             for vgp in vgps {
                 out.extend_from_slice(&vgp.to_le_bytes());
             }
-            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u32.to_le_bytes());
             let decoded = Removal::decode(&mut Reader::new(&out));
             assert_eq!(decoded, Err(DecodeError::Invalid));
         }
@@ -268,7 +265,7 @@ pub(crate) mod tests {
     fn removals_an_edge_may_join_wait_for_each_other() {
         let removal = Removal::new(vertex(1, 0), [Vgp::new(2)]);
         let other = vertex(2, 0);
-        let of = |at, reach: &[u16]| Removal::new(at, reach.iter().copied().map(Vgp::new));
+        let of = |at, reach: &[u32]| Removal::new(at, reach.iter().copied().map(Vgp::new));
         assert!(removal.contends(&removal), "of itself");
         assert!(removal.contends_either_way(&of(other, &[])), "its neighbor");
         assert!(removal.contends_either_way(&of(vertex(3, 0), &[1])));

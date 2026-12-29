@@ -4,7 +4,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_gql::Carrying;
 use oleaph_graph::Vgp;
 use oleaph_shard::SpaceId;
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::beside;
 use oleaph_storage::{Deadline, Decided, Lock, Primary, Settling, TxnId};
 
 use super::placing::draw;
@@ -32,7 +32,7 @@ pub struct Errand {
     space: SpaceId,
     /// The partition it is decided beside, and where its new vertices go
     /// that have no neighbors.
-    home: Slot,
+    home: Vgp,
     deadline: Deadline,
     settling: Settling,
     carrying: Carrying,
@@ -67,7 +67,7 @@ impl Errand {
     /// The next of `tries` to run a query over `space`, near partition
     /// `home`; near any one, without.
     pub fn new(shards: &impl Shards, space: SpaceId, home: Option<Vgp>, tries: &Tries) -> Self {
-        let home = home.and_then(|vgp| Slot::new(vgp.get()));
+        let home = home.filter(|vgp| vgp.is_one());
         Self {
             id: shards.next_txn(),
             space,
@@ -85,7 +85,7 @@ impl Errand {
     }
 
     /// Where vertices without neighbors go.
-    pub(super) const fn home(&self) -> Slot {
+    pub(super) const fn home(&self) -> Vgp {
         self.home
     }
 
@@ -101,7 +101,7 @@ impl Errand {
 
     /// What its transaction goes by.
     pub(super) fn lock(&self) -> Lock {
-        let primary = Primary::new(self.space, self.home.start());
+        let primary = Primary::new(self.space, beside(self.home));
         Lock::new(self.id, primary, self.deadline)
     }
 
@@ -110,7 +110,7 @@ impl Errand {
     /// changed there: nobody knows yet what the query touches.
     pub async fn send(&self, shards: &impl Shards, asked: Vec<u8>) -> Returned {
         caught_up(shards, |_, _| true).await;
-        let Some(shard) = shards.locate(self.space, &self.home.start()) else {
+        let Some(shard) = shards.locate(self.space, &beside(self.home)) else {
             return Returned::Declined;
         };
         match shards.call(shard, Call::Run(asked)).await {
@@ -138,7 +138,7 @@ impl Errand {
     pub fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.id.get().to_le_bytes());
         out.extend_from_slice(&self.space.get().to_le_bytes());
-        out.extend_from_slice(&self.home.get().to_le_bytes());
+        self.home.encode(out);
         out.extend_from_slice(&self.deadline.nanos().to_le_bytes());
         self.settling.encode(out);
         out.push(match self.carrying {
@@ -156,7 +156,7 @@ impl Errand {
         Ok(Self {
             id: TxnId::new(reader.read()?),
             space: SpaceId::new(reader.read()?),
-            home: Slot::new(reader.read()?).ok_or(DecodeError::Invalid)?,
+            home: Vgp::decode(reader)?,
             deadline: Deadline::from_nanos(reader.read()?),
             settling: Settling::decode(reader)?,
             carrying: match reader.read::<u8>()? {
@@ -188,7 +188,7 @@ mod tests {
             ],
             prop_oneof![Just(Carrying::Properties), Just(Carrying::Number)],
         );
-        let home = any::<u16>().prop_filter_map("no partition", Slot::new);
+        let home = (0..Vgp::COUNT).prop_map(Vgp::new);
         (any::<u128>(), any::<u32>(), home, any::<u64>(), how).prop_map(
             |(id, space, home, deadline, (settling, carrying))| Errand {
                 carrying,
@@ -219,7 +219,7 @@ mod tests {
         let errand = Errand {
             id: TxnId::new(7),
             space,
-            home: Slot::FIRST,
+            home: Vgp::FIRST,
             deadline: Deadline::from_millis(9),
             settling: Settling::Around,
             carrying: Carrying::Number,

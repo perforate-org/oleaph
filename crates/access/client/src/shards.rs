@@ -19,7 +19,7 @@ use oleaph_graph::Vgp;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::partitions;
 use oleaph_storage::{
     Abort, Allowance, AppName, Deadline, Editions, Outcome, Searchable, Span, TxnId, Unsettled,
     Version,
@@ -38,20 +38,13 @@ pub trait Shards: Sync {
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId>;
 
     /// The graph partitions of `space`, each run of them with the
-    /// shard that holds it, ascending, as [`Shards::locate`] finds them:
+    /// shard that holds it, ascending, as [`Shards::parts`] finds them:
     /// empty when this client knows no shards of the space.
     fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        let slots = (0..Slot::COUNT).filter_map(Slot::new);
-        let held = slots.filter_map(|slot| Some((slot, self.locate(space, &slot.start())?)));
-        let mut runs: Vec<(RangeInclusive<Vgp>, ShardId)> = Vec::new();
-        for (slot, shard) in held {
-            let vgp = Vgp::new(slot.get());
-            match runs.last_mut() {
-                Some((run, holder)) if *holder == shard => *run = *run.start()..=vgp,
-                Some(_) | None => runs.push((vgp..=vgp, shard)),
-            }
-        }
-        runs
+        let parts = self.parts(space, &Span::FULL).into_iter();
+        parts
+            .filter_map(|(part, shard)| Some((partitions(&part)?, shard)))
+            .collect()
     }
 
     /// The shard [`Shards::locate`] names, with the keys it holds, as far

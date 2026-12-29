@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures_util::FutureExt as _;
 use lara_graph::{EdgeLabel, NodeLabel};
+use oleaph_consensus::Replicated as _;
 use oleaph_consensus::Route;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
@@ -15,7 +16,7 @@ use oleaph_gql::{
 use oleaph_graph::{Answer, Applied, Ask, Change, Ends, GlobalVertexId, Refusal, Vgp};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::beside;
 use oleaph_storage::{Command, Deadline, End, Outcome, Span, TxnId, WriteBatch};
 use parking_lot::Mutex;
 
@@ -25,11 +26,11 @@ use crate::remote::{AsOf, Call, Look, Reply, Sight, answer};
 use crate::shards::{Error, Shards};
 
 /// The partition that the second shard starts at.
-const MIDDLE: u16 = 8;
+const MIDDLE: u32 = 8;
 
 /// The first key of the second shard.
 fn middle() -> Vec<u8> {
-    Slot::new(MIDDLE).unwrap().start().to_vec()
+    beside(Vgp::new(MIDDLE)).to_vec()
 }
 
 fn name(text: &str) -> Name {
@@ -88,7 +89,7 @@ impl Halves {
     }
 
     fn replica(&self, vgp: Vgp) -> &Fake {
-        self.holder(&Slot::new(vgp.get()).unwrap().start())
+        self.holder(&beside(vgp))
     }
 
     /// The replica that holds `key`.
@@ -121,7 +122,7 @@ impl Halves {
     }
 
     /// Adds a node to partition `vgp`, whose `x` is `held`.
-    pub(super) fn node(&self, vgp: u16, held: i64) -> GlobalVertexId {
+    pub(super) fn node(&self, vgp: u32, held: i64) -> GlobalVertexId {
         let vgp = Vgp::new(vgp);
         let label: NodeLabel = self.catalog.node_label(&name("N")).unwrap();
         let labels = vec![label];
@@ -193,6 +194,10 @@ impl Shards for Halves {
     fn locate(&self, _space: SpaceId, key: &[u8]) -> Option<ShardId> {
         let is_second = *self.known.lock() && key >= &self.middle[..];
         Some(ShardId::new(if is_second { 2 } else { 1 }))
+    }
+
+    fn located(&self, _space: SpaceId, key: &[u8]) -> Option<Shard> {
+        self.known.lock().then(|| self.holder(key).shard())
     }
 
     fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
@@ -325,7 +330,7 @@ fn an_answer_that_is_no_rows_fails_the_query() {
 
 /// The rows that `query` first sends to the shards, over a graph of the
 /// first node of each of `partitions`.
-fn sent(query: &Query, partitions: Vec<u16>) -> Fragment {
+fn sent(query: &Query, partitions: Vec<u32>) -> Fragment {
     let caught = Caught {
         partitions,
         sent: Mutex::default(),
@@ -336,7 +341,7 @@ fn sent(query: &Query, partitions: Vec<u16>) -> Fragment {
 
 /// A graph of a few nodes, that keeps the rows it is to carry.
 struct Caught {
-    partitions: Vec<u16>,
+    partitions: Vec<u32>,
     sent: Mutex<Option<Fragment>>,
 }
 

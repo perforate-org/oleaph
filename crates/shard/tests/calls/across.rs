@@ -9,7 +9,7 @@ use oleaph_graph::{
     GlobalVertexId, GraphRead, Labeled, Neighbors, PropertyValue, Roster, Vgp,
 };
 use oleaph_shard::{Applied, Reading, ShardId, Split};
-use oleaph_storage::group::{Slot, Slots, holds_partition, reserved, roster};
+use oleaph_storage::group::{beside, holds_partition, partitions, roster};
 use oleaph_storage::{
     Abort, Access, Ahead, AppName, Call, Calling, Claim, Command, Deadline, Decide, Decision,
     Delivery, Digest, Graphing as _, Interpreted, Kept, Memory, MessageId, Missing, Outcall,
@@ -70,7 +70,7 @@ impl Two {
     /// With an edge from the second vertex to the third, the app granted
     /// `grants`.
     fn new(grants: &str) -> Self {
-        Self::split_at(Slot::new(8192).unwrap().start(), grants)
+        Self::split_at(beside(Vgp::new(8192)), grants)
     }
 
     /// The same, the second shard from `at` on.
@@ -159,11 +159,8 @@ impl Two {
     fn list(&self, roster: Roster, read: &mut Scout) {
         for side in &self.sides {
             let spans = side.state.shard().keys().iter();
-            let pages = spans.filter_map(|span| Slots::of(&span)).map(|slots| {
-                let ends = [slots.first(), slots.last()].map(|slot| Vgp::new(slot.get()));
-                roster.within(&(ends[0]..=ends[1]))
-            });
-            for page in pages.flatten() {
+            let runs = spans.filter_map(|span| partitions(&span));
+            for page in runs.filter_map(|run| roster.within(&run)) {
                 // Before the last, for that moment is not over yet.
                 let now = Deadline::from_millis(side.clock.checked_sub(1).unwrap());
                 let reading = Reading::from(&side.state);
@@ -550,7 +547,7 @@ fn a_list_that_runs_on_past_a_shard_is_none_to_prepare() {
 #[test]
 fn a_call_reads_what_lies_beside_vertices_across_shards() {
     let mut two = Two::new("read-graph");
-    let keys = [1, 2, 9000].map(|vgp| reserved(Slot::new(vgp).unwrap(), b"R"));
+    let keys = [1, 2, 9000].map(|vgp| [&beside(Vgp::new(vgp))[..], b"R"].concat());
     let put = |key: &[u8], value: &str| Command::Kv(WriteBatch::new().put(key, value));
     for (side, key) in [(0, &keys[0]), (1, &keys[2])] {
         let written = two.sides[side].apply(put(key, "old"));

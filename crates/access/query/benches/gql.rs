@@ -224,7 +224,7 @@ fn id(value: &Value) -> u64 {
 }
 
 const fn node(id: u64) -> NodeId {
-    NodeId::new((id >> 32) as u16, id as u32)
+    NodeId::new((id >> 32) as u32, id as u32)
 }
 
 /// Parameters by name.

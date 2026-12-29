@@ -97,7 +97,7 @@ fn relabeled(vertex: GlobalVertexId, of: &[NodeLabel]) -> (Kind, Vec<u8>) {
 
 /// The `nth` node that an outline adds.
 fn new(nth: u32) -> GlobalVertexId {
-    GlobalVertexId::new(Vgp::new(u16::MAX), NodeId::new(nth))
+    GlobalVertexId::new(Vgp::NOWHERE, NodeId::new(nth))
 }
 
 fn name(text: &str) -> Name {

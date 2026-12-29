@@ -637,7 +637,7 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
 }
 
 /// An order that adds a vertex to partition `vgp`.
-fn vertex(vgp: u16) -> Vec<u8> {
+fn vertex(vgp: u32) -> Vec<u8> {
     let change = oleaph_graph::Change::AddNode {
         vgp: oleaph_graph::Vgp::new(vgp),
         labels: Vec::new(),

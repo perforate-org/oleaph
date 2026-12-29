@@ -27,27 +27,87 @@ pub const fn is_named(number: u16) -> bool {
     number >= FIRST_NAMED
 }
 
+/// How many bits of the id of a vertex say which partition it is in: with
+/// those of its node, as many as a JavaScript number holds exactly.
+const BITS: u32 = 21;
+
 /// A virtual graph partition: one lara-graph, which a shard holds whole.
 ///
-/// A shard never splits a partition. A space numbers its partitions as it numbers its
-/// slots, so a partition moves with the slot of the same number.
+/// A shard never splits a partition. Each has a place among the keys of its
+/// space, by its number, and is on the shard that holds that place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Vgp(u16);
+pub struct Vgp(u32);
 
 impl Vgp {
-    /// How many partitions a space has.
-    pub const COUNT: u16 = 16_384;
+    /// How many partitions a space may have.
+    pub const COUNT: u32 = (1 << BITS) - 2;
 
-    /// Partition `number`.
+    /// The first.
+    pub const FIRST: Self = Self(0);
+
+    /// The last.
+    pub const LAST: Self = Self(Self::COUNT - 1);
+
+    /// None of them, but a place after all of theirs.
+    pub const PAST: Self = Self(Self::COUNT);
+
+    /// None of them: where a vertex is that has no place in the graph yet.
+    pub const NOWHERE: Self = Self(Self::COUNT + 1);
+
+    /// Partition `number`. No shard holds one past [`Self::LAST`].
     #[must_use]
-    pub const fn new(number: u16) -> Self {
+    pub const fn new(number: u32) -> Self {
         Self(number)
+    }
+
+    /// One of them, drawn by `seed`: any is as likely as another.
+    #[must_use]
+    pub fn drawn(seed: u64) -> Self {
+        // The steps of splitmix64, each of which can be taken back, so seeds
+        // that are close come out far apart.
+        let mixed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let share = ((mixed ^ (mixed >> 31)) >> 32).wrapping_mul(u64::from(Self::COUNT)) >> 32;
+        Self(u32::try_from(share).unwrap_or(0))
     }
 
     /// The partition's number.
     #[must_use]
-    pub const fn get(self) -> u16 {
+    pub const fn get(self) -> u32 {
         self.0
+    }
+
+    /// Whether a space may have it.
+    #[must_use]
+    pub const fn is_one(self) -> bool {
+        self.0 < Self::COUNT
+    }
+
+    /// The one after it, if there may be one.
+    #[must_use]
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self).filter(|next| next.is_one())
+    }
+
+    /// Appends its number, `u32`.
+    pub fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0.to_le_bytes());
+    }
+
+    /// Takes one, as [`Self::encode`] wrote it, off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Truncated`] when the input ends inside it, and
+    /// [`DecodeError::Invalid`] when no id has room for it.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let number = reader.read::<u32>()?;
+        if number >> BITS == 0 {
+            Ok(Self(number))
+        } else {
+            Err(DecodeError::Invalid)
+        }
     }
 
     /// The first vertex it may hold.
@@ -71,8 +131,8 @@ impl fmt::Display for Vgp {
 /// As 64 bits, most significant first:
 ///
 /// ```text
-/// 63        48 47        32 31                    0
-/// | reserved  | partition  | node in its graph     |
+/// 63     53 52             32 31                    0
+/// | reserved | partition     | node in its graph     |
 /// ```
 ///
 /// The reserved bits are zero; [`Self::from_bits`] refuses others, so that
@@ -114,20 +174,17 @@ impl GlobalVertexId {
     /// The vertex as 64 bits.
     #[must_use]
     pub const fn to_bits(self) -> u64 {
-        let [vgp_high, vgp_low] = self.vgp.0.to_be_bytes();
-        let [a, b, c, d] = self.node.to_be_bytes();
-        u64::from_be_bytes([0, 0, vgp_high, vgp_low, a, b, c, d])
+        let [a, b, c, d] = self.vgp.0.to_be_bytes();
+        let [e, f, g, h] = self.node.to_be_bytes();
+        u64::from_be_bytes([a, b, c, d, e, f, g, h])
     }
 
     /// The vertex `bits` names; `None` when a reserved bit is set.
     #[must_use]
     pub fn from_bits(bits: u64) -> Option<Self> {
-        if bits >> 48 != 0 {
-            return None;
-        }
-        let vgp = u16::try_from(bits >> 32).ok()?;
+        let vgp = u32::try_from(bits >> 32).ok()?;
         let node = u32::try_from(bits & u64::from(u32::MAX)).ok()?;
-        Some(Self {
+        (vgp >> BITS == 0).then_some(Self {
             vgp: Vgp(vgp),
             node,
         })
@@ -273,7 +330,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn bits_round_trip(vgp: u16, node: u32) {
+        fn bits_round_trip(vgp in 0..1_u32 << BITS, node: u32) {
             let id = GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node));
             prop_assert_eq!(GlobalVertexId::from_bits(id.to_bits()), Some(id));
         }

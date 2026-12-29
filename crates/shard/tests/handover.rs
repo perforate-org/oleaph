@@ -20,7 +20,7 @@ use oleaph_graph::{
 use oleaph_shard::{
     Applied, Cutting, Manifest, Missing, Reading, Shard, ShardId, ShardState, SpaceId, Split,
 };
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Collect, Command, Contents, Deadline, Decide, Decided, Decision, Draft, End, Hand,
     Handing, KvState, Memory, Noted, Outcome, Outline, Part, Passage, Piece, Prepare, Primary,
@@ -38,8 +38,8 @@ const EXPIRES: Deadline = Deadline::from_millis(1_000);
 const NEVER: Deadline = Deadline::from_millis(1_000_000);
 
 /// Key `rest` of slot `slot`.
-fn key(slot: u16, rest: &[u8]) -> Vec<u8> {
-    [Slot::new(slot).unwrap().start().as_slice(), rest].concat()
+fn key(slot: u32, rest: &[u8]) -> Vec<u8> {
+    [beside(Vgp::new(slot)).as_slice(), rest].concat()
 }
 
 /// The slots 2 and 3, of the giver's.
@@ -95,7 +95,7 @@ impl Side {
         self.try_apply(Command::Kv(WriteBatch::new().put(key, value)))
     }
 
-    fn vertex(&mut self, vgp: u16) -> GlobalVertexId {
+    fn vertex(&mut self, vgp: u32) -> GlobalVertexId {
         let change = Change::AddNode {
             vgp: Vgp::new(vgp),
             labels: Vec::new(),
@@ -244,7 +244,9 @@ fn a_span_and_its_partitions_change_hands() {
         let slot = 2 + index % 2;
         let _put = giver.state.apply(
             Version::new(giver.state.kv().version().get() + 1),
-            Command::Kv(WriteBatch::new().put(key(slot, &index.to_be_bytes()), vec![7; 2_000])),
+            Command::Kv(
+                WriteBatch::new().put(key(slot.into(), &index.to_be_bytes()), vec![7; 2_000]),
+            ),
         );
     }
     let (here, there) = (giver.vertex(2), giver.vertex(1));
@@ -730,7 +732,7 @@ proptest! {
         let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
         let mut decided: Option<Decision> = None;
         for (index, step) in steps.into_iter().enumerate() {
-            let named = |number: u8| key(2 + u16::from(number % 2), &[number]);
+            let named = |number: u8| key(2 + u32::from(number % 2), &[number]);
             match step {
                 Step::Put(number) => {
                     let value = index.to_string();

@@ -562,10 +562,9 @@ fn a_client_routes_each_space_by_its_own_shards() {
         Some(ShardId::FIRST),
         "the same key elsewhere"
     );
-    let every = [0, 16_383].map(oleaph_graph::Vgp::new);
     assert_eq!(
         client.partitions(id),
-        [(every[0]..=every[1], own.id())],
+        [(oleaph_graph::Vgp::FIRST..=oleaph_graph::Vgp::LAST, own.id())],
         "every partition of its own shard"
     );
     assert_eq!(client.shards(), shards, "every shard, by space");
