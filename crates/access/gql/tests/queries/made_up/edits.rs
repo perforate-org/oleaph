@@ -15,6 +15,9 @@ use crate::graph::{Failed, Held};
 /// How many nodes or edges a graph has when it is not edited again.
 const MOST_SEEN: usize = 24;
 
+/// How many rows a query may hold at once.
+const MOST_ROWS: usize = 1 << 20;
+
 /// The queries for what [`seen`] says.
 pub(super) fn sights() -> [String; 3] {
     let is = |what: &str| format!("CASE WHEN {what} THEN 1 ELSE 0 END");
@@ -111,6 +114,9 @@ fn check(held: &mut Held, model: &mut Model, edit: &Edit) -> Result<(), TestCase
                 prop_assert_eq!(sorted(&answer), seen, "{}", text);
             }
             (Err(_), Err(Failed::Broken(Broken::Fault(_)))) => {}
+            // Each row that is left would see all of a graph that they made large.
+            (Ok(left), Err(Failed::Broken(Broken::TooMany)))
+                if left.saturating_mul(seen.len()) > MOST_ROWS => {}
             (wanted, found) => {
                 return Err(TestCaseError::fail(format!(
                     "{text}\n  wanted: {wanted:?}\n  found: {found:?}"

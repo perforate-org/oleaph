@@ -503,6 +503,8 @@ mod tests {
             let allowed: Allowed = of.map(|of| Permit::new(of, Right::See)).collect();
             let shown = all.seen(&all.visible(&allowed), None);
             assert_eq!(shown.table(owns).unwrap().ends().len(), count, "{seen:?}");
+            let is_whole = shown.table(owns) == all.table(owns);
+            assert_eq!(is_whole, count == 1, "{seen:?}");
         }
     }
 
