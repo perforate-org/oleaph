@@ -218,7 +218,10 @@ mod tests {
         assert_eq!(Said(&catalog).label_at(near, End::To), None);
         // Whoever does not see the cities is not told that there are no others.
         let see = |of| Permit::new(of, Right::See);
-        let allowed = [Selected::Nodes(name("person")), Selected::Edges(name("near"))];
+        let allowed = [
+            Selected::Nodes(name("person")),
+            Selected::Edges(name("near")),
+        ];
         let allowed = allowed.map(see).into_iter().collect();
         let seen = catalog.seen(&catalog.visible(&allowed), None);
         assert!(seen.table(rows).is_some());
