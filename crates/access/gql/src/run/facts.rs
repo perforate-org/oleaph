@@ -1467,6 +1467,26 @@ mod tests {
         assert_eq!(facts.unindexed_edges(&edges), [unknown].into());
     }
 
+    #[test]
+    fn what_names_a_row_that_is_gone_is_looked_for_if_anything_may_name_it() {
+        let vertex = |number| GlobalVertexId::new(Vgp::new(3), NodeId::new(number));
+        let [emptied, other] = [5, 6].map(NodeLabel::new);
+        let had = |labels: &[NodeLabel]| Some((labels.to_vec(), Record::default()));
+        let mut facts = Facts {
+            began: [
+                (vertex(1), had(&[emptied])),
+                (vertex(2), had(&[emptied, other])),
+                (vertex(3), had(&[other])),
+            ]
+            .into(),
+            ..Facts::default()
+        };
+        facts.unlearn_turned(|label| *label == emptied);
+        let left = facts.turned().into_iter().map(|turned| turned.was);
+        let left: Vec<_> = left.collect();
+        assert_eq!(left, [had(&[emptied, other]), had(&[other])]);
+    }
+
     /// Nothing here is computed.
     struct Nothing;
 
