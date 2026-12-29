@@ -204,8 +204,7 @@ daee2ce2eb2665dd crates/host/console/src/origin.rs a_console_is_opened_where_a_b
 6e40292cc9f2926f crates/host/console/src/tests.rs an_operator_links_a_repository_and_nobody_else
 72e078c615348051 crates/host/console/src/tests.rs an_operator_whose_file_is_removed_is_none
 f267fc4a8569bb52 crates/host/doors/src/load.rs only_what_keeps_coming_is_waited_for
-dbcd0419e2eeb460 crates/host/doors/src/load.rs this_machine_may_hold_half
-7b31c27dbebeb741 crates/host/doors/src/load.rs whoever_holds_much_leaves_as_much_again
+0b21da1eb2f01e99 crates/host/doors/src/load.rs those_from_one_network_leave_more_than_this_machine
 7647661e96f8dae6 crates/host/doors/src/network.rs those_of_one_network_are_from_one_place
 6aeeae3f8e937186 crates/host/doors/src/room.rs a_crowd_at_one_door_leaves_places_at_another
 57570e6c43ad2018 crates/host/doors/src/room.rs a_large_room_keeps_no_more_than_enough_for_a_door
@@ -222,6 +221,8 @@ d8495d17dde4ebca crates/host/edge/src/tests/clients.rs a_request_is_told_alike_i
 162198e28da65166 crates/host/edge/src/tests/clients.rs whoever_comes_without_tls_is_sent_to_the_edge
 ebbd809533327f9a crates/host/publish/src/tests.rs a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it
 bc97c22911df0460 crates/host/publish/src/tests/files.rs the_entrance_takes_no_file_that_is_not_what_it_says
+617cdd42d46046fa crates/host/shares/src/lib.rs one_may_hold_as_much_as_it_leaves
+e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much_again
 35d960e17cd5f164 crates/meta/src/apps/bodies/tests.rs a_body_is_sent_in_the_parts_said_to_be_lacking
 56c9a6baf8cafe63 crates/meta/src/apps/bodies/tests.rs a_version_goes_over_the_one_before
 b2df7921c4ada54b crates/meta/src/apps/history/tests.rs the_newest_changes_of_an_app_stay
@@ -406,6 +407,8 @@ cd8d65f6c2311aa9 crates/procedures/wasm/tests/js.rs a_map_gives_its_ends_and_del
 94b346c53271880d crates/replication/bft/src/committee.rs a_change_lets_no_more_seats_keep_their_key_than_may_be_faulty
 59f6f8e66a733503 crates/replication/bft/src/dag/member/keyring.rs a_key_is_gone_once_its_epoch_is
 afc161899df4e597 crates/replication/bft/src/dag/member/replica/tests.rs a_replica_that_hears_late_is_behind_until_it_hears_in_time
+001aa5a0f26ece27 crates/replication/bft/src/dag/member/replica/tests/crowded.rs a_command_that_expired_as_it_waited_goes_with_no_block
+e06ce503da1a8e03 crates/replication/bft/src/dag/member/replica/tests/crowded.rs a_replica_takes_no_more_in_than_it_has_room_for
 f5ae09eda9ea6146 crates/replication/bft/src/dag/member/tests/change.rs a_change_that_a_member_far_away_must_consent_to_completes
 1737cbf20e5ce1a6 crates/replication/bft/src/dag/member/tests/settle.rs a_member_takes_the_blocks_it_was_sent_once_its_committee_says_it_stayed
 d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_that_lags_takes_no_block_once_its_committee_went_on
@@ -435,6 +438,7 @@ bac78cdeeae861dc crates/replication/bft/src/replica/rules/shared/meter.rs a_spac
 a6645a7732cb0377 crates/replication/bft/src/replica/rules/shared/meter.rs a_unit_is_a_command_and_each_whole_kib_of_it
 70578674cf03900c crates/replication/bft/src/replica/rules/shared/meter.rs who_holds_the_most_stops_first_where_little_room_is_left
 84417c3bfaa62778 crates/replication/bft/src/replica/rules/shared/strain.rs what_each_may_hold_shrinks_with_the_last_tenth
+ee824a75656876f7 crates/replication/bft/src/vertex/lanes.rs what_waited_for_too_long_goes_with_no_block
 2c7b178958c0bd65 crates/replication/cft/src/core/tests.rs the_leader_commits_with_two_follower_disks_before_its_own
 66e381ad2a011d9e crates/replication/cft/src/core/tests.rs the_leader_sends_before_its_disk_holds_the_entry
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
