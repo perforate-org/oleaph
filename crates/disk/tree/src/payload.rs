@@ -33,8 +33,8 @@ const KEY_INLINE: usize = 256;
 /// bytes its owner adds stays whole.
 const VALUE_INLINE: usize = 1080;
 
-/// The most bytes an entry takes in a leaf: its key and value, each with
-/// its length and a link to its overflow pages.
+/// The most bytes a key and a value take in a leaf, each with its length
+/// and a link to its overflow pages.
 pub(crate) const MOST_ENTRY: usize =
     2 * (size_of::<u32>() + size_of::<u64>()) + KEY_INLINE + VALUE_INLINE;
 
