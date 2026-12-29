@@ -104,7 +104,7 @@ fn told(lent: Lent<'_, Packed>) -> Option<(u64, Done)> {
 /// Where a thing done is kept: with the others of its vertex, by its turn.
 fn place(vertex: GlobalVertexId, turn: Turn) -> [u8; 16] {
     let bits = u128::from(vertex.to_bits()) << u64::BITS;
-    (bits | u128::from(turn.0)).to_be_bytes()
+    bits.saturating_add(u128::from(turn.0)).to_be_bytes()
 }
 
 impl Kept {
@@ -256,6 +256,16 @@ mod tests {
         let parts = packed.pack().unwrap();
         assert_eq!(packed.weight(b"key"), Weight::new(1, 0));
         assert_eq!(Packed::weight_of(parts, b"key"), Weight::new(1, 0));
+    }
+
+    #[test]
+    fn a_thing_done_is_unpacked_as_it_was_packed() {
+        let packed = Packed {
+            version: [7; HEAD],
+            done: vec![1, 2, 3],
+        };
+        let again = Packed::unpack(packed.pack().unwrap());
+        assert_eq!((again.version, again.done), (packed.version, packed.done));
     }
 
     /// How many blocks hold the turns `kept` has.
