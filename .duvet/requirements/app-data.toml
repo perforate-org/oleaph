@@ -41,3 +41,36 @@ quote = "Two types never share a key, whatever they are called."
 [[spec]]
 target = "docs/app-data.md#test-without-a-node"
 quote = "Its clock stands still until the test moves it"
+
+[[spec]]
+target = "docs/app-data.md#journal"
+quote = "A number is never used again"
+
+[[spec]]
+target = "docs/app-data.md#journal"
+quote = "It keeps every record, or the last `maxLength` (`max_len`), or each for `maxAge` milliseconds"
+
+[[spec]]
+target = "docs/app-data.md#queue"
+quote = "Values leave in the order they came."
+
+[[spec]]
+target = "docs/app-data.md#volume"
+quote = "read and written at any byte"
+
+[[spec]]
+target = "docs/app-data.md#volume"
+quote = "A read or a write past the end fails"
+
+[[spec]]
+target = "docs/app-data.md#volume"
+quote = "A page of zeros takes no space."
+
+[[spec]]
+target = "docs/app-data.md#journal"
+quote = "`appendMany` (`extend` in Rust) is much faster than `append` for each."
+
+[[todo]]
+target = "docs/app-data.md#journal"
+quote = "`appendMany` (`extend` in Rust) is much faster than `append` for each."
+reason = "It was measured by hand, and no benchmark that runs again does."
