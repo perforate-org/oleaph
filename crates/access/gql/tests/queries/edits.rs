@@ -106,6 +106,14 @@ const EDITS: &[(&str, &str, &str, &str)] = &[
         "MATCH (n:Admin) RETURN n.name",
         "Ada",
     ),
+    // An edge that closes no cycle.
+    (
+        "MATCH (a:Admin), (b {name: 'Dan'}) OPTIONAL MATCH p = ANY SHORTEST (b)-[:KNOWS]->*(a) \
+         CALL refuse_cycle(p) INSERT (a)-[:KNOWS]->(b)",
+        "",
+        "MATCH (a:Admin)-[:KNOWS]->(b) RETURN b.name",
+        "Bob; Cyd; Dan",
+    ),
     // Other properties and labels.
     (
         "MATCH (n:Person) SET n.age = n.age + 1 RETURN n.name, n.age",
@@ -396,6 +404,11 @@ const FAILING: &[(&str, &str)] = &[
     (
         "MATCH (a:Admin)-[:KNOWS]->(b) DETACH DELETE b CALL merge_nodes(a, b)",
         "it was deleted",
+    ),
+    (
+        "MATCH (a:Admin), (b {name: 'Cyd'}) OPTIONAL MATCH p = ANY SHORTEST (b)-[:KNOWS]->*(a) \
+         CALL refuse_cycle(p) INSERT (a)-[:KNOWS]->(b)",
+        "the edge would close a cycle",
     ),
     (
         "MATCH (a:Person), (b:Person) CALL merge_nodes(a, b)",

@@ -94,7 +94,10 @@ async fn searched<G: Graph>(
     hop: &Hop,
     mut search: Shortest<GlobalVertexId, Edge>,
 ) -> Result<Shortest<GlobalVertexId, Edge>, Broken<G::Error>> {
-    while !search.is_over() {
+    loop {
+        if search.is_over() {
+            return Ok(search);
+        }
         let (begin, end) = (search.wanted(Side::Begin), search.wanted(Side::End));
         let (begin, end) = try_join(
             lead(source, (hop, hop.along), &begin),
@@ -106,7 +109,6 @@ async fn searched<G: Graph>(
             return Err(Broken::TooMany);
         }
     }
-    Ok(search)
 }
 
 /// The shortest of `walks` that lead from `root` back to it.

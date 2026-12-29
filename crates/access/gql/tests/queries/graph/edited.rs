@@ -7,8 +7,9 @@ use futures_util::FutureExt as _;
 use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Value as _;
 use oleaph_gql::{
-    Allowed, Answer, Answered, Carrying, Changes, Draft, Edit, Linked, Mark, Named, Outline,
-    Parsed, RecordOf, Refused, Settled, Text, Unfit, Unkept, Unlinked, Unplaced, Value, Writer,
+    Allowed, Answer, Answered, Broken, Carrying, Changes, Draft, Edit, Linked, Mark, Named,
+    Outline, Parsed, RecordOf, Refused, Settled, Text, Unfit, Unkept, Unlinked, Unplaced, Value,
+    Writer,
 };
 use oleaph_graph::{
     Applied, Ask as _, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId, GraphRead, Incident,
@@ -125,7 +126,11 @@ fn made_as(
     let mut draft = Draft::of(held, &held.catalog);
     let mut answers = Vec::new();
     for text in texts {
-        let edit = Edit::new(&Parsed::of(text.clone())?, writer.catalog(), parameters)?;
+        let edit = Edit::new(&Parsed::of(text.clone())?, writer.catalog(), parameters);
+        let edit = edit.map_err(|unfit| match (&unfit, writer.unnamed()) {
+            (Unfit::Refused(Refused::Unlearned(_)), Some(fault)) => Broken::Fault(fault).into(),
+            _ => Failed::from(unfit),
+        })?;
         let ran = now(writer.run((&edit, parameters), draft))?;
         let (answered, after) = ran.into_parts();
         answers.push(answer(answered)?);
