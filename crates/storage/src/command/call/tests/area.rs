@@ -9,6 +9,8 @@ use crate::command::body::{Access, Digest};
 use crate::command::call::Call;
 use crate::command::install::{Fuel, Install};
 use crate::command::kept::area::Installed;
+use crate::command::kept::timers::Timer;
+use crate::command::outcall::caller::Caller;
 use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::script::{Script, When};
 use crate::command::txn::WriteBatch;
@@ -138,7 +140,7 @@ fn an_app_of_an_area_reaches_no_key_outside_its_own() {
 #[test]
 fn an_app_of_an_area_asks_for_nothing_the_shard_would_keep() {
     let [area, _] = areas();
-    for asking in ["later", "tell x", "say hello"] {
+    for asking in ["tell x", "say hello"] {
         let mut state = having(asking);
         assert_eq!(
             ask(&mut state, 2, of(&area)),
@@ -294,4 +296,60 @@ fn a_change_of_an_area_within_another_does_not_decode() {
     let twice = Install::Removal(shop()).within(area.clone()).within(area);
     let encoded = Command::Install(twice).encode().unwrap();
     assert!(Command::decode(encoded.payload()).is_err());
+}
+
+#[test]
+fn a_timer_of_an_area_is_a_key_of_it_until_it_fires() {
+    let mut state = having("later");
+    let [area, other] = areas();
+    assert_eq!(ask(&mut state, 2, of(&area)), called(2, ""));
+    let [timer] = &state.timers(&area, 9).unwrap()[..] else {
+        panic!("one timer");
+    };
+    assert_eq!(timer.due(), Deadline::ZERO);
+    let key = [b"a/app.timers/".as_slice(), &[0; 15], &[2], &[0; 4]].concat();
+    assert_eq!(timer.key(), key);
+    let value = state.get(&key).unwrap().unwrap().into_owned();
+    assert_eq!(timer.length(), value.len());
+    assert_eq!(state.outbox().count(), 0, "the shard keeps none itself");
+    assert_eq!(state.timers(&other, 9), Ok(Vec::new()));
+
+    let call = timer.clone().into_call().unwrap();
+    assert_eq!(call.place(), Some(&area));
+    assert_eq!(call.app_name(), Some(&shop()));
+    assert_eq!(call.procedure_name(), Some(b"rang".as_slice()));
+    assert_eq!((call.caller(), call.cause()), (Caller::Shard, None));
+
+    let gone = Command::Kv(WriteBatch::new().delete(key.clone()));
+    assert_eq!(
+        state.lets(&area, &gone),
+        Ok(false),
+        "no writer takes it off"
+    );
+    let garbled = WriteBatch::new()
+        .put(key, "garbled")
+        .put("a/app.timers/x", "");
+    let _put = command(&mut state, 3, Command::Kv(garbled));
+    let timers = state.timers(&area, 9).unwrap();
+    let calls: Vec<_> = timers.into_iter().map(Timer::into_call).collect();
+    assert_eq!(calls, [None], "nothing to call, and what is no timer");
+}
+
+#[test]
+fn a_timer_takes_no_place_of_one_that_came_from_another_shard() {
+    let mut state = having("later");
+    let [area, _] = areas();
+    let place = |version: u8, index: u8| {
+        let id = [&[0; 15][..], &[version], &[0; 3], &[index]].concat();
+        [b"a/app.timers/".as_slice(), &id].concat()
+    };
+    let batch = WriteBatch::new()
+        .put(place(3, 0), "x")
+        .put(place(3, 1), "y");
+    let _put = command(&mut state, 2, Command::Kv(batch));
+    let _set = ask(&mut state, 3, of(&area));
+    let timers = state.timers(&area, 9).unwrap();
+    let keys: Vec<_> = timers.iter().map(Timer::key).collect();
+    assert_eq!(keys, [place(3, 0), place(3, 1), place(3, 2)]);
+    assert_eq!(state.timers(&area, 2).unwrap().len(), 2, "as many as asked");
 }

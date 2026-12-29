@@ -219,10 +219,13 @@ impl Call {
     /// the shard's own.
     #[must_use]
     pub fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
+        Self::handed(outcalled, sent).brought(Cause::Answer(outcalled.id()))
+    }
+
+    /// The same, by which nothing keeps it from running twice.
+    pub(crate) fn handed(outcalled: &Outcalled, sent: Sent) -> Self {
         let (app, handler, prefixes, args) = outcalled.handing(sent);
-        Self::app(app, handler, prefixes, args)
-            .brought(Cause::Answer(outcalled.id()))
-            .by(Caller::Shard)
+        Self::app(app, handler, prefixes, args).by(Caller::Shard)
     }
 
     /// The call of the HTTP handler of the app `app` with `incoming`,

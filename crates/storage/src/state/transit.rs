@@ -881,7 +881,7 @@ mod tests {
                 ),
                 Asked::nothing(),
             );
-            assert_eq!(took, Ok(Vec::new()));
+            assert_eq!(took, Ok((Vec::new(), Vec::new())));
             procedures
         };
         let bot: DaemonName = "bot".parse().unwrap();

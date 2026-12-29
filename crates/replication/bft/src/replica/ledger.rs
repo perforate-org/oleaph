@@ -460,6 +460,7 @@ impl Ledger {
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
+        self.run_timers()?;
         let dockets: Vec<&Docket> = dockets.into_iter().collect();
         self.tries = self.try_calls(&dockets, time);
         let becoming = dockets
@@ -500,8 +501,10 @@ impl Ledger {
     /// height, and what they hold after it: once, after its commands, and
     /// before each errand among them.
     fn record_used(&mut self) -> Result<(), Fault> {
-        let batch = self.spaces.used(self.state.kv())?;
-        self.record(batch)
+        let batch = self.spaces.used(self.state.kv(), self.commands.quota())?;
+        self.record(batch)?;
+        self.spaces.written();
+        Ok(())
     }
 
     /// Writes down by how much what the shard holds for the spaces that
@@ -509,7 +512,9 @@ impl Ledger {
     fn record_moved(&mut self) -> Result<(), Fault> {
         let on = (self.state.kv(), moment(self.receipts.now()));
         let batch = self.spaces.moved(on, self.commands.quota())?;
-        self.record(batch)
+        self.record(batch)?;
+        self.spaces.written();
+        Ok(())
     }
 
     /// Writes `batch`, of what the shard keeps for its spaces, if it says
@@ -638,7 +643,8 @@ impl Ledger {
     /// The first moment `committee` has something the shard's apps asked
     /// for to do at.
     pub(crate) fn errand(&self, committee: &Committee) -> Option<Deadline> {
-        self.apps.errand(self.standing(), committee)
+        let asked = self.apps.errand(self.standing(), committee);
+        asked.into_iter().chain(self.next_timer()).min()
     }
 
     /// The shard, its terms and its keys: what its apps ask on.
@@ -1555,9 +1561,7 @@ impl Ledger {
         }
         let tenant = area.as_ref().and_then(Tenant::placed);
         if let Some(tenant) = tenant {
-            // What its apps burned as the command ran.
-            let fuel = self.apps.take_owed(&tenant.prefix());
-            self.spaces.burn(self.state.kv(), (tenant, fuel))?;
+            self.count_burned(tenant)?;
         }
         if installs {
             self.go_by_apps(tenant)?;

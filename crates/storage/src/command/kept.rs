@@ -21,6 +21,7 @@ pub(crate) mod modules;
 pub(crate) mod receipts;
 mod received;
 pub(crate) mod setups;
+pub(crate) mod timers;
 pub(crate) mod usage;
 
 use std::borrow::Cow;
@@ -40,6 +41,7 @@ use self::modules::{Library, Modules};
 use self::receipts::Receipts;
 use self::received::Received;
 use self::setups::{Begun, Setups};
+use self::timers::Timers;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
 use crate::command::body::{Access, Digest};
@@ -198,7 +200,8 @@ impl Procedures {
     /// `touched` the graph, asks of the shard besides its writes, `writes`: the outcalls among
     /// `asked`, the body it carried, which the shard keeps beside its keys
     /// from now on, and that it ran, if it is to run once. Returns the
-    /// messages it publishes, which the shard does not keep.
+    /// messages it publishes, which the shard does not keep, and the timers it
+    /// sets, if keys of its area are to say so ([`Procedures::timers`]).
     ///
     /// # Errors
     ///
@@ -207,15 +210,15 @@ impl Procedures {
     /// writes, or changes the graph, while its area stores more than its
     /// space lets it,
     /// [`Abort::Guarded`] when another call writes an app's area, and
-    /// [`Abort::Unanswerable`] when a call of no app, or of one of an
-    /// area, asks for outcalls or publishes. Nothing changes then.
+    /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
+    /// publishes, or one of an area for more than timers. Nothing changes then.
     pub(crate) fn ran(
         &mut self,
         (at, now): (Version, Deadline),
         call: &Call,
         (reply, writes, touched): (&Interpreted, &WriteBatch, &Touched),
         asked: Asked,
-    ) -> Result<Vec<Published>, Abort> {
+    ) -> Result<(Vec<Published>, Vec<Sent>), Abort> {
         if self.oversteps(call, writes) {
             return Err(Abort::Ungranted);
         }
@@ -231,16 +234,26 @@ impl Procedures {
         if by_app.is_none() && self.guards(writes) {
             return Err(Abort::Guarded);
         }
-        if (by_app.is_none() || self.area.is_some()) && !asked.is_empty() {
+        let is_kept = match (by_app, &self.area) {
+            (None, _) => asked.is_empty(),
+            (Some(_), Some(_)) => asked.is_for_timers(),
+            (Some(_), None) => true,
+        };
+        if !is_kept {
             return Err(Abort::Unanswerable);
         }
         let (outcalls, published) = asked.into_parts();
-        if let Some(app) = by_app {
+        let sent = by_app.into_iter().flat_map(|app| {
+            let sent = outcalls.iter().cloned();
+            sent.map(|outcall| Sent::new(app.clone(), outcall))
+        });
+        let timers = if self.area.is_some() {
+            sent.collect()
+        } else {
             let home = call.home();
-            let sent = outcalls.into_iter();
-            let sent = sent.map(|outcall| (home.clone(), Sent::new(app.clone(), outcall)));
-            self.send((at, now), sent);
-        }
+            self.send((at, now), sent.map(|sent| (home.clone(), sent)));
+            Vec::new()
+        };
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
         }
@@ -248,7 +261,13 @@ impl Procedures {
         if let Some(ran) = call.once(reply).filter(|_| self.area.is_none()) {
             self.note(ran, (at, now));
         }
-        Ok(published)
+        Ok((published, timers))
+    }
+
+    /// The timers that calls of the apps set, if they are an area's: its keys
+    /// say so.
+    pub(crate) fn timers(&self) -> Option<Timers<'_>> {
+        self.area.as_ref().map(Timers::of)
     }
 
     /// Which messages calls of the apps took, if they are an area's: its keys

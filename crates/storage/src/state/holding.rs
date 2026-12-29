@@ -29,6 +29,7 @@ use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::modules::Modules;
 use crate::command::kept::receipts::Receipts;
+use crate::command::kept::timers::{Timer, Timers};
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
@@ -638,7 +639,10 @@ impl<M: Medium> KvStateOn<M> {
         }
         // What it asks for is awaited where its handler runs.
         let by_app = call.app_name();
-        if !by_app.is_none_or(|app| stays(app, &asked, graph.keys())) {
+        if !by_app.is_none_or(|app| {
+            // All of an area is on the shard that has it.
+            self.procedures.are_of_area() || stays(app, &asked, graph.keys())
+        }) {
             return Ok(Outcome::Aborted(Abort::Ungraphed));
         }
         // A call that failed changes nothing.
@@ -648,13 +652,13 @@ impl<M: Medium> KvStateOn<M> {
         };
         let asks = !asked.is_empty();
         let sets_up = call.is_setup() && matches!(reply, Interpreted::Replied(_));
-        let published = match self.procedures.ran(
+        let (published, timers) = match self.procedures.ran(
             (version, self.clock.now()),
             call,
             (&reply, &writes, touched),
             asked,
         ) {
-            Ok(published) => published,
+            Ok(left) => left,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         if let Some(app) = by_app {
@@ -667,12 +671,9 @@ impl<M: Medium> KvStateOn<M> {
             }
             None => writes,
         };
-        let writes = match self.procedures.receipts().zip(call.delivery()) {
-            Some((receipts, delivery)) => match receipts.note(writes, (delivery, &reply)) {
-                Ok(written) => written,
-                Err(abort) => return Ok(Outcome::Aborted(abort)),
-            },
-            None => writes,
+        let writes = match self.said(writes, (call, &reply), (version, timers))? {
+            Ok(written) => written,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         // What it asked for is named by its version, which no later call's
         // may be; what it changed in the graph, it changed at its version.
@@ -688,6 +689,44 @@ impl<M: Medium> KvStateOn<M> {
             at: Stamp::new(version, self.clock.now()),
             reply,
         })
+    }
+
+    /// `writes`, of `call`, which replied `reply`, and what else keys of its
+    /// area are to say of it, if it is of one: that it took a message, and
+    /// the timers it set at a version.
+    fn said(
+        &self,
+        writes: WriteBatch,
+        (call, reply): (&Call, &Interpreted),
+        timers: (Version, Vec<Sent>),
+    ) -> Result<Result<WriteBatch, Abort>, M::Error> {
+        let taken = match self.procedures.receipts().zip(call.delivery()) {
+            Some((receipts, delivery)) => receipts.note(writes, (delivery, reply)),
+            None => Ok(writes),
+        };
+        match (taken, self.procedures.timers()) {
+            (Ok(writes), Some(set)) => {
+                let is_held = |key: &[u8]| Ok(self.latest().get(key)?.is_some());
+                set.note(writes, timers, is_held)
+            }
+            (taken, _) => Ok(taken),
+        }
+    }
+
+    /// The next `most` timers to fire of those that the apps of `area` set, in
+    /// their order.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn timers(&self, area: &Prefix, most: usize) -> Result<Vec<Timer>, M::Error> {
+        let (first, end) = Timers::of(area).span();
+        let held = self.range(Bound::Included(&first), end.bound());
+        let timers = held.filter_map(|entry| {
+            let read = entry.map(|(key, value)| Timer::read(area, (&key, &value)));
+            read.transpose()
+        });
+        timers.take(most).collect()
     }
 
     /// What is in the way of `call`, which only read, `ran` so, and `touched`

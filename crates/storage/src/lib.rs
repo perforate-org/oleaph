@@ -74,6 +74,7 @@ pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
     Modules, body as module, fetch_modules_with, keep as keep_module,
 };
+pub use command::kept::timers::Timer;
 pub use command::kept::usage::Spent;
 pub use command::outcall::caller::{BadDaemonName, Caller, DaemonName};
 pub use command::outcall::cause::Cause;
