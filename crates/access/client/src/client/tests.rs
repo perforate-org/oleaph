@@ -578,6 +578,31 @@ fn a_client_routes_each_space_by_its_own_shards() {
     assert_eq!(client.mixed(ledger, ledger), None, "not with itself");
 }
 
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_names_only_what_a_committee_keeps() {
+    let [payments, ledger, other] = [1, 2, 3].map(SpaceId::new);
+    let kept = |name: &str, id, by| (name.parse().unwrap(), Space::new(id, by));
+    let spaces = [
+        kept("ledger", ledger, Assurance::Bft),
+        kept("other", other, Assurance::Bft),
+        kept("payments", payments, Assurance::Cft),
+    ];
+    let registry = named(&halves(), &spaces, &[]);
+    let client = client(Nodes::new(&[(1, Node::Leads)], registry), &[1]);
+    assert_eq!(client.name_of(ledger), None, "not learned yet");
+    assert!(client.learn().now_or_never().unwrap(), "learned");
+    let named = |space| client.name_of(space).map(|name| name.to_string());
+    assert_eq!(
+        named(ledger).as_deref(),
+        Some("ledger"),
+        "the one asked for"
+    );
+    assert_eq!(named(other).as_deref(), Some("other"), "and the other");
+    assert_eq!(named(payments), None, "no committee keeps it");
+    assert_eq!(named(SpaceId::new(9)), None, "unknown");
+}
+
 #[test]
 fn a_client_writes_on_the_fast_path_where_the_space_says_so() {
     let quick = SpaceId::new(1);

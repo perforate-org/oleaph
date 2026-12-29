@@ -584,7 +584,7 @@ const REWRITING: u8 = 22;
 /// The tag of [`Install::Format`].
 const FORMAT: u8 = 23;
 /// The tag of [`Install::Steer`].
-const STEER: u8 = 24;
+const STEER: u8 = 25;
 
 /// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
@@ -618,7 +618,7 @@ impl Install {
     /// is told, `21 | revision u64 | name | versions` for an app to set up,
     /// `22 | name` for one whose values are to be in the format it writes
     /// now, `23 | name | digest` for one that writes what that version
-    /// knows, or `24 | name | steer` for one on its way to everybody, the
+    /// knows, or `25 | name | steer` for one on its way to everybody, the
     /// name, the body and the config length prefixed.
     ///
     /// # Errors
