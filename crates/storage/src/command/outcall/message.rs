@@ -138,12 +138,13 @@ impl MessageId {
     pub const fn bytes(&self) -> &[u8; 20] {
         &self.0
     }
+}
 
-    /// The number of the request that delivers the message, which is the same
-    /// wherever it is made of the id.
-    #[must_use]
-    pub fn request(&self) -> RequestId {
-        RequestId::hashed(self.0.first_chunk().copied().unwrap_or_default())
+/// The number of the request that delivers the message, which is the same
+/// wherever it is made of the id.
+impl From<MessageId> for RequestId {
+    fn from(id: MessageId) -> Self {
+        Self::hashed(id.0.first_chunk().copied().unwrap_or_default())
     }
 }
 

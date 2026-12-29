@@ -8,7 +8,7 @@ use oleaph_crypto::Principal;
 use super::{apply, called, interpreting};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
-use crate::command::body::{Access, Digest};
+use crate::command::body::{Access, Digest, Writing};
 use crate::command::call::{Call, Target};
 use crate::command::install::{AppName, Install, Writers};
 use crate::command::outcall::caller::{Caller, DaemonName};
@@ -29,7 +29,7 @@ pub(super) fn shop() -> AppName {
 }
 
 /// A call of the app `shop`, on the keys of the name `n`.
-fn of_shop() -> Call {
+pub(super) fn of_shop() -> Call {
     Call::app(
         shop(),
         b"p".to_vec(),
@@ -39,7 +39,7 @@ fn of_shop() -> Call {
 }
 
 /// The key of the name `name` in the area of `shop`.
-fn in_shop(name: &[u8]) -> Vec<u8> {
+pub(super) fn in_shop(name: &[u8]) -> Vec<u8> {
     [b"app/shop/".as_slice(), &group::key(name, b"")].concat()
 }
 
@@ -54,6 +54,17 @@ pub(super) fn version(body: &str) -> Install {
         app: shop(),
         body: body.as_bytes().to_vec(),
     }
+}
+
+/// How an app writes the first format by the record of the stamp `stamp`.
+pub(super) fn stamped(stamp: u64) -> Writing {
+    (0..stamp).fold(Writing::FIRST, |writing, _| writing.stamped())
+}
+
+/// The shop alone, at `editions` since `changes` changes.
+pub(super) fn listing(changes: u64, editions: Editions) -> Install {
+    let apps = [(shop(), Listed::Recorded(editions))].into();
+    Install::Versions(Lineup::new(Revision::new(changes), apps))
 }
 
 pub(super) fn command(state: &mut KvState, version: u64, command: Command) -> Outcome {
@@ -135,11 +146,7 @@ impl Modules for Echo {
 #[test]
 fn a_state_reading_from_a_source_tells_what_that_lacked() {
     interpreting();
-    let runs = |body: &[u8]| {
-        let editions = Editions::new(Digest::component(body));
-        let apps = [(shop(), Listed::Recorded(editions))];
-        Install::Versions(Lineup::new(Revision::new(1), apps.into()))
-    };
+    let runs = |body: &[u8]| listing(1, Editions::new(Digest::component(body)));
     let ran = |body: &[u8]| {
         let mut state = KvState::default().reading_from(Arc::new(Echo));
         let _installed = install(&mut state, 1, runs(body));
@@ -226,9 +233,9 @@ fn a_caller_that_is_no_principal_does_not_decode() {
     let mut out = Vec::new();
     of_shop().by(Caller::Shard).encode(&mut out).unwrap();
     // The caller's tag comes before the tag of the request's number, the
-    // proof's tag, the body's tag, the callee's tag, the procedure's name `p`,
-    // length prefixed, and the access's tag.
-    let at = out.len() - 1 - (1 + 1 + 1 + 1 + 4 + 1 + 1);
+    // proof's tag, the person's tag, the body's tag, the callee's tag, the
+    // procedure's name `p`, length prefixed, and the access's tag.
+    let at = out.len() - 1 - (1 + 1 + 1 + 1 + 1 + 4 + 1 + 1);
     assert_eq!(out.get(at), Some(&2), "the shard's tag");
     let mut unknown = out.clone();
     unknown[at] = 4;
@@ -252,8 +259,8 @@ fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     let mut out = vec![1];
     shop().encode(&mut out).unwrap();
     // No keys, no arguments, the version it runs, no shared prefixes, no delivery, no caller,
-    // no number of a request, no proof, no body, a script, which may write.
-    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // no number of a request, no proof, no person, no body, a script, which may write.
+    out.extend_from_slice(&[0; 21]);
     assert_eq!(
         Call::decode(&mut Reader::new(&out)),
         Err(oleaph_codec::DecodeError::Invalid)

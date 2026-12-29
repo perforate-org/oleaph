@@ -18,6 +18,7 @@ use oleaph_fetch::Fetcher;
 use oleaph_jobs::{Ask, Contents, Errand, Machine, PublisherId, Right};
 use oleaph_meta::{Consignment, SpaceName, stand_in};
 use oleaph_objects::ObjectKey;
+use oleaph_rollout::Plan;
 use oleaph_storage::{AppName, Digest, Edition, Editions, Lacked};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -156,6 +157,35 @@ struct Lacking {
     lacking: Vec<String>,
 }
 
+/// How a job wants its version put.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    right: Right,
+    plan: Option<Plan>,
+}
+
+impl From<Right> for Wanted {
+    /// As `right` says, for everybody at once.
+    fn from(right: Right) -> Self {
+        Self { right, plan: None }
+    }
+}
+
+impl Wanted {
+    /// Live, by the steps of `plan`: some people get it before everybody does.
+    #[must_use]
+    pub const fn by(plan: Plan) -> Self {
+        Self {
+            right: Right::Live,
+            plan: Some(plan),
+        }
+    }
+
+    fn into_parts(self) -> (Right, Option<Plan>) {
+        (self.right, self.plan)
+    }
+}
+
 /// A publisher's job, and the node that it asks.
 #[derive(Debug)]
 pub struct Courier<W> {
@@ -189,21 +219,21 @@ impl<W: Line> Courier<W> {
         }
     }
 
-    /// All that the job asks for to put `built` as `right` says, where the
+    /// All that the job asks for to put `built` as `wanted` says, where the
     /// publisher is of `app`: a token's audience is of this.
     ///
     /// # Errors
     ///
     /// When the node has no such publisher, or it is not for that, or `built`
     /// changed.
-    pub async fn ask(&self, built: &Built, app: &AppName, right: Right) -> Result<Ask, Unsent> {
-        Ok(self.parcel(built, app, right).await?.0.ask(self.id))
+    pub async fn ask(&self, built: &Built, app: &AppName, wanted: Wanted) -> Result<Ask, Unsent> {
+        Ok(self.parcel(built, app, wanted).await?.0.ask(self.id))
     }
 
     /// All that the job asks for to remove what stands in for the publisher's
     /// app for the pull request `number`.
     #[must_use]
-    pub const fn ask_to_close(&self, number: u64) -> Ask {
+    pub fn ask_to_close(&self, number: u64) -> Ask {
         closing(number).ask(self.id)
     }
 
@@ -219,7 +249,7 @@ impl<W: Line> Courier<W> {
         Ok(())
     }
 
-    /// Puts `built` as `right` says, where the publisher is of `app`, with the
+    /// Puts `built` as `wanted` says, where the publisher is of `app`, with the
     /// tokens that `pass` gives.
     ///
     /// # Errors
@@ -228,10 +258,11 @@ impl<W: Line> Courier<W> {
     pub async fn put(
         &self,
         built: &Built,
-        (app, right): (&AppName, Right),
+        (app, wanted): (&AppName, Wanted),
         pass: Pass,
     ) -> Result<Deployed, Unsent> {
-        let (wish, list) = self.parcel(built, app, right).await?;
+        let (wish, list) = self.parcel(built, app, wanted).await?;
+        let right = wish.right;
         let debut = wish.debut().ok_or(Unsent::Unread(NODE))?;
         let delivery = self.delivery(wish, list, pass);
         let to = match right {
@@ -259,7 +290,7 @@ impl<W: Line> Courier<W> {
         &self,
         built: &Built,
         app: &AppName,
-        right: Right,
+        wanted: Wanted,
     ) -> Result<(Wish, Vec<u8>), Unsent> {
         let request = request(Method::GET, &self.at, None, Bytes::new())?;
         let stands: Standing = told(NODE, self.line.send(request).await)?;
@@ -272,10 +303,13 @@ impl<W: Line> Courier<W> {
         let list = built.list()?;
         let body = built.digest()?;
         let body = body.bytes().try_into().map_err(|_| Unsent::Unread(NODE))?;
+        let (right, plan) = wanted.into_parts();
         let wish = Wish {
             right,
             turn: stands.turn,
             contents: Contents::new(body, Sha256::digest(&list).into()),
+            // The first version has none before it that the others could get.
+            plan: plan.filter(|_| stands.turn > 0),
         };
         Ok((wish, list))
     }
@@ -287,6 +321,7 @@ const fn closing(number: u64) -> Wish {
         right: Right::Closing(number),
         turn: 0,
         contents: Contents::NONE,
+        plan: None,
     }
 }
 
@@ -370,7 +405,7 @@ impl<W: Line> Delivery<'_, W> {
     }
 
     /// All that the job asks for.
-    const fn ask(&self) -> Ask {
+    fn ask(&self) -> Ask {
         self.wish.ask(self.courier.id)
     }
 

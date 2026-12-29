@@ -3070,6 +3070,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-cow",
  "oleaph-crypto",
+ "oleaph-data",
  "oleaph-field",
  "oleaph-graph",
  "oleaph-hands",
@@ -3165,6 +3166,16 @@ dependencies = [
  "sha2 0.11.2",
  "tokio",
  "zstd",
+]
+
+[[package]]
+name = "oleaph-cohort"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "oleaph-codec",
+ "proptest",
+ "thiserror",
 ]
 
 [[package]]
@@ -3704,10 +3715,12 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-data",
  "oleaph-itf",
  "oleaph-jobs",
  "oleaph-meta",
  "oleaph-pieces",
+ "oleaph-rollout",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
@@ -3795,6 +3808,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-console",
  "oleaph-crypto",
+ "oleaph-data",
  "oleaph-deploy",
  "oleaph-doors",
  "oleaph-edge",
@@ -3822,6 +3836,7 @@ dependencies = [
  "oleaph-query",
  "oleaph-raft",
  "oleaph-resp",
+ "oleaph-rollout",
  "oleaph-route",
  "oleaph-seal",
  "oleaph-search",
@@ -3967,6 +3982,7 @@ dependencies = [
  "hyper",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-data",
  "oleaph-deploy",
  "oleaph-doors",
  "oleaph-edge",
@@ -3974,6 +3990,7 @@ dependencies = [
  "oleaph-jobs",
  "oleaph-meta",
  "oleaph-objects",
+ "oleaph-rollout",
  "oleaph-storage",
  "parking_lot",
  "serde",
@@ -4067,6 +4084,17 @@ dependencies = [
  "proptest",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "oleaph-rollout"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "oleaph-cohort",
+ "oleaph-storage",
+ "proptest",
+ "thiserror",
 ]
 
 [[package]]
@@ -4196,8 +4224,10 @@ dependencies = [
  "lara-graph",
  "mimalloc",
  "oleaph-codec",
+ "oleaph-cohort",
  "oleaph-cow",
  "oleaph-crypto",
+ "oleaph-data",
  "oleaph-field",
  "oleaph-graph",
  "oleaph-hands",

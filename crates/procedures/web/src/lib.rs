@@ -216,7 +216,7 @@ pub fn called_by(request: &SignedRequest, body: &[u8], call: Call) -> Result<Cal
     let call = call.by(Caller::Principal(sender));
     Ok(match call.access() {
         // Every member that makes the call of the request finds its number.
-        Access::Read => call.numbered(delivery.id().request()),
+        Access::Read => call.numbered(delivery.id().into()),
         Access::Write | _ => call.delivering(delivery),
     })
 }
@@ -349,6 +349,21 @@ fn parted(target: &str) -> (&str, Option<&str>) {
     target
         .split_once('?')
         .map_or((target, None), |(path, query)| (path, Some(query)))
+}
+
+/// What the cookies named `named` hold, of those that the `Cookie` headers
+/// `sent` carry, in their order. A header that is no text carries none.
+pub fn cookies<'sent>(
+    sent: impl IntoIterator<Item = &'sent [u8]>,
+    named: &str,
+) -> impl Iterator<Item = &'sent str> {
+    sent.into_iter()
+        .filter_map(|header| str::from_utf8(header).ok())
+        .flat_map(|header| header.split(';'))
+        .filter_map(move |cookie| {
+            let (name, value) = cookie.trim().split_once('=')?;
+            (name == named).then_some(value)
+        })
 }
 
 /// `escaped` percent-decoded, as UTF-8.

@@ -78,6 +78,73 @@ currency = "JPY"
   with `oleaph apps`, which tells how the setup went too. The app for a
   [pull request](#show-a-pull-request) is set up with the config of the app itself.
 
+### Change the data an app keeps
+
+A new version of an app may keep its data in another format than the one before. Say a customer had
+a first and a last name, and now has one full name:
+
+```ts
+import { change, defineData, defineMap, t } from "@oleaph/app";
+
+type Before = { first: string; last: string };
+type Customer = { name: string };
+
+const customers = defineMap("customers", t.text, t.json<Customer>());
+
+defineData({
+  migrations: {
+    2: change(customers, {
+      up: ({ first, last }: Before): Customer => ({ name: `${first} ${last}` }),
+      down: ({ name }: Customer): Before => ({ first: name, last: "" }),
+    }),
+  },
+});
+```
+
+The app's code reads and writes the new format alone. The number names the format that a migration
+leads to. The data starts in format 1, so the first migration is 2, the next one 3, and so on.
+
+You install the new version like any other. The app keeps running, and Oleaph does the rest:
+
+1. While the version before may still run on a shard, the new one writes with `down`, so that both can
+   read all that is there.
+2. Once every shard runs the new version, it writes the new format.
+3. Each shard then rewrites its old values with `up`, some at a time between the calls. A call that
+   reads one of them before that gets it from `up`.
+
+| Migration | What it does |
+| --- | --- |
+| `change(map, { up, down })` | gives the values of a map, or that of a cell, another format |
+| `each(map, (key, value, place) => …)` | runs for each value that was there before, for example to fill a second map |
+| `once(() => …)` | runs once for the space, on the shard that holds the app's first key |
+| `settled(map)` | takes the place of a migration whose code you removed, once no old value is left |
+
+In Rust it is [`Procedures::migrations`](../crates/procedures/guest/src/kept/migrations.rs).
+
+`migrations <space> <app>` at the console, or `oleaph apps … migrations <app>` as a controller, tells
+how far the shards are. Here one of two is done:
+
+```text
+writes 2
+holds 1 2
+s3 done
+s4 rewrites
+```
+
+- **To go back**, use `switch` or `rollback` as [below](#try-a-version-and-go-back). If the data is
+  already in a format that the older version cannot read, the shards first rewrite it with `down`, and
+  then change the version. Without `down` there is no way back.
+- **When a migration throws**, that shard stops rewriting and `migrations` tells the key and the
+  reason. The app keeps running. Install a version that handles the value, and it goes on.
+- **A version that cannot read all the data is refused**, for example one that lacks a migration. Remove
+  the code of a migration only after `migrations` tells that no older format is left, and put
+  `settled` in its place.
+- **A map or a cell split with `of`** ([as a set is](app-data.md#set)) needs one migration for all its
+  parts, as does one in plots. Name any of them: `change(views.of("any"), …)` is of every page's.
+  `place.of` tells `each` which part a value is of, for example `["lobby"]`.
+- What `each` writes must be on the shard of the value, as keys of the same plot are.
+- Migrations change the app's own keys, not the vertices and edges of a graph.
+
 ## Deploy a site
 
 A site is an app and the files it answers from. A framework's build leaves both in one folder, as
@@ -95,7 +162,8 @@ oleaph deploy shop --preview --dir me --charter ledger.charter --space ledger
   access key of S3.
 - Files that compress are kept in Brotli too, and next to a script or a style that replaces one of
   the last four versions, what changed since that one. Browsers get the smallest form they read.
-- `--preview` leaves the version that runs, and keeps the new one beside it to [try](#try-a-version-and-go-back).
+- `--preview` leaves the version that runs, and keeps the new one beside it to
+  [try](#try-a-version-and-go-back).
 - The files of a version stay while the space keeps it, and for a day more. Then the next
   deploy removes them.
 - Several deploys may go to one bucket at once.
@@ -114,8 +182,8 @@ against its name before anything is sent, and links are not followed.
 
 ## Let a CI service publish an app
 
-In a `cft` space, the operator or a controller says which jobs of GitHub Actions or GitLab CI may put
-versions of an app. The jobs need no key: the service signs a token that says which job it is.
+In a `cft` space, the operator or a controller says which jobs of GitHub Actions or GitLab CI may
+put versions of an app. The jobs need no key: the service signs a token that says which job it is.
 
 ```text
 publishers default                    # who may, a line each: the number, the app and the publisher
@@ -344,11 +412,15 @@ versions a `cft` space's app was given, the newest first:
 ```
 
 Each line says when, whether the version was put live, put to be `tried` or `switched` to, which one
-it is, and who did it. For a job that is the number of its publisher, then the service, the
-repository's number and name, the branch, tag or pull request, the commit, and the numbers of the run
-and of the account that started it. For a [machine with its own
+it is, and who did it. A version that goes to [some people
+first](#give-a-new-version-to-some-people-first) has a line for each share, such as `5%`, and for
+when it was `held`, `resumed` or `stopped`. What it did by itself says `rollout 12/0`: how many
+people the new version had failed, and how many the old one. For a job that is the number of its
+publisher, then the service, the repository's number and name, the branch, tag or pull request, the
+commit, and the numbers of the run and of the account that started it. For a [machine with its own
 key](#publish-from-a-machine-of-your-own) it is its principal in place of the service, and what it
-says of the repository, the branch and the commit. The last 100 are kept, until the app is uninstalled.
+says of the repository, the branch and the commit. The last 100 are kept, until the app is
+uninstalled.
 
 ### Link a repository
 
@@ -421,12 +493,89 @@ jobs:
   earliest.
 
 A token is short-lived, and good for one version and its files. A job is refused when the live
-version changed after the job looked, so a slow job does not undo a newer one or a rollback.
-The node keeps a file only if it is what its name says, so a job that may not change the live version
+version changed after the job looked, so a slow job does not undo a newer one or a rollback. The
+node keeps a file only if it is what its name says, so a job that may not change the live version
 cannot change its files either. `crates/host/publish` describes the requests and the answers.
 
 This works for the apps of `cft` spaces. In a `bft` space the controllers sign each version
 themselves.
+
+## Give a new version to some people first
+
+In a `cft` space, a new version can be tried without anybody noticing, then go to a few people, then
+to more, and stop by itself when it fails too many of them:
+
+```toml
+[deploy.shop]
+rollout = "shadow 5m, 5% 10m, 25% 10m, 50% 10m"
+```
+
+Then `oleaph deploy shop` tries the new version [in the shadow](#in-the-shadow) for five minutes,
+and gives it to 5% of the people for ten minutes, then to 25%, then to 50%, and then to everybody.
+This holds for a CI job with the right `live` too. Without that line, `--gradual` does it once, by
+the steps above. `--now` gives a version to everybody at once, for a fix that cannot wait.
+
+`oleaph apps rollout shop`, with the options of `oleaph apps`, tells how far it is:
+
+```text
+ok: 25% of the people get version 3fa85f64a1b2 of shop, the others 0b9c2d7e44f1
+the next step in 412s, by shadow 5m, 5% 10m, 25% 10m, 50% 10m
+people failed so far: 1 with it, 9 with the other
+```
+
+| Words after the app | What they do |
+| --- | --- |
+| `next` | take the next step now |
+| `hold` | stay at this step until told otherwise |
+| `resume` | go on by itself again |
+| `abort` | go back to the version before |
+| `begin <version> [<steps>]` | give some people a version that the space keeps, such as one that was tried |
+
+At the console it is `rollout <space> <app> …`. One version can be on its way at a time: another one
+takes its place.
+
+### In the shadow
+
+While a plan is at `shadow`, which can only be its first step, everybody gets the old version. Once
+that answered a request, the node runs the request again with both versions, on a copy of the data,
+and drops their answers and all that they write or send. Nobody notices.
+
+- A request counts against the new version when the old one answers it and the new one does not,
+  twice over. Once requests of 3 people do, the new version is taken back.
+- One request in 20 is tried, and at least one a second when there are fewer. An app that nobody
+  uses learns nothing here.
+- A shard tries one request at a time and rests three times as long as that took. The app is not
+  charged for it.
+- The console's `errors` marks what failed so with `failed in the shadow`.
+- Only HTTP requests that one shard answers are tried. Calls to other services are not made, so what
+  a handler does with their answers is not seen.
+
+### Who gets it
+
+Each browser gets a random number in the cookie `oleaph-person`, but only while a version is on its
+way. The number decides who gets the new version. Whoever has it keeps it at the next step, and the
+next version starts with other people. A client that keeps no cookies can send a name of its own in
+the header `oleaph-person`.
+
+### When it stops by itself
+
+A person counts as failed once the app answered them with a status of 500 or more, or with nothing
+at all. Each is counted once, so a single broken device does not stop a version.
+
+- **The new version fails more people than the old one.** It is taken back. When only the new one
+  fails, this takes 3 people at 5%, 6 at 25% and 12 at 50%. When it fails people twice as often as
+  the old one, it takes a few hundred. Two versions that are alike are confused once in 1,000
+  rollouts at most.
+- **The old version also begins to fail far more often than in the hour before.** The new version
+  may have written something that the old one cannot read, or a service that both need may be down.
+  The version is held where it is, for you to decide.
+- **A shard has not told that it has this step.** The version waits for it.
+
+When too few people were failed to compare the two, `rollout` says so. The version still goes on, so
+for an app with few users, look at it yourself. Errors that happen only in the browser are not seen.
+
+Going back changes the version alone. What the new version wrote stays, so keep it something that
+the old version can read.
 
 ## Try a version, and go back
 
@@ -445,8 +594,9 @@ data and writes nothing:
 - Search engines are told not to index it, by `x-robots-tag: noindex`. Whoever knows the address
   can open it.
 
-`rollback` changes the version alone. What the app wrote stays, so when the shape of its data
-changes, keep it one that the version before can read.
+`rollback` keeps what the app wrote. If the version before cannot read all of it, the app's
+[migrations](#change-the-data-an-app-keeps) change the data back first. Without them the version
+before reads the data as it is, so keep it in a format that it knows.
 
 ## Limits
 
@@ -589,6 +739,10 @@ connection closed is not signed: treat it as a hint.
 - A call that may write goes through consensus, and every member runs it at the same height. One
   that only reads does not: it is answered once `f + 1` members give the same answer at the same
   version.
+- An app is changed by a controller's client alone, so `oleaph apps` has to run until it says `ok`:
+  it tells each shard to run the version, and then to write the
+  [new format](#change-the-data-an-app-keeps). Run the same command again if it was interrupted.
+  `migrations` tells a line for each shard, without the formats.
 - Timers, and messages between apps of one shard, run at the start and the end of a height, at its
   time.
 - A call that spans shards may read 2 MiB in all. Each committee checks the values that are its own

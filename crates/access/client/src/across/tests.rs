@@ -128,7 +128,7 @@ impl Shards for Two {
                 let by = prepare.part().writer();
                 self.writers
                     .lock()
-                    .push(by.map(|by| (by.app().clone(), by.digest())));
+                    .push(by.map(|by| (by.app().clone(), by.release().digest())));
                 Reply::Applied(Outcome::Prepared(prepared_on(id)))
             }
             Call::Get { at, .. } if at == Version::new(1) => Reply::Value(Some(b"old".to_vec())),
