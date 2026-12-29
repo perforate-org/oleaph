@@ -219,6 +219,23 @@ fn the_timers_of_one_space_leave_the_others_most_of_a_height() {
     assert_eq!((fired(&ledger, SHOP), fired(&ledger, GAME)), (1, 1));
 }
 
+#[test]
+fn timers_leave_the_calls_of_clients_half_of_a_height() {
+    let mut ledger = shops();
+    let tires = |tenant| called(tenant, "tire", "190000000");
+    let sets = [tires(SHOP), tires(SHOP), tires(GAME), later(GAME, 1000)];
+    done(&mut ledger, sets.into());
+    empty(&mut ledger, 1);
+    assert_eq!((set(&ledger, SHOP), set(&ledger, GAME)), (0, 1));
+    assert_eq!(
+        fired(&ledger, GAME),
+        0,
+        "though it burned less than one may"
+    );
+    empty(&mut ledger, 1);
+    assert_eq!((fired(&ledger, GAME), next(&ledger)), (1, None));
+}
+
 /// `ledger`, whose `SHOP` has as many timers like its first as `count`.
 fn copied(ledger: &Ledger, count: u32) -> Ledger {
     let kv = ledger.kv();
