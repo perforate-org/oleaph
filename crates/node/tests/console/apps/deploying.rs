@@ -261,7 +261,7 @@ fn a_job_of_a_publisher_asks_the_node_over_http() {
 }
 
 /// A checkout in `dir` of the branch `main` of a repository, and its commit.
-fn checkout(dir: &Path) -> String {
+pub(super) fn checkout(dir: &Path) -> String {
     let git = |line: &str| {
         let mut git = Command::new("git");
         let ran = git.current_dir(dir).args(line.split(' ')).output().unwrap();

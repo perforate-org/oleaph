@@ -257,7 +257,10 @@ fn one_whose_setup_fails_is_as_if_it_never_came() {
     );
     assert!(is_in, "{placed:?}");
     assert_eq!(heard(&desk, "shop-pr-7"), Some(b"yen".to_vec()));
-    refused(&desk.brings(&Delivery::Version(pass)), "no pass");
+    refused(
+        &desk.brings(&Delivery::Version(pass)),
+        "runs the version already",
+    );
 }
 
 #[test]

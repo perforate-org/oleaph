@@ -28,6 +28,7 @@ use crate::replica::ledger::{Ledger, Settled};
 use super::sightings::{FRESH, MOST};
 
 mod chronicle;
+mod formats;
 mod stand_ins;
 
 /// When the tests begin, in seconds since 1970.
@@ -126,7 +127,12 @@ struct Desk {
 impl Desk {
     /// With the first version of the app, `one`, and no publisher.
     fn trusting(trust: Trust) -> Self {
-        let ledger = controlled(Ledger::new(ShardState::default()).trust(trust));
+        Self::of(Ledger::new(ShardState::default()).trust(trust))
+    }
+
+    /// With the same on `ledger`, whose keys are no app's yet.
+    fn of(ledger: Ledger) -> Self {
+        let ledger = controlled(ledger);
         let mut desk = Self {
             ledger,
             now: Time::new(START * SECOND),
@@ -714,7 +720,9 @@ fn deliveries_read_back() {
             asked,
         ))),
         Delivery::Part(pass, Packed::plain(b"two")),
+        Delivery::Trial(pass),
         Delivery::Version(pass),
+        Delivery::Format(pass),
     ] {
         let bytes = delivery.encode().unwrap();
         assert_eq!(Delivery::decode(&bytes), Ok(delivery));
