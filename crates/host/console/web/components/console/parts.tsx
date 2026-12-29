@@ -2,9 +2,12 @@
 import { Clipboard, type JSX, Scroll, Text, View } from "nsh";
 import { Link } from "nsh/base";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import type { Tone } from "@/features/spaces";
 
@@ -231,5 +234,42 @@ export function Bar(props: { part: number; tone?: Tone }) {
         style={{ width: `${Math.round(Math.min(Math.max(props.part, 0), 1) * 100)}%` }}
       />
     </View>
+  );
+}
+
+interface AskProps {
+  readonly label: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  /** What it is unless told, or how it looks. */
+  readonly hint: string;
+  readonly secret?: true;
+}
+
+/** Asks for a line of text. */
+export function Ask(props: AskProps) {
+  return (
+    <Field class="min-w-0 flex-1 basis-0 max-md:basis-auto">
+      <FieldLabel>{props.label}</FieldLabel>
+      <Input
+        value={props.value}
+        onValueChange={props.onChange}
+        placeholder={props.hint}
+        masked={props.secret}
+        autoComplete="off"
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+    </Field>
+  );
+}
+
+/** What was not done, and why. */
+export function Refusal(props: { title: string; why: string }) {
+  return (
+    <Alert variant="destructive" class="w-full rounded-lg">
+      <AlertTitle>{props.title}</AlertTitle>
+      <AlertDescription>{props.why}</AlertDescription>
+    </Alert>
   );
 }

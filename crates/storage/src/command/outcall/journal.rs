@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_logs::{Level, Lines};
 use oleaph_metrics::Histogram;
 use parking_lot::Mutex;
 
@@ -35,6 +36,8 @@ const MOST_ROUTES: usize = 128;
 const MOST_ROUTE: usize = 256;
 /// The longest path kept with a failure, in bytes.
 const MOST_PATH: usize = 1024;
+/// The most of the end of what an app printed kept with a failure, in bytes.
+const MOST_PRINTED: usize = 4 << 10;
 /// Under what the kinds of page past [`MOST_ROUTES`] are counted, and those
 /// that name none.
 const OTHERS: &str = "other";
@@ -108,14 +111,14 @@ impl Noting {
         &self,
         asked: Asked<'_>,
         took: Duration,
-        (visited, printed): (&mut Result<Response, Vec<u8>>, &str),
+        (visited, printed): (&mut Result<Response, Vec<u8>>, &Lines),
     ) {
         let route = visited.as_mut().ok().and_then(routed);
         let failed = match visited {
             Ok(response) => (response.status() >= 500).then(String::new),
             Err(reason) => Some(String::from_utf8_lossy(reason).into_owned()),
         };
-        let why = failed.map(|reason| joined(printed, &reason));
+        let why = failed.map(|reason| joined(&printed.end(Level::Error, MOST_PRINTED), &reason));
         let app = self.app.clone();
         self.journal
             .0
@@ -381,12 +384,21 @@ impl Page {
 mod tests {
     use std::time::Duration;
 
-    use super::{Asked, Digest, Journal, MOST_FAULTS, MOST_ROUTES, ROUTE, Response, Told};
+    use super::{Asked, Digest, Journal, Lines, MOST_FAULTS, MOST_ROUTES, ROUTE, Response, Told};
     use crate::across::Deadline;
 
     /// The app that answers.
     fn shop() -> crate::AppName {
         "shop".parse().unwrap()
+    }
+
+    /// The lines of `text`.
+    fn lines(text: &str) -> Lines {
+        let mut lines = Lines::NONE;
+        for line in text.split('\n') {
+            lines.push(super::Level::Error, line);
+        }
+        lines
     }
 
     /// Notes that the version `version` of the shop answered `target` at
@@ -402,7 +414,7 @@ mod tests {
         let took = Duration::from_millis(3);
         journal
             .of(&shop())
-            .note(asked, took, (&mut visited, printed));
+            .note(asked, took, (&mut visited, &lines(printed)));
         visited
     }
 
