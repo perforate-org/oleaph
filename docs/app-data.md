@@ -10,6 +10,7 @@ name and the types of what it holds, and reads and writes it like a collection o
 | [`Cell`](#cell) | one value | settings, or a counter |
 | [`Journal`](#journal) | records, only ever added, each with a number | the messages of a room |
 | [`Queue`](#queue) | values in line: first in, first out | who waits for a match |
+| [`Limit`](#limit) | how often something may be done | comments of one user |
 | [`Volume`](#volume) | bytes you lay out yourself | the file of a library |
 | [your own](#a-type-of-your-own) | what you build of these | a ranking |
 | [graph](queries.md) | nodes, edges and their properties | who follows whom |
@@ -183,6 +184,51 @@ if waiting.len(update)? >= 2 {
 Values leave in the order they came. For the most urgent first, or to take one out of the middle,
 use a map and `popFirst`.
 
+## Limit
+
+A limit lets something happen so many times within a stretch of time, for each user, address or
+whatever else you count by.
+
+```ts
+const comments = defineLimit("comments", { times: 20, per: 10_000 }); // 20 in any 10 seconds
+
+app.post("/comments", (c) => {
+  const taken = comments.of(user).take();
+  if (!taken.ok) {
+    return c.text("Too many comments", 429, {
+      "retry-after": String(Math.ceil(taken.retryAfter / 1000)),
+    });
+  }
+  // … keep the comment
+});
+```
+
+```rust
+let comments = Limit::named("comments", 20, Duration::from_secs(10));
+
+match comments.of(&user).take(update)? {
+    Taken::Yes { left } => { /* keep the comment */ }
+    Taken::No { retry_after } => { /* answer 429 */ }
+}
+```
+
+- It never lets more than `times` through in any stretch of `per`, whichever nodes the requests
+  reach.
+- A take that is refused writes nothing and counts for nothing.
+- Each take is a write, so it needs a request that may write: not a `GET`. A take also applies or not
+  together with the rest of the call.
+- `take(count)` (`take_many`) takes several at once, `left` says how many it would let through now,
+  and `clear` forgets what was taken.
+- Up to 64 times, each is let through again exactly `per` after it was taken. A larger limit keeps
+  them in 64 parts, so it may let one through late, by up to a 64th of `per`.
+
+To slow down who guesses passwords, take one for each attempt, and `clear` once the password was
+right:
+
+```ts
+const attempts = defineLimit("attempts", { times: 5, per: 15 * 60_000 });
+```
+
 ## Volume
 
 Most apps need no volume. It is for a data structure that maps do not make well, or for a library
@@ -252,8 +298,8 @@ In Rust, implement [`Structure`](../crates/procedures/guest/src/kept/scope.rs), 
 has the same example.
 
 `scope` is a place of its own for the type's data. Two types never share a key, whatever they are
-called. `scope.set`, `scope.cell`, `scope.journal`, `scope.queue` and `scope.volume` declare the
-other parts, and `t.empty` is the value of a map whose keys say it all.
+called. `scope.set`, `scope.cell`, `scope.journal`, `scope.queue`, `scope.limit` and
+`scope.volume` declare the other parts, and `t.empty` is the value of a map whose keys say it all.
 
 The first argument, `"ranking"`, is part of where the data lies. Change it when the parts come to
 mean something else, and the new type starts empty.
@@ -267,6 +313,7 @@ mean something else, and the new type starts empty.
 | the same, where one can be edited or deleted | a map by time or by number, and `range` with `reverse` |
 | jobs in the order they came | a `Queue` |
 | the most urgent job next | a map by `[priority, id]`, and `popFirst` |
+| so many requests of one user, and no more | a `Limit` |
 | a session, a lock or a code sent by mail | a map, and `expiresIn` |
 
 ## Test without a node

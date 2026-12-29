@@ -45,6 +45,7 @@ pub(crate) enum Standard {
     Volume,
     Journal,
     Queue,
+    Limit,
 }
 
 impl Standard {
@@ -57,6 +58,7 @@ impl Standard {
             Self::Volume => 0x13,
             Self::Journal => 0x14,
             Self::Queue => 0x15,
+            Self::Limit => 0x16,
         }
     }
 }
