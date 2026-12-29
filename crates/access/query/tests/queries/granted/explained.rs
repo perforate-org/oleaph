@@ -1,14 +1,19 @@
 //! What an owner is told of what someone else sees, and why.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use oleaph_client::{Call, Reply, Shards};
 use oleaph_crypto::Principal;
+use oleaph_meta::Assurance;
 use oleaph_query::{
     Answer, Broken, Denial, Mistaken, Queries, ResultColumn, Text, Transaction, Unanswered, Unfit,
     Ungranted, Value,
 };
 use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
+use oleaph_storage::{Deadline, TxnId, Unsettled};
 use openraft_rt_sim::SimRuntime;
 
 use super::someone;
@@ -17,7 +22,7 @@ use crate::graph::{HERE, cluster};
 /// What each permit is of.
 const GRAPH: &str = "ON GRAPH CURRENT_GRAPH";
 
-async fn gql(queries: &Queries<'_, Cluster>, text: &str) -> Answer {
+async fn gql<S: Shards>(queries: &Queries<'_, S>, text: &str) -> Answer {
     let told = queries.gql(HERE, text, &BTreeMap::new()).await;
     told.unwrap_or_else(|error| panic!("{text}: {error}"))
 }
@@ -464,5 +469,73 @@ fn it_is_for_the_owner_alone_and_goes_by_itself() {
         // Nothing of the graph is explained by nothing.
         let none = gql(&owner, "EXPLAIN ACCESS FOR PUBLIC RETURN 1 AS n").await;
         assert_eq!(told(&none), []);
+    });
+}
+
+/// A cluster whose shards forgot the moment that one of the reads is of.
+struct Forgetful<'cluster> {
+    cluster: &'cluster Cluster,
+    /// How many reads are answered before that one.
+    left: AtomicUsize,
+}
+
+impl Shards for Forgetful<'_> {
+    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
+        self.cluster.locate(space, key)
+    }
+
+    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
+        self.cluster.assurance(space)
+    }
+
+    async fn refresh(&self) -> Vec<Shard> {
+        self.cluster.refresh().await
+    }
+
+    async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        // Once it wrapped around, the reads never end it again.
+        if matches!(call, Call::AsOf(_)) && self.left.fetch_sub(1, Ordering::Relaxed) == 0 {
+            return Some(Reply::Unsettled(Unsettled::Forgotten));
+        }
+        self.cluster.call(shard, call).await
+    }
+
+    fn now(&self) -> Deadline {
+        self.cluster.now()
+    }
+
+    fn next_txn(&self) -> TxnId {
+        self.cluster.next_txn()
+    }
+}
+
+#[test]
+fn an_explanation_begins_again_once_its_moment_is_forgotten() {
+    SimRuntime::with_seed(197).block_on(async {
+        let cluster = cluster(197).await;
+        let owner = Queries::new(&cluster);
+        shop(&owner).await;
+        let grant = format!("GRANT MATCH {GRAPH} NODES Purchase TO PUBLIC");
+        let _done = gql(&owner, &grant).await;
+        let text = "EXPLAIN ACCESS FOR PUBLIC MATCH (n:Purchase)-[e]->(s) RETURN n, e";
+        let whole = told(&gql(&owner, text).await);
+        let mut reads = 0;
+        loop {
+            let forgetful = Forgetful {
+                cluster: &cluster,
+                left: AtomicUsize::new(reads),
+            };
+            let again = told(&gql(&Queries::new(&forgetful), text).await);
+            assert_eq!(again, whole, "without read {reads}");
+            if forgetful.left.load(Ordering::Relaxed) <= reads {
+                // It never came to that read.
+                break;
+            }
+            reads += 1;
+        }
+        assert!(
+            reads > 2,
+            "of the grants, the query and what is seen: {reads}"
+        );
     });
 }
