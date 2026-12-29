@@ -6,7 +6,7 @@ use oleaph_storage::Edition;
 
 use super::deploying::patched;
 use super::{
-    GUEST, WEB_GUEST, built, committee_of_one, controlled_from, edition_of, on_ledger,
+    WEB_GUEST, built, committee_of_one, controlled_from, edition_of, on_ledger,
     registered_committee, unchanged,
 };
 use crate::ledger::split_ledger;
@@ -32,8 +32,8 @@ fn visit((space, addr): (&str, &str), page: &str, named: usize) -> String {
 }
 
 /// Whether the person `named` gets [`WEB_GUEST`] of the site of the default
-/// space at `addr`, which greets them, and not [`GUEST`], which knows no such
-/// page.
+/// space at `addr`, which greets them, and not another version, which knows no
+/// such page.
 fn is_greeted(addr: &str, named: usize) -> bool {
     is_greeted_in("default", addr, named)
 }
@@ -301,8 +301,9 @@ fn a_version_goes_to_everybody_on_every_shard_of_a_bft_space() {
     let (mut console, web, [registry, file]) = registered_committee((dir.path(), afar.path()));
     let ours = |words: &[&str]| on_ledger(("apps", afar.path(), &registry), words);
     let steers = |words: &[&str]| ours(&[&["rollout", "site"], words].concat());
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
-    assert!(ours(&["install", "site", GUEST]).0);
+    let before = unchanged(afar.path());
+    let (old, new) = (edition_of(&before), edition_of(WEB_GUEST));
+    assert!(ours(&["install", "site", &before]).0);
     for key in ["a", "m"] {
         let put = on_ledger(("client", afar.path(), &registry), &["put", key, "1"]);
         assert!(put.0, "{put:?}");
