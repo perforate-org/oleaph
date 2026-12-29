@@ -26,6 +26,8 @@ pub enum Plane {
     /// The same channels, as a member of a BFT shard's committee says the
     /// shard's apps published on them: each after its `Notice`.
     Committee,
+    /// `PostgreSQL` clients' channels.
+    Postgres,
 }
 
 impl Plane {
@@ -35,6 +37,7 @@ impl Plane {
             Self::Redis => 0,
             Self::Apps => 1,
             Self::Committee => 2,
+            Self::Postgres => 3,
         }
     }
 
@@ -44,6 +47,7 @@ impl Plane {
             0 => Some(Self::Redis),
             1 => Some(Self::Apps),
             2 => Some(Self::Committee),
+            3 => Some(Self::Postgres),
             _ => None,
         }
     }
@@ -142,10 +146,13 @@ mod tests {
         assert_eq!(decode(&published[..4]), None, "no length");
         assert_eq!(decode(&[]), None, "no plane");
         let mut elsewhere = published;
-        elsewhere[0] = 3;
+        elsewhere[0] = 4;
         assert_eq!(decode(&elsewhere), None, "no such plane");
         let vouched = encode((Plane::Committee, b"news"), b"hi").unwrap();
         let told = (Plane::Committee, &b"news"[..], &b"hi"[..]);
         assert_eq!(decode(&vouched), Some(told));
+        let notified = encode((Plane::Postgres, b"news"), b"hi").unwrap();
+        let notice = (Plane::Postgres, &b"news"[..], &b"hi"[..]);
+        assert_eq!(decode(&notified), Some(notice));
     }
 }
