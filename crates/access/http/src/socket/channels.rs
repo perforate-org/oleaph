@@ -3,56 +3,22 @@
 //! and is kept nowhere. A message reaches those who listen when it is
 //! published, at most once: one that comes while none listens is gone.
 
-use std::collections::HashMap;
-use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use oleaph_doors::listening::{self, Alone, Heard, Inbox, Listeners, Relay};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Published};
 use parking_lot::Mutex;
-use tokio::sync::mpsc;
 
 use super::events::Event;
 use crate::asked::Channel;
-
-/// The most bytes of messages a connection may have waiting to be sent:
-/// past them, it is cut off, so that no one who reads slowly holds up
-/// those who publish. Redis's hard limit for listeners.
-const MOST_WAITING: usize = 32 << 20;
-
-/// What a connection hears.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Heard {
-    /// A message published on a channel it listens on.
-    Message(Arc<Event>),
-    /// It fell too far behind, and hears no more.
-    Cut,
-}
-
-/// What a server does with the messages its apps publish, besides handing
-/// them to its own connections: as a node, it hands them to the other
-/// nodes that serve apps.
-pub trait Relay: Send + Sync + fmt::Debug {
-    /// Hands on `message`, published on `channel` here, each as
-    /// [`Channels::hear`] takes them.
-    fn relay(&self, channel: &[u8], message: &[u8]);
-}
-
-/// A server that hands what its apps publish to its own connections
-/// alone.
-#[derive(Debug)]
-struct Alone;
-
-impl Relay for Alone {
-    fn relay(&self, _channel: &[u8], _message: &[u8]) {}
-}
 
 /// The channels of a server's apps, and who listens on each, which a
 /// `WebSocket` whose handler speaks GRIP listens and publishes on.
 #[derive(Debug)]
 pub struct Channels {
-    listening: Mutex<HashMap<Channel, HashMap<u64, Inbox>>>,
+    listening: Mutex<Listeners<Channel, Arc<Event>>>,
     opened: AtomicU64,
     relay: Arc<dyn Relay>,
 }
@@ -125,65 +91,18 @@ impl Channels {
 
     /// Hands `message` to each connection here that listens on `channel`.
     fn hand(&self, channel: &Channel, message: &Arc<Event>) {
-        let mut listening = self.listening.lock();
-        let Some(inboxes) = listening.get_mut(channel) else {
-            return;
-        };
-        inboxes.retain(|_, inbox| inbox.hand(message) == Handed::Waits);
-        if inboxes.is_empty() {
-            let _forgotten = listening.remove(channel);
-        }
+        let _reached = self.listening.lock().hand(channel, message);
     }
 
     /// Ears for a new connection, which hear nothing until they listen.
     pub(super) fn ears(self: &Arc<Self>) -> Ears {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        let waiting = Arc::new(AtomicUsize::new(0));
+        let (inbox, heard) = listening::Ears::new();
         Ears {
             id: self.opened.fetch_add(1, Ordering::Relaxed),
             channels: Arc::clone(self),
-            inbox: Inbox {
-                sender,
-                waiting: Arc::clone(&waiting),
-            },
-            receiver,
-            waiting,
+            inbox,
+            heard,
             listened: Vec::new(),
-        }
-    }
-}
-
-/// Where a connection hears what is published, as the channels hand it
-/// on.
-#[derive(Debug, Clone)]
-struct Inbox {
-    sender: mpsc::UnboundedSender<Heard>,
-    waiting: Arc<AtomicUsize>,
-}
-
-/// Whether a message went into an inbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Handed {
-    /// It did, and waits to be heard.
-    Waits,
-    /// The inbox is cut off, or its connection gone: the channel forgets
-    /// it.
-    Gone,
-}
-
-impl Inbox {
-    /// Hands `message` on, or cuts the inbox off when its connection is
-    /// too far behind.
-    fn hand(&self, message: &Arc<Event>) -> Handed {
-        let size = message.size();
-        let before = self.waiting.fetch_add(size, Ordering::Relaxed);
-        if before.saturating_add(size) > MOST_WAITING {
-            let _told = self.sender.send(Heard::Cut);
-            return Handed::Gone;
-        }
-        match self.sender.send(Heard::Message(Arc::clone(message))) {
-            Ok(()) => Handed::Waits,
-            Err(_) => Handed::Gone,
         }
     }
 }
@@ -194,9 +113,8 @@ impl Inbox {
 pub(super) struct Ears {
     id: u64,
     channels: Arc<Channels>,
-    inbox: Inbox,
-    receiver: mpsc::UnboundedReceiver<Heard>,
-    waiting: Arc<AtomicUsize>,
+    inbox: Inbox<Arc<Event>>,
+    heard: listening::Ears<Arc<Event>>,
     listened: Vec<Channel>,
 }
 
@@ -206,20 +124,16 @@ impl Ears {
         if self.listened.contains(&channel) {
             return;
         }
-        let _new = self
-            .channels
-            .listening
-            .lock()
-            .entry(channel.clone())
-            .or_default()
-            .insert(self.id, self.inbox.clone());
+        let mut listening = self.channels.listening.lock();
+        listening.listen(channel.clone(), self.id, &self.inbox);
+        drop(listening);
         self.listened.push(channel);
     }
 
     /// Listens on `channel` no more.
     pub(super) fn leave(&mut self, channel: &Channel) {
         self.listened.retain(|listened| listened != channel);
-        forget(&mut self.channels.listening.lock(), channel, self.id);
+        self.channels.listening.lock().leave(channel, self.id);
     }
 
     /// Hands `message` to those who listen on `channel`, these ears too
@@ -230,13 +144,9 @@ impl Ears {
 
     /// The next thing the connection hears, once something is published
     /// on a channel it listens on.
-    pub(super) async fn hear(&mut self) -> Heard {
-        // The ears hold a sender of their own, so the channel never ends.
-        let heard = self.receiver.recv().await.unwrap_or(Heard::Cut);
-        if let Heard::Message(message) = &heard {
-            let _heard = self.waiting.fetch_sub(message.size(), Ordering::Relaxed);
-        }
-        heard
+    pub(super) async fn hear(&mut self) -> Heard<Arc<Event>> {
+        // The ears hold an inbox of their own, so there is always more to come.
+        self.heard.next().await
     }
 }
 
@@ -244,18 +154,7 @@ impl Drop for Ears {
     fn drop(&mut self) {
         let mut listening = self.channels.listening.lock();
         for channel in &self.listened {
-            forget(&mut listening, channel, self.id);
-        }
-    }
-}
-
-/// Forgets the connection `id` listens on `channel`, and the channel once
-/// none listens.
-fn forget(listening: &mut HashMap<Channel, HashMap<u64, Inbox>>, channel: &Channel, id: u64) {
-    if let Some(inboxes) = listening.get_mut(channel) {
-        let _gone = inboxes.remove(&id);
-        if inboxes.is_empty() {
-            let _forgotten = listening.remove(channel);
+            listening.leave(channel, self.id);
         }
     }
 }
@@ -264,15 +163,16 @@ fn forget(listening: &mut HashMap<Channel, HashMap<u64, Inbox>>, channel: &Chann
 mod tests {
     use std::sync::Arc;
 
+    use oleaph_doors::listening::MOST_WAITING;
     use oleaph_shard::SpaceId;
     use oleaph_storage::{Published, Said};
 
-    use super::{Channel, Channels, Ears, Heard, MOST_WAITING};
+    use super::{Channel, Channels, Ears, Heard};
     use crate::asked::Visit;
     use crate::socket::events::Event;
 
     /// What `ears` hear next, which must come within ten seconds.
-    async fn heard(ears: &mut Ears) -> Heard {
+    async fn heard(ears: &mut Ears) -> Heard<Arc<Event>> {
         tokio::time::timeout(std::time::Duration::from_secs(10), ears.hear())
             .await
             .expect("nothing heard in time")
@@ -300,13 +200,16 @@ mod tests {
         let other = in_room(SpaceId::new(2), "a");
         assert_ne!(other, room("a"), "another space's app");
         ears.leave(&room("a"));
-        assert!(channels.listening.lock().is_empty(), "forgotten");
+        assert!(
+            channels.listening.lock().places().next().is_none(),
+            "forgotten"
+        );
         ears.listen(room("c"));
         ears.listen(room("d"));
         ears.leave(&room("c"));
         drop(ears);
         assert!(
-            channels.listening.lock().is_empty(),
+            channels.listening.lock().places().next().is_none(),
             "forgotten once dropped"
         );
     }
@@ -334,7 +237,7 @@ mod tests {
         let channels = Channels::default();
         channels.hear(b"no channel", &[0]);
         channels.hear(&encoded, &[9]);
-        assert!(channels.listening.lock().is_empty());
+        assert!(channels.listening.lock().places().next().is_none());
     }
 
     #[tokio::test]
@@ -371,11 +274,14 @@ mod tests {
         );
         channels.publish(&room("a"), &mebibyte);
         assert!(
-            !channels.listening.lock().is_empty(),
+            channels.listening.lock().places().next().is_some(),
             "one heard makes room for one more"
         );
         channels.publish(&room("a"), &mebibyte);
-        assert!(channels.listening.lock().is_empty(), "cut off");
+        assert!(
+            channels.listening.lock().places().next().is_none(),
+            "cut off"
+        );
         for _ in 0..(MOST_WAITING >> 20) {
             assert_eq!(
                 heard(&mut ears).await,
