@@ -17,10 +17,15 @@
 //!    publisher is one still and, for one that goes live, if the live version
 //!    has changed as often as the job knew of.
 //!
+//! A version for a pull request goes to an app that stands in for the
+//! publisher's ([`StandIns`]), with data of its own, and a token to close the
+//! pull request removes that. These say nothing of the live version, so no
+//! turn counts for them.
+//!
 //! The signature of a CI service falls to a quantum computer. So its jobs may
 //! only put candidates, which a controller's signature makes live
-//! ([`Install::Approval`]), unless the shard's charter takes callers of any
-//! algorithm.
+//! ([`Install::Approval`]), and versions for pull requests, unless the shard's
+//! charter takes callers of any algorithm.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -33,7 +38,7 @@ use oleaph_jobs::{
     Issuer, Publisher, PublisherId, Reach, Right, ServiceKey, Shown, Token, Vouched,
 };
 use oleaph_storage::{
-    AppName, BucketName, Command, Debut, Digest, FieldedState, Install, Lacked, Manifest,
+    AppName, BucketName, Command, Deadline, Debut, Digest, FieldedState, Install, Lacked, Manifest,
 };
 
 use super::super::super::Disallowed;
@@ -44,11 +49,13 @@ use crate::wire::{put_count, read_count};
 
 mod delivery;
 mod sightings;
+mod stand_ins;
 
-use self::delivery::text;
 pub use self::delivery::{Commission, Delivered, Delivery, Pass};
+use self::delivery::{put_right, read_right, text};
 pub use self::sightings::Sighting;
 use self::sightings::Sightings;
+use self::stand_ins::StandIns;
 
 /// For how long a pass holds once its token was taken.
 const LIFE: Duration = Duration::from_secs(900);
@@ -93,11 +100,19 @@ impl Enrolled {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Awaited {
     publisher: PublisherId,
-    debut: Debut,
+    right: Right,
     /// After how many changes of the live version it was meant to come.
     turn: u64,
     manifest: Manifest,
     until: Time,
+}
+
+/// What the token of a commission lets its bringer do.
+enum Let {
+    /// Bring this.
+    Version(Awaited),
+    /// Have this app go, which stands in for another one.
+    Closing(AppName),
 }
 
 /// The live version of an app, and how often it changed.
@@ -137,6 +152,7 @@ pub(crate) struct Publishing {
     taken: BTreeMap<Pass, Time>,
     passes: BTreeMap<Pass, Awaited>,
     standings: BTreeMap<AppName, Standing>,
+    stand_ins: StandIns,
 }
 
 impl Publishing {
@@ -148,11 +164,12 @@ impl Publishing {
             taken: BTreeMap::new(),
             passes: BTreeMap::new(),
             standings: BTreeMap::new(),
+            stand_ins: StandIns::new(),
         }
     }
 
     /// Takes over the publishers of `other`, whose shard's keys came here,
-    /// and which tokens that took.
+    /// its stand-ins, and which tokens that took.
     pub(crate) fn join(&mut self, other: &Self) {
         for (id, enrolled) in &other.publishers {
             let _kept = self
@@ -163,6 +180,9 @@ impl Publishing {
         for (pass, until) in &other.taken {
             let _kept = self.taken.entry(*pass).or_insert(*until);
         }
+        let here = |app: &AppName| self.standings.contains_key(app);
+        let there = |app: &AppName| other.standings.contains_key(app);
+        self.stand_ins.join(&other.stand_ins, here, there);
     }
 
     /// Forgets what holds no more at `now`.
@@ -177,7 +197,7 @@ impl Publishing {
     /// What the shard applies for `install` of a controller, whose callers
     /// may be `callers`: a publisher is taken in or dropped and changes
     /// nothing else, an approval is the switch it asks for, and any other is
-    /// as it was.
+    /// as it was. None is of a version of a stand-in.
     ///
     /// # Errors
     ///
@@ -187,6 +207,15 @@ impl Publishing {
         install: Install,
         callers: Callers,
     ) -> Result<Command, Disallowed> {
+        if let Install::App { app, .. }
+        | Install::Trial { app, .. }
+        | Install::Leaving { app, .. }
+        | Install::Assembly { app, .. }
+        | Install::Switch { app, .. }
+        | Install::Approval { app, .. } = &install
+        {
+            self.is_own(app)?;
+        }
         match install {
             Install::Enrolment {
                 app,
@@ -232,19 +261,12 @@ impl Publishing {
         callers: Callers,
     ) -> Result<(), Disallowed> {
         let publisher = &enrolled.publisher;
-        match (publisher.reach(), publisher.issuer(), callers) {
-            (Reach::PullRequests, ..) => {
-                return Err(Disallowed::new(
-                    "a bft shard has no apps for pull requests yet",
-                ));
-            }
-            (Reach::Live, Some(_), Callers::PostQuantum) => {
-                return Err(Disallowed::new(
-                    "a quantum computer breaks the signatures of CI services: their jobs may \
-                     put candidates here, and a controller makes them live",
-                ));
-            }
-            _ => {}
+        let asked = (publisher.reach(), publisher.issuer(), callers);
+        if let (Reach::Live, Some(_), Callers::PostQuantum) = asked {
+            return Err(Disallowed::new(
+                "a quantum computer breaks the signatures of CI services: their jobs may put \
+                 candidates here, and a controller makes them live",
+            ));
         }
         if self.publishers.contains_key(&id) {
             return Err(Disallowed::new("the number is another publisher's"));
@@ -256,6 +278,45 @@ impl Publishing {
         }
         let _none = self.publishers.insert(id, enrolled);
         Ok(())
+    }
+
+    /// Whether `app` stands in for another one.
+    pub(crate) fn lends(&self, app: &AppName) -> bool {
+        self.stand_ins.has(app)
+    }
+
+    /// Whether `app` stands in for none.
+    fn is_own(&self, app: &AppName) -> Result<(), Disallowed> {
+        if self.stand_ins.has(app) {
+            return Err(Disallowed::new(format_args!(
+                "{app} is the name of one for a pull request"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether a version of `name` may come at `now`, which is to stand in for
+    /// `app`.
+    fn has_room(&self, app: &AppName, name: &AppName, now: Time) -> Result<(), Disallowed> {
+        let is_there = |other: &AppName| self.standings.contains_key(other);
+        self.stand_ins.room((app, name), is_there, now)
+    }
+
+    /// The stand-ins that are to go at `now`, with what they keep.
+    pub(crate) fn leaving(&self, now: Deadline) -> Vec<AppName> {
+        let is_there = |app: &AppName| self.standings.contains_key(app);
+        self.stand_ins.leaving(is_there, now)
+    }
+
+    /// The first moment there is one in [`Publishing::leaving`].
+    pub(crate) fn leaves(&self) -> Option<Deadline> {
+        let is_there = |app: &AppName| self.standings.contains_key(app);
+        self.stand_ins.next(is_there)
+    }
+
+    /// Forgets the stand-in `name`, which went with all that it kept.
+    pub(crate) fn forget(&mut self, name: &AppName) {
+        self.stand_ins.forget(name);
     }
 
     /// Whether the live version of `app` changed `turn` times and no more.
@@ -376,10 +437,15 @@ impl Publishing {
     ) -> Result<Option<Command>, Disallowed> {
         match delivery {
             Delivery::Token(commission) => {
-                let (pass, awaited, until) = self.admitted(&commission, committee, now)?;
-                make_ready(bodies, &awaited.manifest, now)?;
+                let (pass, lets, until) = self.admitted(&commission, committee, now)?;
+                match lets {
+                    Let::Version(awaited) => {
+                        make_ready(bodies, &awaited.manifest, now)?;
+                        let _none = self.passes.insert(pass, awaited);
+                    }
+                    Let::Closing(name) => self.close(&name, now),
+                }
                 let _untaken = self.taken.insert(pass, until);
-                let _none = self.passes.insert(pass, awaited);
                 Ok(None)
             }
             Delivery::Part(pass, packed) => {
@@ -389,8 +455,14 @@ impl Publishing {
                 Ok(None)
             }
             Delivery::Version(pass) => {
-                let assembly = self.assembly(self.awaited(pass)?)?;
+                let awaited = self.awaited(pass)?;
+                let app = self.app_for(awaited.publisher, awaited.right)?;
+                let stands = matches!(awaited.right, Right::PullRequest(_));
+                let assembly = self.assembly(awaited, app.clone(), now)?;
                 let whole = bodies.read(Command::Install(assembly), now)?;
+                if stands {
+                    self.stand_ins.put(app, now);
+                }
                 let _used = self.passes.remove(&pass);
                 Ok(Some(whole))
             }
@@ -402,21 +474,58 @@ impl Publishing {
         awaited.ok_or_else(|| Disallowed::new("no pass, or one that holds no more"))
     }
 
-    /// The install of the version that `awaited` is of, if it may come now.
-    fn assembly(&self, awaited: &Awaited) -> Result<Install, Disallowed> {
-        let app = &self.enrolled(awaited.publisher)?.app;
-        if awaited.debut == Debut::Live {
-            self.is_turn(app, awaited.turn)?;
-        } else if !self.standings.contains_key(app) {
-            return Err(Disallowed::new(
-                "a candidate is of an app that has a live version",
-            ));
-        }
+    /// Has `name`, if it stands in for another one, go at `now`, and none of
+    /// its versions that are on their way come after that.
+    fn close(&mut self, name: &AppName, now: Time) {
+        self.stand_ins.close(name, now);
+        let mut passes = std::mem::take(&mut self.passes);
+        passes.retain(|_, pass| {
+            let app = self.app_for(pass.publisher, pass.right);
+            app.is_ok_and(|app| app != *name)
+        });
+        self.passes = passes;
+    }
+
+    /// The install of the version of `app` that `awaited` is of, if it may
+    /// come at `now`.
+    fn assembly(&self, awaited: &Awaited, app: AppName, now: Time) -> Result<Install, Disallowed> {
+        let debut = match awaited.right {
+            Right::PullRequest(_) => {
+                let whose = &self.enrolled(awaited.publisher)?.app;
+                self.has_room(whose, &app, now)?;
+                Debut::Live
+            }
+            Right::Live => {
+                self.is_own(&app)?;
+                self.is_turn(&app, awaited.turn)?;
+                Debut::Live
+            }
+            Right::Candidate | Right::Closing(_) | _ => {
+                self.is_own(&app)?;
+                if !self.standings.contains_key(&app) {
+                    return Err(Disallowed::new(
+                        "a candidate is of an app that has a live version",
+                    ));
+                }
+                Debut::Trial
+            }
+        };
         Ok(Install::Assembly {
-            app: app.clone(),
-            debut: awaited.debut,
+            app,
+            debut,
             manifest: awaited.manifest.clone(),
         })
+    }
+
+    /// The app that `publisher` does something to by `right`: its own, or the
+    /// one that stands in for that.
+    fn app_for(&self, publisher: PublisherId, right: Right) -> Result<AppName, Disallowed> {
+        let app = &self.enrolled(publisher)?.app;
+        let (Right::PullRequest(number) | Right::Closing(number)) = right else {
+            return Ok(app.clone());
+        };
+        app.stand_in(number)
+            .ok_or_else(|| Disallowed::new("the app's name is too long for one of a pull request"))
     }
 
     fn enrolled(&self, publisher: PublisherId) -> Result<&Enrolled, Disallowed> {
@@ -424,30 +533,22 @@ impl Publishing {
         enrolled.ok_or_else(|| Disallowed::new("no such publisher"))
     }
 
-    /// The pass that the token of `commission` is, what it lets arrive, and until
-    /// when the token could be brought again.
+    /// The pass that the token of `commission` is, what it lets its bringer do,
+    /// and until when the token could be brought again.
     fn admitted(
         &self,
         commission: &Commission,
         committee: &Committee,
         now: Time,
-    ) -> Result<(Pass, Awaited, Time), Disallowed> {
-        let (ask, manifest) = (commission.ask(), commission.manifest());
-        let debut = match ask.right() {
-            Right::Live => Debut::Live,
-            Right::Candidate => Debut::Trial,
-            Right::PullRequest(_) | Right::Closing(_) | _ => {
-                return Err(Disallowed::new("a bft shard takes no such version yet"));
-            }
-        };
-        let publisher = &self.enrolled(ask.publisher())?.publisher;
+    ) -> Result<(Pass, Let, Time), Disallowed> {
+        let ask = commission.ask();
+        let enrolled = self.enrolled(ask.publisher())?;
+        let publisher = &enrolled.publisher;
         let vouched = self.vouched(publisher, commission, committee, now)?;
         let admitted = publisher.admits(&vouched, ask.right());
         admitted.map_err(Disallowed::new)?;
-        let is_for_it = vouched.audience() == ask.audience()
-            && manifest.body().bytes() == ask.contents().body();
-        if !is_for_it {
-            return Err(Disallowed::new("the token is for something else"));
+        if vouched.audience() != ask.audience() {
+            return Err(another());
         }
         if !vouched.holds_at(seconds(now)) {
             return Err(Disallowed::new("the token does not hold now"));
@@ -456,20 +557,33 @@ impl Publishing {
         if self.taken.contains_key(&pass) {
             return Err(Disallowed::new("the token was taken before"));
         }
-        if self.passes.len() >= MOST_PASSES {
-            return Err(Disallowed::new(format_args!(
-                "{MOST_PASSES} versions are on their way, as many as may be"
-            )));
-        }
-        let awaited = Awaited {
-            publisher: ask.publisher(),
-            debut,
-            turn: ask.turn(),
-            manifest: manifest.clone(),
-            until: now.after(LIFE),
+        let app = self.app_for(ask.publisher(), ask.right())?;
+        let lets = match (ask.right(), commission.manifest()) {
+            (Right::Closing(_), None) => Let::Closing(app),
+            (Right::Closing(_), Some(_)) | (_, None) => return Err(another()),
+            (right, Some(manifest)) => {
+                if manifest.body().bytes() != ask.contents().body() {
+                    return Err(another());
+                }
+                if self.passes.len() >= MOST_PASSES {
+                    return Err(Disallowed::new(format_args!(
+                        "{MOST_PASSES} versions are on their way, as many as may be"
+                    )));
+                }
+                if matches!(right, Right::PullRequest(_)) {
+                    self.has_room(&enrolled.app, &app, now)?;
+                }
+                Let::Version(Awaited {
+                    publisher: ask.publisher(),
+                    right,
+                    turn: ask.turn(),
+                    manifest: manifest.clone(),
+                    until: now.after(LIFE),
+                })
+            }
         };
         let until = Time::new(vouched.until().saturating_mul(SECOND));
-        Ok((pass, awaited, until))
+        Ok((pass, lets, until))
     }
 
     /// What the token of `commission` says of whoever brings it, by the key that
@@ -503,14 +617,18 @@ impl Publishing {
         pass: Pass,
     ) -> Option<Vec<Lacked>> {
         let awaited = self.passes.get(&pass)?;
-        let enrolled = self.publishers.get(&awaited.publisher)?;
-        let installed = self.standings.get(&enrolled.app);
+        let app = self.app_for(awaited.publisher, awaited.right).ok()?;
+        // The first version of a stand-in is much like the app's own.
+        let whose = &self.publishers.get(&awaited.publisher)?.app;
+        let installed = self.standings.get(&app);
+        let installed = installed.or_else(|| self.standings.get(whose));
         let live = installed.map(|standing| standing.live);
         Some(bodies.lacked(awaited.manifest.parts(), live))
     }
 
     /// Writes the publishers, what the members saw, the tokens taken, the
-    /// passes and the standings, each as a count and as many entries.
+    /// passes, the standings and the stand-ins, each as a count and as many
+    /// entries.
     ///
     /// # Errors
     ///
@@ -534,7 +652,7 @@ impl Publishing {
         for (pass, awaited) in &self.passes {
             out.extend_from_slice(pass.as_bytes());
             out.extend_from_slice(awaited.publisher.as_bytes());
-            awaited.debut.encode(out);
+            put_right(out, awaited.right)?;
             out.extend_from_slice(&awaited.turn.to_le_bytes());
             awaited.manifest.encode(out).map_err(io::Error::other)?;
             out.extend_from_slice(&awaited.until.get().to_le_bytes());
@@ -545,7 +663,7 @@ impl Publishing {
             standing.live.encode(out);
             out.extend_from_slice(&standing.turn.to_le_bytes());
         }
-        Ok(())
+        self.stand_ins.encode(out)
     }
 
     /// Reads what [`Publishing::encode`] wrote off the front of `reader`.
@@ -578,7 +696,7 @@ impl Publishing {
                 let pass = Pass::new(reader.read()?);
                 let awaited = Awaited {
                     publisher: PublisherId::new(reader.read()?),
-                    debut: Debut::decode(reader)?,
+                    right: read_right(reader)?,
                     turn: reader.read()?,
                     manifest: Manifest::decode(reader)?,
                     until: Time::new(reader.read()?),
@@ -591,6 +709,7 @@ impl Publishing {
                 let turn = reader.read()?;
                 Ok((app, Standing { live, turn }))
             })?,
+            stand_ins: StandIns::decode(reader)?,
         })
     }
 }
@@ -609,6 +728,11 @@ fn make_ready(bodies: &mut Bodies, manifest: &Manifest, now: Time) -> Result<(),
 fn issuers(publishers: &BTreeMap<PublisherId, Enrolled>) -> impl Iterator<Item = &Issuer> {
     let publishers = publishers.values();
     publishers.filter_map(|enrolled| enrolled.publisher.issuer())
+}
+
+/// Why nothing comes of a token that is brought for what it does not say.
+fn another() -> Disallowed {
+    Disallowed::new("the token is for something else")
 }
 
 /// Why nothing comes of what is for after `turn` changes of the live version

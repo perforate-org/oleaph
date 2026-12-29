@@ -1287,7 +1287,8 @@ impl Ledger {
             }
             Order::Deliver(delivery) => {
                 self.write_gathered()?;
-                self.place(delivery, vouchers)?
+                let on = (vouchers, self.receipts.now());
+                brought::place(self, delivery, on)?
             }
             Order::Tick => Settled::Ticked,
             Order::Amend(bytes) => {
@@ -1588,18 +1589,6 @@ impl Ledger {
             self.spaces.remade(remade);
         }
         Ok(())
-    }
-
-    /// What becomes of `delivery`, a step in putting a version of an app.
-    fn place(&mut self, delivery: &[u8], vouchers: &Vouchers) -> Result<Settled, Fault> {
-        let on = (vouchers, self.receipts.now());
-        let version = match brought::version(&mut self.apps, delivery, on) {
-            Ok(version) => version,
-            Err(settled) => return Ok(settled),
-        };
-        let applied = self.write(version)?;
-        self.apps.installed(self.state.kv(), &Approved::default());
-        Ok(applied.map_or(Settled::Exhausted, Settled::Applied))
     }
 
     /// What becomes of `carried`, a proof from another shard: messages for

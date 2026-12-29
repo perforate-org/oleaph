@@ -76,7 +76,8 @@ currency = "JPY"
 - The config is no place for a secret: whoever may read the space's records can read it.
 - A CI job sends no config, and does not wait for the setup. Say the config once on the console or
   with `oleaph apps`, which tells how the setup went too. The app for a
-  [pull request](#show-a-pull-request) is set up with the config of the app itself.
+  [pull request](#show-a-pull-request) is set up with the config of the app itself. In a `bft` space
+  its job says why that failed, if it did.
 
 ### Change the data an app keeps
 
@@ -444,7 +445,8 @@ service's file. Look them over, and commit them.
 | --- | --- | --- |
 | `--repository <url>` | which repository, at github.com or a GitLab | `origin` |
 | `--branch <name>` | whose versions go to the app | the main branch |
-| `--candidate` | those versions are kept to try until a controller switches to them | they go live |
+| `--candidate` | those versions are kept to try until a controller switches to them | so in a `bft` space |
+| `--live` | they go live at once | so in a `cft` space |
 | `--bucket <name>` | where the files of the versions go | they have none |
 | `--build <command>` | what leaves the app in `dist/oleaph` | `npm ci && npm run build` |
 | `--ca <pem>` | the authority of a GitLab's certificate, if it is your own | |
@@ -496,7 +498,7 @@ jobs:
   merge request is closed, so there it always goes that way.
 - An app has at most 10 of these at a time.
 - An app of your own gets such a name two days after the app for the pull request went, at the
-  earliest.
+  earliest. In a `bft` space it gets it as soon as all that one kept is erased.
 
 A token is short-lived, and good for one version and its files. A job is refused when the live
 version changed after the job looked, so a slow job does not undo a newer one or a rollback. The
@@ -515,9 +517,10 @@ oleaph apps --dir me --charter ledger.charter --space ledger switch shop 1a2b3c4
 
 A quantum computer could forge the signature of such a service, so `live` is for
 [machines of your own](#publish-from-a-machine-of-your-own), unless the charter says
-`callers classical`.
+`callers classical`. `oleaph link` registers a repository with the right `candidate`, as a
+controller: name yourself with `--dir`.
 
-Versions for pull requests, the `history` of an app and `oleaph link` are for `cft` spaces only.
+Pull requests are shown as in a `cft` space. The `history` of an app is for `cft` spaces only.
 
 ## Give a new version to some people first
 

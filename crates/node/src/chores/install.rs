@@ -77,9 +77,6 @@ pub enum Unrecorded {
     /// That guards the machines the space is on.
     #[error("only {0}'s operator says that, at the console")]
     Reserved(SpaceName),
-    /// The shards of its committee have no apps for pull requests.
-    #[error("{0} is a bft space, which has no apps for pull requests yet")]
-    Pullless(SpaceName),
     /// The signatures of CI services make no version live there, or whoever
     /// asked is no controller.
     #[error(

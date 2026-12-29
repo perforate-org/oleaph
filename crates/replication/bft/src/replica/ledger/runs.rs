@@ -1,9 +1,11 @@
 //! What the errands of a shard's apps have its ledger do.
 
-use oleaph_shard::Applied;
-use oleaph_storage::{Call, Command, OutcallId, Outcalled};
+use std::ops::Bound::{self, Unbounded};
 
-use super::{Ledger, Received};
+use oleaph_shard::Applied;
+use oleaph_storage::{AppName, Call, Command, Install, OutcallId, Outcalled};
+
+use super::{Approved, Ledger, Received};
 use crate::rejection::Undone;
 use crate::replica::rules::apps::{self, Runs, Spent};
 
@@ -39,5 +41,26 @@ impl Runs for Ledger {
                 reply.map_or(Ok(()), |reply| self.hand(Outcalled::replied(id, reply)))
             }
         }
+    }
+
+    fn take_out(&mut self, app: AppName) -> Result<(), Undone<Spent>> {
+        if self.state.kv().apps().any(|(name, _)| *name == app) {
+            let _gone = self.carry_out(Command::Install(Install::Removal(app.clone())))?;
+            self.apps.installed(self.state.kv(), &Approved::default());
+        }
+        let _erased = self.carry_out(Command::Install(Install::Erasure(app.clone())))?;
+        let area = app.area();
+        let after = self
+            .state
+            .kv()
+            .range(Bound::Included(&area), Unbounded)
+            .next();
+        let left = after
+            .transpose()
+            .map_err(|error| Undone::Fault(error.into()))?;
+        if left.is_none_or(|(key, _)| !key.starts_with(&area)) {
+            self.apps.forget(&app);
+        }
+        Ok(())
     }
 }

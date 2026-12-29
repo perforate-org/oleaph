@@ -30,7 +30,7 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Debut};
 
 use super::bodies::Consignment;
-use super::data::stand_ins::{self, Room, Tenure, stand_in};
+use super::data::stand_ins::{self, Room, Tenure};
 use super::history::{Act, Author};
 use super::publishers::{self, Enrolment};
 use super::{Installing, named_key};
@@ -86,7 +86,7 @@ impl Deed {
     fn done_to(&self, app: &AppName) -> Option<AppName> {
         match self {
             Self::Version { .. } | Self::Rollout { .. } => Some(app.clone()),
-            Self::StandIn { number, .. } | Self::Closing { number } => stand_in(app, *number),
+            Self::StandIn { number, .. } | Self::Closing { number } => app.stand_in(*number),
         }
     }
 

@@ -6,7 +6,7 @@ use oleaph_bft::{Delivered, Delivery, Pass};
 use oleaph_jobs::PublisherId;
 use oleaph_meta::{Enrolment, Standing};
 use oleaph_shard::Applied;
-use oleaph_storage::Outcome;
+use oleaph_storage::{Abort, Outcome};
 
 use crate::remote::{Noted, Publishing, Reply};
 
@@ -49,6 +49,9 @@ async fn deliver<H: Host>(replica: &Replica<H>, delivery: &[u8]) -> Reply {
     match replica.deliver(&delivery).await {
         Ok(Delivered::Taken | Delivered::Applied(Applied::Data(Outcome::Committed(_)))) => {
             Reply::Noted(Noted::Taken)
+        }
+        Ok(Delivered::Applied(Applied::Data(Outcome::Aborted(why @ Abort::Unstarted(_))))) => {
+            Reply::Noted(Noted::Refused(why.to_string()))
         }
         Ok(Delivered::Refused(why)) => Reply::Noted(Noted::Refused(why.to_string())),
         Ok(Delivered::Applied(Applied::Data(outcome))) => Reply::Applied(outcome),

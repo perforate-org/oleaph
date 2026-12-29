@@ -26,6 +26,8 @@ use crate::replica::ledger::{Ledger, Settled};
 
 use super::sightings::{FRESH, MOST};
 
+mod stand_ins;
+
 /// When the tests begin, in seconds since 1970.
 const START: u64 = 1_800_000_000;
 /// For how long their tokens hold, in seconds.
@@ -58,8 +60,13 @@ fn main() -> Source {
 
 /// What `publisher` asks for with `right` after `turn` changes: `body`.
 fn ask(publisher: PublisherId, (right, turn): (Right, u64), body: &[u8]) -> Ask {
+    Ask::new(publisher, right, contents(body), turn)
+}
+
+/// What there is to ask for in the version `body`.
+fn contents(body: &[u8]) -> Contents {
     let body = Digest::component(body).bytes().try_into().unwrap();
-    Ask::new(publisher, right, Contents::new(body, [7; 32]), turn)
+    Contents::new(body, [7; 32])
 }
 
 /// The token of a job that `id` tells from others, for a push to the main
@@ -464,7 +471,10 @@ fn a_token_is_for_what_it_says_and_once() {
         "no right",
     );
     let pull = ask(CI, (Right::PullRequest(7), 1), b"two");
-    fails(&brings(&token("a", &pull, START), &pull, b"two"), "yet");
+    fails(
+        &brings(&token("a", &pull, START), &pull, b"two"),
+        "no right",
+    );
     fails(&brings("a.b", &asked, b"two"), "");
     for at in [START - HOLDS, START + 1] {
         fails(&brings(&token("a", &asked, at), &asked, b"two"), "hold now");
@@ -530,10 +540,6 @@ fn a_shard_registers_only_whom_it_can_take_at_their_word() {
     let releases = jobs(Grant::Live(main()));
     let mut fails = |install, word| refused(&desk.asks(install), word);
     fails(Desk::enrolment(BOX, &releases), "quantum");
-    fails(
-        Desk::enrolment(BOX, &jobs(Grant::PullRequests)),
-        "pull requests",
-    );
     let candidate = jobs(Grant::Candidates(main()));
     fails(Desk::enrolment(CI, &candidate), "another");
     let nobody = Install::Enrolment {
@@ -543,6 +549,7 @@ fn a_shard_registers_only_whom_it_can_take_at_their_word() {
         line: "nobody".into(),
     };
     fails(nobody, "");
+    desk.enrols(BOX, &jobs(Grant::PullRequests));
 
     let mut trusting = Desk::trusting(Trust::keys_only().with(Callers::AnyAlgorithm));
     trusting.enrols(CI, &releases);
@@ -698,7 +705,12 @@ fn deliveries_read_back() {
     let pass = Pass::new([9; 32]);
     for delivery in [
         Delivery::Token(Box::new(commission(None))),
-        Delivery::Token(Box::new(commission(Some(public)))),
+        Delivery::Token(Box::new(commission(Some(public.clone())))),
+        Delivery::Token(Box::new(Commission::bare(
+            "a.b.c".to_owned(),
+            Some(public),
+            asked,
+        ))),
         Delivery::Part(pass, Packed::plain(b"two")),
         Delivery::Version(pass),
     ] {
