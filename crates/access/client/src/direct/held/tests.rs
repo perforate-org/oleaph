@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_codec::Reader;
@@ -10,7 +12,7 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
 
-use super::{Audited, Stake};
+use super::{Audited, PERSISTENCE, Stake};
 use crate::Direct;
 use crate::remote::{Call, Chunk, ChunkName, Part, Reply, Request, Share, Sharing};
 use crate::shards::untold::{Task, Untold};
@@ -101,6 +103,11 @@ struct World {
     asked: Mutex<Vec<(u64, Sharing)>>,
     /// What runs apart from the caller, where anything does.
     apart: Option<Untold>,
+    /// The nodes that answer again one pause after another, the last first.
+    recovering: Mutex<Vec<u64>>,
+    /// What the time is, by the pauses so far and the waits for nodes that are
+    /// down.
+    clock: Mutex<Duration>,
 }
 
 /// The layouts after `keepers` keepers, the nodes from 1, came.
@@ -127,6 +134,8 @@ impl World {
             assurance: Assurance::Cft,
             asked: Mutex::default(),
             apart: None,
+            recovering: Mutex::default(),
+            clock: Mutex::default(),
         }
     }
 
@@ -148,6 +157,12 @@ impl World {
     fn whole(moods: &[Mood]) -> Self {
         let replicas = u64::try_from(moods.len()).unwrap();
         Self::new(moods, replicas, Layouts::default())
+    }
+
+    /// Has `length` go by.
+    fn pass(&self, length: Duration) {
+        let mut clock = self.clock.lock();
+        *clock = clock.saturating_add(length);
     }
 
     fn set(&self, node: u64, change: impl FnOnce(&mut Node)) {
@@ -238,6 +253,27 @@ impl Shards for World {
         Deadline::from_millis(1)
     }
 
+    /// A short one is over at once, and the longest once as much time went by.
+    async fn pause(&self, length: Duration) {
+        if length < PERSISTENCE {
+            self.pass(length);
+            let recovered = self.recovering.lock().pop();
+            if let Some(node) = recovered {
+                self.set(node, |node| node.mood = Fine);
+            }
+            return;
+        }
+        let over = self.clock.lock().saturating_add(length);
+        std::future::poll_fn(|_| {
+            if *self.clock.lock() < over {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
+    }
+
     fn next_txn(&self) -> TxnId {
         TxnId::new(1)
     }
@@ -262,6 +298,9 @@ impl Shards for World {
         if mood == Hangs {
             self.asked.lock().push((node.get(), sharing));
             return std::future::pending().await;
+        }
+        if mood == Down {
+            self.pass(Duration::from_secs(1));
         }
         self.answer(node, sharing)
     }
@@ -467,6 +506,53 @@ fn as_many_keepers_may_fail_as_replicas_could() {
         let in_pieces = having.iter().all(|(_, part)| part != "whole");
         assert_eq!(in_pieces, held, "{replicas} replicas, {down} full");
     }
+}
+
+/// Six keepers of pieces, of which those at the first and the last seat are
+/// lost, and those at two others are down.
+fn short_of_two(wanted: &Chunk) -> (World, [u64; 2]) {
+    let world = World::new(&[Fine; 6], 3, seated(&Layouts::default(), 6));
+    assert_eq!(world.hold(wanted), Ok(wanted.name()));
+    let seats = world.seats(wanted.name());
+    let away = [seats[1], seats[4]];
+    for seat in [seats[0], seats[5]].into_iter().chain(away) {
+        world.set(seat, |node| node.mood = Down);
+    }
+    world.asked.lock().clear();
+    (world, away)
+}
+
+/// How often the nodes were all asked for whatever they have.
+fn sought(world: &World) -> usize {
+    let asked = world.asked.lock().clone();
+    asked
+        .iter()
+        .filter(|(id, sharing)| *id == 1 && matches!(sharing, Sharing::Any(_)))
+        .count()
+}
+
+#[test]
+fn a_read_waits_for_nodes_that_are_out_of_reach_for_a_moment() {
+    let wanted = chunk(1);
+    let (world, away) = short_of_two(&wanted);
+    // Four make it, and two are lost: it takes both of these.
+    world.recovering.lock().extend(away);
+    assert_eq!(world.chunk(wanted.name()), Ok(Some(wanted)));
+    assert!(sought(&world) > 1, "asked again");
+}
+
+#[test]
+fn a_read_gives_up_on_nodes_that_stay_away() {
+    let wanted = chunk(1);
+    let (world, _away) = short_of_two(&wanted);
+    assert_eq!(world.chunk(wanted.name()), Err(Error::Unanswered));
+    // Four are down, and each takes a second to miss.
+    assert_eq!(sought(&world), 4, "once, and then for nine seconds");
+    let part = "4+2.0".parse().unwrap();
+    world.asked.lock().clear();
+    let share = world.share(wanted.name(), part);
+    assert_eq!(share, Err(Error::Unanswered));
+    assert_eq!(sought(&world), 1, "mending looks again by itself");
 }
 
 #[test]

@@ -8,6 +8,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
+use oleaph_meta::tenants::Naming;
 use oleaph_shard::{ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Deadline, Version, Window};
 
@@ -48,7 +49,11 @@ impl<R: Reach, T: Time> Carries for Client<R, T> {
 
 impl<R: Reach, T: Time> Lodges for Client<R, T> {
     fn directory(&self) -> Option<ShardId> {
-        self.directory
+        self.directory.map(|(directory, _)| directory)
+    }
+
+    fn naming(&self) -> Naming {
+        self.directory.map(|(_, naming)| naming).unwrap_or_default()
     }
 
     fn writer(&self) -> Option<Principal> {
