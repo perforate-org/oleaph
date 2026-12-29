@@ -85,7 +85,14 @@ impl<'l, 'q> Draws<'l, 'q> {
             (Drawn::TimelyUuid, []) => Some(Drawing::Uuid(Uuids::Timely)),
             (Drawn::Random, []) => Some(Drawing::Fraction),
             (Drawn::Next, [names]) => self.sequence(names, scope)?.map(Drawing::Next),
-            (Drawn::Last, [names]) => self.named(names, scope)?.map(Drawing::Last),
+            (Drawn::Last, [names]) => {
+                let sequence = self.named(names, scope)?;
+                // Whoever takes rows of it further is to find it as well.
+                if let Some(sequence) = sequence {
+                    self.terms.counted_by(sequence);
+                }
+                sequence.map(Drawing::Last)
+            }
             (Drawn::Set, [names, number, is_given]) => {
                 let sequence = self.sequence(names, scope)?;
                 let number = Box::new(self.terms.expr(number, scope)?);

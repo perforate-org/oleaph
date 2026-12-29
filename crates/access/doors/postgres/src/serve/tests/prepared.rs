@@ -68,6 +68,70 @@ fn a_statement_is_prepared_and_run_by_its_name() {
 }
 
 #[test]
+fn what_is_asked_goes_by_the_types_that_a_client_says() {
+    over(142, async |server| {
+        let mut client = Client::of(server).await;
+        let made = "CREATE TABLE day (d DATE, tz TIMESTAMPTZ); \
+                    INSERT INTO day VALUES ('2024-05-06', '2024-05-06 10:00+00')";
+        assert_eq!(client.sql(made).await, "CREATE TABLE, INSERT 0 1, idle");
+        for (sql, oid, value, expected) in [
+            // A date less a number of days, a date, or a span of time.
+            (
+                "d - $1",
+                23,
+                "2",
+                "[23], gives [a:1082], bound, (2024-05-04)",
+            ),
+            (
+                "d - $1",
+                1082,
+                "2024-05-01",
+                "[1082], gives [a:23], bound, (5)",
+            ),
+            (
+                "d - $1",
+                1186,
+                "1 day",
+                "[1186], gives [a:1114], bound, (2024-05-05 00:00:00)",
+            ),
+            (
+                "d - $1",
+                0,
+                "2024-05-01",
+                "[1082], gives [a:23], bound, (5)",
+            ),
+            // That it is a text says nothing.
+            (
+                "nullif(d, $1)",
+                25,
+                "2024-05-06",
+                "[25], gives [a:1082], bound, (-)",
+            ),
+            ("left('abc', $1)", 0, "2", "[23], gives [a:25], bound, (ab)"),
+            ("7 / $1", 23, "2", "[23], gives [a:23], bound, (3)"),
+            (
+                "greatest(tz, $1)",
+                1184,
+                "2025-01-01 00:00+00",
+                "[1184], gives [a:1184], bound, (2025-01-01 00:00:00+00)",
+            ),
+            (
+                "tz > $1",
+                1184,
+                "2024-05-06 19:30+09",
+                "[1184], gives [a:16], bound, (f)",
+            ),
+        ] {
+            let asks = Asks::default().parse("", &format!("SELECT {sql} AS a FROM day"), &[oid]);
+            let asks = asks.describe("S").bind(("", ""), &[Some(value)]);
+            let told = client.told(asks.execute("", 0).sync()).await;
+            let expected = format!("parsed, takes {expected}, SELECT 1, idle");
+            assert_eq!(told, expected, "{sql} of {oid}");
+        }
+    });
+}
+
+#[test]
 fn a_dump_says_whose_things_are_and_that_they_stay() {
     over(91, async |server| {
         let mut client = Client::of(server).await;
@@ -159,8 +223,8 @@ fn a_dump_finds_what_is_there() {
     over(92, async |server| {
         let mut client = Client::of(server).await;
         fill(&mut client).await;
-        let seen = "SELECT pg_type_is_visible('mood'::regtype) AS m, \
-                    pg_table_is_visible('t'::regclass) AS t, \
+        let seen = "SELECT pg_type_is_visible('public.mood'::regtype) AS m, \
+                    pg_table_is_visible('public.t'::regclass) AS t, \
                     pg_table_is_visible('pg_class'::regclass) AS c";
         let script = [
             ("CREATE TYPE mood AS ENUM ('ok')", "CREATE TYPE, idle"),
@@ -179,32 +243,110 @@ fn a_dump_finds_what_is_there() {
                  acldefault('F', 10) AS w, acldefault('S', 10) AS r, \
                  acldefault('p', 10) AS p, acldefault('s', 10) AS q",
                 "gives [f:1009 l:1009 t:1009 o:1009 n:1009 s:1009 w:1009 r:1009 p:1009 q:1009], \
-                 ({=X/oleaph,oleaph=X/oleaph} {=U/oleaph,oleaph=U/oleaph} \
-                 {=U/oleaph,oleaph=U/oleaph} {oleaph=rw/oleaph} {oleaph=UC/oleaph} \
-                 {oleaph=C/oleaph} {oleaph=U/oleaph} {oleaph=U/oleaph} {oleaph=sA/oleaph} \
-                 {oleaph=rwU/oleaph}), SELECT 1, idle",
+                 ({=X/me,me=X/me} {=U/me,me=U/me} \
+                 {=U/me,me=U/me} {me=rw/me} {me=UC/me} \
+                 {me=C/me} {me=U/me} {me=U/me} {me=sA/me} \
+                 {me=rwU/me}), SELECT 1, idle",
             ),
             (
                 "SELECT rolname, rolcanlogin FROM pg_roles ORDER BY rolcanlogin",
                 "gives [rolname:19 rolcanlogin:16], (pg_database_owner f), (me t), SELECT 2, idle",
             ),
             (
-                "SELECT pg_get_viewdef('w'::regclass) AS w, \
+                "SELECT pg_get_viewdef('public.w'::regclass) AS w, \
                  (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'c') AS c",
                 "gives [w:25 c:25], ( SELECT k FROM public.t; CHECK ((v <> 'a)'))), SELECT 1, idle",
             ),
             ("COMMENT ON VIEW public.w IS 'one'", "COMMENT, idle"),
             (
-                "SELECT obj_description('w'::regclass, 'pg_class') AS a, \
-                 obj_description('w'::regclass, 'pg_type') AS b",
+                "SELECT obj_description('public.w'::regclass, 'pg_class') AS a, \
+                 obj_description('public.w'::regclass, 'pg_type') AS b",
                 "gives [a:25 b:25], (one -), SELECT 1, idle",
             ),
-            ("CREATE SEQUENCE s", "CREATE SEQUENCE, idle"),
+            ("CREATE SEQUENCE s", "error 3F000, idle"),
+            ("CREATE SEQUENCE public.s", "CREATE SEQUENCE, idle"),
             (
                 "SELECT relname, relkind FROM pg_class WHERE relnamespace = 2200 ORDER BY 1",
                 "gives [relname:19 relkind:18], (s S), (t r), (t_pkey i), (w v), SELECT 4, idle",
             ),
         ];
         follow(&mut client, &script).await;
+    });
+}
+
+#[test]
+fn a_table_is_made_of_the_rows_of_a_query_that_takes_something() {
+    over(143, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let script = [
+            ("CREATE TABLE u AS SELECT * FROM t", "SELECT 2, idle"),
+            ("SELECT k + 1 AS k INTO TABLE w FROM u", "SELECT 2, idle"),
+            (
+                "CREATE TABLE x AS SELECT * FROM t WITH NO DATA",
+                "CREATE TABLE AS, idle",
+            ),
+            (
+                "CREATE TABLE IF NOT EXISTS u AS SELECT 1 AS k",
+                "SELECT 0, idle",
+            ),
+            ("CREATE TABLE u AS SELECT 1 AS k", "error 42P07, idle"),
+            (
+                "BEGIN; CREATE TABLE y AS SELECT current_user::text AS who; SELECT who FROM y; \
+                 ROLLBACK",
+                "BEGIN, SELECT 1, gives [who:25], (me), SELECT 1, ROLLBACK, idle",
+            ),
+            (
+                "BEGIN READ ONLY; CREATE TABLE y AS SELECT 1 AS k",
+                "BEGIN, error 25006, failed",
+            ),
+            ("ROLLBACK", "ROLLBACK, idle"),
+        ];
+        follow(&mut client, &script).await;
+        let made = "CREATE TABLE y AS SELECT v, $1 AS more FROM t WHERE k = $2 + 1";
+        let asked = Asks::default().parse("made", made, &[20]);
+        assert_eq!(client.told(asked.sync()).await, "parsed, idle");
+        let run = Asks::default().run(made, &[Some("7"), Some("1")]).sync();
+        let told = client.told(run).await;
+        assert!(told.ends_with("SELECT 1, idle"), "{told}");
+        assert_eq!(
+            client.sql("SELECT v, more FROM y").await,
+            "gives [v:25 more:25], (two 7), SELECT 1, idle"
+        );
+    });
+}
+
+#[test]
+fn a_table_is_made_like_one_that_names_are_looked_for_in() {
+    over(144, async |server| {
+        let mut client = Client::of(server).await;
+        let made = "CREATE TABLE copy (LIKE t INCLUDING ALL, more INT)";
+        let script = [
+            (
+                "CREATE SCHEMA s; CREATE TABLE s.t (id SERIAL PRIMARY KEY, a TEXT)",
+                "CREATE SCHEMA, CREATE TABLE, idle",
+            ),
+            (made, "error 42P01, idle"),
+            ("SET search_path = s", "SET, idle"),
+            (made, "CREATE TABLE, idle"),
+            (
+                "INSERT INTO s.copy (more) VALUES (5) RETURNING id",
+                "gives [id:23], (1), INSERT 0 1, idle",
+            ),
+            (
+                "INSERT INTO t (a) VALUES ('x') RETURNING id",
+                "gives [id:23], (2), INSERT 0 1, idle",
+            ),
+            (made, "error 42P07, idle"),
+            (
+                "BEGIN; CREATE TABLE other (LIKE copy); SELECT more FROM other; ROLLBACK",
+                "BEGIN, CREATE TABLE, gives [more:23], SELECT 0, ROLLBACK, idle",
+            ),
+        ];
+        follow(&mut client, &script).await;
+        let other = "CREATE TABLE other (LIKE t)";
+        let run = Asks::default().run(other, &[]).sync();
+        let told = client.told(run).await;
+        assert!(told.ends_with("CREATE TABLE, idle"), "{told}");
     });
 }

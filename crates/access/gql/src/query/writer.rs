@@ -186,12 +186,19 @@ impl Writer {
                 | Fault::Forbidden(_)
                 | Fault::Unwitting
         );
-        let is_seen = matches!(&fault, Fault::Breach(breach) if self.sees_all(breach.rows()));
-        Broken::Fault(if is_told || is_seen {
-            fault
-        } else {
-            Fault::Unfitting
-        })
+        if is_told {
+            return Broken::Fault(fault);
+        }
+        Broken::Fault(
+            if let Fault::Breach(breach) = fault
+                && self.sees_all(breach.rows())
+            {
+                let is_theirs = self.sees_all(breach.holder(&self.whole));
+                Fault::Breach(if is_theirs { breach } else { breach.unheld() })
+            } else {
+                Fault::Unfitting
+            },
+        )
     }
 
     /// Whether they see all of the table of `rows`.

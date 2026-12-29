@@ -1,8 +1,8 @@
-//! Why the tables of a catalog stay as they are.
+//! Why what is declared stays as it is.
 
-use super::rows::{Owner, Rows};
 use crate::catalog::layout::Unlaid;
 use crate::catalog::name::Name;
+use crate::catalog::table::rows::{Owner, Rows};
 
 /// Why the tables do not change. They are as they were.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -117,6 +117,21 @@ pub enum Undeclared {
     /// It has none like that.
     #[error("the type has no label \"{0}\"")]
     NoLabel(Box<str>),
+    /// There is a schema of that name.
+    #[error("there is a schema called {0}")]
+    SchemaExists(Name),
+    /// There is none.
+    #[error("there is no schema called {0}")]
+    NoSchema(Name),
+    /// With its schema the name of that is too long.
+    #[error("{0} would be too long a name with that schema")]
+    Unnamed(Name),
+    /// Something is in it that was not to go.
+    #[error("{1} is in the schema {0}")]
+    Housing(Name, Name),
+    /// What is in no schema has a name as if it were in this one.
+    #[error("there is something called {1}, as what is in a schema {0} would be")]
+    Unhoused(Name, Name),
     /// The program that numbers the label itself puts it on vertices and
     /// edges without a word to any table.
     #[error("the label {0} is one that a program numbered: no table can be made of it")]

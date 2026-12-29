@@ -11,6 +11,7 @@ use leaph_gql_eval::postgres::eval_postgres_function;
 use oleaph_gql::Value;
 
 use crate::kind::Kind;
+use crate::scalar::Scalar;
 
 /// What the columns of an edge are called that say its ends.
 pub(crate) const ENDS: [&str; 2] = ["src", "dst"];
@@ -23,16 +24,6 @@ pub(crate) enum Naming {
     Whole,
     /// As people write it.
     Short,
-}
-
-impl Naming {
-    /// What it says before the name of a table.
-    pub(crate) const fn home(self) -> &'static str {
-        match self {
-            Self::Whole => "public.",
-            Self::Short => "",
-        }
-    }
 }
 
 /// `name` as a statement has to have it.
@@ -55,9 +46,48 @@ pub(crate) fn literal(text: &str) -> String {
     }
 }
 
-/// `value`, if it is a number.
-fn number(value: &Value) -> Option<String> {
-    value.is_numeric().then(|| value.to_string())
+/// `value` with its `sign`, if it is a number: one that would not be read as the
+/// same without its type has that beside it.
+fn number(sign: &str, value: &Value) -> Option<String> {
+    let number = value.is_numeric().then(|| value.to_string())?;
+    let read = if number.contains('.') {
+        "numeric"
+    } else if number.parse::<i32>().is_ok() {
+        "integer"
+    } else {
+        "bigint"
+    };
+    let is_plain = sign.is_empty() && read != "bigint";
+    Some(if is_plain {
+        number
+    } else {
+        format!("'{sign}{number}'::{read}")
+    })
+}
+
+/// `text` as a constant of `kind`, or as a text when that is not known.
+fn typed(text: &str, kind: Option<Kind>) -> String {
+    let settled = kind.and_then(|kind| kind.settled(text));
+    let text = settled.as_deref().unwrap_or(text);
+    let is_plain = |more: &str| {
+        text.starts_with(|first: char| first.is_ascii_digit())
+            && text.contains(more)
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    };
+    let one = kind.filter(|kind| kind.element().is_none());
+    match (one.map(Kind::scalar), text) {
+        (Some(Scalar::Bool), "t") => "true".to_owned(),
+        (Some(Scalar::Bool), "f") => "false".to_owned(),
+        // Without a point it would be read as an integer.
+        (Some(Scalar::Int4), text) if is_plain("") => text.to_owned(),
+        (Some(Scalar::Numeric), text) if is_plain(".") => text.to_owned(),
+        (_, text) => {
+            let spoken = kind.map_or_else(|| "text".to_owned(), Kind::spoken);
+            format!("{}::{spoken}", literal(text))
+        }
+    }
 }
 
 /// What `expression` is, whose value is to be of `kind` when that is known.
@@ -73,20 +103,16 @@ pub(crate) fn expression(expression: &Expr, kind: Option<Kind>) -> String {
 /// a row says nothing.
 pub(crate) fn default(expression: &Expr, written: &str, kind: Kind) -> String {
     said(expression, Some(kind)).unwrap_or_else(|| {
-        if is_literal(written) {
-            format!("{written}::{}", kind.spoken())
-        } else {
-            called(written)
-        }
+        let text = quote(written);
+        text.map_or_else(|| called(written), |text| typed(&text, Some(kind)))
     })
 }
 
-/// Whether `written` is one quoted text.
-fn is_literal(written: &str) -> bool {
-    let quoted = written
-        .strip_prefix('\'')
-        .and_then(|rest| rest.strip_suffix('\''));
-    quoted.is_some_and(|text| !text.replace("''", "").contains('\''))
+/// The text that `written` is the quote of, if it is one.
+fn quote(written: &str) -> Option<String> {
+    let quoted = written.strip_prefix('\'')?.strip_suffix('\'')?;
+    let is_one = !quoted.replace("''", "").contains('\'');
+    is_one.then(|| quoted.replace("''", "'"))
 }
 
 /// `written` as a definition has it: a function that is called with nothing in
@@ -132,11 +158,6 @@ fn constant(expression: &Expr) -> Option<Value> {
     reason = "whatever is not here is said as it was written"
 )]
 fn said(expression: &Expr, kind: Option<Kind>) -> Option<String> {
-    let of_kind = |text: &str| {
-        let spoken = kind.map_or_else(|| "text".to_owned(), Kind::spoken);
-        let whole = kind.and_then(|kind| kind.settled(text));
-        format!("{}::{spoken}", literal(whole.as_deref().unwrap_or(text)))
-    };
     Some(match &expression.kind {
         ExprKind::Paren(inner) => said(inner, kind)?,
         ExprKind::Literal(Value::Null) => {
@@ -144,21 +165,13 @@ fn said(expression: &Expr, kind: Option<Kind>) -> Option<String> {
             format!("NULL::{spoken}")
         }
         ExprKind::Literal(Value::Bool(value)) => value.to_string(),
-        ExprKind::Literal(Value::Text(text)) => of_kind(text),
-        ExprKind::Literal(value) => number(value)?,
+        ExprKind::Literal(Value::Text(text)) => typed(text, kind),
+        ExprKind::Literal(value) => number("", value)?,
         ExprKind::UnaryOp {
             op: UnaryOp::Neg,
             expr,
         } => match &expr.kind {
-            ExprKind::Literal(value) => {
-                let number = number(value)?;
-                let read = if number.contains('.') {
-                    "numeric"
-                } else {
-                    "integer"
-                };
-                format!("'-{number}'::{read}")
-            }
+            ExprKind::Literal(value) => number("-", value)?,
             _ => format!("(- {})", said(expr, kind)?),
         },
         ExprKind::BinaryOp { left, op, right } => {
@@ -173,9 +186,17 @@ fn said(expression: &Expr, kind: Option<Kind>) -> Option<String> {
         ExprKind::Concat(left, right) => {
             format!("({} || {})", said(left, None)?, said(right, None)?)
         }
+        ExprKind::ListLiteral(each) if !each.is_empty() => {
+            let of = kind.and_then(Kind::element);
+            let each = each.iter().map(|one| said(one, of));
+            format!("ARRAY[{}]", each.collect::<Option<Vec<_>>>()?.join(", "))
+        }
         ExprKind::Cast { expr, target } => {
             let target = Kind::of(target);
             match &expr.kind {
+                ExprKind::ListLiteral(each) if each.is_empty() => {
+                    format!("ARRAY[]::{}", target.spoken())
+                }
                 ExprKind::Literal(Value::Text(_)) => said(expr, Some(target))?,
                 _ => format!("({})::{}", said(expr, None)?, target.full()),
             }
@@ -223,6 +244,15 @@ mod tests {
                 Scalar::Date,
                 "'2020-01-02'::date",
             ),
+            ("CAST('1' AS BOOL)", Scalar::Bool, "true"),
+            ("'false'", Scalar::Bool, "false"),
+            ("'007'", Scalar::Int4, "7"),
+            ("'-3'", Scalar::Int4, "'-3'::integer"),
+            ("'3'", Scalar::Int2, "'3'::smallint"),
+            ("'1.50'", Scalar::Numeric, "1.50"),
+            ("'2'", Scalar::Numeric, "'2'::numeric"),
+            ("9999999999", Scalar::Int8, "'9999999999'::bigint"),
+            ("-9999999999", Scalar::Int8, "'-9999999999'::bigint"),
             ("CAST(5 AS STRING)", Scalar::Text, "(5)::text"),
             (
                 "CAST('P1D' AS DURATION)",

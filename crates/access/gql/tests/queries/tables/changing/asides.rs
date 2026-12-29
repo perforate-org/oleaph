@@ -1,9 +1,7 @@
 //! What `PostgreSQL` does with the changes that `WITH` names beside a statement.
 
-use std::collections::BTreeSet;
-
-use super::people;
-use crate::graph::asked::{Asked, listed};
+use super::super::people;
+use super::{done_as_said, kept};
 
 /// Changes, the rows that `PostgreSQL` 16 returns for each, and those of the tables that go and
 /// come with it, all of them in the order of their text.
@@ -145,38 +143,12 @@ const ANSWERS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// All rows of the tables, each after the name of its own.
-fn kept(asked: &Asked) -> BTreeSet<String> {
-    let tables = [
-        ("person", "id, name, age, city"),
-        ("city", "id, name, size"),
-        ("lives", "src, dst, since"),
-    ];
-    let rows = tables.iter().flat_map(|(table, columns)| {
-        let rows = listed(&asked.sql(&format!("SELECT {columns} FROM {table} ORDER BY {columns}")));
-        rows.into_iter().map(move |row| format!("{table} {row}"))
-    });
-    rows.collect()
-}
-
 //= docs/tables.md#insert-or-update
 //# Each reads the data as it was before the whole statement, and learns of the
 //# others' changes only from the rows they return.
 #[test]
 fn changes_beside_a_statement_do_what_postgresql_has_them_do() {
-    for (text, returned, changed) in ANSWERS {
-        let mut asked = people();
-        let before = kept(&asked);
-        let mut rows = listed(&asked.returned(text));
-        rows.sort();
-        assert_eq!(rows.join(" ; "), *returned, "{text}");
-        let after = kept(&asked);
-        let gone = before.difference(&after).map(|row| format!("- {row}"));
-        let new = after.difference(&before).map(|row| format!("+ {row}"));
-        let shift: BTreeSet<_> = gone.chain(new).collect();
-        let shift: Vec<_> = shift.into_iter().collect();
-        assert_eq!(shift.join(" ; "), *changed, "{text}");
-    }
+    done_as_said(ANSWERS);
 }
 
 #[test]

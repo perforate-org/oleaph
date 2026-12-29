@@ -138,7 +138,7 @@ impl<P: PartialEq> By<P> {
     }
 
     /// It by what `under` makes of each of `by`, which is never the same of two.
-    pub(super) fn over<Q>(by: &By<Q>, under: impl Fn(&Q) -> P) -> Self {
+    pub(in crate::catalog) fn over<Q>(by: &By<Q>, under: impl Fn(&Q) -> P) -> Self {
         let sorted = by.sorted.iter().map(|sorted| Sorted {
             part: under(&sorted.part),
             direction: sorted.direction,
@@ -251,7 +251,7 @@ impl<P: Parted> By<P> {
 
     /// Appends `count u8 | (part | direction u8 | nulls u8) * count | count u8 |
     /// property u16 * count`.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    pub(in crate::catalog) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         out.push(u8::try_from(self.sorted.len()).unwrap_or(u8::MAX));
         for sorted in &self.sorted {
             sorted.part.encode(out)?;
@@ -272,7 +272,7 @@ impl<P: Parted> By<P> {
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::catalog) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let sorted = (0..reader.read::<u8>()?).map(|_| {
             Ok(Sorted {
                 part: P::decode(reader)?,

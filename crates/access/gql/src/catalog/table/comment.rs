@@ -30,6 +30,8 @@ pub enum Subject {
     View(Name),
     /// The enumerated type that is called this.
     Type(Name),
+    /// The schema that is called this.
+    Schema(Name),
 }
 
 const TABLE: u8 = 0;
@@ -39,6 +41,7 @@ const INDEX: u8 = 3;
 const SEQUENCE: u8 = 4;
 const VIEW: u8 = 5;
 const TYPE: u8 = 6;
+const SCHEMA: u8 = 7;
 
 impl Subject {
     /// Appends `tag u8`, and `rows u8 | label u16`, and with that `property u16`
@@ -74,6 +77,10 @@ impl Subject {
                 out.push(TYPE);
                 name.encode(out)?;
             }
+            Self::Schema(name) => {
+                out.push(SCHEMA);
+                name.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -88,6 +95,7 @@ impl Subject {
             SEQUENCE => Self::Sequence(Name::decode(reader)?),
             VIEW => Self::View(Name::decode(reader)?),
             TYPE => Self::Type(Name::decode(reader)?),
+            SCHEMA => Self::Schema(Name::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -183,7 +191,7 @@ mod tests {
     }
 
     /// One of each, in the order that they are kept in.
-    fn subjects() -> [Subject; 8] {
+    fn subjects() -> [Subject; 9] {
         let (nodes, edges) = (
             Rows::Nodes(NodeLabel::new(7)),
             Rows::Edges(EdgeLabel::new(7)),
@@ -198,6 +206,7 @@ mod tests {
             Subject::Sequence(name()),
             Subject::View(name()),
             Subject::Type(name()),
+            Subject::Schema(name()),
         ]
     }
 
@@ -242,7 +251,7 @@ mod tests {
         empty.encode(&mut none).unwrap();
         assert_eq!(read(&none), Err(DecodeError::Invalid));
         let mut other = one.clone();
-        other[4] = 7;
-        assert_eq!(read(&other), Err(DecodeError::Tag(7)));
+        other[4] = 8;
+        assert_eq!(read(&other), Err(DecodeError::Tag(8)));
     }
 }

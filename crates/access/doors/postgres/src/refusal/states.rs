@@ -6,7 +6,7 @@ use leaph_gql_eval::window::WindowError;
 use leaph_gql_planner::PlannerError;
 use leaph_sql::{Miswindow, SqlError};
 use oleaph_client::Error as Failure;
-use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Unindexed, Untold, Why};
+use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Unindexed, Untimed, Untold, Why};
 use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
 
 use super::State;
@@ -72,7 +72,10 @@ impl From<&Unfit> for State {
             Unfit::Refused(Refused::Unbound(_)) => Self::UndefinedColumn,
             Unfit::Refused(Refused::Given(_)) => Self::Generated,
             Unfit::Refused(Refused::NoSequence(_)) => Self::UndefinedTable,
+            Unfit::Refused(Refused::Untimed(Untimed::Unknown(_))) => Self::NoSetting,
+            Unfit::Refused(Refused::Untimed(Untimed::Fixed(_))) => Self::WrongObject,
             Unfit::Refused(Refused::Unsupported(_) | Refused::Unlearned(_)) => Self::Unsupported,
+            Unfit::Untold(why) => Self::from(why),
             // Those that go by themselves came where they may not.
             Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_) => {
                 Self::Within
@@ -103,7 +106,9 @@ impl From<&SqlError> for State {
             SqlError::Unsupported { .. } | SqlError::NoReturning(_) => Self::Unsupported,
             SqlError::TooDeep { .. } => Self::TooDeep,
             SqlError::UnknownColumn { .. } => Self::UndefinedColumn,
-            SqlError::NoTable { .. } | SqlError::UnknownTable(_) => Self::UndefinedTable,
+            SqlError::NoTable { .. } | SqlError::UnknownTable(_) | SqlError::NoColumns { .. } => {
+                Self::UndefinedTable
+            }
             SqlError::AmbiguousColumn(_) | SqlError::AmbiguousName(_) => Self::AmbiguousColumn,
             SqlError::DuplicateTable(_) => Self::DuplicateAlias,
             SqlError::TableExists(_) => Self::DuplicateTable,
@@ -129,7 +134,9 @@ impl From<&SqlError> for State {
             SqlError::Type { .. }
             | SqlError::NoType(_)
             | SqlError::NoWindow(_)
+            | SqlError::NoCondition(_)
             | SqlError::NoConstraint { .. } => Self::NoSetting,
+            SqlError::NoSchema(_) => Self::NoSchema,
             SqlError::LabelTwice(_) => Self::Unique,
             SqlError::Copy(_) | SqlError::Sequence(_) => Self::BadSetting,
             SqlError::Plan(why) => Self::from(why),
@@ -163,6 +170,7 @@ impl From<&Undeclared> for State {
             | Undeclared::Computing(_)
             | Undeclared::Numbering(_)
             | Undeclared::Typed(..)
+            | Undeclared::Housing(..)
             | Undeclared::Viewed(_) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
@@ -171,6 +179,9 @@ impl From<&Undeclared> for State {
             }
             Undeclared::NoLabel(_) => Self::BadSetting,
             Undeclared::NoType(_) | Undeclared::NoKey(_) => Self::NoSetting,
+            Undeclared::SchemaExists(_) | Undeclared::Unhoused(..) => Self::DuplicateSchema,
+            Undeclared::NoSchema(_) => Self::NoSchema,
+            Undeclared::Unnamed(_) => Self::TooLongName,
             Undeclared::Keyed(_) | Undeclared::Nullable(_) | Undeclared::Reshaped(_) => {
                 Self::InvalidTable
             }
@@ -283,11 +294,13 @@ impl From<ExprEvaluationError> for State {
     fn from(why: ExprEvaluationError) -> Self {
         match why {
             ExprEvaluationError::DivisionByZero => Self::DivisionByZero,
-            ExprEvaluationError::MoreThanOne => Self::Twice,
+            ExprEvaluationError::MoreThanOne | ExprEvaluationError::Repeated => Self::Twice,
             ExprEvaluationError::NumericOverflow
             | ExprEvaluationError::NumericPrecisionOverflow
             | ExprEvaluationError::NonFiniteNumeric => Self::OutOfRange,
             ExprEvaluationError::UnknownTimeZone => Self::BadSetting,
+            ExprEvaluationError::Misspelt => Self::Unreadable,
+            ExprEvaluationError::MisspeltTime => Self::UnreadableTime,
             ExprEvaluationError::InvalidValue
             | ExprEvaluationError::IncomparableValues
             | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
@@ -389,6 +402,7 @@ mod tests {
             (Refused::Unsupported(some()).into(), State::Unsupported),
             (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
             (Unfit::Indexing(Vec::new()), State::Within),
+            (Untold::Elsewhere.into(), State::Unsupported),
         ]);
         all([
             (PlannerError::InvalidStatement(some()), State::Syntax),
@@ -408,6 +422,7 @@ mod tests {
         all([
             (SqlError::NoTable { name: some() }, State::UndefinedTable),
             (SqlError::UnknownTable(some()), State::UndefinedTable),
+            (SqlError::NoColumns { table: some() }, State::UndefinedTable),
             (SqlError::AmbiguousColumn(some()), State::AmbiguousColumn),
             (SqlError::AmbiguousName(some()), State::AmbiguousColumn),
             (SqlError::DuplicateTable(some()), State::DuplicateAlias),
@@ -424,6 +439,8 @@ mod tests {
             (SqlError::Grouping, State::Ungrouped),
             (SqlError::NoWindow(some()), State::NoSetting),
             (SqlError::NoType(some()), State::NoSetting),
+            (SqlError::NoCondition(some()), State::NoSetting),
+            (SqlError::NoSchema(None), State::NoSchema),
             (SqlError::LabelTwice(some()), State::Unique),
             (SqlError::Position(some()), State::BadPosition),
             (SqlError::Plan(planned()), State::Unsupported),
@@ -449,6 +466,11 @@ mod tests {
             (Undeclared::TypeExists(name()), State::DuplicateObject),
             (Undeclared::LabelExists("a".into()), State::DuplicateObject),
             (Undeclared::NoType(name()), State::NoSetting),
+            (Undeclared::SchemaExists(name()), State::DuplicateSchema),
+            (Undeclared::Unhoused(name(), name()), State::DuplicateSchema),
+            (Undeclared::NoSchema(name()), State::NoSchema),
+            (Undeclared::Housing(name(), name()), State::Depended),
+            (Undeclared::Unnamed(name()), State::TooLongName),
             (Undeclared::NoLabel("a".into()), State::BadSetting),
             (Undeclared::NoKey(name()), State::NoSetting),
             (Undeclared::Keyed(name()), State::InvalidTable),
@@ -521,10 +543,13 @@ mod tests {
         for (why, state) in [
             (Wrong::DivisionByZero, State::DivisionByZero),
             (Wrong::MoreThanOne, State::Twice),
+            (Wrong::Repeated, State::Twice),
             (Wrong::NumericOverflow, State::OutOfRange),
             (Wrong::NumericPrecisionOverflow, State::OutOfRange),
             (Wrong::NonFiniteNumeric, State::OutOfRange),
             (Wrong::UnknownTimeZone, State::BadSetting),
+            (Wrong::Misspelt, State::Unreadable),
+            (Wrong::MisspeltTime, State::UnreadableTime),
             (Wrong::InvalidValue, State::Mistyped),
             (Wrong::IncomparableValues, State::Mistyped),
             (Wrong::UnsupportedNumericConversion, State::Mistyped),

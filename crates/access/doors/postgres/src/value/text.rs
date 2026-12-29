@@ -6,7 +6,7 @@ use leaph_gql_eval::postgres::SessionZone;
 use oleaph_gql::{Value, store};
 
 use super::{from_json, to_json};
-use crate::kind::{Kind, Scalar, declared, listed};
+use crate::kind::{Extent, Kind, Scalar, declared, listed};
 
 /// `value` as `kind` has it.
 ///
@@ -14,7 +14,7 @@ use crate::kind::{Kind, Scalar, declared, listed};
 /// there is, and a client can tell.
 pub(super) fn write(kind: Kind, value: &Value) -> String {
     match (kind, value) {
-        (Kind::Many(_), value) => array(value),
+        (Kind::Many(_) | Kind::Labels(_), value) => array(value),
         (Kind::One(Scalar::Int2Vector | Scalar::ObjectVector), Value::List(entries)) => {
             entries.iter().map(scalar).collect::<Vec<_>>().join(" ")
         }
@@ -39,9 +39,9 @@ fn array(value: &Value) -> String {
 
 /// What `spelt` says as `kind`, by clocks that are set to `zone`.
 pub(super) fn read(kind: Kind, spelt: &str, zone: Option<&SessionZone>) -> Option<Value> {
-    match kind {
-        Kind::One(Scalar::Json) => from_json(spelt),
-        Kind::Many(Scalar::Json) => {
+    match kind.plain() {
+        (Scalar::Json, Extent::One) => from_json(spelt),
+        (Scalar::Json, Extent::Many) => {
             let texts = spelling::read(spelt, &listed(Scalar::Text))?;
             let Value::List(texts) = texts else {
                 return None;
@@ -55,13 +55,16 @@ pub(super) fn read(kind: Kind, spelt: &str, zone: Option<&SessionZone>) -> Optio
             });
             entries.collect::<Option<_>>().map(Value::List)
         }
-        Kind::One(scalar) => stored(spelt, &declared(scalar), zone),
-        Kind::Many(scalar) => stored(spelt, &listed(scalar), zone),
+        (scalar, Extent::One) => stored(spelt, &declared(scalar), zone),
+        (scalar, Extent::Many) => stored(spelt, &listed(scalar), zone),
     }
 }
 
 /// The value that `spelt` is of `declared`, by clocks that are set to `zone`.
 fn stored(spelt: &str, declared: &ValueType, zone: Option<&SessionZone>) -> Option<Value> {
+    if let (ValueType::Duration, Some(zone)) = (declared, zone) {
+        return zone.cast(Value::Text(spelt.to_owned()), declared).ok();
+    }
     let said = spelling::read(spelt, declared);
     let said = said.unwrap_or_else(|| Value::Text(spelt.to_owned()));
     kept(said.clone(), &spelling::as_deep(declared, &said), zone)

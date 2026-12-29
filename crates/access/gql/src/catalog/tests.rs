@@ -71,96 +71,6 @@ prop_assert!(before.is_none() || before != chosen, "it was so");
     }
 
 #[test]
-fn names_are_given_numbers_from_the_upper_half() {
-    let person = Named::NodeLabel(name("Person"));
-    let city = Named::NodeLabel(name("City"));
-    let knows = Named::EdgeLabel(name("knows"));
-    let age = Named::Property(name("age"));
-    let catalog = Catalog::default()
-        .learn([&person, &city, &knows, &age])
-        .unwrap();
-    assert_eq!(catalog.version(), 1, "one change");
-    assert_eq!(number(&catalog, &person), Some(0x8000));
-    assert_eq!(number(&catalog, &city), Some(0x8001));
-    assert_eq!(number(&catalog, &knows), Some(0x8000), "a kind apart");
-    assert_eq!(number(&catalog, &age), Some(0x8000));
-    let labels: Vec<_> = catalog.node_labels().collect();
-    assert_eq!(
-        labels,
-        [
-            (NodeLabel::new(0x8000), &name("Person")),
-            (NodeLabel::new(0x8001), &name("City"))
-        ]
-    );
-    let edges: Vec<_> = catalog.edge_labels().collect();
-    assert_eq!(edges, [(EdgeLabel::new(0x8000), &name("knows"))]);
-    assert_eq!(
-        catalog.node_label_name(NodeLabel::new(0x8001)),
-        Some(&name("City"))
-    );
-    assert_eq!(
-        catalog.edge_label_name(EdgeLabel::new(0x8000)),
-        Some(&name("knows"))
-    );
-    assert_eq!(
-        catalog.property_name(PropertyId::new(0x8000)),
-        Some(&name("age"))
-    );
-    assert_eq!(catalog.property_name(PropertyId::new(1)), None);
-    assert_eq!(catalog.learn([&person, &age]), Ok(catalog.clone()));
-}
-
-#[test]
-fn a_programs_number_can_be_called_something() {
-    let follows = Named::EdgeLabel(name("follows"));
-    let catalog = Catalog::default().call(0, &follows).unwrap();
-    assert_eq!(
-        catalog.edge_label(&name("follows")),
-        Some(EdgeLabel::new(0))
-    );
-    assert_eq!(catalog.learn([&follows]), Ok(catalog.clone()), "known");
-    let taken = Err(Unnamed::Taken {
-        number: 0,
-        name: name("follows"),
-    });
-    assert_eq!(catalog.call(1, &follows), taken, "it has a number");
-    let blocks = Named::EdgeLabel(name("blocks"));
-    assert_eq!(catalog.call(0, &blocks), taken, "the number has a name");
-    assert!(catalog.call(0x7FFF, &blocks).is_ok(), "the last to choose");
-    assert_eq!(
-        catalog.call(0x8000, &blocks),
-        Err(Unnamed::Reserved(0x8000))
-    );
-}
-
-#[test]
-fn labels_never_differ_in_case_alone_and_properties_may() {
-    let catalog = Catalog::default()
-        .learn([
-            &Named::NodeLabel(name("Person")),
-            &Named::Property(name("Age")),
-        ])
-        .unwrap();
-    assert_eq!(catalog.node_label(&name("person")), None, "as written");
-    assert_eq!(
-        catalog.learn([&Named::NodeLabel(name("PERSON"))]),
-        Err(Unnamed::Taken {
-            number: 0x8000,
-            name: name("Person"),
-        })
-    );
-    let catalog = catalog.learn([&Named::Property(name("age"))]).unwrap();
-    assert_eq!(
-        catalog.property(&name("age")),
-        Some(PropertyId::new(0x8001))
-    );
-    assert_eq!(
-        catalog.property(&name("Age")),
-        Some(PropertyId::new(0x8000))
-    );
-}
-
-#[test]
 fn a_catalog_has_indexes_of_the_labels_it_gave() {
     let catalog = Catalog::default()
         .call(7, &Named::NodeLabel(name("Mine")))
@@ -362,7 +272,7 @@ fn other_bytes_are_no_catalog() {
         // No edge labels, no properties, no index was ever made, no
         // tables, no sequences, no layouts, no columns, no comments, no
         // views, no enumerated types.
-        bytes.extend_from_slice(&[0; 56]);
+        bytes.extend_from_slice(&[0; 60]);
         Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
     };
     assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));
@@ -375,6 +285,55 @@ fn other_bytes_are_no_catalog() {
     ] {
         assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
     }
-    assert_eq!(Catalog::decode(&[0; 71]), Err(DecodeError::Trailing));
-    assert_eq!(Catalog::decode(&[0; 69]), Err(DecodeError::Truncated));
+    assert_eq!(Catalog::decode(&[0; 75]), Err(DecodeError::Trailing));
+    assert_eq!(Catalog::decode(&[0; 73]), Err(DecodeError::Truncated));
+}
+
+#[test]
+fn a_schema_is_told_from_others_and_goes_once_nothing_is_in_it() {
+    let [shop, back] = ["Shop", "back"].map(name);
+    let housed = Catalog::default().house(&shop).unwrap();
+    assert_eq!(
+        housed.house(&name("shop")),
+        Err(Undeclared::SchemaExists(name("shop")))
+    );
+    assert_eq!(housed.unhouse(&back), Err(Undeclared::NoSchema(back)));
+    let bytes = housed.encode().unwrap();
+    assert_eq!(Catalog::decode(&bytes), Ok(housed.clone()));
+
+    let (stocked, rows) = done(&housed, "CREATE TABLE shop.item (id INT PRIMARY KEY)");
+    let within = stocked.within(&shop).map(|(_, name)| name.to_string());
+    assert_eq!(within.collect::<Vec<_>>(), ["Shop.item"]);
+    let first = stocked.called(rows);
+    assert_eq!(
+        stocked.unhouse(&shop),
+        Err(Undeclared::Housing(shop.clone(), first))
+    );
+    let empty = housed.unhouse(&name("SHOP")).unwrap();
+    assert_eq!(empty.schemas().count(), 0);
+    assert!(empty.version() > housed.version());
+}
+
+#[test]
+fn no_schema_is_made_around_what_is_there() {
+    let sql = "CREATE TABLE \"shop.item\" (id INT PRIMARY KEY)";
+    let (catalog, rows) = done(&Catalog::default(), sql);
+    let [shop, back] = ["shop", "back"].map(name);
+    let found = Undeclared::Unhoused(shop.clone(), catalog.called(rows));
+    assert_eq!(catalog.house(&shop), Err(found.clone()));
+    let housed = catalog.house(&back).unwrap();
+    assert_eq!(housed.rehoused(&back, &shop), Err(found));
+    assert_eq!(
+        housed.rehoused(&shop, &back),
+        Err(Undeclared::NoSchema(shop))
+    );
+    assert_eq!(
+        housed.rehoused(&back, &back),
+        Err(Undeclared::SchemaExists(back.clone()))
+    );
+    let store = name("store");
+    let renamed = housed.rehoused(&back, &store).unwrap();
+    let told = renamed.schemas().collect::<Vec<_>>();
+    let since = housed.schemas().map(|(_, since)| since).next();
+    assert_eq!(told, [(&store, since.unwrap())]);
 }

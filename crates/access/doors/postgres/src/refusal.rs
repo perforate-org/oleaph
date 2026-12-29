@@ -54,6 +54,8 @@ pub(crate) enum State {
     Mistyped,
     /// A text that says no value of its type.
     Unreadable,
+    /// A text that says no date, time or interval.
+    UnreadableTime,
     /// Rows of a `COPY` that are none.
     Miscopied,
     OutOfRange,
@@ -68,6 +70,8 @@ pub(crate) enum State {
     /// A place that no row has.
     Place,
     NullValue,
+    /// Nothing, where a text is to say what to do.
+    NoValue,
     /// An edge whose ends it may not go between, or that would lose one.
     ForeignKey,
     /// A row that does not meet a condition of its table.
@@ -100,6 +104,9 @@ pub(crate) enum State {
     /// It may not do that.
     Forbidden,
     NoSchema,
+    DuplicateSchema,
+    /// A name of more than so many letters.
+    TooLongName,
     /// No type, setting, index or constraint of the name.
     NoSetting,
     BadSetting,
@@ -114,8 +121,10 @@ pub(crate) enum State {
     NoLock,
     /// Several wait for each other.
     Deadlock,
-    /// It is given back, and was not held.
-    Unowned,
+    /// `RAISE` said so.
+    Raised,
+    /// Nothing failed, and yet there is something to warn of.
+    Warned,
     /// The connection is not what it was.
     Lost,
     Unavailable,
@@ -153,6 +162,7 @@ impl State {
             Self::TooDeep => "54001",
             Self::Mistyped => "42804",
             Self::Unreadable => "22P02",
+            Self::UnreadableTime => "22007",
             Self::Miscopied => "22P04",
             Self::OutOfRange => "22003",
             Self::TooLong => "22001",
@@ -162,6 +172,7 @@ impl State {
             Self::Parts => "22014",
             Self::Place => "22016",
             Self::NullValue => "23502",
+            Self::NoValue => "22004",
             Self::ForeignKey => "23503",
             Self::Unique => "23505",
             Self::Unfitting => "23000",
@@ -183,13 +194,16 @@ impl State {
             Self::BadPassword => "28P01",
             Self::Forbidden => "42501",
             Self::NoSchema => "3F000",
+            Self::DuplicateSchema => "42P06",
+            Self::TooLongName => "42622",
             Self::NoSetting => "42704",
             Self::BadSetting => "22023",
             Self::Canceled => "57014",
             Self::Busy => "55006",
             Self::NoLock => "55P03",
             Self::Deadlock => "40P01",
-            Self::Unowned => "01000",
+            Self::Raised => "P0001",
+            Self::Warned => "01000",
             Self::Lost => "57P01",
             Self::Unavailable => "57P03",
             Self::Internal => "XX000",
@@ -208,6 +222,8 @@ enum Severity {
     Warning,
     /// The same, and nothing to worry about.
     Notice,
+    /// The same, which was asked for.
+    Info,
 }
 
 /// Why something was not done, or what there is to say of what was.
@@ -272,12 +288,25 @@ impl Refusal {
         }
     }
 
+    /// The same, where it is what the client wants to know.
+    pub(crate) fn info(said: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Info,
+            ..Self::notice(said)
+        }
+    }
+
     /// The same of what does nothing, by `state`.
     pub(crate) fn warning(state: State, said: impl Into<String>) -> Self {
         Self {
             severity: Severity::Warning,
             ..Self::new(state, said)
         }
+    }
+
+    /// The five letters of why.
+    pub(crate) const fn code(&self) -> &'static str {
+        self.state.code()
     }
 
     /// Its fields, each by the letter that a client knows it by.
@@ -287,10 +316,11 @@ impl Refusal {
             Severity::Fatal => "FATAL",
             Severity::Warning => "WARNING",
             Severity::Notice => "NOTICE",
+            Severity::Info => "INFO",
         };
         let code = match self.severity {
             // One of success.
-            Severity::Notice => "00000",
+            Severity::Notice | Severity::Info => "00000",
             Severity::Error | Severity::Fatal | Severity::Warning => self.state.code(),
         };
         let mut fields = vec![

@@ -2,8 +2,9 @@
 
 use leaph_sql::schema::{Comment, Commented};
 
-use super::{TableChange, Unmade, name, refused};
+use super::{TableChange, Unmade, name, refused, ruling};
 use crate::catalog::Catalog;
+use crate::catalog::name::PUBLIC;
 use crate::catalog::table::comment::Subject;
 use crate::catalog::table::{Rows, Undeclared};
 
@@ -28,12 +29,12 @@ pub(super) fn found(of: &Commented, catalog: &Catalog) -> Result<Subject, Unmade
             Subject::Column(rows, property)
         }
         Commented::Constraint { table, name: rule } => {
-            let (rows, rule) = (rows(table, catalog)?, name(rule)?);
-            let is_there = catalog.table(rows).is_some_and(|kept| kept.keeps(&rule));
-            if !is_there {
-                return Err(Undeclared::NoKey(rule).into());
-            }
-            Subject::Rule(rows, rule)
+            let rows = rows(table, catalog)?;
+            let kept = catalog.table(rows);
+            let found = kept.map(|kept| ruling((rows, kept), rule, catalog));
+            let found = found.transpose()?;
+            let found = found.filter(|called| kept.is_some_and(|kept| kept.keeps(called)));
+            Subject::Rule(rows, found.ok_or(Undeclared::NoKey(name(rule)?))?)
         }
         Commented::Index(index) => {
             let index = name(index)?;
@@ -57,6 +58,14 @@ pub(super) fn found(of: &Commented, catalog: &Catalog) -> Result<Subject, Unmade
             let of = name(of)?;
             let called = catalog.enumerated(&of).map(|(called, _)| called.clone());
             Subject::Type(called.ok_or(Undeclared::NoType(of))?)
+        }
+        Commented::Schema(schema) => {
+            let schema = name(schema)?;
+            if schema.as_str() == PUBLIC {
+                return Ok(Subject::Schema(schema));
+            }
+            let called = catalog.schema(&schema).cloned();
+            Subject::Schema(called.ok_or(Undeclared::NoSchema(schema))?)
         }
         _ => return Err(refused("something of this kind").into()),
     })
