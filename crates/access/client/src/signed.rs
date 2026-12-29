@@ -379,6 +379,8 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
                     Reply::Statuses(settled.into_iter().map(told).collect())
                 }
                 Ok(settled) => Reply::Status(told(settled)),
+                // Another member may have room.
+                Err(Error::Busy) => Reply::NoReplica,
                 Err(error) => Reply::Failed(error.to_string()),
             }
         }
