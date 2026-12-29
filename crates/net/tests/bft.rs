@@ -682,6 +682,10 @@ async fn waits() {
         panic!("{told:?}");
     };
     assert_eq!(why, Abort::Uninstalled, "it reads there");
+    // A request signed for another space asks nothing of this one.
+    let elsewhere = Call::Query(Box::new(query_at(at, "elsewhere")));
+    let refused = ask(&client, &nodes, 3, elsewhere).await;
+    assert!(matches!(refused, Reply::Failed(_)), "{refused:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
