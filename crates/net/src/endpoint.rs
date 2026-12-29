@@ -848,17 +848,17 @@ async fn logged(sent: &[u8], asking: impl FnOnce(&[u8]) -> Asker, serving: &Serv
 }
 
 /// The chain that `word`, an introduction of the holder of `key`, shows, if it
-/// is one.
-#[cfg(feature = "bft")]
+/// is one: none without `bft`, where no one speaks for another.
+#[cfg_attr(
+    not(feature = "bft"),
+    expect(unused_variables, reason = "the word is read with `bft`")
+)]
 fn spoken_for(word: &[u8], key: &VerifyingKey) -> Option<Box<Chain>> {
-    let (introduction, _) = guests::introduced(word)?;
-    introduction.of(key).map(Box::new)
-}
-
-/// No chain: this node knows no one who speaks for another.
-#[cfg(not(feature = "bft"))]
-const fn spoken_for(_word: &[u8], _key: &VerifyingKey) -> Option<Box<Chain>> {
-    None
+    #[cfg(feature = "bft")]
+    let spoken = guests::introduced(word).and_then(|(shown, _)| shown.of(key));
+    #[cfg(not(feature = "bft"))]
+    let spoken = None;
+    spoken.map(Box::new)
 }
 
 /// Answers the client request `bytes` from this node's replicas, and
