@@ -3,7 +3,7 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, change, db, defineCell, defineData, defineMap, defineSet, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
+import { Card, change, db, defineCell, defineData, defineJournal, defineMap, defineQueue, defineSet, defineVolume, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
 import { cached, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
@@ -25,6 +25,9 @@ defineData<{ count: number } | undefined>({
 /** Who likes each post, and how often it was seen. */
 const likes = defineSet("likes", t.text);
 const views = defineCell("views", t.i64);
+const volume = defineVolume("volume");
+const journal = defineJournal("journal", t.text, { maxLength: 4 });
+const queue = defineQueue("queue", t.text);
 
 /** A job that adds the moment it was due to the count, every second. */
 const ticking = every("tick", 1_000, ({ at }) => {
@@ -119,6 +122,22 @@ app.post("/like/:post/:user", (c) => {
 });
 app.delete("/like/:post/:user", (c) => {
   return c.json([likes.of(c.req.param("post")).delete(c.req.param("user"))]);
+});
+app.post("/volume/:to/:from", async (c) => {
+  if (volume.size === 0) volume.grow(2);
+  const bytes = new Uint8Array(await c.req.arrayBuffer());
+  try {
+    volume.write(Number(c.req.param("to")), bytes);
+  } catch (error) {
+    return c.text(String(error));
+  }
+  return c.body(volume.read(Number(c.req.param("from")), bytes.length));
+});
+app.post("/records/:limit", async (c) => {
+  const said = (await c.req.json()) as string[];
+  const first = journal.appendMany(said);
+  queue.pushMany(said);
+  return c.json([first, journal.range(), queue.popMany(Number(c.req.param("limit"))), queue.length]);
 });
 app.post("/many", (c) => {
   db.putMany(counts, [["ann", 1n], ["bob", 2n]]);
