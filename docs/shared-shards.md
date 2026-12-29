@@ -66,8 +66,8 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   not sign. An app that has to know [who calls](apps.md#who-calls) asks for a signature itself. The
   data can still be read and written directly by the owner alone.
 - An app reads and writes the keys of its own space only.
-- A signed call that may write runs once, however often the request is sent. Its reply is kept until two
-  minutes after the request expires, and counts as stored.
+- A signed call that may write runs once, however often the request is sent. Its reply is kept until
+  two minutes after the request expires, and counts as stored.
 - What a call burns counts as units of the space: one, and one more for each 100,000 of fuel. A call
   that only reads counts for nothing. An app of some MiB takes more units than a space has in a second,
   so installing it can take a little longer.
@@ -98,10 +98,10 @@ oleaph client --dir me --charter directory --space shop-r6f6zyk put apple red
 
 ## Limits
 
-A write costs one unit, and one more for each KiB. Calls of apps [cost more](#run-apps). Every space may use 100 units a second, and
-beyond that what is left of 1,000 units a second that all share. When those are used up too, the
-write is refused, and works again the next second. So one busy space does not hold up the
-others.
+A write costs one unit, and one more for each KiB. Calls of apps [cost more](#run-apps). Every
+space may use 100 units a second, and beyond that what is left of 1,000 units a second that all
+share. When those are used up too, the write is refused, and works again the next second. So one
+busy space does not hold up the others.
 
 | What | Unless given | In the `shared` line |
 | --- | --- | --- |

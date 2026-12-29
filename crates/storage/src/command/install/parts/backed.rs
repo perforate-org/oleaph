@@ -31,7 +31,7 @@ impl Backed {
         }))
     }
 
-    /// How many bytes the part holds, as [`Packed::length`].
+    /// How many bytes the part holds.
     ///
     /// # Errors
     ///
