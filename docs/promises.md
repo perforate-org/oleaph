@@ -398,6 +398,9 @@ below are covered so far.
 | `REVOKE` takes back everything that it covers | Test: [`what_is_revoked_is_all_that_it_covers`](../crates/access/query/tests/queries/granted/tabled.rs) |
 | `ON ALL TABLES` grants on the tables there are now, not on later ones. | Test: [`all_tables_are_those_that_there_are`](../crates/access/gql/src/parsed/permitting/tests.rs) |
 | `GRANT` and `REVOKE`, in either language, can be part of a transaction. | Test: [`a_transaction_grants_with_all_else_that_it_does`](../crates/access/query/tests/queries/granted/tabled.rs) |
+| `because` names each `GRANT` that shows it, or, for what they do not see, what each one lacks | Test: [`an_owner_is_told_why_a_node_is_hidden`](../crates/access/query/tests/queries/granted/explained.rs) |
+| `allowed` is what they get if they ask at that moment | Test: [`what_is_told_is_what_they_see`](../crates/access/query/tests/queries/granted/explained.rs) |
+| Without a query it tells, for each label, how many nodes or edges there are, how many of them they see, and which grants are about that label | Test: [`without_a_query_it_is_about_each_label`](../crates/access/query/tests/queries/granted/explained.rs) |
 | A sequence is listed only to those who see the column that it belongs to, and `has_sequence_privilege(…, 'USAGE')` says whether they may take its numbers. | Test: [`the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers`](../crates/access/query/tests/queries/granted.rs); Test: [`numbers_are_for_whoever_may_make_or_write_what_has_them`](../crates/access/system/tests/clients/granted.rs) |
 | Others see their own and those of `PUBLIC`, and are not told that there is a condition, since that would tell them that something is hidden. | Test: [`another_is_told_what_is_theirs_and_not_that_something_is_hidden`](../crates/access/system/tests/clients/granted.rs) |
 
