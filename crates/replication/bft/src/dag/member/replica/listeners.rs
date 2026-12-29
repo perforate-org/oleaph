@@ -12,10 +12,10 @@ use parking_lot::Mutex;
 
 use super::intake::Waiter;
 use crate::dag::Given;
-use crate::dag::member::apart::Audience;
+use crate::dag::member::apart::{Audience, Telling};
 use crate::dag::member::{Holding, Ran};
 use crate::order::IngressId;
-use crate::replica::{Ledger, Lookup, Parted};
+use crate::replica::{Ledger, Lookup, Parted, Settled};
 use crate::view::Time;
 
 /// Whoever waits: nobody can any more, once the replica stopped.
@@ -60,10 +60,12 @@ impl Each {
 
     /// Whoever waits for the commands `height` ran, each with what became of
     /// it: they wait no more.
-    fn leave<'a>(&mut self, height: &'a [Ran]) -> Vec<(&'a Ran, Vec<Waiter>)> {
-        let left = height.iter().map(|ran| (ran, ran.command()));
-        left.filter_map(|(ran, command)| Some((ran, self.waiting.remove(command)?)))
-            .collect()
+    fn leave<'a>(&mut self, height: &'a [Ran]) -> Vec<(Waiter, &'a Settled)> {
+        let left = |ran: &'a Ran| {
+            let waiters = self.waiting.remove(ran.command()).unwrap_or_default();
+            waiters.into_iter().map(|waiter| (waiter, ran.settled()))
+        };
+        height.iter().flat_map(left).collect()
     }
 }
 
@@ -161,21 +163,19 @@ impl Audience for Listeners {
     }
 
     /// Tells whoever waits for the commands that ran how they settled. A
-    /// waiter that gave up no longer listens. The consensus may
-    /// [skip](Listeners::skip) as soon as it is told, if the height ended the
-    /// epoch, so these are set apart before.
-    fn hear(&self, holding: &Holding, ran: &[Ran], tell: &mut dyn FnMut()) {
-        let set_apart = self.each.lock().as_mut().map(|each| each.leave(ran));
-        tell();
-        for (command, waiters) in set_apart.into_iter().flatten() {
-            for waiter in waiters {
-                waiter.tell(command.settled());
+    /// waiter that gave up no longer listens. If the height ended the epoch,
+    /// the consensus [skips](Listeners::skip) as soon as it learns of it.
+    fn gather<'a>(&'a self, ran: &'a [Ran]) -> Telling<'a> {
+        let leaving = self.each.lock().as_mut().map(|each| each.leave(ran));
+        Box::new(|holding| {
+            for (waiter, settled) in leaving.into_iter().flatten() {
+                waiter.tell(settled);
             }
-        }
-        let ledger = holding.ledger();
-        if let Some(each) = self.each.lock().as_mut() {
-            each.look(&ledger);
-        }
+            let ledger = holding.ledger();
+            if let Some(each) = self.each.lock().as_mut() {
+                each.look(&ledger);
+            }
+        })
     }
 }
 

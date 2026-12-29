@@ -11,10 +11,11 @@ use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use super::apart::Telling;
 use super::runner::Load;
 use super::{
-    Applying, Attesting, Audience, BLOCKS, Done, Handover, Holding, Member, Nobody, Ran, Settling,
-    Told, Voter,
+    Applying, Attesting, Audience, BLOCKS, Done, Handover, Member, Nobody, Ran, Settling, Told,
+    Voter,
 };
 use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::Domain;
@@ -531,9 +532,8 @@ struct Slow(Arc<Mutex<()>>);
 impl Audience for Slow {
     fn part(&self, _parted: &Parted) {}
 
-    fn hear(&self, _holding: &Holding, _ran: &[Ran], tell: &mut dyn FnMut()) {
-        tell();
-        drop(self.0.lock());
+    fn gather<'a>(&'a self, _ran: &'a [Ran]) -> Telling<'a> {
+        Box::new(|_holding| drop(self.0.lock()))
     }
 }
 
