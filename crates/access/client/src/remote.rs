@@ -88,11 +88,11 @@ pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
-pub use self::places::Swept;
 pub use self::places::{
     Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
     Sorted, Standing,
 };
+pub use self::places::{Fit, Swept, Wording};
 pub use self::procedure::parting::{Parted, Parting};
 pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
@@ -142,10 +142,11 @@ const READINESS: u8 = 36;
 const LATEST_SLICE: u8 = 37;
 const RUN: u8 = 38;
 const FATE: u8 = 39;
+pub(in crate::remote) const LOCKED: u8 = 40;
 const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
-const WITHIN: u8 = 43;
-pub(in crate::remote) const LOCKED: u8 = 40;
+const WORDS: u8 = 43;
+const WITHIN: u8 = 44;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -194,6 +195,7 @@ const PROOF: u8 = 45;
 const PARTED: u8 = 46;
 const KEPT: u8 = 47;
 const TOO_LARGE: u8 = 48;
+const WORDED: u8 = 49;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -437,6 +439,11 @@ pub enum Call {
     /// index, outside the shard's history; one that keeps none answers
     /// [`Reply::NoReplica`].
     Search(Search),
+    /// How well texts that this node read beside its replica go with some
+    /// words: a [`Reply::Worded`]. The shard's leader answers, of what every
+    /// write that ended before left; a node that reads no texts answers
+    /// [`Reply::NoReplica`].
+    Words(Wording),
     /// Where this node routes a question asked in words, among the
     /// procedures the apps of the shard's space say they have: a
     /// [`Reply::Routed`]. Any replica answers, outside the shard's
@@ -626,6 +633,10 @@ pub enum Reply {
     /// The answer to [`Call::Search`]: the shard as the replica knows it,
     /// where the next shard's keys start, and the hits, best first.
     Found(Shard, Vec<Hit>),
+    /// The answer to [`Call::Words`]: the vertices in whose texts there is any
+    /// of the words, the best first; `None` while the node still reads the
+    /// texts of the shard.
+    Worded(Option<Vec<Fit>>),
     /// The answer to [`Request::Judge`]: the passages as the judge placed
     /// them, best first.
     Judged(Vec<Placed>),
@@ -829,6 +840,7 @@ impl Call {
             | Self::Parcel { .. }
             | Self::Digests { .. }
             | Self::Search(_)
+            | Self::Words(_)
             | Self::Route(_)
             | Self::Procedures
             | Self::Query(_)
@@ -899,6 +911,7 @@ impl Call {
             Self::Fate(lock) => put_lock(out, lock)?,
             Self::Locked(spans) => locked::put_spans(out, spans)?,
             Self::Search(search) => search.encode(out)?,
+            Self::Words(wording) => put_body(out, WORDS, wording)?,
             Self::Route(question) => put_tagged(out, ROUTE, question.as_bytes())?,
             Self::Procedures => out.push(CARDS),
             Self::Query(query) => query.encode(out)?,
@@ -1008,6 +1021,7 @@ impl Call {
             | Self::Reshaped
             | Self::Parcel { .. }
             | Self::Search(_)
+            | Self::Words(_)
             | Self::Route(_)
             | Self::Procedures
             | Self::Query(_)
@@ -1075,6 +1089,7 @@ impl Call {
             FATE => Ok(Self::Fate(Lock::decode(reader)?)),
             LOCKED => Ok(Self::Locked(locked::read_spans(reader)?)),
             SEARCH => Ok(Self::Search(Search::decode(reader)?)),
+            WORDS => Ok(Self::Words(Wording::decode(reader)?)),
             ROUTE => Ok(Self::Route(procedure::read_route(reader)?)),
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
@@ -1181,6 +1196,7 @@ impl Reply {
             | Self::Status(_)
             | Self::Statuses(_)
             | Self::Found(..)
+            | Self::Worded(_)
             | Self::Judged(_)
             | Self::Routed(_)
             | Self::Procedures(_)
@@ -1297,6 +1313,7 @@ impl Reply {
             }
             Self::Statuses(statuses) => put_statuses(&mut out, statuses)?,
             Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
+            Self::Worded(fits) => put_worded(&mut out, fits.as_deref())?,
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
@@ -1391,6 +1408,7 @@ impl Reply {
                 let (shard, hits) = search::read_found(&mut reader)?;
                 Self::Found(shard, hits)
             }
+            WORDED => Self::Worded(places::read_fits(&mut reader)?),
             JUDGED => Self::Judged(search::read_judged(&mut reader)?),
             ROUTED => Self::Routed(Routed::decode(&mut reader)?),
             REHEARSED => Self::Rehearsed(Box::new(Rehearsed::decode(&mut reader)?)),
@@ -1469,6 +1487,12 @@ fn put_grounded(out: &mut Vec<u8>, command: &Command, proofs: &[Vec<u8>]) -> io:
 fn put_fate(out: &mut Vec<u8>, fate: Fate) {
     out.push(FATED);
     fate.encode(out);
+}
+
+/// Appends [`Reply::Worded`] of `fits`.
+fn put_worded(out: &mut Vec<u8>, fits: Option<&[Fit]>) -> io::Result<()> {
+    out.push(WORDED);
+    places::put_fits(out, fits)
 }
 
 /// Appends [`Reply::Beside`] with `found` and `locks`.
@@ -1922,6 +1946,12 @@ fn is_long(command: &Command) -> bool {
     matches!(command, Command::Call(call) if call.access() == Access::Read)
         || matches!(command, Command::Whole(whole) if many(whole.prepare()))
         || matches!(command, Command::Prepare(prepare) if many(prepare))
+}
+
+impl From<oleaph_consensus::Error> for Reply {
+    fn from(error: oleaph_consensus::Error) -> Self {
+        failed(error)
+    }
 }
 
 /// The reply for a call that failed with `error`.

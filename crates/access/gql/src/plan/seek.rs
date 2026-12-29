@@ -14,13 +14,13 @@ use std::collections::BTreeSet;
 
 use super::access::{Access, Clues, labeled};
 use super::expr::{Expr, Function};
-use super::{Along, Hop, Landing, Listed, Reach, Slot, Step, start};
+use super::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Worded, start};
 use crate::catalog::Catalog;
 
 /// `steps`, with a [`Step::Seek`] for each [`Step::Scan`] of which only the
 /// vertex of an id is kept, that the rows before it have, a [`Step::Lookup`]
-/// where an index in `catalog` tells of those that are, and each hop to one told
-/// where it leads before.
+/// or a [`Step::Worded`] where an index in `catalog` tells of those that are, and
+/// each hop to one told where it leads before.
 ///
 /// The condition stays: a vertex is only found sooner.
 pub(super) fn seek(steps: Vec<Step>, catalog: &Catalog) -> Vec<Step> {
@@ -41,11 +41,13 @@ fn within(
     while let Some(mut step) = ahead.next() {
         if matches!(step, Step::Scan(..)) {
             let all: Vec<_> = std::iter::once(step).chain(ahead).collect();
-            let met = met(all.get(1..).unwrap_or_default(), after);
+            let rest = all.get(1..).unwrap_or_default();
+            let met = met(rest, after);
             let clues = Clues {
                 catalog,
                 held: &held,
                 met: &met,
+                scores: &scores(rest),
             };
             let better = start::better(&all, &clues);
             ahead = match better {
@@ -63,6 +65,7 @@ fn within(
             catalog,
             held: &held,
             met: &met,
+            scores: &scores(ahead.as_slice()),
         };
         // What one side of a pair finds goes on in the pair as it is.
         let goes_on: &[&Expr] = if matches!(step, Step::Pair { .. }) {
@@ -79,7 +82,12 @@ fn within(
         let mut then = held.clone();
         step.holds(&mut then);
         if let Step::Scan(slot, listed) = step {
-            out.extend(found(slot, listed, clues.access(slot, listed)));
+            let access = clues.access(slot, listed);
+            if let Access::Worded(score) = &access {
+                let left = ahead.filter(|later| !later.gives(score.slot));
+                ahead = left.collect::<Vec<_>>().into_iter();
+            }
+            out.extend(found(slot, listed, access));
         } else if let Step::Hop(hop) = step {
             let to = if let (Landing::Fill(slot), Reach::One) = (hop.to, &hop.reach) {
                 clues.id(slot).map(|id| (slot, id))
@@ -116,6 +124,7 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             | Step::Near(..)
             | Step::Page(..)
             | Step::Let(..)
+            | Step::Score(_)
             | Step::Unnest { .. }
             | Step::DistinctEdges(_)
             | Step::Draw(..)
@@ -123,6 +132,7 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             // Past these it is another row, or may be there whatever comes.
             Step::Seek(..)
             | Step::Lookup(..)
+            | Step::Worded(_)
             | Step::Along(..)
             | Step::Leading(_)
             | Step::Optional(_)
@@ -146,11 +156,32 @@ fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
     met
 }
 
+/// The scores that `steps` give the rows, one after another.
+fn scores(steps: &[Step]) -> Vec<&Score> {
+    let ahead = steps.iter().take_while(|step| step.is_by_row());
+    let scores = ahead.filter_map(|step| {
+        if let Step::Score(score) = step {
+            Some(&**score)
+        } else {
+            None
+        }
+    });
+    scores.collect()
+}
+
 /// Finds the vertices for `slot` that are among `listed` by `access`.
 fn found(slot: Slot, listed: Listed, access: Access) -> Vec<Step> {
     let (step, told) = match access {
         Access::Id(id) => (Step::Seek(slot, id), None),
         Access::Lookup(label, lookup) => (Step::Lookup(slot, label, lookup), Some(label)),
+        Access::Worded(score) => {
+            let worded = Worded {
+                vertex: slot,
+                score,
+                best: None,
+            };
+            (Step::Worded(Box::new(worded)), None)
+        }
         Access::Listed(fewer) => return vec![Step::Scan(slot, fewer)],
     };
     match listed {
