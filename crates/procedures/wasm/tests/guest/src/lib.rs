@@ -5,9 +5,10 @@ use std::ops::Bound;
 use std::time::Duration;
 
 use oleaph_procedure::{
-    Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,  GraphMut,
-    Journal, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Queue, Raw,
-    Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, SubGraph, Timer, Upload, Volume, Voucher, When,
+    Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,
+    GraphMut, Journal, Kind, Map, Message, Method, Migrations, NodeId, NodeLabel, Procedures,
+    Property, Queue, Raw, Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, SubGraph,
+    Timer, Upload, Volume, Voucher, When,
 };
 
 struct Guest;
@@ -38,7 +39,22 @@ fn stamina() -> Map<String, i64> {
 
 /// How long each player waits, once in seconds and now in milliseconds.
 fn waits() -> Map<String, u64> {
-    Map::<String, u32>::named("waits").change(2, |seconds| u64::from(seconds) * 1000, |ms| (ms / 1000) as u32)
+    Map::<String, u32>::named("waits").change(
+        2,
+        |seconds| u64::from(seconds) * 1000,
+        |ms| (ms / 1000) as u32,
+    )
+}
+
+/// What each order is of, which `ordered` has the other way round since the
+/// change 3.
+fn orders() -> Map<u64, String> {
+    Map::named("orders").revisit(3)
+}
+
+/// The orders, by what they are of.
+fn ordered() -> Map<(String, u64), u8> {
+    Map::named("ordered")
 }
 
 /// Where the keys under `prefix` end: just before the least key past
@@ -135,6 +151,24 @@ impl Procedures for Guest {
         }))
     }
 
+    fn migrations() -> Migrations {
+        Migrations::new()
+            .of(&waits())
+            .each(3, &orders(), |update, order| {
+                if order.value().is_empty() {
+                    return Err(Failed::with("an order of nothing"));
+                }
+                update.put(&ordered(), &(order.value().clone(), *order.key()), &1)?;
+                Ok(())
+            })
+            // How many players wait, once for the space.
+            .once(4, |update| {
+                let some = update.range(&waits(), &.., 10)?.len();
+                update.put(&raw(), &Raw::new("waited"), &some.to_string().into_bytes())?;
+                Ok(())
+            })
+    }
+
     fn call(mut call: Call) -> Result<Vec<u8>, Failed> {
         let prefix = call.prefixes().first().cloned().unwrap_or_default();
         let at = |rest: &[u8]| Raw::new([prefix.as_slice(), rest].concat());
@@ -208,15 +242,26 @@ impl Procedures for Guest {
                 let player = call.text(0)?;
                 let mut update = call.update();
                 let was = update.get(&waits(), &player)?.unwrap_or(1000);
-                let put = update.put(&waits(), &player, &(was * 2))?.unwrap_or_default();
-                let is = update.range(&waits(), &.., 1)?.pop().map(|(_, is)| is).unwrap_or_default();
+                let put = update
+                    .put(&waits(), &player, &(was * 2))?
+                    .unwrap_or_default();
+                let is = update
+                    .range(&waits(), &.., 1)?
+                    .pop()
+                    .map(|(_, is)| is)
+                    .unwrap_or_default();
                 Ok(format!("{put} {is}").into_bytes())
             }
             // Adds to a map whose values changed, which is not done.
             "wait-more" => {
-                let waits = Map::<String, i64>::named("waits").change(2, |seconds| seconds, |ms| *ms);
+                let waits =
+                    Map::<String, i64>::named("waits").change(2, |seconds| seconds, |ms| *ms);
                 let player = call.text(0)?;
-                replied(call.update().add(&waits, &player, 1).map(|sum| sum.to_string().into_bytes()))
+                replied(
+                    call.update()
+                        .add(&waits, &player, 1)
+                        .map(|sum| sum.to_string().into_bytes()),
+                )
             }
             // Sets the prefix's key to the first argument for as many
             // milliseconds as the second says, or users/1 outside the app's
@@ -934,7 +979,9 @@ fn grown(graph: &mut GraphMut<'_>, [a, b]: [NodeId; 2]) -> Result<String, Error>
         grown.contains_edge(a, b, RATED)?,
         grown.edges_directed(a, RATED, out)?.len(),
         grown.neighbors(low, FRIEND).err(),
-        grown.shortest_path(a, b, FRIEND, out)?.map(|path| path.len()),
+        grown
+            .shortest_path(a, b, FRIEND, out)?
+            .map(|path| path.len()),
         grown.node_labels(a)? == [PLAYER],
         grown.property(low, LEVEL).err(),
     );

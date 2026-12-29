@@ -9,11 +9,11 @@ use crate::catalog::mark::Mark;
 use crate::plan::{Along, Hop, Landing, Reach, Slot, Taken};
 use crate::row::element::{Edge, Element};
 use crate::row::{Held, Row};
+use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::facts::changed::is_nowhere;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::multiplied;
-use crate::run::known::Known;
 use crate::run::lookup::closing::Closed;
 use crate::run::lookup::shortest::shortest;
 use crate::run::lookup::trail::{Taking, is_met, walked, walks, ways};
@@ -34,7 +34,7 @@ pub(in crate::run) async fn hop<G: Graph>(
     let near: BTreeSet<_> = starts.iter().map(|(_, start)| start.vgp()).collect();
     let landed = match &hop.reach {
         Reach::One => {
-            if let Some((to, label)) = straight(hop) {
+            if let Some((to, label)) = straight(hop, &starts) {
                 across((graph, facts), (hop, to), label, starts).await?
             } else {
                 onward((graph, facts), hop, starts).await?
@@ -90,7 +90,7 @@ pub(in crate::run) async fn tally<G: Graph>(
 
 /// Learns of newer names from the partitions `near`, where `hop` led nowhere
 /// from them, if its edges may go by another number there.
-async fn look_for_another<G: Graph>(
+pub(in crate::run) async fn look_for_another<G: Graph>(
     known: &mut Known<'_, G>,
     hop: &Hop,
     near: BTreeSet<Vgp>,
@@ -154,13 +154,18 @@ pub(super) fn by_edge(hop: &Hop, row: &Row, edge: Edge) -> impl Iterator<Item = 
     })
 }
 
-/// The place of the vertex that `hop` leads to and the label of its edges, if
-/// it wants only those that leave the one it sets out from for that.
-const fn straight(hop: &Hop) -> Option<(Slot, EdgeLabel)> {
-    match (hop.to, hop.along, &hop.taken) {
-        (Landing::Meet(to), Along::Out, Taken::Of(label)) => Some((to, *label)),
-        _ => None,
-    }
+/// The place of the vertex that `hop` leads to from `starts` and the label of its
+/// edges, if it wants only those that leave the one it sets out from for that.
+fn straight(hop: &Hop, starts: &[(&Row, GlobalVertexId)]) -> Option<(Slot, EdgeLabel)> {
+    let (Along::Out, Taken::Of(label)) = (hop.along, &hop.taken) else {
+        return None;
+    };
+    let is_known = |slot: &Slot| {
+        let mut rows = starts.iter().map(|(row, _)| row);
+        rows.all(|row| row.held(*slot).vertex().is_some())
+    };
+    let to = hop.to.met().or_else(|| hop.toward.filter(is_known))?;
+    Some((to, *label))
 }
 
 /// As [`onward`], for the edges of `label` to the vertex in the place `to` of

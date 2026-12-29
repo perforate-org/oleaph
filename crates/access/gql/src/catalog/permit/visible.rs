@@ -250,6 +250,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Rules, Visible};
+    use crate::catalog::by::By;
+    use crate::catalog::index::Finds;
     use crate::catalog::name::Name;
     use crate::catalog::permit::by_label::tests::by_label;
     use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
@@ -503,6 +505,8 @@ mod tests {
             let allowed: Allowed = of.map(|of| Permit::new(of, Right::See)).collect();
             let shown = all.seen(&all.visible(&allowed), None);
             assert_eq!(shown.table(owns).unwrap().ends().len(), count, "{seen:?}");
+            let is_whole = shown.table(owns) == all.table(owns);
+            assert_eq!(is_whole, count == 1, "{seen:?}");
         }
     }
 
@@ -531,5 +535,36 @@ mod tests {
             "{less:?}"
         );
         assert!(told(&["cost"]).is_empty());
+    }
+
+    #[test]
+    fn an_index_of_words_shows_only_what_may_be_read() {
+        let names = ["says", "owner", "rank"].map(|property| Named::Property(name(property)));
+        let catalog = Catalog::default().learn(&names).unwrap();
+        let catalog = catalog.learn([&Named::NodeLabel(name("note"))]).unwrap();
+        let note = catalog.node_label(&name("note")).unwrap();
+        let [says, owner, rank] =
+            ["says", "owner", "rank"].map(|property| catalog.property(&name(property)).unwrap());
+        let by = By::from(says).keeping([owner, rank]).unwrap();
+        let indexed = catalog.index(&name("i"), (note, by), Finds::Words);
+        let (made, id) = indexed.unwrap();
+        let nodes = |right| Permit::new(Selected::Nodes(name("note")), right);
+        let read = |property| nodes(Right::Read(Extent::Property(name(property))));
+        let see = || nodes(Right::See);
+        for (permits, beside) in [
+            (
+                vec![see(), nodes(Right::Read(Extent::All))],
+                Some(vec![owner, rank]),
+            ),
+            (vec![see(), read("says"), read("rank")], Some(vec![rank])),
+            (vec![see(), read("rank")], None),
+            (vec![read("says")], None),
+        ] {
+            let allowed: Allowed = permits.into_iter().collect();
+            let seen = made.seen(&made.visible(&allowed), None);
+            let index = seen.indexes().get(id);
+            let shown = index.map(|index| index.by().beside().to_vec());
+            assert_eq!(shown, beside, "{allowed:?}");
+        }
     }
 }

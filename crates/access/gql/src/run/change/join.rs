@@ -13,11 +13,11 @@ use crate::row::Row;
 use crate::row::element::{Edge, Element, Owner};
 use crate::run::Broken;
 use crate::run::eval::Sight;
+use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::facts::deeds::Deed;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 
 /// Has the first vertex of each of `pairs` be the second one too, which is
 /// gone then: its edges are the first one's, and so are its labels, and those
@@ -126,10 +126,7 @@ impl Moved {
     fn add(&self, facts: &mut Facts, records: Vec<Record>) {
         for ((_, ends, value), record) in self.0.iter().zip(records) {
             let to_note = facts.noted(|| record.clone());
-            let edge = facts.add_edge(*ends, record);
-            if let Some(value) = value {
-                facts.value(edge, *value);
-            }
+            let edge = facts.add_edge(*ends, record, *value);
             if let Some(noted) = to_note {
                 facts.note(|| Deed::Edge {
                     edge,

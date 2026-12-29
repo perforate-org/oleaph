@@ -408,22 +408,20 @@ impl Changed {
         Some(vertex)
     }
 
-    /// Another edge `ends`.
-    pub(super) fn add_edge(&mut self, ends: Ends) -> Edge {
+    /// Another edge `ends`, which carries `value` for the program that
+    /// numbered its label, if one did.
+    pub(super) fn add_edge(&mut self, ends: Ends, value: Option<EdgeValue>) -> Edge {
         let edge = Edge::new(ends, self.next.0);
         self.next.0 = self.next.0.saturating_sub(1);
         for end in [edge.from(), edge.to()] {
             let _new = self.linked.entry(end).or_default().insert(edge);
         }
+        self.valued.extend(value.map(|value| (edge, value)));
         edge
     }
 
-    /// The new `edge` carries `value` for the program that numbered its label.
-    pub(super) fn value(&mut self, edge: Edge, value: EdgeValue) {
-        let _none = self.valued.insert(edge, value);
-    }
-
-    /// What the new `edge` carries so, if anything.
+    /// What the new `edge` carries for the program that numbered its label, if
+    /// anything.
     pub(super) fn valued(&self, edge: Edge) -> Option<EdgeValue> {
         self.valued.get(&edge).copied()
     }

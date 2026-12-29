@@ -3,17 +3,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::FutureExt as _;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
+use oleaph_data::Format;
 use oleaph_shard::ShardId;
 use proptest::prelude::*;
 
 use oleaph_shard::SpaceId;
 
-use super::{Answer, Call, Chartered, Creation, HOPS, follow};
+use super::{Answer, Ask, Call, Chartered, Creation, HOPS, Meta, Peer, follow, io};
 use oleaph_storage::{AppName, Digest, Install, Packed, ParcelDigest, Span, Spent, Writers};
 
 use crate::SpaceName;
 use crate::alone::Alone;
-use crate::apps::starting::{Came, Progress, Started};
+use crate::apps::data::starting::{Came, Progress, Started};
+use crate::apps::rollouts::{Rolling, Steering};
 use crate::apps::{Day, Spending};
 
 use oleaph_jobs::PublisherId;
@@ -68,8 +70,9 @@ fn registry(
     // No spaces, mixes, durabilities, signers, apps, guarded
     // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
     // spaces, grants
-    // spending, stand-ins, revisions, configs, or setups that failed.
-    out.extend_from_slice(&[0; 76]);
+    // spending, stand-ins, revisions, configs, setups that failed, or changes
+    // of data.
+    out.extend_from_slice(&[0; 80]);
     out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
     for gateway in by_node.values() {
         gateway.encode(&mut out);
@@ -179,6 +182,14 @@ fn calls() -> impl Strategy<Value = Call> {
         (names(), crate::apps::publishers::tests::enrollings())
             .prop_map(|(name, enrolling)| Call::Enrol(name, enrolling)),
         (names(), publications()).prop_map(|(name, sent)| Call::Publish(name, sent)),
+        (
+            names(),
+            "[a-z]{1,8}",
+            crate::apps::rollouts::tests::steerings()
+        )
+            .prop_map(|(name, app, steering)| {
+                Call::Steer(name, app.parse().unwrap(), steering)
+            }),
         (names(), any::<[u8; 16]>())
             .prop_map(|(name, id)| Call::Standing(name, PublisherId::new(id))),
         (names(), "[a-z]{1,8}").prop_map(|(name, app)| Call::History(name, app.parse().unwrap())),
@@ -190,7 +201,10 @@ fn calls() -> impl Strategy<Value = Call> {
         announcements().prop_map(Call::Announce),
         spendings().prop_map(Call::Spend),
         starts().prop_map(Call::Started),
+        crate::apps::data::tests::reports().prop_map(Call::Looked),
+        (names(), "[a-z]{1,8}").prop_map(|(name, app)| Call::Migration(name, app.parse().unwrap())),
         (names(), "[a-z]{1,8}").prop_map(|(name, app)| Call::Progress(name, app.parse().unwrap())),
+        crate::apps::rollouts::tests::sightings().prop_map(Call::Sight),
         (any::<u64>(), stages())
             .prop_map(|(serial, stage)| Call::Advance(Advance::new(serial, stage))),
         (
@@ -204,6 +218,32 @@ fn calls() -> impl Strategy<Value = Call> {
                     .collect();
                 Call::Note(Note::new(serial, Flushed::default().following(marks)))
             }),
+    ]
+}
+
+/// What became of an install.
+fn installings() -> impl Strategy<Value = Installing> {
+    prop_oneof![
+        spaces().prop_map(Installing::Installed),
+        spaces().prop_map(Installing::Uninstalled),
+        names().prop_map(Installing::Unknown),
+        spaces().prop_map(Installing::Uncontrolled),
+        spaces().prop_map(Installing::Reserved),
+        spaces().prop_map(Installing::Unkept),
+        spaces().prop_map(Installing::Lent),
+        crate::apps::bodies::tests::lacked().prop_map(Installing::Lacking),
+        (spaces(), any::<u32>())
+            .prop_map(|(space, format)| Installing::Returning(space, Format::new(format))),
+        (spaces(), crate::apps::data::tests::unreadable())
+            .prop_map(|(space, why)| Installing::Unreadable(space, why)),
+        (spaces(), ".{0,8}").prop_map(|(space, says)| Installing::Unadmitted(
+            space,
+            oleaph_storage::Unadmitted::Unfit(says)
+        )),
+        spaces().prop_map(|space| Installing::Unadmitted(
+            space,
+            oleaph_storage::Unadmitted::Uninterpreted
+        )),
     ]
 }
 
@@ -238,15 +278,7 @@ fn answers() -> impl Strategy<Value = Answer> {
         }),
         spaces().prop_map(|space| Answer::Protecting(Protecting::Unprotected(space))),
         names().prop_map(|name| Answer::Protecting(Protecting::Unknown(name))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Installed(space))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Uninstalled(space))),
-        names().prop_map(|name| Answer::Installing(Installing::Unknown(name))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Uncontrolled(space))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Reserved(space))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Unkept(space))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Lent(space))),
-        crate::apps::bodies::tests::lacked()
-            .prop_map(|parts| Answer::Installing(Installing::Lacking(parts))),
+        installings().prop_map(Answer::Installing),
         Just(Answer::Parted(None)),
         proptest::collection::vec(any::<u8>(), 0..8)
             .prop_map(|part| Answer::Parted(Some(Packed::kept(&part)))),
@@ -273,19 +305,13 @@ fn answers() -> impl Strategy<Value = Answer> {
             ".{0,8}".prop_map(Progress::Failed),
         ]
         .prop_map(Answer::Progress),
+        crate::apps::rollouts::tests::rollings(spaces(), names()).prop_map(Answer::Rolling),
+        proptest::option::of(crate::apps::data::tests::migrations()).prop_map(Answer::Migration),
         (crate::apps::publishers::tests::enrolments(), any::<u64>())
             .prop_map(|(of, turn)| Answer::Standing(Some(Standing::new(of, turn)))),
         spaces().prop_map(|space| Answer::Enrolled(Enrolled::Uncontrolled(space))),
         spaces().prop_map(|space| Answer::Enrolled(Enrolled::Unrecorded(space))),
         names().prop_map(|name| Answer::Enrolled(Enrolled::Unknown(name))),
-        (spaces(), ".{0,8}").prop_map(|(space, says)| Answer::Installing(Installing::Unadmitted(
-            space,
-            oleaph_storage::Unadmitted::Unfit(says)
-        ))),
-        spaces().prop_map(|space| Answer::Installing(Installing::Unadmitted(
-            space,
-            oleaph_storage::Unadmitted::Uninterpreted
-        ))),
         Just(Answer::Operating(Operating::Handed)),
         Just(Answer::Operating(Operating::Unhanded(Unhanded::Forged))),
         any::<u64>()
@@ -400,6 +426,37 @@ fn a_version_installed_by_calls_goes_over_the_one_before() {
     }
 }
 
+/// No other node, for a replica that leads.
+struct Nobody;
+
+impl Ask for Nobody {
+    async fn ask(&self, node: NodeId, _peer: &Peer, _call: &Call) -> io::Result<Answer> {
+        Err(io::Error::other(format!("there is no {node}")))
+    }
+}
+
+#[test]
+fn what_is_asked_of_an_app_is_told_as_the_leader_tells_it() {
+    let alone = Alone::empty();
+    let meta = Meta::new(&alone, &Nobody);
+    let name = SpaceName::default_name;
+    let shop = || "shop".parse::<AppName>().unwrap();
+    let history = || {
+        let told = meta.history(name(), shop()).now_or_never();
+        told.unwrap().unwrap().unwrap()
+    };
+    assert_eq!(history().iter().count(), 0, "none was installed");
+    let install = Install::App {
+        app: shop(),
+        body: b"one".to_vec(),
+    };
+    let installed = meta.install(name(), install).now_or_never();
+    assert!(matches!(installed, Some(Ok(Installing::Installed(_)))));
+    assert_eq!(history().iter().count(), 1);
+    let steered = meta.steer(name(), shop(), Steering::Tell).now_or_never();
+    assert!(matches!(steered, Some(Ok(Rolling::Settled(..)))));
+}
+
 #[test]
 fn a_part_is_there_or_not() {
     assert_eq!(Answer::decode(&[17, 0]), Ok(Answer::Parted(None)));
@@ -413,16 +470,16 @@ fn a_part_is_there_or_not() {
 
 #[test]
 fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-    assert_eq!(Call::decode(&[27]), Err(DecodeError::Tag(27)), "call");
+    assert_eq!(Call::decode(&[31]), Err(DecodeError::Tag(31)), "call");
     assert_eq!(
         Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
         Err(DecodeError::Tag(4)),
         "durability"
     );
-    assert_eq!(Answer::decode(&[23]), Err(DecodeError::Tag(23)), "answer");
+    assert_eq!(Answer::decode(&[25]), Err(DecodeError::Tag(25)), "answer");
     assert_eq!(
-        Answer::decode(&[15, 10]),
-        Err(DecodeError::Tag(10)),
+        Answer::decode(&[15, 12]),
+        Err(DecodeError::Tag(12)),
         "installing"
     );
     assert_eq!(

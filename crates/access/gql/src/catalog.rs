@@ -44,7 +44,8 @@ use self::table::enumeration::Enumerated;
 use self::table::key::Key;
 use self::table::preset::Occasion;
 use self::table::reference::Reference;
-use self::table::sequence::{Owner, Separate, Sequence, Unsequenced};
+use self::table::rows::Owner;
+use self::table::sequence::{Separate, Sequence, Unsequenced};
 use self::table::view::{Instead, Virtual, Virtuals};
 use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
 
@@ -235,6 +236,11 @@ impl Catalog {
     #[must_use]
     pub fn indexes(&self) -> &Indexes {
         &self.indexes
+    }
+
+    /// Each of them, those that nobody asked for too.
+    pub(crate) fn every_index(&self) -> impl Iterator<Item = &Index> {
+        self.indexes.iter().map(|(_, index)| index)
     }
 
     /// The one of this `id`, if there is one.
@@ -1515,16 +1521,19 @@ impl Catalog {
         (Self { indexes, ..self }, fences)
     }
 
-    /// What it says of `names` and of the tables they name, those that edges
-    /// go between among them, whose keys are what `src` and `dst` read; and
-    /// nothing of the others. It has all views that a statement reads which says
-    /// `sources`, and the enumerated types that these name, or that this does as it
-    /// says `types`.
+    /// What it says of `names`, of the tables they name, with those that edges
+    /// go between, whose keys are what `src` and `dst` read, and of `sequences`,
+    /// with the tables that they number. It has all views that a statement reads
+    /// which says `sources`, and the enumerated types that these name, or `types`.
     pub(crate) fn only_tables(
         &self,
         names: &BTreeSet<Name>,
+        sequences: &BTreeSet<Sequence>,
         [sources, types]: [BTreeSet<Name>; 2],
     ) -> Self {
+        let numbered = self.tables.numbered_by(sequences);
+        let of_numbered = numbered.iter().map(|rows| self.called(*rows));
+        let names: BTreeSet<_> = names.iter().cloned().chain(of_numbered).collect();
         let is_named = |rows| names.contains(&self.called(rows));
         let (ends, _) = self.tables.only(is_named).spoken();
         let is_end = |rows| matches!(rows, Rows::Nodes(label) if ends.contains(&label));
@@ -1535,14 +1544,34 @@ impl Catalog {
             .map(|label| self.called(Rows::Nodes(label)));
         let properties = properties.into_iter();
         let properties = properties.map(|property| self.property_called(property));
-        let names = names.iter().cloned().chain(labels).chain(properties);
+        let names = names.into_iter().chain(labels).chain(properties);
         let views = self.views_read(sources);
         let by_views = views.iter().flat_map(|(_, view)| view.types());
         let tables = tables.naming(by_views.chain(&types), &self.tables);
+        let tables = tables.with_sequences(sequences, &self.tables);
         Self {
             tables: Arc::new(tables),
             views: Arc::new(views),
             ..self.only(&names.collect())
+        }
+    }
+
+    /// As [`Self::only_tables`], but for what no query that only reads goes by.
+    pub(crate) fn only_read(&self, names: &BTreeSet<Name>) -> Self {
+        let only = self.only_tables(names, &BTreeSet::new(), Default::default());
+        Self {
+            tables: Arc::new(only.tables.for_reading()),
+            ..only
+        }
+    }
+
+    /// It, for queries of a graph from before its tables held: none goes by them
+    /// to look at less.
+    #[must_use]
+    pub fn unheeded(&self) -> Self {
+        Self {
+            tables: Arc::new(self.tables.unheeded()),
+            ..self.clone()
         }
     }
 
@@ -1569,7 +1598,7 @@ impl Catalog {
     /// When it has more names than a length can say, or is what someone sees
     /// of another: that is not all there is to keep.
     pub fn encode(&self) -> std::io::Result<Vec<u8>> {
-        if self.layouts.hide() || self.indexes.hide() {
+        if self.layouts.hide() || self.indexes.hide() || self.tables.hide() {
             return Err(std::io::Error::other("something in it is hidden"));
         }
         self.encode_seen()
@@ -1621,8 +1650,7 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::by::By;
-    use super::index::{Finds, Phase, Sharing, Unindexed};
+    use super::index::{Phase, Sharing, Unindexed};
     use super::permit::{Allowed, Extent, Permit, Right, Selected};
     use super::table::Rows;
     use super::table::tests::{begun, done, indexed};
@@ -1657,10 +1685,8 @@ mod tests {
                 let mut catalog = Catalog::default();
                 let mut known = Vec::<(Named, u16)>::new();
                 for (named, chosen) in steps {
-                    let changed = chosen.map_or_else(
-    || catalog.learn([&named]),
-    |chosen| catalog.call(chosen, &named),
-    );
+                    let changed = chosen
+                        .map_or_else(|| catalog.learn([&named]), |chosen| catalog.call(chosen, &named));
                     let before = number(&catalog, &named);
                     match changed {
                         Ok(next) => {
@@ -1833,37 +1859,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_index_of_words_shows_only_what_may_be_read() {
-        let names = ["says", "owner", "rank"].map(|property| Named::Property(name(property)));
-        let catalog = Catalog::default().learn(&names).unwrap();
-        let catalog = catalog.learn([&Named::NodeLabel(name("note"))]).unwrap();
-        let note = catalog.node_label(&name("note")).unwrap();
-        let [says, owner, rank] =
-            ["says", "owner", "rank"].map(|property| catalog.property(&name(property)).unwrap());
-        let by = By::from(says).keeping([owner, rank]).unwrap();
-        let indexed = catalog.index(&name("i"), (note, by), Finds::Words);
-        let (made, id) = indexed.unwrap();
-        let nodes = |right| Permit::new(Selected::Nodes(name("note")), right);
-        let read = |property| nodes(Right::Read(Extent::Property(name(property))));
-        let see = || nodes(Right::See);
-        for (permits, beside) in [
-            (
-                vec![see(), nodes(Right::Read(Extent::All))],
-                Some(vec![owner, rank]),
-            ),
-            (vec![see(), read("says"), read("rank")], Some(vec![rank])),
-            (vec![see(), read("rank")], None),
-            (vec![read("says")], None),
-        ] {
-            let allowed: Allowed = permits.into_iter().collect();
-            let seen = made.seen(&made.visible(&allowed), None);
-            let index = seen.indexes().get(id);
-            let shown = index.map(|index| index.by().beside().to_vec());
-            assert_eq!(shown, beside, "{allowed:?}");
-        }
-    }
-
     /// A catalog with the tables `a` and `b`, and what they are.
     fn two_tables() -> (Catalog, [Rows; 2]) {
         let (one, a) = done(&Catalog::default(), "CREATE TABLE a (x INTEGER, y INTEGER)");
@@ -1978,21 +1973,5 @@ mod tests {
         }
         assert_eq!(Catalog::decode(&[0; 71]), Err(DecodeError::Trailing));
         assert_eq!(Catalog::decode(&[0; 69]), Err(DecodeError::Truncated));
-    }
-
-    #[test]
-    fn a_catalog_knows_what_has_each_of_its_names() {
-        let to = |of, right| std::iter::once(Permit::new(of, right)).collect::<Allowed>();
-        let node = || Selected::Nodes(name("N"));
-        let age = Right::Read(Extent::Property(name("age")));
-        let new = Catalog::default();
-        assert!(new.knows(&Allowed::to_read()), "names nothing");
-        assert!(!new.knows(&to(node(), Right::See)));
-        assert!(!new.knows(&to(Selected::Edges(name("N")), Right::See)));
-        let named = new.learn([&Named::NodeLabel(name("N"))]).unwrap();
-        assert!(named.knows(&to(node(), Right::See)));
-        assert!(!named.knows(&to(node(), age.clone())));
-        let named = named.learn([&Named::Property(name("age"))]).unwrap();
-        assert!(named.knows(&to(node(), age)));
     }
 }
