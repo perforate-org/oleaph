@@ -10,7 +10,7 @@ use super::label::{key_of, label};
 use super::{Fielded, Gathered, Gathering, StateLeaves, digest};
 use crate::state::medium::paged::decode;
 use crate::state::medium::{Gathers as _, Keys as _, Medium as _, PagedError, Swept};
-use crate::state::{Footprint, Version, Versions};
+use crate::state::{Depth, Footprint, Version, Versions};
 
 /// What some keys of a state are to become: see [`Mending`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,7 +178,7 @@ impl Mending {
         let start = start.map_or(Bound::Unbounded, Bound::Excluded);
         let mut same = BTreeSet::new();
         let mut gone = Vec::new();
-        for record in self.keys.range(start, end, self.newest) {
+        for record in self.keys.range(start, end, Depth::whole(self.newest)) {
             let (key, held) = record?;
             let at = set.binary_search_by(|(one, _)| one.as_slice().cmp(&key));
             match at.ok().and_then(|at| set.get(at)) {

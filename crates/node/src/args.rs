@@ -392,7 +392,7 @@
 //! taken back alone, and `--shard` takes back one that was founded beside it,
 //! which has no charter, instead.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -437,8 +437,10 @@ pub mod seating;
 pub mod tending;
 pub mod upkeep;
 
+use doors::Databases;
 pub use doors::{
-    Answering, Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres,
+    Answering, Certificate, Entrances, Http, Identity, Issued, Numbered, Pages, Passing, Postgres,
+    Redis,
 };
 pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
@@ -1019,51 +1021,6 @@ impl Shown {
     }
 }
 
-/// How a node serves the default space to Redis clients.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Redis {
-    /// As one Redis server, at this address: it forwards what other nodes
-    /// lead. Its clients reach the default space as database 0, and
-    /// these by the numbers they select.
-    Alone(SocketAddr, Numbered),
-    /// As a node of a Redis Cluster, at this address: it sends a client to
-    /// the node that leads a key's shard.
-    Cluster(SocketAddr),
-}
-
-impl Redis {
-    /// Where it serves them.
-    #[must_use]
-    pub const fn addr(&self) -> SocketAddr {
-        match *self {
-            Self::Alone(addr, _) | Self::Cluster(addr) => addr,
-        }
-    }
-}
-
-/// The spaces Redis clients reach by the number of the database they
-/// select, each from 1 on.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Numbered(BTreeMap<NonZeroU32, SpaceName>);
-
-impl Numbered {
-    /// Each number and the space it names, in order.
-    pub fn iter(&self) -> impl Iterator<Item = (NonZeroU32, &SpaceName)> {
-        self.0.iter().map(|(number, name)| (*number, name))
-    }
-
-    /// Takes `<n>=<name>`, a number none named before.
-    fn take(&mut self, text: &str) -> Option<()> {
-        let (number, name) = text.split_once('=')?;
-        let (number, name) = (number.parse().ok()?, name.parse().ok()?);
-        match self.0.insert(number, name) {
-            None => Some(()),
-            Some(_) => None,
-        }
-    }
-}
-
 /// How a replica comes into its cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1480,50 +1437,6 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         start,
         searches: None,
     })
-}
-
-/// What a node is told of its Redis door.
-#[derive(Debug, Default)]
-struct Databases {
-    door: Option<Redis>,
-    /// Those by number, which only a server that stands alone takes.
-    numbered: Numbered,
-}
-
-impl Databases {
-    /// Notes the `value` of `option`, `--redis`, `--redis-cluster` or
-    /// `--redis-db`.
-    fn note(
-        &mut self,
-        option: &str,
-        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
-    ) -> Result<(), UsageError> {
-        match option {
-            "--redis" => {
-                let at = read("--redis", &value("--redis")?, addr)?;
-                self.door = Some(Redis::Alone(at, Numbered::default()));
-            }
-            "--redis-cluster" => {
-                let at = value("--redis-cluster")?;
-                self.door = Some(Redis::Cluster(read("--redis-cluster", &at, addr)?));
-            }
-            "--redis-db" => {
-                let text = value("--redis-db")?;
-                read("--redis-db", &text, |text| self.numbered.take(text))?;
-            }
-            other => return Err(UsageError::Option(other.to_owned())),
-        }
-        Ok(())
-    }
-
-    /// The door, with its databases.
-    fn settled(self) -> Result<Option<Redis>, UsageError> {
-        match self.door {
-            Some(Redis::Alone(at, _)) => Ok(Some(Redis::Alone(at, self.numbered))),
-            other if self.numbered == Numbered::default() => Ok(other),
-            Some(Redis::Cluster(_)) | None => Err(UsageError::Without("--redis-db", "--redis")),
-        }
-    }
 }
 
 /// The archive that `command` is about, and nothing else.
