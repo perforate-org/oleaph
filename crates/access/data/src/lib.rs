@@ -43,7 +43,8 @@ mod steps;
 mod value;
 
 pub use beside::{
-    Beside, edge_index_partition, edge_index_prefix, edge_record_key, index_mark_key,
+    Beside, Worded, WordedAs, edge_index_partition, edge_index_prefix, edge_record_key,
+    index_mark_key,
 };
 pub use error::{Malformed, TooLarge};
 pub use format::Format;

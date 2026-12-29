@@ -17,6 +17,7 @@
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience | --key <dir> [--repository <name>] [--branch <name>]] [--to <https url> --publisher <number> [--space <name>]]
+//! oleaph follow <app> --key <dir> --repository <url> --folder <dir> [--branch <name>] [--signers <file>] [--preview] [--settings <file>] [--every <minutes> | --once] -- <program>...
 //! oleaph radicle <app> --key <dir> --settings <file> [--branch <name>] [--preview] [--storage <dir>] -- <adapter>...
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
@@ -418,6 +419,7 @@ use crate::args::installation::Inquiry;
 use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
 use crate::args::platform::Platform;
 use crate::args::project::deploying::Deploying;
+use crate::args::project::following::Following;
 use crate::args::project::linking::Linking;
 use crate::args::project::radicle::Radicle;
 use crate::args::seating::Seating;
@@ -493,6 +495,9 @@ pub enum Invocation {
     /// Put an app and its files in place, as one of the controllers of its
     /// space or as a CI job.
     Deploy(Deploying),
+    /// Put an app in place each time a branch of a git repository is at
+    /// another commit.
+    Follow(Following),
     /// Put an app in place each time a Radicle node's CI broker tells of new
     /// code: this is run by the broker.
     Radicle(Radicle),
@@ -1328,6 +1333,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("client") => client(args).map(Invocation::Client),
         Some("apps") => apps(args).map(Invocation::Apps),
         Some("deploy") => Deploying::parse(args).map(Invocation::Deploy),
+        Some("follow") => Following::parse(args).map(Invocation::Follow),
         Some("radicle") => Radicle::parse(args).map(Invocation::Radicle),
         Some("link") => Linking::parse(args).map(|asked| Invocation::Link(Box::new(asked))),
         Some("space") => lodger(args).map(Invocation::Space),

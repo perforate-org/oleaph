@@ -258,6 +258,13 @@ impl Deployment {
         self.machine.as_ref()
     }
 
+    /// The same, of a project in `base` rather than where the command is run.
+    #[must_use]
+    pub fn within(self, base: &Path) -> Self {
+        let folder = base.join(self.folder);
+        Self { folder, ..self }
+    }
+
     /// Where the build left it.
     #[must_use]
     pub fn folder(&self) -> &Path {
