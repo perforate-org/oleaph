@@ -11,6 +11,7 @@
 //! - `connection` does what a client asks: a statement that comes by
 //!   itself in the round trips that it takes and no more, and several as
 //!   one transaction, which its `block` keeps.
+//! - [`Channels`] hand what `NOTIFY` tells to those who `LISTEN`.
 //! - [`serve`] takes clients over TCP, or over TLS on it (`line`, [`oleaph_tls::Tls`]),
 //!   once a [`Guard`] let them in: [`Guests`] says whom, and a [`Pass`] who
 //!   someone is.
@@ -34,6 +35,7 @@ mod serve;
 mod startup;
 mod value;
 
+pub use connection::Channels;
 pub use guard::Guard;
 pub use guests::{Guests, Known};
 pub use pass::{MOST_AHEAD, Pass};

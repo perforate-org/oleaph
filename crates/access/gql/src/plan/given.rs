@@ -3,8 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use leaph_gql::Value;
+
+use crate::catalog::table::preset::Occasion;
 
 /// The values of a query's parameters, by their names. All that carry the
 /// query out share them.
@@ -38,3 +41,16 @@ pub const ZONE: &str = "session.zone";
 
 /// The parameter that says who asks, a text.
 pub const USER: &str = "session.user";
+
+/// The time `since` the Unix epoch, as [`NOW`] says it.
+pub(crate) fn time(since: Duration) -> Value {
+    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+    Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
+}
+
+/// The parameters that say `occasion`.
+pub(crate) fn told(occasion: &Occasion) -> BTreeMap<String, Value> {
+    let by = occasion.by().map(|name| (USER.to_owned(), name.into()));
+    let now = (NOW.to_owned(), time(occasion.now()));
+    by.into_iter().chain([now]).collect()
+}

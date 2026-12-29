@@ -3,15 +3,16 @@
 use oleaph_gql::{Sheet, Value};
 
 use crate::cell::Cell as _;
+use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
-use crate::roles::{OWNER, Roles};
+use crate::schema::Schema;
 use crate::schema::comment::{Comment, Shelf};
 use crate::schema::constraint::Constraint;
 use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::{Company, Relation, Shape};
+use crate::schema::roles::{OWNER, Roles};
 use crate::schema::view::View;
-use crate::schema::{Home, Schema};
 
 /// What reads an array.
 pub(super) const ARRAY_INPUT: (&str, Oid) = ("array_in", Oid::new(750));
@@ -124,7 +125,33 @@ fn depend(schema: &Schema) -> Sheet {
             row.into_iter().collect()
         }
         Shape::View(view) => view.needs(relation.id()),
-        Shape::Table(..) | Shape::Index(_) => Vec::new(),
+        Shape::Table(..) => fillings(relation, schema),
+        Shape::Index(_) => Vec::new(),
+    });
+    rows.collect()
+}
+
+/// Those of what the rows of `table` have where they say nothing: it goes with
+/// its column, and needs the sequence that it asks.
+fn fillings(table: &Relation, schema: &Schema) -> Vec<[(&'static str, Value); 7]> {
+    let relations = Shelf::Relations.oid();
+    let row = |id: Oid, (on, column): (Oid, i16), how: char| {
+        [
+            ("classid", Shelf::Fillings.oid().cell()),
+            ("objid", id.cell()),
+            ("objsubid", 0_i32.cell()),
+            ("refclassid", relations.cell()),
+            ("refobjid", on.cell()),
+            ("refobjsubid", i32::from(column).cell()),
+            ("deptype", how.cell()),
+        ]
+    };
+    let drawing = table.columns().iter();
+    let drawing = drawing.filter_map(|column| Some((column.number(), column.drawing()?)));
+    let rows = drawing.flat_map(|(column, (id, sequence))| {
+        let sequence = sequence.and_then(|name| schema.named(Some(Home::Public), name));
+        let needs = sequence.map(|sequence| row(id, (sequence.id(), 0), 'n'));
+        std::iter::once(row(id, (table.id(), column), 'a')).chain(needs)
     });
     rows.collect()
 }
