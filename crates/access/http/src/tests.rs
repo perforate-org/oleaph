@@ -8,6 +8,7 @@ use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
 use oleaph_crypto::Principal;
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_edge::Arriving;
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
@@ -919,6 +920,32 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
         refused.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
         "{refused}"
     );
+}
+
+/// How often this process saw one fail to prove who it is, by now.
+fn failures() -> u64 {
+    Senders::here().tally(Act::Failure).all()
+}
+
+//= docs/protection.md#who-asks-too-often
+//# A signature that is wrong or has expired is one
+#[tokio::test]
+async fn that_a_signature_does_not_hold_goes_on_record() {
+    use hyper::Method;
+    use oleaph_storage::Deadline;
+    let apps = Arc::new(Echo::default());
+    let target = "/games/site/notes";
+    let headed = |expiry| {
+        let line = (&Method::POST, "x", target);
+        signer_of(1).0.headers(line, b"hi", expiry).unwrap()
+    };
+    let late = headed(Deadline::from_millis(NOW - 1));
+    for (headers, body) in [(headed(soon()), "other"), (late, "hi")] {
+        let before = failures();
+        let refused = exchange(&apps, &request_with("POST", target, body, &headers)).await;
+        assert!(refused.starts_with("HTTP/1.1 401 "), "{refused}");
+        assert!(failures() > before, "{refused}");
+    }
 }
 
 mod domains;

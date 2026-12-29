@@ -36,6 +36,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
 
 [dev-dependencies]
+oleaph-doors.workspace = true
 oleaph-meta.workspace = true
 oleaph-raft.workspace = true
 oleaph-sim.workspace = true

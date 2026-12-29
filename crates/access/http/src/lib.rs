@@ -351,7 +351,7 @@ use oleaph_client::{Answered, Faced, Hit, Quality, Search};
 use oleaph_coding::Taking;
 use oleaph_crypto::{Principal, Trust};
 use oleaph_doors::Load;
-use oleaph_edge::{Arriving, Entrance};
+use oleaph_edge::{Arriving, Asker, Entrance};
 use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
@@ -749,11 +749,12 @@ async fn visited<A: Apps>(
     if let Some(moved) = moving(apps.hosting(), &visit, &parts) {
         return Answer::moved(&moved).into_response();
     }
+    let whom = Asker::of(&parts.extensions);
     let opening = parts.extensions.remove::<OnUpgrade>().and_then(|upgrade| {
         Opening::of(
             (&parts.method, &parts.uri, &parts.headers),
             (space, &visit),
-            upgrade,
+            (upgrade, whom),
         )
     });
     if let Some(opening) = opening {
@@ -800,11 +801,15 @@ async fn read(
 ) -> Result<(Vec<u8>, Option<Signing>, Load), Answer> {
     let asking = (&parts.method, &parts.uri);
     let checking = || (Deadline::of(apps.now()), apps.trust());
-    let claim = Claim::of(asking, &parts.headers, checking()).map_err(Answer::forged)?;
+    let forged = |why| {
+        Asker::of(&parts.extensions).failed();
+        Answer::forged(why)
+    };
+    let claim = Claim::of(asking, &parts.headers, checking()).map_err(forged)?;
     let whole = arriving.whole(bodies.request()).await;
     let (body, load) = whole.map_err(Answer::unread)?;
     let signing = claim.map(|claim| claim.proven(&body, checking()));
-    let signing = signing.transpose().map_err(Answer::forged)?;
+    let signing = signing.transpose().map_err(forged)?;
     Ok((body, signing, load))
 }
 

@@ -8,6 +8,7 @@ mod frame;
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
+use std::slice::from_ref;
 
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
@@ -352,6 +353,20 @@ impl Statement {
     pub fn nodes(nodes: &[GlobalVertexId]) -> Self {
         let text = "FOR id IN $ids MATCH (n) WHERE ELEMENT_ID(n) = id RETURN id, n AS node";
         Parameters::ids(nodes).of(text.to_owned())
+    }
+
+    /// How many nodes carry `label`, or how many there are: `total`.
+    #[must_use]
+    pub fn count_nodes(label: Option<&Name>) -> Self {
+        let label = Labels('|', label.map_or(&[], from_ref));
+        Parameters::default().of(format!("MATCH (n{label}) RETURN COUNT(*) AS total"))
+    }
+
+    /// How many edges go by `label`, or how many there are: `total`.
+    #[must_use]
+    pub fn count_edges(label: Option<&Name>) -> Self {
+        let label = Labels('|', label.map_or(&[], from_ref));
+        Parameters::default().of(format!("MATCH ()-[e{label}]->() RETURN COUNT(*) AS total"))
     }
 
     /// Where `hop` leads from each of `nodes`: `id`, and the id of the
