@@ -14,9 +14,9 @@ use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Fault, Found, Graph, IndexChange, Pace, Parsed,
-    Permission, Permitting, Query, Sequence, Shape, Statement, Text, Unfit, Value, Viewed,
-    numbered,
+    Answer, Answered, Catalog, Defining, Fault, Found, Graph, Heeded, IndexChange, Occasion, Pace,
+    Parsed, Permission, Permitting, Query, Sequence, Shape, Statement, Text, USER, Unfit, Value,
+    Viewed, numbered,
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
@@ -58,6 +58,30 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         Self {
             access: Access::new(shards, known),
         }
+    }
+
+    /// They, for whoever sees to it that others are told of the
+    /// [notices](Answer::notices) of an answer. Without, a query that has any
+    /// is refused, for they would come to nobody.
+    #[must_use]
+    pub fn heeded(self) -> Self {
+        if self.access.is_trusted() {
+            self.of(Asker::Trusted(Heeded::Whoever))
+        } else {
+            self
+        }
+    }
+
+    /// Nothing, if a query of `space` may tell others of something, and whoever
+    /// asks may hear what others tell.
+    ///
+    /// # Errors
+    ///
+    /// Nobody [sees to it](Self::heeded), or several operators keep the space:
+    /// what one node says of it is not to be believed. Or whoever asks does only
+    /// what they were [granted](Self::by), and no grant is of notices.
+    pub fn may_notify(&self, space: SpaceId) -> Result<(), Unanswered> {
+        self.access.may_notify(space)
     }
 
     /// The same, asked by `caller`, who signed that they ask, or `None`, who did
@@ -198,7 +222,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 return Box::pin(self.index(space, changes)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                let made = Box::pin(self.define(space, &defining)).await;
+                let made = Box::pin(self.define(space, (&defining, parameters))).await;
                 // One that was not made may have left its marks as well.
                 let newer = self.access.catalog(space).await;
                 made?;
@@ -353,15 +377,20 @@ impl<'shards, S: Shards> Queries<'shards, S> {
 
     /// Makes the changes that `defining` says to the tables of `space`: one
     /// step by step, while everyone reads and writes on, or all at one moment.
-    async fn define(&self, space: SpaceId, defining: &Defining) -> Result<(), Unanswered> {
-        let mut tabling = Tabling::new(self.access.live(space));
+    async fn define(
+        &self,
+        space: SpaceId,
+        (defining, parameters): (&Defining, &BTreeMap<String, Value>),
+    ) -> Result<(), Unanswered> {
+        let occasion = Occasion::new(self.access.now(), parameters.get(USER));
+        let mut tabling = Tabling::new(self.access.live(space), occasion.clone());
         let definition = tabling.definition(defining).await?;
         if definition.pace() == Pace::Staged {
             return Box::pin(tabling.change(&definition)).await;
         }
         let mut tries = Tries::default();
         loop {
-            match Box::pin(self.define_at_once(space, defining)).await {
+            match Box::pin(self.define_at_once(space, (defining, &occasion))).await {
                 Err(Unanswered::Broken(Broken::Unread(Contended))) => {
                     tries
                         .again(self.access.shards(), Unmade::Outrun(Contended))
@@ -374,10 +403,17 @@ impl<'shards, S: Shards> Queries<'shards, S> {
 
     /// Makes all changes that `defining` says to the tables of `space` at
     /// one moment, unless something else is there by now.
-    async fn define_at_once(&self, space: SpaceId, defining: &Defining) -> Result<(), Unanswered> {
+    async fn define_at_once(
+        &self,
+        space: SpaceId,
+        (defining, occasion): (&Defining, &Occasion),
+    ) -> Result<(), Unanswered> {
         let basis = self.access.basis(space);
         let own = Own::of(&basis).await?;
-        let mut tabling = Tabling::new(Within::begun(self.access.numbering(&basis), own));
+        let mut tabling = Tabling::new(
+            Within::begun(self.access.numbering(&basis), own),
+            occasion.clone(),
+        );
         let definition = tabling.definition(defining).await?;
         Box::pin(tabling.change(&definition)).await?;
         let within = tabling.into_site();
@@ -486,10 +522,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let seen_now = Sight::of(self.access.asker(), &grants, Arc::clone(&newest));
                 by_older.holds_by(seen_now.names())
             };
-            let is_other = newest.mark() > catalog.mark()
-                && (parsed.text().is_sql()
-                    || answer.as_ref().is_err_and(is_unlaid)
-                    || !query.as_ref().is_ok_and(holds));
+            let is_other = if answer.as_ref().is_err_and(is_unlaid) {
+                // No partition is marked by what became of a sequence.
+                newest != catalog
+            } else {
+                newest.mark() > catalog.mark()
+                    && (parsed.text().is_sql() || !query.as_ref().is_ok_and(holds))
+            };
             if is_other {
                 catalog = newest;
             } else if when != When::Now || !answer.as_ref().is_err_and(is_unsettled) {

@@ -49,9 +49,10 @@ pub use command::{
     Order, Place, Reading, Renew, Sample, Score, Seek, Shown, Side, Sorted, Taking, Tally, Told,
     Unsorted, When, Whole,
 };
-pub use connection::{After, Connection, Databases, Local, Relay, Server};
+pub use connection::{After, Connection, Databases, Local, Server};
 pub use grammar::read;
 pub use keyspace::{Cluster, Keyspace, OneSpace, Topology};
+pub use oleaph_doors::listening::Relay;
 pub use pattern::Pattern;
 pub use refusal::Refusal;
 pub use reply::{Protocol, Reply};

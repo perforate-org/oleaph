@@ -641,9 +641,14 @@ impl Step {
 
     /// Whether it, or a step within it, gives rows values that nobody can tell before.
     pub(crate) fn draws(&self) -> bool {
-        let any = |steps: &[Self]| steps.iter().any(Self::draws);
+        self.draws_any(|_| true)
+    }
+
+    /// Whether it, or a step within it, draws anything that is `such`.
+    pub(crate) fn draws_any(&self, such: fn(&Drawing) -> bool) -> bool {
+        let any = |steps: &[Self]| steps.iter().any(|step| step.draws_any(such));
         match self {
-            Self::Draw(..) => true,
+            Self::Draw(_, drawing) => such(drawing),
             Self::Optional(branch) | Self::Merge(branch, _) => any(&branch.steps),
             Self::Pair { left, right, .. } => any(&left.steps) || any(&right.steps),
             Self::Each { steps, .. } | Self::Combine { with: steps, .. } => any(steps),

@@ -1174,6 +1174,7 @@ async fn postgres(
     settings: &Settings,
     (me, starts): (Peer, Starts<'_>),
     server: &Server,
+    (quic, hearers): (Quic, &client::Hearers),
 ) -> Result<Option<client::Sql>, NodeError> {
     let Some(postgres) = settings.postgres() else {
         return Ok(None);
@@ -1181,7 +1182,10 @@ async fn postgres(
     let listener = TcpListener::bind(postgres.addr()).await?;
     let client = inside(settings, me, server, starts)?;
     let guarded = (postgres.guests().clone(), postgres.certificate().cloned());
-    Ok(Some(client::Sql::start(listener, client, guarded)?))
+    let hearing = (settings.id(), quic, hearers);
+    Ok(Some(client::Sql::start(
+        listener, client, guarded, hearing,
+    )?))
 }
 
 /// Starts answering S3 requests from inside the node, signed by the keys
@@ -1226,7 +1230,7 @@ async fn desk(
     let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
     let view = View::new(
-        (settings.id(), me),
+        (settings.id(), me, settings.dir()),
         serving.doors(),
         (witness, quic.clone()),
         client::installing::linking::authorities(vouching)?,
@@ -1365,11 +1369,8 @@ async fn open(
     let replicas = Replicas::default();
     let (births, born) = mpsc::unbounded_channel();
     let hearers = Arc::new(client::Hearers::default());
-    let broadcasting = Arc::new(client::Broadcasting::new(
-        settings.id(),
-        quic.clone(),
-        &hearers,
-    ));
+    let broadcasting = client::Broadcasting::new(settings.id(), quic.clone(), &hearers);
+    let broadcasting = Arc::new(broadcasting);
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let mut kin = BTreeMap::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
@@ -1409,19 +1410,24 @@ async fn open(
         settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
     )?);
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
-    let tidying = Arc::clone(&chunks).tidy(
-        settings.id(),
-        inside(settings, me.clone(), &server, starts)?,
-    );
-    let runs = client::Runs::on(&server, inside(settings, me.clone(), &server, starts)?);
+    let within = || inside(settings, me.clone(), &server, starts);
+    let tidying = Arc::clone(&chunks).tidy(settings.id(), within()?);
+    let runs = client::Runs::on(&server, within()?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
-    let redis = redis(settings, (me.clone(), starts), &server, &store, hearing).await?;
+    let redis = redis(
+        settings,
+        (me.clone(), starts),
+        &server,
+        &store,
+        hearing.clone(),
+    )
+    .await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
-    let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, starts)?);
+    let aiming = Arc::clone(&broadcasting).aiming(within()?);
     let held = (&server, &store, &quic);
     let (http, views) = http(settings, (me.clone(), starts), held, broadcasting).await?;
-    let postgres = postgres(settings, (me.clone(), starts), &server).await?;
+    let postgres = postgres(settings, (me.clone(), starts), &server, hearing).await?;
     let s3 = s3(settings, (me.clone(), starts), &server).await?;
     begin(settings, &store, me.clone())?;
     let mut server = Serving {
