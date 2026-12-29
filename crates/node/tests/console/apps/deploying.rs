@@ -611,7 +611,7 @@ fn a_branch_is_followed_wherever_git_is_spoken() {
     // The build finds the files of the commit, and nothing else.
     let build = "test ! -e .git && test ! -e dist && mkdir dist && cp -r app dist/oleaph";
 
-    let first = commits(GUEST, "// one");
+    let first = commits(&unchanged(whole.path()), "// one");
     for (options, program, why) in [
         (["--once"].as_slice(), "exit 3", "sh failed: "),
         (&["--once", "--branch", "main"], build, "no branch main"),
