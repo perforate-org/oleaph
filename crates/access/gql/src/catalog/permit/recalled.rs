@@ -317,6 +317,12 @@ mod tests {
             let other = [read(Selected::AllNodes, "z")];
             becomes(&recall, &other, &other);
         }
+        let nodes_only = Recall::column(nodes("a"), names());
+        let of_edges = [read(Selected::AllEdges, "x")];
+        becomes(&nodes_only, &of_edges, &of_edges);
+        let edges_only = Recall::column(edges("a"), names());
+        let of_nodes = [read(Selected::AllNodes, "x")];
+        becomes(&edges_only, &of_nodes, &of_nodes);
     }
 
     #[test]
