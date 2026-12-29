@@ -117,7 +117,8 @@ fn app() -> Install {
 /// What `command` leaves to be logged on `state`, and what it came to.
 fn told(state: &mut KvState, command: Command) -> (Outcome, Vec<LogEntry>) {
     let mut told = Vec::new();
-    let outcome = state.apply_noting(Version::new(2), NOW, command, |noted| {
+    let next = Version::new(state.version().get().saturating_add(1));
+    let outcome = state.apply_noting(next, NOW, command, |noted| {
         if let Noted::Logged(app, entry) = noted {
             assert_eq!(app, &shop());
             told.push(entry.clone());
