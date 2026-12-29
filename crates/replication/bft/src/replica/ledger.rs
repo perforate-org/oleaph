@@ -1525,7 +1525,7 @@ impl Ledger {
             self.apps.read(command, now)
         };
         let whole = match read {
-            Ok(command) => command,
+            Ok(read) => read,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
                 return Ok(Settled::Disallowed(disallowed));
