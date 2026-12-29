@@ -13,9 +13,11 @@ use crate::args::project::linking::Linking;
 use crate::args::seating::Seating;
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_data::Format;
 use oleaph_jobs::{PublisherId, Right};
 use oleaph_link::{Publishing, Repository, Wish};
 use oleaph_meta::SpaceName;
+use oleaph_publish::{Spread, Wanted};
 use oleaph_raft::{NodeId, Waiting};
 use oleaph_rollout::Plan;
 
@@ -745,10 +747,13 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
         panic!("it joins the cluster");
     };
     assert_eq!(joining.space().as_str(), "ledger", "space");
-    assert_eq!(*going, Going::AtOnce, "it is to run");
+    assert_eq!(*going, Going::Live(Spread::AtOnce), "it is to run");
     let slow = read(&format!("{common} --gradual"));
-    let by_default = Going::Gradually(Plan::default());
+    let by_default = Going::Live(Spread::Gradually(Plan::default()));
     assert!(matches!(slow.way(), Way::Joining(_, slowly) if *slowly == by_default));
+    let last = read(&format!("{common} --leaving 3"));
+    let leaving = Going::Live(Spread::Leaving(Format::new(3)));
+    assert!(matches!(last.way(), Way::Joining(_, lastly) if *lastly == leaving));
     assert_eq!(built.folder(), Path::new("dist/oleaph"), "a build's own");
     let tried = read(&format!("{common} --preview --from out"));
     let beside = matches!(tried.way(), Way::Joining(_, Going::Tried));
@@ -773,6 +778,11 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
             "deploy site --now --pr 1",
             UsageError::Both("--now", "--pr"),
         ),
+        (
+            "deploy site --leaving 1 --preview",
+            UsageError::Both("--leaving", "--preview"),
+        ),
+        ("deploy site --leaving", UsageError::Missing("--leaving")),
     ] {
         assert_eq!(parse(args(bad)), Err(error), "{bad}");
     }
@@ -929,14 +939,15 @@ fn the_settings_say_by_which_steps_a_version_goes_live() {
             let began = job.began(version, &"shop".parse().unwrap());
             began.map(|said| said.split(" by ").last().unwrap().to_owned())
         }
-        Way::Joining(_, Going::Gradually(plan)) => Some(plan.to_string()),
-        Way::Joining(_, Going::AtOnce | Going::Tried) => None,
+        Way::Joining(_, Going::Live(Spread::Gradually(plan))) => Some(plan.to_string()),
+        Way::Joining(_, Going::Live(_) | Going::Tried) => None,
     };
     let joins = "--dir c --charter r";
     for (line, plan) in [
         ("shop", Some("5% 1h")),
         ("shop --gradual", Some("5% 1h")),
         ("shop --now", None),
+        ("shop --leaving 1", None),
         ("shop --preview", None),
         (&format!("own {joins}"), Some("9% 1h")),
         (&format!("own {joins} --now"), None),
@@ -944,6 +955,22 @@ fn the_settings_say_by_which_steps_a_version_goes_live() {
         (&format!("other {joins}"), None),
     ] {
         assert_eq!(planned(line).as_deref(), plan, "{line}");
+    }
+    let gradually = Spread::Gradually("5% 1h".parse().unwrap());
+    for (line, wanted) in [
+        ("shop", Wanted::live(gradually)),
+        ("shop --now", Right::Live.into()),
+        (
+            "shop --leaving 1",
+            Wanted::live(Spread::Leaving(Format::new(1))),
+        ),
+        ("shop --preview", Right::Candidate.into()),
+    ] {
+        let way = way(line);
+        assert!(
+            matches!(&way, Way::Job(job) if job.wanted() == wanted),
+            "{line}: {way:?}"
+        );
     }
     let nowhere = deploying("deploy own").settle(&file).unwrap_err();
     assert!(nowhere.to_string().contains("[deploy.own]"), "{nowhere}");

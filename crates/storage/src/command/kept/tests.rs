@@ -11,11 +11,12 @@ use super::modules::Held;
 use super::shadow::Shadowing;
 use super::usage::Usage;
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::command::body::{Digest, Writing};
 use crate::command::call::Call;
 use crate::command::install::{
-    Allowance, AppName, Bodies, Candidate, Config, Curb, Editions, Fuel, Heap, Install, Lineup,
-    Listed, ReadFuel, Revision, Searchable, Start,
+    Allowance, Bodies, Candidate, Config, Curb, Editions, Fuel, Heap, Install, Lineup, Listed,
+    ReadFuel, Revision, Searchable, Start,
 };
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};

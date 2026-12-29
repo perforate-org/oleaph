@@ -55,6 +55,7 @@ below are covered so far.
 | A call that reads one of them before that gets it from `up`. | Test: [`an_app_reads_the_format_from_before_and_writes_its_newest`](../crates/procedures/wasm/tests/js.rs) |
 | runs once for the space, on the shard that holds the app's first key | Test: [`a_change_does_nothing_where_the_first_key_of_the_app_is_not`](../crates/storage/src/command/kept/running/tests/rewriting.rs) |
 | If the data is already in a format that the older version cannot read, the shards first rewrite it with `down`, and then change the version. | Test: [`after_it_the_last_version_runs_once_all_is_written_back`](../crates/meta/src/apps/data/tests.rs); Test: [`an_app_changes_its_data_while_it_runs_and_goes_back`](../crates/node/tests/console/apps/migrations.rs) |
+| installing it is refused at first, with a reason that names the format the data would leave. | Test: [`a_version_without_a_way_back_writes_its_format_at_once`](../crates/meta/src/apps/data/tests.rs) |
 | Install a version that handles the value, and it goes on. | Test: [`a_value_that_the_app_cannot_read_stops_it_until_another_version_runs`](../crates/storage/src/command/kept/running/tests/rewriting.rs) |
 | A version that cannot read all the data is refused | Test: [`a_version_that_lacks_a_format_kept_here_is_not_taken`](../crates/storage/src/command/kept/running/tests/rewriting.rs) |
 | only then does the app change. Files that are there already are not sent again. | Test: [`files_go_first_and_then_the_app`](../crates/procedures/deploy/src/tests.rs) |
@@ -84,6 +85,8 @@ below are covered so far.
 | good for one version and its files | Model: [`once`](../specs/publish/publish.qnt); Test: [`a_job_puts_its_version_once`](../crates/meta/src/apps/publications/tests.rs) |
 | A job is refused when the live version changed after the job looked, so a slow job does not undo a newer one or a rollback. | Model: [`meant`](../specs/publish/publish.qnt); Test: [`a_job_that_knew_of_fewer_changes_changes_nothing`](../crates/meta/src/apps/publications/tests.rs) |
 | The node keeps a file only if it is what its name says | Test: [`the_entrance_takes_no_file_that_is_not_what_it_says`](../crates/host/publish/src/tests/files.rs) |
+| lack `down` cannot, and is refused here. | Test: [`some_people_get_first_what_writes_the_format_of_the_others`](../crates/meta/src/apps/data/tests.rs) |
+| The data goes on to the new format once everybody has the new version. | Test: [`a_change_waits_for_the_version_that_some_people_get`](../crates/meta/src/apps/data/tests.rs) |
 | Once requests of 3 people do, the new version is taken back. | Test: [`one_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it`](../crates/meta/src/apps/rollouts/tests.rs); Test: [`three_in_the_shadow_stop_one`](../crates/procedures/rollout/src/evidence.rs) |
 | One request in 20 is tried, and at least one a second when there are fewer. | Test: [`some_requests_are_taken_to_be_tried_on`](../crates/storage/src/command/kept/shadow.rs) |
 | the next version starts with other people | Test: [`another_rollout_starts_with_other_people`](../crates/procedures/cohort/src/cohort.rs) |

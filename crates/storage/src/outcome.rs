@@ -114,6 +114,8 @@ const STARTING: u8 = 38;
 const UNSTARTED: u8 = 39;
 /// The tag of [`Abort::Outdated`].
 const OUTDATED: u8 = 40;
+/// The tag of [`Abort::Parting`].
+const PARTING: u8 = 41;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -557,6 +559,14 @@ pub enum Abort {
     /// starts anew.
     #[error("the calls of this turn of the daemon were replied too much")]
     Overcalled,
+    /// The version of an app cannot write this format, in which the app writes
+    /// its data and which the version before reads, so there is no way back from
+    /// it, and nobody said that this is meant.
+    #[error(
+        "the app writes its data in format {0}, which this version cannot write: none of before \
+         could run again after it. If that is meant, install it with `leaving {0}`"
+    )]
+    Parting(Format),
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
     /// ([`GraphRefusal::Absent`]). Running it again fails the same way
@@ -664,6 +674,10 @@ impl Abort {
                 out.extend_from_slice(&format.get().to_le_bytes());
             }
             Self::Overcalled => out.push(OVERCALLED),
+            Self::Parting(format) => {
+                out.push(PARTING);
+                out.extend_from_slice(&format.get().to_le_bytes());
+            }
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
                 why.encode(out);
@@ -749,6 +763,7 @@ impl Abort {
             UNSTARTED => Self::Unstarted(reader.bytes()?.to_vec()),
             OUTDATED => Self::Outdated(Format::new(reader.read()?)),
             OVERCALLED => Self::Overcalled,
+            PARTING => Self::Parting(Format::new(reader.read()?)),
             UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
@@ -1163,6 +1178,7 @@ mod tests {
             proptest::collection::vec(any::<u8>(), 0..9).prop_map(Abort::Unstarted),
             any::<u32>().prop_map(|number| Abort::Outdated(Format::new(number))),
             Just(Abort::Overcalled),
+            any::<u32>().prop_map(|number| Abort::Parting(Format::new(number))),
             Just(Abort::Unrecalled),
             Just(Abort::Delivered),
             Just(Abort::Barred(Barred::Unallowed)),

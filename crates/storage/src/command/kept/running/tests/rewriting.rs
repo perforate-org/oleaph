@@ -568,7 +568,17 @@ fn a_version_that_lacks_a_format_kept_here_is_not_taken() {
 fn a_version_with_no_way_back_writes_its_format_at_once() {
     let mut state = holding(&[("n1", b"a")]);
     let only = "formats map 6e 1 2!\necho";
-    assert_eq!(install(&mut state, 3, version(only)), committed(3));
+    let parting = Outcome::Aborted(Abort::Parting(format(1)));
+    let before = writes(&state);
+    assert_eq!(install(&mut state, 3, version(only)), parting);
+    let leaving = |number| Install::Leaving {
+        app: shop(),
+        body: only.as_bytes().to_vec(),
+        format: format(number),
+    };
+    assert_eq!(install(&mut state, 3, leaving(2)), parting, "not that one");
+    assert_eq!(writes(&state), before);
+    assert_eq!(install(&mut state, 3, leaving(1)), committed(3));
     assert_eq!((writes(&state), left(&state)), (2, Some(1)));
     finish(&mut state, 4);
     let none = Outcome::Aborted(Abort::Outdated(format(2)));

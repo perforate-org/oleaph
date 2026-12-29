@@ -1,11 +1,12 @@
 use crate::command::body::{Access, Digest};
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_data::Format;
 use proptest::prelude::*;
 
 use super::{
-    AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant,
-    Grants, Heap, Install, Limits, Lineup, Listed, Manifest, Packed, ReadFuel, Revision,
-    Searchable, Sizes, Start, Writers, is_label,
+    AppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant, Grants,
+    Heap, Install, Limits, Lineup, Listed, Manifest, Packed, ReadFuel, Revision, Searchable, Sizes,
+    Start, Writers,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -15,6 +16,14 @@ fn names() -> impl Strategy<Value = AppName> {
 fn manifests() -> impl Strategy<Value = Manifest> {
     let parts = prop::collection::vec(any::<[u8; 20]>().prop_map(Digest::new), 0..4);
     (any::<[u8; 20]>(), parts).prop_map(|(body, parts)| Manifest::new(Digest::new(body), parts))
+}
+
+fn debuts() -> impl Strategy<Value = Debut> {
+    prop_oneof![
+        Just(Debut::Live),
+        Just(Debut::Trial),
+        any::<u32>().prop_map(|format| Debut::Leaving(Format::new(format))),
+    ]
 }
 
 fn listed() -> impl Strategy<Value = Listed> {
@@ -98,13 +107,10 @@ fn installs() -> impl Strategy<Value = Install> {
             }),
         prop::collection::vec(any::<u8>(), 0..32)
             .prop_map(|bytes| Install::Part(Packed::kept(&bytes))),
-        (names(), manifests(), any::<bool>()).prop_map(|(app, manifest, tried)| {
-            let debut = if tried { Debut::Trial } else { Debut::Live };
-            Install::Assembly {
-                app,
-                debut,
-                manifest,
-            }
+        (names(), manifests(), debuts()).prop_map(|(app, manifest, debut)| Install::Assembly {
+            app,
+            debut,
+            manifest,
         }),
         manifests().prop_map(Install::Preparation),
         (
@@ -121,8 +127,8 @@ fn installs() -> impl Strategy<Value = Install> {
                 editions: Editions::new(Digest::new(digest)).at(Start::Starting(number)),
             }
         ),
-        (names(), prop::collection::vec(any::<u8>(), 0..32))
-            .prop_map(|(app, body)| Install::Trial { app, body }),
+        (names(), prop::collection::vec(any::<u8>(), 0..32), debuts())
+            .prop_map(|(app, body, debut)| Install::of((app, body), debut)),
         (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Switch {
             app,
             digest: Digest::new(digest),
@@ -136,29 +142,6 @@ fn curbs_read_as_they_show() {
         assert_eq!(curb.to_string().parse(), Ok(curb));
     }
     assert_eq!("within".parse::<Curb>(), Err(BadCurb));
-}
-
-#[test]
-fn names_are_labels() {
-    for good in ["a", "shop", "eu-west-1", "a1", &"a".repeat(63)] {
-        let name: AppName = good.parse().unwrap();
-        assert_eq!(name.as_str(), good);
-        assert_eq!(name.to_string(), good);
-    }
-    for bad in [
-        "",
-        "1a",
-        "-a",
-        "a-",
-        "Shop",
-        "a_b",
-        "a.b",
-        "ä",
-        &"a".repeat(64),
-    ] {
-        assert_eq!(bad.parse::<AppName>(), Err(BadAppName), "{bad:?}");
-        assert!(!is_label(bad.as_bytes()), "{bad:?}");
-    }
 }
 
 #[test]
@@ -237,4 +220,18 @@ fn the_fuel_of_reads_is_the_most_of_any_at_most() {
     encoded.extend_from_slice(&beyond.get().to_le_bytes());
     let decoded = Install::decode(&mut Reader::new(&encoded));
     assert_eq!(decoded, Err(DecodeError::Invalid), "from a writer");
+}
+
+#[test]
+fn a_version_comes_as_its_install_says() {
+    let (app, body) = ("shop".parse::<AppName>().unwrap(), b"body".to_vec());
+    let leaving = Debut::Leaving(Format::new(3));
+    for (debut, is_live) in [(Debut::Live, true), (Debut::Trial, false), (leaving, true)] {
+        let install = Install::of((app.clone(), body.clone()), debut);
+        assert_eq!(install.version(), Some((&app, body.as_slice(), debut)));
+        assert_eq!(debut.is_live(), is_live);
+        assert_eq!(debut.leaves(Format::new(3)), debut == leaving);
+        assert!(!debut.leaves(Format::new(2)));
+    }
+    assert_eq!(Install::Removal(app).version(), None);
 }

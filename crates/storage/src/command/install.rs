@@ -9,15 +9,15 @@
 //! them. A shard whose keys only apps may write refuses every other
 //! write, and still serves every read.
 
-use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_data::Format;
 
+use crate::command::app::AppName;
 use crate::command::body::Digest;
 use crate::error::{Error, Result};
-use crate::span::{End, Span, Spans};
 
 mod allowance;
 mod bodies;
@@ -46,123 +46,6 @@ pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
-
-/// The longest name an app may have, in bytes.
-const MAX_NAME: usize = 63;
-
-/// What the keys of every app's area begin with: [`AppName::area`].
-const AREA: &[u8] = crate::group::APPS;
-
-/// Whether `bytes` spell a DNS label.
-///
-/// A label is 1 to 63 lowercase ASCII letters, digits and hyphens,
-/// starting with a letter and not ending with a hyphen. App names follow
-/// this rule, as do the names of spaces and of the places nodes stand
-/// in.
-#[must_use]
-pub fn is_label(bytes: &[u8]) -> bool {
-    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
-        return false;
-    };
-    let allowed = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
-    bytes.len() <= MAX_NAME
-        && first.is_ascii_lowercase()
-        && *last != b'-'
-        && bytes.iter().all(allowed)
-}
-
-/// The name an app goes by within its space: a DNS label, as
-/// [`is_label`] tells.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AppName(Box<str>);
-
-/// A name that is not an [`AppName`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-#[error(
-    "an app name is 1 to 63 lowercase letters, digits and hyphens, \
-     starting with a letter and not ending with a hyphen"
-)]
-pub struct BadAppName;
-
-impl AppName {
-    /// The name as text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// The keys the app keeps its own: those that begin with
-    /// `app/<name>/`. A call of the app names its keys from there, and
-    /// nothing but the app's calls writes them while it is installed.
-    #[must_use]
-    pub fn area(&self) -> Vec<u8> {
-        [AREA, self.0.as_bytes(), b"/"].concat()
-    }
-
-    /// The keys of the app's [area](AppName::area).
-    #[must_use]
-    pub fn keys(&self) -> Spans {
-        let area = self.area();
-        let end = End::past_prefix(&area);
-        Span::new(area, end).map_or(Spans::EMPTY, Spans::from)
-    }
-
-    /// What follows the app's [area](AppName::area) in `key`, if it lies
-    /// there.
-    pub(crate) fn within<'k>(&self, key: &'k [u8]) -> Option<&'k [u8]> {
-        key.strip_prefix(AREA)?
-            .strip_prefix(self.0.as_bytes())?
-            .strip_prefix(b"/")
-    }
-
-    /// The name of the app whose area `key` lies in, if it lies in one.
-    pub(crate) fn owning(key: &[u8]) -> Option<&str> {
-        let name = key.get(AREA.len()..crate::group::area_end(key)?.checked_sub(1)?)?;
-        std::str::from_utf8(name).ok()
-    }
-
-    /// Appends the name, length prefixed.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        put_bytes(out, self.0.as_bytes()).map_err(Error::too_large)
-    }
-
-    /// Reads what [`AppName::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let bytes = reader.bytes()?;
-        if !is_label(bytes) {
-            return Err(DecodeError::Invalid);
-        }
-        let name = std::str::from_utf8(bytes).map_err(|_| DecodeError::Invalid)?;
-        Ok(Self(name.into()))
-    }
-}
-
-impl FromStr for AppName {
-    type Err = BadAppName;
-
-    fn from_str(name: &str) -> Result<Self, BadAppName> {
-        if is_label(name.as_bytes()) {
-            Ok(Self(name.into()))
-        } else {
-            Err(BadAppName)
-        }
-    }
-}
-
-/// An app's name orders as its text does, so a map of apps finds one by
-/// the text of a key of its area.
-impl Borrow<str> for AppName {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for AppName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
 
 /// Who may write a shard's keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -500,6 +383,17 @@ pub enum Install {
         /// The component.
         body: Vec<u8>,
     },
+    /// The app is the Wasm component `body` from now on, as [`Install::App`]
+    /// says, also when that cannot write this format, which the app wrote until
+    /// now: there is no way back to a version of before then.
+    Leaving {
+        /// Its name.
+        app: AppName,
+        /// The component.
+        body: Vec<u8>,
+        /// The format.
+        format: Format,
+    },
     /// The app is, from now on, the version of this digest, which it keeps
     /// ([`Editions::switch`]): a shard that keeps no such version of it takes
     /// no notice.
@@ -574,6 +468,8 @@ const SETUP: u8 = 21;
 const REWRITING: u8 = 22;
 /// The tag of [`Install::Format`].
 const FORMAT: u8 = 23;
+/// The tag of [`Install::Leaving`].
+const LEAVING: u8 = 24;
 
 /// Appends `tag | name` for what is done to `app`.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
@@ -588,6 +484,48 @@ fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Resul
 }
 
 impl Install {
+    /// That `app` has the version of `body` from now on, as `debut` says.
+    #[must_use]
+    pub fn of((app, body): (AppName, Vec<u8>), debut: Debut) -> Self {
+        match debut {
+            Debut::Live => Self::App { app, body },
+            Debut::Trial => Self::Trial { app, body },
+            Debut::Leaving(format) => Self::Leaving { app, body, format },
+        }
+    }
+
+    /// The app that this gives a version, the body of that, and how it comes.
+    #[must_use]
+    pub fn version(&self) -> Option<(&AppName, &[u8], Debut)> {
+        match self {
+            Self::App { app, body } => Some((app, body, Debut::Live)),
+            Self::Trial { app, body } => Some((app, body, Debut::Trial)),
+            Self::Leaving { app, body, format } => Some((app, body, Debut::Leaving(*format))),
+            Self::Removal(_)
+            | Self::Erasure(_)
+            | Self::Writers(_)
+            | Self::Fuel(_)
+            | Self::ReadFuel(_)
+            | Self::Heap(_)
+            | Self::Bodies(_)
+            | Self::Destinations(_)
+            | Self::Searchable(_)
+            | Self::Grants { .. }
+            | Self::Config { .. }
+            | Self::Curb { .. }
+            | Self::Limits { .. }
+            | Self::Sizes(_)
+            | Self::Part(_)
+            | Self::Assembly { .. }
+            | Self::Preparation(_)
+            | Self::Versions(_)
+            | Self::Setup { .. }
+            | Self::Switch { .. }
+            | Self::Rewriting(_)
+            | Self::Format { .. } => None,
+        }
+    }
+
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
@@ -606,8 +544,10 @@ impl Install {
     /// that goes with all its keys, `20 | name | config` for what a setup
     /// is told, `21 | revision u64 | name | versions` for an app to set up,
     /// `22 | name` for one whose values are to be in the format it writes
-    /// now, or `23 | name | digest` for one that writes what that version
-    /// knows, the name, the body and the config length prefixed.
+    /// now, `23 | name | digest` for one that writes what that version
+    /// knows, or `24 | name | body | format u32` for a version that leaves
+    /// that format for good, the name, the body and the config length
+    /// prefixed.
     ///
     /// # Errors
     ///
@@ -697,6 +637,10 @@ impl Install {
                 editions.encode(out);
             }
             Self::Trial { app, body } => put_body(out, TRIAL, (app, body))?,
+            Self::Leaving { app, body, format } => {
+                put_body(out, LEAVING, (app, body))?;
+                out.extend_from_slice(&format.get().to_le_bytes());
+            }
             Self::Switch { app, digest } => {
                 put_app(out, SWITCH, app)?;
                 digest.encode(out);
@@ -764,6 +708,11 @@ impl Install {
             TRIAL => Ok(Self::Trial {
                 app: AppName::decode(reader)?,
                 body: reader.bytes()?.to_vec(),
+            }),
+            LEAVING => Ok(Self::Leaving {
+                app: AppName::decode(reader)?,
+                body: reader.bytes()?.to_vec(),
+                format: Format::new(reader.read()?),
             }),
             SWITCH => Ok(Self::Switch {
                 app: AppName::decode(reader)?,
