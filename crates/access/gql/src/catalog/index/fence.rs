@@ -199,7 +199,7 @@ mod tests {
     use crate::catalog::index::entry::{Shelf, Stretch};
     use crate::catalog::index::{Carriers, Indexes, Phase, Sharing};
     use crate::catalog::name::Name;
-    use crate::catalog::permit::condition::{Comparison, Proviso, Test};
+    use crate::catalog::permit::condition::{Comparison, Heading, Leg, Proviso, Test, Trail};
     use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
     use crate::catalog::{Catalog, Named};
 
@@ -330,6 +330,28 @@ mod tests {
             let indexes: Vec<_> = indexes.iter().map(|by| (*by, MANY)).collect();
             let found = told(&notes(&indexes), &allowed(conds, read));
             assert_eq!(found, wanted, "{indexes:?} {conds:?} {read:?}");
+        }
+    }
+
+    #[test]
+    fn what_edges_must_lead_to_lies_together_in_none() {
+        let catalog = notes(&[(&["owner", "no"], MANY)]);
+        let is_one = |property| Test::new(name(property), EQUAL, &Value::Int64(1)).unwrap();
+        let leg = Leg {
+            edge: name("OF"),
+            heading: Heading::Onward,
+            to: name("note"),
+        };
+        let catalog = catalog
+            .learn([&Named::EdgeLabel(leg.edge.clone())])
+            .unwrap();
+        let trail = Trail::new(vec![leg], vec![is_one("open")]).unwrap();
+        for (leading, count) in [(None, 1), (Some(trail), 0)] {
+            let so = Proviso::new(vec![is_one("owner")], leading).unwrap();
+            let mut allowed = allowed(&[], ALL);
+            let see = Permit::new(Selected::Nodes(name("note")), Right::See);
+            let _new = allowed.allow(see.when(so).unwrap());
+            assert_eq!(told(&catalog, &allowed).len(), count, "{allowed:?}");
         }
     }
 

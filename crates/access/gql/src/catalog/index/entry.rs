@@ -595,7 +595,7 @@ mod tests {
 
     use super::{
         End, IndexId, LONGEST, Layout, MOST_BESIDE, Numbered, Place, Seen, Sharing, Shelf, Sought,
-        Stretch, Unordered, Upkeep, Worded, WordedAs, after, against, node_of,
+        Stretch, Unordered, Upkeep, Worded, WordedAs, after, against, has, node_of, stretches,
         value_to_index_key_bytes,
     };
     use crate::catalog::by::By;
@@ -658,6 +658,29 @@ mod tests {
             (&first, &of(4).1),
         ] {
             assert_eq!(beside(start, end), None, "{start:?} {end:?}");
+        }
+    }
+
+    #[test]
+    fn an_index_has_the_stretches_that_are_its_own() {
+        let [one, other] = [3, 4].map(IndexId::new);
+        for layout in [
+            Layout::Whole(Sharing::Many),
+            Layout::At(End::From),
+            Layout::Words,
+        ] {
+            let all = stretches(one, layout);
+            let (_, first) = all.first().unwrap();
+            let (_, last) = all.last().unwrap();
+            for stretch in [first, last] {
+                assert!(has(one, layout, stretch), "{layout:?}");
+                assert!(!has(other, layout, stretch), "{layout:?}");
+                let further = Stretch {
+                    end: [&stretch.end[..], b"\0"].concat(),
+                    ..stretch.clone()
+                };
+                assert!(!has(one, layout, &further), "{layout:?}");
+            }
         }
     }
 
