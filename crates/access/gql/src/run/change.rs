@@ -29,11 +29,11 @@ use oleaph_graph::{Ends, GlobalVertexId};
 use self::draw::minted;
 use super::branch::filled;
 use super::eval::Sight;
+use super::eval::known::Known;
 use super::facts::Facts;
 use super::facts::deeds::{Asked, Deed};
 use super::fault::Fault;
 use super::graph::Graph;
-use super::known::Known;
 use super::{Broken, group, is_within_bounds};
 use crate::catalog::index::entry::Seen;
 use crate::catalog::numbers::Form;
@@ -360,7 +360,7 @@ async fn add_edges<G: Graph>(
         };
         let ends = Ends::new(end(from)?, label, end(to)?);
         let to_note = facts.noted(|| record.clone());
-        let edge = facts.add_edge(ends, record);
+        let edge = facts.add_edge(ends, record, None);
         if let Some(noted) = to_note {
             let presets = presets.clone();
             facts.note(|| Deed::Edge {
@@ -442,11 +442,12 @@ impl Doomed {
             mut edges,
         } = self;
         let every = Taken::Fitting(Labels::Any);
-        let vertices = detached.union(&bare).copied().collect();
+        let vertices: BTreeSet<_> = detached.union(&bare).copied().collect();
+        let nodes = vertices.iter().copied().map(Owner::Node);
         let (graph, facts) = known.parts();
         let (beside, read) = try_join(
             facts.edges(graph, &vertices, Along::Either, &every),
-            facts.look(graph, facts.unindexed(&vertices)),
+            facts.look(graph, facts.unindexed(nodes)),
         )
         .await?;
         known.facts_mut().learn(read)?;
@@ -457,7 +458,7 @@ impl Doomed {
         if !bare.iter().flat_map(of).all(|edge| edges.contains(&edge)) {
             return Err(Fault::HasEdges.into());
         }
-        know(known, &edges).await?;
+        know(known, edges.iter().copied().map(Owner::Edge)).await?;
         for edge in &edges {
             known.facts_mut().remove_edge(*edge);
         }
@@ -469,13 +470,13 @@ impl Doomed {
     }
 }
 
-/// Has `known` know all of `edges` that is to be known when they are gone.
+/// Has `known` know all of `owners` that is to be known when they are gone.
 async fn know<G: Graph>(
     known: &mut Known<'_, G>,
-    edges: &BTreeSet<Edge>,
+    owners: impl IntoIterator<Item = Owner>,
 ) -> Result<(), Broken<G::Error>> {
     let (graph, facts) = known.parts();
-    let read = facts.look(graph, facts.unindexed_edges(edges)).await?;
+    let read = facts.look(graph, facts.unindexed(owners)).await?;
     known.facts_mut().learn(read)
 }
 

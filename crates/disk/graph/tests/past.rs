@@ -11,8 +11,8 @@ use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
-    Failure, Finding, GlobalVertexId, GraphRead, Incident, Neighbors, NodeLabels, Partitions, Past,
-    PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal, Roster, Vgp,
+    Failure, Fans, Finding, GlobalVertexId, GraphRead, Incident, Neighbors, NodeLabels, Partitions,
+    Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal, Roster, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -83,8 +83,7 @@ impl Shard {
 
     /// What `ask` finds, of the changes of the versions `sees` holds of.
     fn seen<A: Ask>(&self, ask: A, sees: impl Fn(u64) -> bool) -> Result<A::Found, Refusal> {
-        let until = (1..=self.version).take_while(|version| sees(*version));
-        let shown = (until.last().unwrap_or(0), sees);
+        let shown = (up_to(&sees), &sees);
         let found = self.past.read(&self.graph, &ask.read(), &shown)?;
         Ok(A::found(found).unwrap())
     }
@@ -101,6 +100,33 @@ impl Shard {
         let alone = alone.map(|read| self.past.read(&self.graph, read, &shown));
         let together = self.past.read_each(&self.graph, reads, &shown);
         [alone.collect(), together]
+    }
+
+    /// Where `neighbors` leads from each of `vertices` as of `version`, and
+    /// which of them carry `label` then, both read of all together.
+    fn all_at(
+        &self,
+        version: u64,
+        vertices: &[GlobalVertexId],
+        (label, direction): (EdgeLabel, Direction),
+        carried: NodeLabel,
+    ) -> (Result<Fans, Refusal>, Vec<bool>) {
+        let seen = (version, |made| made <= version);
+        let fans = self
+            .past
+            .fans(&self.graph, vertices, (label, direction), &seen);
+        let along = (label, direction);
+        let degrees = self.past.degrees(&self.graph, vertices, along, &seen);
+        let lengths = |found: &Fans| {
+            found
+                .each()
+                .map(|others| u32::try_from(others.len()).unwrap())
+                .collect()
+        };
+        let wanted = fans.as_ref().map(lengths).map_err(Clone::clone);
+        assert_eq!(degrees, wanted, "as many as there are others");
+        let carry = self.past.carry(&self.graph, vertices, carried, &seen);
+        (fans, carry)
     }
 
     fn at(&self, version: u64, neighbors: Neighbors) -> Neighboring {
@@ -433,6 +459,12 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// The last version up to which `sees` holds of all.
+fn up_to(sees: &impl Fn(u64) -> bool) -> u64 {
+    let made = (1..1000).take_while(|version| sees(*version));
+    made.last().unwrap_or_default()
+}
+
 fn pick(vertices: &[GlobalVertexId], index: usize) -> Option<GlobalVertexId> {
     vertices.get(index.checked_rem(vertices.len())?).copied()
 }
@@ -493,6 +525,35 @@ proptest! {
             version: shard.version,
         };
         prop_assert!(shard.past.reaches(forgotten) && right.past.reaches(forgotten));
+        for (version, found, has) in &was {
+            for (half, is_right) in [(&shard, false), (&right, true)] {
+                if *version < forgotten {
+                    continue;
+                }
+                let here = has.iter().map(|(vertex, _)| *vertex);
+                let here: Vec<_> = here.filter(|vertex| (vertex.vgp() >= first) == is_right).collect();
+                for (label, direction) in [(0, Direction::Outgoing), (2, Direction::Incoming)] {
+                    let label = EdgeLabel::new(label);
+                    let (fans, carry) =
+                        half.all_at(*version, &here, (label, direction), NodeLabel::new(1));
+                    let alone = here.iter().map(|vertex| {
+                        let read = Neighbors::new(*vertex, label, direction);
+                        let mut of_it = found.iter().filter(|(of, ..)| *of == read);
+                        of_it.next().unwrap().1.clone()
+                    });
+                    let alone: Result<Vec<_>, _> = alone.collect();
+                    let together = fans.map(|all| {
+                        all.each().map(|others| sorted(Ok(others.to_vec())).unwrap()).collect()
+                    });
+                    prop_assert_eq!(together, alone);
+                    let labels = has.iter().filter(|(vertex, _)| here.contains(vertex));
+                    let carried = labels.map(|(_, (labels, ..))| {
+                        labels.as_ref().is_ok_and(|labels| labels.contains(&NodeLabel::new(1)))
+                    });
+                    prop_assert_eq!(carry, carried.collect::<Vec<_>>());
+                }
+            }
+        }
         for (version, found, has) in was.into_iter().filter(|(version, ..)| *version >= forgotten) {
             let there = |label: Option<NodeLabel>| {
                 let carries = |labels: &Result<Vec<NodeLabel>, _>| {

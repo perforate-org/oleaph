@@ -56,6 +56,9 @@ npx oleaph-js build app.ts app.wasm
 - `defineData({ setup(config) { … } })` says what runs once, before the first
   call, when a space installs the app for the first time (see
   [Oleaph Apps](../../../docs/apps.md#set-an-app-up-once)).
+- `defineData({ migrations: { 2: change(…) } })` says how the data changes its
+  format from one version to the next, while the app runs (see
+  [Oleaph Apps](../../../docs/apps.md#change-the-data-an-app-keeps)).
 - `every(name, period, job)` declares a job run every `period`
   milliseconds once `start`ed (from an update), until `stop`ped: what
   `setInterval` or node-cron do on one server. Each run is a call of its

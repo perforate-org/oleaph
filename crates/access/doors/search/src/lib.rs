@@ -142,7 +142,7 @@ use hyper::header::{
     ACCESS_CONTROL_MAX_AGE, HeaderValue,
 };
 use hyper::{Method, Request, Response};
-use oleaph_edge::{Arriving, Entrance};
+use oleaph_edge::{Arriving, Asker, Entrance};
 use tokio::net::TcpListener;
 use tokio::task::spawn_blocking;
 
@@ -291,7 +291,11 @@ impl<S: Shelf> Server<S> {
             return Asked::new(method, path, &[]);
         }
         // Before the body, which may be long.
-        let pass = self.gate.pass(&parts.headers)?;
+        let pass = self.gate.pass(&parts.headers).inspect_err(|barred| {
+            if matches!(barred, Barred::Unknown) {
+                Asker::of(&parts.extensions).failed();
+            }
+        })?;
         let (body, _load) = body.whole(MOST_BODY).await?;
         Ok(pass.admit(Asked::new(method, path, &body)?)?)
     }

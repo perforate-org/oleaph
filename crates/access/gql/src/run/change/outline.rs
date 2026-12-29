@@ -24,12 +24,12 @@ use crate::catalog::Catalog;
 use crate::catalog::columns::Cell;
 use crate::catalog::numbers::{as_named, is_given};
 use crate::row::element::{Edge, Owner};
+use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::facts::changed::{Changes, Linked, Unlinked, is_new, new_vertex};
 use crate::run::facts::held::Want;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 
 /// What queries wrote: the vertices and edges they add and take away, and
 /// what others are from now on.
@@ -305,7 +305,7 @@ impl Outline {
             }
             let label = as_named(ends.label());
             let record = of_edge(label, record.clone())?;
-            let _edge = facts.add_edge(Ends::new(ends.from(), label, ends.to()), record);
+            let _edge = facts.add_edge(Ends::new(ends.from(), label, ends.to()), record, None);
         }
         Ok(())
     }
@@ -321,8 +321,7 @@ impl Outline {
             let change = change.clone().by_number();
             match change.map_err(|_reserved| Fault::EdgeProperties)? {
                 Change::AddEdgeWithValue { ends, value } if are_there(facts, ends) => {
-                    let edge = facts.add_edge(ends, Record::default());
-                    facts.value(edge, value);
+                    let _edge = facts.add_edge(ends, Record::default(), Some(value));
                 }
                 Change::SetProperty {
                     vertex,

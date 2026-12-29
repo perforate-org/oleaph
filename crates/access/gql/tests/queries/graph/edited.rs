@@ -106,7 +106,7 @@ fn writer(
     let mut heard = Vec::new();
     for text in texts {
         let writer = Writer::new(allowed, &held.catalog, &heard);
-        let edit = Edit::new(&Parsed::of(text.clone())?, writer.catalog(), parameters);
+        let edit = Edit::new(&Parsed::of(text)?, writer.catalog(), parameters);
         if let Err(Unfit::Refused(Refused::Unlearned(names))) = edit
             && names.iter().all(|named| allowed.names(named))
         {
@@ -126,7 +126,7 @@ fn made_as(
     let mut draft = Draft::of(held, &held.catalog);
     let mut answers = Vec::new();
     for text in texts {
-        let edit = Edit::new(&Parsed::of(text.clone())?, writer.catalog(), parameters);
+        let edit = Edit::new(&Parsed::of(text)?, writer.catalog(), parameters);
         let edit = edit.map_err(|unfit| match (&unfit, writer.unnamed()) {
             (Unfit::Refused(Refused::Unlearned(_)), Some(fault)) => Broken::Fault(fault).into(),
             _ => Failed::from(unfit),
@@ -147,7 +147,7 @@ fn made(
 ) -> Result<Made, Failed> {
     let mut edits = Vec::new();
     for text in texts {
-        let parsed = Parsed::of(text.clone())?;
+        let parsed = Parsed::of(text)?;
         let edit = match Edit::new(&parsed, &held.catalog, parameters) {
             Err(Unfit::Refused(Refused::Unlearned(names))) => {
                 learn(held, &names);

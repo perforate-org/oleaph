@@ -2,10 +2,10 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use oleaph_data::{Path, Standard};
 use proptest::prelude::*;
 
 use super::{Records, between};
-use crate::kept::path::{Path, Standard};
 use crate::testing::TestDb;
 use crate::{Error, Journal, Queue};
 

@@ -244,10 +244,10 @@ pub(crate) fn named<K: Into<String>>(
 /// What `answer` answers to `statement`.
 fn ask(
     statement: &Statement,
-    answer: fn(Option<&SubGraph>, Text, &Parameters) -> Result<Answer, Error>,
+    answer: fn(Option<&SubGraph>, &Text, &Parameters) -> Result<Answer, Error>,
 ) -> Result<Answer, Error> {
     let answered =
-        statement.answered(|within, text, parameters| ready(answer(within, text, parameters)));
+        statement.answered(|within, text, parameters| ready(answer(within, &text, parameters)));
     // Nothing here waits: a host call returns with what it found.
     answered.now_or_never().ok_or(Refusal::Declined)?
 }
@@ -256,7 +256,7 @@ fn ask(
 /// in the part of the graph `within`.
 fn find_out(
     within: Option<&SubGraph>,
-    text: Text,
+    text: &Text,
     parameters: &Parameters,
 ) -> Result<Answer, Error> {
     let allowed = within.map(SubGraph::allowed);
@@ -284,7 +284,7 @@ fn found<G: Graph<Error = Refusal>>(
 /// `parameters`, in the part of it `within`.
 fn carry_out(
     within: Option<&SubGraph>,
-    text: Text,
+    text: &Text,
     parameters: &Parameters,
 ) -> Result<Answer, Error> {
     let parsed = Parsed::of(text)?;

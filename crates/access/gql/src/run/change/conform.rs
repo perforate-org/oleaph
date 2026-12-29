@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use super::know;
 use super::meet::meet;
+use super::{Owner, know};
 use crate::catalog::table::Orphan;
 use crate::catalog::table::rules::Breach;
 use crate::plan::expr::Labels;
@@ -14,9 +14,9 @@ use crate::plan::{Along, Taken};
 use crate::row::element::Edge;
 use crate::run::Broken;
 use crate::run::eval::Sight;
+use crate::run::eval::known::Known;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 
 /// Takes away the edges that go with an end that left its table, and refuses
 /// what else does not keep to a table, of all that was written since the
@@ -31,7 +31,7 @@ pub(in crate::run) async fn conform<G: Graph>(
         let beside = held.edges(graph, &stripped, Along::Either, &every).await?;
         let beside: BTreeSet<_> = beside.into_values().flatten().collect();
         let orphans = known.settle(|sight| orphans(sight, &beside)).await?;
-        know(known, &orphans).await?;
+        know(known, orphans.iter().copied().map(Owner::Edge)).await?;
         for edge in orphans {
             known.facts_mut().remove_edge(edge);
         }
@@ -42,8 +42,14 @@ pub(in crate::run) async fn conform<G: Graph>(
         .await?;
     let added = known.facts_mut().added();
     let keeps = |sight: &Sight<'_>| {
-        let mut added = added.iter();
-        added.try_for_each(|edge| Ok(joins(sight, *edge)??))
+        // Every edge has its turn, also after one that seems not to join: all
+        // that is not known yet is then read at once.
+        let mut kept = Ok(());
+        for edge in &added {
+            let joined = joins(sight, *edge).and_then(|joined| Ok(joined?));
+            kept = kept.and(joined);
+        }
+        kept
     };
     known.settle(keeps).await
 }

@@ -21,7 +21,7 @@
 /// - no app in its own right gets the name until `Taken` ticks after that end.
 ///
 /// The model follows one name of one space, and one shard. The code is in
-/// `crates/meta/src/apps/stand_ins.rs` and `crates/node/src/chores/install.rs`.
+/// `crates/meta/src/apps/data/stand_ins.rs` and `crates/node/src/chores/install.rs`.
 module standing {
   const Lasts: int
   const Erasing: int

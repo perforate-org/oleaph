@@ -19,10 +19,10 @@ use crate::plan::lower::Filler;
 use crate::row::element::Owner;
 use crate::run::Broken;
 use crate::run::eval::constant;
+use crate::run::eval::known::Known;
 use crate::run::facts::deeds::{Asked, Deed};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 
 /// The defaults of columns that whoever did it all did not see.
 pub(crate) type Unseen = BTreeMap<Rows, Vec<(PropertyId, Filler)>>;
@@ -65,11 +65,8 @@ pub(crate) async fn replay<G: Graph>(
                 let tables = std::iter::once(Rows::Edges(edge.label()));
                 let record = with(record, stock.fill(tables, said)?)?;
                 let facts = known.facts_mut();
-                if facts.add_edge(edge.ends(), record) != *edge {
+                if facts.add_edge(edge.ends(), record, *value) != *edge {
                     return Err(Broken::Lost);
-                }
-                if let Some(value) = value {
-                    facts.value(*edge, *value);
                 }
             }
             Deed::Rewrite(all) => rewrite(known, all, &mut stock).await?,

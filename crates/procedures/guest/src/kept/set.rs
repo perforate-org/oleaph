@@ -2,11 +2,10 @@
 
 use std::ops::RangeBounds;
 
-use oleaph_data::{Key, Map};
+use oleaph_data::{Key, Map, Path, ScopeKey, Standard};
 
 use crate::call::{Query, Update};
 use crate::error::Error;
-use crate::kept::path::{Path, ScopeKey, Standard};
 
 /// The things of type `T` that are in it, each once and in order: who liked
 /// a post, or what a user has read.

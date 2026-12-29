@@ -143,7 +143,7 @@ fn unique() -> Catalog {
 /// [`names`], and a table whose rows are numbered: what tells the sequence.
 fn numbered() -> (Catalog, Vec<u8>) {
     let made = "CREATE TABLE \"Robot\" (model BIGSERIAL)";
-    let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(made)) else {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(made)) else {
         panic!("a table");
     };
     let definition = Definition::of(&defining, &names()).unwrap();

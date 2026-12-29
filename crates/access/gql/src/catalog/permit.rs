@@ -461,8 +461,27 @@ mod tests {
     use super::condition::tests::conditions;
     use super::condition::{Proviso, Test};
     use super::{Allowed, Extent, Permit, Right, Selected, Value};
-    use crate::catalog::Named;
     use crate::catalog::name::Name;
+    use crate::catalog::{Catalog, Named};
+
+    #[test]
+    fn a_catalog_knows_what_has_each_of_its_names() {
+        let name = |text| Name::new(text).unwrap();
+        let to = |of, right| std::iter::once(Permit::new(of, right)).collect::<Allowed>();
+        let node = || Selected::Nodes(name("N"));
+        let edge = || Selected::Edges(name("N"));
+        let age = Right::Read(Extent::Property(name("age")));
+        let new = Catalog::default();
+        assert!(new.knows(&Allowed::to_read()), "names nothing");
+        assert!(!new.knows(&to(node(), Right::See)));
+        assert!(!new.knows(&to(edge(), Right::See)));
+        let labeled = new.learn([&Named::NodeLabel(name("N"))]).unwrap();
+        assert!(labeled.knows(&to(node(), Right::See)));
+        assert!(!labeled.knows(&to(edge(), Right::See)));
+        assert!(!labeled.knows(&to(node(), age.clone())));
+        let all = labeled.learn([&Named::Property(name("age"))]).unwrap();
+        assert!(all.knows(&to(node(), age)));
+    }
 
     fn names() -> impl Strategy<Value = Name> {
         "[ab]{1,2}".prop_map(|text| Name::new(&text).unwrap())

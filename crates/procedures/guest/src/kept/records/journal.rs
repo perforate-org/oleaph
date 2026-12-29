@@ -4,13 +4,12 @@ use std::marker::PhantomData;
 use std::ops::{Bound, Range, RangeBounds};
 use std::time::Duration;
 
-use oleaph_data::{Key, Value};
+use oleaph_data::{Key, Path, ScopeKey, Standard, Value};
 
 use super::walk::Walk;
 use super::{Grown, Records, State};
 use crate::call::{Query, Update};
 use crate::error::Error;
-use crate::kept::path::{Path, ScopeKey, Standard};
 
 /// The most pages one write lets go of, beside as many as it took: a journal
 /// told to keep less than it did shrinks over a few writes.
