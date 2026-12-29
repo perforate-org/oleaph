@@ -11,7 +11,7 @@
     }
   },
   "capabilities": {
-    "host": ["overview", "history", "apps", "link", "leave"]
+    "host": ["overview", "history", "apps", "link", "github", "connect", "pick", "disconnect", "leave"]
   },
   "web": {
     "host": "./host.js",

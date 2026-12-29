@@ -36,6 +36,7 @@ use oleaph_graph::{
     Answer, Apart, Change, EdgeIntents, Finding, Gathered, GlobalVertexId, GraphRead, Place,
     Roster, Touched, Vgp,
 };
+use oleaph_logs::Entry;
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::body::Digest;
@@ -521,6 +522,8 @@ impl Ahead {
             Err(_missing) => return Founded::refused(kept.allowance().fuel().get(), unfounded),
         };
         let burned = ran.burned();
+        // One shard tells of it.
+        let logged = (self.place == 0).then(|| ran.logged().cloned()).flatten();
         let (reply, writes, asked, stopped) = ran.into_parts();
         if let Some(abort) = stopped {
             return Founded::refused(burned, abort);
@@ -528,7 +531,11 @@ impl Ahead {
         let left = Leaving::of(&self.claim.call, &reply, asked);
         let part = self.prepared((&writes, &drawn), &left);
         let part = part.ok_or(unfounded);
-        Founded { burned, part }
+        Founded {
+            burned,
+            part,
+            logged,
+        }
     }
 
     /// The part of the shard it is for when the call wrote `writes`, did
@@ -578,6 +585,7 @@ impl Ahead {
 pub(crate) struct Founded {
     burned: u64,
     part: std::result::Result<(Prepare, Scout), Abort>,
+    logged: Option<Entry>,
 }
 
 impl Founded {
@@ -585,12 +593,18 @@ impl Founded {
         Self {
             burned,
             part: Err(abort),
+            logged: None,
         }
     }
 
     /// The fuel the run burned.
     pub(crate) const fn burned(&self) -> u64 {
         self.burned
+    }
+
+    /// What is to be logged of the run, by the first of the shards alone.
+    pub(crate) const fn take_logged(&mut self) -> Option<Entry> {
+        self.logged.take()
     }
 
     /// The shard's part, to prepare once its keys hold what the claim says

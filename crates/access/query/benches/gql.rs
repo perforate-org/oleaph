@@ -4,7 +4,8 @@
 //! ```sh
 //! cargo bench -p oleaph-query --bench gql -- <client dir> <id>=<addr>,<key> \
 //!     [nodes=20000] [degree=10] [seconds=3] [only=Id,TwoHops] [load=1] [text=<GQL>] \
-//!     [grant='MATCH ON GRAPH CURRENT_GRAPH NODES *;...'] [notes=0] [keeps=owner]
+//!     [grant='MATCH ON GRAPH CURRENT_GRAPH NODES *;...'] [notes=0] [keeps=owner] \
+//!     [also='owner, no;open, no']
 //! ```
 //!
 //! A cluster splits a shard that is busy or large on its own, which changes
@@ -22,7 +23,8 @@
 //! another, otherwise. `notes` adds as many texts, with an index of their words,
 //! each of one of 100 owners; `Words` and `Score`, asked where `only` names them,
 //! are of these. The index of the words keeps the columns that `keeps` names
-//! besides.
+//! besides. Half of the notes are open. `also` names the columns of more indexes
+//! of them.
 //!
 //! Beside how long the client waits for its answer, it tells of each query:
 //!
@@ -306,7 +308,7 @@ async fn write(queries: &Queries<'_, Noted>, notes: u64) {
     let ask = async |text, given: BTreeMap<String, Value>| {
         queries.gql(HERE, text, &given).await.expect("a change")
     };
-    let table = "CREATE TABLE note (no BIGINT, owner BIGINT, says TEXT)";
+    let table = "CREATE TABLE note (no BIGINT, owner BIGINT, open BOOLEAN, says TEXT)";
     let _made = queries.sql(HERE, table, &[]).await.expect("a table");
     for first in (0..notes).step_by(AT_ONCE) {
         let mut says = || {
@@ -320,7 +322,8 @@ async fn write(queries: &Queries<'_, Noted>, notes: u64) {
         };
         let some = (first..notes.min(first + AT_ONCE as u64)).map(note);
         let some = Value::List(some.collect());
-        let text = "FOR n IN $some INSERT (:note {no: n.no, owner: MOD(n.no, 100), says: n.says})";
+        let text = "FOR n IN $some INSERT (:note {no: n.no, owner: MOD(n.no, 100), \
+                    open: MOD(n.no, 2) = 0, says: n.says})";
         let _added = ask(text, parameters([("some", some)])).await;
     }
     let mut words = "CREATE INDEX said ON note USING bm25 (says)".to_owned();
@@ -333,6 +336,11 @@ async fn write(queries: &Queries<'_, Noted>, notes: u64) {
         &words,
     ] {
         let _built = queries.sql(HERE, index, &[]).await.expect("an index");
+    }
+    let also = set("also").unwrap_or_default();
+    for (at, by) in also.split(';').filter(|by| !by.is_empty()).enumerate() {
+        let index = format!("CREATE INDEX also{at} ON note ({by})");
+        let _built = queries.sql(HERE, &index, &[]).await.expect("an index");
     }
     println!("{notes} notes in {:.1?}", started.elapsed());
 }
