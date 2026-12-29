@@ -54,6 +54,61 @@ fn a_sequence_counts_as_it_was_made_to() {
 }
 
 #[test]
+fn a_sequence_is_a_table_of_one_row() {
+    over(738, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE SEQUENCE \"it's\" START 5 MINVALUE 5 INCREMENT 2")
+            .await;
+        asked
+            .does("CREATE TABLE t (id SERIAL PRIMARY KEY, name TEXT)")
+            .await;
+        let read = async |of: &str| {
+            let row = format!("SELECT last_value, log_cnt, is_called FROM public.{of}");
+            asked.sql(&row).await
+        };
+        let row = |last, is_called| [[Value::Int64(last), Value::Int64(0), Value::Bool(is_called)]];
+        let named = "\"it's\"";
+        assert_eq!(read(named).await, row(5, false), "none was given");
+        assert_eq!(read("t_id_seq").await, row(1, false));
+        let next = "SELECT nextval('\"it''s\"')";
+        for wanted in [5, 7] {
+            assert_eq!(number_of(&asked, next).await, wanted);
+        }
+        // Some are taken ahead of who asks for them.
+        assert_eq!(read(named).await, row(7, true));
+        let set = "SELECT setval('\"it''s\"', 21)";
+        assert_eq!(number_of(&asked, set).await, 21);
+        assert_eq!(read(named).await, row(21, true));
+        let back = "SELECT setval('\"it''s\"', 5, false)";
+        assert_eq!(number_of(&asked, back).await, 5);
+        assert_eq!(read(named).await, row(5, false), "as it was at first");
+        let ids = "INSERT INTO t (name) VALUES ('a'), ('b') RETURNING id";
+        assert_eq!(numbers(&asked.sql(ids).await), [1, 2]);
+        assert_eq!(read("t_id_seq").await, row(2, true));
+        let last = "SELECT pg_sequence_last_value('t_id_seq'), pg_sequence_last_value(NULL)";
+        assert_eq!(asked.sql(last).await, [[Value::Int64(2), Value::Null]]);
+        let beside = "SELECT t.name, s.last_value, pg_sequence_last_value('t_id_seq') \
+                      FROM t, \"it's\" AS s WHERE t.id > 1";
+        let found = [Value::Text("b".into()), Value::Int64(5), Value::Int64(2)];
+        assert_eq!(asked.sql(beside).await, [found], "as it is set");
+        asked.does("CREATE TABLE u (name TEXT)").await;
+        asked.does("INSERT INTO u VALUES ('c')").await;
+        let other = "SELECT name, pg_sequence_last_value('t_id_seq') FROM u WHERE name > 'a'";
+        let other_row = [Value::Text("c".into()), Value::Int64(2)];
+        assert_eq!(
+            asked.sql(other).await,
+            std::slice::from_ref(&other_row),
+            "of a table not read"
+        );
+        let in_gql = "MATCH (n:u) WHERE n.name > 'a' \
+                      CALL pg_sequence_last_value(['t_id_seq']) YIELD value RETURN n.name, value";
+        assert_eq!(asked.gql(in_gql).await, [other_row], "in GQL");
+        asked.sql_fails("SELECT * FROM u_id_seq", "u_id_seq").await;
+    });
+}
+
+#[test]
 fn a_sequence_goes_on_from_where_it_is_set() {
     over(701, async |cluster| {
         let asked = Asked(cluster);
@@ -125,6 +180,31 @@ fn whoever_took_numbers_ahead_heeds_that_they_are_set() {
 }
 
 #[test]
+fn a_transaction_reads_how_far_it_counted() {
+    over(718, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE SEQUENCE old START 5").await;
+        let old = "SELECT nextval('old') FROM generate_series(1, 2)";
+        assert_eq!(numbers(&asked.sql(old).await), [5, 6]);
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        let read = [
+            "CREATE SEQUENCE s START 7",
+            "SELECT last_value FROM s",
+            "SELECT nextval('s') FROM generate_series(1, 3)",
+            "SELECT last_value FROM s",
+            "SELECT last_value FROM old",
+        ];
+        let read = within.all(&read).await;
+        let read: Vec<_> = read.iter().map(|rows| numbers(rows)).collect();
+        assert_eq!(read, [&[][..], &[7], &[7, 8, 9], &[9], &[6]]);
+        within.commit().await;
+        let last = asked.sql("SELECT last_value FROM s").await;
+        assert_eq!(numbers(&last), [9]);
+    });
+}
+
+#[test]
 fn a_sequence_that_is_gone_is_not_set_by_whoever_knew_it() {
     over(717, async |cluster| {
         let asked = Asked(cluster);
@@ -135,8 +215,15 @@ fn a_sequence_that_is_gone_is_not_set_by_whoever_knew_it() {
             let set = Text::sql("SELECT setval('s', 5)");
             queries.ask(HERE, set, &none).await
         };
+        let last = async || {
+            let (last, none) = (Text::sql("SELECT last_value FROM s"), BTreeMap::new());
+            queries.ask(HERE, last, &none).await
+        };
         assert_eq!(numbers(set().await.unwrap().rows()), [5]);
+        assert_eq!(numbers(last().await.unwrap().rows()), [5]);
         asked.does("DROP SEQUENCE s").await;
+        // It is a table now that nobody declared.
+        assert_eq!(last().await.unwrap().rows().len(), 0);
         let why = set().await.unwrap_err().to_string();
         assert!(why.contains("the sequence s does not exist"), "{why}");
         assert_eq!(counts_kept(cluster).await, 0);

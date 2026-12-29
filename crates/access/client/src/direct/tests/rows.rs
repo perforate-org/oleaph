@@ -81,6 +81,12 @@ impl Halves {
         }
     }
 
+    /// They, of replicas that make no copies of their state.
+    pub(super) fn without_copies(self) -> Self {
+        let replicas = self.replicas.map(Fake::without_copies);
+        Self { replicas, ..self }
+    }
+
     fn replica(&self, vgp: Vgp) -> &Fake {
         self.holder(&Slot::new(vgp.get()).unwrap().start())
     }
@@ -166,12 +172,12 @@ impl Halves {
         }
     }
 
-    fn query(&self, text: &str) -> Query {
+    pub(super) fn query(&self, text: &str) -> Query {
         Query::new(&Parsed::gql(text).unwrap(), &self.catalog, &BTreeMap::new()).unwrap()
     }
 
     /// The one value that `text` comes to.
-    fn value(&self, text: &str) -> Value {
+    pub(super) fn value(&self, text: &str) -> Value {
         let query = self.query(text);
         let graph = Moment::now(self, SpaceId::DEFAULT);
         let answered = async { query.spread(&graph).await?.answer(&self.catalog).await };
@@ -199,7 +205,7 @@ impl Shards for Halves {
     }
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        if matches!(&call, Call::AsOf(asked) if matches!(asked.looks(), [Look::Rows(_) | Look::Walk(_) | Look::Common(_)]))
+        if matches!(&call, Call::AsOf(asked) if matches!(asked.looks(), [Look::Rows(_) | Look::Walk(_) | Look::Common(_) | Look::Query(_)]))
         {
             self.trips.lock().push(shard);
         }
@@ -279,7 +285,8 @@ fn a_shard_hands_rows_back_once_it_did_enough() {
     );
     assert_eq!(found, Value::Int64(2 * 200 * 200));
     let trips = halves.trips.lock().len();
-    assert!((2..20).contains(&trips), "{trips} trips of many turns each");
+    // A turn a trip takes nine.
+    assert!((2..7).contains(&trips), "{trips} trips of many turns each");
 }
 
 #[test]

@@ -19,6 +19,7 @@ path = "src/main.rs"
 blake3.workspace = true
 # The binary's allocator: see `src/main.rs`.
 mimalloc = { version = "0.1", default-features = false }
+base64.workspace = true
 getrandom.workspace = true
 hickory-resolver.workspace = true
 oleaph-bft.workspace = true
@@ -42,6 +43,7 @@ oleaph-filecoin.workspace = true
 oleaph-keeper.workspace = true
 oleaph-lenticel.workspace = true
 oleaph-link.workspace = true
+oleaph-logs.workspace = true
 oleaph-lua = { workspace = true, optional = true }
 oleaph-wasm = { workspace = true, optional = true }
 oleaph-query = { workspace = true, features = ["json"] }
@@ -94,7 +96,6 @@ wasm = ["dep:oleaph-wasm"]
 
 [dev-dependencies]
 aws-lc-rs.workspace = true
-base64.workspace = true
 hmac.workspace = true
 http-body-util.workspace = true
 hyper-util.workspace = true

@@ -5,7 +5,9 @@
 //! declare one: a label is a table once anything carries it. One that is
 //! declared has the columns that it says.
 
-use leaph_gql::ast::{Keyword, StatementBlock, ValueType};
+use leaph_gql::Value;
+use leaph_gql::ast::{Expr, ExprKind, Keyword, ObjectName, StatementBlock, ValueType};
+use leaph_gql::postgres::Drawn;
 use leaph_gql::token::Span;
 use leaph_gql::type_check::PropertySchema;
 use leaph_gql_planner::{
@@ -17,6 +19,8 @@ use leaph_sql::{Lowered, Shape, Source, SqlError};
 use super::Unfit;
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
+use crate::catalog::table::preset::{Filling, Uuids};
+use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Rows, Table};
 
 /// SQL that has a plan.
@@ -34,17 +38,16 @@ pub(super) struct Planned {
 
 /// The plan of `sql` over the tables that `catalog` names, or the system's.
 pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned, Unfit> {
-    let tables = &Named(catalog);
     let Lowered::Gql {
         statement,
         columns,
         source,
-    } = sql.lower(tables)?
+    } = sql.lower(&Named::with_defaults(catalog))?
     else {
         return Err(SqlError::SchemaStatement.into());
     };
     let plan = match source {
-        Source::Own => build_statement_plan_with_schema(&statement, None, tables),
+        Source::Own => build_statement_plan_with_schema(&statement, None, &Named::new(catalog)),
         Source::System => build_statement_plan_with_schema(&statement, None, &SystemSchema),
     }?;
     Ok(Planned {
@@ -65,26 +68,66 @@ pub(super) fn keyed(
     block: &StatementBlock,
     catalog: &Catalog,
 ) -> Result<PhysicalPlan, PlannerError> {
-    build_block_plan_with_schema(block, None, &Keyed(Named(catalog)))
+    build_block_plan_with_schema(block, None, &Keyed(Named::new(catalog)))
 }
 
 /// What `sql` takes and gives over the tables that `catalog` names.
 pub(super) fn shape(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Shape, SqlError> {
-    sql.shape(&Named(catalog))
+    sql.shape(&Named::new(catalog))
 }
 
 /// The tables that a catalog names, with the columns that it declares.
 ///
 /// A query may read the graph as it was before a table was declared, so
-/// this never says what holds of every row: not that a column has a value,
-/// and defaults are for [`lower`](crate::plan::lower) to add in every
-/// language.
-pub(super) struct Named<'catalog>(&'catalog Catalog);
+/// this never says what holds of every row, such as that a column has a value.
+pub(super) struct Named<'catalog>(&'catalog Catalog, Defaults);
+
+/// Whether the defaults of columns are told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Defaults {
+    /// To what puts one where SQL says `DEFAULT`, or reads what was to be
+    /// written.
+    Told,
+    /// Not to what would add them to a new row: that is for
+    /// [`lower`](crate::plan::lower) to do, in every language.
+    Untold,
+}
 
 impl<'catalog> Named<'catalog> {
     /// Those that `catalog` names.
     pub(super) const fn new(catalog: &'catalog Catalog) -> Self {
-        Self(catalog)
+        Self(catalog, Defaults::Untold)
+    }
+
+    /// The same, with the defaults of their columns.
+    const fn with_defaults(catalog: &'catalog Catalog) -> Self {
+        Self(catalog, Defaults::Told)
+    }
+
+    /// What the columns of the table of `rows` are where a row says nothing of
+    /// them, if that is told.
+    fn defaults(&self, rows: Rows) -> Vec<(String, Expr)> {
+        let table = self.0.table(rows).filter(|_| self.1 == Defaults::Told);
+        let columns = table.into_iter().flat_map(Table::columns);
+        let defaults = columns.filter_map(|column| {
+            let property = column.property();
+            let value = match column.filling()? {
+                Filling::Written(value, _) => value.clone(),
+                Filling::Uuid(Uuids::Random) => call(Drawn::RandomUuid, Vec::new()),
+                Filling::Uuid(Uuids::Timely) => call(Drawn::TimelyUuid, Vec::new()),
+                Filling::Next(sequence) => self.next(sequence)?,
+                Filling::Number(_) => self.next(self.0.sequence_of(rows, property)?)?,
+            };
+            Some((self.0.property_name(property)?.to_string(), value))
+        });
+        defaults.collect()
+    }
+
+    /// The call that draws the next number of `sequence`.
+    fn next(&self, sequence: Sequence) -> Option<Expr> {
+        let name = Value::Text(quoted(&self.0.sequence_called(sequence)?));
+        let names = ExprKind::ListLiteral(vec![Expr::new(ExprKind::Literal(name))]);
+        Some(call(Drawn::Next, vec![Expr::new(names)]))
     }
 
     /// The columns of the table of `rows`.
@@ -132,6 +175,16 @@ impl PropertySchema for Named<'_> {
         table.flat_map(|(rows, _)| self.columns(rows)).collect()
     }
 
+    fn node_property_defaults(&self, labels: &[String]) -> Vec<(String, Expr)> {
+        let rows = labels.iter().filter_map(|label| self.nodes(label));
+        rows.flat_map(|rows| self.defaults(rows)).collect()
+    }
+
+    fn edge_property_defaults(&self, label: &str) -> Vec<(String, Expr)> {
+        let table = self.edges(label);
+        table.map_or_else(Vec::new, |(rows, _)| self.defaults(rows))
+    }
+
     fn edge_is_undirected(&self, label: &str) -> Option<bool> {
         self.edges(label).map(|_| false)
     }
@@ -169,6 +222,20 @@ impl PropertySchema for Named<'_> {
             .filter_map(|by| by.properties().map(name).collect())
             .collect()
     }
+}
+
+/// `name`, as `nextval` reads the name of a sequence.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The call that draws a value of `drawn` for a row.
+fn call(drawn: Drawn, args: Vec<Expr>) -> Expr {
+    Expr::new(ExprKind::FunctionCall {
+        name: ObjectName::simple(drawn.name()),
+        args,
+        distinct: false,
+    })
 }
 
 /// The same tables, of which no more is told than what is unique.
@@ -232,13 +299,13 @@ mod tests {
             ("SELECT id FROM person", Verb::Select, false),
             ("DELETE FROM person", Verb::Delete, true),
         ] {
-            let parsed = Parsed::of(Text::sql(sql)).unwrap();
+            let parsed = Parsed::of(&Text::sql(sql)).unwrap();
             assert_eq!(parsed.verb(), Some(verb), "{sql}");
             assert_eq!(parsed.is_edit(), is_edit, "{sql}");
             let shape = parsed.shape(&catalog).unwrap();
             assert_eq!(shape.columns.is_empty(), is_edit, "{sql}");
         }
-        let gql = Parsed::of(Text::gql("MATCH (p:person) RETURN p.id")).unwrap();
+        let gql = Parsed::of(&Text::gql("MATCH (p:person) RETURN p.id")).unwrap();
         assert_eq!((gql.verb(), gql.is_edit()), (None, false));
     }
 }

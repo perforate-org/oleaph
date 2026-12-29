@@ -1,10 +1,11 @@
 //! Statements that a connection keeps, and what they take and give.
 
 use std::collections::BTreeMap;
+use std::iter;
 use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{CopyStatement, Lock, Recall, Session, Set, SetTo, Verb};
+use leaph_sql::{CopyStatement, Held, Lock, Passed, Recall, Session, Set, SetOf, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Asks, Parsed, Shape, Unfit};
 use oleaph_query::{Queries, Text, Transaction, Unanswered, Value};
@@ -15,7 +16,7 @@ use crate::frame::{Format, Formats};
 use crate::kind::{Kind, precision};
 use crate::refusal::{Refusal, State};
 use crate::reply::{Column, Replies};
-use crate::value;
+use crate::value::{self, Filled};
 
 /// A statement, before it has the values of its parameters.
 #[derive(Debug)]
@@ -26,7 +27,7 @@ pub(super) struct Prepared {
 }
 
 /// What is known of a column before a statement runs.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Known {
     name: String,
     kind: Option<Kind>,
@@ -34,7 +35,7 @@ struct Known {
 }
 
 /// What a statement is.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 enum Statement {
     /// There is none in the text.
     Nothing,
@@ -44,6 +45,10 @@ enum Statement {
     Data(Data),
     /// It sends rows, or has the client send them.
     Copy(Arc<Copying>),
+    /// It runs one that is kept, with what a query says its parameters are.
+    Execute(Arc<Prepared>, Option<String>),
+    /// It keeps the rows of a query under a name, so long.
+    Declare((String, Held), Arc<Prepared>),
 }
 
 /// A statement about data.
@@ -65,6 +70,13 @@ pub(super) enum Asked<'a> {
     Session(&'a Session),
     /// To do this with the data.
     Data(&'a Data, &'a BTreeMap<String, Value>),
+    /// To run this, with the values that a query says, if it takes any.
+    Execute(&'a Prepared, Option<&'a str>),
+    /// To keep the rows of this under a name, so long.
+    Declare(
+        &'a (String, Held),
+        (&'a Arc<Prepared>, &'a BTreeMap<String, Value>),
+    ),
 }
 
 /// What a parameter is written as, and what it is used as, if that is known.
@@ -105,7 +117,7 @@ impl Data {
     pub(super) fn sets(
         &self,
         parameters: &BTreeMap<String, Value>,
-    ) -> impl Iterator<Item = (&str, Option<String>)> {
+    ) -> impl Iterator<Item = (&str, Option<String>, SetOf)> {
         self.sets.iter().map(|set| {
             let value = match &set.to {
                 SetTo::Text(text) => Some(text.clone()),
@@ -115,7 +127,7 @@ impl Data {
                 },
                 SetTo::First | _ => None,
             };
-            (set.name.as_str(), value)
+            (set.name.as_str(), value, set.of)
         })
     }
 }
@@ -160,6 +172,10 @@ impl Prepared {
             }
         };
         if let Some(session) = Session::of(&text)? {
+            if let Session::Declare { name, held, query } = session {
+                let query = Self::data(&tables, Text::counted(query), told).await?;
+                return Self::declare((name, held), query);
+            }
             let columns = if let Session::Show(name) = &session {
                 vec![Known {
                     name: name.clone(),
@@ -178,6 +194,21 @@ impl Prepared {
             return Self::copy(&tables, copy).await;
         }
         Self::data(&tables, Text::counted(text), told).await
+    }
+
+    /// What keeps the rows of `query` as `name`.
+    fn declare(cursor: (String, Held), query: Self) -> Result<Self, Refusal> {
+        if query.about().map(Data::verb) != Some(Verb::Select) {
+            let said = "DECLARE CURSOR takes a query";
+            return Err(Refusal::new(State::Syntax, said));
+        }
+        let parameters = query.parameters.clone();
+        let query = Arc::new(query);
+        let statement = Statement::Declare(cursor, query);
+        Ok(Self {
+            parameters,
+            ..Self::bare(statement)
+        })
     }
 
     /// The `COPY` that `copy` is, over `tables`.
@@ -214,7 +245,7 @@ impl Prepared {
         text: Text,
         told: &[u32],
     ) -> Result<Self, Refusal> {
-        let parsed = match Parsed::of(text.clone()) {
+        let parsed = match Parsed::of(&text) {
             Err(Unfit::Defining(defining)) => return Ok(Self::silent(defining.verb(), text)),
             Err(Unfit::Granting(permitting)) => return Ok(Self::silent(permitting.verb(), text)),
             parsed => parsed?,
@@ -284,7 +315,7 @@ impl Prepared {
     }
 
     /// What it asks for with `parameters`, if there is a statement at all.
-    pub(super) const fn asked<'a>(
+    pub(super) fn asked<'a>(
         &'a self,
         parameters: &'a BTreeMap<String, Value>,
     ) -> Option<Asked<'a>> {
@@ -293,6 +324,8 @@ impl Prepared {
             Statement::Nothing | Statement::Copy(_) => None,
             Statement::Session(session) => Some(Asked::Session(session)),
             Statement::Data(data) => Some(Asked::Data(data, parameters)),
+            Statement::Execute(kept, values) => Some(Asked::Execute(kept, values.as_deref())),
+            Statement::Declare(cursor, query) => Some(Asked::Declare(cursor, (query, parameters))),
         }
     }
 
@@ -300,8 +333,72 @@ impl Prepared {
     pub(super) const fn copying(&self) -> Option<&Arc<Copying>> {
         match &self.statement {
             Statement::Copy(copying) => Some(copying),
-            Statement::Nothing | Statement::Session(_) | Statement::Data(_) => None,
+            Statement::Nothing
+            | Statement::Session(_)
+            | Statement::Data(_)
+            | Statement::Execute(..)
+            | Statement::Declare(..) => None,
         }
+    }
+
+    /// The statement about data that it is or runs, if it is one.
+    pub(super) fn about(&self) -> Option<&Data> {
+        match &self.statement {
+            Statement::Data(data) => Some(data),
+            Statement::Execute(kept, _) => kept.about(),
+            Statement::Nothing
+            | Statement::Session(_)
+            | Statement::Copy(_)
+            | Statement::Declare(..) => None,
+        }
+    }
+
+    /// It, where the rows that it sends of a cursor are of the columns that
+    /// `kept` says for the name of that.
+    pub(super) fn fetching<'k>(
+        &self,
+        kept: impl FnOnce(&str) -> Option<&'k [Column]>,
+    ) -> Option<Self> {
+        let Statement::Session(session) = &self.statement else {
+            return None;
+        };
+        let Session::Fetch {
+            name,
+            passed: Passed::Sent,
+            ..
+        } = session
+        else {
+            return None;
+        };
+        let columns = kept(name)?.iter().map(|column| Known {
+            name: column.name.clone(),
+            kind: Some(column.kind),
+            precision: column.precision,
+        });
+        Some(Self {
+            columns: columns.collect(),
+            ..Self::bare(Statement::Session(session.clone()))
+        })
+    }
+
+    /// It, where one that it runs is one of those that are `kept` by name.
+    ///
+    /// # Errors
+    ///
+    /// Those of `kept`.
+    pub(super) fn among<'k>(
+        self,
+        kept: impl FnOnce(&str) -> Result<&'k Arc<Self>, Refusal>,
+    ) -> Result<Self, Refusal> {
+        let Statement::Session(Session::Execute { name, values }) = self.statement else {
+            return Ok(self);
+        };
+        let kept = Arc::clone(kept(&name)?);
+        Ok(Self {
+            columns: kept.columns.clone(),
+            parameters: Vec::new(),
+            statement: Statement::Execute(kept, values),
+        })
     }
 
     /// Its columns. One whose type cannot be told before it runs is of text:
@@ -325,8 +422,7 @@ impl Prepared {
     /// Whether it has to run before the types of its columns can be told,
     /// and may do so whether or not its rows are asked for then.
     pub(super) fn is_vague(&self) -> bool {
-        let is_query =
-            matches!(&self.statement, Statement::Data(data) if data.verb == Verb::Select);
+        let is_query = self.about().is_some_and(|data| data.verb == Verb::Select);
         is_query && self.columns.iter().any(|known| known.kind.is_none())
     }
 
@@ -340,6 +436,32 @@ impl Prepared {
         } else {
             replies.columns(&columns, |_| Format::Text);
         }
+    }
+
+    /// The values of its parameters, which are `given` as a statement has
+    /// them, by clocks that are set to `zone`.
+    ///
+    /// # Errors
+    ///
+    /// When there are too few or too many, or one is none of its type.
+    pub(super) fn take(
+        &self,
+        given: &[Value],
+        zone: Option<&SessionZone>,
+    ) -> Result<Vec<Value>, Refusal> {
+        let (count, wanted) = (given.len(), self.parameters.len());
+        if count != wanted {
+            let said = format!("the statement takes {wanted} parameters, and there are {count}");
+            return Err(Refusal::new(State::Syntax, said));
+        }
+        let written = given.iter().map(|value| {
+            let kind = Kind::of_values(iter::once(value));
+            let mut out = Vec::new();
+            let filled = value::write(kind, Format::Text, (value, 0), &mut out)?;
+            Ok((filled == Filled::Value).then_some(out))
+        });
+        let written: Vec<_> = written.collect::<Result<_, Refusal>>()?;
+        self.read(&written, &Formats::TEXT, zone)
     }
 
     /// The values of its parameters, which a client whose clocks are set to

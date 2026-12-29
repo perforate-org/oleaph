@@ -26,7 +26,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::medium::Forgetting;
-use super::{Footprint, History, Keys, Record, Version, Versions};
+use super::{Depth, Footprint, History, Keys, Record, Version, Versions};
 
 /// Why a held version was not cut into chunks.
 #[derive(Debug, thiserror::Error)]
@@ -165,7 +165,7 @@ impl<M: Keys> Chunk<'_, M> {
         let records = self.medium.range(
             Bound::Included(&self.first),
             Bound::Included(&self.last),
-            self.newest,
+            Depth::whole(self.newest),
         );
         for record in records {
             let (key, history) = record.map_err(io::Error::other)?;
@@ -203,7 +203,7 @@ impl<'a, M: Keys> Chunks<'a, M> {
     ) -> Self {
         Self {
             medium,
-            keys: medium.range(excluded(after), Bound::Unbounded, newest),
+            keys: medium.range(excluded(after), Bound::Unbounded, Depth::whole(newest)),
             left: medium.count(),
             at,
             newest,
@@ -301,7 +301,7 @@ pub(super) fn cut_after<M: Keys>(
     (at, newest): (Version, Version),
     after: Bound<&[u8]>,
 ) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
-    let mut keys = medium.range(excluded(after), Bound::Unbounded, newest);
+    let mut keys = medium.range(excluded(after), Bound::Unbounded, Depth::whole(newest));
     // The count goes first, once known.
     let mut bytes = vec![0; 8];
     let mut failed = Ok(());

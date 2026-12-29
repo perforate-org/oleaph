@@ -56,6 +56,7 @@ use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Method, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_crypto::Trust;
+use oleaph_doors::listening::Heard;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::CONNECTION_ID as ID;
 use oleaph_storage::{Call, Deadline, Interpreted};
@@ -65,17 +66,18 @@ use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
-use self::channels::{Ears, Heard};
+use self::channels::Ears;
 use self::events::{EVENTS, Event};
 use self::grip::{Control, Grip, Said};
-use self::speaker::{Speaker, Told};
+use self::speaker::{Speaker, Told, Unheard};
 use crate::answer::Answer;
 use crate::asked::{Channel, Visit};
 use crate::{Apps, MOST_MESSAGE};
-use oleaph_edge::target_of;
+use oleaph_edge::{Asker, target_of};
 
-pub use self::channels::{Channels, Relay};
+pub use self::channels::Channels;
 pub use self::speaker::{SIGNED, Speaking};
+pub use oleaph_doors::listening::Relay;
 
 /// How long a client that signs what it says has to send its first frame.
 const TO_SPEAK: Duration = Duration::from_secs(10);
@@ -131,6 +133,7 @@ struct Asking {
     /// The opening request's headers, but those of the upgrade, with the
     /// connection's name and the type of the body.
     headers: HeaderMap,
+    whom: Asker,
 }
 
 impl Opening {
@@ -140,7 +143,7 @@ impl Opening {
     pub(crate) fn of(
         (method, uri, headers): (&Method, &Uri, &HeaderMap),
         (space, visit): (SpaceId, &Visit),
-        upgrade: OnUpgrade,
+        (upgrade, whom): (OnUpgrade, Asker),
     ) -> Option<Self> {
         let says = |name: HeaderName, word: &str| {
             headers.get_all(name).iter().any(|value| lists(value, word))
@@ -181,6 +184,7 @@ impl Opening {
                 space,
                 visit: visit.clone(),
                 headers: asked,
+                whom,
             },
             upgrade,
         })
@@ -210,7 +214,10 @@ impl Opening {
         let after = after.to_vec();
         let (asking, upgrade) = (self.asking, self.upgrade);
         let grip = Grip::of(&headers);
-        let ears = channels.ears();
+        let mut ears = channels.ears();
+        // Before the client is answered: what is published once it knows
+        // that the connection is open reaches it.
+        let after = asking.heeded(grip.as_ref(), &mut ears, after);
         drop(tokio::spawn(async move {
             if let Ok(upgraded) = upgrade.await {
                 let mut kept = Kept::new(socket(upgraded, MOST_MESSAGE).await, ears, grip);
@@ -280,6 +287,14 @@ enum Going {
 }
 
 impl Asking {
+    /// Why the connection is to close, now that a frame was `unheard`.
+    fn unheard(&self, unheard: Unheard) -> String {
+        if matches!(unheard, Unheard::Forged(_)) {
+            self.whom.failed();
+        }
+        unheard.to_string()
+    }
+
     /// What the handler answers `events` with, which the node tells it.
     async fn ask(&self, apps: &impl Apps, events: &[Event]) -> Answered {
         let call = self
@@ -325,6 +340,42 @@ impl Asking {
         Ok((headers, answered))
     }
 
+    /// Does what the control messages among `events` say, if the handler
+    /// speaks `grip`: `ears` listen and publish as they do. What is left is
+    /// the client's.
+    fn heeded(&self, grip: Option<&Grip>, ears: &mut Ears, events: Vec<Event>) -> Vec<Event> {
+        let Some(grip) = grip else {
+            return events;
+        };
+        let mut left = Vec::with_capacity(events.len());
+        for event in events {
+            let Event::Text(text) = event else {
+                left.push(event);
+                continue;
+            };
+            match grip.read(&text) {
+                Said::Message(message) => left.push(Event::Text(message)),
+                Said::Control(control) => self.control(ears, control),
+                Said::Nothing => {}
+            }
+        }
+        left
+    }
+
+    /// Does what `control` says with `ears`.
+    fn control(&self, ears: &mut Ears, control: Control) {
+        match control {
+            Control::Subscribe { channel } => ears.listen(self.channel(&channel)),
+            Control::Unsubscribe { channel } => ears.leave(&self.channel(&channel)),
+            Control::Publish(published) => {
+                if let (channel, Some(message)) = published.into_parts() {
+                    ears.publish(&self.channel(&channel), &Arc::new(message));
+                }
+            }
+            Control::Other => {}
+        }
+    }
+
     /// The channel `name` of the app the connection is to.
     fn channel(&self, name: &str) -> Channel {
         self.visit.channel(self.space, name)
@@ -352,7 +403,7 @@ enum Happened {
     /// The handler is told of nothing.
     Nothing,
     /// The client broke its subprotocol: why.
-    Broken(speaker::Unheard),
+    Broken(Unheard),
 }
 
 impl<S> Kept<S>
@@ -389,7 +440,7 @@ where
         let (speaker, told) = match Speaker::opening(line, &frame, checking(apps)) {
             Ok(opening) => opening,
             Err(unheard) => {
-                let _closed = self.fail(CloseCode::Policy, &unheard.to_string()).await;
+                let _closed = self.fail(CloseCode::Policy, &asking.unheard(unheard)).await;
                 return;
             }
         };
@@ -405,7 +456,8 @@ where
             return;
         };
         self.grip = Grip::of(headers);
-        self.keep(apps, asking, after.to_vec()).await;
+        let after = asking.heeded(self.grip.as_ref(), &mut self.ears, after.to_vec());
+        self.keep(apps, asking, after).await;
     }
 
     /// What `message` comes to, checked as `apps` says.
@@ -415,7 +467,7 @@ where
                 Ok(told) => Happened::Signed(Box::new(told)),
                 Err(unheard) => Happened::Broken(unheard),
             },
-            (Message::Text(_), Some(_)) => Happened::Broken(speaker::Unheard::Malformed),
+            (Message::Text(_), Some(_)) => Happened::Broken(Unheard::Malformed),
             // Its owner did not sign it, so it only ended.
             (Message::Close(_), Some(_)) => Happened::Told(Event::Disconnect),
             (Message::Text(text), None) => Happened::Told(Event::Text(text.as_bytes().to_vec())),
@@ -426,12 +478,12 @@ where
         }
     }
 
-    /// Keeps the connection open: sends it `events` first, then asks the
-    /// handler about each message the client sends, and sends it what is
+    /// Keeps the connection open: sends it `events`, which were
+    /// [heeded](Asking::heeded), first, then asks the handler about each message the client sends, and sends it what is
     /// published on the channels it listens on, until either side closes
     /// it.
     async fn keep(&mut self, apps: &impl Apps, asking: &Asking, events: Vec<Event>) {
-        if self.send(asking, events).await == Going::Closed {
+        if self.send(events).await == Going::Closed {
             return;
         }
         loop {
@@ -458,13 +510,16 @@ where
                 Happened::Signed(told) => (after(told.event()), asking.tell(apps, *told).await),
                 Happened::Nothing => continue,
                 Happened::Broken(unheard) => {
-                    let _closed = self.fail(CloseCode::Policy, &unheard.to_string()).await;
+                    let _closed = self.fail(CloseCode::Policy, &asking.unheard(unheard)).await;
                     let _told = asking.ask(apps, &[Event::Disconnect]).await;
                     return;
                 }
             };
             let going = match answered {
-                Ok((_, answered)) => self.send(asking, answered).await,
+                Ok((_, answered)) => {
+                    let left = asking.heeded(self.grip.as_ref(), &mut self.ears, answered);
+                    self.send(left).await
+                }
                 Err(_) => self.fail(CloseCode::Error, "the app did not answer").await,
             };
             if after == Going::Closed || going == Going::Closed {
@@ -486,43 +541,15 @@ where
         Going::Closed
     }
 
-    /// Does what the handler's `events` say: sends the client its
-    /// messages, and, if it speaks GRIP, listens and publishes as its
-    /// control messages say. Whether the connection is still open after
+    /// Sends the client `events`: whether the connection is still open after
     /// them.
-    async fn send(&mut self, asking: &Asking, events: Vec<Event>) -> Going {
+    async fn send(&mut self, events: Vec<Event>) -> Going {
         for event in events {
-            let event = match (&self.grip, event) {
-                (Some(grip), Event::Text(text)) => match grip.read(&text) {
-                    Said::Message(message) => Event::Text(message),
-                    Said::Control(control) => {
-                        self.control(asking, control);
-                        continue;
-                    }
-                    Said::Nothing => continue,
-                },
-                (_, event) => event,
-            };
             if self.send_one(event).await == Going::Closed {
                 return Going::Closed;
             }
         }
         Going::On
-    }
-
-    /// Does what `control` says.
-    fn control(&mut self, asking: &Asking, control: Control) {
-        match control {
-            Control::Subscribe { channel } => self.ears.listen(asking.channel(&channel)),
-            Control::Unsubscribe { channel } => self.ears.leave(&asking.channel(&channel)),
-            Control::Publish(published) => {
-                if let (channel, Some(message)) = published.into_parts() {
-                    self.ears
-                        .publish(&asking.channel(&channel), &Arc::new(message));
-                }
-            }
-            Control::Other => {}
-        }
     }
 
     /// Sends `event` on the connection: whether it is still open after it.

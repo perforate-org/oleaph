@@ -3,13 +3,13 @@
 //! as the map does.
 #![expect(clippy::unwrap_used, reason = "test code: a failure should panic")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::Order;
 use oleaph_pages::Pages;
-use oleaph_tree::{Removed, Stored, Tally, Tree, TreeError};
+use oleaph_tree::{Change, Life, Removed, Stored, Tally, Tree, TreeError, Value};
 use proptest::prelude::*;
 
 /// Lengths that stay in a node, and ones that spill to overflow pages.
@@ -20,6 +20,19 @@ enum Op {
     Insert {
         key: Vec<u8>,
         value: Vec<u8>,
+    },
+    /// Puts bytes in place of the first of a key's value.
+    Front {
+        key: Vec<u8>,
+        first: usize,
+        put: Vec<u8>,
+        life: Life,
+    },
+    /// Puts its own value in place of that of every key between two, each
+    /// dead with it.
+    Bury {
+        from: Vec<u8>,
+        to: Vec<u8>,
     },
     Remove {
         key: Vec<u8>,
@@ -67,9 +80,14 @@ fn bound() -> impl Strategy<Value = Bound<Vec<u8>>> {
     ]
 }
 
+const LIVES: [Life; 2] = [Life::Live, Life::Dead];
+
 fn ops() -> impl Strategy<Value = Vec<Op>> {
     let op = prop_oneof![
         10 => (key(), value()).prop_map(|(key, value)| Op::Insert { key, value }),
+        10 => (key(), 0..9000_usize, value(), prop::sample::select(&LIVES[..]))
+            .prop_map(|(key, first, put, life)| Op::Front { key, first, put, life }),
+        1 => (key(), key()).prop_map(|(from, to)| Op::Bury { from, to }),
         5 => key().prop_map(|key| Op::Remove { key }),
         2 => (bound(), bound()).prop_map(|(from, to)| Op::Range { from, to }),
         1 => Just(Op::Reopen),
@@ -112,7 +130,7 @@ fn reaches_as_the_map(
     for weight in WEIGHTS {
         let mut before = 0_u64;
         for (key, value) in model {
-            let one = weight(Tally::new(1, entry_len(key, value)));
+            let one = weight(Tally::new((1, 1), entry_len(key, value)));
             let after = before.checked_add(one).unwrap();
             prop_assert_eq!(reaching(weight, after)?, Some(key.clone()), "at {}", after);
             if one > 0 {
@@ -125,6 +143,61 @@ fn reaches_as_the_map(
             let past = before.checked_add(1).unwrap();
             prop_assert_eq!(reaching(weight, past)?, None, "past them all");
         }
+    }
+    Ok(())
+}
+
+/// `was` with `put` in place of its first `first` bytes.
+fn fronted(was: Option<&[u8]>, first: usize, put: &[u8]) -> Vec<u8> {
+    let rest = was.and_then(|was| was.get(first..)).unwrap_or_default();
+    [put, rest].concat()
+}
+
+/// Has `tree` put bytes in place of the first of `key`'s value, which is
+/// `was`, once it has read those.
+fn put_front(
+    tree: &mut Tree,
+    key: &[u8],
+    was: Option<&[u8]>,
+    (first, put): (usize, Vec<u8>),
+    life: Life,
+) -> Stored {
+    let change = |value: Option<&mut Value<'_>>| {
+        assert_eq!(value.is_some(), was.is_some(), "whether it has one");
+        if let (Some(value), Some(was)) = (value, was) {
+            assert_eq!(value.len(), was.len(), "its length");
+            assert_eq!(value.is_empty(), was.is_empty(), "whether it is empty");
+            assert_eq!(
+                value.front(first)?,
+                was.get(..first).unwrap_or(was),
+                "its front"
+            );
+        }
+        Ok::<_, TreeError>(Change::front(first, put).being(life))
+    };
+    tree.update(key, change).unwrap()
+}
+
+/// The live entries of `tree` between two bounds are those of `want` that
+/// `dead` does not name, either way.
+fn live_as_the_map(
+    tree: &Tree,
+    (from, to): (&Bound<Vec<u8>>, &Bound<Vec<u8>>),
+    want: &[(Vec<u8>, Vec<u8>)],
+    dead: &BTreeSet<Vec<u8>>,
+) -> Result<(), TestCaseError> {
+    let mut live: Vec<_> = want.iter().filter(|(key, _)| !dead.contains(key)).collect();
+    for order in [Order::Ascending, Order::Descending] {
+        let walked = tree.walk(order, as_ref(from), as_ref(to)).live();
+        let read: Result<Vec<_>, _> = walked.collect();
+        let read = read.map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert_eq!(
+            read.iter().collect::<Vec<_>>(),
+            live.as_slice(),
+            "{:?}",
+            order
+        );
+        live.reverse();
     }
     Ok(())
 }
@@ -146,11 +219,13 @@ proptest! {
         let mut path = dir.path().join("0");
         let mut tree = Tree::open(Pages::open(&path).unwrap()).unwrap();
         let mut model = BTreeMap::new();
+        let mut dead = BTreeSet::new();
         let mut splits = 0_u32;
         for op in ops {
             match op {
                 Op::Insert { key, value } => {
                     let stored = tree.insert(&key, &value).unwrap();
+                    let _was = dead.remove(&key);
                     let want = if model.insert(key, value).is_some() {
                         Stored::Replaced
                     } else {
@@ -158,8 +233,29 @@ proptest! {
                     };
                     prop_assert_eq!(stored, want);
                 }
+                Op::Front { key, first, put, life } => {
+                    let was = model.get(&key).cloned();
+                    let want = fronted(was.as_deref(), first, &put);
+                    let stored = put_front(&mut tree, &key, was.as_deref(), (first, put), life);
+                    prop_assert_eq!(stored == Stored::Replaced, was.is_some());
+                    let _was = match life {
+                        Life::Dead => dead.insert(key.clone()),
+                        Life::Live | _ => dead.remove(&key),
+                    };
+                    let _old = model.insert(key, want);
+                }
+                Op::Bury { from, to } => {
+                    for (key, value) in model.range(from.clone()..to.max(from)) {
+                        let whole = |_: Option<&mut Value<'_>>| {
+                            Ok::<_, TreeError>(Change::whole(value.clone()).being(Life::Dead))
+                        };
+                        prop_assert_eq!(tree.update(key, whole).unwrap(), Stored::Replaced);
+                        let _was = dead.insert(key.clone());
+                    }
+                }
                 Op::Remove { key } => {
                     let removed = tree.remove(&key).unwrap();
+                    let _was = dead.remove(&key);
                     let want = if model.remove(&key).is_some() {
                         Removed::Removed
                     } else {
@@ -185,6 +281,9 @@ proptest! {
                             .collect()
                     };
                     prop_assert_eq!(read, want.as_slice());
+                    if !crossed {
+                        live_as_the_map(&tree, (&from, &to), &want, &dead)?;
+                    }
                     let mut back: Vec<_> = tree
                         .walk(Order::Descending, as_ref(&from), as_ref(&to))
                         .collect::<Result<_, _>>()
@@ -200,22 +299,31 @@ proptest! {
                     let into = dir.path().join(splits.to_string());
                     let right = tree.split_off(&at, Tree::open(Pages::open(&into).unwrap()).unwrap()).unwrap();
                     let high = model.split_off(&at);
+                    let high_dead = dead.split_off(&at);
                     reaches_as_the_map(&model, |weight, target| tree.reaching(weight, target))?;
                     prop_assert_eq!(tree.tally().count(), u64::try_from(model.len()).unwrap(), "below");
                     prop_assert_eq!(right.tally().count(), u64::try_from(high.len()).unwrap(), "above");
                     if above {
-                        (tree, model, path) = (right, high, into);
+                        (tree, model, dead, path) = (right, high, high_dead, into);
                     }
                 }
             }
             prop_assert_eq!(tree.len(), u64::try_from(model.len()).unwrap());
             prop_assert_eq!(tree.tally().bytes(), held_bytes(&model));
+            let live = model.len().checked_sub(dead.len()).unwrap();
+            prop_assert_eq!(tree.tally().live(), u64::try_from(live).unwrap());
             prop_assert_eq!(tree.is_empty(), model.is_empty());
         }
         for (key, value) in &model {
             prop_assert_eq!(tree.get(key).unwrap(), Some(value.clone()));
         }
         prop_assert_eq!(tree.get(b"\xff\xff").unwrap(), None);
+        let opened: Result<BTreeMap<_, _>, _> = tree
+            .range(Bound::Unbounded, Bound::Unbounded)
+            .values()
+            .map(|entry| entry.and_then(|(key, value)| Ok((key, value.into_bytes()?))))
+            .collect();
+        prop_assert_eq!(&opened.unwrap(), &model, "each value opened by itself");
         reaches_as_the_map(&model, |weight, target| tree.reaching(weight, target))?;
     }
 }
@@ -243,6 +351,27 @@ fn removed_pages_are_used_again() {
         }
         assert!(tree.is_empty(), "emptied");
     }
+}
+
+/// However many fronts are put in place of each other, a value takes a page
+/// more than it fills at most, and all of them come back when it goes.
+#[test]
+fn fronts_leave_no_pages_half_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    let mut len = 0;
+    for put in (0..200).map(|n| 600 + n * 37 % 3000) {
+        // Four bytes go for each front, as a count kept there would.
+        let front = |_: Option<&mut Value<'_>>| Ok::<_, TreeError>(Change::front(4, vec![6; put]));
+        let _stored = tree.update(b"long", front).unwrap();
+        len = usize::max(len, 4) - 4 + put;
+        assert_eq!(tree.value(b"long").unwrap().unwrap().len(), len);
+    }
+    assert_eq!(tree.get(b"long").unwrap(), Some(vec![6; len]));
+    let pages = tree.into_pages().unwrap();
+    // The head, the leaf and the pages it let go of on the way.
+    let most = u64::try_from(len.div_ceil(OVERFLOW)).unwrap() + 6;
+    assert!(pages.end() <= most, "{} pages, {most} at most", pages.end());
 }
 
 /// Bytes a key or value keeps in its node, and bytes an overflow page
@@ -452,11 +581,17 @@ proptest! {
                     let _stored = tree.insert(&key, &value).unwrap();
                     let _old = model.insert(key, value);
                 }
+                Op::Front { key, first, put, life } => {
+                    let was = model.get(&key).cloned();
+                    let want = fronted(was.as_deref(), first, &put);
+                    let _stored = put_front(&mut tree, &key, was.as_deref(), (first, put), life);
+                    let _old = model.insert(key, want);
+                }
                 Op::Remove { key } => {
                     let _removed = tree.remove(&key).unwrap();
                     let _old = model.remove(&key);
                 }
-                Op::Range { .. } | Op::Reopen | Op::Split { .. } => {
+                Op::Range { .. } | Op::Bury { .. } | Op::Reopen | Op::Split { .. } => {
                     checkpoint(&mut tree);
                     held.push((tree.checkpointed_tree().unwrap().unwrap(), model.clone()));
                 }

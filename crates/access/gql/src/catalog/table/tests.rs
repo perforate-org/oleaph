@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use lara_graph::EdgeLabel;
 use leaph_gql::Value;
@@ -9,6 +10,7 @@ use leaph_sql::schema::Steps;
 
 use super::enumeration::Enumerations;
 use super::kind::Kind;
+use super::preset::Occasion;
 use super::sequence::{Sequence, Sequences};
 use super::view::{Instead, Virtual, Virtuals};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
@@ -19,7 +21,13 @@ use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::parsed::{Parsed, Unfit};
-use crate::{Definition, Pace, TableChange, Text};
+use crate::{Definition, Pace, Query, TableChange, Text};
+
+/// When columns are added, and by whom.
+fn later() -> Occasion {
+    let by = Value::Text("ann".to_owned());
+    Occasion::new(Duration::new(1_000, 7), Some(&by))
+}
 
 pub(crate) const PERSON: &str = "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, \
                       age SMALLINT DEFAULT 18)";
@@ -32,7 +40,7 @@ fn name(text: &str) -> Name {
 
 /// What `sql` changes, and `catalog` with the names that it needs.
 fn defined(catalog: &Catalog, sql: &str) -> (TableChange, Catalog) {
-    let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(sql)) else {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(sql)) else {
         panic!("{sql} declares nothing");
     };
     let definition = Definition::of(&defining, catalog).unwrap();
@@ -46,7 +54,9 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
     let (change, catalog) = defined(catalog, sql);
     match change {
         TableChange::Make(rows, table, _) => (catalog.declare(rows, &table), rows),
-        TableChange::Widen(rows, column, more, _) => (catalog.widen(rows, &column, &more), rows),
+        TableChange::Widen(rows, column, more, _) => {
+            (catalog.widen(rows, (&column, &later()), &more), rows)
+        }
         TableChange::Require(rows, condition) => (catalog.require(rows, &condition), rows),
         TableChange::Refer(rows, reference) => (catalog.refer(rows, &reference), rows),
         TableChange::Narrow(rows, column, ..) => (catalog.narrow(rows, column.property()), rows),
@@ -120,7 +130,7 @@ fn what_is_of_one_thing_alone_is_done_in_steps() {
         ("DROP INDEX one", Pace::Staged),
         ("DROP INDEX one, two", Pace::AtOnce),
     ] {
-        let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(sql)) else {
+        let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(sql)) else {
             panic!("{sql} declares nothing");
         };
         let definition = Definition::of(&defining, &people).unwrap();
@@ -314,7 +324,7 @@ fn a_name_that_was_taken_meanwhile_is_not_given_again() {
     let TableChange::Widen(rows, column, more, _) = change else {
         panic!("{change:?} adds no column");
     };
-    let widened = |catalog: &Catalog| catalog.widen(rows, &column, &more).map(|_| ());
+    let widened = |catalog: &Catalog| catalog.widen(rows, (&column, &later()), &more).map(|_| ());
     assert_eq!(widened(&named), Ok(()));
     let key = "ALTER TABLE pair ADD CONSTRAINT k UNIQUE (y)";
     let (keyed, _) = done(&indexed(&named, "k", rows, "y").0, key);
@@ -384,7 +394,10 @@ fn a_table_gets_a_column_at_a_time() {
     let (wider, _) = begun(&settled, add);
     let wider = wider.unwrap();
     let mail = wider.property(&name("mail")).unwrap();
-    assert_eq!(wider.table(rows).unwrap().stage, Stage::Widened(mail));
+    assert_eq!(
+        wider.table(rows).unwrap().stage,
+        Stage::Widened(mail, later())
+    );
     assert_eq!(begun(&wider, add).0, Ok(wider.clone()));
     let busy = Err(Undeclared::Busy(name("person")));
     for sql in [
@@ -571,7 +584,11 @@ fn a_query_is_told_the_tables_that_it_is_of() {
     let (person, nodes) = done(&Catalog::default(), PERSON);
     let (both, edges) = done(&person, KNOWS);
     let (all, city) = done(&both, "CREATE TABLE city (id INTEGER PRIMARY KEY)");
-    let told = all.only_tables(&[name("knows")].into(), [const { BTreeSet::new() }; 2]);
+    let told = all.only_tables(
+        &[name("knows")].into(),
+        &BTreeSet::new(),
+        [const { BTreeSet::new() }; 2],
+    );
     let is_there = |rows| told.table(rows).is_some();
     // `src` and `dst` read the keys of what the edges go between.
     assert_eq!([nodes, edges, city].map(is_there), [true, true, false]);
@@ -579,6 +596,25 @@ fn a_query_is_told_the_tables_that_it_is_of() {
     assert_eq!(told.property(&name("id")), all.property(&name("id")));
     let table: Option<&Table> = told.table(nodes);
     assert_eq!(table, all.table(nodes));
+}
+
+#[test]
+fn a_query_that_heeds_tables_is_sure_of_a_graph_since_they_held() {
+    let (person, _) = done(&Catalog::default(), PERSON);
+    let (catalog, edges) = done(&person, KNOWS);
+    let ask = |text: &str| {
+        let parsed = Parsed::gql(text).unwrap();
+        Query::new(&parsed, &catalog, &BTreeMap::new()).unwrap()
+    };
+    let earlier = [None, Some(Mark::default()), Some(person.mark())];
+    let since = catalog.table(edges).unwrap().sure();
+    let heeding = ask("MATCH (:person)-[:knows]->(b:person) RETURN count(*)");
+    assert!(heeding.heeds());
+    assert_eq!(earlier.map(|mark| heeding.is_sure(mark)), [false; 3]);
+    assert!(heeding.is_sure(Some(since)) && heeding.is_sure(Some(catalog.mark())));
+    let other = ask("MATCH (a:person) RETURN a.name");
+    assert!(!other.heeds());
+    assert_eq!(earlier.map(|mark| other.is_sure(mark)), [true; 3]);
 }
 
 /// `catalog` with the sequence that `sql` makes.
@@ -589,6 +625,56 @@ fn counting(catalog: &Catalog, sql: &str) -> Catalog {
         }
         (change, _) => panic!("{sql}: {change:?}"),
     }
+}
+
+#[test]
+fn a_query_is_told_the_sequences_that_it_reads_and_what_they_number() {
+    let (mut catalog, people) = done(&Catalog::default(), PERSON);
+    for sql in [
+        "CREATE SEQUENCE alone",
+        "CREATE SEQUENCE of_age OWNED BY person.age",
+    ] {
+        catalog = counting(&catalog, sql);
+    }
+    let (catalog, counted) = done(&catalog, "CREATE TABLE counted (id SERIAL)");
+    let sequence = |of: &str| catalog.sequence_by(&[of]).unwrap().unwrap();
+    for (of, separate, tables) in [
+        ("alone", vec!["alone"], [false, false]),
+        ("of_age", vec!["of_age"], [true, false]),
+        ("counted_id_seq", vec![], [false, true]),
+    ] {
+        let read = [sequence(of)].into();
+        let told = catalog.only_tables(&BTreeSet::new(), &read, Default::default());
+        let names: Vec<_> = told.separate().map(|(name, _)| name.to_string()).collect();
+        assert_eq!(names, separate, "{of}");
+        let is_there = |rows| told.table(rows).is_some();
+        assert_eq!([people, counted].map(is_there), tables, "{of}");
+        assert_eq!(told.sequence_by(&[of]), catalog.sequence_by(&[of]), "{of}");
+    }
+}
+
+/// The names that `parsed` hands on for a query by `catalog`.
+fn handed(parsed: &Parsed, catalog: &Catalog) -> Catalog {
+    let prepared = parsed.prepared(catalog, &BTreeMap::new()).unwrap();
+    prepared.names.catalog.clone()
+}
+
+#[test]
+fn a_query_in_gql_hands_on_the_sequence_that_it_reads() {
+    let (person, people) = done(&Catalog::default(), PERSON);
+    let catalog = counting(&person, "CREATE SEQUENCE s");
+    let last = "CALL pg_sequence_last_value(['s']) YIELD value RETURN value";
+    for (text, wanted) in [(last, 1), ("MATCH (a:person) RETURN a.name", 0)] {
+        let names = handed(&Parsed::gql(text).unwrap(), &catalog);
+        assert_eq!(names.separate().count(), wanted, "{text}");
+    }
+    // Without one, it is no more than whoever only reads goes by.
+    let names = handed(
+        &Parsed::gql("MATCH (a:person) RETURN a.name").unwrap(),
+        &catalog,
+    );
+    let keys = [&catalog, &names].map(|of| of.table(people).unwrap().keys().len());
+    assert_eq!(keys, [2, 1]);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use oleaph_system::Standing;
 use super::{Client, declared, rows};
 
 fn permitting(text: &Text) -> Permitting {
-    match Parsed::of(text.clone()) {
+    match Parsed::of(text) {
         Err(Unfit::Granting(permitting)) => permitting,
         other => panic!("{text:?} grants nothing: {other:?}"),
     }
@@ -262,8 +262,8 @@ fn another_is_told_what_is_theirs_and_not_that_something_is_hidden() {
         ),
         (
             "SELECT rolname FROM pg_roles ORDER BY 1",
-            &["bob", "oleaph"],
-            &["oleaph", "public"],
+            &["bob", "oleaph", "pg_database_owner"],
+            &["oleaph", "pg_database_owner", "public"],
         ),
         (
             "SELECT role_name FROM information_schema.enabled_roles",
@@ -362,7 +362,7 @@ fn whoever_may_do_something_has_the_privilege() {
 
 /// `catalog` once the sequence that `text` declares is there.
 fn counting(catalog: &Catalog, text: &str) -> Catalog {
-    let Err(Unfit::Defining(defining)) = Parsed::of(Text::sql(text)) else {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(text)) else {
         panic!("{text} declares no sequence");
     };
     let definition = Definition::of(&defining, catalog).unwrap();

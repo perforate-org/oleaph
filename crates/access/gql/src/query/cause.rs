@@ -115,6 +115,8 @@ impl Broken<Infallible> {
             Self::TooMany => Broken::TooMany,
             Self::Lost => Broken::Lost,
             Self::Certain => Broken::Certain,
+            Self::TooMuch => Broken::TooMuch,
+            Self::Unheard => Broken::Unheard,
         }
     }
 }
@@ -128,7 +130,9 @@ impl<E> Broken<E> {
             Self::Graph(refusal) => refusal.into(),
             Self::Fault(Fault::Taken) => Cause::Taken,
             Self::Fault(Fault::Breach(breach)) => Cause::from(&breach.why()),
-            Self::Fault(_) | Self::TooMany | Self::Certain => Cause::Failed,
+            Self::Fault(_) | Self::TooMany | Self::Certain | Self::TooMuch | Self::Unheard => {
+                Cause::Failed
+            }
             Self::Unnumbered | Self::Record(_) | Self::Lost => Cause::Damaged,
         }
     }
@@ -174,6 +178,7 @@ mod tests {
             (Fault::NotAList.into(), Cause::Failed),
             (Broken::TooMany, Cause::Failed),
             (Broken::Certain, Cause::Failed),
+            (Broken::Unheard, Cause::Failed),
             (Broken::Unnumbered, Cause::Damaged),
             (Broken::Lost, Cause::Damaged),
         ] {

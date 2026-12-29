@@ -31,6 +31,9 @@ exclude_re = [
     # crates/access/python, run these against a node.
     "access/(napi|python)/src/",
     "access/driver/src/(cluster|link|space).rs",
+    # Only what turns the rows of a table into others looks at a graph so, and
+    # no such change reads how far a sequence has counted.
+    "replace <impl Graph for Looked<'_, G>>::reached",
     # Built for Windows alone, where packages.yml runs the crate's tests, and
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
@@ -57,6 +60,9 @@ exclude_re = [
     # A digest's high nibble is shifted past the low one's four bits, so
     # or-ing and xor-ing the two are the same.
     "replace \\| with \\^ in <impl FromStr for Digest>::from_str",
+    # A UUID's version and variant are put where a mask has just cleared the
+    # bits, so or-ing and xor-ing them are the same.
+    "replace \\| with \\^ in RequestId::versioned",
     # A percent escape's high digit is shifted past the low one's four
     # bits, so or-ing and xor-ing them are the same.
     "replace \\| with \\^ in percent_decode",
@@ -347,6 +353,14 @@ exclude_re = [
     # Nothing is told of the columns of tables where only their keys are asked
     # for: Vec::new() and vec![] are the same empty list.
     "replace <impl PropertySchema for Keyed<'_>>::(node|edge)_property_types",
+    # Nor is a fold that comes in no order asked for keys to put it in one.
+    "replace <impl Operands for Given>::sort_keys",
+    # So many rows or one more are as good to look at which of them is read later.
+    "gql/src/run/batch.rs.*replace > with (>=|==) in Taking",
+    # Vertices are counted as well after they were told apart, only slower.
+    "gql/src/run/batch/fold.rs.*replace && with \\|\\| in fold$",
+    # An empty list finds its room as it grows.
+    "replace Fans::of -> Self with Default::default",
     # A TCP stream holds nothing back to flush, and always takes several
     # slices at once: what a client's connection passes on of the two is
     # what these answer.
@@ -357,6 +371,18 @@ exclude_re = [
     "edit\\.rs.*replace <impl Graph for Beside<.*>>::(vertices|paged)",
     # Without keepers there is no layout: `Arc::default()` is the same one.
     "replace Shards::layouts -> Arc<Layouts> with Arc::new\\(Default::default\\(\\)\\)",
+    # A batch that does not count what is there, or does not read labels, for
+    # all of its rows at once does so row by row, and comes to the same.
+    "delete match arm \\(AggregateFunc::Count(Star)?, Repeats::Kept\\) in Grouped<'_>::folded",
+    "delete match arm \\(Expr::Labeled\\(_, labels\\), Column::Nodes\\(_\\)\\) in Wants::place",
+    # Rows that are only counted are not told apart first, which would take
+    # longer than to count them: told apart, they are as many.
+    "gql/src/run/batch/fold.rs.*delete ! in fold$",
+    # A value whose pages are read without coming nearer its end, or put
+    # together again though it has all that a node takes, is read forever: a
+    # timeout, not a failure.
+    "replace Chain::step -> Result<\\(\\), TreeError> with Ok",
+    "replace >= with < in Payload::splice",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

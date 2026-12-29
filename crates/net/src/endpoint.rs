@@ -1,5 +1,8 @@
 //! The server side, and the endpoint both sides share.
 
+mod knocks;
+pub(crate) mod socket;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
@@ -20,9 +23,10 @@ use tokio::task::JoinSet;
 
 use crate::Inbox;
 #[cfg(feature = "bft")]
-use crate::bft::guests::{self, Guests, Knock};
+use crate::bft::guests::{self, Guests};
 #[cfg(feature = "bft")]
 use crate::bft::{Replicas, Share};
+use crate::connection::losses::Tolerant;
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::given::{
@@ -31,9 +35,10 @@ use crate::given::{
 };
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
-use crate::socket::{self, Cramped};
 use crate::steer::{Founding, Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
+use knocks::{Knock, Knocks};
+use socket::Cramped;
 
 /// Why an endpoint could not start.
 #[derive(Debug, thiserror::Error)]
@@ -74,8 +79,8 @@ const FIRST_RTT: Duration = Duration::from_millis(100);
 /// How much a connection sends at first before it hears back. The usual, ten
 /// packets, grows only while more waits to be sent: a member's blocks, one a
 /// round, would each take several round trips while the connection is young.
-/// This lets a round's blocks go at once; a path without the room loses some
-/// and the connection slows down, as after any loss.
+/// This lets a round's blocks go at once; a path without the room loses much
+/// of it and the connection slows down (see [`Tolerant`]).
 const FIRST_WINDOW: u64 = 1_048_576;
 
 /// How much of one stream may be under way before its reader took any of it:
@@ -96,11 +101,9 @@ const UNHEARD: u64 = 32 << 20;
 
 /// How its connections are kept, in either direction.
 fn tuned() -> io::Result<quinn::TransportConfig> {
-    let mut window = quinn::congestion::CubicConfig::default();
-    let _first = window.initial_window(FIRST_WINDOW);
     let mut transport = quinn::TransportConfig::default();
     let _tuned = transport
-        .congestion_controller_factory(Arc::new(window))
+        .congestion_controller_factory(Arc::new(Tolerant::new(FIRST_WINDOW)))
         .keep_alive_interval(Some(KEEP_ALIVE))
         .initial_rtt(FIRST_RTT)
         .stream_receive_window(STREAM_WINDOW)
@@ -433,28 +436,13 @@ struct Serving {
     guests: Option<Arc<Guests>>,
 }
 
-impl Serving {
-    /// Lets whoever sent `incoming` shake hands, unless as many strangers do
-    /// as a node that takes guests lets.
-    #[cfg(feature = "bft")]
-    fn knock(&self, incoming: quinn::Incoming) -> Option<(quinn::Incoming, Option<Knock>)> {
-        let Some(guests) = &self.guests else {
-            return Some((incoming, None));
-        };
-        let (incoming, knock) = guests.knock(incoming)?;
-        Some((incoming, Some(knock)))
-    }
-}
-
 /// Accepts connections until the endpoint closes.
 async fn accept(endpoint: quinn::Endpoint, roster: Arc<Roster>, serving: Serving) {
+    let knocks = Knocks::default();
     while let Some(incoming) = endpoint.accept().await {
-        #[cfg(feature = "bft")]
-        let Some(incoming) = serving.knock(incoming) else {
+        let Some(incoming) = knocks.knock(incoming) else {
             continue;
         };
-        #[cfg(not(feature = "bft"))]
-        let incoming = (incoming, ());
         drop(tokio::spawn(connection(
             incoming,
             Arc::clone(&roster),
@@ -466,14 +454,12 @@ async fn accept(endpoint: quinn::Endpoint, roster: Arc<Roster>, serving: Serving
 /// Serves one connection: one request per bidirectional stream, each in
 /// its own task, and the messages posted on each unidirectional stream,
 /// in order.
-async fn connection<Knock>(
+async fn connection(
     (incoming, knock): (quinn::Incoming, Knock),
     roster: Arc<Roster>,
     serving: Serving,
 ) {
-    let shaken = incoming.await;
-    drop(knock);
-    let Ok(connection) = shaken else {
+    let Some(connection) = knock.shake(incoming).await else {
         return;
     };
     let Some(key) = peer_key(&connection).map(Arc::new) else {
@@ -482,7 +468,12 @@ async fn connection<Knock>(
     };
     #[cfg(feature = "bft")]
     let guest = match (&serving.guests, roster.identify(&key)) {
-        (Some(guests), Some(Caller::Guest)) => guests.seat(&connection, Arc::clone(&key)),
+        (Some(guests), Some(Caller::Guest)) => {
+            let Some(guest) = guests.seat(&connection, Arc::clone(&key)) else {
+                return cut_off(&connection);
+            };
+            Some(guest)
+        }
         (Some(_), Some(Caller::Node(_) | Caller::Member(_) | Caller::Client)) => {
             connection.set_receive_window(WINDOW);
             None
@@ -504,8 +495,7 @@ async fn connection<Knock>(
         };
         #[cfg(feature = "bft")]
         if caller == Caller::Guest {
-            // One without a seat came when there was none left, or was not a
-            // guest before.
+            // One without a seat was not a guest before.
             let Some(guest) = &guest else {
                 return cut_off(&connection);
             };

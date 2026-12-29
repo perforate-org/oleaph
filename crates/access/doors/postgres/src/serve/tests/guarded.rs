@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use oleaph_client::Shards as _;
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_tls::{Spoken, Tls};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use tokio_rustls::rustls::crypto::aws_lc_rs;
@@ -16,6 +17,7 @@ use crate::guard::Guard;
 use crate::guests::{Guests, Known};
 use crate::pass::Pass;
 use crate::privacy::Privacy;
+use crate::refusal::{Refusal, State};
 
 /// What a client sends to ask for encryption.
 const ENCRYPT: u32 = 80_877_103;
@@ -79,6 +81,8 @@ async fn anyone(server: &'static Server) -> Client {
 
 //= docs/postgresql.md#say-who-may-connect
 //# Passes are taken over TLS or from the same machine only.
+//= docs/protection.md#who-asks-too-often
+//# and so is a key, a token or a password that does not hold
 #[test]
 fn who_shows_nobody_is_told_nothing() {
     over(31, async |server| {
@@ -92,8 +96,11 @@ fn who_shows_nobody_is_told_nothing() {
             (&who(2).to_string(), &good, "it is of someone else"),
             ("me", &good, "nobody has such a name"),
         ] {
+            let failures = || Senders::here().tally(Act::Failure).all();
+            let before = failures();
             let (_, told) = shown(server, guard(&["default"]), user, pass).await;
             assert_eq!(told, "error 28P01, left", "{why}");
+            assert!(failures() > before, "it goes on record");
         }
         // Something else than a password.
         let mut client = Client::before(server, guard(&[]), Privacy::Private);
@@ -103,6 +110,14 @@ fn who_shows_nobody_is_told_nothing() {
         let (_, told) = shown(server, guard(&[]), &first, &good).await;
         assert!(told.starts_with("welcome, "), "{told}");
     });
+}
+
+#[test]
+fn only_a_pass_that_does_not_hold_is_one_that_failed() {
+    let of_pass = |state| Refusal::new(state, "").is_of_pass();
+    assert!(of_pass(State::BadPassword));
+    assert!(!of_pass(State::Unauthorized), "it showed none");
+    assert!(!of_pass(State::NoDatabase), "it did hold");
 }
 
 //= docs/postgresql.md#say-who-may-connect
@@ -218,6 +233,18 @@ fn a_reader_changes_nothing() {
         }
         let none = "gives [k:23], SELECT 0, idle";
         assert_eq!(writer.sql("SELECT k FROM t").await, none);
+    });
+}
+
+#[test]
+fn a_reader_neither_listens_nor_tells_but_may_leave() {
+    over(124, async |server| {
+        let mut reader = let_in(server, 2).await;
+        for sql in ["LISTEN a", "NOTIFY a, 'x'"] {
+            assert_eq!(reader.sql(sql).await, "error 42501, idle", "{sql}");
+        }
+        assert_eq!(reader.sql("UNLISTEN a").await, "UNLISTEN, idle");
+        assert_eq!(reader.sql("UNLISTEN *").await, "UNLISTEN, idle");
     });
 }
 

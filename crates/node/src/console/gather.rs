@@ -10,6 +10,8 @@ use oleaph_net::{Quic, Store};
 use oleaph_raft::{Backup, NodeId};
 use oleaph_shard::{ShardId, ShardMap, SpaceId};
 
+use crate::charter::restore::{self, Unrestored};
+
 /// Why no backup holds the whole cluster.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Ungathered {
@@ -25,6 +27,10 @@ pub(crate) enum Ungathered {
     /// Shards of the space split or were made for as long as it tried.
     #[error("the shards of {0} kept changing")]
     Changing(SpaceName),
+    /// The replica of the meta shard here did not get the body of an app
+    /// that a shard installed.
+    #[error(transparent)]
+    Incomplete(#[from] Unrestored),
 }
 
 /// How many times it begins again, as a shard splits or changes its leader
@@ -49,7 +55,7 @@ pub(crate) async fn whole(store: &Store, quic: &Quic) -> Result<Backup, Ungather
     for _ in 1..TRIES {
         let registry = calls.registry().await?;
         match gathered(store, quic, &registry).await {
-            Err(Ungathered::Uncopied(..) | Ungathered::Changing(_)) => {
+            Err(Ungathered::Uncopied(..) | Ungathered::Changing(_) | Ungathered::Incomplete(_)) => {
                 tokio::time::sleep(PAUSE).await;
             }
             done => return done,
@@ -71,8 +77,16 @@ async fn gathered(store: &Store, quic: &Quic, registry: &Registry) -> Result<Bac
         let damaged = |why| uncopied(io::Error::other(why));
         backup.add(&copy).map_err(damaged)?;
     }
-    let torn = torn(registry, &backup).cloned();
-    torn.map_or(Ok(backup), |space| Err(Ungathered::Changing(space)))
+    if let Some(space) = torn(registry, &backup) {
+        return Err(Ungathered::Changing(space.clone()));
+    }
+    // The meta shard's copy is the first, so it may lack an app that a shard
+    // installed meanwhile.
+    restore::completed(&mut backup, || {
+        let meta = store.inbox().replica(ShardId::META);
+        Ok(meta.map(|meta| meta.copied()).transpose()?)
+    })?;
+    Ok(backup)
 }
 
 /// The CFT shards `registry` records, but those of `held` that it places on

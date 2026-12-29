@@ -478,3 +478,16 @@ fn new_nodes_go_where_they_are_run() {
         }
     });
 }
+
+#[test]
+fn notices_are_only_of_a_space_that_one_operator_keeps() {
+    SimRuntime::with_seed(79).block_on(async {
+        let cluster = cluster(79).await;
+        let mut led = Led::new(&cluster, Way::Clear);
+        Queries::new(&led).heeded().may_notify(HERE).unwrap();
+        led.assurance = Some(Assurance::Bft);
+        let refused = Queries::new(&led).heeded().may_notify(HERE);
+        let unheard = matches!(refused, Err(Unanswered::Broken(Broken::Unheard)));
+        assert!(unheard, "{refused:?}");
+    });
+}

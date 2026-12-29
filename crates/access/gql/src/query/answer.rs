@@ -7,15 +7,17 @@ use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_graph::GlobalVertexId;
 
-use super::recalled::{self, Recalled};
+use super::aftermath::Aftermath;
+use super::recalled::Recalled;
 use crate::catalog::Catalog;
 use crate::plan::Slot;
 use crate::plan::column::ResultColumn;
 use crate::row::element::Element;
 use crate::row::{Row, put_value, read_value};
 use crate::run::Broken;
+use crate::run::eval::known::Known;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
+use crate::run::graph::Notice;
 use crate::spread::shown::Shown;
 
 /// The rows that a query comes to.
@@ -30,7 +32,7 @@ pub struct Answer {
     columns: Vec<ResultColumn>,
     rows: Vec<Vec<Value>>,
     count: usize,
-    recalled: Vec<Recalled>,
+    after: Aftermath,
 }
 
 impl Answer {
@@ -41,7 +43,7 @@ impl Answer {
             count: rows.len(),
             columns,
             rows,
-            recalled: Vec::new(),
+            after: Aftermath::none(),
         }
     }
 
@@ -51,7 +53,7 @@ impl Answer {
             columns: Vec::new(),
             rows: Vec::new(),
             count,
-            recalled: Vec::new(),
+            after: Aftermath::none(),
         }
     }
 
@@ -78,7 +80,14 @@ impl Answer {
     /// The numbers that sequences came to by it, the last of them last.
     #[must_use]
     pub fn recalled(&self) -> &[Recalled] {
-        &self.recalled
+        self.after.recalled()
+    }
+
+    /// What it has others told once what it changed is so, for whoever asked
+    /// to tell them, in this order.
+    #[must_use]
+    pub fn notices(&self) -> &[Notice] {
+        self.after.notices()
     }
 
     /// It, with what `make` makes of each of its values.
@@ -99,7 +108,7 @@ impl Answer {
     ///
     /// When it is too large to encode.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        recalled::encode(&self.recalled, out)?;
+        self.after.encode(out)?;
         put_count(out, self.columns.len())?;
         for column in &self.columns {
             column.encode(out)?;
@@ -115,9 +124,9 @@ impl Answer {
     ///
     /// When it is no answer.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let recalled = recalled::decode(reader)?;
+        let after = Aftermath::decode(reader)?;
         let answer = Self::decode_rows(reader)?;
-        Ok(Self { recalled, ..answer })
+        Ok(Self { after, ..answer })
     }
 
     /// Reads its columns and rows off the front of `reader`.
@@ -155,10 +164,10 @@ impl Unplaced {
         self.0
     }
 
-    /// It, by which sequences came to the numbers `recalled`.
+    /// It, of which `after` comes beside its rows.
     #[must_use]
-    pub fn recalling(self, recalled: Vec<Recalled>) -> Self {
-        Self(Answer { recalled, ..self.0 })
+    pub fn with(self, after: Aftermath) -> Self {
+        Self(Answer { after, ..self.0 })
     }
 
     /// Whether it has the id of a new vertex.
@@ -264,7 +273,9 @@ mod tests {
     use crate::catalog::table::sequence::Separate;
     use crate::catalog::table::source::Source;
     use crate::plan::column::ResultColumn;
+    use crate::query::aftermath::Aftermath;
     use crate::query::recalled::Recalled;
+    use crate::run::graph::Notice;
 
     /// Numbers that a sequence came to, in each way that there is.
     fn numbers() -> Vec<Recalled> {
@@ -284,8 +295,10 @@ mod tests {
         let rows = vec![vec![Value::Uint64(1), Value::Null]; 3];
         let whole = Answer::new(columns, rows);
         assert_eq!(whole.count(), 3);
-        let counted = Unplaced(whole.clone()).recalling(numbers());
-        let counted = counted.whole();
+        let notice = Notice::new("jobs".to_owned(), "done".to_owned()).unwrap();
+        let after = Aftermath::new(numbers(), vec![notice.clone()]);
+        let counted = Unplaced(whole.clone()).with(after).whole();
+        assert_eq!(counted.notices(), [notice]);
         assert_eq!(counted.recalled(), numbers());
         for answer in [whole, counted, Answer::default(), Answer::counting(7)] {
             let mut bytes = Vec::new();
@@ -320,7 +333,9 @@ mod tests {
 
     #[test]
     fn rows_without_columns_are_only_counted() {
-        let bytes = [0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0];
+        // Nothing beside them, no columns, and two rows.
+        let [none, two] = [0_u32, 2].map(u32::to_le_bytes);
+        let bytes = [none, none, none, two].concat();
         let read = Answer::decode(&mut Reader::new(&bytes)).unwrap();
         assert_eq!((read.count(), read.rows().len()), (2, 0));
     }

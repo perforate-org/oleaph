@@ -1,11 +1,11 @@
 //! A query as its text says it, before its names mean anything.
 
 pub(crate) mod defining;
-pub(crate) mod granting;
+pub(crate) mod explaining;
 pub(crate) mod indexing;
 mod kept;
 pub(crate) mod permitting;
-mod plans;
+pub(crate) mod prepared;
 mod returned;
 mod said;
 pub(crate) mod shape;
@@ -16,7 +16,7 @@ pub(crate) mod views;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use leaph_gql::ast::{
@@ -28,10 +28,13 @@ use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 use leaph_sql::{Effect, Lock, Recall, Set, Source, SqlError, Verb};
 
 use self::defining::Defining;
+use self::explaining::Explaining;
 use self::indexing::IndexChange;
 use self::kept::Kept;
 use self::permitting::Permitting;
-use self::plans::Plans;
+use self::prepared::Prepared;
+use self::prepared::handed::Handed;
+use self::prepared::plans::Plans;
 use self::returned::Scales;
 use self::shape::Shape;
 use self::text::{Language, Text};
@@ -40,7 +43,7 @@ use crate::catalog::name::Name;
 use crate::catalog::system::names;
 use crate::plan::SystemQuery;
 use crate::plan::column::ResultColumn;
-use crate::plan::given::NOW;
+use crate::plan::given::{Given, NOW, time};
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
@@ -75,13 +78,17 @@ pub enum Unfit {
     /// is for one who may write to say, as of an [index](Self::Indexing).
     #[error("a text that grants or revokes goes by itself, from one who may write")]
     Granting(Permitting),
+    /// It is no query of its own: it asks what someone else sees, which is for one
+    /// who may write to ask, as [who sees what](Self::Granting) is to say.
+    #[error("a text that explains access goes by itself, from one who may write")]
+    Explaining(Explaining),
 }
 
 /// What is refused where a transaction is declared `READ ONLY`.
 const READ_ONLY: &str = "a change in a READ ONLY transaction";
 
-/// The queries that were asked last. A panic leaves it whole.
-static KEPT: RwLock<Kept<Parsed>> = RwLock::new(Kept::new());
+/// The queries that were asked last.
+static KEPT: Kept<Text, Parsed> = Kept::new();
 
 /// A query that parsed, whose names may mean anything yet.
 #[derive(Debug, Clone)]
@@ -92,6 +99,8 @@ pub struct Parsed(Arc<Read>);
 struct Read {
     text: Text,
     body: Body,
+    /// Its plans, if it only reads.
+    prepared: Plans<Prepared>,
 }
 
 /// What a query is, by its language.
@@ -163,22 +172,8 @@ impl Parsed {
     /// # Errors
     ///
     /// [`Unfit`].
-    pub fn of(text: Text) -> Result<Self, Unfit> {
-        let old = {
-            let kept = KEPT.read().unwrap_or_else(PoisonError::into_inner);
-            if let Some(young) = kept.young(&text) {
-                return Ok(young);
-            }
-            kept.old(&text)
-        };
-        let parsed = match old {
-            Some(parsed) => parsed,
-            None => Self(Arc::new(Read::of(text)?)),
-        };
-        KEPT.write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keep(parsed.text(), parsed.clone());
-        Ok(parsed)
+    pub fn of(text: &Text) -> Result<Self, Unfit> {
+        KEPT.by(text, || Ok(Self(Arc::new(Read::of(text.clone())?))))
     }
 
     /// The query that `text`, which is GQL, is.
@@ -187,7 +182,7 @@ impl Parsed {
     ///
     /// [`Unfit`].
     pub fn gql(text: &str) -> Result<Self, Unfit> {
-        Self::of(Text::gql(text))
+        Self::of(&Text::gql(text))
     }
 
     /// The query that `text`, which is SQL, is.
@@ -197,7 +192,7 @@ impl Parsed {
     /// [`Unfit`]. What it says of a table or a column that is not there
     /// comes later, by a catalog.
     pub fn sql(text: &str) -> Result<Self, Unfit> {
-        Self::of(Text::sql(text))
+        Self::of(&Text::sql(text))
     }
 
     /// The text.
@@ -311,29 +306,36 @@ impl Parsed {
         }
     }
 
-    /// Its plan for `purpose` by the names in `catalog`, its parameters `$name` the values
-    /// of `parameters`.
-    pub(crate) fn lowered(
+    /// It, which only reads, planned by the names in `catalog` for `parameters`.
+    pub(crate) fn prepared(
         &self,
-        purpose: Purpose,
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
-    ) -> Result<Lowered, Unfit> {
-        Ok(match &self.0.body {
-            Body::Planned(gql) => lower::lower(&gql.plan, purpose, catalog, parameters)?,
-            Body::Keyed(gql) => {
-                let plan = gql.planned(catalog)?;
-                lower::lower(&plan, purpose, catalog, parameters)?
+    ) -> Result<Arc<Prepared>, Unfit> {
+        let fits = |plan: &Prepared| plan.fits(parameters);
+        if let Some(prepared) = self.0.prepared.find(catalog, fits) {
+            return Ok(prepared);
+        }
+        let answered = self.answered(Purpose::Read, catalog, parameters)?;
+        // What a statement in SQL means is for the tables to say too.
+        let Lowered {
+            known, sequences, ..
+        } = &answered.0;
+        let names = match self.0.text.language() {
+            Language::Gql if sequences.is_empty() => catalog.only_read(known),
+            Language::Gql | Language::Sql | Language::Counted => {
+                catalog.only_tables(known, sequences, self.mentioned())
             }
-            Body::Sql(sql) => {
-                let sql = sql.planned(&self.0.text, catalog)?;
-                listed(&sql, purpose, catalog, parameters)?
-            }
-        })
+        };
+        let prepared = Arc::new(Prepared::new(answered, Handed::new(names), parameters));
+        if prepared.lasts() {
+            self.0.prepared.keep(catalog, &prepared);
+        }
+        Ok(prepared)
     }
 
-    /// As [`Self::lowered`], with the columns of the answer: those of the
-    /// plan, in their order.
+    /// Its plan for `purpose` by the names in `catalog`, its parameters `$name` the values
+    /// of `parameters`, and the columns of the answer: those of the plan, in their order.
     pub(crate) fn answered(
         &self,
         purpose: Purpose,
@@ -375,7 +377,11 @@ impl Read {
             Language::Sql => Body::sql(text.as_str())?,
             Language::Counted => Body::sql(text.as_str())?.by_row(),
         };
-        Ok(Self { text, body })
+        Ok(Self {
+            text,
+            body,
+            prepared: Plans::default(),
+        })
     }
 }
 
@@ -411,10 +417,13 @@ impl Body {
 
     /// `text`, which is GQL.
     fn gql(text: &str) -> Result<Self, Unfit> {
-        let program = parser::parse(text).map_err(|error| match indexing::changes(text) {
-            Some(Ok(changes)) => Unfit::Indexing(changes),
-            Some(Err(unfit)) => unfit,
-            None => error.into(),
+        let program = parser::parse(text).map_err(|error| {
+            let changes = indexing::changes(text).map(|changes| changes.map(Unfit::Indexing));
+            let other = changes.or_else(|| {
+                let explaining = explaining::explaining(text);
+                explaining.map(|explaining| explaining.map(Unfit::Explaining))
+            });
+            other.map_or_else(|| error.into(), |unfit| unfit.unwrap_or_else(|unfit| unfit))
         })?;
         validate::validate(&program)?;
         let refuse = |what: &str| Refused::Unsupported(what.to_owned());
@@ -444,7 +453,7 @@ impl Body {
         if is_set_after_next(&block) {
             return Err(refuse("a set operation after NEXT").into());
         }
-        let granting = granting::granting(&block).transpose()?;
+        let granting = permitting::granting::granting(&block).transpose()?;
         if is_read_only && granting.is_some() {
             return Err(refuse(READ_ONLY).into());
         }
@@ -528,13 +537,6 @@ fn is_set_after_next(block: &StatementBlock) -> bool {
         .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
 }
 
-/// The moment that is `since` the Unix epoch, as a query is told of it: in
-/// UTC.
-fn time(since: Duration) -> Value {
-    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
-    Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
-}
-
 /// The plan of `sql` as [`lower::lower`] has it, which is to list what it
 /// finds, unless it reads the tables of the system.
 fn listed(
@@ -554,7 +556,12 @@ fn listed(
         Source::System => {
             let columns = sql.columns.iter().cloned();
             let columns = columns.map(ResultColumn::new).collect();
-            Err(Unfit::System(SystemQuery::new(lowered.plan, columns)))
+            let given = Given::new(parameters.clone());
+            Err(Unfit::System(SystemQuery::new(
+                lowered.plan,
+                columns,
+                given,
+            )))
         }
     }
 }

@@ -25,6 +25,7 @@ use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
 use self::by::By;
 use self::columns::Cell;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
+use self::index::fence::Fences;
 use self::index::readable::Readable;
 use self::index::{
     Building, Carriers, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
@@ -41,8 +42,10 @@ use self::table::comment::{Comments, Subject};
 use self::table::condition::Condition;
 use self::table::enumeration::Enumerated;
 use self::table::key::Key;
+use self::table::preset::Occasion;
 use self::table::reference::Reference;
-use self::table::sequence::{Owner, Separate, Sequence, Unsequenced};
+use self::table::rows::Owner;
+use self::table::sequence::{Separate, Sequence, Unsequenced};
 use self::table::view::{Instead, Virtual, Virtuals};
 use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
 
@@ -225,13 +228,18 @@ impl Catalog {
         &self.indexes
     }
 
+    /// Each of them, those that nobody asked for too.
+    pub(crate) fn every_index(&self) -> impl Iterator<Item = &Index> {
+        self.indexes.iter().map(|(_, index)| index)
+    }
+
     /// The one of this `id`, if there is one.
     pub(crate) fn index_of(&self, id: IndexId) -> Option<&Index> {
         self.indexes.get(id)
     }
 
-    /// The one of which `stretch` is, if there is one.
-    pub(crate) fn index_at(&self, stretch: &Stretch) -> Option<&Index> {
+    /// The one of which `stretch` is, if there is one, and its number.
+    pub(crate) fn index_at(&self, stretch: &Stretch) -> Option<(IndexId, &Index)> {
         self.indexes.of(stretch)
     }
 
@@ -945,7 +953,12 @@ impl Catalog {
     /// [`Undeclared::Missing`], [`Undeclared::ColumnExists`],
     /// [`Undeclared::KeyExists`], [`Undeclared::Unreferred`],
     /// [`Undeclared::Laid`] and [`Undeclared::Busy`].
-    pub fn widen(&self, rows: Rows, column: &Column, more: &More) -> Result<Self, Undeclared> {
+    pub fn widen(
+        &self,
+        rows: Rows,
+        (column, at): (&Column, &Occasion),
+        more: &More,
+    ) -> Result<Self, Undeclared> {
         if let (Storage::Inline, Rows::Edges(label)) = (column.storage(), rows)
             && let Some(layout) = self.layouts.get(label)
             && !column.lies().is_some_and(|column| layout.has(column))
@@ -954,7 +967,7 @@ impl Catalog {
         }
         let name = self.property_called(column.property());
         self.is_uncalled(rows, [column])?;
-        let tables = self.after(rows, Step::Widen(column, more, &name))?;
+        let tables = self.after(rows, Step::Widen((column, at), more, &name))?;
         Ok(self.tabled(tables, &self.indexes))
     }
 
@@ -1486,16 +1499,31 @@ impl Catalog {
         })
     }
 
-    /// What it says of `names` and of the tables they name, those that edges
-    /// go between among them, whose keys are what `src` and `dst` read; and
-    /// nothing of the others. It has all views that a statement reads which says
-    /// `sources`, and the enumerated types that these name, or that this does as it
-    /// says `types`.
+    /// This, which is what whoever sees what is `visible` has of `whole`, with the
+    /// indexes that only they have, and of what these are made.
+    pub(crate) fn fenced(self, whole: &Self, visible: &Visible) -> (Self, Fences) {
+        let (indexes, fences) = self
+            .indexes
+            .as_ref()
+            .clone()
+            .fenced(&whole.indexes, visible);
+        let indexes = Arc::new(indexes);
+        (Self { indexes, ..self }, fences)
+    }
+
+    /// What it says of `names`, of the tables they name, with those that edges
+    /// go between, whose keys are what `src` and `dst` read, and of `sequences`,
+    /// with the tables that they number. It has all views that a statement reads
+    /// which says `sources`, and the enumerated types that these name, or `types`.
     pub(crate) fn only_tables(
         &self,
         names: &BTreeSet<Name>,
+        sequences: &BTreeSet<Sequence>,
         [sources, types]: [BTreeSet<Name>; 2],
     ) -> Self {
+        let numbered = self.tables.numbered_by(sequences);
+        let of_numbered = numbered.iter().map(|rows| self.called(*rows));
+        let names: BTreeSet<_> = names.iter().cloned().chain(of_numbered).collect();
         let is_named = |rows| names.contains(&self.called(rows));
         let (ends, _) = self.tables.only(is_named).spoken();
         let is_end = |rows| matches!(rows, Rows::Nodes(label) if ends.contains(&label));
@@ -1506,14 +1534,34 @@ impl Catalog {
             .map(|label| self.called(Rows::Nodes(label)));
         let properties = properties.into_iter();
         let properties = properties.map(|property| self.property_called(property));
-        let names = names.iter().cloned().chain(labels).chain(properties);
+        let names = names.into_iter().chain(labels).chain(properties);
         let views = self.views_read(sources);
         let by_views = views.iter().flat_map(|(_, view)| view.types());
         let tables = tables.naming(by_views.chain(&types), &self.tables);
+        let tables = tables.with_sequences(sequences, &self.tables);
         Self {
             tables: Arc::new(tables),
             views: Arc::new(views),
             ..self.only(&names.collect())
+        }
+    }
+
+    /// As [`Self::only_tables`], but for what no query that only reads goes by.
+    pub(crate) fn only_read(&self, names: &BTreeSet<Name>) -> Self {
+        let only = self.only_tables(names, &BTreeSet::new(), Default::default());
+        Self {
+            tables: Arc::new(only.tables.for_reading()),
+            ..only
+        }
+    }
+
+    /// It, for queries of a graph from before its tables held: none goes by them
+    /// to look at less.
+    #[must_use]
+    pub fn unheeded(&self) -> Self {
+        Self {
+            tables: Arc::new(self.tables.unheeded()),
+            ..self.clone()
         }
     }
 
@@ -1540,7 +1588,7 @@ impl Catalog {
     /// When it has more names than a length can say, or is what someone sees
     /// of another: that is not all there is to keep.
     pub fn encode(&self) -> std::io::Result<Vec<u8>> {
-        if self.layouts.hide() || self.indexes.hide() {
+        if self.layouts.hide() || self.indexes.hide() || self.tables.hide() {
             return Err(std::io::Error::other("something in it is hidden"));
         }
         self.encode_seen()
@@ -1628,10 +1676,8 @@ mod tests {
                 let mut catalog = Catalog::default();
                 let mut known = Vec::<(Named, u16)>::new();
                 for (named, chosen) in steps {
-                    let changed = chosen.map_or_else(
-    || catalog.learn([&named]),
-    |chosen| catalog.call(chosen, &named),
-    );
+                    let changed = chosen
+                        .map_or_else(|| catalog.learn([&named]), |chosen| catalog.call(chosen, &named));
                     let before = number(&catalog, &named);
                     match changed {
                         Ok(next) => {

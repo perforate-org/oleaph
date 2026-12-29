@@ -9,6 +9,8 @@ use oleaph_pages::PageId;
 use crate::TreeError;
 use crate::node::{Branch, DEPTH, Entry, Node, descend, find, load_branch};
 use crate::space::Source;
+use crate::tally::Tally;
+use crate::value::Value;
 
 /// The entries of a [`Tree`](crate::Tree) between two bounds, in key order from
 /// [`Tree::range`](crate::Tree::range), or either way from
@@ -27,7 +29,25 @@ pub struct Range<'t> {
     entries: VecDeque<Entry>,
     /// Where to stop.
     last: Bound<Vec<u8>>,
+    passed: Passed,
     state: State,
+}
+
+/// The entries a [`Range`] does not stop at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Passed {
+    None,
+    Dead,
+}
+
+impl Passed {
+    /// Whether it stops at any of the entries of `tally`.
+    const fn stops_at(self, tally: Tally) -> bool {
+        match self {
+            Self::None => true,
+            Self::Dead => tally.live() > 0,
+        }
+    }
 }
 
 /// How far a [`Range`] got.
@@ -54,6 +74,7 @@ impl<'t> Range<'t> {
             stack: Vec::new(),
             entries: VecDeque::new(),
             last: last.map(<[u8]>::to_vec),
+            passed: Passed::None,
             state: State::Start(first.map(<[u8]>::to_vec)),
         }
     }
@@ -62,7 +83,7 @@ impl<'t> Range<'t> {
     /// its entries ahead of that.
     fn start(&mut self, first: &Bound<Vec<u8>>) -> Result<(), TreeError> {
         let (Bound::Included(key) | Bound::Excluded(key)) = first else {
-            return self.outermost(self.space.top());
+            return self.enter(self.space.top());
         };
         let mut path = Vec::new();
         let (_, entries) = descend(self.space, key, &mut path)?;
@@ -89,53 +110,87 @@ impl<'t> Range<'t> {
         Ok(())
     }
 
-    /// Goes down from `id` to a leaf, by the children the walk comes to
-    /// first.
-    fn outermost(&mut self, mut id: PageId) -> Result<(), TreeError> {
-        for _ in 0..=DEPTH {
-            match Node::load(self.space, id)? {
-                Node::Leaf(entries) => {
-                    self.entries = entries.into();
-                    return Ok(());
-                }
-                Node::Branch(branch) => {
-                    let mut cursor = Cursor::start(self.order, branch.children());
-                    let child = cursor
-                        .next(branch.children())
-                        .and_then(|index| branch.child(index))
-                        .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
-                    self.stack.push((branch, cursor));
-                    id = child;
-                }
+    /// Goes into the node on page `id`: the walk comes to its children, or
+    /// its entries, next.
+    fn enter(&mut self, id: PageId) -> Result<(), TreeError> {
+        if !(0..=DEPTH).contains(&self.stack.len()) {
+            return Err(TreeError::damaged(id)(DecodeError::Invalid));
+        }
+        match Node::load(self.space, id)? {
+            Node::Leaf(entries) => self.entries = entries.into(),
+            Node::Branch(branch) => {
+                let cursor = Cursor::start(self.order, branch.children());
+                self.stack.push((branch, cursor));
             }
         }
-        Err(TreeError::damaged(id)(DecodeError::Invalid))
+        Ok(())
     }
 
-    /// The next entry, from this leaf or the ones the walk comes to next.
+    /// The next of this leaf's entries that it stops at.
+    fn next_of_leaf(&mut self) -> Option<Entry> {
+        let Self {
+            order,
+            entries,
+            passed,
+            ..
+        } = self;
+        std::iter::from_fn(|| match order {
+            Order::Ascending => entries.pop_front(),
+            Order::Descending => entries.pop_back(),
+        })
+        .find(|entry| passed.stops_at(entry.tally()))
+    }
+
+    /// The next entry of those it comes to, from this leaf or the ones after
+    /// it. A child with none of them below it is not read.
     fn entry(&mut self) -> Result<Option<Entry>, TreeError> {
         loop {
-            let entry = match self.order {
-                Order::Ascending => self.entries.pop_front(),
-                Order::Descending => self.entries.pop_back(),
-            };
-            if entry.is_some() {
-                return Ok(entry);
+            if let Some(entry) = self.next_of_leaf() {
+                return Ok(Some(entry));
             }
             let Some((branch, cursor)) = self.stack.last_mut() else {
                 return Ok(None);
             };
             let next = cursor.next(branch.children());
-            if let Some(child) = next.and_then(|index| branch.child(index)) {
-                self.outermost(child)?;
-            } else {
-                let _done = self.stack.pop();
+            match next.and_then(|index| branch.child(index)) {
+                Some(child) if self.passed.stops_at(child.tally()) => self.enter(child.id())?,
+                Some(_) => {}
+                None => {
+                    let _done = self.stack.pop();
+                }
             }
         }
     }
 
-    /// The next key and value, if any is left before the last bound.
-    fn step(&mut self) -> Result<Option<Pair>, TreeError> {
+    /// Of the entries left, the live ones alone: those between them cost no
+    /// more to pass than a way down the tree, however many lie together.
+    pub fn live(self) -> Self {
+        Self {
+            passed: Passed::Dead,
+            ..self
+        }
+    }
+
+    /// The entries left, their values to be read as far as they are asked
+    /// for.
+    pub const fn values(self) -> Values<'t> {
+        Values(self)
+    }
+
+    /// The next key and value, if any is left before the last bound. After
+    /// an error, or the last, there is none.
+    fn step(&mut self) -> Option<Result<(Vec<u8>, Value<'t>), TreeError>> {
+        if self.state == State::Done {
+            return None;
+        }
+        let step = self.go_on().transpose();
+        if !matches!(step, Some(Ok(_))) {
+            self.state = State::Done;
+        }
+        step
+    }
+
+    fn go_on(&mut self) -> Result<Option<(Vec<u8>, Value<'t>)>, TreeError> {
         if let State::Start(first) = std::mem::replace(&mut self.state, State::Going) {
             self.start(&first)?;
         }
@@ -150,24 +205,34 @@ impl<'t> Range<'t> {
         {
             return Ok(None);
         }
-        Ok(Some((key, entry.value().load(space)?.into_owned())))
+        Ok(Some((key, Value::new(space, entry.value().open()))))
     }
 }
 
-/// A key and its value.
-type Pair = (Vec<u8>, Vec<u8>);
-
 impl Iterator for Range<'_> {
-    type Item = Result<Pair, TreeError>;
+    type Item = Result<(Vec<u8>, Vec<u8>), TreeError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.state == State::Done {
-            return None;
-        }
-        let step = self.step().transpose();
-        if !matches!(step, Some(Ok(_))) {
+        let read = self
+            .step()?
+            .and_then(|(key, value)| Ok((key, value.into_bytes()?)));
+        if read.is_err() {
             self.state = State::Done;
         }
-        step
+        Some(read)
+    }
+}
+
+/// The entries of a [`Range`], each a key and its value, of which no more
+/// is read than is asked for: see [`Range::values`].
+#[derive(Debug)]
+#[must_use = "a range reads nothing until it is iterated"]
+pub struct Values<'t>(Range<'t>);
+
+impl<'t> Iterator for Values<'t> {
+    type Item = Result<(Vec<u8>, Value<'t>), TreeError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.step()
     }
 }

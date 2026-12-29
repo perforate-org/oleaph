@@ -85,6 +85,7 @@ impl<'l, 'q> Draws<'l, 'q> {
             (Drawn::TimelyUuid, []) => Some(Drawing::Uuid(Uuids::Timely)),
             (Drawn::Random, []) => Some(Drawing::Fraction),
             (Drawn::Next, [names]) => self.sequence(names, scope)?.map(Drawing::Next),
+            (Drawn::Last, [names]) => self.named(names, scope)?.map(Drawing::Last),
             (Drawn::Set, [names, number, is_given]) => {
                 let sequence = self.sequence(names, scope)?;
                 let number = Box::new(self.terms.expr(number, scope)?);
@@ -94,6 +95,15 @@ impl<'l, 'q> Draws<'l, 'q> {
                 let number = Expr::Cast(number, long);
                 let is_given = self.terms.expr(is_given, scope)?;
                 sequence.map(|sequence| Drawing::Set(sequence, Box::new([number, is_given])))
+            }
+            (Drawn::Notify, [channel, payload]) => {
+                if self.purpose == Purpose::Read {
+                    let what = "a notice by a query that only reads";
+                    return Err(Refused::unsupported(what));
+                }
+                let mut text =
+                    |expr| Ok(Expr::Cast(Box::new(self.terms.expr(expr, scope)?), whole()));
+                Some(Drawing::Notice(Box::new([text(channel)?, text(payload)?])))
             }
             _ => return Err(Refused::unsupported("a call with these arguments")),
         })
@@ -111,6 +121,11 @@ impl<'l, 'q> Draws<'l, 'q> {
                 "a sequence in a query that only reads",
             ));
         }
+        self.named(names, scope)
+    }
+
+    /// As [`Self::sequence`], for what takes no number of it.
+    fn named(&mut self, names: &ast::Expr, scope: &mut Scope) -> Result<Option<Sequence>, Refused> {
         let names = self.terms.expr(names, scope)?;
         let Expr::Apply(Function::List, names) = &names else {
             return Err(Refused::unsupported("a sequence that nothing names"));
@@ -121,11 +136,17 @@ impl<'l, 'q> Draws<'l, 'q> {
         let texts = names.iter().map(text).collect::<Option<Vec<_>>>();
         let texts = texts.ok_or_else(|| Refused::unsupported("a sequence that each row names"))?;
         let found = self.terms.catalog().sequence_by(&texts);
-        let Some(found) = found.map_err(Refused::NoSequence)? else {
-            return Ok(None);
-        };
-        let _new = self.sequences.insert(found);
-        Ok(Some(found))
+        let found = found.map_err(Refused::NoSequence)?;
+        self.sequences.extend(found);
+        Ok(found)
+    }
+}
+
+/// The type of any text.
+const fn whole() -> ValueType {
+    ValueType::String {
+        min_length: None,
+        max_length: None,
     }
 }
 
@@ -139,12 +160,8 @@ fn is_null(expr: &Expr) -> bool {
 
 /// The text that `expr` is, when it is one that is written.
 fn text(expr: &Expr) -> Option<&str> {
-    let whole = ValueType::String {
-        min_length: None,
-        max_length: None,
-    };
     if let Expr::Cast(of, kind) = expr {
-        return (*kind == whole).then(|| text(of)).flatten();
+        return (*kind == whole()).then(|| text(of)).flatten();
     }
     if let Expr::Constant(Value::Text(text)) = expr {
         return Some(text);

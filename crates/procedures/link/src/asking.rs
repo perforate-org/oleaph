@@ -3,17 +3,13 @@
 
 use std::io;
 
-use hyper::Request;
-use hyper::body::Bytes;
-use oleaph_fetch::{Authorities, Fetcher};
+use oleaph_fetch::Authorities;
 use oleaph_jobs::PublisherId;
 use oleaph_meta::{Enrolling, Enrolment, Publishers};
 use oleaph_storage::{AppName, BucketName};
 
+use crate::service::Question;
 use crate::{Branch, Facts, NotPlain, Pipeline, Publishing, Repository, Unanswered};
-
-/// The most of a service's answer that is read, in bytes.
-const MOST: usize = 1 << 20;
 
 /// What builds an app, unless told.
 const BUILD: &str = "npm ci && npm run build";
@@ -157,21 +153,11 @@ async fn facts(
     authorities: Authorities,
     token: Option<String>,
 ) -> Result<Facts, Unlinked> {
-    let url = repository.question();
-    let asking = move || {
-        let fetcher = Fetcher::trusting("oleaph-link", authorities)?.reading(MOST);
-        fetcher.ask(|| {
-            let mut request = Request::get(&url)
-                .header("accept", "application/json")
-                .header("user-agent", "oleaph");
-            if let Some(token) = &token {
-                request = request.header("authorization", format!("Bearer {token}"));
-            }
-            request.body(Bytes::new()).map_err(io::Error::other)
-        })
-    };
-    let asked = tokio::task::spawn_blocking(asking).await;
-    let asked = asked.map_err(io::Error::other).and_then(|answer| answer);
+    let mut question = Question::get(repository.question());
+    if let Some(token) = token {
+        question = question.by(token);
+    }
+    let asked = question.asked(authorities).await;
     let answer = asked.map_err(|error| Unlinked::Unasked(repository.clone(), error))?;
     let told = repository.told(answer.status().as_u16(), answer.body());
     told.map_err(|why| Unlinked::Unanswered(repository.clone(), why))
