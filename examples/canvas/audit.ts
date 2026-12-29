@@ -39,6 +39,8 @@ export class Audit {
   #longest = 0;
   #confirmed = 0;
   #unanswered = 0;
+  /** Why strokes were not confirmed, and how many for each reason, since this was last asked. */
+  #reasons = new Map<string, number>();
   readonly #lost = new Set<string>();
   readonly #lies: Record<number, number> = {};
 
@@ -61,9 +63,17 @@ export class Audit {
     this.#early.delete(stroke);
   }
 
-  /** Notes that a stroke was not confirmed: whether it is in the picture is not known. */
-  unanswered(): void {
+  /** Notes that a stroke was not confirmed, and why: whether it is in the picture is not known. */
+  unanswered(why: string): void {
     this.#unanswered += 1;
+    this.#reasons.set(why, (this.#reasons.get(why) ?? 0) + 1);
+  }
+
+  /** Why strokes were not confirmed since this was last asked, each with how many. */
+  reasons(): string {
+    const reasons = [...this.#reasons].map(([why, count]) => `${count} for "${why}"`).join(", ");
+    this.#reasons = new Map();
+    return reasons;
   }
 
   /** The longest that a stroke took to be confirmed since this was last asked, in milliseconds. */
