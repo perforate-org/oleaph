@@ -233,8 +233,8 @@ impl Cluster {
             self.carry(id, settled);
         }
         if self.memory == Memory::Lean {
-            let replica = self.replicas.get_mut(&id).unwrap();
-            replica.core.shed(replica.applied);
+            let lean = self.replicas.get_mut(&id).unwrap();
+            lean.core.shed(lean.applied);
         }
         self.check_leaders();
         self.check_return(id);
