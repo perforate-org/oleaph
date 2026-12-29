@@ -625,15 +625,16 @@ impl Astray {
 ///
 /// Once the replica stopped.
 async fn reached<H: Host>(replica: &Replica<H>, at: Version) -> oleaph_consensus::Result<()> {
-    loop {
-        // The wait begins before the look, so that it misses no move.
+    let newest = || replica.read(|state| KvStateOn::version(state.kv()));
+    // Most ask of what it applied, which takes no look at the consensus.
+    while newest().await? < at {
+        // The wait begins before another look, so that it misses no move.
         let moved = replica.moves();
-        let newest = replica.read(|state| KvStateOn::version(state.kv())).await?;
-        if newest >= at {
-            return Ok(());
+        if newest().await? < at {
+            moved.await?;
         }
-        moved.await?;
     }
+    Ok(())
 }
 
 /// How long at most a member keeps the caller of `call` waiting for its
