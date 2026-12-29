@@ -4,12 +4,13 @@ use oleaph_gql::{Untold, Value};
 
 use super::named::Asked;
 use super::{integer, object};
+use crate::home::Home;
 use crate::object::Oid;
-use crate::roles::Roles;
+use crate::schema::Schema;
 use crate::schema::column::Column;
 use crate::schema::privilege::{Part, Privilege};
 use crate::schema::relation::{Relation, Shape};
-use crate::schema::{Home, Schema};
+use crate::schema::roles::Roles;
 
 /// Whether someone may do something, as `arguments` say: who, unless it is
 /// whoever asks, with what, with which of its columns if with one, and

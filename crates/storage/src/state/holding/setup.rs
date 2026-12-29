@@ -84,7 +84,7 @@ pub(super) fn begun_by<'install>(
 ) -> Option<&'install AppName> {
     let app = if let Install::App { app, .. } = install {
         app
-    } else if let Install::Versions { app, editions } = install
+    } else if let Install::Setup { app, editions, .. } = install
         && matches!(editions.start(), Start::Starting(_))
     {
         app

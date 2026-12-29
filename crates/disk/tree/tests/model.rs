@@ -9,7 +9,7 @@ use std::path::Path;
 
 use oleaph_codec::Order;
 use oleaph_pages::Pages;
-use oleaph_tree::{Removed, Stored, Tally, Tree, TreeError};
+use oleaph_tree::{Change, Removed, Stored, Tally, Tree, TreeError, Value};
 use proptest::prelude::*;
 
 /// Lengths that stay in a node, and ones that spill to overflow pages.
@@ -20,6 +20,12 @@ enum Op {
     Insert {
         key: Vec<u8>,
         value: Vec<u8>,
+    },
+    /// Puts bytes in place of the first of a key's value.
+    Front {
+        key: Vec<u8>,
+        first: usize,
+        put: Vec<u8>,
     },
     Remove {
         key: Vec<u8>,
@@ -70,6 +76,8 @@ fn bound() -> impl Strategy<Value = Bound<Vec<u8>>> {
 fn ops() -> impl Strategy<Value = Vec<Op>> {
     let op = prop_oneof![
         10 => (key(), value()).prop_map(|(key, value)| Op::Insert { key, value }),
+        10 => (key(), 0..9000_usize, value())
+            .prop_map(|(key, first, put)| Op::Front { key, first, put }),
         5 => key().prop_map(|key| Op::Remove { key }),
         2 => (bound(), bound()).prop_map(|(from, to)| Op::Range { from, to }),
         1 => Just(Op::Reopen),
@@ -129,6 +137,36 @@ fn reaches_as_the_map(
     Ok(())
 }
 
+/// `was` with `put` in place of its first `first` bytes.
+fn fronted(was: Option<&[u8]>, first: usize, put: &[u8]) -> Vec<u8> {
+    let rest = was.and_then(|was| was.get(first..)).unwrap_or_default();
+    [put, rest].concat()
+}
+
+/// Has `tree` put bytes in place of the first of `key`'s value, which is
+/// `was`, once it has read those.
+fn put_front(
+    tree: &mut Tree,
+    key: &[u8],
+    was: Option<&[u8]>,
+    (first, put): (usize, Vec<u8>),
+) -> Stored {
+    let change = |value: Option<&mut Value<'_>>| {
+        assert_eq!(value.is_some(), was.is_some(), "whether it has one");
+        if let (Some(value), Some(was)) = (value, was) {
+            assert_eq!(value.len(), was.len(), "its length");
+            assert_eq!(value.is_empty(), was.is_empty(), "whether it is empty");
+            assert_eq!(
+                value.front(first)?,
+                was.get(..first).unwrap_or(was),
+                "its front"
+            );
+        }
+        Ok::<_, TreeError>(Change::front(first, put))
+    };
+    tree.update(key, change).unwrap()
+}
+
 fn as_ref(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
     bound.as_ref().map(Vec::as_slice)
 }
@@ -157,6 +195,13 @@ proptest! {
                         Stored::Added
                     };
                     prop_assert_eq!(stored, want);
+                }
+                Op::Front { key, first, put } => {
+                    let was = model.get(&key).cloned();
+                    let want = fronted(was.as_deref(), first, &put);
+                    let stored = put_front(&mut tree, &key, was.as_deref(), (first, put));
+                    prop_assert_eq!(stored == Stored::Replaced, was.is_some());
+                    let _old = model.insert(key, want);
                 }
                 Op::Remove { key } => {
                     let removed = tree.remove(&key).unwrap();
@@ -216,6 +261,12 @@ proptest! {
             prop_assert_eq!(tree.get(key).unwrap(), Some(value.clone()));
         }
         prop_assert_eq!(tree.get(b"\xff\xff").unwrap(), None);
+        let opened: Result<BTreeMap<_, _>, _> = tree
+            .range(Bound::Unbounded, Bound::Unbounded)
+            .values()
+            .map(|entry| entry.and_then(|(key, value)| Ok((key, value.into_bytes()?))))
+            .collect();
+        prop_assert_eq!(&opened.unwrap(), &model, "each value opened by itself");
         reaches_as_the_map(&model, |weight, target| tree.reaching(weight, target))?;
     }
 }
@@ -243,6 +294,27 @@ fn removed_pages_are_used_again() {
         }
         assert!(tree.is_empty(), "emptied");
     }
+}
+
+/// However many fronts are put in place of each other, a value takes a page
+/// more than it fills at most, and all of them come back when it goes.
+#[test]
+fn fronts_leave_no_pages_half_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    let mut len = 0;
+    for put in (0..200).map(|n| 600 + n * 37 % 3000) {
+        // Four bytes go for each front, as a count kept there would.
+        let front = |_: Option<&mut Value<'_>>| Ok::<_, TreeError>(Change::front(4, vec![6; put]));
+        let _stored = tree.update(b"long", front).unwrap();
+        len = usize::max(len, 4) - 4 + put;
+        assert_eq!(tree.value(b"long").unwrap().unwrap().len(), len);
+    }
+    assert_eq!(tree.get(b"long").unwrap(), Some(vec![6; len]));
+    let pages = tree.into_pages().unwrap();
+    // The head, the leaf and the pages it let go of on the way.
+    let most = u64::try_from(len.div_ceil(OVERFLOW)).unwrap() + 6;
+    assert!(pages.end() <= most, "{} pages, {most} at most", pages.end());
 }
 
 /// Bytes a key or value keeps in its node, and bytes an overflow page
@@ -451,6 +523,12 @@ proptest! {
                 Op::Insert { key, value } => {
                     let _stored = tree.insert(&key, &value).unwrap();
                     let _old = model.insert(key, value);
+                }
+                Op::Front { key, first, put } => {
+                    let was = model.get(&key).cloned();
+                    let want = fronted(was.as_deref(), first, &put);
+                    let _stored = put_front(&mut tree, &key, was.as_deref(), (first, put));
+                    let _old = model.insert(key, want);
                 }
                 Op::Remove { key } => {
                     let _removed = tree.remove(&key).unwrap();

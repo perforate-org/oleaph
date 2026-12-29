@@ -70,8 +70,9 @@ fn registry(
     // No spaces, mixes, durabilities, signers, apps, guarded
     // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
     // spaces, grants
-    // spending, stand-ins, configs, setups that failed, or changes of data.
-    out.extend_from_slice(&[0; 76]);
+    // spending, stand-ins, revisions, configs, setups that failed, or changes
+    // of data.
+    out.extend_from_slice(&[0; 80]);
     out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
     for gateway in by_node.values() {
         gateway.encode(&mut out);

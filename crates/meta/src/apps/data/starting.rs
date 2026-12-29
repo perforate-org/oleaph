@@ -24,7 +24,7 @@ use crate::apps::beginning;
 
 use super::{self as data, Unreadable};
 use crate::Result;
-use crate::apps::{app_key, editions, named_key, spelled, versions};
+use crate::apps::{editions, keep, named_key, spelled};
 
 /// The prefix of the key of every space's count of first installs.
 const STARTS: &[u8] = b"starts/";
@@ -188,7 +188,7 @@ pub(in crate::apps) fn begin(
 ///
 /// # Errors
 ///
-/// When the versions of the app do not read.
+/// When the versions of the app, or the count of the changes, do not read.
 pub(crate) fn settle(txn: &mut impl Transaction, started: &Started) -> Result<bool> {
     let (space, app) = (started.space, &started.app);
     let Some(kept) = editions(txn, space, app)? else {
@@ -200,10 +200,11 @@ pub(crate) fn settle(txn: &mut impl Transaction, started: &Started) -> Result<bo
     match &started.came {
         Came::Up => {
             data::began(txn, (space, app), &kept)?;
-            txn.put(app_key(space, app), versions(&kept.at(Start::Running)));
+            let running = kept.clone().at(Start::Running);
+            keep(txn, (space, app), Some(&kept), Some(&running))?;
         }
         Came::Failed(reason) => {
-            txn.delete(app_key(space, app));
+            keep(txn, (space, app), Some(&kept), None)?;
             txn.put(failed_key(space, app), reason.as_bytes());
         }
     }
@@ -281,7 +282,7 @@ pub(crate) mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::Transaction as _;
     use oleaph_shard::SpaceId;
-    use oleaph_storage::{AppName, Config, Install, KvState, Manifest, Start};
+    use oleaph_storage::{AppName, Config, Install, KvState, Manifest, Start, Sure as _};
     use proptest::prelude::*;
 
     use super::{Came, Progress, Started, progress, settle};
@@ -293,7 +294,7 @@ pub(crate) mod tests {
     use crate::nodes::placement::Reported;
     use crate::registry::{Registry, space_key};
     use crate::space::{Assurance, Space, SpaceName};
-    use crate::started;
+    use crate::{is_any_left, started};
 
     /// Has `meta` hear that the shop of `space`, which was installed once, is set
     /// up.
@@ -342,6 +343,24 @@ pub(crate) mod tests {
         assert!(!hears(&mut kv, 1, Came::Failed("late".into())));
         recording(&mut kv, GAMES, &version(b"two"));
         assert_eq!(start(&kv), Some(Start::Running), "the next needs none");
+    }
+
+    #[test]
+    fn what_came_of_an_install_is_a_change_of_the_versions() {
+        let mut kv = KvState::default();
+        let changes = |state: &KvState| read(state).revision(GAMES).get();
+        recording(&mut kv, GAMES, &version(b"one"));
+        assert_eq!(changes(&kv), 1);
+        assert!(hears(&mut kv, 1, Came::Failed("no currency".into())));
+        assert_eq!(changes(&kv), 2, "the app is gone");
+        assert!(is_any_left(&kv).sure(), "and its body is to go");
+        recording(&mut kv, GAMES, &version(b"one"));
+        assert!(!is_any_left(&kv).sure(), "it is needed again");
+        assert!(hears(&mut kv, 2, Came::Up));
+        assert_eq!(changes(&kv), 4, "it takes calls");
+        assert!(!is_any_left(&kv).sure());
+        assert!(!hears(&mut kv, 2, Came::Up));
+        assert_eq!(changes(&kv), 4, "no news");
     }
 
     #[test]

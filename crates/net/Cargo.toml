@@ -23,8 +23,10 @@ oleaph-codec.workspace = true
 oleaph-meta.workspace = true
 oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
+oleaph-doors.workspace = true
 oleaph-raft.workspace = true
 oleaph-shard.workspace = true
+oleaph-shares.workspace = true
 oleaph-storage.workspace = true
 openraft-rt-tokio.workspace = true
 parking_lot.workspace = true
@@ -47,7 +49,7 @@ oleaph-wal.workspace = true
 oleaph-web.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [[bench]]
 name = "durability"

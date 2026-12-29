@@ -3,13 +3,13 @@
 use oleaph_cohort::{Cohort, Person};
 use oleaph_crypto::Principal;
 
-use super::apps::{in_shop, install, of_shop, prepare, shop, version};
+use super::apps::{in_shop, install, listing, of_shop, prepare, shop, version};
 use super::{apply, called, interpreting};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::body::Digest;
 use crate::command::call::Call;
-use crate::command::install::{Candidate, Install};
+use crate::command::install::Candidate;
 use crate::command::outcall::caller::Caller;
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Outcall, OutcallId, Outcalled, Recipient, Sent};
@@ -30,10 +30,7 @@ fn widen(state: &mut KvState, version: u64, bodies: (&str, &str), share: &str) {
         digest,
         Cohort::new(1, share.parse().unwrap())
     )));
-    let versions = Install::Versions {
-        app: shop(),
-        editions,
-    };
+    let versions = listing(1, editions);
     assert_eq!(
         install(state, version, versions),
         Outcome::Committed(Version::new(version))

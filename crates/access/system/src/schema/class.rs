@@ -1,6 +1,7 @@
 //! How indexes sort values, which `PostgreSQL` calls a class of operators.
 
 use crate::cell::Cell as _;
+use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::scalar::Scalar;
@@ -77,7 +78,7 @@ pub(crate) fn rows(owner: Oid) -> Sheet {
             ("oid", class.id.cell()),
             ("opcmethod", super::Method::Btree.oid().cell()),
             ("opcname", class.name.cell()),
-            ("opcnamespace", super::Home::System.oid().cell()),
+            ("opcnamespace", Home::System.oid().cell()),
             ("opcowner", owner.cell()),
             ("opcfamily", class.of.0.cell()),
             ("opcintype", class.of.1.cell()),

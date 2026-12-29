@@ -3,7 +3,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,6 +18,7 @@ mod settle;
 pub use self::local::Local;
 use futures_util::future::join_all;
 use oleaph_client::{Error, Ranking, Watched};
+use oleaph_doors::listening::Relay;
 use oleaph_storage::{
     Abort, Answer as Said, Deadline, End, Failure, Lifetime, Script, Span, group,
 };
@@ -72,13 +72,6 @@ pub struct Server {
     hub: Hub,
     scripts: eval::Scripts,
     relay: Option<Arc<dyn Relay>>,
-}
-
-/// Where a server hands on what its clients publish, beyond them: to the
-/// other servers of a cluster, which hand it to their own listeners.
-pub trait Relay: Send + Sync + fmt::Debug {
-    /// Hands on `message`, published on `channel` here.
-    fn relay(&self, channel: &[u8], message: &[u8]);
 }
 
 impl Server {

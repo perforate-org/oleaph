@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_cohort::{Cohort, Failing, Share};
 
+use super::apps::listing;
 use super::{apply, interpreting};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
@@ -243,10 +244,7 @@ fn replacing(body: &str, next: &str, share: &str) -> KvState {
     let mut editions = editions.clone();
     let cohort = Cohort::new(3, share.parse().unwrap());
     assert!(editions.begin(Candidate::new(digest, cohort)));
-    let versions = Install::Versions {
-        app: shop(),
-        editions,
-    };
+    let versions = listing(1, editions);
     let _done = state
         .apply(Version::new(2), Command::Install(versions))
         .unwrap_or_else(|never| match never {});
