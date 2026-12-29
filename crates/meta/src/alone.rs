@@ -32,6 +32,11 @@ impl Alone {
         let _applied = state.apply(Version::new(1), Command::Kv(held)).sure();
         Self::new(state)
     }
+
+    /// What the replica holds.
+    pub(crate) fn held(&self) -> KvState {
+        self.0.lock().kv().clone()
+    }
 }
 
 /// A transaction on [`Alone`]: it reads the state as it began, with its own

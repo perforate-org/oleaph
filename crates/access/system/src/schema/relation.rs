@@ -2,12 +2,13 @@
 
 use oleaph_gql::Value;
 
+use super::Method;
 use super::column::Column;
 use super::index::Index;
 use super::sequence::Sequence;
 use super::view::View;
-use super::{Home, Method};
 use crate::cell::{Cell as _, NO, YES};
+use crate::home::Home;
 use crate::object::Oid;
 
 /// A table, or something of the kind.
@@ -108,7 +109,7 @@ impl Relation {
             Shape::Table(..) if self.home == Home::Public => ('r', Method::Heap.oid(), 'd'),
             Shape::Table(..) => ('r', Method::Heap.oid(), 'n'),
             Shape::View(_) => ('v', Oid::NONE, 'n'),
-            Shape::Index(_) => ('i', Method::Btree.oid(), 'n'),
+            Shape::Index(index) => ('i', index.method().oid(), 'n'),
             Shape::Sequence(_) => ('S', Oid::NONE, 'n'),
         };
         let row = match self.shape {

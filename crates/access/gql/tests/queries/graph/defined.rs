@@ -1,15 +1,23 @@
 //! Tables of a graph held in memory, one step after another as whoever
 //! keeps a graph on shards takes them.
 
+use std::time::Duration;
+
 use oleaph_gql::{
-    Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
-    IndexChange, IndexId, Key, Labeled, Mark, More, Name, Otherwise, Parsed, Part, Phase,
+    Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents, Finds,
+    IndexChange, IndexId, Key, Labeled, Mark, More, Name, Occasion, Otherwise, Parsed, Part, Phase,
     Reference, Relabelling, Rows, Sharing, Table, TableChange, Text, Undeclared, Unfit, Unindexed,
-    Wanted, adapt, ends_from, fill, fill_edges, numbered_edges,
+    Value, Wanted, adapt, ends_from, fill, fill_edges, numbered_edges,
 };
 
 use super::edited::{changed, learn, now};
 use super::{Failed, Held};
+
+/// When a table is changed, and by whom.
+pub(super) fn occasion() -> Occasion {
+    let by = Value::Text("ann".to_owned());
+    Occasion::new(Duration::from_secs(1_767_225_600), Some(&by))
+}
 
 /// Declares, changes or drops the table that the SQL `text` says. When it
 /// comes to nothing, the graph is as it was, and only the names are learnt.
@@ -98,17 +106,18 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             name,
             of,
             by,
-            sharing,
+            beside,
+            finds,
             otherwise,
         }) => {
-            let of = numbered(&held.catalog, of, by);
-            (index(held, name, (of.0, &of.1), *sharing), *otherwise)
+            let of = numbered(&held.catalog, of, (by, beside));
+            (index(held, name, (of.0, &of.1), *finds), *otherwise)
         }
         TableChange::Index(IndexChange::Drop {
             name,
-            sharing,
+            finds,
             otherwise,
-        }) => (drop_index(held, name, *sharing), *otherwise),
+        }) => (drop_index(held, name, *finds), *otherwise),
         TableChange::Count(name, separate, otherwise) => (
             turn(held, |catalog| catalog.count(name, separate)),
             *otherwise,
@@ -179,9 +188,17 @@ fn relabel(held: &mut Held, change: &Relabelling) -> Result<(), Failed> {
 }
 
 /// What an index is to be of, by the numbers of `catalog`.
-pub(super) fn numbered(catalog: &Catalog, of: &Labeled, by: &[Wanted]) -> (Carriers, By) {
+pub(super) fn numbered(
+    catalog: &Catalog,
+    of: &Labeled,
+    (by, beside): (&[Wanted], &[Name]),
+) -> (Carriers, By) {
     let by = by.iter().map(|one| one.sorted(catalog).unwrap());
-    (of.carriers(catalog).unwrap(), By::new(by).unwrap())
+    let beside = beside.iter().map(|one| catalog.property(one).unwrap());
+    (
+        of.carriers(catalog).unwrap(),
+        By::new(by).unwrap().keeping(beside).unwrap(),
+    )
 }
 
 /// Has the catalog of `held` be the `next` one.
@@ -199,7 +216,7 @@ fn make(held: &mut Held, rows: Rows, table: &Table) -> Result<(), Failed> {
 }
 
 fn widen(held: &mut Held, rows: Rows, (column, more): (&Column, &More)) -> Result<(), Failed> {
-    held.catalog = held.catalog.widen(rows, column, more)?;
+    held.catalog = held.catalog.widen(rows, (column, &occasion()), more)?;
     settle(held, rows, &more.keys)
 }
 
@@ -248,8 +265,8 @@ fn unbind(held: &mut Held, rows: Rows, name: &Name) -> Result<(), Failed> {
     serve(held)
 }
 
-fn drop_index(held: &mut Held, name: &Name, sharing: Option<Sharing>) -> Result<(), Failed> {
-    let id = held.catalog.index_called(name, sharing);
+fn drop_index(held: &mut Held, name: &Name, finds: Option<Finds>) -> Result<(), Failed> {
+    let id = held.catalog.index_called(name, finds);
     let id = id.ok_or_else(|| Unindexed::Unknown(name.clone()))?;
     held.catalog.is_free(id)?;
     held.catalog = held.catalog.release(id)?;
@@ -301,9 +318,9 @@ fn index(
     held: &mut Held,
     name: &Name,
     (of, by): (Carriers, &By),
-    sharing: Sharing,
+    finds: impl Into<Finds>,
 ) -> Result<(), Failed> {
-    let (catalog, id) = held.catalog.index(name, (of, by.clone()), sharing)?;
+    let (catalog, id) = held.catalog.index(name, (of, by.clone()), finds)?;
     build(held, of, (&catalog, id))
 }
 

@@ -76,7 +76,10 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 
 ## Time
 
-- `now()` and `current_date` answer the time the transaction began, and can be a `DEFAULT`.
+- `now()` and `current_date` answer the time the transaction began, and can be a `DEFAULT`, of a
+  column that is added to rows as well.
+- `CURRENT_USER` can be a `DEFAULT` too. What the other clients write has NULL there, as they do not
+  say who asks.
 - `SET TimeZone = 'Asia/Tokyo'` changes how a connection shows and reads `timestamptz`. What is
   stored stays in UTC. A `CHECK`, and a time written as text in a `DEFAULT`, are always read in
   UTC.
@@ -112,8 +115,38 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - `src` and `dst` of an edge table are given as the primary keys of the rows at the ends.
 - Files on the server are not read or written.
 
+## pg_dump
+
+- `pg_dump` writes a database out, and `psql -f` brings the file back, into Oleaph DB or into
+  PostgreSQL. What `pg_dump` of PostgreSQL wrote can be brought here if its tables use nothing that
+  is missing. `-t`, `-T`, `--schema-only`, `--data-only`, `--inserts` and `--clean` work; `-Fd -j`
+  and `pg_dumpall` do not.
+- An edge table is written as a table with the columns `src` and `dst` and two foreign keys, which
+  is what it becomes where the file is read. To keep the edges, declare the tables first and bring
+  a file that `--data-only` wrote.
+- Everyone's tables belong to whoever asks, so `ALTER … OWNER TO` takes that name alone. Write
+  with `--no-owner` to read the file as someone else.
+
+## Cursors
+
+`DECLARE`, `FETCH`, `MOVE` and `CLOSE` work, with `SCROLL` and `WITH HOLD`, and so do the named
+cursors of psycopg. All rows are read when the cursor is declared. `BINARY` ones are refused.
+
+## LISTEN and NOTIFY
+
+- `LISTEN`, `UNLISTEN`, `NOTIFY` and `pg_notify()` work across nodes: whoever listens at one hears
+  what is said at another. A notice is sent once its transaction is committed, and those of a
+  transaction that goes back, or back to a savepoint, never are.
+- A notice is told at most once and kept nowhere. PostgreSQL loses none while a client is connected;
+  here one is lost when the connection between two nodes breaks, or when 4,096 wait for a node. Use
+  it to wake whoever then reads a table, and have them look there now and then by themselves.
+- What one connection says is heard in the order in which it was committed. What two say at the same
+  time may be heard in either order.
+- Every node of the cluster is sent every notice, whether or not anyone listens there.
+- A client that leaves 32 MiB of notices unread is disconnected.
+- Only those can listen or notify to whom the whole space is open: nobody who was granted a part of
+  it, and nobody in a space of kind `bft`, where what a single node says is not to be believed.
+
 ## Not supported yet
 
-`LISTEN`, `DECLARE CURSOR`, triggers and functions of your own, among others that [What works in
-SQL](support/sql.md) lists. (`UNLISTEN` and `CLOSE ALL`, which connection pools send, are
-accepted and do nothing.)
+Triggers and functions of your own, among others that [What works in SQL](support/sql.md) lists.

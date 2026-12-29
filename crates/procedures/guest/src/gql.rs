@@ -526,6 +526,11 @@ impl Graph for Beside {
         })
     }
 
+    /// The host tells none without giving one.
+    async fn reached(&self, _sequence: Sequence) -> Result<Option<i64>, Refusal> {
+        Err(Refusal::Declined)
+    }
+
     async fn resume(
         &self,
         sequence: Sequence,

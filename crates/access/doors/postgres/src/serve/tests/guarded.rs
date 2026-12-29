@@ -222,6 +222,18 @@ fn a_reader_changes_nothing() {
 }
 
 #[test]
+fn a_reader_neither_listens_nor_tells_but_may_leave() {
+    over(124, async |server| {
+        let mut reader = let_in(server, 2).await;
+        for sql in ["LISTEN a", "NOTIFY a, 'x'"] {
+            assert_eq!(reader.sql(sql).await, "error 42501, idle", "{sql}");
+        }
+        assert_eq!(reader.sql("UNLISTEN a").await, "UNLISTEN, idle");
+        assert_eq!(reader.sql("UNLISTEN *").await, "UNLISTEN, idle");
+    });
+}
+
+#[test]
 fn someone_changes_the_rows_that_are_their_own() {
     over(40, async |server| {
         let mut writer = let_in(server, 1).await;
