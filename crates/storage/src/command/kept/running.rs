@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Format, Formats};
+use oleaph_logs::{Entry, Lines, Outcome};
 
 use crate::across::Deadline;
 use crate::command::body::{Access, Card, Digest, Release};
@@ -27,6 +28,10 @@ use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{Spans, Window};
+
+pub(crate) mod log;
+
+use self::log::{Logged, Logging};
 
 /// The body of a script or component a call runs, with its digest, and
 /// what it may use as it runs.
@@ -219,7 +224,7 @@ impl Kept {
         &self,
         asked: journal::Asked<'_>,
         took: Duration,
-        answered: (&mut Result<Response, Vec<u8>>, &str),
+        answered: (&mut Result<Response, Vec<u8>>, &Lines),
     ) {
         if let Some(noting) = &self.noting {
             noting.note(asked, took, answered);
@@ -344,27 +349,6 @@ impl Kept {
         self.run_beside(call, now, (holding, &mut Graphless))
     }
 
-    /// What the app's HTTP handler, `running` in `language`, answers the
-    /// request it is called with `now`, or why it does not. The journal that
-    /// this has of the app notes it, as the version `digest`'s.
-    fn visited(
-        &self,
-        (language, running): (&'static dyn Interpret, Body<'_>),
-        (now, digest): (Deadline, Digest),
-        call: &Call,
-        session: &mut Calling<'_, '_>,
-    ) -> Result<Response, Vec<u8>> {
-        let sent = call.args().first();
-        let incoming = sent.and_then(|bytes| Incoming::try_from(bytes.as_slice()).ok());
-        let incoming = incoming.ok_or_else(|| b"ERR the call holds no HTTP request".to_vec())?;
-        let target = incoming.target().to_owned();
-        let began = Instant::now();
-        let mut visited = language.visit(running, call, incoming, session);
-        let asked = journal::Asked::new(&target, digest, now);
-        self.note(asked, began.elapsed(), (&mut visited, session.printed()));
-        visited
-    }
-
     /// Runs `call` as [`Kept::run`] does, with `graph` beside its keys, as
     /// far as this says that it may reach it. What it changes there is for the
     /// caller to keep, or not: a call that failed or stopped changes nothing.
@@ -412,20 +396,17 @@ impl Kept {
         let mut declared = Declared::new(call, here.clone(), holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = self.open(Session::new(now, keys), graph, call.access());
+        let logging = call.app_name().and_then(|_app| Logging::begun(digest, now));
         let running = self.body_of(digest, &script);
-        let (interpreted, effect) = if call.is_web() {
-            let visited = self.visited((language, running), (now, digest), call, &mut session);
-            replied(visited.map(|response| given_by(response, digest)))
-        } else if let Some(duty) = call.duty() {
-            let done = language.own(duty, running, call, &mut session);
-            let none = || Interpreted::Replied(Vec::new());
-            (done.unwrap_or_else(none), Effect::Applied)
-        } else {
-            let interpreted = language.interpret(running, call, &mut session);
-            (interpreted, Effect::Applied)
-        };
+        let came = Came::of(call, (language, running), &mut session);
         let burned = session.burned();
-        let (batch, mut asked, mut by_graph, stopped) = session.into_parts();
+        let (batch, mut asked, mut by_graph, stopped, printed) = session.into_parts();
+        let (outcome, (interpreted, effect)) = came.noted(self, (digest, now), &printed);
+        let logged = logging.map(|logging| {
+            let (trigger, wanted) = call.asked();
+            let left = (outcome, printed, burned);
+            logging.ended((trigger, &wanted), left, || call.request(now))
+        });
         let (failed, strayed, mut read) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -464,6 +445,7 @@ impl Kept {
             asked,
             burned,
             read,
+            logged: logged.unwrap_or_default(),
         }))
     }
 }
@@ -480,9 +462,19 @@ pub struct Ran {
     /// What it read of the keys that lie beside the graph, and all that a call
     /// which the shard has an app make read.
     read: ReadSet,
+    /// What is to be logged of it.
+    logged: Logged,
 }
 
 impl Ran {
+    /// What is to be logged of the call, with [`log`](crate::log), by whoever
+    /// takes what it came to: nothing when it is no app's, or there is
+    /// nothing to learn from it.
+    #[must_use]
+    pub fn logged(&self) -> Option<&Entry> {
+        self.logged.entry()
+    }
+
     /// The fuel the interpreter burned running it.
     #[must_use]
     pub const fn burned(&self) -> u64 {
@@ -886,19 +878,77 @@ impl Effect {
     }
 }
 
+/// What a call came to, as its interpreter ran it.
+enum Came {
+    /// A script, a function or a procedure ran, or nothing could.
+    Ran(Interpreted),
+    /// The app's HTTP handler was asked for the target, took so long and
+    /// answered, or gave the reason why it did not.
+    Visited(String, Duration, Result<Response, Vec<u8>>),
+}
+
+impl Came {
+    /// Has `language` run `call` in `running` on `session`.
+    fn of(
+        call: &Call,
+        (language, running): (&'static dyn Interpret, Body<'_>),
+        session: &mut Calling<'_, '_>,
+    ) -> Self {
+        if let Some(duty) = call.duty() {
+            let done = language.own(duty, running, call, session);
+            return Self::Ran(done.unwrap_or_else(|| Interpreted::Replied(Vec::new())));
+        }
+        if !call.is_web() {
+            return Self::Ran(language.interpret(running, call, session));
+        }
+        let Some(incoming) = call.incoming() else {
+            let reason = b"ERR the call holds no HTTP request".to_vec();
+            return Self::Ran(Interpreted::Failed(reason));
+        };
+        let target = incoming.target().to_owned();
+        let began = Instant::now();
+        let visited = language.visit(running, call, incoming, session);
+        Self::Visited(target, began.elapsed(), visited)
+    }
+
+    /// What it is logged as, and what is replied. An answer to an HTTP
+    /// request, as the version `digest` gave it at `now` having `printed`, is
+    /// noted in the journal that `kept` has of the app.
+    fn noted(
+        self,
+        kept: &Kept,
+        (digest, now): (Digest, Deadline),
+        printed: &Lines,
+    ) -> (Outcome, (Interpreted, Effect)) {
+        let (target, took, mut visited) = match self {
+            Self::Ran(interpreted) => {
+                return (log::done(&interpreted), (interpreted, Effect::Applied));
+            }
+            Self::Visited(target, took, visited) => (target, took, visited),
+        };
+        let asked = journal::Asked::new(&target, digest, now);
+        kept.note(asked, took, (&mut visited, printed));
+        replied(visited.map(|response| given_by(response, digest)))
+    }
+}
+
 /// What a call of an HTTP handler replies, as the handler `visited`:
 /// the response it gave, as `Response::try_from` reads it, or why it
-/// gave none; and what becomes of what it did.
-fn replied(visited: Result<Response, Vec<u8>>) -> (Interpreted, Effect) {
+/// gave none; and what becomes of what it did. Before that, what it is
+/// logged as.
+fn replied(visited: Result<Response, Vec<u8>>) -> (Outcome, (Interpreted, Effect)) {
     let (status, headers, body) = match visited {
         Ok(response) => response.into_parts(),
-        Err(reason) => return (Interpreted::Failed(reason), Effect::Dropped),
+        Err(reason) => {
+            let reply = Interpreted::Failed(reason);
+            return (log::done(&reply), (reply, Effect::Dropped));
+        }
     };
     let reply = Vec::try_from(&Response::new(status, headers, body)).map_or_else(
         |_| Interpreted::Failed(b"ERR the handler's response is too large".to_vec()),
         Interpreted::Replied,
     );
-    (reply, Effect::of(status))
+    (Outcome::Answered(status), (reply, Effect::of(status)))
 }
 
 /// The keys a call may touch, of a holding: a read of any other fails
