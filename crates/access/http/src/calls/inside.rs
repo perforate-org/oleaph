@@ -12,7 +12,7 @@ use hyper::header::{HOST, HeaderMap};
 use hyper::http::request::Parts;
 use hyper::{Method, Request, Response};
 use oleaph_client::{Direct, Error, Faced, Shards};
-use oleaph_edge::target_of;
+use oleaph_edge::{Unread, target_of};
 use oleaph_objects::Keys;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Access, AppName, Call, Digest, Face, Interpreted, RequestHead, Shown};
@@ -119,9 +119,9 @@ impl<S: Shards + Send + Sync + 'static> Inside<S> {
             Err(error) => return Answer::of(Err(error)),
         };
         let (parts, body) = request.into_parts();
-        let bodies = faced.bodies();
-        if body.len() > bodies.request() {
-            return Answer::too_long(bodies);
+        let most = faced.bodies().request();
+        if body.len() > most {
+            return Answer::unread(Unread::TooLong(most));
         }
         let target = target_of(&parts.uri);
         if faced.face() != Face::Handler {

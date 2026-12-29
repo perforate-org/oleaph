@@ -1,12 +1,16 @@
-//! What a space lets an app spend: the bytes its area may store, and
-//! the fuel its calls may burn in a day.
+//! What a space lets an app have: the bytes its area may store, the fuel its
+//! calls may burn in a day, and how large its body may be.
 
 use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::Curb;
+pub use curb::{BadCurb, Curb};
+pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
+
+mod curb;
+mod sizes;
 
 /// What a space lets an app spend, on all its shards together: the
 /// bytes its area may store, and the fuel its calls may burn in a day,

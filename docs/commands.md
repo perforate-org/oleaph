@@ -13,6 +13,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph apps` | installs and changes [apps](apps.md#install-an-app) from another machine, and says with `daemons` which [daemons](daemons.md#apps-of-a-bft-space) a `bft` space lets in |
 | `oleaph deploy` | puts [an app and its files](apps.md#deploy-a-site) in place |
 | `oleaph link <app>` | has [the CI jobs of a repository](apps.md#link-a-repository) deploy an app from then on |
+| `oleaph radicle <app>` | puts what [a Radicle node's CI broker](apps.md#publish-from-radicle) tells of in place |
 | `oleaph daemon` | runs [a program that stays up](daemons.md) |
 | `oleaph redis` | serves a space to [Redis clients](redis.md) from outside the nodes |
 | `oleaph pass <dir> <database>` | signs a password for [PostgreSQL clients](postgresql.md#say-who-may-connect) |
@@ -61,6 +62,7 @@ An option marked “repeat” may be given several times.
 | `--client <key>` | a client that may read everything the node holds (repeat) |
 | `--guests <n>` | how many connections it takes from clients it does not know ([Sharing a shard](shared-shards.md)) |
 | `--connections-each <n>` | how many connections over TCP it takes from one address ([Protection](protection.md#connections)) |
+| `--unanswered <MiB>` | how much memory it uses for what clients sent over TCP and it has not answered (512; [Protection](protection.md#memory-for-requests)) |
 | `--redis <addr>` | serves [Redis clients](redis.md). `--redis-db <n>=<name>` adds a space (repeat) |
 | `--redis-cluster <addr>` | serves them as one node of a Redis Cluster, instead of `--redis` |
 | `--postgres <addr>` | serves [PostgreSQL clients](postgresql.md) |
@@ -182,6 +184,7 @@ may be larger than memory, or move a range to another space:
 | `install`, `try`, `switch`, `rollback`, `uninstall` | change the version that an app runs |
 | `apps` | lists the apps of every space, their limits and what they used |
 | `errors <name> <app>`, `pages <name> <app>` | show [why it failed, and how its pages were answered](apps.md#watch-an-app) |
+| `config <name> <app> <file>` | gives an app's [setup](apps.md#set-an-app-up-once) what it reads, or `none` |
 | `history <name> <app>` | tells [who published which version, and when](apps.md#see-who-published-what) |
 | `controllers <name>` | lists or sets the keys that may change the apps from elsewhere |
 | `publishers <name>` | lists, adds or removes the [CI jobs](apps.md#let-a-ci-service-publish-an-app) that may |
