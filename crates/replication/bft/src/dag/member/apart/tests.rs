@@ -11,7 +11,7 @@ use oleaph_storage::{Command as Write, WriteBatch};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::{Ahead, Applier, Applying, Audience, CROWDED, Does, LATE, QUEUED, Until};
+use super::{Ahead, Applier, Applying, Audience, CROWDED, Does, LATE, QUEUED, Telling, Until};
 use crate::checkpoint::{Height, Interval};
 use crate::dag::member::archive::Archive;
 use crate::dag::member::consents::Consents;
@@ -45,12 +45,13 @@ struct Told(Mutex<mpsc::Sender<(Height, Vec<u8>)>>);
 impl Audience for Told {
     fn part(&self, _parted: &Parted) {}
 
-    fn hear(&self, holding: &Holding, ran: &[Ran], tell: &mut dyn FnMut()) {
-        tell();
+    fn gather<'a>(&'a self, ran: &'a [Ran]) -> Telling<'a> {
         assert!(matches!(ran[0].settled(), Settled::Applied(_)));
-        let ledger = holding.ledger();
-        let value = ledger.kv().get(b"k").unwrap().unwrap().to_vec();
-        self.0.lock().send((ledger.height(), value)).unwrap();
+        Box::new(|holding| {
+            let ledger = holding.ledger();
+            let value = ledger.kv().get(b"k").unwrap().unwrap().to_vec();
+            self.0.lock().send((ledger.height(), value)).unwrap();
+        })
     }
 }
 
