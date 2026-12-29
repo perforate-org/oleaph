@@ -4,7 +4,8 @@
 //! ```sh
 //! cargo bench -p oleaph-query --bench gql -- <client dir> <id>=<addr>,<key> \
 //!     [nodes=20000] [degree=10] [seconds=3] [only=Id,TwoHops] [load=1] [text=<GQL>] \
-//!     [grant='MATCH ON GRAPH CURRENT_GRAPH NODES *;...'] [part=all|<age>]
+//!     [grant='MATCH ON GRAPH CURRENT_GRAPH NODES *;...'] [part=all|<age>] [notes=0] \
+//!     [keeps=owner]
 //! ```
 //!
 //! A cluster splits a shard that is busy or large on its own, which changes
@@ -22,7 +23,10 @@
 //! `grant` has the client ask as anyone may, who sees what was granted to
 //! everyone: nothing more when it is empty, and what it says, one permit after
 //! another, otherwise. `part` has it ask in a part of the graph: the people, or
-//! those of an age or more, and the edges between them.
+//! those of an age or more, and the edges between them. `notes` adds as many
+//! texts, with an index of their words, each of one of 100 owners; `Words` and
+//! `Score`, asked where `only` names them, are of these. The index of the words
+//! keeps the columns that `keeps` names besides.
 //!
 //! Beside how long the client waits for its answer, it tells of each query:
 //!
@@ -95,6 +99,19 @@ const EDITS: [(&str, &str); 6] = [
         "Merge",
         "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
          CALL merge_nodes(a, b)",
+    ),
+];
+
+/// The queries of how well notes go with `$words`, only asked by name.
+const NOTED: [(&str, &str); 2] = [
+    (
+        "Words",
+        "MATCH (n:note) WHERE text_score(n.says, $words) > 0 \
+         RETURN n.no ORDER BY text_score(n.says, $words) DESC LIMIT 10",
+    ),
+    (
+        "Score",
+        "MATCH (n:note {no: $name}) RETURN text_score(n.says, $words)",
     ),
 ];
 
@@ -302,6 +319,50 @@ async fn load(queries: &Queries<'_, Noted>, nodes: u64, degree: u64) {
     );
 }
 
+/// A word at random, of which few are in many texts and many in few.
+fn word(dice: &mut Dice) -> String {
+    let below = 1 + dice.below(20_000);
+    format!("w{}", dice.below(below))
+}
+
+/// Adds `notes` texts of 50 words, and an index of these.
+async fn write(queries: &Queries<'_, Noted>, notes: u64) {
+    let started = Instant::now();
+    let mut dice = Dice(3);
+    let ask = async |text, given: BTreeMap<String, Value>| {
+        queries.gql(HERE, text, &given).await.expect("a change")
+    };
+    let table = "CREATE TABLE note (no BIGINT, owner BIGINT, says TEXT)";
+    let _made = queries.sql(HERE, table, &[]).await.expect("a table");
+    for first in (0..notes).step_by(AT_ONCE) {
+        let mut says = || {
+            let words: Vec<_> = (0..50).map(|_| word(&mut dice)).collect();
+            Value::Text(words.join(" "))
+        };
+        let note = |no: u64| {
+            let fields = [("no", Value::Int64(no.cast_signed())), ("says", says())];
+            let fields = fields.map(|(name, value)| (name.to_owned(), value));
+            Value::Record(fields.into())
+        };
+        let some = (first..notes.min(first + AT_ONCE as u64)).map(note);
+        let some = Value::List(some.collect());
+        let text = "FOR n IN $some INSERT (:note {no: n.no, owner: MOD(n.no, 100), says: n.says})";
+        let _added = ask(text, parameters([("some", some)])).await;
+    }
+    let mut words = "CREATE INDEX said ON note USING bm25 (says)".to_owned();
+    if let Some(kept) = set("keeps") {
+        words.extend([" INCLUDE (", &kept, ")"]);
+    }
+    for index in [
+        "CREATE INDEX numbered ON note (no)",
+        "CREATE INDEX owned ON note (owner)",
+        &words,
+    ] {
+        let _built = queries.sql(HERE, index, &[]).await.expect("an index");
+    }
+    println!("{notes} notes in {:.1?}", started.elapsed());
+}
+
 fn follows(catalog: &Catalog) -> EdgeLabel {
     let name = Name::new("FOLLOWS").expect("a name");
     catalog.edge_label(&name).expect("a label")
@@ -418,10 +479,13 @@ async fn ask_queries(
     let ids = people.iter().map(|(id, _)| *id);
     let others: BTreeMap<_, _> = ids.clone().zip(ids.rev()).collect();
     let given = |(id, called): &(u64, Value)| {
+        let mut dice = Dice(*id);
+        let words = [word(&mut dice), word(&mut dice)].join(" ");
         parameters([
             ("a", Value::Uint64(*id)),
             ("b", Value::Uint64(others[id])),
             ("name", called.clone()),
+            ("words", Value::Text(words)),
         ])
     };
     let grants = set("grant");
@@ -433,7 +497,7 @@ async fn ask_queries(
     }
     let part = part();
     let only = set("only").unwrap_or_default();
-    let edits = EDITS.into_iter();
+    let edits = EDITS.into_iter().chain(NOTED);
     let edits = edits.filter(|(name, _)| only.split(',').any(|one| one == *name));
     for (name, text) in wanted.chain(edits).chain(more) {
         let ask = async |person: &(u64, Value)| {
@@ -493,6 +557,9 @@ async fn main() {
     let nodes = setting("nodes", 20_000);
     if setting("load", 1) == 1 {
         load(&queries, nodes, setting("degree", 10)).await;
+    }
+    if let notes @ 1.. = setting("notes", 0) {
+        write(&queries, notes).await;
     }
     let people = people(&queries, nodes).await;
     let catalog = Catalogs::new(&shards).read(HERE).await.expect("a catalog");

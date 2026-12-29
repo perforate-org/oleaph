@@ -158,6 +158,25 @@ impl Held {
         })
     }
 
+    /// [`Self::documents_among`], as if there were no documents but those
+    /// `counted`: no other is told of, nor counted for how rare a word is.
+    pub(super) fn documents_counting<'a>(
+        &'a self,
+        among: Option<&'a Among>,
+        counted: Option<&'a Among>,
+    ) -> View<'a, Section> {
+        let documents = self.documents_among(among);
+        match counted {
+            None => documents,
+            Some(Among::Matching {
+                documents: only, ..
+            }) => documents.without(only),
+            Some(Among::Alone {
+                documents: only, ..
+            }) => documents.within(only),
+        }
+    }
+
     /// The live documents `filter` holds of.
     pub(super) fn matching(&self, filter: &Filter) -> Result<Among, IndexError> {
         let passages = self.part.matching(filter)?;
@@ -166,6 +185,23 @@ impl Held {
         for docid in self.live_documents() {
             if passages.contains(self.passages_of(docid).start) {
                 documents.insert(docid);
+            }
+        }
+        Ok(Among::Matching {
+            documents,
+            passages,
+        })
+    }
+
+    /// The live documents at `keys`.
+    pub(super) fn at(&self, keys: &BTreeSet<&[u8]>) -> Result<Among, IndexError> {
+        let mut documents = Docids::none(self.part.document_count());
+        let mut passages = Docids::none(self.part.count());
+        for (_, docid) in self.part.documents_at(keys)? {
+            if self.is_live(docid) {
+                documents.insert(docid);
+                self.passages_of(docid)
+                    .for_each(|passage| passages.insert(passage));
             }
         }
         Ok(Among::Matching {
