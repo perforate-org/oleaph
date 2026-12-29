@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use oleaph_doors::senders::{Act, Senders};
 use serde_json::{Value, json};
 
 use super::{Memory, Served};
@@ -58,6 +59,8 @@ async fn stocked() -> (Arc<Memory>, Keyed) {
 
 //= docs/search-engine.md#keys
 //# has it ask everyone for a key instead
+//= docs/protection.md#who-asks-too-often
+//# and so is a key, a token or a password that does not hold
 #[tokio::test]
 async fn nobody_is_answered_without_a_key_that_holds() {
     let (_, served) = stocked().await;
@@ -70,10 +73,14 @@ async fn nobody_is_answered_without_a_key_that_holds() {
         format!("authorization: Bearer {of_none}\r\n"),
         format!("authorization: Bearer {of_no_id}\r\n"),
     ] {
+        let failures = || Senders::here().tally(Act::Failure).all();
+        let before = failures();
         let headers = format!("host: localhost\r\n{headers}");
         for asked in ["GET /indexes", SEARCH, "GET /keys", "GET /nothing"] {
             assert_eq!(served.0.told(asked, &headers, "").await.0, 401, "{headers}");
         }
+        let shows_some = headers.contains("Bearer");
+        assert!(!shows_some || failures() >= before + 4, "{headers}");
         let health = served.0.told("GET /health", &headers, "").await;
         assert_eq!(health.0, 200, "it takes no key");
     }

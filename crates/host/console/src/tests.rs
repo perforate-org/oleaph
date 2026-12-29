@@ -13,6 +13,7 @@ use hyper::header::{
 use hyper::http::request::Parts;
 use hyper::{Method, Request, StatusCode};
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_http::Signer;
 use oleaph_storage::Deadline;
 use parking_lot::Mutex;
@@ -180,7 +181,13 @@ async fn a_browser_signs_in_with_a_link_and_then_with_its_key() {
     let (refused, reason) = answer(&console, &late, &secret, NOW).await;
     assert_eq!(refused, StatusCode::FORBIDDEN, "a link is good once");
     assert!(reason.contains("was used"), "{reason}");
+    assert!(failures() > 0, "it goes on record");
     assert_eq!(console.watched.0.load(Ordering::Relaxed), 1);
+}
+
+/// How often this process saw one fail to prove who it is, by now.
+fn failures() -> u64 {
+    Senders::here().tally(Act::Failure).all()
 }
 
 #[tokio::test]
@@ -210,6 +217,7 @@ async fn nothing_but_a_page_is_told_to_who_did_not_sign() {
         StatusCode::UNAUTHORIZED,
         "another body"
     );
+    assert!(failures() > 0, "it goes on record");
     let late = NOW.after(Duration::from_secs(61));
     assert_eq!(
         answer(&console, &look, "", late).await.0,

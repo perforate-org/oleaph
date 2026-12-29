@@ -7,9 +7,9 @@ use leaph_gql::ast::{
     StatementBlock,
 };
 
-use super::indexing::named;
 use crate::catalog::permit::condition::{Heading, Leg, Proviso, Test, Tip, Trail, Unconditional};
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
+use crate::parsed::indexing::named;
 use crate::plan::lower::Refused;
 
 /// What the one graph there is may be called.
@@ -61,7 +61,7 @@ pub enum Whom {
 
 /// What `block` changes of who sees what; `None` when it is of something
 /// else, or of more than that.
-pub(super) fn granting(block: &StatementBlock) -> Option<Result<Granting, Refused>> {
+pub(crate) fn granting(block: &StatementBlock) -> Option<Result<Granting, Refused>> {
     let Statement::Query(query) = &block.first else {
         return None;
     };
@@ -81,7 +81,7 @@ pub(super) fn granting(block: &StatementBlock) -> Option<Result<Granting, Refuse
     }
 }
 
-fn whom(subject: &GrantSubjectLiteral) -> Whom {
+pub(crate) fn whom(subject: &GrantSubjectLiteral) -> Whom {
     match subject {
         GrantSubjectLiteral::Public => Whom::Everyone,
         GrantSubjectLiteral::Principal(text) => Whom::Principal(text.clone()),

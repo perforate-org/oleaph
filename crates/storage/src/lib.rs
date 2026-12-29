@@ -71,7 +71,7 @@ pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
-    Modules, body as module, fetch_modules_with, keep as keep_module,
+    Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::usage::Spent;
 pub use command::outcall::caller::{BadDaemonName, Caller, DaemonName};
@@ -116,6 +116,7 @@ pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, U
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
+pub use oleaph_cow::Packed as KeyRow;
 pub use span::{End, Limit, Reach, SpaceId, Span, Spans, Window};
 pub use state::{
     AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Depth, Earlier,

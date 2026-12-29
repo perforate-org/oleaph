@@ -89,7 +89,7 @@ use hyper::http::request::Parts;
 use hyper::{Method, Request, Response, StatusCode};
 use oleaph_crypto::{InvalidResistantKey, ResistantKey, from_hex, to_hex};
 use oleaph_doors::Load;
-use oleaph_edge::Arriving;
+use oleaph_edge::{Arriving, Asker};
 use oleaph_jobs::{Ask, Contents, PublisherId, Right, Token, Unvouched};
 use oleaph_meta::{Admission, Consignment, MetaError, Publication, Published, SpaceName, Standing};
 use oleaph_objects::{Catalog, Store};
@@ -229,14 +229,18 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
     ) -> Result<Admission, Answer> {
         let distrusted = |why: &dyn std::fmt::Display| Answer::why(StatusCode::UNAUTHORIZED, why);
         let token = bearer(parts).ok_or_else(|| distrusted(&"there is no token"))?;
-        let token = Token::read(token).map_err(|error| distrusted(&error))?;
-        let shown = key(parts).map_err(|error| distrusted(&error))?;
+        let failed = |why: &dyn std::fmt::Display| {
+            Asker::of(&parts.extensions).failed();
+            distrusted(why)
+        };
+        let token = Token::read(token).map_err(|error| failed(&error))?;
+        let shown = key(parts).map_err(|error| failed(&error))?;
         let publisher = standing.enrolment().publisher();
         let vouched = publisher.vouched(&token, &self.keys, shown.as_ref()).await;
         let vouched = vouched.map_err(|error| match error {
             Unvouched::Unlisted(why) => Answer::why(StatusCode::BAD_GATEWAY, why),
             other @ (Unvouched::Unnamed | Unvouched::Keyless | Unvouched::Untrusted(_) | _) => {
-                distrusted(&other)
+                failed(&other)
             }
         })?;
         let admission = Admission::of(standing.enrolment(), ask, &vouched);

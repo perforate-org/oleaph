@@ -20,7 +20,7 @@ use crate::run::graph::{Distance, Graph};
 /// How many edges of a vertex are read at most for each place that is looked
 /// for among them. To look for one at the graph, once there is a row for it,
 /// costs about as much as to read a few dozen.
-const MOST_FOR_EACH: usize = 16;
+pub(in crate::run) const MOST_FOR_EACH: usize = 16;
 
 /// Where rows may be led to.
 #[derive(Debug, Default)]

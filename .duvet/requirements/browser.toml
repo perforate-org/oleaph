@@ -51,3 +51,11 @@ quote = "The page then shows the files to add to the repository."
 [[spec]]
 target = "docs/browser.md#link-a-repository"
 quote = "A private repository needs an access token that may read it."
+
+[[spec]]
+target = "docs/browser.md#connect-github"
+quote = "The app may only read a repository's metadata"
+
+[[spec]]
+target = "docs/browser.md#connect-github"
+quote = "**Disconnect** removes the app from the node."

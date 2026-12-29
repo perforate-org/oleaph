@@ -503,9 +503,95 @@ fn past(key: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::group;
+    use std::collections::BTreeMap;
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    use std::sync::Arc;
 
-    use super::Placed;
+    use oleaph_client::{Call, Reply, Shards};
+    use oleaph_meta::Assurance;
+    use oleaph_shard::{Shard, ShardId, SpaceId};
+    use oleaph_storage::{
+        Command, Deadline, Holding as _, KvState, Lifetime, Retention, TxnId, Unread, Version,
+        WriteBatch, group,
+    };
+
+    use super::{Placed, View};
+    use crate::reached::Reached;
+
+    /// A shard that tells of the keys of its state, a stretch at a time.
+    #[derive(Debug)]
+    struct Told(KvState);
+
+    impl Shards for Told {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
+            Some(ShardId::FIRST)
+        }
+
+        fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
+            Some(Assurance::Cft)
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            vec![Shard::whole(SpaceId::DEFAULT, ShardId::FIRST)]
+        }
+
+        async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+            let Call::LatestSlice(span, slicing) = call else {
+                return None;
+            };
+            let mut latest = self.0.latest_by(self.now());
+            slicing.read(&span, &mut latest).ok().map(Reply::Slice)
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::from_millis(1)
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[test]
+    fn the_keys_between_two_are_those_of_the_shard_with_what_the_turn_wrote() {
+        let placed = Placed::new(b"{bot}:kv:".to_vec());
+        let key = |part: &[u8]| group::key(b"set", part);
+        let held = [b"a", b"b", b"c", b"e"].map(|part| placed.inside(&key(part)));
+        let batch = held
+            .into_iter()
+            .fold(WriteBatch::new(), |batch, at| batch.put(at, b"v".to_vec()));
+        let mut state = KvState::new(Retention::DEFAULT);
+        let applied = state.apply_at(
+            Version::new(1),
+            Deadline::from_millis(1),
+            Command::Kv(batch),
+        );
+        assert!(applied.is_ok(), "{applied:?}");
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let shards = Arc::new(Told(state));
+        let reached = Reached::new(shards, SpaceId::DEFAULT, runtime.handle().clone());
+        let seen = BTreeMap::new();
+        let draft = BTreeMap::from([
+            (placed.inside(&key(b"b")), None),
+            (
+                placed.inside(&key(b"d")),
+                Some((b"v".to_vec(), Lifetime::Lasting)),
+            ),
+        ]);
+        let mut view = View::new(&reached, &placed, [&seen, &draft], None);
+        let (first, last) = (key(b"a"), key(b"e"));
+        assert_eq!(
+            view.keys_between(Included(&first), Excluded(&last)),
+            Ok([b"a", b"c", b"d"].map(|part| key(part)).to_vec())
+        );
+        assert_eq!(
+            view.keys_between(Excluded(&first), Included(&last)),
+            Ok([b"c", b"d", b"e"].map(|part| key(part)).to_vec())
+        );
+        let all = view.keys_between(Included(&first), Unbounded);
+        assert_eq!(all, Err(Unread::Undeclared), "more than one group");
+    }
 
     #[test]
     fn keys_move_into_the_daemons_slot_and_back() {

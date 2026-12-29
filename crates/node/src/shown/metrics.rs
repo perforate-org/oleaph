@@ -7,7 +7,8 @@
 //! objects ([`Chunks::metrics`]), then how far the copies of buckets are
 //! ([`copies::metrics`]), then how the archiving goes when the node archives
 //! ([`Archiving::metrics`]), then how the apps answered ([`watch::metrics`]),
-//! built when it is asked for.
+//! then how often those who come in from each network did too much, built
+//! when it is asked for.
 
 use std::future;
 use std::io;
@@ -16,6 +17,7 @@ use std::time::Duration;
 
 use oleaph_bft::Height;
 use oleaph_bft::dag::Standing;
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_http::Views;
 use oleaph_metrics::{Exposition, Label, Values};
 use oleaph_net::Store;
@@ -44,6 +46,16 @@ const BEHIND: Values = Values::gauge(
 const HEIGHT: Values = Values::gauge(
     "oleaph_committee_member_height",
     "The last height of a BFT shard that this node's member applied.",
+);
+
+const ACTS: Values = Values::counter(
+    "oleaph_sender_acts_total",
+    "Requests that came to this node, and failures of those who came to prove who they are.",
+);
+
+const BEYOND: Values = Values::counter(
+    "oleaph_sender_acts_beyond_pace_total",
+    "Those of them that were more than one address or network may do in time.",
 );
 
 /// Where scrapers connect, when the node serves metrics.
@@ -154,6 +166,7 @@ async fn respond(store: &Store, beside: Beside<'_>, mut stream: TcpStream) -> io
                 archived.unwrap_or_default(),
                 beside.homes.metrics(),
                 watch::metrics((store, beside.committees), beside.views).await,
+                senders(Senders::here()),
             ]
             .concat(),
         )
@@ -181,6 +194,18 @@ fn members(standings: impl IntoIterator<Item = (ShardId, Standing, Height)>) -> 
     out.into_text()
 }
 
+/// The page that says how much the `senders` did.
+fn senders(senders: &Senders) -> String {
+    let mut out = Exposition::default();
+    for act in Act::ALL {
+        let tally = senders.tally(act);
+        let labels = [Label::new("act", &act)];
+        out.value(&ACTS, &labels, tally.all());
+        out.value(&BEYOND, &labels, tally.beyond());
+    }
+    out.into_text()
+}
+
 /// Reads up to the blank line that ends a request's head, or [`HEAD`]
 /// bytes, whichever comes first.
 async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
@@ -200,7 +225,9 @@ async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>>
 mod tests {
     use tokio::io::{AsyncRead, AsyncReadExt as _};
 
-    use super::{HEAD, Height, ShardId, Standing, members, read_head};
+    use oleaph_doors::Network;
+
+    use super::{Act, HEAD, Height, Senders, ShardId, Standing, members, read_head, senders};
 
     #[test]
     fn a_member_that_is_behind_is_told_of() {
@@ -211,6 +238,22 @@ mod tests {
         assert!(page.contains("oleaph_committee_member_behind{shard=\"40\"} 0\n"));
         assert!(page.contains("oleaph_committee_member_behind{shard=\"41\"} 1\n"));
         assert!(page.contains("oleaph_committee_member_height{shard=\"41\"} 5\n"));
+    }
+
+    #[test]
+    fn what_senders_did_is_told_without_who_they_are() {
+        let of = Senders::default();
+        let network = Network::of([203, 0, 113, 7].into());
+        for _ in 0..=Act::Failure.pace().at_once() + 9 {
+            of.count(network, Act::Failure);
+        }
+        of.count(None, Act::Request);
+        let page = senders(&of);
+        assert!(page.contains("oleaph_sender_acts_total{act=\"request\"} 1\n"));
+        assert!(page.contains("oleaph_sender_acts_total{act=\"failure\"} 70\n"));
+        assert!(page.contains("oleaph_sender_acts_beyond_pace_total{act=\"request\"} 0\n"));
+        assert!(!page.contains("oleaph_sender_acts_beyond_pace_total{act=\"failure\"} 0\n"));
+        assert!(!page.contains("203"), "{page}");
     }
 
     /// What `read_head` takes from a client that sends `parts`, each read

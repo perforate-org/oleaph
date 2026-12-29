@@ -29,6 +29,24 @@ impl When {
     }
 }
 
+/// Whether a query goes by what tables say, and leaves out to look at it.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Tables {
+    Heeded,
+    /// They may not have held yet at the moment that it is of.
+    Unheeded,
+}
+
+impl Tables {
+    /// The names in `catalog`, for a query that goes by them so.
+    pub(super) fn of(self, catalog: &Arc<Catalog>) -> Arc<Catalog> {
+        match self {
+            Self::Heeded => Arc::clone(catalog),
+            Self::Unheeded => Arc::new(catalog.unheeded()),
+        }
+    }
+}
+
 /// What someone sees of a graph.
 #[derive(Debug)]
 pub(super) enum Sight<'g> {
@@ -49,7 +67,8 @@ impl<'g> Sight<'g> {
         Self::new(allowed, catalog)
     }
 
-    fn new(allowed: Option<Cow<'g, Allowed>>, catalog: Arc<Catalog>) -> Self {
+    /// What `allowed` lets see, or all, by the names in `catalog`.
+    pub(super) fn new(allowed: Option<Cow<'g, Allowed>>, catalog: Arc<Catalog>) -> Self {
         match allowed {
             None => Self::Whole(catalog),
             Some(allowed) => {
