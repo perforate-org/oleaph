@@ -1511,12 +1511,10 @@ impl Catalog {
         (Self { indexes, ..self }, fences)
     }
 
-    /// What it says of `names` and of the tables they name, those that edges
-    /// go between among them, whose keys are what `src` and `dst` read; of
-    /// `sequences`, with the tables that they number; and
-    /// nothing of the others. It has all views that a statement reads which says
-    /// `sources`, and the enumerated types that these name, or that this does as it
-    /// says `types`.
+    /// What it says of `names`, of the tables they name, with those that edges
+    /// go between, whose keys are what `src` and `dst` read, and of `sequences`,
+    /// with the tables that they number. It has all views that a statement reads
+    /// which says `sources`, and the enumerated types that these name, or `types`.
     pub(crate) fn only_tables(
         &self,
         names: &BTreeSet<Name>,
@@ -1678,10 +1676,8 @@ mod tests {
                 let mut catalog = Catalog::default();
                 let mut known = Vec::<(Named, u16)>::new();
                 for (named, chosen) in steps {
-                    let changed = chosen.map_or_else(
-    || catalog.learn([&named]),
-    |chosen| catalog.call(chosen, &named),
-    );
+                    let changed = chosen
+                        .map_or_else(|| catalog.learn([&named]), |chosen| catalog.call(chosen, &named));
                     let before = number(&catalog, &named);
                     match changed {
                         Ok(next) => {

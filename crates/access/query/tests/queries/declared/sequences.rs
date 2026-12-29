@@ -98,7 +98,7 @@ fn a_sequence_is_a_table_of_one_row() {
         let other_row = [Value::Text("c".into()), Value::Int64(2)];
         assert_eq!(
             asked.sql(other).await,
-            [other_row.clone()],
+            std::slice::from_ref(&other_row),
             "of a table not read"
         );
         let in_gql = "MATCH (n:u) WHERE n.name > 'a' \
