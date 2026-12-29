@@ -99,7 +99,7 @@ impl Brought {
     fn of(sent: &Sent) -> Option<Self> {
         Some(Self {
             posted: sent.outcall().mail()?.posted()?,
-            home: Call::awaited_at(sent),
+            home: Call::handling(sent).home(),
         })
     }
 }

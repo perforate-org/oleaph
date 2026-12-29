@@ -32,7 +32,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
-    Backed, Command, Debut, Digest, Install, Lacked, Manifest, Measure, Packed, Sizes,
+    Backed, Command, Debut, Digest, HeldModules, Install, Lacked, Manifest, Measure, Packed, Sizes,
 };
 
 use self::making::Making;
@@ -71,6 +71,24 @@ impl Stocked {
     }
 }
 
+/// The parts of a body, in their order. The process has the body meanwhile:
+/// nothing else does whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Listed {
+    parts: Vec<Digest>,
+    _held: HeldModules,
+}
+
+impl Listed {
+    /// Of the body of `digest`.
+    fn new(digest: Digest, parts: Vec<Digest>) -> Self {
+        Self {
+            parts,
+            _held: HeldModules::of([digest]),
+        }
+    }
+}
+
 /// The bodies of a shard's apps, and the parts of those to come.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Bodies {
@@ -79,7 +97,7 @@ pub(super) struct Bodies {
     /// Until when each part is kept though no body kept be of it.
     loose: BTreeMap<Digest, Time>,
     /// The parts of each body, in their order.
-    kept: BTreeMap<Digest, Vec<Digest>>,
+    kept: BTreeMap<Digest, Listed>,
     /// The body last told to be made ready, while its parts are loose.
     making: Making,
 }
@@ -107,7 +125,11 @@ impl Bodies {
     /// Drops the parts that are neither loose nor of a body kept, nor what
     /// one of those is packed over.
     fn sweep(&mut self) {
-        let named = self.kept.values().flatten().chain(self.loose.keys());
+        let named = self
+            .kept
+            .values()
+            .flat_map(|body| &body.parts)
+            .chain(self.loose.keys());
         let mut used: BTreeSet<Digest> = named.copied().collect();
         let bases: Vec<_> = used.iter().filter_map(|part| self.base(*part)).collect();
         used.extend(bases);
@@ -134,7 +156,7 @@ impl Bodies {
         let before = installed.and_then(|version| self.kept.get(&version));
         Lacked::of(
             parts,
-            before.map_or(&[], Vec::as_slice),
+            before.map_or(&[], |body| &body.parts),
             |part| self.parts.contains_key(&part),
             |part| Some(self.base(part).unwrap_or(part)),
         )
@@ -238,7 +260,7 @@ impl Bodies {
         let _kept = self
             .kept
             .entry(manifest.body())
-            .or_insert_with(|| manifest.parts().to_vec());
+            .or_insert_with(|| Listed::new(manifest.body(), manifest.parts().to_vec()));
     }
 
     /// The body `manifest` says the parts of, if they make it.
@@ -305,8 +327,8 @@ impl Bodies {
         for (digest, part) in other.parts {
             let _part = self.parts.entry(digest).or_insert(part);
         }
-        for (digest, parts) in other.kept {
-            let _kept = self.kept.entry(digest).or_insert(parts);
+        for (digest, body) in other.kept {
+            let _kept = self.kept.entry(digest).or_insert(body);
         }
         self.sweep();
     }
@@ -327,9 +349,9 @@ impl Bodies {
             out.extend_from_slice(&until.get().to_le_bytes());
         }
         put_count(out, self.kept.len())?;
-        for (digest, parts) in &self.kept {
+        for (digest, body) in &self.kept {
             digest.encode(out);
-            put_digests(out, parts.iter())?;
+            put_digests(out, body.parts.iter())?;
         }
         Ok(self.parts.values_mut().map(Stocked::cut).collect())
     }
@@ -367,7 +389,7 @@ impl Bodies {
             let parts = read_digests(reader)?;
             let manifest = Manifest::new(digest, parts.clone());
             let body = bodies.whole(&manifest).map_err(|_| DecodeError::Invalid)?;
-            put_last(&mut bodies.kept, digest, parts)?;
+            put_last(&mut bodies.kept, digest, Listed::new(digest, parts))?;
             oleaph_storage::keep_module(digest, body.into());
         }
         Ok(bodies)
