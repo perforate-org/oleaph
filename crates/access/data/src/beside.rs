@@ -425,7 +425,7 @@ mod tests {
         let key = worded.key();
         assert_eq!(
             key,
-            *b"\xFF\x01\x02\x00\x00W\x00\x00\x04\x05\x00\x00\x00\x03"
+            *b"\xFF\xFE\x00\x00\x01\x02W\x00\x00\x04\x05\x00\x00\x00\x03"
         );
         assert!(key.starts_with(&Worded::of_partition(0x0102, 0x0405)));
         assert_eq!(Worded::told_by(&key), Some(worded));
