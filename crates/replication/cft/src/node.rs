@@ -450,6 +450,13 @@ impl<O> Handle<O> {
         self.0.protect(protection);
     }
 
+    /// Puts a snapshot in place of the entries applied, however few they
+    /// are, as [`Compaction`] would once they are enough. It does nothing
+    /// while the replica takes an image already, or its disk lags behind.
+    pub fn compact(&self) {
+        self.0.compact();
+    }
+
     /// Asks to read from this replica's machine. The ticket answers
     /// [`Outcome::Readable`] once the machine holds every write committed
     /// before the ask, and every write it answered as appended in its
@@ -583,6 +590,7 @@ trait Inbox<O>: Send + Sync {
     fn read_through(&self, answer: Reply<O>);
     fn keep(&self, syncs: Syncs);
     fn protect(&self, protection: Protection);
+    fn compact(&self);
     fn deliver(&self, from: NodeId, mail: Mail);
     fn inquire(&self, others: BTreeSet<NodeId>);
     fn status(&self) -> Option<Status>;
@@ -1174,6 +1182,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 
     fn protect(&self, protection: Protection) {
         self.work(|driver| driver.disk.protect(protection));
+    }
+
+    fn compact(&self) {
+        self.work(Driver::compact);
     }
 
     fn deliver(&self, from: NodeId, mail: Mail) {
