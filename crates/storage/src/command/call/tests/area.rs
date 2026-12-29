@@ -101,9 +101,12 @@ fn an_area_s_settings_are_its_own() {
     let [area, other] = areas();
     let fuel = Fuel::new(1234);
     let _set = install(&mut state, 2, within(&area, Install::Fuel(fuel)));
-    let fuel_in = |state: &KvState, area| state.installed(area).unwrap().allowance().fuel();
+    let fuel_in = |state_at: &KvState, place| {
+        let apps = state_at.installed(place).unwrap();
+        apps.allowance().fuel()
+    };
     assert_eq!(fuel_in(&state, &area), fuel);
-    assert_eq!(fuel_in(&state, &other), state.allowance().fuel());
+    assert_eq!(fuel_in(&state, &other), Installed::FUEL);
     assert_eq!(ask(&mut state, 3, of(&area)), called(2, "1234 ByShard"));
 }
 
@@ -120,9 +123,7 @@ fn an_app_of_an_area_reaches_no_key_outside_its_own() {
     }
     let mut state = having("get n");
     let sharing = Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new());
-    let sharing = sharing
-        .with_shared(vec![b"x".to_vec()])
-        .within(area.clone());
+    let sharing = sharing.with_shared(vec![b"x".to_vec()]).within(area);
     assert_eq!(sharing.shared(), [b"a/x".to_vec()], "the area's");
     assert_eq!(
         ask(&mut state, 2, sharing),
@@ -195,14 +196,17 @@ fn an_area_tells_what_only_its_apps_write() {
     let state = having("get n");
     let [area, other] = areas();
     let apps = state.installed(&area).unwrap();
-    for kept in ["app.", "app/shop.", "app/other.", "app/shop/x"] {
+    let lets = |key: Vec<u8>| {
+        let batch = WriteBatch::new().put("a/x", "v").put(key, "v");
+        state.lets(&area, &Command::Kv(batch)).unwrap()
+    };
+    for kept in ["app.", "app.parts", "app/shop.", "app/other.", "app/shop/x"] {
         assert!(apps.keeps(&area.key(kept.as_bytes())), "{kept}");
-        let writes = WriteBatch::new().put("a/x", "v");
-        assert!(!apps.guards(&writes));
-        assert!(apps.guards(&writes.put(area.key(kept.as_bytes()), "v")));
+        assert!(!lets(area.key(kept.as_bytes())), "{kept}");
     }
     for free in ["app", "app/other/x", "x"] {
         assert!(!apps.keeps(&area.key(free.as_bytes())), "{free}");
+        assert!(lets(area.key(free.as_bytes())), "{free}");
     }
     assert!(!apps.keeps(&other.key(b"app.")), "another's");
     assert!(

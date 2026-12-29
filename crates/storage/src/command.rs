@@ -23,6 +23,7 @@ use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
 use crate::command::outcall::message::Delivery;
+use crate::command::script::prefix::Prefix;
 use crate::command::script::{Op, Script};
 use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
 use crate::command::txn::{Transaction, WriteBatch};
@@ -231,6 +232,17 @@ impl Command {
             Some(ahead.call())
         } else {
             None
+        }
+    }
+
+    /// The area of the shard whose apps it calls or changes, if it does not
+    /// the shard's own.
+    #[must_use]
+    pub fn place(&self) -> Option<&Prefix> {
+        if let Self::Install(install) = self {
+            install.place()
+        } else {
+            self.call().and_then(Call::place)
         }
     }
 

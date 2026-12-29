@@ -107,7 +107,7 @@ fn a_body_is_put_together_from_its_parts_in_the_order_listed() {
         Ok(whole(b"b")),
         "a part of a body held need not come again"
     );
-    bodies.clear_but(&[Digest::component(b"b")]);
+    bodies.clear_but(None, &[Digest::component(b"b")]);
     refused(&mut bodies, assembly(&[b"a"]), "no part");
     assert_eq!(
         bodies.read(assembly(&[b"other"]), NOW),
@@ -217,7 +217,7 @@ fn only_the_bodies_of_installed_apps_stay() {
     for body in [b"one", b"two"] {
         let _whole = bodies.read(whole(body), NOW).unwrap();
     }
-    bodies.clear_but(&[Digest::component(b"two")]);
+    bodies.clear_but(None, &[Digest::component(b"two")]);
     let kept: Vec<&Digest> = bodies.kept.keys().collect();
     assert_eq!(kept, [&Digest::component(b"two")]);
 }
@@ -239,12 +239,12 @@ fn an_engine_goes_with_the_last_app_of_it() {
     assert!(bodies.read(app("two", b", two"), NOW).is_ok());
     assert_eq!((bodies.parts.len(), bodies.loose.len()), (3, 0));
     let engine = Digest::component(b"engine");
-    bodies.clear_but(&[two]);
+    bodies.clear_but(None, &[two]);
     assert_eq!(bodies.parts.len(), 2, "what was the first's alone went");
     assert!(bodies.parts.contains_key(&engine));
     // A part made ready again outlives the last app of it.
     assert!(bodies.read(preparation(&[b"engine"]), NOW).is_ok());
-    bodies.clear_but(&[one]);
+    bodies.clear_but(None, &[one]);
     assert_eq!(bodies.parts.keys().collect::<Vec<_>>(), [&engine]);
     bodies.advance(Time::new(NOW.get() + LOOSE_FOR));
     assert_eq!(bodies, Bodies::new());
@@ -417,17 +417,17 @@ fn what_a_part_is_packed_over_stays_as_long_as_it() {
     assert_eq!(bodies.part(second).unwrap().base(), Some(first));
     assert_eq!(bodies.part(third), None);
     // The first goes, but for what the second is over.
-    bodies.clear_but(&[]);
+    bodies.clear_but(None, &[]);
     assert_eq!(bodies.parts.len(), 2, "loose, and what it is over");
     assert_eq!(bodies.read(assembly(&[&two]), NOW), Ok(whole(&two)));
-    bodies.clear_but(&[second]);
+    bodies.clear_but(None, &[second]);
     assert_eq!((bodies.parts.len(), bodies.kept.len()), (2, 1));
     let (own, chunks) = cut(&bodies);
     assert_eq!(decoded(&own, &chunks), Ok(bodies.clone()));
     let mut joined = Bodies::new();
     joined.join(bodies.split_off());
     assert_eq!(joined.parts.len(), 2, "both go with a split");
-    bodies.clear_but(&[]);
+    bodies.clear_but(None, &[]);
     assert_eq!(bodies, Bodies::new());
     // Loose, it is read back as well.
     let mut loose = holding(&[&one]);

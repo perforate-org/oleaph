@@ -20,9 +20,11 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Command, FieldedState, Lifetime, Limit, Order, Span, Version, Window, WriteBatch,
+    Backed, Command, Digest, FieldedState, Install, Installed, Lifetime, Limit, Order, Packed,
+    Prefix, Span, Version, Window, WriteBatch,
 };
 
+use super::super::apps::Makeup;
 use super::trail::Change;
 use super::{
     Account, Disallowed, Leaving, Move, Proofs, Roll, Standing, Stored, Tenancy, Tenant, Usage,
@@ -450,6 +452,41 @@ pub(super) fn go_on(
         }
     };
     Ok(Command::Kv(batch))
+}
+
+/// What takes in `packed`, a part of the body of an app of the space of `area`,
+/// which is on its way to `kv`: `proofs` show that its giver's apps are made of
+/// it.
+///
+/// # Errors
+///
+/// When the space is not on its way there, or they do not show that, or `kv`
+/// cannot be read.
+pub(super) fn part(
+    kv: &FieldedState,
+    proofs: &Proofs<'_>,
+    (area, packed): (Prefix, Packed),
+) -> Result<Command, Undone<Disallowed>> {
+    let away = || Disallowed::new("it is of no space on its way to the shard");
+    let tenant = Tenant::placed(&area).ok_or_else(away)?;
+    let Some(Residence::Awaited(awaited)) = Residence::of(kv, tenant)? else {
+        return Err(away().into());
+    };
+    let other = awaited.by.other();
+    let made = proofs.value(other, &Installed::made_of(&area));
+    let made = made.and_then(|made| Makeup::from_bytes(&made).ok());
+    // What it is packed over, the shard may not have.
+    let whole = Backed::found(packed.clone(), |_| Ok::<_, Disallowed>(None))?;
+    let whole = whole.ok_or_else(|| Disallowed::new("it is packed over another"))?;
+    let digest = Digest::component(&whole.unpack().map_err(Disallowed::new)?);
+    if !made.is_some_and(|made| made.names(digest)) {
+        let why = format_args!("no proof shows it is of {tenant} on {other}");
+        return Err(Disallowed::new(why).into());
+    }
+    Ok(Command::Install(Install::Within {
+        area,
+        install: Box::new(Install::Part(packed)),
+    }))
 }
 
 /// What lets `tenant` go, which is `leaving`, once `proofs` show that the

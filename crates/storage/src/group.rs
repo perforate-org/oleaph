@@ -95,6 +95,9 @@ pub(crate) const APPS: &[u8] = b"app/";
 /// of them.
 pub(crate) const INSTALLED: &[u8] = b"app.";
 
+/// The key of what the bodies of those apps are made of, right after it.
+pub(crate) const MADE_OF: &[u8] = b"app.parts";
+
 /// What ends the key that says that an app's setup ran, in place of the `/`
 /// that ends its area: the byte before that, which no app's name holds.
 const SET_UP: u8 = b'.';
@@ -484,6 +487,12 @@ pub fn setup_of(app: &str) -> Vec<u8> {
 /// writes it.
 pub(crate) fn is_set_up(key: &[u8]) -> bool {
     key.starts_with(APPS) && key.ends_with(&[SET_UP]) && area_end(key).is_none()
+}
+
+/// Whether `key` may be one that only an app writes, or the shard for one, if
+/// there is such an app: every such key is.
+pub(crate) fn is_near_apps(key: &[u8]) -> bool {
+    key.starts_with(APPS) || [INSTALLED, MADE_OF].contains(&key)
 }
 
 /// The prefix of the plot of `key` in an app's area, through its end.

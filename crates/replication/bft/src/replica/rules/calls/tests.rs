@@ -263,11 +263,11 @@ fn no_controller_installs_a_version_whose_body_no_member_was_sent() {
 #[test]
 fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
     let mut burned = Burned::new();
-    burned.reply(1023);
+    burned.reply(None, 1023);
     assert_eq!(burned.get(), 0, "a small one is free");
-    burned.reply(2047);
+    burned.reply(None, 2047);
     assert_eq!(burned.get(), REPLY_FUEL);
-    burned.reply(10 << 20);
+    burned.reply(None, 10 << 20);
     assert!(
         burned.holds_back(&Command::Call(burning(0))),
         "ten MiB fill it"

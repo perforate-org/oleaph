@@ -24,7 +24,7 @@ use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Searchable};
-use crate::command::kept::area::Installed;
+use crate::command::kept::area::{Installed, guarded};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
@@ -372,7 +372,7 @@ impl<M> KvStateOn<M> {
     }
 }
 
-impl<M: Keys> KvStateOn<M> {
+impl<M: Medium> KvStateOn<M> {
     /// What `call` runs with here: the body of the Wasm component it
     /// runs if a call that ran here carried it or an app installed it,
     /// and for a call of an app, the version installed.
@@ -398,9 +398,22 @@ impl<M: Keys> KvStateOn<M> {
         let record = self.latest().get(&Installed::key(area))?;
         Ok(Installed::read(area, record.as_deref()))
     }
-}
 
-impl<M: Medium> KvStateOn<M> {
+    /// Whether a writer of `area` may ask `command` of its keys, as only their
+    /// own calls change what the apps installed there keep.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn lets(&self, area: &Prefix, command: &Command) -> Result<bool, M::Error> {
+        let mut changed = guarded(area, command).peekable();
+        if changed.peek().is_none() {
+            return Ok(true);
+        }
+        let apps = self.installed(area)?;
+        Ok(!changed.any(|key| apps.keeps(key)))
+    }
+
     /// Runs `script` at `version` on the newest values: its writes apply
     /// unless a prepared transaction holds one of its keys, a read of the
     /// keys it watches at their version does not stand, or an operation
@@ -453,25 +466,24 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        let install = match install {
-            Install::Within { area, install } => {
-                let change = |state: &mut Self| {
-                    let ended = state.change_apps(version, *install, graph, noted)?;
-                    Ok((ended, state.procedures.record()))
-                };
-                let (ended, record) = self.amid(&area, change)?;
-                return match (ended, record) {
-                    (aborted @ Outcome::Aborted(_), _) => Ok(aborted),
-                    (_, Err(_)) => Ok(Outcome::Aborted(Abort::Full)),
-                    (_, Ok(record)) => {
-                        let batch = WriteBatch::new().put(Installed::key(&area), record);
-                        self.write(version, batch, noted)
-                    }
-                };
-            }
-            Install::Erasure(app) => return self.erase(version, app, noted),
-            install => install,
-        };
+        if let Install::Within { area, install } = install {
+            let change = |state: &mut Self| {
+                let ended = state.change_apps(version, *install, graph, noted)?;
+                Ok((ended, state.procedures.record()))
+            };
+            let (ended, record) = self.amid(&area, change)?;
+            return match (ended, record) {
+                (aborted @ Outcome::Aborted(_), _) => Ok(aborted),
+                (_, Err(_)) => Ok(Outcome::Aborted(Abort::Full)),
+                (_, Ok(record)) => {
+                    let batch = WriteBatch::new().put(Installed::key(&area), record);
+                    self.write(version, batch, noted)
+                }
+            };
+        }
+        if let Install::Erasure(app) = install {
+            return self.erase(version, app, noted);
+        }
         if !self.procedures.meets(&install) {
             return Ok(Outcome::Aborted(Abort::Uninstalled));
         }

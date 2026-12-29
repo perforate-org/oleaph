@@ -873,6 +873,49 @@ impl Procedures {
             journal: Journal::default(),
         })
     }
+
+    /// Whether these are the apps that `call` calls one of, if it calls one.
+    pub(super) fn are_where(&self, call: &Call) -> bool {
+        call.app_name().is_none() || call.place() == self.area.as_ref()
+    }
+
+    /// Whether they are those of an area, not the shard's own.
+    pub(crate) const fn are_of_area(&self) -> bool {
+        self.area.is_some()
+    }
+
+    /// The key the shard holds `key` under, one these apps know.
+    pub(crate) fn place(&self, key: Vec<u8>) -> Vec<u8> {
+        match &self.area {
+            Some(area) => area.key(&key),
+            None => key,
+        }
+    }
+
+    /// Whether only the app that `key` is of writes it, or the shard: it lies
+    /// in the area of one installed, or says what is, or that one is set up.
+    pub(super) fn keeps(&self, key: &[u8]) -> bool {
+        let known = self.area.as_ref().map_or(Some(key), |area| area.strip(key));
+        known.is_some_and(|own| {
+            let is_shards =
+                self.area.is_some() && [group::INSTALLED, group::MADE_OF].contains(&own);
+            let owner = || AppName::owning(own);
+            is_shards
+                || group::is_set_up(own)
+                || owner().is_some_and(|app| self.apps.contains_key(app))
+        })
+    }
+
+    /// The record of them, for the key [`Installed::key`] names.
+    ///
+    /// # Errors
+    ///
+    /// When there is too much to count.
+    pub(crate) fn record(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.encode(&mut out)?;
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
