@@ -95,3 +95,37 @@ test("an operator links a repository to an app, and is told what to commit", asy
   await app.press("text:Open mailer");
   await app.waitFor("text:Publishers");
 });
+
+test("an operator links a repository that GitHub was told to show, and disconnects it", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("text:ledger");
+  await app.press("label:Open the menu");
+  await app.press("label:Space ledger, BFT · 4 members");
+  await app.press("text:shop");
+  await app.press("label:Open the menu");
+  await app.press("label:GitHub");
+  await app.waitFor("text:6 repositories");
+  await app.waitFor("label:Shards", { state: "gone" });
+  await app.press("label:octocat/mailer");
+  await app.waitFor("text:Access token", { state: "gone" });
+  // Another is found by a part of its name.
+  await app.clear("label:URL");
+  await app.waitFor("text:1 more");
+  await app.type("label:URL", "TOKENS");
+  await app.press("label:octocat/design-tokens");
+  await app.waitFor("text:Access token", { state: "gone" });
+  await app.clear("label:URL");
+  await app.type("label:URL", "https://gitlab.com/octocat/mailer");
+  await app.waitFor("text:Access token");
+
+  await app.press("label:Open the menu");
+  await app.press("label:GitHub");
+  await app.waitFor("text:oleaph-1f3a9c20");
+  await app.waitFor("label:Shards", { state: "gone" });
+  app.onDialog(({ title }) => (title === "Disconnect GitHub?" ? "Disconnect" : null));
+  await app.press("text:Disconnect");
+  await app.waitFor("text:Connect GitHub");
+  await app.type("label:Organization", "nobody");
+  await app.press("text:Connect GitHub");
+  await app.waitFor("text:nobody: no such organization");
+});
