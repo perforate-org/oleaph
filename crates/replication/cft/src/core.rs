@@ -273,7 +273,10 @@ impl Role {
 ///   the entries it has committed and applied ([`Core::compact`]). A
 ///   follower that lacks entries its leader no longer holds gets the
 ///   leader's snapshot instead, unless its disk holds the snapshot's last
-///   entry, when it learns only that it is committed.
+///   entry, when it learns only that it is committed. Between snapshots
+///   a replica lets go from memory of the entries it applied that every
+///   member's disk holds, as the leader tells ([`Core::shed`]): its log
+///   starts after them, as if a snapshot ended there.
 ///
 /// - **Leaving.** A replica that the members left out asks whether they
 ///   did ([`Core::inquire`]), and once the leader of a committed change
@@ -551,13 +554,15 @@ impl Core {
         }
     }
 
-    /// The entry at `index`, unless its snapshot holds it.
+    /// The entry at `index`, unless its snapshot holds it or it let it go
+    /// from memory ([`Core::shed`]).
     #[must_use]
     pub fn entry(&self, index: Index) -> Option<&Entry> {
         self.log.get(index)
     }
 
-    /// Where its snapshot ends.
+    /// Where its log in memory starts: where its snapshot ends, unless it
+    /// let entries after that go ([`Core::shed`]).
     #[must_use]
     pub fn base(&self) -> Base {
         self.log.snapshot()
@@ -566,7 +571,7 @@ impl Core {
     /// The index of the last entry its snapshot holds.
     #[must_use]
     pub const fn snapshotted(&self) -> Index {
-        self.log.start()
+        self.log.snapshotted()
     }
 
     /// Its term and vote.
@@ -614,6 +619,18 @@ impl Core {
             return Err(CompactError::Left);
         }
         Ok(())
+    }
+
+    /// Lets go from memory of the entries its machine applied, up to
+    /// `applied`, that every member's disk holds: nobody asks for them
+    /// again. Its own disk keeps them until its next snapshot. While it
+    /// keeps its log loose, so may the others, whose disks lack what they
+    /// say they hold: it lets go of nothing.
+    pub fn shed(&mut self, applied: Index) {
+        if self.hard.keeping() == Keeping::Synced {
+            let upto = applied.min(self.commit).min(self.disk.durable());
+            self.log.shed(upto, self.config.me());
+        }
     }
 
     /// Takes one event.
@@ -1674,6 +1691,7 @@ impl Core {
         let term = self.hard.term();
         let commit = self.commit;
         let last = self.log.last_index();
+        let everywhere = self.log.everywhere();
         let Role::Leader { peers, .. } = &mut self.role else {
             return;
         };
@@ -1698,7 +1716,8 @@ impl Core {
             Message::Append(
                 Append::new(term, prev, entries, commit)
                     .stamped(now)
-                    .addressed(progress.incarnation),
+                    .addressed(progress.incarnation)
+                    .spread(everywhere),
             ),
         );
     }
@@ -1802,6 +1821,7 @@ impl Core {
             self.hard = self.hard.kept(self.hard.keeping(), Recall::Whole);
         }
         self.commit_to(append.commit().min(last));
+        self.log.spread(append.everywhere());
         self.tell_unheard(from, term, step);
         let prompt = if entries.is_empty() {
             Prompt::Heartbeat
@@ -1932,12 +1952,14 @@ impl Core {
     }
 
     /// As the leader, commits as far as a quorum holds its log, up to an
-    /// entry of its own term.
+    /// entry of its own term, and learns how far every member does.
     fn advance(&mut self) {
         let held = self.held();
         let Role::Leader { peers, .. } = &self.role else {
             return;
         };
+        let matched = peers.values().map(|progress| progress.matched);
+        self.log.spread(matched.fold(held, Index::min));
         let me = self.config.me();
         let quorum = self.members.agreed(|node| {
             if node == me {

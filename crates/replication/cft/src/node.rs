@@ -1621,6 +1621,11 @@ impl<L: Link, M: Machine> Driver<L, M> {
             self.carry(settled)?;
             self.compact_if_due()?;
         }
+        if self.imager.idle() {
+            // An image under way takes the place of the entries up to where
+            // it was taken, and needs those after.
+            self.core.shed(self.applied);
+        }
         self.orphan();
         self.release();
         Ok(())
@@ -1705,7 +1710,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             self.link.send(to, Mail::Image(held.offer(term)));
             return Ok(());
         }
-        if self.applied == base.last().index() {
+        if self.applied == self.core.snapshotted() {
             // Its machine holds just the snapshot, as when it started.
             let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
             let held = Held::name(base.clone(), image).map_err(Stopped::Machine)?;
