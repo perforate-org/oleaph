@@ -3,13 +3,13 @@
 //! backslash before a byte to mean that byte itself.
 
 /// A glob pattern, read once and matched against many keys.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Pattern {
     tokens: Vec<Token>,
 }
 
 /// One step of a pattern.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Token {
     /// Any bytes, none among them.
     Any,
@@ -22,14 +22,14 @@ enum Token {
 }
 
 /// The bytes one `[...]` step matches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Class {
     within: Within,
     ranges: Vec<(u8, u8)>,
 }
 
 /// Whether a class matches the bytes it names, or every other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Within {
     Named,
     Others,

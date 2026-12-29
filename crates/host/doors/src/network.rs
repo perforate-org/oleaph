@@ -30,6 +30,8 @@ mod tests {
     //= docs/protection.md#connections
     //# An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of
     //# those connections: 32 at least and 1,024 at most.
+    //= docs/shared-shards.md#set-it-up
+    //# One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB.
     #[test]
     fn those_of_one_network_are_from_one_place() {
         let network = |address: &str| Network::of(address.parse().unwrap());

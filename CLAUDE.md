@@ -66,6 +66,9 @@ docs/check.sh                            # what backs the promises of docs/ (doc
 and operate each part is in `docs/`, a page for each task, in plain English.
 A change that users see changes its page in the same pull request.
 
+Oleaph is the name of the whole, and Oleaph DB that of the database alone. Where a sentence is about
+the database and its services together, write "the Oleaph platform": a description, not another name.
+
 `docs/support/` lists what works and what does not, each with an example that a test runs, and
 `docs/commands.md` every command and option. When something starts to work, its `no` becomes a `yes`:
 the test fails until it does.

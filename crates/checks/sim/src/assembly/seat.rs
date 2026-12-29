@@ -311,7 +311,7 @@ impl Seat {
 
     /// What it asks which members at `now`, having waited for blocks
     /// that did not come: again at `next`, should those be lost too.
-    pub(super) fn late(&mut self, now: u64, next: u64) -> Vec<(NodeId, Message)> {
+    pub(super) fn late(&mut self, now: u64, next: u64) -> Vec<(NodeId, Round)> {
         self.waits.late(&self.core, Time::new(now), Time::new(next))
     }
 

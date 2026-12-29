@@ -4,9 +4,9 @@ use leaph_gql::ast::Expr;
 use leaph_sql::schema::Steps;
 use oleaph_gql::{Need, Value};
 
-use super::Home;
 use super::enumerated::Labels;
 use crate::cell::{Cell as _, NO, YES};
+use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::said::{self, labelled};
@@ -30,6 +30,8 @@ pub(crate) struct Column {
 pub(crate) enum Filling {
     /// What an expression comes to, which is an object by itself.
     Default(Oid, String),
+    /// The next number of the sequence of this name, which is an expression too.
+    Next(Oid, String, String),
     /// The next number, by these steps.
     Identity(Identity, Steps),
 }
@@ -110,11 +112,11 @@ impl Column {
         Self::new(number, name, self.kind).labelled(labels)
     }
 
-    /// What `expression` is that a row has here which says nothing; `None` when
-    /// there is no saying it.
-    pub(crate) fn said(&self, expression: &Expr) -> Option<String> {
+    /// What `expression`, `written` so, is that a row has here which says
+    /// nothing; `None` when there is no saying it.
+    pub(crate) fn said(&self, expression: &Expr, written: &str) -> Option<String> {
         self.labels().map_or_else(
-            || Some(said::expression(expression, Some(self.kind))),
+            || Some(said::default(expression, written, self.kind)),
             |labels| labelled(expression, labels.spoken()),
         )
     }
@@ -178,7 +180,7 @@ impl Column {
     /// What an expression gives a row that says nothing of it.
     fn default(&self) -> Option<(Oid, &str)> {
         match &self.filling {
-            Some(Filling::Default(id, says)) => Some((*id, says)),
+            Some(Filling::Default(id, says) | Filling::Next(id, says, _)) => Some((*id, says)),
             Some(Filling::Identity(..)) | None => None,
         }
     }
@@ -187,7 +189,17 @@ impl Column {
     const fn identity(&self) -> Option<(Identity, Steps)> {
         match self.filling {
             Some(Filling::Identity(identity, steps)) => Some((identity, steps)),
-            Some(Filling::Default(..)) | None => None,
+            Some(Filling::Default(..) | Filling::Next(..)) | None => None,
+        }
+    }
+
+    /// What an expression that gives a row what it says nothing of is known by,
+    /// and the name of the sequence whose numbers it gives, if it does.
+    pub(crate) fn drawing(&self) -> Option<(Oid, Option<&str>)> {
+        match self.filling.as_ref()? {
+            Filling::Default(id, _) => Some((*id, None)),
+            Filling::Next(id, _, sequence) => Some((*id, Some(sequence))),
+            Filling::Identity(..) => None,
         }
     }
 

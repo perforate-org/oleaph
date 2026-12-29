@@ -10,7 +10,6 @@ use leaph_gql_eval::postgres::eval_postgres_function;
 use oleaph_gql::Value;
 
 use crate::kind::Kind;
-use crate::scalar::Scalar;
 
 /// What the columns of an edge are called that say its ends.
 pub(crate) const ENDS: [&str; 2] = ["src", "dst"];
@@ -69,6 +68,40 @@ pub(crate) fn expression(expression: &Expr, kind: Option<Kind>) -> String {
     })
 }
 
+/// What `expression`, `written` so in SQL, is that a column of `kind` has where
+/// a row says nothing.
+pub(crate) fn default(expression: &Expr, written: &str, kind: Kind) -> String {
+    said(expression, Some(kind)).unwrap_or_else(|| {
+        if is_literal(written) {
+            format!("{written}::{}", kind.spoken())
+        } else {
+            called(written)
+        }
+    })
+}
+
+/// Whether `written` is one quoted text.
+fn is_literal(written: &str) -> bool {
+    let quoted = written
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''));
+    quoted.is_some_and(|text| !text.replace("''", "").contains('\''))
+}
+
+/// `written` as a definition has it: a function that is called with nothing in
+/// small letters, and what tells the time without being called in large ones.
+fn called(written: &str) -> String {
+    let (name, rest) = written.split_at(written.find('(').unwrap_or(written.len()));
+    let is_name = name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    match rest {
+        "" if is_name => name.to_ascii_uppercase(),
+        "()" if is_name => written.to_ascii_lowercase(),
+        _ => written.to_owned(),
+    }
+}
+
 /// The same where the column has labels, or arrays of them, of the type that is
 /// `spoken` so; `None` when there is no saying it.
 pub(crate) fn labelled(expression: &Expr, spoken: &str) -> Option<String> {
@@ -92,35 +125,22 @@ fn constant(expression: &Expr) -> Option<Value> {
     })
 }
 
-/// What `expression` is, if it reads the clock.
-#[expect(clippy::wildcard_enum_match_arm, reason = "only these read the clock")]
-const fn clock(expression: &Expr) -> Option<Scalar> {
-    Some(match &expression.kind {
-        ExprKind::CurrentTimestamp => Scalar::TimestampTz,
-        ExprKind::CurrentDate => Scalar::Date,
-        ExprKind::CurrentLocalTimestamp => Scalar::Timestamp,
-        ExprKind::ZonedDatetimeFunction(arguments) if arguments.is_empty() => Scalar::TimestampTz,
-        ExprKind::DateFunction(arguments) if arguments.is_empty() => Scalar::Date,
-        ExprKind::LocalDatetimeFunction(arguments) if arguments.is_empty() => Scalar::Timestamp,
-        _ => return None,
-    })
-}
-
 /// `expression`, whose value is to be of `kind` when that is known.
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "whatever is not here is said in GQL"
+    reason = "whatever is not here is said as it was written"
 )]
 fn said(expression: &Expr, kind: Option<Kind>) -> Option<String> {
     let of_kind = |text: &str| {
-        let kind = kind.map_or_else(|| "text".to_owned(), Kind::spoken);
-        format!("{}::{kind}", literal(text))
+        let spoken = kind.map_or_else(|| "text".to_owned(), Kind::spoken);
+        let whole = kind.and_then(|kind| kind.settled(text));
+        format!("{}::{spoken}", literal(whole.as_deref().unwrap_or(text)))
     };
     Some(match &expression.kind {
         ExprKind::Paren(inner) => said(inner, kind)?,
         ExprKind::Literal(Value::Null) => {
-            let kind = kind.map_or_else(|| "text".to_owned(), Kind::spoken);
-            format!("NULL::{kind}")
+            let spoken = kind.map_or_else(|| "text".to_owned(), Kind::spoken);
+            format!("NULL::{spoken}")
         }
         ExprKind::Literal(Value::Bool(value)) => value.to_string(),
         ExprKind::Literal(Value::Text(text)) => of_kind(text),
@@ -156,16 +176,10 @@ fn said(expression: &Expr, kind: Option<Kind>) -> Option<String> {
             let target = Kind::of(target);
             match &expr.kind {
                 ExprKind::Literal(Value::Text(_)) => said(expr, Some(target))?,
-                _ if clock(expr).is_some_and(|own| Kind::one(own) == target) => said(expr, None)?,
                 _ => format!("({})::{}", said(expr, None)?, target.full()),
             }
         }
-        _ => match clock(expression)? {
-            Scalar::Date => "CURRENT_DATE",
-            Scalar::Timestamp => "LOCALTIMESTAMP",
-            _ => "now()",
-        }
-        .to_owned(),
+        _ => return None,
     })
 }
 
@@ -173,7 +187,7 @@ fn said(expression: &Expr, kind: Option<Kind>) -> Option<String> {
 mod tests {
     use leaph_gql::parser::parse_expr;
 
-    use super::{expression, literal, quoted};
+    use super::{default, expression, literal, quoted};
     use crate::kind::Kind;
     use crate::scalar::Scalar;
 
@@ -209,39 +223,39 @@ mod tests {
                 "'2020-01-02'::date",
             ),
             ("CAST(5 AS STRING)", Scalar::Text, "(5)::text"),
-            ("CURRENT_TIMESTAMP", Scalar::TimestampTz, "now()"),
             (
-                "CAST(CURRENT_TIMESTAMP AS TIMESTAMP WITH TIME ZONE)",
+                "CAST('P1D' AS DURATION)",
+                Scalar::Interval,
+                "'1 day'::interval",
+            ),
+            (
+                "'2020-01-02 00:00:00'",
                 Scalar::TimestampTz,
-                "now()",
+                "'2020-01-02 00:00:00+00'::timestamp with time zone",
             ),
-            (
-                "CAST(CURRENT_TIMESTAMP AS DATE)",
-                Scalar::Date,
-                "(now())::date",
-            ),
-            ("CURRENT_DATE", Scalar::Date, "CURRENT_DATE"),
-            ("CAST(CURRENT_DATE AS DATE)", Scalar::Date, "CURRENT_DATE"),
-            ("DATE()", Scalar::Date, "CURRENT_DATE"),
-            ("DATE('2020-01-02')", Scalar::Date, "DATE('2020-01-02')"),
-            ("LOCAL_TIMESTAMP", Scalar::Timestamp, "LOCALTIMESTAMP"),
-            ("LOCAL_DATETIME()", Scalar::Timestamp, "LOCALTIMESTAMP"),
-            (
-                "LOCAL_DATETIME('2020-01-02')",
-                Scalar::Timestamp,
-                "LOCAL_DATETIME('2020-01-02')",
-            ),
-            ("ZONED_DATETIME()", Scalar::TimestampTz, "now()"),
-            (
-                "ZONED_DATETIME('2020-01-02')",
-                Scalar::TimestampTz,
-                "ZONED_DATETIME('2020-01-02')",
-            ),
-            ("upper('x')", Scalar::Text, "UPPER('x')"),
         ] {
             let parsed = parse_expr(text).unwrap();
             let said = expression(&parsed, Some(Kind::one(scalar)));
             assert_eq!(said, whole, "{text}");
+        }
+    }
+    #[test]
+    fn a_default_that_is_no_constant_is_said_as_written() {
+        let elsewhere = parse_expr("UPPER('x')").unwrap();
+        for (written, whole) in [
+            ("NOW()", "now()"),
+            ("current_date", "CURRENT_DATE"),
+            ("upper('x')", "upper('x')"),
+            ("upper('X') || ''", "upper('X') || ''"),
+            ("now() + '1 day'", "now() + '1 day'"),
+            ("'{a,b}'", "'{a,b}'::text"),
+            ("'it''s'", "'it''s'::text"),
+            ("'a' || upper('b')", "'a' || upper('b')"),
+            ("lower ('X')", "lower ('X')"),
+            ("n + 1", "n + 1"),
+            ("App.Now()", "App.Now()"),
+        ] {
+            assert_eq!(default(&elsewhere, written, Kind::one(Scalar::Text)), whole);
         }
     }
 }

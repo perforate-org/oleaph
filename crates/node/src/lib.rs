@@ -67,11 +67,14 @@ use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
 use oleaph_join::secret::SecretFile;
+use oleaph_words::Words;
 
 /// The folder of a node's own where its BFT replicas keep theirs.
 const REPLICAS: &str = "bft";
 /// Where in its directory a node saves its search indexes.
 const INDEXES: &str = "index";
+/// Where in its directory a node saves its indexes of the words of texts.
+const WORDS: &str = "words";
 /// Where in its directory a node keeps the pages its apps drew.
 const PAGES: &str = "pages";
 /// Where it keeps the certificates that it has made.
@@ -112,6 +115,9 @@ pub enum NodeError {
     /// The checkout does not tell what a machine built.
     #[error(transparent)]
     Untraced(#[from] client::installing::checkout::Untraced),
+    /// A branch that is followed was not put in place.
+    #[error(transparent)]
+    Astray(#[from] client::installing::following::Astray),
     /// What a Radicle node's CI broker told of was not put in place.
     #[error(transparent)]
     Unfollowed(#[from] client::installing::radicle::Unfollowed),
@@ -577,7 +583,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut placing = space::Placing::default();
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES));
+    let words = Words::new(settings.dir().join(WORDS));
+    server.score_with(words.clone());
+    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES), words);
     let indexes = match reader(&settings)? {
         Some(reader) => indexes.read_by(reader),
         None => indexes,
@@ -914,6 +922,11 @@ impl Serving {
         self.server.search_with(Arc::new(indexes.clone()));
     }
 
+    /// Has `words` tell clients how well texts go with words.
+    fn score_with(&self, words: Words) {
+        self.server.score_with(Arc::new(words));
+    }
+
     /// Has `router` route the questions clients ask of this node.
     fn route_with(&self, router: oleaph_route::Router) {
         self.server.route_with(Arc::new(Routes(router)));
@@ -1167,6 +1180,7 @@ async fn postgres(
     settings: &Settings,
     (me, starts): (Peer, Starts<'_>),
     server: &Server,
+    (quic, hearers): (Quic, &client::Hearers),
 ) -> Result<Option<client::Sql>, NodeError> {
     let Some(postgres) = settings.postgres() else {
         return Ok(None);
@@ -1174,7 +1188,10 @@ async fn postgres(
     let listener = TcpListener::bind(postgres.addr()).await?;
     let client = inside(settings, me, server, starts)?;
     let guarded = (postgres.guests().clone(), postgres.certificate().cloned());
-    Ok(Some(client::Sql::start(listener, client, guarded)?))
+    let hearing = (settings.id(), quic, hearers);
+    Ok(Some(client::Sql::start(
+        listener, client, guarded, hearing,
+    )?))
 }
 
 /// Starts answering S3 requests from inside the node, signed by the keys
@@ -1219,7 +1236,7 @@ async fn desk(
     let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
     let view = View::new(
-        (settings.id(), me),
+        (settings.id(), me, settings.dir()),
         serving.doors(),
         (witness, quic.clone()),
         client::installing::linking::authorities(vouching)?,
@@ -1358,11 +1375,8 @@ async fn open(
     let replicas = Replicas::default();
     let (births, born) = mpsc::unbounded_channel();
     let hearers = Arc::new(client::Hearers::default());
-    let broadcasting = Arc::new(client::Broadcasting::new(
-        settings.id(),
-        quic.clone(),
-        &hearers,
-    ));
+    let broadcasting = client::Broadcasting::new(settings.id(), quic.clone(), &hearers);
+    let broadcasting = Arc::new(broadcasting);
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let mut kin = BTreeMap::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
@@ -1402,19 +1416,24 @@ async fn open(
         settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
     )?);
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
-    let tidying = Arc::clone(&chunks).tidy(
-        settings.id(),
-        inside(settings, me.clone(), &server, starts)?,
-    );
-    let runs = client::Runs::on(&server, inside(settings, me.clone(), &server, starts)?);
+    let within = || inside(settings, me.clone(), &server, starts);
+    let tidying = Arc::clone(&chunks).tidy(settings.id(), within()?);
+    let runs = client::Runs::on(&server, within()?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
-    let redis = redis(settings, (me.clone(), starts), &server, &store, hearing).await?;
+    let redis = redis(
+        settings,
+        (me.clone(), starts),
+        &server,
+        &store,
+        hearing.clone(),
+    )
+    .await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
-    let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, starts)?);
+    let aiming = Arc::clone(&broadcasting).aiming(within()?);
     let held = (&server, &store, &quic);
     let (http, views) = http(settings, (me.clone(), starts), held, broadcasting).await?;
-    let postgres = postgres(settings, (me.clone(), starts), &server).await?;
+    let postgres = postgres(settings, (me.clone(), starts), &server, hearing).await?;
     let s3 = s3(settings, (me.clone(), starts), &server).await?;
     begin(settings, &store, me.clone())?;
     let mut server = Serving {
