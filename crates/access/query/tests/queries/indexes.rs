@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use futures_util::future::{join, join_all};
 use oleaph_client::Direct;
+use oleaph_data::{Worded, WordedAs};
+use oleaph_graph::{GlobalVertexId, Vgp};
 use oleaph_query::{
     Broken, Catalogs, Error, Fault, Known, Queries, Text, Unanswered, Unindexed, Value,
 };
@@ -32,10 +34,15 @@ async fn range(cluster: &Cluster, from: &[u8], to: &[u8]) -> Vec<(Vec<u8>, Vec<u
 
 /// Every entry that lies beside a vertex.
 async fn entries_beside(cluster: &Cluster) -> Vec<(Vec<u8>, Vec<u8>)> {
+    all_beside(cluster, b'X').await
+}
+
+/// All of what lies beside a vertex that is of `kind`.
+async fn all_beside(cluster: &Cluster, kind: u8) -> Vec<(Vec<u8>, Vec<u8>)> {
     // Each half is of one of the two shards.
     let mut all = range(cluster, b"\xFF", b"\xFF\0\x08").await;
     all.extend(range(cluster, b"\xFF\0\x08", b"\xFF\xFF").await);
-    all.retain(|(key, _)| key.get(3..6) == Some(b"\0\0X"));
+    all.retain(|(key, _)| key.get(3..6) == Some(&[0, 0, kind]));
     all
 }
 
@@ -102,8 +109,80 @@ async fn assert_tied_beside(cluster: &Cluster, why: &str) {
     }
 }
 
+/// Asserts that the index of words tells of each person with a text for a
+/// `name` once, beside them.
+async fn assert_worded(cluster: &Cluster, why: &str) {
+    let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
+    let (id, _) = catalog.indexes().named(&name("words")).unwrap();
+    let property = catalog.property(&name("name")).unwrap();
+    let told = all_beside(cluster, b'W').await.into_iter();
+    let told = told.map(|(key, value)| {
+        let worded = Worded::told_by(&key).unwrap();
+        assert_eq!(
+            (worded.index, WordedAs::from_bytes(&value).unwrap().property),
+            (id.get(), property),
+            "{why}"
+        );
+        let node = lara_graph::NodeId::new(worded.node.index());
+        let partition = Vgp::new(worded.node.partition());
+        Value::Uint64(GlobalVertexId::new(partition, node).to_bits())
+    });
+    let text = "MATCH (n:Person) RETURN ELEMENT_ID(n) AS id, n.name ORDER BY id";
+    let mut wanted = ask(cluster, text).await;
+    wanted.retain(|row| matches!(row[1], Value::Text(_)));
+    let wanted = wanted.into_iter();
+    let wanted: Vec<_> = wanted.map(|row| row[0].clone()).collect();
+    assert_eq!(told.collect::<Vec<_>>(), wanted, "{why}");
+}
+
 fn failed(answer: Result<oleaph_query::Answer, Unanswered>) -> Unanswered {
     answer.unwrap_err()
+}
+
+#[test]
+fn an_index_of_words_says_beside_each_vertex_that_it_has_a_text() {
+    SimRuntime::with_seed(73).block_on(async {
+        let cluster = cluster(73).await;
+        change(
+            &cluster,
+            "INSERT (:Person {id: 1, name: 'Ann Lee'}), (:Person {id: 2, name: 'Bob'}), (:Person {id: 3, name: 7}), \
+             (:City {name: 'Rome'})",
+        )
+        .await;
+        change(
+            &cluster,
+            "CREATE TEXT INDEX words FOR (n:Person) ON (n.name)",
+        )
+        .await;
+        assert_eq!(all_beside(&cluster, b'W').await.len(), 2);
+        assert_worded(&cluster, "what was there").await;
+        for text in [
+            "INSERT (:Person {id: 4, name: 'Di'})",
+            "MATCH (n:Person) WHERE n.id = 2 SET n.name = 'Bob Ray'",
+            "MATCH (n:Person) WHERE n.id = 3 SET n.name = 'Seven'",
+            "MATCH (n:City) SET n:Person",
+            "MATCH (n:Person) WHERE n.id = 1 REMOVE n:Person",
+            "MATCH (n:Person) WHERE n.id = 4 DETACH DELETE n",
+        ] {
+            change(&cluster, text).await;
+            assert_worded(&cluster, text).await;
+        }
+        let queries = Queries::new(&cluster);
+        for text in [
+            "MATCH (n:Person) RETURN text_score(n.name, 'bob') AS score",
+            "MATCH (n:Person) WHERE text_score(n.name, 'bob') > 0 SET n.id = 9",
+        ] {
+            let error = failed(queries.gql(HERE, text, &BTreeMap::new()).await);
+            assert!(
+                matches!(error, Unanswered::Broken(Broken::Unread(_))),
+                "no node here has its words: {error:?}"
+            );
+        }
+        change(&cluster, "DROP TEXT INDEX words").await;
+        assert_eq!(all_beside(&cluster, b'W').await, []);
+        change(&cluster, "INSERT (:Person {name: 'Eve'})").await;
+        assert_eq!(all_beside(&cluster, b'W').await, []);
+    });
 }
 
 #[test]

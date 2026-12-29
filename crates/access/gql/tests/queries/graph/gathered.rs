@@ -8,7 +8,8 @@ use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
     Allowed, Apart, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page, Paged,
-    Parsed, Parted, Posed, Query, Question, RecordOf, Stretch, Told, Uuid, Uuids, View, Viewed,
+    Parsed, Parted, Posed, Query, Question, RecordOf, Scored, Scoring, Stretch, Told, Uuid, Uuids,
+    View, Viewed,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 
@@ -100,6 +101,10 @@ impl Graph for Gathered<'_> {
         self.held.listing(stretches).await
     }
 
+    async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Infallible> {
+        self.held.scored(scorings).await
+    }
+
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Infallible> {
         self.held.paged(pages).await
     }
@@ -124,6 +129,8 @@ impl Parted for Gathered<'_> {
 
     /// Answers over the wire, with little effort if that is enough.
     async fn answer(&self, question: Question) -> Result<Option<Carried>, Infallible> {
+        let shown = format!("{question:?}").to_lowercase();
+        assert!(!shown.contains("text_score("), "no part tells: {shown}");
         let posed = Posed::new(received(&question)).unwrap();
         let mut told = posed.answer(&All(self.held), Effort::rows(FEW)).await;
         if matches!(told, Ok(Told::TooMuch)) {
