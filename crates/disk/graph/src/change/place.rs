@@ -290,6 +290,14 @@ mod tests {
     }
 
     #[test]
+    fn a_draw_opens_a_partition_that_the_coarser_ones_left_shut() {
+        let chosen = |drawn| opened(Vgp::new(drawn), 3).get();
+        assert_eq!([4, 7, 9, 14].map(chosen), [4, 4, 8, 12], "one of its own");
+        assert_eq!([0, 1, 2, 3].map(chosen), [4, 8, 12, 4], "one beside it");
+        assert_eq!([16, 17, 18, 19].map(chosen), [20, 24, 28, 20], "as there");
+    }
+
+    #[test]
     fn a_vertex_goes_where_most_of_its_neighbors_are() {
         assert_eq!(chosen(&[], &[]), 9, "it has none");
         assert_eq!(chosen(&[3], &[]), 3, "one");
