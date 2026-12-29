@@ -504,7 +504,11 @@ async fn whichever_side_stops_the_documents_end_as_the_rows() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_that_others_do_not_see_yet_is_not_undone() {
-    let Some(server) = Server::start("") else {
+    // Whoever asks to, commits only once a standby has it that never comes:
+    // it is in the log, and nobody sees it. It is so from the start, as one
+    // that enters just after a reload may still commit without waiting.
+    let settings = "synchronous_standby_names = 'nobody'\nsynchronous_commit = local";
+    let Some(server) = Server::start(settings) else {
         return;
     };
     server.tell("CREATE TABLE t (id int PRIMARY KEY, name text);; INSERT INTO t VALUES (1, 'old'), (2, 'gone')");
@@ -515,9 +519,6 @@ async fn a_change_that_others_do_not_see_yet_is_not_undone() {
     let _following = follower
         .until(|status| status.state == State::Following)
         .await;
-    // From now on, whoever commits waits for a standby that never comes: it
-    // is in the log, and nobody sees it.
-    server.tell("ALTER SYSTEM SET synchronous_standby_names = 'nobody';; SELECT pg_reload_conf()");
     let waiting = [
         "UPDATE t SET name = 'new' WHERE id = 1",
         "DELETE FROM t WHERE id = 2",
@@ -525,7 +526,7 @@ async fn a_change_that_others_do_not_see_yet_is_not_undone() {
     ]
     .map(|change| {
         server
-            .asking(change)
+            .asking(&format!("SET synchronous_commit = on;; {change}"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
