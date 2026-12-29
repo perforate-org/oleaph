@@ -34,6 +34,7 @@ use oleaph_graph::{EdgeIntents, Touched};
 use self::charge::Charge;
 use self::heard::Heard;
 use self::leaving::Leaving;
+use self::modules::{Library, Modules};
 use self::outbox::Outbox;
 use self::received::Received;
 use self::setups::{Begun, Setups};
@@ -43,7 +44,7 @@ use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Kept};
 use crate::command::install::{
     Allowance, AppName, Config, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants,
-    Install, Searchable, Settings, Start, Writers,
+    Install, Revision, Searchable, Settings, Start, Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::journal::{Journal, Told};
@@ -68,6 +69,9 @@ const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 pub(crate) struct Procedures {
     bodies: BTreeMap<Digest, Arc<[u8]>>,
     apps: BTreeMap<AppName, Editions>,
+    /// No app here is of a version that the space's records named only
+    /// before this. The default on a Byzantine fault tolerant shard.
+    revision: Revision,
     settings: Settings,
     /// The outcalls that await answers.
     outbox: Outbox,
@@ -88,9 +92,23 @@ pub(crate) struct Procedures {
     curbs: BTreeMap<AppName, Curb>,
     /// What the apps answered HTTP requests in this process.
     journal: Journal,
+    /// Where it gets its apps' bodies from.
+    library: Library,
 }
 
 impl Procedures {
+    /// Gets its apps' bodies from `source` from now on, which has one at
+    /// once or not at all.
+    pub(crate) fn read_from(&mut self, source: Arc<dyn Modules>) {
+        self.library = Library::of(source);
+    }
+
+    /// The first body that a call needed and the source it was to
+    /// [read from](Self::read_from) did not have.
+    pub(crate) fn lacked(&self) -> Option<Digest> {
+        self.library.lacked()
+    }
+
     /// `call` as it runs here, with the body it runs if the shard keeps
     /// it: a call of an app runs the version installed, and carries no
     /// body of its own.
@@ -126,7 +144,7 @@ impl Procedures {
         {
             return Err(Abort::Ungranted);
         }
-        let kept = Kept::installed(modules::body(digest), self.allowance(), digest);
+        let kept = Kept::installed(self.library.body(digest), self.allowance(), digest);
         Ok(kept.reaching(grants.graph()).noted(self.journal.of(app)))
     }
 
@@ -418,8 +436,24 @@ impl Procedures {
         }
     }
 
+    /// The revision of the space's records whose apps are installed here.
+    pub(crate) const fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Keeps nothing of `app` beside its keys, which is not installed any
+    /// more.
+    fn forgo(&mut self, app: &AppName) {
+        let _granted = self.grants.remove(app);
+        self.setups.forget(app);
+        let _stood = self.curbs.remove(app);
+        self.journal.forget(app);
+    }
+
     /// Whether what `install` changes is here: the app it tries a version
-    /// of, or the version it switches to.
+    /// of, or the version it switches to. The apps to set up an app among are
+    /// not when later records replaced them, which may not name its version
+    /// any more.
     pub(crate) fn meets(&self, install: &Install) -> bool {
         match install {
             Install::Trial { app, .. } => self.apps.contains_key(app),
@@ -427,6 +461,7 @@ impl Procedures {
                 let kept = self.apps.get(app);
                 kept.is_some_and(|editions| editions.all().any(|held| held == *digest))
             }
+            Install::Setup { revision, .. } => self.revision <= *revision,
             Install::App { .. }
             | Install::Removal(_)
             | Install::Erasure(_)
@@ -446,7 +481,7 @@ impl Procedures {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
-            | Install::Versions { .. } => true,
+            | Install::Versions(_) => true,
         }
     }
 
@@ -468,16 +503,20 @@ impl Procedures {
                 let kept = self.apps.get_mut(&app);
                 let _kept = kept.is_some_and(|editions| editions.switch(digest));
             }
-            Install::Versions { app, editions } => {
-                modules::expect([editions.live()]);
+            Install::Versions(lineup) => {
+                for app in lineup.replace(&mut self.apps, &mut self.revision) {
+                    self.forgo(&app);
+                }
+                let live = self.apps.values().map(Editions::live);
+                self.library.expect(live);
+            }
+            Install::Setup { app, editions, .. } => {
+                self.library.expect([editions.live()]);
                 let _was = self.apps.insert(app, editions);
             }
             Install::Removal(app) | Install::Erasure(app) => {
                 let _was = self.apps.remove(&app);
-                let _granted = self.grants.remove(&app);
-                self.setups.forget(&app);
-                let _stood = self.curbs.remove(&app);
-                self.journal.forget(&app);
+                self.forgo(&app);
             }
             Install::Curb {
                 app,
@@ -707,8 +746,9 @@ impl Procedures {
 
     /// Writes `count u32 | (digest | body)*`, in digest order, each
     /// body length prefixed, then `count u32 | (app | versions)*` in
-    /// name order, then the settings, as [`Settings`] encodes them,
-    /// the outcalls, as [`Outbox`] does, `count u32 | grants*` in app name
+    /// name order, then their revision u64 and the settings, as
+    /// [`Settings`] encodes them, the outcalls, as [`Outbox`] does,
+    /// `count u32 | grants*` in app name
     /// order, each as the [`Install::Grants`] that made it, then the
     /// messages taken, the daemons heard of and what each app spent, as
     /// [`Received`], [`Heard`] and [`Usage`] encode them, `count u32 | curb*` in
@@ -731,6 +771,7 @@ impl Procedures {
             app.encode(&mut buffer).map_err(io::Error::other)?;
             editions.encode(&mut buffer);
         }
+        buffer.extend_from_slice(&self.revision.get().to_le_bytes());
         self.settings
             .encode(&mut buffer)
             .map_err(io::Error::other)?;
@@ -793,6 +834,7 @@ impl Procedures {
         // A head read back from a snapshot names apps whose bodies this
         // process may lack: fetch them ahead of their first calls.
         modules::expect(apps.values().map(Editions::live));
+        let revision = Revision::new(reader.read()?);
         let settings = Settings::decode(reader)?;
         let outbox = Outbox::decode(reader)?;
         let mut grants: BTreeMap<AppName, Grants> = BTreeMap::new();
@@ -832,6 +874,7 @@ impl Procedures {
         Ok(Self {
             bodies,
             apps,
+            revision,
             settings,
             outbox,
             grants,
@@ -841,6 +884,7 @@ impl Procedures {
             usage,
             curbs,
             journal: Journal::default(),
+            library: Library::default(),
         })
     }
 }
