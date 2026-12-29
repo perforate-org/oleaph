@@ -958,6 +958,10 @@ fn sets_off(console: &mut Console, step: &str) {
     assert!(has_begun, "{step}: {answer}");
 }
 
+//= docs/backup.md#replace-a-shared-shard
+//# Clients need no change, and the owners of the spaces do nothing.
+//= docs/backup.md#replace-a-shared-shard
+//# One that had left is untouched, and its old copy on shard 93 is deleted.
 #[test]
 fn spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs() {
     let [node, states] = [(); 2].map(|()| tempfile::tempdir().unwrap());
