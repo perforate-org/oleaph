@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::ops::RangeInclusive;
 use std::sync::Arc;
 #[cfg(feature = "bft")]
 use std::sync::atomic::AtomicUsize;
@@ -15,14 +14,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_graph::Vgp;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Space, SpaceName};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
-use oleaph_storage::group::partitions;
-use oleaph_storage::{Allowance, AppName, Deadline, Editions, Searchable, Span, TxnId};
+use oleaph_storage::{Allowance, AppName, Deadline, Editions, Searchable, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -1676,14 +1673,6 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         let known = self.known.lock();
         Some(known.maps.get(&space)?.locate(key).id())
-    }
-
-    fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        let Some(map) = self.known.lock().maps.get(&space).cloned() else {
-            return Vec::new();
-        };
-        let run = |(part, shard): (Span, &Shard)| Some((partitions(&part)?, shard.id()));
-        map.parts(&Span::FULL).filter_map(run).collect()
     }
 
     fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {

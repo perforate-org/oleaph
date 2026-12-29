@@ -38,7 +38,7 @@ pub(crate) fn first(shards: &impl Shards) -> Settling {
 }
 
 /// Notes that a call of `shards` was outrun by another.
-pub(crate) fn note(shards: &impl Shards) {
+fn note(shards: &impl Shards) {
     if let Some(meets) = shards.meets() {
         let until = shards.now().after(SPREAD).nanos();
         meets.until.store(until, Ordering::Relaxed);
