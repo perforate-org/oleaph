@@ -1091,9 +1091,10 @@ fn whoever_waits_for_what_ended_the_epoch_hears_of_it_though_the_consensus_goes_
         command: b"change".to_vec(),
         settled: settled.clone(),
     };
-    listeners.hear(&replica.holding, &[ran], &mut || {
-        listeners.skip(&replica.holding);
-    });
+    let ran = [ran];
+    let telling = listeners.gather(&ran);
+    listeners.skip(&replica.holding);
+    telling(&replica.holding);
     assert_eq!(receiver.try_recv(), Ok(Some(settled)));
 }
 

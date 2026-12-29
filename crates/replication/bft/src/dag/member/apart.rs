@@ -62,11 +62,14 @@ pub(super) trait Audience: fmt::Debug + Send + Sync {
     /// the height ran.
     fn part(&self, parted: &Parted);
 
-    /// A height ran the commands `ran`, and left what `holding` holds. It calls
-    /// `tell` before anyone else learns of it, and holds no lock then: what
-    /// that tells may have others hear no more, but not of these.
-    fn hear(&self, holding: &Holding, ran: &[Ran], tell: &mut dyn FnMut());
+    /// A height ran the commands `ran`, which nobody learned of yet. It sets
+    /// apart whoever waits for those: they hear of it once the consensus
+    /// learned of the height, whoever that has hear no more.
+    fn gather<'a>(&'a self, ran: &'a [Ran]) -> Telling<'a>;
 }
+
+/// Tells whoever hears of a height, by what the ledger holds now.
+pub(super) type Telling<'a> = Box<dyn FnOnce(&Holding) + 'a>;
 
 /// Nobody hears of any.
 #[derive(Debug)]
@@ -75,8 +78,8 @@ pub(super) struct Nobody;
 impl Audience for Nobody {
     fn part(&self, _parted: &Parted) {}
 
-    fn hear(&self, _holding: &Holding, _ran: &[Ran], tell: &mut dyn FnMut()) {
-        tell();
+    fn gather<'a>(&'a self, _ran: &'a [Ran]) -> Telling<'a> {
+        Box::new(|_holding| ())
     }
 }
 
@@ -338,7 +341,7 @@ impl Stage {
     fn run(&self, due: Due) -> io::Result<Executed> {
         let executed = self.apply(due)?;
         let ran = Settling::ran(executed.settling());
-        self.audience.hear(&self.holding, ran, &mut || {});
+        self.audience.gather(ran)(&self.holding);
         Ok(executed)
     }
 
@@ -499,19 +502,13 @@ fn work(
         let executed = stage.apply(due);
         room.give(size);
         let settling = executed.as_ref().ok().map(Executed::settling);
-        let Some(ran) = settling.map(Settling::all_ran) else {
-            let _heard = tell.send(executed);
-            call();
-            return;
-        };
+        let ran = settling.map(Settling::all_ran);
+        let telling = ran.as_deref().map(|each| stage.audience.gather(each));
         // The consensus can learn of a height by when anyone hears of it.
-        let mut executed = Some(executed);
-        let mut is_heard = false;
-        stage.audience.hear(&stage.holding, &ran, &mut || {
-            is_heard = executed.take().is_some_and(|told| tell.send(told).is_ok());
-        });
+        let heard = tell.send(executed).is_ok();
+        let is_run = telling.map(|tells| tells(&stage.holding)).is_some();
         call();
-        if !is_heard {
+        if !(is_run && heard) {
             return;
         }
     }
