@@ -140,10 +140,8 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
             let _recorded = meta.announce(Announcement::Image(image.clone())).await?;
             beats.images.hold(shard, image);
         }
-        // One that holds no state yet saw nothing.
-        if shard != ShardId::META && replica.is_initialized() {
-            saw.extend(sightings(&replica));
-        }
+        // The meta shard, and one that holds no state yet, have no app.
+        saw.extend(sightings(&replica));
     }
     for sighting in beats.news(&saw) {
         let _recorded = meta.sight(sighting).await?;
