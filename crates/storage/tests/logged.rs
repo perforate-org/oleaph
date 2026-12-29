@@ -12,7 +12,7 @@ use criterion as _;
 use oleaph_logs::{Outcome as Ended, RequestId, Trigger};
 use oleaph_storage::{
     Ahead, AppName, Body, Call, Calling, Claim, Command, Config, DaemonCall, DaemonName,
-    DaemonTurn, Deadline, Delivery, Digest, End, Incoming, Install, Interpret, Interpreted,
+    DaemonTurn, Deadline, Delivery, Digest, Duty, End, Incoming, Install, Interpret, Interpreted,
     KvState, Language, Level, Library, Lines, LogEntry, Method, Noted, Outcome, Primary, Response,
     Scout, Scribe, Shown, SpaceId, Span, Spans, TxnId, Version,
 };
@@ -52,8 +52,9 @@ impl Interpret for Talker {
         Ok(Response::new(201, Vec::new(), Vec::new()))
     }
 
-    fn set_up(
+    fn own(
         &self,
+        _duty: Duty,
         body: Body<'_>,
         call: &Call,
         session: &mut Calling<'_, '_>,
@@ -226,7 +227,7 @@ fn a_call_across_shards_is_logged_by_the_first_of_them() {
     ];
     let shards = spans.map(|span| (Spans::from(span), Version::new(1)));
     let made = (SpaceId::DEFAULT, call("add", &["far"]));
-    let ran = (Digest::component(BODY), NOW);
+    let ran = (Digest::component(BODY).into(), NOW);
     let claim = Claim::new(made, ran, Scout::default(), shards.to_vec()).unwrap();
     let logged = [0, 1].map(|place| {
         let primary = Primary::new(SpaceId::DEFAULT, "app/shop/a");

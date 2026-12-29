@@ -41,9 +41,6 @@ impl Number {
     }
 }
 
-/// What names a chain: its hash.
-type Name = [u8; 32];
-
 /// A chain, and when the ledger last heard from the caller, by its clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Caller {
@@ -64,7 +61,9 @@ type Page = BTreeMap<Number, Caller>;
 #[derive(Debug, Clone, Default)]
 pub(super) struct Shelf<const ROOM: usize> {
     pages: Arc<BTreeMap<u64, Arc<Page>>>,
-    numbers: Arc<BTreeMap<Name, Number>>,
+    /// The number of each chain, found by its bytes: two differ in the first
+    /// few of a key, sooner than either is hashed.
+    numbers: Arc<BTreeMap<Arc<[u8]>, Number>>,
     /// The number the next one gets.
     next: Number,
     /// How many bytes the chains take.
@@ -87,8 +86,7 @@ impl<const ROOM: usize> Eq for Shelf<ROOM> {}
 impl<const ROOM: usize> Shelf<ROOM> {
     /// Learns that the caller of `chain`, as it encodes, spoke at `now`.
     pub(super) fn hear(&mut self, chain: &[u8], now: Time) {
-        let name = *blake3::hash(chain).as_bytes();
-        if let Some(number) = self.numbers.get(&name).copied() {
+        if let Some(number) = self.numbers.get(chain).copied() {
             let known = self.caller(number);
             if known.is_some_and(|caller| caller.heard.after(LAG) < now)
                 && let Some(caller) = self.page(number).get_mut(&number)
@@ -101,13 +99,13 @@ impl<const ROOM: usize> Shelf<ROOM> {
             self.forget_idle(now);
         }
         if self.has_room(chain.len()) {
-            self.add(name, chain.into(), now);
+            self.add(chain.into(), now);
         }
     }
 
     /// The number of `chain`, if it is sure to be kept until `expiry`.
     pub(super) fn lasting(&self, chain: &[u8], expiry: Time) -> Option<Number> {
-        let number = *self.numbers.get(blake3::hash(chain).as_bytes())?;
+        let number = *self.numbers.get(chain)?;
         let caller = self.caller(number)?;
         (caller.heard.after(IDLE) >= expiry).then_some(number)
     }
@@ -173,7 +171,7 @@ impl<const ROOM: usize> Shelf<ROOM> {
             }
             let chain: Arc<[u8]> = chunk.bytes()?.into();
             read.next = number;
-            read.add(*blake3::hash(&chain).as_bytes(), chain, heard);
+            read.add(chain, heard);
         }
         chunk.finish()?;
         read.next = next;
@@ -217,15 +215,13 @@ impl<const ROOM: usize> Shelf<ROOM> {
             let _empty = Arc::make_mut(&mut self.pages).remove(&number.page());
         }
         if let Some(caller) = gone {
-            let _number =
-                Arc::make_mut(&mut self.numbers).remove(blake3::hash(&caller.chain).as_bytes());
+            let _number = Arc::make_mut(&mut self.numbers).remove(&caller.chain);
             self.taken = self.taken.saturating_sub(caller.chain.len());
         }
     }
 
-    /// Adds `chain`, called `name` and heard from at `heard`, under the next
-    /// number.
-    fn add(&mut self, name: Name, chain: Arc<[u8]>, heard: Time) {
+    /// Adds `chain`, heard from at `heard`, under the next number.
+    fn add(&mut self, chain: Arc<[u8]>, heard: Time) {
         // There are more numbers than a shard applies orders in any
         // lifetime of the universe.
         let Some(next) = self.next.0.checked_add(1) else {
@@ -233,7 +229,7 @@ impl<const ROOM: usize> Shelf<ROOM> {
         };
         let number = self.next;
         self.taken = self.taken.saturating_add(chain.len());
-        let _none = Arc::make_mut(&mut self.numbers).insert(name, number);
+        let _none = Arc::make_mut(&mut self.numbers).insert(Arc::clone(&chain), number);
         let _new = self.page(number).insert(number, Caller { chain, heard });
         self.next = Number(next);
     }

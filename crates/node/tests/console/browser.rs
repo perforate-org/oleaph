@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use serde_json::{Value, json};
 
-use super::deploying::built;
+use super::apps::built;
 use super::jobs::{GitLab, within};
 use super::postgres::certified;
 use super::{Console, OLEAPH, apps};

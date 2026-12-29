@@ -43,7 +43,7 @@ use crate::Algorithm;
 use crate::derived::Derived;
 use crate::scheme::attempt::{Attempt, Maker};
 
-use self::recent::Recent;
+use self::recent::{Name, Recent};
 
 mod recent;
 
@@ -287,21 +287,30 @@ impl<P: Swift> LatticePublic<P> {
     /// The key with its matrix, as [`Recent`] keeps it.
     fn expanded(&self) -> Option<Arc<P::Expanded>> {
         let recent = P::recent();
-        let name = *blake3::hash(&self.encoded).as_bytes();
         // A thread that panicked holding the keys left them usable: at
         // worst it lost some.
         let known = recent
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&name);
+            .get(&self.encoded);
         known.or_else(|| {
             let key = Arc::new(P::expand(&self.encoded)?);
             let _gone = recent
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .keep(name, Arc::clone(&key));
+                .keep(&self.encoded, Arc::clone(&key));
             Some(key)
         })
+    }
+
+    /// What names the key among all others: the hash of its encoding, which
+    /// [`Recent`] has for those lately used.
+    pub(crate) fn name(&self) -> Name {
+        P::recent()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .name(&self.encoded)
+            .unwrap_or_else(|| recent::name(&self.encoded))
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
@@ -341,11 +350,12 @@ struct Checked {
 }
 
 impl Checked {
-    /// What names `signature` by `key`, of `algorithm`, over `message`:
-    /// each length-prefixed, so that no two triples run together alike.
+    /// What names `signature` by the key of `algorithm` called `key`, over
+    /// `message`: each length-prefixed, so that no two triples run together
+    /// alike.
     fn digest(algorithm: Algorithm, key: &[u8], message: &[u8], signature: &[u8]) -> [u8; 32] {
-        // BLAKE3: the key and the signature are kilobytes, and the
-        // digest is taken for every signature checked, remembered or not.
+        // BLAKE3: a signature is kilobytes, and the digest is taken for
+        // every one checked, remembered or not.
         let [of_key, of_message, of_signature] = [key, message, signature]
             .map(|part| u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
         CHECKED_KEY.hash([
@@ -374,8 +384,9 @@ impl Checked {
     }
 }
 
-/// Whether `signature` is `key`'s over `message`, as `check` says, or
-/// as it said lately: a signature that checked out is not checked again,
+/// Whether `signature` over `message` is good by the key of `algorithm`
+/// called `key`, as no other is, as `check` says, or as it said lately: a
+/// signature that checked out is not checked again,
 /// so that whoever checks one first, off a hold that others wait for,
 /// spares the holder. Only a good signature is kept, so a forgery is
 /// checked each time it comes.
@@ -555,6 +566,17 @@ impl HybridPublic {
         Some(Self::new(LatticePublic::from_bytes(lattice)?, classic))
     }
 
+    /// What names the key among all others: the name of its ML-DSA half,
+    /// then the other.
+    #[verifier::external]
+    pub(crate) fn name(&self) -> [u8; 64] {
+        let mut name = [0; 64];
+        let lattice = self.lattice.name();
+        let halves = lattice.iter().chain(self.classic.as_bytes());
+        name.iter_mut().zip(halves).for_each(|(to, from)| *to = *from);
+        name
+    }
+
     #[verifier::external]
     pub(crate) const fn as_bytes(&self) -> &[u8] {
         &self.encoded
@@ -648,6 +670,34 @@ mod tests {
         let one = key(0).expanded().unwrap();
         assert!(Arc::ptr_eq(&one, &key(0).expanded().unwrap()), "shared");
         assert!(!Arc::ptr_eq(&one, &key(1).expanded().unwrap()), "another");
+    }
+
+    #[test]
+    fn a_key_is_called_the_same_whether_it_was_used_or_not() {
+        let mut encoded = [0xB7; Algorithm::MlDsa65.public_len()];
+        let key = LatticePublic::<MlDsa65>::from_bytes(&encoded).unwrap();
+        let name = key.name();
+        assert_eq!(name, *blake3::hash(&encoded).as_bytes(), "not used yet");
+        assert!(key.expanded().is_some());
+        assert_eq!(name, key.name(), "used");
+        encoded[1951] ^= 1;
+        let other = LatticePublic::<MlDsa65>::from_bytes(&encoded).unwrap();
+        assert_ne!(name, other.name(), "another");
+    }
+
+    #[test]
+    fn a_composite_is_called_by_both_its_halves() {
+        let key = |lattice, classic| {
+            let lattice = LatticeSecret::from_seed([lattice; 32]).1;
+            let classic = ed25519_dalek::SigningKey::from_bytes(&[classic; 32]);
+            HybridPublic::new(lattice, classic.verifying_key())
+        };
+        let one = key(1, 1);
+        let name = one.name();
+        assert_eq!(name[..32], one.lattice.name());
+        assert_eq!(&name[32..], one.classic.as_bytes());
+        assert_ne!(name, key(2, 1).name(), "another first half");
+        assert_ne!(name, key(1, 2).name(), "another second half");
     }
 
     #[test]

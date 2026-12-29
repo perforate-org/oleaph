@@ -2,14 +2,14 @@
 
 use oleaph_codec::Reader;
 
-use super::apps::{command, install, shop, version};
+use super::apps::{command, install, listing, shop, stamped, version};
 use super::{apply, called, interpreting};
 use crate::Editions;
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::body::Digest;
 use crate::command::call::Call;
-use crate::command::install::{AppName, Config, Install, Lineup, Listed, Revision, Start};
+use crate::command::install::{AppName, Config, Install, Lineup, Revision, Start};
 use crate::command::kept::modules;
 use crate::command::script::graphing::Bare;
 use crate::command::txn::WriteBatch;
@@ -23,26 +23,22 @@ use crate::version::Version;
 const APP: &str = "setup set n first\nget n";
 
 /// The setup of an app that starts at `body`, by the install `number`, which
-/// is the revision too.
+/// is the revision and its stamp too.
 fn starting(body: &str, number: u64) -> Install {
     let digest = Digest::component(body.as_bytes());
     modules::keep(digest, body.as_bytes().into());
     Install::Setup {
         revision: Revision::new(number),
         app: shop(),
-        editions: Editions::new(digest).at(Start::Starting(number)),
+        editions: Editions::new(digest)
+            .at(Start::Starting(number))
+            .writes(stamped(number)),
     }
 }
 
 /// A call of the shop on all of its keys.
 fn call() -> Call {
     Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new())
-}
-
-/// The shop alone, at `editions` since `changes` changes.
-fn listing(changes: u64, editions: Editions) -> Install {
-    let apps = [(shop(), Listed::Recorded(editions))].into();
-    Install::Versions(Lineup::new(Revision::new(changes), apps))
 }
 
 fn committed(version: u64) -> Outcome {
@@ -179,7 +175,8 @@ fn an_app_that_starts_takes_calls_where_it_is_set_up() {
     assert_eq!(apply(&mut holder, 2, call()), called(1, "first"));
 
     // The meta shard hears of it, and tells the others.
-    let running = listing(8, Editions::new(Digest::component(APP.as_bytes())));
+    let running = Editions::new(Digest::component(APP.as_bytes())).writes(stamped(8));
+    let running = listing(8, running);
     assert_eq!(on(&mut waits, &other, 3, running), committed(3));
     assert_eq!(apply(&mut waits, 4, call()), called(3, ""));
 }
