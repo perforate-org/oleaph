@@ -6,11 +6,9 @@
 import { DecodeError } from "./decode-error.ts";
 import { Reader, Writer } from "./frame.ts";
 import { type KeyLayout, type KeyStart, putEscaped } from "./key.ts";
+import { PLOT } from "./path.ts";
 import type { KeyType, ValueType } from "./type.ts";
 import type { ValueLayout } from "./value.ts";
-
-/** The byte that starts a plot: see `oleaph-data`'s `Map::in_plot`. */
-const PLOT = 0xff;
 
 /** The last byte there is: no bytes that start with it come after others. */
 const LAST = 0xff;
@@ -115,6 +113,11 @@ export class TypedMap<K, V> {
    */
   get name(): Uint8Array {
     return this.#name.slice();
+  }
+
+  /** @internal The map of the same name that lies in no plot, and in a scope that nothing splits. */
+  get unsplit(): TypedMap<K, V> {
+    return new TypedMap(this.#name, this.#key, this.value);
   }
 
   /** The bytes of `key` in this map. */

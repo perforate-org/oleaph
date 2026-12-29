@@ -4,14 +4,12 @@ use futures_util::FutureExt as _;
 use oleaph_meta::{Came, Leaving, Started};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Abort, Allowance, AppName, Bodies, Config, Debut, Destinations, Digest, Edition, Editions,
-    Fuel, Heap, Install, Lineup, Listed, Outcome, ReadFuel, Revision, Searchable, Start, Version,
-    Writers,
+    Abort, Allowance, AppName, Bodies, Candidate, Cohort, Config, Debut, Destinations, Digest,
+    Editions, Fuel, Heap, Install, Lineup, Listed, Outcome, ReadFuel, Revision, Searchable, Start,
+    Version, Writers,
 };
 
-use super::{
-    ERASING, Mark, Shape, Step, Steps, asserted, changes, failure, listed, naming, recounted,
-};
+use super::{ERASING, Mark, Shape, Step, Steps, asserted, changes, failure, recounted};
 
 fn app(name: &str) -> AppName {
     name.parse().unwrap()
@@ -489,6 +487,37 @@ fn only_a_setup_that_failed_is_told_as_one() {
 }
 
 #[test]
+fn a_version_for_some_people_goes_once_it_is_ready_too() {
+    let mut recorded = with(&[("shop", b"shop 1")]);
+    let installed = recorded.clone();
+    let shop = recorded.apps.get_mut(&app("shop")).unwrap();
+    let lost = Digest::component(b"lost");
+    assert!(shop.begin(Candidate::new(lost, Cohort::new(1, "5%".parse().unwrap()))));
+    let asked = std::cell::RefCell::new(Vec::new());
+    let made = changes(recorded.clone(), &installed, |digest| {
+        asked.borrow_mut().push(digest);
+        digest != Digest::component(b"shop 1")
+    });
+    assert_eq!(made, [], "one of the two is not");
+    assert!(
+        asked.borrow().contains(&lost),
+        "though the other begins to be made ready"
+    );
+    assert_eq!(changes(recorded.clone(), &installed, ready), []);
+    assert_eq!(
+        changes(recorded.clone(), &installed, |_| true),
+        [Install::Versions(Lineup::new(
+            recorded.revision,
+            recorded
+                .apps
+                .iter()
+                .map(|(app, editions)| (app.clone(), Listed::Recorded(editions.clone())))
+                .collect()
+        ))]
+    );
+}
+
+#[test]
 fn a_history_is_told_in_lines_with_the_time_of_day() {
     let shop = "shop".parse().unwrap();
     let kept = "1798410840 live 3fa85f64a1b2 operator\n0 tried 0b9c2d7e44f1 operator\n";
@@ -499,30 +528,4 @@ fn a_history_is_told_in_lines_with_the_time_of_day() {
     );
     let none = recounted(&shop, &"".parse().unwrap());
     assert_eq!(none, "ok: shop has no history");
-}
-
-#[test]
-fn whoever_installs_a_version_is_told_which() {
-    let digest = Digest::component(b"a");
-    let switch = Install::Switch {
-        app: app("shop"),
-        digest,
-    };
-    let version = Edition::of(digest);
-    assert_eq!(
-        naming(&switch, "ok"),
-        format!("ok: version {version} of shop")
-    );
-    let removal = Install::Removal(app("shop"));
-    assert_eq!(naming(&removal, "ok"), "ok");
-}
-
-#[test]
-fn the_versions_kept_are_listed() {
-    let [a, b, c] = [b"a", b"b", b"c"].map(|body| Digest::component(body));
-    let mut kept = Editions::new(a);
-    kept.take(b, Debut::Live);
-    kept.take(c, Debut::Trial);
-    let [a, b, c] = [a, b, c].map(Edition::of);
-    assert_eq!(listed(&kept), format!("live {b}\nbefore {a}\ntried {c}"));
 }

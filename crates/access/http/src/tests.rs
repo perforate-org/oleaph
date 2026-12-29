@@ -8,6 +8,7 @@ use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
 use oleaph_crypto::Principal;
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_edge::Arriving;
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
@@ -16,8 +17,8 @@ use oleaph_query::{
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Access, AppName, Bodies, Call, Delivery, Edition, Face, Incoming, Interpreted, Method,
-    Response, Shown,
+    Access, AppName, Bodies, Call, Candidate, Delivery, Edition, Face, Incoming, Interpreted,
+    Method, Person, Response, Shown,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -37,6 +38,9 @@ struct Echo {
     witness: std::sync::OnceLock<super::Witness>,
     /// The `TXT` records of domain names, and how often each was asked for.
     names: domains::Names,
+    /// The app some people get another version of, and that, once a test
+    /// says.
+    candidate: std::sync::OnceLock<(AppName, Candidate)>,
 }
 
 /// Keys in memory, as a space holds them, reached by `app`'s calls
@@ -169,20 +173,32 @@ impl Apps for Echo {
     }
 
     async fn face(&self, _space: SpaceId, shown: &Shown) -> Faced {
-        if [&site(), &socket::chat()].contains(&shown.app()) {
+        let candidate = self.candidate.get().map(|(_, candidate)| candidate);
+        let given = candidate.map(|candidate| Edition::of(candidate.digest()));
+        // A version that some people get has a handler.
+        let handles = shown
+            .edition()
+            .is_some_and(|edition| given == Some(edition));
+        if handles || [&site(), &socket::chat()].contains(&shown.app()) {
             Faced::new(Face::Handler, Bodies::new(3, 1).unwrap())
         } else {
             Faced::new(Face::Procedures, Bodies::DEFAULT)
         }
     }
 
+    fn candidate(&self, _space: SpaceId, app: &AppName) -> Option<Candidate> {
+        let (of, candidate) = self.candidate.get()?;
+        (of == app).then_some(*candidate)
+    }
+
     async fn earlier(&self, _space: SpaceId, _app: &AppName) -> Vec<Edition> {
-        objects::earlier().to_vec()
+        let running = Edition::of(hosted::running());
+        [vec![running], objects::earlier().to_vec()].concat()
     }
 
     async fn standing(
         &self,
-        space: SpaceId,
+        (space, _person): (SpaceId, Option<Person>),
         shown: &Shown,
         keys: Vec<Vec<u8>>,
     ) -> Result<Standing, Error> {
@@ -906,9 +922,36 @@ async fn a_signed_request_to_a_handler_calls_as_its_signer() {
     );
 }
 
+/// How often this process saw one fail to prove who it is, by now.
+fn failures() -> u64 {
+    Senders::here().tally(Act::Failure).all()
+}
+
+//= docs/protection.md#who-asks-too-often
+//# A signature that is wrong or has expired is one
+#[tokio::test]
+async fn that_a_signature_does_not_hold_goes_on_record() {
+    use hyper::Method;
+    use oleaph_storage::Deadline;
+    let apps = Arc::new(Echo::default());
+    let target = "/games/site/notes";
+    let headed = |expiry| {
+        let line = (&Method::POST, "x", target);
+        signer_of(1).0.headers(line, b"hi", expiry).unwrap()
+    };
+    let late = headed(Deadline::from_millis(NOW - 1));
+    for (headers, body) in [(headed(soon()), "other"), (late, "hi")] {
+        let before = failures();
+        let refused = exchange(&apps, &request_with("POST", target, body, &headers)).await;
+        assert!(refused.starts_with("HTTP/1.1 401 "), "{refused}");
+        assert!(failures() > before, "{refused}");
+    }
+}
+
 mod domains;
 mod hosted;
 mod objects;
 mod proven;
+mod rollout;
 mod socket;
 mod speaking;

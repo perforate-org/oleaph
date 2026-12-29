@@ -2,12 +2,11 @@
 
 use std::ops::Range;
 
-use oleaph_data::Key;
+use oleaph_data::{Key, Path, ScopeKey, Standard};
 
 use crate::area::pages::{Pages, Slot};
 use crate::call::{Query, Update};
 use crate::error::{Error, Refusal};
-use crate::kept::path::{Path, ScopeKey, Standard};
 
 /// Bytes that an app lays out itself, in pages of 4 KiB: for a structure
 /// that maps do not make well, such as a file of a library's own.

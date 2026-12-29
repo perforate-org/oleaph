@@ -1,11 +1,11 @@
 //! What an app keeps besides maps, each reached through a call: sets, cells,
 //! volumes, journals, queues, structures of its own, objects in buckets, and jobs that run every so
-//! often.
+//! often; and how what it keeps is set up, and changed later.
 
 pub(crate) mod cell;
 pub(crate) mod every;
+pub(crate) mod migrations;
 pub(crate) mod objects;
-pub(crate) mod path;
 pub(crate) mod records;
 pub(crate) mod scope;
 pub(crate) mod set;
