@@ -10,13 +10,16 @@
 //! calls burned since it began, so the shards of a space together
 //! hold what all of them burned.
 
+pub(crate) mod bucket;
+pub(crate) mod charge;
+
 use std::collections::BTreeMap;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
+use self::charge::Charge;
 use crate::command::install::AppName;
-use crate::command::kept::charge::Charge;
 use crate::lifetime::Stored;
 
 /// What an app spent on a shard: see the module docs.

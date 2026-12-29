@@ -38,6 +38,7 @@ try {
     const [before, began] = [audit.findings(), performance.now()];
     let pause = 0;
     audit.longest();
+    audit.reasons();
     let [last, confirmed] = [began, before.confirmed];
     while (performance.now() - began < Number(values.seconds) * 1_000) {
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -55,7 +56,7 @@ try {
         `${after.slowest.toFixed(0)} ms, the slowest ${slowest.toFixed(0)} ms), longest pause ${pause.toFixed(0)} ms, ${unanswered} not confirmed, ${after.lost} lost`,
     );
     if (after.confirmed === before.confirmed) failed.push(`${what}: nobody could paint`);
-    if (unanswered > 0) failed.push(`${what}: ${unanswered} strokes were not confirmed`);
+    if (unanswered > 0) failed.push(`${what}: ${unanswered} strokes were not confirmed: ${audit.reasons()}`);
   };
 
   await paint("All four run");

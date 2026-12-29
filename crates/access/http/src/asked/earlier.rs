@@ -21,7 +21,11 @@ pub(crate) async fn sent<A: Apps>(
 ) -> Answer {
     let reads = matches!(*head.0, Method::GET | Method::HEAD);
     if reads && !visit.tries() && answer.defers() {
-        for edition in apps.earlier(space, visit.app()).await {
+        let kept = apps.earlier(space, visit.app()).await;
+        // The one that answered is the first, unless they get another.
+        let answered = visit.given().or_else(|| kept.first().copied());
+        let others = kept.into_iter().filter(|kept| Some(*kept) != answered);
+        for edition in others {
             let visit = visit.beside(edition);
             let Ok(call) = visit.clone().call(head.0, head.1, Vec::new()) else {
                 break;

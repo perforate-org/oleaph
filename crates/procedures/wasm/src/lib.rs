@@ -38,9 +38,10 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
+use oleaph_data::Formats;
 use oleaph_storage::{
-    Body, Call, Caller, Calling, Card, Deadline, Digest, Face, Incoming, Interpret, Interpreted,
-    Library, Readiness, Response, Sizes, Unadmitted,
+    Body, Call, Caller, Calling, Card, Deadline, Digest, Duty, Face, Incoming, Interpret,
+    Interpreted, Library, Readiness, Response, Sizes, Unadmitted,
 };
 use wasmtime::{Engine, Store, Trap};
 
@@ -114,7 +115,7 @@ impl Wasm {
         let host = Host::new(
             Mailbox::default(),
             (Deadline::ZERO, Caller::Anonymous),
-            body.heap(),
+            &body,
         );
         let fuel = body.fuel().get();
         let (said, _burned) = match procedures {
@@ -122,7 +123,7 @@ impl Wasm {
                 metered(self.store(host), fuel, |store| say(store, procedures))
             }
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, &[], Printed::default());
+                let visitor = Visitor::new(host, &[], &Printed::default());
                 metered(self.store_visited(visitor), fuel, |store| {
                     say(store, procedures)
                 })
@@ -141,15 +142,16 @@ impl Wasm {
         };
         let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
-        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
+        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let fuel = body.fuel().get();
+        let printed = Printed::default();
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
             Procedural::Plain(procedures) => metered(self.store(host), fuel, |store| {
                 drive(store, (procedures, name, call), errands, fuel)
             }),
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, call.args(), Printed::default());
+                let visitor = Visitor::new(host, call.args(), &printed);
                 metered(self.store_visited(visitor), fuel, |store| {
                     drive(store, (procedures, name, call), errands, fuel)
                 })
@@ -157,8 +159,8 @@ impl Wasm {
         };
         match metered {
             Ok((ran, burned)) => {
-                // What ran burned, whatever it came to.
-                session.burn(burned);
+                // What ran burned and printed, whatever it came to.
+                session.ran(burned, printed.take());
                 within(session.burned(), fuel).map_or_else(|out| out, |()| ran)
             }
             Err(refused) => Ran::Refused(refused),
@@ -186,18 +188,17 @@ impl Wasm {
         };
         let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
-        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
+        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let printed = Printed::default();
-        let visitor = Visitor::new(host, call.args(), printed.clone());
+        let visitor = Visitor::new(host, call.args(), &printed);
         let errands = (&mailbox, call, &mut *session);
         let fuel = body.fuel().get();
         let (served, burned) = metered(self.store_visited(visitor), fuel, |store| {
             web::serve(store, handler, (request, body.bodies()), errands, fuel)
         })
         .map_err(Ran::Refused)?;
-        session.print(&printed.text());
-        // What ran burned, whatever it came to.
-        session.burn(burned);
+        // What ran burned and printed, whatever it came to.
+        session.ran(burned, printed.take());
         within(session.burned(), fuel).and(served)
     }
 
@@ -326,19 +327,44 @@ impl Interpret for Wasm {
         Ok(cards)
     }
 
-    fn set_up(
+    fn formats(&self, body: Body<'_>) -> Result<Formats, String> {
+        let cards = self
+            .cards(body)
+            .map_err(|refused| refused.says().to_owned())?;
+        let said = cards.iter().find(|card| card.name() == own::FORMATS);
+        // What the SDK found wrong with them stands in their place.
+        said.map_or_else(
+            || Ok(Formats::default()),
+            |card| {
+                let says = card.description();
+                says.parse().map_err(|_| says.to_owned())
+            },
+        )
+    }
+
+    fn own(
         &self,
+        duty: Duty,
         body: Body<'_>,
         call: &Call,
         session: &mut Calling<'_, '_>,
     ) -> Option<Interpreted> {
-        let cards = match self.cards(body) {
-            Ok(cards) => cards,
-            // Whether it has a setup is not known, so it is not left out.
-            Err(refused) => return Some(Ran::Refused(refused).into()),
+        let name = match duty {
+            Duty::Setup => {
+                let cards = match self.cards(body) {
+                    Ok(cards) => cards,
+                    // Whether it has a setup is not known, so it is not left out.
+                    Err(refused) => return Some(Ran::Refused(refused).into()),
+                };
+                let has = cards.iter().any(|card| card.name() == own::SETUP);
+                has.then_some(own::SETUP)?
+            }
+            // Those that say formats have both.
+            Duty::Rewriting => own::REWRITE,
+            Duty::Change => own::ONCE,
+            _ => return None,
         };
-        let has = cards.iter().any(|card| card.name() == own::SETUP);
-        has.then(|| self.run(body, own::SETUP, call, session).into())
+        Some(self.run(body, name, call, session).into())
     }
 
     fn visit(

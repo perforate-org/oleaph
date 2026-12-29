@@ -3,7 +3,9 @@
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
-use oleaph_storage::{Digest, Edition};
+use oleaph_crypto::Principal;
+use oleaph_logs::{Limits, Logs, Owner, Query, Trigger};
+use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
 #[path = "apps/disuse.rs"]
 mod disuse;
@@ -12,6 +14,16 @@ use super::{
     ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
     split_ledger,
 };
+
+#[path = "apps/deploying.rs"]
+mod deploying;
+#[path = "apps/migrations.rs"]
+mod migrations;
+#[path = "apps/rollout.rs"]
+mod rollout;
+
+pub(super) use self::deploying::{answers, built};
+use self::migrations::unchanged;
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
@@ -450,6 +462,8 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         console.ask("history default lost", 1).trim(),
         "ok: lost has no history"
     );
+    let (asked, formats) = installs(&["migrations", "shop"]);
+    assert!(asked && formats.starts_with("writes "), "{formats}");
     let publisher =
         "shop github https://token.actions.githubusercontent.com 12 3 deploy.yml live branch:main";
     let enrols = [
@@ -849,7 +863,28 @@ fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
         "{page}"
     );
     assert!(page.contains("oleaph_app_views_total{space="), "{page}");
-    drop(console);
+    drop(console.quit());
+
+    // What it printed is on the disk of the node, with what was asked.
+    let logs = dir.path().join("logs").join("apps");
+    let logs = Logs::open(logs, Limits::default()).unwrap();
+    let site = Owner::new(SpaceId::DEFAULT.get().into(), "site").unwrap();
+    let found = logs.find(&site, &Query::last(10)).unwrap();
+    // A request that came before the node knew that the app answers HTTP
+    // called a procedure without a name, which failed too.
+    let visits = found.entries().iter();
+    let mut visits = visits.filter(|entry| entry.work().trigger() == Trigger::Http);
+    let (Some(entry), None) = (visits.next(), visits.next()) else {
+        panic!("one request failed: {found:?}");
+    };
+    assert_eq!(entry.work().asked(), "/panic");
+    assert_eq!(entry.shard(), 1);
+    assert!(entry.outcome().reason().is_some(), "{entry:?}");
+    let mut lines = entry.lines().iter();
+    assert!(
+        lines.any(|line| line.level() == Level::Error && line.text().contains("panicked")),
+        "{entry:?}"
+    );
 }
 
 /// The handler, with a custom section of `more` bytes after it, which
@@ -978,7 +1013,8 @@ fn a_version_is_tried_beside_the_one_that_runs_then_switched_to_and_back() {
     let dir = tempfile::tempdir().unwrap();
     let (mut console, addr) = at_origins(dir.path());
     let addr = addr.as_str();
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
+    let first = unchanged(dir.path());
+    let (old, new) = (edition_of(&first), edition_of(WEB_GUEST));
     let early = ask_for(
         &mut console,
         &format!("try default site {WEB_GUEST}"),
@@ -988,7 +1024,7 @@ fn a_version_is_tried_beside_the_one_that_runs_then_switched_to_and_back() {
     assert!(early.contains("keeps no such"), "no app yet: {early}");
     drop(ask_for(
         &mut console,
-        &format!("install default site {GUEST}"),
+        &format!("install default site {first}"),
         1,
         "ok: default's shards install it",
     ));
@@ -1449,16 +1485,17 @@ fn what_an_app_on_a_bft_space_publishes_reaches_the_websockets_of_every_node() {
 }
 
 /// Tries, switches to and goes back from another version of `shop`, an app
-/// of `ledger` that the node of `console` answers for at `addr`, by what
+/// of `ledger` which runs the version `first` and that the node of `console` answers for at `addr`, by what
 /// `apps` changes.
 ///
 /// The versions meet the web in different ways, which a node asks the shards
 /// of now and then, so it answers as before until it asks again.
 fn turned_on_ledger(
     (console, addr): (&mut Console, &str),
+    first: &str,
     apps: impl Fn(&[&str]) -> (bool, String),
 ) {
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
+    let (old, new) = (edition_of(first), edition_of(WEB_GUEST));
     let of = |version: Edition| {
         let done = format!("ok: ledger's shards installed it: version {version} of shop");
         (true, done)
@@ -1512,7 +1549,8 @@ fn a_controller_installs_on_a_bft_space() {
 
     let installed = (true, "ok: ledger's shards installed it".to_owned());
     let install = |app: &str, file: &str| ledger("apps", ours, &["install", app, file]);
-    assert_eq!(install("shop", GUEST), took("shop", GUEST));
+    let first = unchanged(dir.path());
+    assert_eq!(install("shop", &first), took("shop", &first));
     let refused = |command: &str, joins: &std::path::Path, rest: &[&str], says: &str| {
         let (done, why) = ledger(command, joins, rest);
         assert!(!done && why.contains(says), "{rest:?}: {why}");
@@ -1542,7 +1580,9 @@ fn a_controller_installs_on_a_bft_space() {
     });
     assert!(twice, "a second apart");
     drop(http(&addr, "DELETE", "/ledger/web/every", ""));
-    turned_on_ledger((&mut console, &addr), |rest| ledger("apps", ours, rest));
+    turned_on_ledger((&mut console, &addr), &first, |rest| {
+        ledger("apps", ours, rest)
+    });
     refused("apps", ours, &["install", "shop", charter], "no such app");
     let module = dir.path().join("module.wasm");
     std::fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
@@ -1750,15 +1790,9 @@ fn an_app_on_a_bft_space_hands_messages_and_answers_on_after_a_split() {
 
 /// Who signs as the key of `seed`, its principal, and when what it signs
 /// expires: in a minute.
-pub(super) fn signer_of(
-    seed: u8,
-) -> (
-    oleaph_http::Signer,
-    oleaph_crypto::Principal,
-    oleaph_storage::Deadline,
-) {
+pub(super) fn signer_of(seed: u8) -> (oleaph_http::Signer, Principal, oleaph_storage::Deadline) {
     use oleaph_client::Time as _;
-    use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+    use oleaph_crypto::{Algorithm, Chain, SigningKey};
     let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]);
     let public = key.verifying_key();
     let now = oleaph_net::Wall::default().now();
@@ -1771,17 +1805,13 @@ pub(super) fn signer_of(
 
 /// Sends `method` to `target` at `addr`, signed by the key of `seed` for a
 /// minute: the whole response, and the principal it is signed as.
-pub(super) fn http_signed(
-    addr: &str,
-    asked: (&str, &str),
-    seed: u8,
-) -> (Vec<u8>, oleaph_crypto::Principal) {
+pub(super) fn http_signed(addr: &str, asked: (&str, &str), seed: u8) -> (Vec<u8>, Principal) {
     let (request, principal) = signed_request(asked, seed);
     (respond(addr, &request), principal)
 }
 
 /// The request [`http_signed`] sends, to send as often as one likes.
-fn signed_request((method, target): (&str, &str), seed: u8) -> (Vec<u8>, oleaph_crypto::Principal) {
+fn signed_request((method, target): (&str, &str), seed: u8) -> (Vec<u8>, Principal) {
     let (signer, principal, expiry) = signer_of(seed);
     let named = method.parse().unwrap();
     let headers = signer

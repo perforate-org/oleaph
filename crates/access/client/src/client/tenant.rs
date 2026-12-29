@@ -405,7 +405,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Failed(_)
         | Reply::Parted(_)
         | Reply::Face(..)
-        | Reply::Editions(_)
+        | Reply::Editions(..)
         | Reply::Readiness(_)
         | Reply::Status(_)) => same,
         Reply::Begun { .. }

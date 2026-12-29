@@ -9,9 +9,12 @@
 //!
 //! A call of one runs as a call of an app of the shard does, with this record
 //! in place of the shard's, and one that takes a message, or sets a timer, says
-//! so in a key ([`Receipts`](super::receipts::Receipts),
-//! [`Timers`](super::timers::Timers)). It may not ask for anything else a shard
+//! so in a key ([`Receipts`](receipts::Receipts),
+//! [`Timers`](timers::Timers)). It may not ask for anything else a shard
 //! keeps until it is answered: HTTP requests, messages.
+
+pub(crate) mod receipts;
+pub(crate) mod timers;
 
 use oleaph_codec::Reader;
 

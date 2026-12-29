@@ -14,8 +14,8 @@ use oleaph_crypto::{Chain, Principal, Trust};
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, Lacked,
-    MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request, SpaceId,
-    Span, Tried, TxnId, Version, WriteBatch,
+    LogEntry, MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request,
+    SpaceId, Span, Tried, TxnId, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -46,7 +46,7 @@ use super::rules::apps::{
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::shared::timetable::{self, Appointment};
+use super::rules::shared::timetable;
 use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
@@ -506,9 +506,7 @@ impl Ledger {
     /// before each errand among them.
     fn record_used(&mut self) -> Result<(), Fault> {
         let batch = self.spaces.used(self.state.kv(), self.commands.quota())?;
-        self.record(batch)?;
-        self.spaces.written();
-        Ok(())
+        self.record(batch).map(|()| self.spaces.written())
     }
 
     /// Writes down by how much what the shard holds for the spaces that
@@ -516,9 +514,7 @@ impl Ledger {
     fn record_moved(&mut self) -> Result<(), Fault> {
         let on = (self.state.kv(), moment(self.receipts.now()));
         let batch = self.spaces.moved(on, self.commands.quota())?;
-        self.record(batch)?;
-        self.spaces.written();
-        Ok(())
+        self.record(batch).map(|()| self.spaces.written())
     }
 
     /// Writes `batch`, of what the shard keeps for its spaces, if it says
@@ -639,6 +635,12 @@ impl Ledger {
         self.apps.take_posted()
     }
 
+    /// What the shard's apps logged at the height it applied last, in order,
+    /// unless it was taken: the member's node keeps it.
+    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+        self.apps.take_logged()
+    }
+
     /// The fuel the calls of the height it applied last burned.
     pub(crate) const fn burned(&self) -> u64 {
         self.apps.burned()
@@ -648,11 +650,7 @@ impl Ledger {
     /// for to do at.
     pub(crate) fn errand(&self, committee: &Committee) -> Option<Deadline> {
         let asked = self.apps.errand(self.standing(), committee);
-        let timer = self.commands.quota().and_then(|_shared| {
-            // One that cannot read its keys stops at the next height.
-            let first = Appointment::first(self.state.kv()).ok()?;
-            first.map(Appointment::at)
-        });
+        let timer = timers::first(self.state.kv(), self.commands.quota());
         asked.into_iter().chain(timer).min()
     }
 
@@ -911,6 +909,7 @@ impl Ledger {
         self.upkeep.count();
         let _settled = self.pass(time, commands, vouchers)?;
         let _posted = self.take_posted();
+        let _logged = self.take_logged();
         self.keeping = kept;
         Ok(())
     }
@@ -1888,6 +1887,7 @@ impl Ledger {
                 .apply_tried((next, now), (command, tried), |change| match change {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                     Noted::Published(app, published) => apps.publish(*height, app, published),
+                    Noted::Logged(app, entry) => apps.log(app, entry),
                     Noted::Took(..) => spaces.note(change),
                     Noted::Key(..)
                     | Noted::Txn(_)

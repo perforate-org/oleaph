@@ -6,7 +6,7 @@ use futures_util::future::join;
 use oleaph_meta::Assurance;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, Ahead, Claim, Command, Deadline, Digest, Interpreted, Kept, Primary, Scout,
+    Abort, Access, Ahead, Claim, Command, Deadline, Interpreted, Kept, Primary, Release, Scout,
     Settling, Spans, Version,
 };
 
@@ -39,7 +39,17 @@ pub(crate) async fn run<S: Shards>(
             .run_on(Scout::new(settling), (space, call), &kept)
             .await?;
         return Ok(match ran {
-            Ok(reply) => Ok((reply, txn.settle().await)),
+            Ok(reply) => {
+                let logged = txn.take_logged();
+                let ending = txn.settle().await;
+                // One that did not commit runs again, or says why not.
+                if let (Ending::Out(Transacted::Committed(_)), Some(app), Some((shard, entry))) =
+                    (&ending, call.app_name(), logged)
+                {
+                    oleaph_storage::log(space, shard.get(), app, entry);
+                }
+                Ok((reply, ending))
+            }
             Err(abort) => Err(abort),
         });
     }
@@ -67,12 +77,12 @@ pub(crate) async fn run<S: Shards>(
         Err(abort) => return Ok(Err(abort)),
     };
     let written = rehearsal.written().to_vec();
-    let (digest, reply, read) = rehearsal.into_parts();
+    let (release, reply, read) = rehearsal.into_parts();
     let ending = claim(
         coordinator,
         touched,
         (space, call.clone()),
-        (digest, now),
+        (release, now),
         (read, written),
     )
     .await;
@@ -166,7 +176,7 @@ async fn claim<S: Shards>(
     coordinator: Coordinator<'_, S>,
     touched: Vec<Touched>,
     call: (SpaceId, oleaph_storage::Call),
-    ran: (Digest, Deadline),
+    ran: (Release, Deadline),
     (read, written): (Scout, Vec<Vec<u8>>),
 ) -> Ending {
     let space = call.0;

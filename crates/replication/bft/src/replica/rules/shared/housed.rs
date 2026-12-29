@@ -7,7 +7,7 @@ use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, Barred, Call, Caller, Command, Curb, Deadline, Destinations, Digest, Draft, Face,
     Finished, Fuel, Grants, Heap, Install, Installed, KvState, Manifest, Op, Outcome, Packed,
-    RequestHead, Script, SpaceId, Span, Version, Window, WriteBatch, Writers,
+    ReadFuel, RequestHead, Script, SpaceId, Span, Version, Window, WriteBatch, Writers,
 };
 
 use super::{
@@ -332,6 +332,7 @@ fn a_space_changes_of_its_apps_what_keeps_to_itself() {
     let fuel = Installed::FUEL.get();
     let refused = [
         Install::Fuel(Fuel::new(fuel + 1)),
+        Install::ReadFuel(ReadFuel::MOST),
         Install::Heap(Heap::MOST),
         Install::Writers(Writers::Apps),
         Install::Destinations(Destinations::default()),
@@ -343,16 +344,24 @@ fn a_space_changes_of_its_apps_what_keeps_to_itself() {
             app: app(),
             curb: Curb::Full,
         },
+        Install::Rewriting(app()),
     ];
     for install in refused {
         let why = refusal(&mut ledger, within(SHOP, install.clone()));
         assert!(!why.is_empty(), "{install:?}");
     }
     assert_eq!(refusal(&mut ledger, install(SHOP, b"one")), "");
-    assert_eq!(
-        refusal(&mut ledger, within(SHOP, Install::Fuel(Fuel::new(fuel)))),
-        ""
-    );
+    for most in [
+        Install::Fuel(Fuel::new(fuel)),
+        Install::ReadFuel(ReadFuel::DEFAULT),
+        Install::Heap(Heap::DEFAULT),
+        Install::Format {
+            app: app(),
+            with: Digest::component(b"one"),
+        },
+    ] {
+        assert_eq!(refusal(&mut ledger, within(SHOP, most)), "");
+    }
     let set = ledger.kv().installed(&SHOP.prefix()).unwrap();
     assert_eq!(set.allowance().fuel(), Installed::FUEL);
 }

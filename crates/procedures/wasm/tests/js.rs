@@ -23,8 +23,8 @@ use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Config,
     Deadline, Digest, Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState,
-    Language, Method, Noted, OutcallId, Outcalled, Outcome, Response, Said, Searched, Seek,
-    Seeking, Sure as _, Version, WriteBatch, group,
+    Language, Level, LogEntry, Method, Noted, OutcallId, Outcalled, Outcome, Response, Said,
+    Scribe, Searched, Seek, Seeking, SpaceId, Sure as _, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -165,6 +165,8 @@ fn get(state: &mut KvState, version: u64, target: &str) -> (u16, String) {
     visit(state, (version, 1_000), (Method::Get, target, ""))
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# A call that reads one of them before that gets it from `up`.
 #[test]
 fn an_app_reads_the_format_from_before_and_writes_its_newest() {
     let mut state = KvState::default();
@@ -513,11 +515,11 @@ fn a_hono_app_searches_where_the_node_keeps_an_index() {
     let kept = Kept::installed(Some(body.into()), Allowance::DEFAULT, digest);
     let found = |index| {
         let incoming = Incoming::new(Method::Get, "/find/tea", Vec::new(), Vec::new());
-        let ran = Call::web(js(), &incoming).unwrap().run(
-            Deadline::from_millis(1_000),
-            &mut &state,
-            &kept.clone().searching(index),
-        );
+        let call = Call::web(js(), &incoming).unwrap();
+        let ran =
+            kept.clone()
+                .searching(index)
+                .run(&call, Deadline::from_millis(1_000), &mut &state);
         let (reply, ..) = ran.unwrap().unwrap().into_parts();
         let Interpreted::Replied(bytes) = reply else {
             panic!("no response: {reply:?}");
@@ -717,6 +719,39 @@ fn a_procedure_that_throws_fails_with_what_it_threw() {
         called(&mut state, (3, 1_000), none),
         Interpreted::Failed(b"no such procedure".to_vec())
     );
+}
+
+/// Has the calls of this process leave what there is to be logged, and
+/// keeps none of it.
+#[derive(Debug)]
+struct Forgetful;
+
+impl Scribe for Forgetful {
+    fn log(&self, _space: SpaceId, _app: &AppName, _entry: LogEntry) {}
+}
+
+#[test]
+fn what_a_js_app_says_on_its_console_is_logged() {
+    let scribe: Arc<dyn Scribe> = Arc::new(Forgetful);
+    oleaph_storage::log_with(Arc::downgrade(&scribe)).unwrap();
+    let mut state = installed();
+    let mut told = Vec::new();
+    let asked = Incoming::new(Method::Get, "/print", Vec::new(), Vec::new());
+    let call = Command::Call(Call::web(js(), &asked).unwrap());
+    let now = Deadline::from_millis(1_000);
+    let _answered = state.apply_noting(Version::new(2), now, call, |noted| {
+        if let Noted::Logged(_, entry) = noted {
+            let lines = entry.lines().iter();
+            told.extend(lines.map(|line| (line.level(), line.text().to_owned())));
+        }
+    });
+    let said = [
+        (Level::Info, "out { of: 1 }"),
+        (Level::Error, "two"),
+        (Level::Error, "lines"),
+        (Level::Error, "err"),
+    ];
+    assert_eq!(told, said.map(|(level, text)| (level, text.to_owned())));
 }
 
 #[test]

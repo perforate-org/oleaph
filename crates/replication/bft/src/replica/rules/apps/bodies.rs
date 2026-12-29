@@ -38,7 +38,8 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
-    Backed, Command, Debut, Digest, Install, Lacked, Manifest, Measure, Packed, Prefix, Sizes,
+    Backed, Command, Debut, Digest, HeldModules, Install, Lacked, Manifest, Measure, Packed,
+    Prefix, Sizes,
 };
 
 use self::making::Making;
@@ -89,8 +90,9 @@ struct Loose {
     of: Option<Prefix>,
 }
 
-/// A body some app is of.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A body some app is of. The process has it meanwhile: nothing else does
+/// whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Kept {
     /// Its parts, in their order.
     parts: Vec<Digest>,
@@ -99,6 +101,7 @@ struct Kept {
     /// The spaces that share the shard which have such an app, and `None` if
     /// the shard has one of its own.
     of: BTreeSet<Option<Prefix>>,
+    _held: HeldModules,
 }
 
 /// The bodies of a shard's apps, and the parts of those to come.
@@ -360,6 +363,7 @@ impl Bodies {
             parts: manifest.parts().to_vec(),
             bytes: u64::try_from(body.len()).unwrap_or(u64::MAX),
             of: BTreeSet::new(),
+            _held: HeldModules::of([manifest.body()]),
         });
     }
 
@@ -549,7 +553,16 @@ impl Bodies {
             let body = bodies.whole(&manifest).map_err(|_| DecodeError::Invalid)?;
             let bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
             let of = read_areas(reader)?;
-            put_last(&mut bodies.kept, digest, Kept { parts, bytes, of })?;
+            put_last(
+                &mut bodies.kept,
+                digest,
+                Kept {
+                    parts,
+                    bytes,
+                    of,
+                    _held: HeldModules::of([digest]),
+                },
+            )?;
             oleaph_storage::keep_module(digest, body.into());
         }
         Ok(bodies)

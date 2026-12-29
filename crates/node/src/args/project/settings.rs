@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use oleaph_jobs::{PublisherId, Right};
 use oleaph_meta::SpaceName;
+use oleaph_rollout::Plan;
 use oleaph_storage::{AppName, BadConfig, Config};
 use serde::{Deserialize, Deserializer, de};
 
@@ -38,7 +39,7 @@ pub enum Unsettled {
     /// Neither the command nor the file says where the app goes.
     #[error(
         "where does {0} go? Give --dir with --peer or --charter, or --to with --publisher, or \
-         write [deploy.{0}] in oleaph.toml"
+         write to and publisher in [deploy.{0}] in oleaph.toml"
     )]
     Nowhere(AppName),
     /// The file does not say who puts the app's versions for pull requests.
@@ -67,6 +68,8 @@ pub(crate) struct Place {
     from: Option<PathBuf>,
     /// What its setup is told.
     setup: Config,
+    /// By which steps a version goes to everybody, if not at once.
+    rollout: Option<Plan>,
 }
 
 /// Where the jobs of a publisher put an app.
@@ -94,6 +97,8 @@ struct Written {
     space: Option<SpaceName>,
     from: Option<PathBuf>,
     setup: Option<toml::Table>,
+    #[serde(default, deserialize_with = "spelled_if_any")]
+    rollout: Option<Plan>,
 }
 
 /// What the file says of an app does not go together.
@@ -120,6 +125,7 @@ impl TryFrom<Written> for Place {
             space,
             from,
             setup,
+            rollout,
         } = written;
         let jobs = match (to, publisher) {
             (Some(to), Some(publisher)) => Some(Jobs {
@@ -136,7 +142,12 @@ impl TryFrom<Written> for Place {
             Some(told) => Config::new(json(toml::Value::Table(told))?.to_string().into_bytes())?,
             None => Config::default(),
         };
-        Ok(Self { jobs, from, setup })
+        Ok(Self {
+            jobs,
+            from,
+            setup,
+            rollout,
+        })
     }
 }
 
@@ -238,6 +249,11 @@ impl Place {
         self.from.clone()
     }
 
+    /// By which steps a version goes to everybody, if not at once.
+    pub(super) const fn plan(&self) -> Option<&Plan> {
+        self.rollout.as_ref()
+    }
+
     /// What the setup of the app is told.
     pub(super) fn setup(&self) -> Config {
         self.setup.clone()
@@ -265,7 +281,7 @@ mod tests {
     use std::path::Path;
 
     use oleaph_jobs::Right;
-    use oleaph_storage::Config;
+    use oleaph_storage::{AppName, Config};
 
     use super::{Settings, Unsettled};
     use crate::args::project::job::{Doing, Job};
@@ -273,6 +289,10 @@ mod tests {
     const ID: &str = "0123456789abcdef0123456789abcdef";
 
     const PULLS: &str = "fedcba9876543210fedcba9876543210";
+
+    fn app(name: &str) -> AppName {
+        name.parse().unwrap()
+    }
 
     /// Why a file with `text` in it is refused.
     fn refused(text: &str) -> String {
@@ -288,11 +308,12 @@ mod tests {
         let file = folder.path().join("oleaph.toml");
         let text = format!(
             "[deploy.shop]\nto = 'https://db.example/'\npublisher = '{ID}'\nspace = 'games'\n\
-             from = 'out'\npr-publisher = '{PULLS}'\n[deploy.site]\nto = 'http://localhost:1'\npublisher = '{ID}'\n"
+             from = 'out'\npr-publisher = '{PULLS}'\n[deploy.site]\nto = 'http://localhost:1'\npublisher = '{ID}'\n\
+             [deploy.slow]\nrollout = '5% 1h, 50% 1h'\n"
         );
         std::fs::write(&file, text).unwrap();
         let mut settings = Settings::read(&file).unwrap();
-        let shop = settings.take(&"shop".parse().unwrap()).unwrap();
+        let shop = settings.take(&app("shop")).unwrap();
         assert_eq!(shop.folder().as_deref(), Some(Path::new("out")), "folder");
         let job = |node: &str, (space, id): (&str, &str), asked| {
             let whose = (space.parse().unwrap(), id.parse().unwrap());
@@ -306,20 +327,25 @@ mod tests {
         ] {
             let asked = (Doing::Telling, right);
             let told = job("https://db.example", ("games", id), asked);
-            let asks = shop.clone().job(&"shop".parse().unwrap(), asked);
-            assert_eq!(asks.unwrap(), told, "{right}: all of it");
+            let read = shop.clone().job(&app("shop"), asked).unwrap();
+            assert_eq!(read, told, "{right}: all of it");
         }
-        let app = "site".parse().unwrap();
-        let site = settings.take(&app).unwrap();
+        let site = settings.take(&app("site")).unwrap();
         assert_eq!(site.folder(), None, "a build's own");
         assert_eq!(site.setup(), Config::default(), "told nothing");
         let pull = (Doing::Putting, Right::PullRequest(12));
-        let unshown = site.clone().job(&app, pull).unwrap_err();
+        let unshown = site.clone().job(&app("site"), pull).unwrap_err();
         assert!(matches!(unshown, Unsettled::Unshown(_)), "{unshown}");
         let live = (Doing::Putting, Right::Live);
         let plain = job("http://localhost:1", ("default", ID), live);
-        assert_eq!(site.job(&app, live).unwrap(), plain, "unless it says");
-        let other = settings.take(&"other".parse().unwrap());
+        let read = site.clone().job(&app("site"), live).unwrap();
+        assert_eq!(read, plain, "unless it says");
+        assert_eq!(site.plan(), None, "to everybody at once");
+        let slow = settings.take(&app("slow")).unwrap();
+        assert_eq!(slow.plan().unwrap().to_string(), "5% 1h, 50% 1h");
+        let nowhere = slow.job(&app("slow"), live).unwrap_err();
+        assert!(matches!(nowhere, Unsettled::Nowhere(_)), "{nowhere}");
+        let other = settings.take(&app("other"));
         assert_eq!(other, None, "an app it says nothing of");
     }
 
@@ -357,7 +383,7 @@ mod tests {
     fn a_section_says_where_an_app_goes() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("oleaph.toml");
-        let shop = "shop".parse().unwrap();
+        let shop = app("shop");
         let (to, space) = (
             "https://db.example".parse().unwrap(),
             "games".parse().unwrap(),
@@ -383,7 +409,10 @@ mod tests {
         for (text, tells) in [
             ("[deploy", "line 1"),
             ("[deployed.shop]", "unknown field `deployed`"),
-            (&format!("[deploy.shop]\n{to}"), "missing field `publisher`"),
+            (
+                &format!("[deploy.shop]\n{to}\nrollout = '5%'"),
+                "not a step",
+            ),
             (
                 &format!("[deploy.shop]\npublisher = '{ID}'"),
                 "missing field `to`",
