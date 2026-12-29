@@ -77,6 +77,9 @@ struct Scripted {
     unplaced: Mutex<usize>,
     /// The version of each app installed, and the fuel of a call.
     installed: Option<(oleaph_storage::Editions, oleaph_storage::Allowance)>,
+    /// What the shards tell of an app's data, when that has a script of its
+    /// own.
+    data: Option<installs::Data>,
 }
 
 impl Scripted {
@@ -116,6 +119,10 @@ impl Shards for Scripted {
     }
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        let data = self.data.as_ref();
+        if let Some(reply) = data.and_then(|data| data.answer(shard, &call)) {
+            return Some(reply);
+        }
         self.asked.lock().push(shard);
         self.calls.lock().push(call);
         self.replies.lock().pop_front()
@@ -466,7 +473,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         .filter_map(|sent| {
             if let Call::Propose(Command::Prepare(prepare)) = sent {
                 let by = prepare.part().writer();
-                Some(by.map(|by| (by.app().clone(), by.digest())))
+                Some(by.map(|by| (by.app().clone(), by.release().digest())))
             } else {
                 None
             }

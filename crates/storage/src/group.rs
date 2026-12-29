@@ -496,13 +496,11 @@ pub fn whole(key: &[u8]) -> Option<&[u8]> {
     })
 }
 
-/// What the [key of a setup](setup_of) holds: that it is there says that the
-/// setup ran.
-pub(crate) const RAN: &[u8] = b"1";
-
-/// The key that says that the setup of `app` ran: right before the app's
-/// area, where no app's keys are, so that it goes to another shard with the
-/// first of them.
+/// The key that says that the setup of `app` ran.
+///
+/// It holds the number of the format up to which every change did what it does
+/// once. It lies right before the app's area, where no app's keys are, so that
+/// it goes to another shard with the first of them.
 #[must_use]
 pub fn setup_of(app: &str) -> Vec<u8> {
     [APPS, app.as_bytes(), &[SET_UP]].concat()

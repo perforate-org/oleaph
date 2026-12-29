@@ -13,7 +13,7 @@ use oleaph_meta::SpaceName;
 use oleaph_metrics::{Exposition, Histograms, Label, Values};
 use oleaph_net::Store;
 use oleaph_shard::{Shard, SpaceId};
-use oleaph_storage::{AppName, Deadline, Fault, KvStateOn, Page, Told};
+use oleaph_storage::{AppName, Deadline, Fault, KvStateOn, Page, Told, Toll};
 
 use crate::Net;
 use crate::charter::Committees;
@@ -127,10 +127,14 @@ fn failures(app: &AppName, seen: &[Seen], now: Deadline) -> String {
 /// What tells of `fault` but why, as of `now`.
 fn failure(fault: &Fault, now: Deadline) -> String {
     let last = format!("{}, last {} ago", fault.path(), ago(fault.last(), now));
+    let failed = match fault.toll() {
+        Toll::Somebody => "failed",
+        Toll::Nobody => "failed in the shadow",
+    };
     match fault.count() {
-        1 => format!("version {} failed once: {last}", fault.version()),
+        1 => format!("version {} {failed} once: {last}", fault.version()),
         count => format!(
-            "version {} failed {count} times since {} ago: {last}",
+            "version {} {failed} {count} times since {} ago: {last}",
             fault.version(),
             ago(fault.first(), now)
         ),

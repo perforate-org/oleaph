@@ -61,8 +61,9 @@ of an app that an administrator has since installed under the same name.
 - **The name stays taken for `Taken` ticks**, which is longer than any copy of the records is late.
 
 `safety` says that data is never erased while an app in its own right has the name. The code is in
-`crates/meta/src/apps/stand_ins.rs` and `crates/node/src/chores/install.rs`. A node there also asks
-the leader of the meta shard before it erases anything, so its copy is late by one question at most.
+`crates/meta/src/apps/data/stand_ins.rs` and `crates/node/src/chores/install.rs`. A node there also
+asks the leader of the meta shard before it erases anything, so its copy is late by one question at
+most.
 
 ## What it assumes
 
