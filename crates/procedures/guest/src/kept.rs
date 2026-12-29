@@ -9,4 +9,5 @@ pub(crate) mod path;
 pub(crate) mod records;
 pub(crate) mod scope;
 pub(crate) mod set;
+pub(crate) mod setup;
 pub(crate) mod volume;
