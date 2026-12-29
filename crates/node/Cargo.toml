@@ -43,6 +43,7 @@ oleaph-filecoin.workspace = true
 oleaph-keeper.workspace = true
 oleaph-lenticel.workspace = true
 oleaph-link.workspace = true
+oleaph-logs.workspace = true
 oleaph-lua = { workspace = true, optional = true }
 oleaph-wasm = { workspace = true, optional = true }
 oleaph-query = { workspace = true, features = ["json"] }
