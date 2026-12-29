@@ -285,7 +285,8 @@ fn a_shard_hands_rows_back_once_it_did_enough() {
     );
     assert_eq!(found, Value::Int64(2 * 200 * 200));
     let trips = halves.trips.lock().len();
-    assert!((2..20).contains(&trips), "{trips} trips of many turns each");
+    // A turn a trip takes nine.
+    assert!((2..7).contains(&trips), "{trips} trips of many turns each");
 }
 
 #[test]
