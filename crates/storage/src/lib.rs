@@ -65,8 +65,8 @@ pub use command::install::{
     BadDaemons, BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart,
     BadSearchable, BadShown, BadSizes, BadWriters, Bodies, Config, Curb, DaemonName, Daemons,
     Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant, Grants, Heap,
-    Install, Lacked, Limits, Manifest, Measure, Packed, ReadFuel, Searchable, Shown, Sizes, Start,
-    Unmade, Unpacked, Writers, is_label,
+    Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed, ReadFuel, Revision,
+    Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
 };
 pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};

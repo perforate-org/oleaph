@@ -2,12 +2,18 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{Allowance, Daemons, Destinations, Install, Searchable, Writers};
+use super::{Allowance, Daemons, Install, Writers};
 use crate::error::Result;
 
+mod destinations;
+mod searchable;
+
+pub use self::destinations::{BadDestination, Destination, Destinations};
+pub use self::searchable::{BadSearchable, Searchable};
+
 /// Who may write a shard's keys, what a call may use, where its apps
-/// may call out to, which daemons may call them and whether its replicas index its values: each the
-/// last [`Install`] that set it says, or its default.
+/// may call out to, which daemons may call them and whether its replicas index
+/// its values: each the last [`Install`] that set it says, or its default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     writers: Writers,
@@ -66,7 +72,8 @@ impl Settings {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
-            | Install::Versions { .. }
+            | Install::Versions(_)
+            | Install::Setup { .. }
             | Install::Trial { .. }
             | Install::Switch { .. } => {}
         }

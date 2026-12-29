@@ -244,7 +244,7 @@ bf07cbb92ac2065e crates/meta/src/apps/publishers/tests.rs an_app_that_is_uninsta
 5c040b8b9a318b46 crates/meta/src/apps/tests.rs an_app_over_its_limits_is_curbed_until_its_day_is_over
 f4a2c3f4651715f2 crates/meta/src/nodes/keepers/tests.rs a_region_holds_no_more_than_may_be_lost
 24e98963cc545252 crates/meta/src/nodes/keepers/tests.rs the_code_goes_by_how_many_keepers_there_are
-bcdc618ad30884c1 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
+2ab444dfeca04100 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
 3d572f65d0d3209f crates/meta/src/space.rs names_follow_the_rule
 0ad994a43512897c crates/meta/src/space/tenants.rs a_directory_that_tags_names_gives_each_owner_their_own
 2c7754f791c7ab36 crates/meta/src/space/tenants.rs a_space_opened_for_another_is_theirs
@@ -348,6 +348,9 @@ be316a181fc05ebe crates/node/src/client/keeping.rs an_operator_is_told_in_time_t
 1d1caeb57d6b1276 crates/node/tests/console/apps.rs a_controller_installs_the_apps_of_a_cft_space_from_afar
 e5fa2fb47c8bde95 crates/node/tests/console/apps.rs a_node_answers_the_queries_of_a_space_it_is_told_to
 342b58f9d9326356 crates/node/tests/console/apps.rs an_operator_reads_why_an_app_failed_and_how_long_its_pages_took
+7a59c3eb636f38d8 crates/node/tests/console/apps/deploying.rs a_branch_is_followed_wherever_git_is_spoken
+f15b2460b15beace crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_with_a_key_of_its_own
+eca9a784c9494e22 crates/node/tests/console/apps/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
 acf827d863bb8fd5 crates/node/tests/console/archive.rs a_bft_space_starts_again_as_a_new_one_as_of_a_moment
 c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it
 6cb64eea16353df2 crates/node/tests/console/archive.rs a_node_tells_how_its_archiving_goes
@@ -356,9 +359,6 @@ c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shar
 2d10d463a3d03864 crates/node/tests/console/archive.rs every_member_of_a_committee_goes_back_to_the_same_state
 ed188e5718a21c83 crates/node/tests/console/browser.rs a_console_opens_while_no_shard_has_a_leader
 22d8b819719c27a8 crates/node/tests/console/browser.rs an_operator_links_a_repository_and_sees_what_it_deploys
-7a59c3eb636f38d8 crates/node/tests/console/deploying.rs a_branch_is_followed_wherever_git_is_spoken
-f15b2460b15beace crates/node/tests/console/deploying.rs a_machine_puts_an_app_with_a_key_of_its_own
-eca9a784c9494e22 crates/node/tests/console/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
 c749f29e49ce6fc9 crates/node/tests/console/doors/edge.rs a_node_has_certificates_made_for_the_names_it_serves
 83530f90fca5b592 crates/node/tests/console/doors/edge.rs nodes_that_a_name_leads_to_share_its_certificate
 be65104ff643ad7c crates/node/tests/console/doors/edge.rs what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts
