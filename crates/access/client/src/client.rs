@@ -46,6 +46,7 @@ use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
 use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
+use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
@@ -230,25 +231,19 @@ impl Known {
         !self.vouched.contains(&space) && named.is_none_or(|id| !self.vouched.contains(&id))
     }
 
-    /// The `attempt`th node to try for `shard`: the one that answered for
-    /// it last, or else `first`, if it may be asked, then each of its
-    /// [keepers](Known::keepers) in turn.
+    /// The node to try next for `shard`: of its [keepers](Known::keepers),
+    /// the one whose turn it is, which is at first the one that answered
+    /// for it last, or else `first`.
     fn guess(
         &self,
         shard: ShardId,
-        attempt: usize,
+        turns: &Turns,
         first: Option<NodeId>,
     ) -> Option<(NodeId, Peer)> {
         let peers = self.keepers(shard)?;
         let last = self.leaders.get(&shard).copied();
-        let last = last.or_else(|| first.filter(|id| peers.contains_key(id)));
-        let (id, peer) = if let Some(id) = last.as_ref().filter(|_| attempt == 0) {
-            (id, peers.get(id)?)
-        } else {
-            let turn = attempt.checked_rem(peers.len())?;
-            peers.iter().nth(turn)?
-        };
-        Some((*id, peer.clone()))
+        let id = turns.next(peers.keys().copied(), last.or(first))?;
+        Some((id, peers.get(&id)?.clone()))
     }
 
     /// Forgets that `id` answered for `shard` last, as it did not answer
@@ -1160,15 +1155,16 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// named that this client cannot reach is passed over.
     async fn route(&self, shard: ShardId, request: &Request) -> Option<Reply> {
         let mut named = None;
-        for attempt in 0..ROUTE_TRIES {
+        let mut turns = Turns::default();
+        for _ in 0..ROUTE_TRIES {
             let target = named
                 .take()
                 .and_then(|id| self.keeper(shard, id))
-                .or_else(|| self.known.lock().guess(shard, attempt, self.beside));
+                .or_else(|| self.known.lock().guess(shard, &turns, self.beside));
             if let Some((id, peer)) = target {
                 match self.ask(shard, id, &peer, request).await {
                     Ok(reply) => return Some(reply),
-                    Err(leader) => named = leader,
+                    Err(passed) => named = turns.pass(id, passed),
                 }
             }
             if named.is_none() {
@@ -1595,7 +1591,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 
     /// Makes `request` on `id`, reached at `peer`: its answer for `shard`,
-    /// or the leader it named instead, if any. A request that may have
+    /// or why the next node is to be asked instead. A request that may have
     /// been carried out is not made again unless that does no harm: its
     /// answer is then [`Reply::Discarded`].
     async fn ask(
@@ -1604,7 +1600,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         id: NodeId,
         peer: &Peer,
         request: &Request,
-    ) -> Result<Reply, Option<NodeId>> {
+    ) -> Result<Reply, Passed> {
         let once = matches!(request, Request::Shard(_, call) if !call.is_repeatable());
         let reply = match self.reach.reach(id, peer, request).await {
             Ok(reply) => reply,
@@ -1613,14 +1609,14 @@ impl<R: Reach, T: Time> Client<R, T> {
                 if once && error.kind() != io::ErrorKind::NotConnected {
                     return Ok(Reply::Discarded(None));
                 }
-                return Err(None);
+                return Err(Passed::Over);
             }
         };
         if once && matches!(reply, Reply::Discarded(_)) {
             return Ok(reply);
         }
         if let Some(leader) = reply.redirect() {
-            return Err(leader);
+            return Err(Passed::On(leader));
         }
         let _previous: Option<NodeId> = self.known.lock().leaders.insert(shard, id);
         Ok(reply)
