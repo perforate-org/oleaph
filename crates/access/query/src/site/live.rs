@@ -12,14 +12,15 @@ use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
 use oleaph_gql::{
     Carriers, Catalog, Changes, Fault, Graph as _, IndexId, Numbered, Page, Paged, Part, Phase,
-    Rows, Sequence, Stretch, Unindexed, adapt, ends_from, fill, fill_edges, numbered_edges,
+    Refused, Rows, Sequence, Stretch, Unfit, Unindexed, adapt, ends_from, fill, fill_edges,
+    numbered_edges,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Roster, Vgp};
 use oleaph_shard::SpaceId;
 use oleaph_storage::WriteBatch;
 use oleaph_storage::group::Slot;
 
-use super::{Greatest, Pass, Site};
+use super::{Greatest, Pass, Site, Whole};
 use crate::catalogs::{Catalogs, Error};
 use crate::numbers::{self, Numbering, Numbers, Onward};
 use crate::unanswered::{Broken, Unanswered};
@@ -103,6 +104,12 @@ impl<S: Shards> Site for Live<'_, S> {
             left = rest;
         }
         Ok(false)
+    }
+
+    /// It is never asked to: whoever wants that has a transaction for it.
+    async fn whole(&mut self, _work: Whole) -> Result<(), Unanswered> {
+        let alone = "this outside of a transaction".to_owned();
+        Err(Unfit::from(Refused::Unsupported(alone)).into())
     }
 
     async fn each(
@@ -417,7 +424,8 @@ impl<'c> Trial<'c> {
             let newest = Catalogs::new(live.shards).read(live.space).await?;
             self.catalog = Cow::Owned(newest);
         }
-        self.tries.again(live.shards, unmade).await?;
+        let again = self.tries.again(live.shards, unmade).await;
+        again.map_err(|why| Unanswered::from(why).told(&self.catalog))?;
         Ok(self)
     }
 }

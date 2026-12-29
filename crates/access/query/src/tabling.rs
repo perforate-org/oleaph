@@ -7,20 +7,21 @@
 //! it is as the table says does the table count as such. Each step may be
 //! taken again, as for an [index](crate::indexing).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, Fault, IndexChange,
-    Key, Mark, More, Name, Occasion, Otherwise, Reference, Relabelling, Rows, Sharing, Table,
-    TableChange, Undeclared, Unfit, Unindexed,
+    Key, Mark, More, Name, Occasion, Otherwise, Reference, Relabelling, Renaming, Rows, Sequence,
+    Sharing, Table, TableChange, Undeclared, Unfit, Unindexed, unenumerated,
 };
 
 use crate::catalogs::Error;
 use crate::indexing::Indexing;
 use crate::numbers::Onward;
-use crate::site::{Pass, Site};
+use crate::site::{Pass, Site, Whole};
 use crate::unanswered::{Broken, Unanswered};
 
 /// The tables of a space, as they are made, changed and dropped.
@@ -219,9 +220,12 @@ impl<L: Site> Tabling<L> {
             TableChange::Relabel(change) => {
                 held(Box::pin(self.relabel(change)).await, change.otherwise())
             }
-            TableChange::Unenumerate(name, _, otherwise) => {
-                held(self.viewed(|held| held.unenumerate(name)).await, *otherwise)
-            }
+            TableChange::Unenumerate(name, _, otherwise) => held(
+                self.viewed(|held| unenumerated(held, name)).await,
+                *otherwise,
+            ),
+            TableChange::Rename(change) => self.rename(change).await,
+            TableChange::Empty(tables, sequences) => Box::pin(self.empty(tables, sequences)).await,
             TableChange::Remark(subject, text) => {
                 let remark = |held: &Catalog| held.remark(subject, text.as_deref());
                 let _latest = self.with(remark).await?;
@@ -252,6 +256,32 @@ impl<L: Site> Tabling<L> {
             self.alter(rows, &altered).await?;
         }
         self.viewed(|held| change.done(held)).await
+    }
+
+    /// Has something be called as `change` says. What had the name before without
+    /// being declared goes without one, which nothing may be of then.
+    async fn rename(&mut self, change: &Renaming) -> Result<(), Unanswered> {
+        let held = self.read().await?;
+        if let Some((rows, name)) = change.displaced(&held)
+            && self.site().is_occupied(rows).await?
+        {
+            return Err(Undeclared::Occupied(name).into());
+        }
+        self.site().whole(Whole::Renamed(change.clone())).await
+    }
+
+    /// Has none of `tables` have a row, and `sequences` begin again.
+    async fn empty(
+        &mut self,
+        tables: &BTreeSet<Rows>,
+        sequences: &[Sequence],
+    ) -> Result<(), Unanswered> {
+        self.site().whole(Whole::Emptied(tables.clone())).await?;
+        for sequence in sequences {
+            let first = Onward::With(sequence.steps().start());
+            self.site().go_on(*sequence, first).await?;
+        }
+        Ok(())
     }
 
     /// Declares `table` of `rows`.
@@ -424,7 +454,8 @@ impl<L: Site> Tabling<L> {
         if let Err(
             Unanswered::Broken(Broken::Fault(_))
             | Unanswered::Breach { .. }
-            | Unanswered::Catalog(Error::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_))),
+            | Unanswered::Taken(_)
+            | Unanswered::Catalog(Error::Unindexed(Unindexed::Named(_))),
         ) = &done
         {
             match self.without(rows, back).await {
@@ -552,6 +583,7 @@ fn held(done: Result<(), Unanswered>, otherwise: Otherwise) -> Result<(), Unansw
                 | Undeclared::ColumnExists(_)
                 | Undeclared::NoColumn(_)
                 | Undeclared::NoKey(_)
+                | Undeclared::NoIndex(_)
                 | Undeclared::SequenceExists(_)
                 | Undeclared::NoSequence(_)
                 | Undeclared::ViewExists(_)

@@ -12,16 +12,17 @@ use leaph_gql::ast::{
 };
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql::spelling;
 use leaph_gql::types::LabelExpr;
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_gql_planner::plan::{AggregateSpec, TextMatch};
 use oleaph_data::PropertyId;
 
-use super::Refused;
 use super::names::Scope;
+use super::{Nested, Refused};
 use crate::catalog::name::Name;
-use crate::catalog::table::condition::Clause;
+use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
@@ -60,6 +61,7 @@ pub(super) struct Terms<'q> {
     parameters: &'q BTreeMap<String, Value>,
     /// The zone that the clocks are set to; `None` when that is UTC.
     zone: Option<Arc<SessionZone>>,
+    nested: Nested,
     known: BTreeSet<Name>,
     unknown: Vec<String>,
     /// What is to be written and has no number yet.
@@ -86,6 +88,7 @@ impl<'q> Terms<'q> {
             catalog,
             parameters,
             zone: zone.map(Arc::new),
+            nested: Nested::Refused,
             known: BTreeSet::new(),
             unknown: Vec::new(),
             unlearned: BTreeSet::new(),
@@ -98,6 +101,11 @@ impl<'q> Terms<'q> {
             Some(zone) => Expr::Local(Arc::clone(zone), Box::new(expr)),
             None => expr,
         }
+    }
+
+    /// The same, where a cast has what `nested` says of lists in lists.
+    pub(super) fn nesting(self, nested: Nested) -> Self {
+        Self { nested, ..self }
     }
 
     /// The catalog that names are read in.
@@ -198,6 +206,7 @@ impl<'q> Terms<'q> {
             let filler = match (column.mint(rows), column.preset()) {
                 (Some(mint), _) => Filler::Mint(mint, column.giving()),
                 (None, Some(value)) => Filler::Value(preset(value, self.catalog, self.parameters)?),
+                (None, None) if column.computed().is_some() => Filler::Computed,
                 (None, None) => continue,
             };
             presets.push((column.property(), filler));
@@ -205,7 +214,8 @@ impl<'q> Terms<'q> {
         Ok(presets)
     }
 
-    /// The refusal of a value for `property`, which numbers rows itself.
+    /// The refusal of a value for `property`, which numbers rows itself, or is
+    /// computed.
     pub(super) fn numbered_already(&self, property: PropertyId) -> Refused {
         let name = self.catalog.property_name(property);
         Refused::Given(name.map(ToString::to_string).unwrap_or_default())
@@ -311,8 +321,12 @@ impl<'q> Terms<'q> {
             ExprKind::And(left, right) => self.pair(left, right, scope).map(Expr::And),
             ExprKind::Or(left, right) => self.pair(left, right, scope).map(Expr::Or),
             ExprKind::Cast { expr: of, target } => {
-                let of = Box::new(self.expr(of, scope)?);
-                Ok(self.local(Expr::Cast(of, target.clone())))
+                let of = self.expr(of, scope)?;
+                let target = match (&of, self.nested) {
+                    (Expr::Constant(value), Nested::Kept) => spelling::as_deep(target, value),
+                    (_, Nested::Kept | Nested::Refused) => target.clone(),
+                };
+                Ok(self.local(Expr::Cast(Box::new(of), target)))
             }
             ExprKind::Coalesce(of) => self.exprs(of, scope).map(Expr::Coalesce),
             ExprKind::CaseSimple {
@@ -658,13 +672,15 @@ pub(crate) enum Filler {
     Value(Expr),
     /// What is made for the row, whether or not it may say another.
     Mint(Mint, Giving),
+    /// What is computed of what else the row has: it may say nothing of it.
+    Computed,
 }
 
 impl Filler {
     /// What makes it, if it is made for the row.
     pub(crate) const fn mint(&self) -> Option<Mint> {
         match self {
-            Self::Value(_) => None,
+            Self::Value(_) | Self::Computed => None,
             Self::Mint(mint, _) => Some(*mint),
         }
     }

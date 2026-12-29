@@ -41,7 +41,7 @@ use crate::catalog::system::names;
 use crate::plan::SystemQuery;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::{NOW, time};
-use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
+use crate::plan::lower::{self, Ending, Lowered, Nested, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
 #[derive(Debug, thiserror::Error)]
@@ -320,10 +320,12 @@ impl Parsed {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Lowered, Unfit> {
         Ok(match &self.0.body {
-            Body::Planned(gql) => lower::lower(&gql.plan, purpose, catalog, parameters)?,
+            Body::Planned(gql) => {
+                lower::lower(&gql.plan, (purpose, Nested::Refused), catalog, parameters)?
+            }
             Body::Keyed(gql) => {
                 let plan = gql.planned(catalog)?;
-                lower::lower(&plan, purpose, catalog, parameters)?
+                lower::lower(&plan, (purpose, Nested::Refused), catalog, parameters)?
             }
             Body::Sql(sql) => {
                 let sql = sql.planned(&self.0.text, catalog)?;
@@ -342,14 +344,15 @@ impl Parsed {
     ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
         Ok(match &self.0.body {
             Body::Planned(gql) => {
-                let lowered = lower::lower(&gql.plan, purpose, catalog, parameters)?;
+                let lowered =
+                    lower::lower(&gql.plan, (purpose, Nested::Refused), catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
             }
             Body::Keyed(gql) => {
                 let plan = gql.planned(catalog)?;
-                let lowered = lower::lower(&plan, purpose, catalog, parameters)?;
+                let lowered = lower::lower(&plan, (purpose, Nested::Refused), catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
@@ -538,9 +541,9 @@ fn listed(
 ) -> Result<Lowered, Unfit> {
     let (purpose, catalog) = match sql.source {
         Source::Own => (purpose, catalog),
-        Source::System => (Purpose::Read, names()),
+        Source::System => (Purpose::Read(Ending::Result), names()),
     };
-    let mut lowered = lower::lower(&sql.plan, purpose, catalog, parameters)?;
+    let mut lowered = lower::lower(&sql.plan, (purpose, Nested::Kept), catalog, parameters)?;
     lowered.plan = lowered.plan.enlisting();
     match sql.source {
         Source::Own => Ok(lowered),

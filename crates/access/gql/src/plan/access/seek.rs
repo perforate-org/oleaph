@@ -12,26 +12,27 @@
 
 use std::collections::BTreeSet;
 
-use super::access::{Access, Clues, labeled};
-use super::expr::{Expr, Function};
-use super::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Worded, start};
+use super::{Access, Clues, Reads, labeled, start};
 use crate::catalog::Catalog;
+use crate::plan::expr::{Expr, Function};
+use crate::plan::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Worded};
 
 /// `steps`, with a [`Step::Seek`] for each [`Step::Scan`] of which only the
 /// vertex of an id is kept, that the rows before it have, a [`Step::Lookup`]
-/// or a [`Step::Worded`] where an index in `catalog` tells of those that are, and
-/// each hop to one told where it leads before.
+/// where one of the indexes, read by what is beside them, tells of those that are, or
+/// a [`Step::Worded`] where one of words does, and each hop to one told where it leads
+/// before.
 ///
 /// The condition stays: a vertex is only found sooner.
-pub(super) fn seek(steps: Vec<Step>, catalog: &Catalog) -> Vec<Step> {
-    within(steps, catalog, &BTreeSet::new(), &[])
+pub(in crate::plan) fn seek(steps: Vec<Step>, indexes: (&Catalog, Reads)) -> Vec<Step> {
+    within(steps, indexes, &BTreeSet::new(), &[])
 }
 
 /// As [`seek`], of a list of steps whose rows begin with something in the
 /// places of `outer`, and are kept only where each of `after` is true.
 fn within(
     steps: Vec<Step>,
-    catalog: &Catalog,
+    indexes: (&Catalog, Reads),
     outer: &BTreeSet<Slot>,
     after: &[&Expr],
 ) -> Vec<Step> {
@@ -44,7 +45,7 @@ fn within(
             let rest = all.get(1..).unwrap_or_default();
             let met = met(rest, after);
             let clues = Clues {
-                catalog,
+                indexes,
                 held: &held,
                 met: &met,
                 scores: &scores(rest),
@@ -62,7 +63,7 @@ fn within(
         }
         let met = met(ahead.as_slice(), after);
         let clues = Clues {
-            catalog,
+            indexes,
             held: &held,
             met: &met,
             scores: &scores(ahead.as_slice()),
@@ -77,7 +78,7 @@ fn within(
         let is_other = matches!(step, Step::Combine { .. });
         let began = if is_other { outer } else { &held };
         for list in step.within() {
-            *list = within(std::mem::take(list), catalog, began, goes_on);
+            *list = within(std::mem::take(list), indexes, began, goes_on);
         }
         let mut then = held.clone();
         step.holds(&mut then);
@@ -253,7 +254,7 @@ mod tests {
             let scan = [Step::Scan(slot, Listed::With(listed))];
             let steps = scan.into_iter().chain(more);
             let steps = steps.chain([Step::Filter(vec![is_five.clone()])]);
-            seek(steps.collect(), &catalog)
+            seek(steps.collect(), (&catalog, |_| None))
         };
         let own = steps(person, Vec::new());
         assert!(matches!(
@@ -285,7 +286,7 @@ mod tests {
             let begun = [first, second, third].map(scan).into_iter().chain([anew]);
             let more = [second, third].map(scan).into_iter();
             let more = more.chain([Step::Filter(vec![alike(second, third)])]);
-            let mut steps = seek(begun.chain(more).collect(), &catalog);
+            let mut steps = seek(begun.chain(more).collect(), (&catalog, |_| None));
             steps.split_off(4)
         };
         let kept = vec![(first, Expr::Bound(first))];
@@ -312,7 +313,7 @@ mod tests {
             columns: vec![(first, second)],
         };
         let steps = [first, second, third].map(scan).into_iter();
-        let steps = seek(steps.chain([beside]).collect(), &catalog);
+        let steps = seek(steps.chain([beside]).collect(), (&catalog, |_| None));
         assert!(matches!(
             steps.as_slice(),
             [.., Step::Combine { with, .. }]

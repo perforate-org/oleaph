@@ -1,4 +1,5 @@
-//! Whether what is written keeps to the tables it is in.
+//! Whether what is written keeps to the tables it is in, and what it does not go
+//! with by the names of a catalog.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -8,11 +9,13 @@ use leaph_gql::Value;
 use leaph_gql_eval::store::NotStored;
 use oleaph_data::{PropertyId, Record};
 
-use super::condition::Clause;
 use super::preset::Giving;
 use super::{Column, Need, Openness, Rows, Stage, Table, Tables};
 use crate::catalog::Catalog;
-use crate::catalog::index::entry::Seen;
+use crate::catalog::index::entry::{Doubled, Seen};
+use crate::catalog::index::part::{Part, Reckons};
+use crate::catalog::name::Name;
+use crate::catalog::source::Clause;
 
 /// What of a table something would break. Nothing is changed then.
 ///
@@ -39,7 +42,7 @@ pub enum Why {
     /// It is an edge between vertices that it may not go between.
     Ends,
     /// It has another value than before in a column that numbers rows for
-    /// good.
+    /// good, or one that is not computed in a column that is.
     Fixed(PropertyId),
     /// It names a row by the reference of this place among those of the table,
     /// and there is none.
@@ -127,6 +130,32 @@ impl Breach {
         }
     }
 
+    /// What of the table it is about, by the names in `catalog`.
+    #[must_use]
+    pub fn about(&self, catalog: &Catalog) -> About {
+        let table = catalog.table(self.rows);
+        let part = match self.why {
+            Why::Null(property)
+            | Why::Value(property, _)
+            | Why::Unlabelled(property)
+            | Why::Undeclared(property)
+            | Why::Fixed(property) => catalog.property_name(property).cloned().map(Blamed::Column),
+            Why::Unmatched(place) | Why::Named(place) => {
+                let reference = table.and_then(|table| table.references().get(place));
+                reference.map(|reference| {
+                    let to = catalog.called(Rows::Nodes(reference.to()));
+                    Blamed::Reference(reference.name().clone(), to)
+                })
+            }
+            Why::Unmet(place) => {
+                let condition = table.and_then(|table| table.conditions().get(place));
+                condition.map(|condition| Blamed::Constraint(condition.name().clone()))
+            }
+            Why::Ends | Why::Leaving => None,
+        };
+        About::new(catalog.called(self.rows), part)
+    }
+
     /// What the reference in `place` among those of the table is called.
     fn reference(&self, catalog: &Catalog, place: usize) -> String {
         let table = catalog.table(self.rows);
@@ -147,7 +176,7 @@ impl fmt::Display for Breach {
 impl std::error::Error for Breach {}
 
 /// The part of `seen` that carries the label of `rows`: what it keeps.
-fn row(rows: Rows, seen: Option<Seen<'_>>) -> Option<&Record> {
+pub(crate) fn row(rows: Rows, seen: Option<Seen<'_>>) -> Option<&Record> {
     match (rows, seen?) {
         (Rows::Nodes(label), Seen::Node(labels, record)) => {
             labels.contains(&label).then_some(record)
@@ -344,13 +373,88 @@ pub(crate) fn joins(
         .ok_or_else(|| Breach::new(rows, Why::Ends))
 }
 
+/// What `after` keeps once it has all that its `tables` have computed of the rest,
+/// by what `reckons`; `None` when they have nothing.
+pub(crate) fn computed<R: Reckons + ?Sized>(
+    tables: &Tables,
+    after: Seen<'_>,
+    reckons: &R,
+) -> Result<Option<Record>, R::Error>
+where
+    R::Error: From<Breach>,
+{
+    let mut computed: BTreeMap<PropertyId, Option<Vec<u8>>> = BTreeMap::new();
+    let (Seen::Node(_, record) | Seen::Edge(_, record)) = after;
+    let mut last = None;
+    for (rows, table, _, now) in rows_of(tables, None, after) {
+        for column in &table.columns {
+            let Some(clause) = column.computed() else {
+                continue;
+            };
+            let value = reckons.value(clause, now)?;
+            let refuse = |why| Breach::new(rows, Why::Value(column.property, why));
+            let value = if value == Value::Null {
+                None
+            } else {
+                let bytes = value.to_binary_bytes();
+                let bytes = bytes.map_err(|_| refuse(NotStored::Mistyped))?;
+                Some(kept_by(column, rows, &bytes, Column::converted)?)
+            };
+            // Another table may have it be something else.
+            if computed
+                .get(&column.property)
+                .is_some_and(|held| *held != value)
+            {
+                return Err(refuse(NotStored::Mistyped).into());
+            }
+            let _same = computed.insert(column.property, value);
+            last = Some((rows, column.property));
+        }
+    }
+    let Some((rows, property)) = last else {
+        return Ok(None);
+    };
+    let others = record.iter();
+    let others = others.filter(|(other, _)| !computed.contains_key(other));
+    let mut whole: BTreeMap<_, _> = others
+        .map(|(other, value)| (other, value.to_vec()))
+        .collect();
+    let computed = computed.into_iter();
+    whole.extend(computed.filter_map(|(of, value)| Some((of, value?))));
+    let is_large = |_| Breach::new(rows, Why::Value(property, NotStored::TooLong)).into();
+    Record::of(whole).map(Some).map_err(is_large)
+}
+
+/// Nothing, unless one of the properties that something `said` to have is computed
+/// by one of the `tables` that `after` is in.
+pub(crate) fn unsaid(
+    tables: &Tables,
+    after: Seen<'_>,
+    said: &BTreeSet<PropertyId>,
+) -> Result<(), Breach> {
+    for (rows, table, ..) in rows_of(tables, None, after) {
+        let mut columns = table.columns.iter();
+        let is_so =
+            |column: &&Column| column.computed().is_some() && said.contains(&column.property);
+        if let Some(column) = columns.find(is_so) {
+            return Err(Breach::new(rows, Why::Fixed(column.property)));
+        }
+    }
+    Ok(())
+}
+
 /// What `now`, a row of the table of `rows` that was there before it was
-/// declared, keeps once it is as the table says, if it is to keep `whole`.
-pub(crate) fn adapted(
+/// declared, keeps once it is as the table says, if it is to keep `whole`, where
+/// `reckons` says what is computed of that.
+pub(crate) fn adapted<R: Reckons + ?Sized>(
     tables: &Tables,
     rows: Rows,
     (now, mut whole): (Seen<'_>, Record),
-) -> Result<Record, Breach> {
+    reckons: &R,
+) -> Result<Record, R::Error>
+where
+    R::Error: From<Breach>,
+{
     if let Some(converted) = converted(tables.get(rows).and_then(Table::altered), rows, &whole)? {
         whole = converted;
     }
@@ -362,7 +466,11 @@ pub(crate) fn adapted(
     if let Some(typed) = typed(tables, Some(now), now.keeping(&whole))? {
         whole = typed;
     }
-    holds(tables, rows, now.keeping(&whole)).map(|()| whole)
+    if let Some(computed) = computed(tables, now.keeping(&whole), reckons)? {
+        whole = computed;
+    }
+    holds(tables, rows, now.keeping(&whole))?;
+    Ok(whole)
 }
 
 /// What a row of the table of `rows` that keeps `record` is to keep where its
@@ -414,6 +522,85 @@ fn missing(table: &Table, record: &Record) -> impl Iterator<Item = PropertyId> {
     columns.map(|column| column.property).filter(is_missing)
 }
 
+/// What of a table something does not go with, as far as whoever hears of it
+/// knows it by name.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+pub struct About {
+    table: Option<Name>,
+    part: Option<Blamed>,
+    values: Vec<(String, Value)>,
+}
+
+/// A part of a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "whoever says it has words for each"
+)]
+pub enum Blamed {
+    /// A column.
+    Column(Name),
+    /// A key, an index or a condition.
+    Constraint(Name),
+    /// A reference, and the table of the rows that it is to.
+    Reference(Name, Name),
+}
+
+impl About {
+    /// `part` of the table called `table`.
+    pub(crate) const fn new(table: Name, part: Option<Blamed>) -> Self {
+        Self {
+            table: Some(table),
+            part,
+            values: Vec::new(),
+        }
+    }
+
+    /// What `doubled` is about by the names in `catalog`: which index sees to it, and
+    /// the values; `None` where that does not have all of them.
+    #[must_use]
+    pub fn doubled(doubled: &Doubled, catalog: &Catalog) -> Option<Self> {
+        let (id, values) = doubled.told()?;
+        let index = catalog.index_of(id)?;
+        let names = index.by().parts().map(|part| match part {
+            Part::Property(one) => catalog.property_name(*one).map(ToString::to_string),
+            Part::Computed(clause) => Some(clause.term()),
+        });
+        let names = names.collect::<Option<Vec<_>>>()?;
+        let table = catalog.called(Rows::under(index.carriers()));
+        let about = Self::new(table, Some(Blamed::Constraint(index.name().clone())));
+        let values = names.into_iter().zip(values.unwrap_or_default());
+        Some(about.of(values.collect()))
+    }
+
+    /// It, where a row has `values`, each in the column of the name, or
+    /// computed so.
+    pub(crate) fn of(self, values: Vec<(String, Value)>) -> Self {
+        Self { values, ..self }
+    }
+
+    /// What the table is called.
+    #[must_use]
+    pub const fn table(&self) -> Option<&Name> {
+        self.table.as_ref()
+    }
+
+    /// Which part of it.
+    #[must_use]
+    pub const fn part(&self) -> Option<&Blamed> {
+        self.part.as_ref()
+    }
+
+    /// What a row has that it is about, each with the column, or
+    /// with what it is computed by; nothing where
+    /// that is not known.
+    #[must_use]
+    pub fn values(&self) -> &[(String, Value)] {
+        &self.values
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeLabel};
@@ -426,8 +613,8 @@ mod tests {
     use crate::catalog::index::entry::Seen;
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
+    use crate::catalog::source::Spoken as _;
     use crate::catalog::table::kind::Kind;
-    use crate::catalog::table::source::Spoken as _;
     use crate::catalog::table::{Column, Need, Openness, Rows, Table, Tables};
 
     const PERSON: NodeLabel = NodeLabel::new(1);

@@ -11,9 +11,8 @@ use oleaph_graph::{
     Vgp, is_named,
 };
 
-use crate::catalog::bond::Bond;
 use crate::catalog::columns::{Cell, Laying};
-use crate::catalog::layout::Layouts;
+use crate::catalog::layout::{Bond, Layouts};
 use crate::catalog::mark::Mark;
 use crate::plan::Taken;
 use crate::row::element::{Edge, Owner};

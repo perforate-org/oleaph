@@ -12,6 +12,7 @@ use oleaph_query::{Queries, Text, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
 use super::copying::Copying;
+use super::explain::{self, Explaining};
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, precision};
 use crate::refusal::{Refusal, State};
@@ -49,6 +50,8 @@ enum Statement {
     Execute(Arc<Prepared>, Option<String>),
     /// It keeps the rows of a query under a name, so long.
     Declare((String, Held), Arc<Prepared>),
+    /// It tells how this is answered.
+    Explain(Explaining, Box<Data>),
 }
 
 /// A statement about data.
@@ -77,6 +80,8 @@ pub(super) enum Asked<'a> {
         &'a (String, Held),
         (&'a Arc<Prepared>, &'a BTreeMap<String, Value>),
     ),
+    /// To tell how this is answered.
+    Explain(Explaining, (&'a Data, &'a BTreeMap<String, Value>)),
 }
 
 /// What a parameter is written as, and what it is used as, if that is known.
@@ -176,6 +181,15 @@ impl Prepared {
                 let query = Self::data(&tables, Text::counted(query), told).await?;
                 return Self::declare((name, held), query);
             }
+            if let Session::Explain {
+                outcome,
+                format,
+                statement,
+            } = session
+            {
+                let of = Self::data(&tables, Text::counted(statement), told).await?;
+                return Self::explain(Explaining::new(outcome, format), of);
+            }
             let columns = if let Session::Show(name) = &session {
                 vec![Known {
                     name: name.clone(),
@@ -208,6 +222,25 @@ impl Prepared {
         Ok(Self {
             parameters,
             ..Self::bare(statement)
+        })
+    }
+
+    /// What tells how `of` is answered, as `explaining` says.
+    fn explain(explaining: Explaining, of: Self) -> Result<Self, Refusal> {
+        let Statement::Data(data) = of.statement else {
+            return Err(unplanned());
+        };
+        if !explain::is_planned(data.verb) {
+            return Err(unplanned());
+        }
+        Ok(Self {
+            statement: Statement::Explain(explaining, Box::new(data)),
+            parameters: of.parameters,
+            columns: vec![Known {
+                name: explain::COLUMN.to_owned(),
+                kind: Some(explaining.kind()),
+                precision: -1,
+            }],
         })
     }
 
@@ -326,6 +359,9 @@ impl Prepared {
             Statement::Data(data) => Some(Asked::Data(data, parameters)),
             Statement::Execute(kept, values) => Some(Asked::Execute(kept, values.as_deref())),
             Statement::Declare(cursor, query) => Some(Asked::Declare(cursor, (query, parameters))),
+            Statement::Explain(explaining, data) => {
+                Some(Asked::Explain(*explaining, (data, parameters)))
+            }
         }
     }
 
@@ -337,7 +373,8 @@ impl Prepared {
             | Statement::Session(_)
             | Statement::Data(_)
             | Statement::Execute(..)
-            | Statement::Declare(..) => None,
+            | Statement::Declare(..)
+            | Statement::Explain(..) => None,
         }
     }
 
@@ -349,7 +386,8 @@ impl Prepared {
             Statement::Nothing
             | Statement::Session(_)
             | Statement::Copy(_)
-            | Statement::Declare(..) => None,
+            | Statement::Declare(..)
+            | Statement::Explain(..) => None,
         }
     }
 
@@ -491,4 +529,10 @@ impl Prepared {
         });
         values.collect()
     }
+}
+
+/// That there is nothing to tell of how a statement is answered.
+fn unplanned() -> Refusal {
+    let said = "EXPLAIN takes a statement that reads or changes data";
+    Refusal::new(State::Syntax, said)
 }

@@ -109,7 +109,8 @@ impl<'s> Sought<'s> {
     /// may have been others since.
     fn page(&self, index: &Readable, written: usize) -> Option<Page> {
         let under: BTreeMap<_, _> = self.same.under(self.by).collect();
-        let first = index.by().properties().take(under.len());
+        let by = index.plain()?;
+        let first = by.properties().take(under.len());
         let values = first.map(|property| under.get(&property).copied().cloned());
         let values = values.collect::<Option<Vec<_>>>()?;
         let most = match self.most {
