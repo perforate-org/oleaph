@@ -1,5 +1,7 @@
 //! Whom a shard believes about who made a call.
 
+use std::borrow::Cow;
+
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
 use oleaph_storage::{Call, Deadline, Face, FieldedState, Forged, Kept, Language, face};
@@ -7,6 +9,7 @@ use oleaph_web::Unproven;
 
 use super::Disallowed;
 use super::apps::Apps;
+use super::shared::Tenant;
 use crate::order::Asked;
 
 /// What a shard checks its callers with, the same on every replica: whose
@@ -18,8 +21,8 @@ use crate::order::Asked;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Credence<'ledger> {
     trust: &'ledger Trust,
-    /// The space's name, if the shard's charter gives it one: a shard
-    /// that has none takes no signed request.
+    /// The name of the space the shard is of, if its charter gives it one: a
+    /// shard that has none takes no signed request to an app of its own.
     name: Option<&'ledger str>,
     /// The shard, and what it owes the handlers of its apps.
     owing: Option<(&'ledger Shard, &'ledger Apps)>,
@@ -86,10 +89,13 @@ impl<'ledger> Credence<'ledger> {
             let not_its = "a writer may not deliver a message or an answer";
             return owed.then_some(()).ok_or_else(|| Disallowed::new(not_its));
         }
-        let name = self
-            .name
-            .ok_or_else(|| Disallowed::new("the shard's space has no name to sign for"))?;
-        let (to, when) = ((name, met(kv, call)), (now, self.trust));
+        let name = match call.place() {
+            // One of those that share the shard goes by a name of its own.
+            Some(area) => Tenant::placed(area).and_then(|tenant| tenant.named(kv)),
+            None => self.name.map(Cow::Borrowed),
+        };
+        let name = name.ok_or_else(|| Disallowed::new("the space has no name to sign for"))?;
+        let (to, when) = ((&*name, met(kv, call)), (now, self.trust));
         let by_user = self.asked.is_by_user(call, to, when);
         by_user.map_err(|unproven| match unproven {
             Unproven::Forged(Forged::Expiry) => Disallowed::expired(unproven),

@@ -285,26 +285,45 @@ impl Bodies {
     }
 
     /// Takes in a part, or keeps one it has for longer.
-    fn take(
+    fn take(&mut self, packed: Packed, of: (Option<&Prefix>, Time)) -> Result<(), Disallowed> {
+        let digest = self.digest(&packed)?;
+        if !self.loose.contains_key(&digest) {
+            self.has_room(of.0, packed.bytes().len())?;
+        }
+        self.stock((digest, packed), of);
+        Ok(())
+    }
+
+    /// Takes in a part of the space of `area`, which is on its way to the
+    /// shard, at `now`: another shard kept as much for it, so it is held
+    /// however many there are.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not taken. Nothing changed then.
+    pub(super) fn land(
         &mut self,
         packed: Packed,
-        (area, now): (Option<&Prefix>, Time),
+        (area, now): (&Prefix, Time),
     ) -> Result<(), Disallowed> {
-        let digest = Digest::component(
-            &self
-                .backed(packed.clone())?
-                .unpack()
-                .map_err(Disallowed::new)?,
-        );
-        if !self.loose.contains_key(&digest) {
-            self.has_room(area, packed.bytes().len())?;
-        }
-        self.loosen(digest, (area, now));
+        let digest = self.digest(&packed)?;
+        self.stock((digest, packed), (Some(area), now));
+        Ok(())
+    }
+
+    /// The digest of what `packed` unpacks to.
+    fn digest(&self, packed: &Packed) -> Result<Digest, Disallowed> {
+        let part = self.backed(packed.clone())?.unpack();
+        Ok(Digest::component(&part.map_err(Disallowed::new)?))
+    }
+
+    /// Holds the part of `digest`, a loose one from now on.
+    fn stock(&mut self, (digest, packed): (Digest, Packed), of: (Option<&Prefix>, Time)) {
+        self.loosen(digest, of);
         let _part = self
             .parts
             .entry(digest)
             .or_insert_with(|| Stocked::new(packed));
-        Ok(())
     }
 
     /// Refuses `more` bytes of loose parts of `area` when all of them, or its

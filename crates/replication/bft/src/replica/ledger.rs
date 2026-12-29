@@ -14,8 +14,8 @@ use oleaph_crypto::{Chain, Principal, Trust};
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, Lacked,
-    MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request, SpaceId, Span,
-    Tried, TxnId, Version, WriteBatch,
+    MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request, SpaceId,
+    Span, Tried, TxnId, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -1518,7 +1518,13 @@ impl Ledger {
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
-        let whole = match self.apps.read(command, self.receipts.now()) {
+        let now = self.receipts.now();
+        let read = if is_shown {
+            self.apps.landed(command, now)
+        } else {
+            self.apps.read(command, now)
+        };
+        let whole = match read {
             Ok(command) => command,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
@@ -1922,11 +1928,16 @@ impl Ledger {
         self.commands.shows(self.kv(), guest, spans)
     }
 
-    /// Which of `parts`, those of the next version of `app` in their order,
-    /// the shard does not hold, each with one it holds to pack it over.
+    /// Which of `parts` the shard does not hold, each with one it holds to pack
+    /// it over, if they are in their order those of the `next` version of an
+    /// app, of an area or of the shard's own.
     #[must_use]
-    pub fn lacked(&self, app: &AppName, parts: &[oleaph_storage::Digest]) -> Vec<Lacked> {
-        self.apps.lacked(self.kv(), app, parts)
+    pub fn lacked(
+        &self,
+        next: Option<(Option<&Prefix>, &AppName)>,
+        parts: &[oleaph_storage::Digest],
+    ) -> Vec<Lacked> {
+        self.apps.lacked(self.kv(), next, parts)
     }
 
     /// The part of an app's body of `digest`, packed as the shard holds it.

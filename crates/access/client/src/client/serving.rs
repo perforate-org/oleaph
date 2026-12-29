@@ -142,6 +142,10 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
         drop(known);
         housed.ok_or(Unresolved::Unnamed)
     }
+
+    fn keep_from(&self, own: ShardId) {
+        self.known.lock().homes.keep_from(own);
+    }
 }
 
 impl<R: Reach, T: Time> Asks for Client<R, T> {

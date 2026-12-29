@@ -32,11 +32,12 @@
 //! assert_eq!(Tenant::split(&shop.record()), None);
 //! ```
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Bound;
 
-use oleaph_storage::{Command, End, Prefix, Span, Spans};
+use oleaph_storage::{Command, End, FieldedState, Prefix, Span, Spans};
 
 use super::Reaps;
 
@@ -62,6 +63,10 @@ const NUMBER: usize = 8;
 
 /// Follows the number in the key of the tenant's record: below [`OWN`].
 const RECORD: u8 = 0x00;
+
+/// Follows [`RECORD`] in the key of what the tenant goes by, which so lies
+/// before every one of its own.
+const NAME: u8 = 0x00;
 
 /// Follows the number in every key of the tenant's own.
 const OWN: u8 = 0x01;
@@ -96,6 +101,21 @@ impl Tenant {
     #[must_use]
     pub fn record(self) -> Vec<u8> {
         self.start(RECORD)
+    }
+
+    /// The key of what it goes by, which the shard keeps: whoever signs a
+    /// request to an app of it signs it for that.
+    #[must_use]
+    pub fn name(self) -> Vec<u8> {
+        [self.record(), vec![NAME]].concat()
+    }
+
+    /// What it goes by, as `kv` says, if that can be read.
+    pub(in crate::replica::rules) fn named(self, kv: &FieldedState) -> Option<Cow<'_, str>> {
+        Some(match kv.get(&self.name()).ok()?? {
+            Cow::Borrowed(name) => Cow::Borrowed(str::from_utf8(name).ok()?),
+            Cow::Owned(name) => Cow::Owned(String::from_utf8(name).ok()?),
+        })
     }
 
     /// The key past all of its own, which the shard keeps.

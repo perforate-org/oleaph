@@ -9,7 +9,7 @@
 use std::io::{self, Write};
 use std::ops::{Bound, ControlFlow};
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Command, FieldedState, WriteBatch};
 
@@ -33,8 +33,9 @@ const MOST_ERASED: usize = 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Errand {
-    /// To hold this tenant, which no shard did before, from now on.
-    Open(Tenant, Tenancy),
+    /// To hold this tenant, which no shard did before, from now on. It goes by
+    /// this name, which requests to its apps are signed for.
+    Open(Tenant, Tenancy, Box<str>),
     /// To drop all it holds of this tenant.
     Erase(Tenant),
     /// To give this tenant to the other shard of the move: to let no one
@@ -55,7 +56,7 @@ impl Errand {
     #[must_use]
     pub const fn tenant(&self) -> Tenant {
         match self {
-            Self::Open(tenant, _)
+            Self::Open(tenant, ..)
             | Self::Erase(tenant)
             | Self::Give(tenant, _)
             | Self::Expect(tenant, _) => *tenant,
@@ -121,7 +122,7 @@ impl Errand {
             .ok_or_else(|| Disallowed::new("the shard runs no more errands"))?;
         let ran = |batch: WriteBatch| batch.put(ERRANDS_RAN, done.to_le_bytes());
         let batch = match self {
-            Self::Open(tenant, tenancy) => ran(opened(kv, *tenant, tenancy)?),
+            Self::Open(tenant, tenancy, name) => ran(opened(kv, *tenant, (tenancy, name))?),
             Self::Give(tenant, to) => ran(given(kv, *tenant, *to)?),
             Self::Expect(tenant, by) => match expected(kv, *tenant, *by)? {
                 ControlFlow::Continue(some) => some,
@@ -136,18 +137,19 @@ impl Errand {
     }
 
     /// Writes a tag, 1 open, 2 erase, 3 give or 4 expect, the tenant's
-    /// number, `u64`, and of one to open its tenancy, of one that moves the
-    /// move.
+    /// number, `u64`, and of one to open its tenancy and its name, of one
+    /// that moves the move.
     ///
     /// # Errors
     ///
     /// When `out` fails, or as [`Tenancy::encode`].
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
-            Self::Open(tenant, tenancy) => {
+            Self::Open(tenant, tenancy, name) => {
                 out.write_all(&[OPEN])?;
                 out.write_all(&tenant.get().to_le_bytes())?;
-                tenancy.encode(out)
+                tenancy.encode(out)?;
+                put_bytes(out, name.as_bytes())
             }
             Self::Erase(tenant) => {
                 out.write_all(&[ERASE])?;
@@ -175,7 +177,11 @@ impl Errand {
         let tag = reader.read::<u8>()?;
         let tenant = Tenant::new(reader.read::<u64>()?);
         match tag {
-            OPEN => Tenancy::decode(reader).map(|tenancy| Self::Open(tenant, tenancy)),
+            OPEN => {
+                let tenancy = Tenancy::decode(reader)?;
+                let name = str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
+                Ok(Self::Open(tenant, tenancy, name.into()))
+            }
             ERASE => Ok(Self::Erase(tenant)),
             GIVE => Move::decode(reader).map(|to| Self::Give(tenant, to)),
             EXPECT => Move::decode(reader).map(|by| Self::Expect(tenant, by)),
@@ -189,17 +195,19 @@ fn counted(bytes: &[u8]) -> Option<u64> {
     <[u8; 8]>::try_from(bytes).ok().map(u64::from_le_bytes)
 }
 
-/// What opens `tenant` on `kv`; nothing if it is there.
+/// What opens `tenant`, which goes by `name`, on `kv`; nothing if it is there.
 fn opened(
     kv: &FieldedState,
     tenant: Tenant,
-    tenancy: &Tenancy,
+    (tenancy, name): (&Tenancy, &str),
 ) -> Result<WriteBatch, Undone<Disallowed>> {
     if kv.get(&tenant.record()).faulty()?.is_some() {
         return Ok(WriteBatch::new());
     }
     let batch = Residence::opened(tenancy.clone()).put(tenant, WriteBatch::new())?;
-    Ok(batch.put(tenant.fence(), Vec::new()))
+    Ok(batch
+        .put(tenant.fence(), Vec::new())
+        .put(tenant.name(), name))
 }
 
 /// What has `tenant` begin to leave `kv` by the move `to`, or go on to leave
@@ -309,7 +317,11 @@ mod tests {
     fn shard() -> FieldedState {
         let mut kv = FieldedState::default();
         for (place, (tenant, name)) in (0..).zip([(SHOP, "ann"), (GAME, "bob")]) {
-            let steps = run(&mut kv, place, &Errand::Open(tenant, tenancy(name)));
+            let steps = run(
+                &mut kv,
+                place,
+                &Errand::Open(tenant, tenancy(name), "shop".into()),
+            );
             assert_eq!(steps, 1, "opened at once");
         }
         kv
@@ -336,11 +348,14 @@ mod tests {
         let held = [
             ERRANDS_RAN.to_vec(),
             SHOP.record(),
+            SHOP.name(),
             SHOP.fence(),
             GAME.record(),
+            GAME.name(),
             GAME.fence(),
         ];
         assert_eq!(keys(&kv), held);
+        assert_eq!(kv.get(&SHOP.name()).unwrap().unwrap(), b"shop".as_slice());
     }
 
     #[test]
@@ -365,6 +380,7 @@ mod tests {
         let left = [
             ERRANDS_RAN.to_vec(),
             GAME.record(),
+            GAME.name(),
             GAME.key(b"a"),
             GAME.fence(),
         ];
@@ -374,7 +390,7 @@ mod tests {
     #[test]
     fn an_errand_already_done_is_only_counted() {
         let mut kv = shard();
-        let again = Errand::Open(SHOP, tenancy("eve"));
+        let again = Errand::Open(SHOP, tenancy("eve"), "other".into());
         assert_eq!(run(&mut kv, 2, &again), 1);
         assert_eq!(Residence::tenancy(&kv, SHOP).unwrap(), Some(tenancy("ann")));
         assert_eq!(run(&mut kv, 3, &Errand::Erase(Tenant::new(9))), 1);
@@ -441,7 +457,7 @@ mod tests {
             assert_eq!(Roll::AWAITED.of(&kv).unwrap(), [SHOP].into());
             let left = [ERRANDS_RAN.to_vec(), Roll::AWAITED.key().to_vec()]
                 .into_iter()
-                .chain([SHOP.record(), GAME.record(), GAME.fence()]);
+                .chain([SHOP.record(), GAME.record(), GAME.name(), GAME.fence()]);
             assert_eq!(BTreeSet::from_iter(keys(&kv)), left.collect());
         }
         assert_eq!(run(&mut kv, 6, &Errand::Erase(SHOP)), 1);
@@ -503,7 +519,7 @@ mod tests {
             let tenant = Tenant::new(number);
             let by = Move::new(by.0, ShardId::new(by.1));
             let errands = [
-                Errand::Open(tenant, Tenancy::new(writers)),
+                Errand::Open(tenant, Tenancy::new(writers), "shop".into()),
                 Errand::Erase(tenant),
                 Errand::Give(tenant, by),
                 Errand::Expect(tenant, by),

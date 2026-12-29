@@ -502,7 +502,7 @@ fn any_replica_tells_a_controller_of_the_parts_of_apps_it_holds() {
         let replica = cluster.replica(node);
         assert_eq!(replica.part(held).as_ref(), Some(&packed), "{node}");
         assert_eq!(replica.part(lacking), None, "{node}");
-        let lacked = replica.lacked(&app, &[held, lacking]);
+        let lacked = replica.lacked(Some((None, &app)), &[held, lacking]);
         assert_eq!(lacked, [Lacked::new(lacking, None)], "{node}");
     }
 }

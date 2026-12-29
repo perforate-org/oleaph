@@ -8,9 +8,9 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Install, Installed, KvOp,
-    Lacked, MessageId, OutcallId, Outcalled, Packed, Prefix, Published, Request, Unhanded, Way,
-    WriteBatch,
+    Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
+    KvOp, Lacked, MessageId, OutcallId, Outcalled, Packed, Prefix, Published, Request, Unhanded,
+    Way, WriteBatch,
 };
 
 use super::Disallowed;
@@ -320,17 +320,44 @@ impl Apps {
         self.bodies.read(command, now)
     }
 
+    /// As [`Apps::read`], of a command that came with a proof. A part of an app
+    /// of a space is of one on its way here then ([`Bodies::land`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Apps::read`].
+    pub(crate) fn landed(&mut self, command: Command, now: Time) -> Result<Command, Disallowed> {
+        if let Command::Install(Install::Within { area, install }) = &command
+            && let Install::Part(packed) = &**install
+        {
+            self.bodies.land(packed.clone(), (area, now))?;
+            return Ok(Command::Tick);
+        }
+        self.read(command, now)
+    }
+
     /// As [`Bodies::part`].
     pub(crate) fn part(&self, digest: Digest) -> Option<Packed> {
         self.bodies.part(digest)
     }
 
-    /// As [`Bodies::lacked`], where `kv` has the version of `app` installed.
-    pub(crate) fn lacked(&self, kv: &FieldedState, app: &AppName, parts: &[Digest]) -> Vec<Lacked> {
-        let mut apps = kv.apps();
-        let installed = apps.find(|(name, _)| *name == app);
-        self.bodies
-            .lacked(parts, installed.map(|(_, kept)| kept.live()))
+    /// As [`Bodies::lacked`], where `kv` has the version of the app installed
+    /// that `next` names, one of an area or of the shard's own.
+    pub(crate) fn lacked(
+        &self,
+        kv: &FieldedState,
+        next: Option<(Option<&Prefix>, &AppName)>,
+        parts: &[Digest],
+    ) -> Vec<Lacked> {
+        let live = |(area, app): (Option<&Prefix>, &AppName)| {
+            let of = |(name, kept): (&AppName, &Editions)| (name == app).then(|| kept.live());
+            // One that cannot be read leaves the parts to be sent whole.
+            match area {
+                Some(area) => kv.installed(area).ok()?.apps().find_map(of),
+                None => kv.apps().find_map(of),
+            }
+        };
+        self.bodies.lacked(parts, next.and_then(live))
     }
 
     /// Drops the bodies of no version of an app that `kv` keeps.

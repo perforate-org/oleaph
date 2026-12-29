@@ -357,10 +357,10 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
     assert_eq!((ledger.part(has), ledger.part(lacks)), (packed, None));
     let over = Some(Digest::component(b"second half"));
     let told = [Lacked::new(lacks, over)];
-    assert_eq!(ledger.lacked(&shop(), &[has, lacks]), told);
+    assert_eq!(ledger.lacked(Some((None, &shop())), &[has, lacks]), told);
     let another = "another".parse().unwrap();
     let first = [Lacked::new(lacks, None)];
-    assert_eq!(ledger.lacked(&another, &[has, lacks]), first);
+    assert_eq!(ledger.lacked(Some((None, &another)), &[has, lacks]), first);
     let encoded = ledger.encoded();
     let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
     let mut fresh = on();

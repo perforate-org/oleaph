@@ -57,8 +57,8 @@ use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prepare, Readiness, Shown, Span, Stage,
-    TxnId, Unsettled, Version, Window, WriteBatch,
+    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Readiness, Shown, Span,
+    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
 };
 
 mod answering;
@@ -72,6 +72,9 @@ mod places;
 mod procedure;
 mod search;
 
+#[cfg(feature = "bft")]
+pub(crate) use self::answering::query;
+#[cfg(not(feature = "bft"))]
 use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
@@ -141,6 +144,7 @@ const RUN: u8 = 38;
 const FATE: u8 = 39;
 const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
+const WITHIN: u8 = 43;
 pub(in crate::remote) const LOCKED: u8 = 40;
 
 const MAPPED: u8 = 1;
@@ -462,6 +466,10 @@ pub enum Call {
     /// fault tolerant shard answers, by its state: the shard itself says when
     /// a part is missing.
     Parting(Parting),
+    /// A [`Call::Face`], a [`Call::Editions`] or a [`Call::Parting`] of the apps
+    /// of this area of the shard, not of the shard's own: those of one of the
+    /// spaces that share it.
+    Within(Prefix, Box<Self>),
     /// Runs a query that changes the shard's space, once, inside the
     /// node of the shard's leader, near what it reads: a [`Reply::Ran`].
     /// The query, as `oleaph-query` writes it, is run outside the shard's
@@ -828,6 +836,7 @@ impl Call {
             | Self::Editions(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -898,6 +907,10 @@ impl Call {
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
+            Self::Within(area, asked) => {
+                put_tagged(out, WITHIN, &area.key(&[]))?;
+                asked.encode(out)?;
+            }
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
                 out.push(SHARED);
@@ -1002,6 +1015,7 @@ impl Call {
             | Self::Editions(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -1044,6 +1058,16 @@ impl Call {
             FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
+            // One level deep: what is asked is of an area's apps.
+            WITHIN => {
+                let area = Prefix::new(reader.bytes()?);
+                let asked = Self::decode(reader)?;
+                if matches!(asked, Self::Face(_) | Self::Editions(_) | Self::Parting(_)) {
+                    Ok(Self::Within(area, Box::new(asked)))
+                } else {
+                    Err(DecodeError::Invalid)
+                }
+            }
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
