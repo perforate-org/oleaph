@@ -334,10 +334,16 @@ below are covered so far.
 
 | Promise | Backed by |
 | --- | --- |
-| An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of those connections: 32 at least and 1,024 at most. | Test: [`how_many_one_network_may_take_is_bounded_both_ways`](../crates/host/doors/src/room.rs); Test: [`those_from_one_network_leave_places_to_others`](../crates/host/doors/src/room.rs); Test: [`those_of_one_network_are_from_one_place`](../crates/host/doors/src/room.rs) |
+| An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of those connections: 32 at least and 1,024 at most. | Test: [`those_of_one_network_are_from_one_place`](../crates/host/doors/src/network.rs); Test: [`how_many_one_network_may_take_is_bounded_both_ways`](../crates/host/doors/src/room.rs); Test: [`those_from_one_network_leave_places_to_others`](../crates/host/doors/src/room.rs) |
 | **A proxy on the same machine has no such limit,** nor has any other connection from there. | Test: [`those_from_this_machine_may_come_from_anywhere`](../crates/host/doors/src/room.rs) |
 | **Every port keeps some connections for its own clients**, 64 at most | Test: [`a_crowd_at_one_door_leaves_places_at_another`](../crates/host/doors/src/room.rs); Test: [`a_large_room_keeps_no_more_than_enough_for_a_door`](../crates/host/doors/src/room.rs) |
 | **Clients that stand still are let go.** | Test: [`a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not`](../crates/access/doors/resp/src/serve/tests.rs); Test: [`a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up`](../crates/host/doors/src/tests.rs); Test: [`a_client_without_tls_that_never_ends_what_it_asks_is_let_go`](../crates/host/edge/src/tests/clients.rs) |
+| **Who holds much leaves as much again.** Those from one address or network hold at most half of what is left | Test: [`whoever_holds_much_leaves_as_much_again`](../crates/host/doors/src/load.rs) |
+| Those from the same machine as the node, as behind a proxy, together hold at most half of it all. | Test: [`this_machine_may_hold_half`](../crates/host/doors/src/load.rs) |
+| **A request that finds no room is refused**, with `503` over HTTP and `OOM` over Redis | Test: [`a_client_that_sends_too_much_unanswered_is_refused`](../crates/access/doors/resp/src/serve/tests.rs); Test: [`a_body_is_held_until_its_load_is_dropped`](../crates/host/edge/src/arriving.rs) |
+| It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second. | Test: [`only_what_keeps_coming_is_waited_for`](../crates/host/doors/src/load.rs) |
+| **What the head of an HTTP request shows to be in vain is refused without its body** | Test: [`a_body_that_would_be_read_in_vain_is_not_waited_for`](../crates/access/http/src/tests.rs) |
+| **A client that is refused while it is still sending** may go on for up to 30 seconds, of which the node keeps nothing, so that it gets to read the answer. | Test: [`a_visitor_that_goes_on_and_on_is_let_go`](../crates/host/doors/src/tests.rs); Test: [`a_client_still_sending_hears_that_it_is_refused`](../crates/host/edge/src/tests/clients.rs) |
 
 ## [GQL and SQL](queries.md)
 

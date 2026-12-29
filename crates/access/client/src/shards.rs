@@ -5,6 +5,7 @@ pub(crate) mod limits;
 pub(crate) mod pauses;
 pub(crate) mod reach;
 pub(crate) mod time;
+pub(crate) mod turns;
 pub(crate) mod untold;
 
 use std::collections::BTreeSet;
