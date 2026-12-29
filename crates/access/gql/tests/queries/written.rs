@@ -895,13 +895,13 @@ fn the_time_and_the_user_are_given() {
         ("RETURN 1 AS a", false),
         ("INSERT (:Person)", true),
     ] {
-        let parsed = Parsed::of(Text::gql(text)).unwrap();
+        let parsed = Parsed::of(&Text::gql(text)).unwrap();
         let none = BTreeMap::new();
         let timed = parsed.timed(&none, || Duration::from_millis(1_500));
         let moment = Value::ZonedDateTime(1, 500_000_000, 0);
         assert_eq!(timed.get(NOW), asks.then_some(&moment), "{text}");
     }
-    let ago = Parsed::of(Text::sql("SELECT Age(at) FROM post")).unwrap();
+    let ago = Parsed::of(&Text::sql("SELECT Age(at) FROM post")).unwrap();
     let none = BTreeMap::new();
     let timed = ago.timed(&none, || Duration::from_secs(1));
     assert!(

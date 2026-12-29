@@ -7,8 +7,8 @@ use std::time::Duration;
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Draft, IndexChange, Mark, Parsed, Permission, Permitting,
-    Refused, Sequence, Shape, Text, Unfit, Unplaced, Value, Written,
+    Answer, Answered, Catalog, Defining, Draft, IndexChange, Mark, Occasion, Parsed, Permission,
+    Permitting, Refused, Sequence, Shape, Text, USER, Unfit, Unplaced, Value, Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
@@ -72,7 +72,7 @@ enum Names {
 /// What changes tables and indexes, and who may do what.
 enum Change<'a> {
     Indexes(&'a [IndexChange]),
-    Tables(&'a Defining),
+    Tables(&'a Defining, Occasion),
     Grants(&'a Permitting),
 }
 
@@ -121,17 +121,19 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
-        let parsed = match Parsed::of(text) {
-            Err(Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_))
-                if !self.access.is_trusted() =>
-            {
+        let parsed = match Parsed::of(&text) {
+            Err(
+                Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
+            ) if !self.access.is_trusted() => {
                 return Err(Denial::Declaring.into());
             }
             Err(Unfit::Indexing(changes)) => {
                 return self.define(so_far, Change::Indexes(&changes)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                return self.define(so_far, Change::Tables(&defining)).await;
+                let occasion = Occasion::new(self.now, parameters.get(USER));
+                let change = Change::Tables(&defining, occasion);
+                return self.define(so_far, change).await;
             }
             Err(Unfit::Granting(permitting)) => {
                 return self.define(so_far, Change::Grants(&permitting)).await;
@@ -163,6 +165,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             }
             fitted => fitted?,
         };
+        self.access.allow(space, &edits)?;
         let graph = self.access.numbering(&self.basis);
         let mut draft = match so_far.0 {
             // The entries that it keeps and the tables it is held against are
@@ -179,7 +182,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             let editor = Editor::new(&self.access);
             let step = editor.step(space, given, &mut hand);
             let (unplaced, after) = Box::pin(step).await??;
-            answer = Some(hand.recalling(unplaced, graph.recalled()));
+            answer = Some(hand.knowing(unplaced, graph.aftermath()));
             draft = after;
         }
         let mut written = draft.into_written();
@@ -230,8 +233,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                 }
                 indexing.into_site()
             }
-            Change::Tables(defining) => {
-                let mut tabling = Tabling::new(site);
+            Change::Tables(defining, occasion) => {
+                let mut tabling = Tabling::new(site, occasion);
                 let definition = tabling.definition(defining).await?;
                 Box::pin(tabling.change(&definition)).await?;
                 tabling.into_site()
@@ -265,6 +268,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             }
             edits => edits?,
         };
+        self.access.allow(self.basis.space(), &edits)?;
         let graph = own.counting(self.access.numbering(&self.basis), counted);
         let latest = own.latest();
         let failed = |broken| own.told(broken);
@@ -274,7 +278,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             let mut edited = Box::pin(edit.run(draft)).await.map_err(failed)?;
             let answered = edited.answer(latest).await?;
             let (Answered::Named(unplaced) | Answered::Numbered(unplaced)) = answered;
-            answer = Some(unplaced.recalling(graph.recalled()));
+            answer = Some(unplaced.with(graph.aftermath()));
             draft = edited.into_draft();
         }
         let mut written = draft.into_written();

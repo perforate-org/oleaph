@@ -3,6 +3,7 @@
 pub(crate) mod asked;
 mod defined;
 mod edited;
+mod gathered;
 mod scored;
 mod within;
 
@@ -18,16 +19,18 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Allowed, Answer, Answered, Apart, BadName, Bond, Broken, Carried, Carriers, Catalog, Changes,
-    Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing, Mark, Name, Named,
-    Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Scored, Scoring, Seen,
-    Sequence, Sharing, Stretch, Text, Undeclared, Unfit, Unindexed, Unkept, Uuids, Value, View,
-    Viewed,
+    Allowed, Answer, Answered, Apart, BadName, Bond, Broken, By, Carried, Carriers, Catalog,
+    Changes, Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing, Mark, Name,
+    Named, Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Scored, Scoring,
+    Seen, Sequence, Sharing, Sorted, Stretch, Text, Undeclared, Unfit, Unindexed, Unkept, Uuids,
+    Value, View, Viewed,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, Found, GlobalVertexId, GraphRead,
     Neighbors, NodeLabels, Partitions, PropertiesOf, PropertyValue, Refusal, SharedMemory, Vgp,
 };
+
+pub(crate) use self::gathered::Gathered;
 
 /// The partitions of the nodes, one after another.
 const PARTITIONS: [u16; 4] = [1, 9, 2, 10];
@@ -450,6 +453,19 @@ impl Held {
         changes.now_or_never().unwrap()
     }
 
+    /// This graph with an index of the vertices of `label` by all of `properties`,
+    /// in turn.
+    pub(crate) fn indexed_by(self, label: &str, properties: &[&str]) -> Self {
+        let of = Carriers::Nodes(self.catalog.node_label(&name(label)).unwrap());
+        let by = properties.iter().map(|property| {
+            let property = self.catalog.property(&name(property)).unwrap();
+            Sorted::from(property)
+        });
+        let by = By::new(by).unwrap();
+        let called = [&[label], properties].concat().join("_");
+        self.indexing(&called, (of, by), Sharing::Many)
+    }
+
     /// This graph with an index of the edges of `label`, or else of the
     /// vertices, by `property`.
     pub(crate) fn indexed(self, [label, property]: [&str; 2], sharing: Sharing) -> Self {
@@ -457,7 +473,8 @@ impl Held {
         let edges = self.catalog.edge_label(&called).map(Carriers::Edges);
         let nodes = || self.catalog.node_label(&called).map(Carriers::Nodes);
         let of = edges.or_else(nodes).unwrap();
-        self.indexing(&format!("{label}_{property}"), of, property, sharing)
+        let by = self.catalog.property(&name(property)).unwrap().into();
+        self.indexing(&format!("{label}_{property}"), (of, by), sharing)
     }
 
     /// This graph with an index of the edges of `label` by `property`, of each
@@ -465,17 +482,12 @@ impl Held {
     pub(crate) fn indexed_at(self, end: End, [label, property]: [&str; 2]) -> Self {
         let edges = self.catalog.edge_label(&name(label)).unwrap();
         let called = format!("{label}_{property}_{end:?}");
-        self.indexing(
-            &called,
-            Carriers::EdgesAt(end, edges),
-            property,
-            Sharing::Many,
-        )
+        let by = self.catalog.property(&name(property)).unwrap().into();
+        self.indexing(&called, (Carriers::EdgesAt(end, edges), by), Sharing::Many)
     }
 
-    fn indexing(mut self, called: &str, of: Carriers, property: &str, sharing: Sharing) -> Self {
+    fn indexing(mut self, called: &str, of: (Carriers, By), sharing: Sharing) -> Self {
         let named = called.parse().unwrap();
-        let of = (of, self.catalog.property(&name(property)).unwrap());
         (self.catalog, _) = self.catalog.index(&named, of, sharing).unwrap();
         self.entries = self.wanted_entries();
         self
@@ -625,7 +637,7 @@ impl Held {
     pub(crate) fn seen(
         &self,
         allowed: &Allowed,
-        text: Text,
+        text: &Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Failed> {
         let view = View::new(allowed, &self.catalog);
@@ -641,7 +653,7 @@ impl Held {
     pub(crate) fn seen_apart(
         &self,
         allowed: &Allowed,
-        text: Text,
+        text: &Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Failed> {
         let view = View::new(allowed, &self.catalog);
@@ -649,7 +661,14 @@ impl Held {
         let viewed = Viewed::new(&view, self);
         let answered = async { query.spread(&viewed).await?.answer(view.catalog()).await };
         let answered = answered.now_or_never().unwrap();
-        viewed.sure()?;
+        let sure = viewed.sure();
+        let all = Gathered::new(self);
+        let seen = Viewed::new(&view, &all);
+        let together = async { query.spread(&seen).await?.answer(view.catalog()).await };
+        let together = self.uncounted(|| together.now_or_never().unwrap());
+        // What one shard is not sure of, neither are two.
+        sure.and_then(|()| seen.sure())?;
+        alike(&query, &answered, &together);
         named(answered?)
     }
 
@@ -662,10 +681,77 @@ impl Held {
         self.asked_apart(&Query::new(&Parsed::gql(text)?, &self.catalog, parameters)?)
     }
 
-    /// The answer to `query`, made by two shards.
-    fn asked_apart(&self, query: &Query) -> Result<Answer, Failed> {
-        let answered = async { query.spread(self).await?.answer(&self.catalog).await };
+    /// The answer to `text`, made by one shard that holds all.
+    pub(crate) fn gathered(
+        &self,
+        text: &str,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Failed> {
+        let query = Query::new(&Parsed::gql(text)?, &self.catalog, parameters)?;
+        let all = Gathered::new(self);
+        let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
         named(answered.now_or_never().unwrap()?)
+    }
+
+    /// What `work` comes to, which nothing here counts.
+    fn uncounted<T>(&self, work: impl FnOnce() -> T) -> T {
+        let counts = [
+            &self.trips,
+            &self.fetched,
+            &self.looks,
+            &self.found,
+            &self.scans,
+            &self.sides,
+            &self.ends,
+            &self.best,
+        ];
+        let were = counts.map(|count| count.load(Ordering::Relaxed));
+        let done = work();
+        for (count, before) in counts.into_iter().zip(were) {
+            count.store(before, Ordering::Relaxed);
+        }
+        done
+    }
+
+    /// The answer to `query`, made by two shards: one that holds all makes the
+    /// same.
+    fn asked_apart(&self, query: &Query) -> Result<Answer, Failed> {
+        let apart = async { query.spread(self).await?.answer(&self.catalog).await };
+        let apart = apart.now_or_never().unwrap();
+        let all = Gathered::new(self);
+        let together = async { query.spread(&all).await?.answer(&self.catalog).await };
+        let together = self.uncounted(|| together.now_or_never().unwrap());
+        if self.turns > 0 {
+            alike(query, &apart, &together);
+        }
+        named(apart?)
+    }
+}
+
+/// Fails unless `one` and `other` answer `query` alike, but for the order
+/// of rows that may come in any.
+fn alike(
+    query: &Query,
+    one: &Result<Answered, Broken<Infallible>>,
+    other: &Result<Answered, Broken<Infallible>>,
+) {
+    let rows = |answered: &Result<Answered, Broken<Infallible>>| match answered {
+        Ok(Answered::Named(answer) | Answered::Numbered(answer)) => {
+            let shown = answer.rows().iter().map(|row| format!("{row:?}"));
+            let mut shown: Vec<_> = shown.collect();
+            shown.sort();
+            Ok(shown)
+        }
+        Err(broken) => Err(broken.to_string()),
+    };
+    let (one, other) = (rows(one), rows(other));
+    // Which rows are the first may be told by no order.
+    let is_cut = ["LIMIT", "OFFSET", "FETCH"];
+    if is_cut.iter().any(|cut| format!("{query:?}").contains(cut)) {
+        let many = |shown: Result<Vec<_>, _>| shown.map(|all| all.len());
+        assert_eq!(many(one), many(other), "{query:?}");
+    } else {
+        assert_eq!(one, other, "{query:?}");
     }
 }
 

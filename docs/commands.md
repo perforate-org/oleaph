@@ -13,6 +13,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph apps` | installs and changes [apps](apps.md#install-an-app) from another machine |
 | `oleaph deploy` | puts [an app and its files](apps.md#deploy-a-site) in place |
 | `oleaph link <app>` | has [the CI jobs of a repository](apps.md#link-a-repository) deploy an app from then on |
+| `oleaph follow <app>` | builds an app and puts it in place whenever [a branch](apps.md#follow-a-branch) has a new commit |
 | `oleaph radicle <app>` | puts what [a Radicle node's CI broker](apps.md#publish-from-radicle) tells of in place |
 | `oleaph daemon` | runs [a program that stays up](daemons.md) |
 | `oleaph redis` | serves a space to [Redis clients](redis.md) from outside the nodes |
@@ -146,6 +147,7 @@ shard. Ranges of keys are written `<start>..<end>`, or `<start>..` for all that 
 | `add <id> <addr> <key>`, `promote <id>`, `remove <id>` | [change the nodes](cluster.md#add-and-remove-nodes) of the cluster |
 | `drain <id>`, `undrain <id>` | [moves every shard off a node](cluster.md#add-and-remove-nodes) before it is removed, or lets it hold shards again |
 | `lead <shard> <id>` | has the leader of a shard, on this node, hand its lead to another voter |
+| `senders` | lists [who asks too often](protection.md#who-asks-too-often) of this node |
 | `gateways` | lists where each node serves Redis clients |
 | `rooms`, `dismiss <id>` | show and give up the nodes that keep [pieces of files](storage.md) |
 | `backup <dir>` | writes every `cft` shard that this node holds, and its files, to a new directory, for `--restore` |

@@ -85,7 +85,8 @@ impl Shard {
         step: Step,
     ) -> Result<Vec<GlobalVertexId>, Refusal> {
         let sees = |made| made <= version;
-        self.past.common(&self.graph, &Common::new(of, step), sees)
+        self.past
+            .common(&self.graph, &Common::new(of, step), (version, sees))
     }
 }
 

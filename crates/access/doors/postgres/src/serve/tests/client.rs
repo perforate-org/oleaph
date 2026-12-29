@@ -18,6 +18,7 @@ use tokio_rustls::rustls::pki_types::ServerName;
 
 use super::super::{Databases, Meets, serve_one};
 use crate::cancel::Running;
+use crate::connection::Channels;
 use crate::guard::Guard;
 use crate::guests::Guests;
 use crate::line::Duplex;
@@ -28,6 +29,7 @@ pub(super) struct Server {
     cluster: Cluster,
     known: Arc<Known>,
     running: Arc<Running>,
+    channels: Arc<Channels>,
 }
 
 impl Server {
@@ -63,6 +65,10 @@ impl Databases for Server {
         &self.known
     }
 
+    fn channels(&self) -> &Arc<Channels> {
+        &self.channels
+    }
+
     async fn space(&self, name: &str) -> Option<SpaceId> {
         (name == "default").then_some(SpaceId::DEFAULT)
     }
@@ -77,6 +83,7 @@ pub(super) fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static
             cluster,
             known: Arc::new(Known::nothing()),
             running: Arc::default(),
+            channels: Arc::default(),
         })))
         .await;
     });
@@ -199,6 +206,7 @@ impl Client {
         let (stream, far) = tokio::io::duplex(256);
         drop(SimRuntime::spawn(async move {
             let meets = Meets {
+                network: None,
                 databases: server,
                 guard: &guard,
                 running: &server.running,
@@ -404,6 +412,10 @@ fn said(tag: u8, body: &[u8]) -> String {
                     (body.byte(), body.text()).1
                 ),
             }
+        }
+        b'A' => {
+            let _process = body.long();
+            format!("hears {} {:?}", body.text(), body.text())
         }
         b'Z' => match body.byte() {
             b'I' => "idle".to_owned(),

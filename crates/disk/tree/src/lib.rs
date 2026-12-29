@@ -44,9 +44,11 @@ mod range;
 mod space;
 mod tally;
 mod tree;
+mod value;
 
 pub use error::TreeError;
-pub use range::Range;
+pub use range::{Range, Values};
 pub use space::Checkpoints;
-pub use tally::Tally;
+pub use tally::{Life, Tally};
 pub use tree::{Checkpointed, Removed, Stored, Tree};
+pub use value::{Change, Value};

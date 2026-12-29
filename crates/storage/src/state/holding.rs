@@ -15,16 +15,17 @@ use oleaph_graph::Touched;
 pub use self::trial::{Trials, Tried};
 use super::medium::leading;
 use super::standing::{Fate, Lock, Sought};
-use super::{Keys, KvStateOn, Medium, Noted, View};
+use super::{Depth, Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
-use crate::command::install::{Curb, Destinations, Editions, Install, Searchable};
+use crate::command::install::{Curb, Destinations, Editions, Install, Revision, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
+use crate::command::kept::modules::Modules;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
@@ -285,6 +286,29 @@ impl<M> KvStateOn<M> {
         self.procedures.apps()
     }
 
+    /// The revision of the space's records that the apps installed here are
+    /// as: none is of a version that they named only before.
+    #[must_use]
+    pub const fn revision(&self) -> Revision {
+        self.procedures.revision()
+    }
+
+    /// This state, which gets the bodies of its apps from `source`, and not
+    /// where its process does: `source` has one at once or not at all.
+    #[must_use]
+    pub fn reading_from(mut self, source: Arc<dyn Modules>) -> Self {
+        self.procedures.read_from(source);
+        self
+    }
+
+    /// The first body that a call here needed and the source that the state
+    /// [reads from](Self::reading_from) did not have: the state is not what
+    /// it was from that call on.
+    #[must_use]
+    pub fn lacked(&self) -> Option<Digest> {
+        self.procedures.lacked()
+    }
+
     /// What `app` answered HTTP requests in this process, which is no part of
     /// the state: another replica tells otherwise.
     #[must_use]
@@ -522,6 +546,7 @@ impl<M: Medium> KvStateOn<M> {
         noted(Noted::Burned(burned));
         let mut reads = call.reads();
         ran.add_reads(&mut reads);
+        let logged = ran.logged().cloned();
         let (reply, writes, asked, stopped) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&reads, &writes) {
             return Ok(Outcome::Aborted(abort));
@@ -572,6 +597,9 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(app) = by_app {
             for message in &published {
                 noted(Noted::Published(app, message));
+            }
+            if let Some(entry) = &logged {
+                noted(Noted::Logged(app, entry));
             }
         }
         Ok(Outcome::Called {
@@ -640,9 +668,10 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();
-        let founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
+        let mut founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
         let burned = founded.burned();
         noted(Noted::Burned(burned));
+        let logged = founded.take_logged();
         let (prepare, read) = match founded.into_part() {
             Ok(part) => part,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
@@ -657,6 +686,9 @@ impl<M: Medium> KvStateOn<M> {
         let outcome = self.prepare(version, prepare, graph)?;
         if let (Some(app), Outcome::Prepared(_)) = (app, &outcome) {
             self.procedures.burned(&app, burned);
+            if let Some(entry) = &logged {
+                noted(Noted::Logged(&app, entry));
+            }
         }
         Ok(outcome)
     }
@@ -696,7 +728,7 @@ pub(super) fn areas_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, 
     let mut usage = Usage::EMPTY;
     for prefix in [APPS, OBJECTS] {
         let past = End::past_prefix(prefix);
-        for record in keys.range(Bound::Included(prefix), past.bound(), newest) {
+        for record in keys.range(Bound::Included(prefix), past.bound(), Depth::last(newest)) {
             let (key, history) = record?;
             usage.wrote(&key, None, history.value());
         }

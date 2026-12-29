@@ -1,5 +1,6 @@
 //! Who sees and changes what of the graph, as it is granted and revoked.
 
+mod explained;
 mod tabled;
 pub(crate) mod written;
 
@@ -252,7 +253,8 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
             for grant in grants {
                 say(&cluster, grant).await.unwrap();
             }
-            let said = "SELECT description FROM pg_description";
+            let said = "SELECT description FROM pg_description \
+                        WHERE description NOT LIKE '%schema'";
             let comments = public.ask(HERE, Text::sql(said), &none).await;
             assert_eq!(comments.unwrap().rows(), [[Value::from("of anyone")]]);
             let views = "SELECT viewname FROM pg_views WHERE schemaname = 'public'";
@@ -499,8 +501,8 @@ fn what_a_query_gives_is_told_as_far_as_it_is_seen() {
         let none = BTreeMap::new();
         let table = "CREATE TABLE t (k INT PRIMARY KEY, name TEXT, ill INT)";
         let _made = queries.ask(HERE, Text::sql(table), &none).await.unwrap();
-        let named = &Parsed::of(Text::sql("SELECT name FROM t")).unwrap();
-        let ill = &Parsed::of(Text::sql("SELECT ill FROM t")).unwrap();
+        let named = &Parsed::of(&Text::sql("SELECT name FROM t")).unwrap();
+        let ill = &Parsed::of(&Text::sql("SELECT ill FROM t")).unwrap();
         for parsed in [named, ill] {
             let whole = queries.shape(HERE, parsed).await.unwrap();
             assert_ne!(whole.columns[0].value_type, Type::Unknown);
@@ -528,6 +530,39 @@ fn what_a_query_gives_is_told_as_far_as_it_is_seen() {
             assert_eq!(shape.is_ok(), is_seen, "{shape:?}");
         }
         assert!(queries.shape(HERE, ill).await.is_ok(), "it is there");
+    });
+}
+
+#[test]
+fn whoever_was_granted_a_part_has_nobody_told_of_anything() {
+    SimRuntime::with_seed(71).block_on(async {
+        let cluster = cluster(71).await;
+        let queries = Queries::new(&cluster).heeded();
+        let none = BTreeMap::new();
+        let table = "CREATE TABLE t (k INT PRIMARY KEY)";
+        let _made = queries.ask(HERE, Text::sql(table), &none).await.unwrap();
+        for (what, whole) in [("MATCH", ""), ("READ", " {k}"), ("CREATE", " {k}")] {
+            let to = format!("PRINCIPAL '{}'", someone(1));
+            let text = format!("GRANT {what} ON GRAPH CURRENT_GRAPH NODES t{whole} TO {to}");
+            say(&cluster, &text).await.unwrap();
+        }
+        let add = |k: u8, more: &str| format!("INSERT INTO t VALUES ({k}){more}");
+        let telling = " RETURNING pg_notify('a', 'x')";
+        for theirs in [
+            queries.by(Some(someone(1))),
+            queries.by(Some(someone(1))).heeded(),
+        ] {
+            let text = add(1, telling);
+            let refused = theirs.ask(HERE, Text::sql(&text), &none).await;
+            let error = refused.unwrap_err().to_string();
+            assert!(error.contains("listen and notify"), "{error}");
+        }
+        let theirs = queries.by(Some(someone(1)));
+        let silent = Text::sql(add(1, ""));
+        let _added = theirs.ask(HERE, silent, &none).await.unwrap();
+        let heard = Text::sql(add(2, telling));
+        let answer = queries.ask(HERE, heard, &none).await.unwrap();
+        assert_eq!(answer.notices().len(), 1);
     });
 }
 

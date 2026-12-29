@@ -10,13 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::Shards;
-use oleaph_doors::Door;
+use oleaph_doors::senders::{Act, Senders};
+use oleaph_doors::{Door, Network};
 use oleaph_query::Known;
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
 use crate::cancel::Running;
-use crate::connection::{After, Connection};
+use crate::connection::{After, Channels, Connection};
 use crate::frame::{First, Key, Malformed};
 use crate::guard::{Guard, no_database};
 use crate::line::{Came, Duplex, Line};
@@ -40,6 +41,9 @@ pub trait Databases: Send + Sync + 'static {
     /// The catalogs that their queries have read.
     fn known(&self) -> &Arc<Known>;
 
+    /// The channels that their clients listen on.
+    fn channels(&self) -> &Arc<Channels>;
+
     /// The space that is called `name`, if there is one.
     fn space(&self, name: &str) -> impl Future<Output = Option<SpaceId>> + Send;
 }
@@ -62,6 +66,7 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
                 Privacy::Open
             };
             let meets = Meets {
+                network: stream.network(),
                 databases: &*databases,
                 guard: &guard,
                 running: &running,
@@ -78,6 +83,8 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
 /// What a client meets that connects.
 #[derive(Debug)]
 struct Meets<'a, D> {
+    /// Where the client comes from.
+    network: Option<Network>,
     databases: &'a D,
     guard: &'a Guard,
     running: &'a Arc<Running>,
@@ -129,13 +136,19 @@ impl<'a, D: Databases> Meets<'a, D> {
         let met = (&mut line, privacy);
         let rights = match self.guard.admit(met, &startup, shards.now()).await? {
             None => return Ok(None),
-            Some(Err(refusal)) => return turned_away(line, refusal).await,
+            Some(Err(refusal)) => {
+                if refusal.is_of_pass() {
+                    Senders::here().count(self.network, Act::Failure);
+                }
+                return turned_away(line, refusal).await;
+            }
             Some(Ok(rights)) => rights,
         };
         let Some(space) = self.databases.space(&startup.database).await else {
             return turned_away(line, no_database(&startup)).await;
         };
-        let asked = (shards, Arc::clone(self.databases.known()));
+        let known = Arc::clone(self.databases.known());
+        let asked = (shards, known, Arc::clone(self.databases.channels()));
         let entry = self.running.enter(Key {
             process: getrandom::u32().map_err(io::Error::other)?,
             secret: getrandom::u32().map_err(io::Error::other)?,
@@ -174,6 +187,18 @@ async fn serve_one<S: Shards>(line: Line, mut connection: Connection<'_, S>) -> 
 async fn answer<S: Shards>(mut line: Line, connection: &mut Connection<'_, S>) -> io::Result<()> {
     let mut replies = Replies::default();
     loop {
+        tokio::select! {
+            stirs = line.stirs() => stirs?,
+            heard = connection.hear() => {
+                replies.told(&heard);
+                if let Err(lost) = connection.check() {
+                    replies.refused(&lost);
+                    return line.send(&mut replies).await;
+                }
+                line.send(&mut replies).await?;
+                continue;
+            }
+        }
         let Came {
             messages,
             malformed,

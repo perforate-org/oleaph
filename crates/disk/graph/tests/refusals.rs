@@ -21,7 +21,7 @@ thread_local! {
 }
 
 /// A memory that stops growing when this thread says so.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Capped(SharedMemory);
 
 impl Memory for Capped {
@@ -50,7 +50,7 @@ impl Memory for Capped {
     }
 }
 
-fn add<M: Memory + Default>(partitions: &mut Partitions<M>, vgp: u16) -> GlobalVertexId {
+fn add<M: Memory + Default + Clone>(partitions: &mut Partitions<M>, vgp: u16) -> GlobalVertexId {
     let applied = partitions
         .apply(&Change::AddNode {
             vgp: Vgp::new(vgp),
@@ -80,7 +80,7 @@ fn a_vertex_goes_to_the_emptier_partition_of_two_as_near() {
     );
 }
 
-fn ghosts<M: Memory>(partitions: &Partitions<M>, vgp: u16) -> usize {
+fn ghosts<M: Memory + Clone>(partitions: &Partitions<M>, vgp: u16) -> usize {
     partitions
         .graph(Vgp::new(vgp))
         .map_or(0, |graph| graph.nodes_with_label(GHOST).count())

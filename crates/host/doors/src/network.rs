@@ -1,5 +1,6 @@
 //! Where clients come from.
 
+use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 
 /// Where a client comes from, as far as its address tells: an address of the
@@ -23,13 +24,36 @@ impl Network {
     }
 }
 
+impl fmt::Display for Network {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.to_ipv4_mapped() {
+            Some(address) => address.fmt(f),
+            None => write!(f, "{}/64", self.0),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Network;
 
+    #[test]
+    fn a_network_reads_as_its_address() {
+        for (address, named) in [
+            ("192.0.2.1", "192.0.2.1"),
+            ("::ffff:192.0.2.1", "192.0.2.1"),
+            ("2001:db8:0:1::1", "2001:db8:0:1::/64"),
+        ] {
+            let network = Network::of(address.parse().unwrap()).unwrap();
+            assert_eq!(network.to_string(), named);
+        }
+    }
+
     //= docs/protection.md#connections
     //# An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of
     //# those connections: 32 at least and 1,024 at most.
+    //= docs/shared-shards.md#set-it-up
+    //# One IPv4 address, or one IPv6 /64, gets 32 connections and 64 MiB.
     #[test]
     fn those_of_one_network_are_from_one_place() {
         let network = |address: &str| Network::of(address.parse().unwrap());

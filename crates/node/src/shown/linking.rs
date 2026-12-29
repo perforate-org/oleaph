@@ -6,6 +6,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_crypto::Principal;
 use oleaph_fetch::Authorities;
 use oleaph_link::{Branch, Page, Pipeline, Publishing, Repository, Wish};
 use oleaph_meta::{Meta, SpaceName};
@@ -13,6 +14,7 @@ use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, BucketName};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::github::{Errand, Ran, Sources};
 use crate::NodeError;
 use crate::args::project::job::Origin;
 use crate::args::project::settings::Settings;
@@ -21,6 +23,9 @@ use crate::client::installing::SETTINGS;
 
 /// How long an operator waits: a shard with no majority adds nothing.
 const PATIENCE: Duration = Duration::from_secs(30);
+
+/// What an operator is told who waited that long.
+const LATE: &str = "it took too long: try again";
 
 /// What an operator asks for.
 #[derive(Deserialize)]
@@ -100,7 +105,7 @@ impl fmt::Debug for Link {
 }
 
 /// A value as its text form says it.
-fn spelled<'de, D: Deserializer<'de>, T: FromStr<Err: fmt::Display>>(
+pub(super) fn spelled<'de, D: Deserializer<'de>, T: FromStr<Err: fmt::Display>>(
     deserializer: D,
 ) -> Result<T, D::Error> {
     let text = String::deserialize(deserializer)?;
@@ -109,7 +114,7 @@ fn spelled<'de, D: Deserializer<'de>, T: FromStr<Err: fmt::Display>>(
 }
 
 /// The same, which may be left out.
-fn spelled_or_none<'de, D: Deserializer<'de>, T: FromStr<Err: fmt::Display>>(
+pub(super) fn spelled_or_none<'de, D: Deserializer<'de>, T: FromStr<Err: fmt::Display>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     spelled(deserializer).map(Some)
@@ -120,13 +125,25 @@ fn spelled_or_none<'de, D: Deserializer<'de>, T: FromStr<Err: fmt::Display>>(
 pub(super) struct Linker {
     quic: Quic,
     authorities: Authorities,
+    sources: Sources,
 }
 
 impl Linker {
     /// One that reaches the leader of the meta shard through `quic`, and the
-    /// services that `authorities` vouch for.
-    pub(super) const fn new(quic: Quic, authorities: Authorities) -> Self {
-        Self { quic, authorities }
+    /// services that `authorities` vouch for. Private repositories at GitHub
+    /// are told of by the app that `sources` keep.
+    pub(super) const fn new(quic: Quic, authorities: Authorities, sources: Sources) -> Self {
+        Self {
+            quic,
+            authorities,
+            sources,
+        }
+    }
+
+    /// Does the `errand` of the operator `by` at GitHub.
+    pub(super) async fn github(&self, by: &Principal, errand: Errand) -> Result<Ran, String> {
+        let running = tokio::time::timeout(PATIENCE, self.sources.run(by, errand));
+        running.await.map_err(|_late| LATE.to_owned())?
     }
 
     /// Does what `link` says, by `meta`, the node's replica of the meta shard,
@@ -139,7 +156,7 @@ impl Linker {
         let meta = meta.ok_or("this node holds no replica of the meta shard: ask one that does")?;
         let linking = tokio::time::timeout(PATIENCE, self.linked(&meta, link));
         let linked = linking.await;
-        let linked = linked.map_err(|_late| "it took too long: try again".to_owned())?;
+        let linked = linked.map_err(|_late| LATE.to_owned())?;
         linked.map_err(|error| error.to_string())
     }
 
@@ -152,7 +169,12 @@ impl Linker {
         };
         wish.bucket = link.bucket;
         wish.build = link.build.unwrap_or(wish.build);
-        let token = link.token.filter(|token| !token.is_empty());
+        let token = match link.token.filter(|token| !token.is_empty()) {
+            Some(token) => Some(token),
+            // What GitHub tells to all needs none, so an app that fails is as
+            // good as none.
+            None => self.sources.token(&wish.repository).await.ok().flatten(),
+        };
         let pipeline = wish.pipeline(self.authorities.clone(), token).await?;
         let roll = Operated::new(Meta::new(meta, &self.quic), link.space.clone());
         let ids = wish.enrol(&pipeline, &roll).await?;

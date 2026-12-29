@@ -7,6 +7,7 @@
     "theme": "./lib/ui/theme"
   },
   "files": {
+    "components/ui/alert-dialog.tsx": "25680134aea1d8ac",
     "components/ui/alert.tsx": "c5f609d552188a7f",
     "components/ui/badge.tsx": "047a617e98a79be1",
     "components/ui/button.tsx": "1aff16f091e607f3",

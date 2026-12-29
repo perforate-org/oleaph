@@ -11,8 +11,8 @@ use leaph_sql::catalog::{Namespace, SystemTable};
 use oleaph_gql::Sheet;
 
 use crate::object::Oid;
-use crate::roles::Roles;
 use crate::schema::Schema;
+use crate::schema::roles::Roles;
 use crate::session::Session;
 
 /// The database.

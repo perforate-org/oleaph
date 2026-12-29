@@ -5,6 +5,8 @@ an invariant of a model or a test that backs one quotes it in a comment right
 above itself. Duvet finds every quote in its page, and fails if the page says
 something else by now. This adds what Duvet does not look at:
 
+- The page has each promise to the letter. Duvet lets one character differ, such
+  as a full stop where the sentence goes on by now.
 - Each promise is backed, or said not to be (`todo`), and never both.
 - What backs it is a theorem, an invariant that the model's `safety` checks,
   or a test.
@@ -23,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum
@@ -30,6 +33,7 @@ from pathlib import Path
 
 PAGE = Path("docs/promises.md")
 PINS = Path(".duvet/pins.txt")
+REQUIREMENTS = Path(".duvet/requirements")
 SCHEMA = "https://awslabs.github.io/duvet/v2/"
 
 INTRODUCTION = """\
@@ -143,6 +147,21 @@ def words(promise: Promise) -> str:
     return " ".join(page[start:end].decode().split())
 
 
+def letters(text: str) -> str:
+    """All of a text but how it is spaced and broken into lines."""
+    return "".join(text.split())
+
+
+def quoted() -> set[tuple[str, str]]:
+    """The page and the letters of each promise as `.duvet/requirements/` has it."""
+    specs = (
+        spec
+        for path in REQUIREMENTS.glob("*.toml")
+        for spec in tomllib.loads(path.read_text()).get("spec", [])
+    )
+    return {(spec["target"].partition("#")[0], letters(spec["quote"])) for spec in specs}
+
+
 def row(promise: Promise, backed: list[Backing], reason: str | None) -> str:
     """The line of the table for a promise."""
     order = list(Strength)
@@ -169,8 +188,12 @@ class Quotes:
         self.wrong: list[str] = []
         for cite in annotations.get(f"{SCHEMA}annotations.json#cite", {}).values():
             self.take(cite, places(report, cite["target"]))
+        known = quoted()
         for promise in self.promises:
             self.weigh(promise)
+            if (promise.page, letters(words(promise))) not in known:
+                differs = "is not to the letter what .duvet/requirements/ has"
+                self.wrong.append(f"{promise.page}: {words(promise)}: {differs}")
 
     def take(self, cite: dict, promise: Promise) -> None:
         """Files a quote under its promise."""

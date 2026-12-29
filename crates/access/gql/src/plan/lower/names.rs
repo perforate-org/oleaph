@@ -86,6 +86,11 @@ impl Scope {
         slot
     }
 
+    /// The first place that is free.
+    pub(super) const fn free(&self) -> Slot {
+        self.next
+    }
+
     /// A place for `name`, in place of what it was.
     pub(super) fn bind(&mut self, name: &str) -> Slot {
         self.names.retain(|(known, _)| &**known != name);

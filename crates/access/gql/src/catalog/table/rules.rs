@@ -319,7 +319,7 @@ fn holds(tables: &Tables, rows: Rows, after: Seen<'_>) -> Result<(), Breach> {
     if let Some(property) = missing(table, now).next() {
         return Err(Breach::new(rows, Why::Null(property)));
     }
-    if (table.openness, table.stage) == (Openness::Strict, Stage::Declared) {
+    if table.openness == Openness::Strict && table.stage == Stage::Declared {
         let known = declared(tables, after);
         let mut others = now.iter().map(|(property, _)| property);
         if let Some(property) = others.find(|other| !known.contains(other)) {
@@ -464,7 +464,7 @@ mod tests {
     fn settled() -> [Tables; 2] {
         let since = (&Name::numbered(0), Mark::default());
         let rows = Rows::Nodes(PERSON);
-        let settled = tables().settled(rows, since).unwrap();
+        let settled = tables().settled(rows, since.1, since).unwrap();
         let leaving = settled.leaving(rows, since).unwrap();
         [settled, leaving]
     }

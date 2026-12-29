@@ -64,14 +64,14 @@ pub use command::install::{
     Allowance, AppName, Backed, BadAppName, BadBodies, BadConfig, BadCurb, BadDestination,
     BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes,
     BadWriters, Bodies, Config, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds,
-    Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Manifest, Measure, Packed, ReadFuel,
-    Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
+    Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed,
+    ReadFuel, Revision, Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
 };
 pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
-    Modules, body as module, fetch_modules_with, keep as keep_module,
+    Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::usage::Spent;
 pub use command::outcall::caller::{BadDaemonName, Caller, DaemonName};
@@ -81,6 +81,7 @@ pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::journal::{Fault, Page, ROUTE, Told};
 pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
+pub use command::outcall::log::{Scribe, log, log_with};
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{
@@ -106,6 +107,7 @@ pub use db::{Db, Options, Txn};
 pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
 pub use oleaph_codec::DecodeError;
+pub use oleaph_logs::{Entry as LogEntry, Level, Lines};
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
@@ -114,15 +116,16 @@ pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, U
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
+pub use oleaph_cow::Packed as KeyRow;
 pub use span::{End, Limit, Reach, SpaceId, Span, Spans, Window};
 pub use state::{
-    AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Earlier, Entry,
-    Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Forgotten, Freezing,
-    Gathered, Gathering, Gathers, Held, History, Housing, Keeping, KeyLeaf, Keys, KvState,
-    KvStateOn, Lanes, Layering, Lock, Medium, Memory, MemoryRange, Mend, Merged, Merging, Moving,
-    Noted, Notes, Older, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Past, Record,
-    Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves, Stock, Strata,
-    StrataRange, Stratified, Sure, Swept, Tile, Trials, Tried, Uncut, Unshown, Versions, View,
-    Written,
+    AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Depth, Earlier,
+    Entry, Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Forgotten,
+    Freezing, Gathered, Gathering, Gathers, Held, History, Housing, Keeping, KeyLeaf, Keys,
+    KvState, KvStateOn, Laid, Lanes, Layering, Lock, Medium, Memory, MemoryRange, Mend, Merged,
+    Merging, Moving, Noted, Notes, Older, Paged, PagedCheckpoint, PagedError, PagedRange,
+    PagedState, Past, Record, Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing,
+    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trials, Tried, Uncut,
+    Unshown, Versions, View, Written,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

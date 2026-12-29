@@ -12,9 +12,9 @@ use crate::catalog::index::readable::Readable;
 use crate::plan::{Along, Hop, Lookup, Taken};
 use crate::row::Row;
 use crate::row::element::Edge;
+use crate::run::eval::known::Known;
 use crate::run::facts::changed::is_new;
 use crate::run::graph::{Graph, Page};
-use crate::run::known::Known;
 use crate::run::lookup::walk::{self, by_edge};
 use crate::run::{Broken, within_bounds};
 

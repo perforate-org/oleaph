@@ -30,6 +30,7 @@ use std::time::{Duration, SystemTime};
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_http::Views;
+use oleaph_logs::Logs;
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{
@@ -115,6 +116,9 @@ pub enum NodeError {
     /// The checkout does not tell what a machine built.
     #[error(transparent)]
     Untraced(#[from] client::installing::checkout::Untraced),
+    /// A branch that is followed was not put in place.
+    #[error(transparent)]
+    Astray(#[from] client::installing::following::Astray),
     /// What a Radicle node's CI broker told of was not put in place.
     #[error(transparent)]
     Unfollowed(#[from] client::installing::radicle::Unfollowed),
@@ -414,16 +418,21 @@ impl oleaph_storage::Modules for FromMeta {
     /// replica of its shard does.
     fn fetch(&self, digest: oleaph_storage::Digest) -> Option<Arc<[u8]>> {
         loop {
-            let recorded = self.0.replica(ShardId::META).and_then(|meta| {
-                meta.read_local(|state| oleaph_meta::module(state.kv(), digest))
-                    .ok()
-                    .flatten()
-            });
-            if let Some(body) = recorded.and_then(oleaph_meta::Module::body) {
-                return Some(body.into());
+            if let Some(body) = self.find(digest) {
+                return Some(body);
             }
             std::thread::sleep(MODULE_WAIT);
         }
+    }
+
+    fn find(&self, digest: oleaph_storage::Digest) -> Option<Arc<[u8]>> {
+        let meta = self.0.replica(ShardId::META)?;
+        let recorded = meta.read_local(|state| oleaph_meta::module(state.kv(), digest));
+        let body = recorded
+            .ok()
+            .flatten()
+            .and_then(oleaph_meta::Module::body)?;
+        Some(body.into())
     }
 }
 
@@ -565,6 +574,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .transpose()?;
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
+    let mut discarding = install::discard::Discarding::default();
     let mut seating = balance::seat::Seating::default();
     let witness = Witness::new(
         (settings.id(), settings.dir(), settings.upkeep().reserve()),
@@ -685,6 +695,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     homes =
                         balance::homes::next((&store, &quic), &witness, settings.upkeep().lost_after()).await;
                     let _seated = seating.next(&store, &quic, settings.id()).await;
+                    let archive = archiving.as_ref().map(archive::Archiving::archive);
+                    discarding.next(&store, archive).await;
                     if homes.pace() == balance::homes::Pace::Moving {
                         checks.hasten(balance::homes::SOON);
                     }
@@ -881,6 +893,9 @@ struct Serving {
     /// Runs the queries that clients send this node.
     #[expect(dead_code, reason = "held, as the server does not hold it")]
     runs: Arc<client::Runs>,
+    /// What the apps that run here log.
+    #[expect(dead_code, reason = "held for its drop, which writes the last of it")]
+    logs: Arc<Logs>,
 }
 
 impl Serving {
@@ -1171,6 +1186,7 @@ async fn postgres(
     settings: &Settings,
     (me, starts): (Peer, Starts<'_>),
     server: &Server,
+    (quic, hearers): (Quic, &client::Hearers),
 ) -> Result<Option<client::Sql>, NodeError> {
     let Some(postgres) = settings.postgres() else {
         return Ok(None);
@@ -1178,7 +1194,10 @@ async fn postgres(
     let listener = TcpListener::bind(postgres.addr()).await?;
     let client = inside(settings, me, server, starts)?;
     let guarded = (postgres.guests().clone(), postgres.certificate().cloned());
-    Ok(Some(client::Sql::start(listener, client, guarded)?))
+    let hearing = (settings.id(), quic, hearers);
+    Ok(Some(client::Sql::start(
+        listener, client, guarded, hearing,
+    )?))
 }
 
 /// Starts answering S3 requests from inside the node, signed by the keys
@@ -1223,7 +1242,7 @@ async fn desk(
     let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
     let view = View::new(
-        (settings.id(), me),
+        (settings.id(), me, settings.dir()),
         serving.doors(),
         (witness, quic.clone()),
         client::installing::linking::authorities(vouching)?,
@@ -1352,6 +1371,7 @@ async fn open(
     credentials: &Credentials,
 ) -> Result<Opened, NodeError> {
     speak(settings.dir())?;
+    let logs = shown::logs::open(settings.dir())?;
     let member = Member::new(settings.id(), secret);
     let peers = settings.peers().iter();
     let bootstrap = peers.map(|(id, peer)| (*id, peer.key().clone()));
@@ -1362,11 +1382,8 @@ async fn open(
     let replicas = Replicas::default();
     let (births, born) = mpsc::unbounded_channel();
     let hearers = Arc::new(client::Hearers::default());
-    let broadcasting = Arc::new(client::Broadcasting::new(
-        settings.id(),
-        quic.clone(),
-        &hearers,
-    ));
+    let broadcasting = client::Broadcasting::new(settings.id(), quic.clone(), &hearers);
+    let broadcasting = Arc::new(broadcasting);
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let mut kin = BTreeMap::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
@@ -1401,24 +1418,26 @@ async fn open(
     }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
-    let chunks = Arc::new(client::chunks::Chunks::open(
-        &settings.dir().join(charter::bodies::CHUNKS),
-        settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
-    )?);
+    let chunks = Arc::new(kept_chunks(settings)?);
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
-    let tidying = Arc::clone(&chunks).tidy(
-        settings.id(),
-        inside(settings, me.clone(), &server, starts)?,
-    );
-    let runs = client::Runs::on(&server, inside(settings, me.clone(), &server, starts)?);
+    let within = || inside(settings, me.clone(), &server, starts);
+    let tidying = Arc::clone(&chunks).tidy(settings.id(), within()?);
+    let runs = client::Runs::on(&server, within()?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
-    let redis = redis(settings, (me.clone(), starts), &server, &store, hearing).await?;
+    let redis = redis(
+        settings,
+        (me.clone(), starts),
+        &server,
+        &store,
+        hearing.clone(),
+    )
+    .await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
-    let aiming = Arc::clone(&broadcasting).aiming(inside(settings, me.clone(), &server, starts)?);
+    let aiming = Arc::clone(&broadcasting).aiming(within()?);
     let held = (&server, &store, &quic);
     let (http, views) = http(settings, (me.clone(), starts), held, broadcasting).await?;
-    let postgres = postgres(settings, (me.clone(), starts), &server).await?;
+    let postgres = postgres(settings, (me.clone(), starts), &server, hearing).await?;
     let s3 = s3(settings, (me.clone(), starts), &server).await?;
     begin(settings, &store, me.clone())?;
     let mut server = Serving {
@@ -1431,6 +1450,7 @@ async fn open(
         tidying,
         aiming,
         runs,
+        logs,
     };
     server.desk = desk(settings, (&me, &server), (&store, &replicas, &quic)).await?;
     Ok(Opened {
@@ -1447,6 +1467,13 @@ async fn open(
         me,
         said,
     })
+}
+
+/// The chunks that the node keeps on its disk, with room for those of others
+/// if `settings` make it a keeper.
+fn kept_chunks(settings: &Settings) -> io::Result<client::chunks::Chunks> {
+    let offer = settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room);
+    client::chunks::Chunks::open(&settings.dir().join(charter::bodies::CHUNKS), offer)
 }
 
 /// Whether the node waits for what never comes. One that waits to be added

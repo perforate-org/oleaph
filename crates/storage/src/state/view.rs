@@ -4,10 +4,11 @@ use std::borrow::Cow;
 use std::ops::Bound;
 
 use oleaph_codec::Order;
+use oleaph_cow::Packed;
 
 use super::clock::Seen;
 use super::medium::leading;
-use super::{History, Keys, Memory};
+use super::{Depth, History, Keys, Memory};
 use crate::across::Deadline;
 use crate::command::txn::{KeyRange, is_ordered};
 use crate::lifetime::{Lifetime, Stored, alive};
@@ -63,6 +64,11 @@ impl<'a, M: Keys> View<'a, M> {
         self.seen.moment()
     }
 
+    /// How far back it reads.
+    const fn depth(self) -> Depth {
+        Depth::back_to(self.at(), self.newest)
+    }
+
     /// What a key with `history` holds in this view, as the state stores
     /// it.
     fn shown(self, history: History<'a>) -> Option<Cow<'a, [u8]>> {
@@ -76,10 +82,28 @@ impl<'a, M: Keys> View<'a, M> {
     ///
     /// When the medium fails.
     pub fn get(self, key: &[u8]) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
-        let versions = self.keys.versions(key, self.newest)?;
+        let versions = self.keys.versions(key, self.depth())?;
         Ok(versions
             .and_then(|versions| self.shown(versions))
             .and_then(|stored| alive(stored, self.seen.moment())))
+    }
+
+    /// Has `see` see the value of each of `keys`, as [`View::get`] gives it,
+    /// with its place among them. Keys that ascend may be found together.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn get_each(
+        self,
+        keys: &Packed,
+        mut see: impl FnMut(usize, Option<&[u8]>),
+    ) -> Result<(), M::Error> {
+        self.keys.versions_each(keys, self.depth(), |place, kept| {
+            let stored = kept.and_then(|history| self.shown(history));
+            let value = stored.and_then(|stored| alive(stored, self.seen.moment()));
+            see(place, value.as_deref());
+        })
     }
 
     /// The value of `key` at this version and its lifetime, alive or not.
@@ -88,7 +112,7 @@ impl<'a, M: Keys> View<'a, M> {
     ///
     /// When the medium fails.
     pub fn stored(self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
-        let versions = self.keys.versions(key, self.newest)?;
+        let versions = self.keys.versions(key, self.depth())?;
         let shown = versions.and_then(|versions| self.shown(versions));
         Ok(shown
             .as_deref()
@@ -161,7 +185,7 @@ impl<'a, M: Keys> View<'a, M> {
         end: Bound<&[u8]>,
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a + use<'a, M> {
         self.keys
-            .walk(order, (start, end), self.newest)
+            .walk(order, (start, end), self.depth())
             .filter_map(move |record| match record {
                 Ok((key, history)) => Some(Ok((key, self.shown(history)?))),
                 Err(error) => Some(Err(error)),
