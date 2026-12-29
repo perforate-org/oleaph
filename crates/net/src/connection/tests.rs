@@ -8,6 +8,7 @@ use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_raft::{Member, NodeId, Settings, Transport as _};
 use quinn::crypto::rustls::QuicServerConfig;
 
+use super::losses::Tolerant;
 use super::{Channel, DIAL_TIMEOUT, Post, REDIAL, resting};
 use crate::Endpoint;
 use crate::Store;
@@ -230,6 +231,28 @@ async fn a_whole_burst_goes_out_before_its_peer_read_any_of_it() {
     drop(server);
     store.shutdown().unwrap();
     assert_eq!(came, Ok(None), "all of it came");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_sends_faster_as_all_of_it_comes() {
+    let (store, server, _peer, _dir) = alone();
+    let peer = foreign(ALPN, &store);
+    let known = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let mut quic = known.transport();
+    let mut slow = quinn::TransportConfig::default();
+    let _slow = slow.congestion_controller_factory(Arc::new(Tolerant::new(12_000)));
+    quic.transport = Arc::new(slow);
+    let mut link = quic.connect(NodeId::new(1), &peer);
+    let connection = link.connection().await.unwrap();
+    let mut mail = connection.open_uni().await.unwrap();
+    mail.write_all(&vec![0; 1 << 20]).await.unwrap();
+    mail.finish().unwrap();
+    let came = tokio::time::timeout(Duration::from_secs(20), mail.stopped()).await;
+    let window = connection.stats().path.cwnd;
+    drop(server);
+    store.shutdown().unwrap();
+    assert!(matches!(came, Ok(Ok(None))), "all of it came");
+    assert!(window > 24_000, "{window} bytes at a time");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
