@@ -13,6 +13,7 @@
 //! its place is another's.
 
 mod arriving;
+mod asker;
 
 use std::convert::Infallible;
 use std::fmt;
@@ -37,6 +38,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 pub use arriving::{Arriving, Unread};
+pub use asker::Asker;
 
 /// How long a client has to begin the handshake, and to end it. What it waits
 /// for a certificate in between is not its fault.
@@ -138,7 +140,10 @@ impl Entrance {
         loop {
             let guest = self.door.next().await;
             let (answer, network) = (answer.clone(), guest.network());
-            let answer = move |request: Request<Incoming>| {
+            let asker = Asker::from(network);
+            let answer = move |mut request: Request<Incoming>| {
+                asker.asked();
+                let _none = request.extensions_mut().insert(asker);
                 answer(request.map(|body| Arriving::new(body, Load::from(network))))
             };
             match &self.line {
