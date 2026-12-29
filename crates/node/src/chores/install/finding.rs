@@ -18,8 +18,8 @@ use oleaph_consensus::Replicated as _;
 use oleaph_net::{BftReplica, Near, Replicas, Wall};
 use oleaph_rollout::{Elsewhere, Evidence, Phase, Rollout};
 use oleaph_shard::ShardId;
-use oleaph_storage::{AppName, Deadline, Others, Told};
-use tokio::task::JoinHandle;
+use oleaph_storage::{AppName, Deadline, Failing, Others};
+use tokio::task::JoinSet;
 
 /// How often a node looks at the versions on their way.
 const EVERY: Duration = Duration::from_secs(2);
@@ -31,7 +31,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// The looks, which stop when this is dropped.
 #[derive(Debug)]
 pub struct Findings {
-    task: JoinHandle<()>,
+    _task: JoinSet<()>,
 }
 
 impl Findings {
@@ -39,20 +39,15 @@ impl Findings {
     /// where `client` asks the other shards.
     #[must_use]
     pub fn start(client: Client<Near, Wall>, replicas: Replicas) -> Self {
-        let task = tokio::spawn(async move {
+        let mut task = JoinSet::new();
+        let _abort = task.spawn(async move {
             let mut settled = Settled::default();
             loop {
                 look_at_all(&client, &replicas, &mut settled).await;
                 tokio::time::sleep(EVERY).await;
             }
         });
-        Self { task }
-    }
-}
-
-impl Drop for Findings {
-    fn drop(&mut self) {
-        self.task.abort();
+        Self { _task: task }
     }
 }
 
@@ -113,7 +108,11 @@ async fn look(
     let Ok(told) = replica.read(|state| state.kv().told(&app)).await else {
         return Looked::Again;
     };
-    let here = Here::of(&rollout, &told, Deadline::of(SystemTime::now()));
+    let here = Here::of(
+        &rollout,
+        told.of_turn(rollout.turn()),
+        Deadline::of(SystemTime::now()),
+    );
     let elsewhere = match here {
         // It is to be stopped, however far the others are.
         Here::Failing => None,
@@ -130,9 +129,10 @@ async fn look(
         drop(replica.report(&Report::new(app, turn, finding)).await);
         return Looked::Again;
     }
-    match (here, elsewhere) {
-        (Here::Through, Some(Elsewhere::There)) => Looked::Over(turn),
-        _ => Looked::Again,
+    if here.is_settled(elsewhere) {
+        Looked::Over(turn)
+    } else {
+        Looked::Again
     }
 }
 
@@ -151,13 +151,12 @@ enum Here {
 }
 
 impl Here {
-    /// How `rollout`, which is not stopped, fares at `now`, by what the member
-    /// `told` of its app.
-    fn of(rollout: &Rollout, told: &Told, now: Deadline) -> Self {
+    /// How `rollout`, which is not stopped, fares at `now`, by whom the member
+    /// has `seen` it fail, and how the others fared then.
+    fn of(rollout: &Rollout, seen: Option<(&Failing, Others)>, now: Deadline) -> Self {
         let Phase::Underway(underway) = rollout.phase() else {
             return Self::Through;
         };
-        let seen = told.of_turn(rollout.turn());
         if seen.is_some_and(|(failing, _)| Evidence::of(failing).is_enough()) {
             return Self::Failing;
         }
@@ -168,6 +167,12 @@ impl Here {
         } else {
             Self::Early
         }
+    }
+
+    /// Whether nothing comes of the version any more, where the other shards are
+    /// `elsewhere`: every shard gave it to everybody.
+    fn is_settled(self, elsewhere: Option<Elsewhere>) -> bool {
+        self == Self::Through && elsewhere == Some(Elsewhere::There)
     }
 
     /// What the member finds, where the other shards are `elsewhere` as far as
@@ -206,7 +211,7 @@ mod tests {
     fn a_version_may_go_on_once_its_time_is_over() {
         let here = |rollout: &Rollout, seconds| {
             let now = NOW.after(Duration::from_secs(seconds));
-            Here::of(rollout, &Told::default(), now)
+            Here::of(rollout, None, now)
         };
         assert_eq!(here(&rollout(), 59), Here::Early);
         assert_eq!(here(&rollout(), 60), Here::Ripe(0));
@@ -214,6 +219,27 @@ mod tests {
         assert!(held.pace(oleaph_rollout::Pace::Held).is_ok());
         assert_eq!(here(&held, 60), Here::Early, "it is held");
         assert_eq!(here(&through(), 0), Here::Through);
+    }
+
+    #[test]
+    fn a_version_waits_while_the_others_fare_worse_too() {
+        let failing = Failing::new(3);
+        let now = NOW.after(Duration::from_secs(60));
+        for (others, here) in [
+            (Others::AsBefore, Here::Ripe(0)),
+            (Others::Worse, Here::Early),
+        ] {
+            assert_eq!(Here::of(&rollout(), Some((&failing, others)), now), here);
+        }
+    }
+
+    #[test]
+    fn a_version_is_settled_once_every_shard_gave_it_to_everybody() {
+        let there = Some(Elsewhere::There);
+        assert!(Here::Through.is_settled(there));
+        assert!(!Here::Through.is_settled(None), "they did not say");
+        assert!(!Here::Through.is_settled(Some(Elsewhere::Stopped)));
+        assert!(!Here::Ripe(0).is_settled(there));
     }
 
     #[test]
