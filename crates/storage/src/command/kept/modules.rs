@@ -9,17 +9,23 @@
 //! [`fetch_modules_with`] gives, which waits until it has the body: every
 //! replica runs the same body, never a different outcome.
 //!
+//! A body stays while any state [holds](Held) it, as that of a version its
+//! shard keeps. Past that a few stay, the last to be used, for a node that
+//! runs a call across shards without a replica of any.
+//!
 //! A body kept here is handed to the interpreter to prepare at once, apart
 //! from the shard that applied it, so a call of the app rarely waits on
 //! its compilation: see [`Interpret::prepare`](crate::Interpret::prepare).
 
-use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use self::shelves::{Put, Shelves};
 use crate::command::body::Digest;
 use crate::command::call;
+
+mod shelves;
 
 /// Where a process fetches the body of an app's component it does not
 /// have: the meta shard's record of the apps, on a node.
@@ -98,7 +104,42 @@ const APART: Duration = Duration::from_millis(100);
 static SOURCE: OnceLock<Arc<dyn Modules>> = OnceLock::new();
 
 /// The bodies this process has.
-static BODIES: OnceLock<Mutex<HashMap<Digest, Arc<[u8]>>>> = OnceLock::new();
+static BODIES: OnceLock<Mutex<Shelves>> = OnceLock::new();
+
+/// Has the process keep the bodies of the digests it is of, once it has
+/// them, until it and every clone of it are dropped. Equal to another of the
+/// same digests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held(Arc<Holder>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Holder(Vec<Digest>);
+
+impl Held {
+    /// Holds the bodies of `digests`.
+    #[must_use = "they are held only until it is dropped"]
+    pub fn of(digests: impl IntoIterator<Item = Digest>) -> Self {
+        let holder = Holder(digests.into_iter().collect());
+        let mut shelves = bodies();
+        for digest in &holder.0 {
+            shelves.hold(*digest);
+        }
+        drop(shelves);
+        Self(Arc::new(holder))
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut shelves = bodies();
+        for digest in &self.0 {
+            shelves.release(*digest);
+        }
+    }
+}
 
 /// Fetches the bodies of apps this process lacks from `source` from now
 /// on. A process given none runs only the apps it saw installed.
@@ -112,14 +153,11 @@ pub fn fetch_modules_with(source: Arc<dyn Modules>) -> Result<(), Arc<dyn Module
 
 /// Keeps `body` as the body of `digest`, and has it prepared when it is
 /// new here: a replica whose state came with the bodies of its apps gives
-/// them so.
+/// them so. For good only if it is [held](Held).
 pub fn keep(digest: Digest, body: Arc<[u8]>) {
-    let mut bodies = bodies();
-    if bodies.contains_key(&digest) {
+    if bodies().put(digest, &body) == Put::Had {
         return;
     }
-    let _new = bodies.insert(digest, Arc::clone(&body));
-    drop(bodies);
     let _readiness = call::prepare(digest, body);
 }
 
@@ -179,12 +217,11 @@ fn taken(digest: Digest, fetched: Option<Arc<[u8]>>) -> Option<Arc<[u8]>> {
 
 /// The body of `digest`, if this process has it: none fetched.
 pub(crate) fn had(digest: Digest) -> Option<Arc<[u8]>> {
-    bodies().get(&digest).cloned()
+    bodies().get(digest)
 }
 
-/// The bodies, locked: a panic elsewhere while they were locked leaves
-/// them whole, as each change is one insertion.
-fn bodies() -> std::sync::MutexGuard<'static, HashMap<Digest, Arc<[u8]>>> {
+/// The bodies, locked: no change of them panics halfway.
+fn bodies() -> std::sync::MutexGuard<'static, Shelves> {
     BODIES
         .get_or_init(Mutex::default)
         .lock()
@@ -195,7 +232,7 @@ fn bodies() -> std::sync::MutexGuard<'static, HashMap<Digest, Arc<[u8]>>> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Library, Modules, body, fetch_modules_with, had, keep};
+    use super::{Held, Library, Modules, bodies, body, fetch_modules_with, had, keep};
     use crate::command::body::Digest;
 
     const FETCHED: &[u8] = b"a body the source has";
@@ -210,6 +247,19 @@ mod tests {
         fn fetch(&self, digest: Digest) -> Option<Arc<[u8]>> {
             digest.names_component(self.0).then(|| Arc::from(self.0))
         }
+    }
+
+    #[test]
+    fn a_body_is_held_until_the_last_clone_is_dropped() {
+        let [one, two] = [&b"one body held"[..], b"another body held"].map(Digest::component);
+        let are_held = |held: bool| [one, two].map(|digest| bodies().is_held(digest)) == [held; 2];
+        let held = Held::of([one, two]);
+        let clone = held.clone();
+        assert!(are_held(true));
+        drop(held);
+        assert!(are_held(true), "by the clone");
+        drop(clone);
+        assert!(are_held(false));
     }
 
     #[test]

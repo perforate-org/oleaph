@@ -1,6 +1,9 @@
 //! Calls of apps across two shards, which run them themselves if they are
 //! Byzantine fault tolerant, against replicas that apply what they are sent.
 
+use std::mem;
+use std::sync::Arc;
+
 use futures_util::FutureExt as _;
 use oleaph_consensus::{Replicated as _, Route};
 use oleaph_graph::{Answer, Applied, Change, Vgp};
@@ -8,9 +11,9 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Abort, Access, Allowance, Command, Deadline, Decide, Decision, Delivery, Digest, Draft,
-    Editions, End, Install, Interpreted, MessageId, Outcalled, Outcome, Outline, Prepare, Primary,
-    Span, TxnId, Version, WriteBatch,
+    Abort, Access, Allowance, AppName, Command, Deadline, Decide, Decision, Delivery, Digest,
+    Draft, Editions, End, Install, Interpreted, LogEntry, MessageId, Outcalled, Outcome, Outline,
+    Prepare, Primary, Scribe, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -161,11 +164,7 @@ impl Shards for Pair {
         Some(self.assurance)
     }
 
-    fn installed(
-        &self,
-        _space: SpaceId,
-        app: &oleaph_storage::AppName,
-    ) -> Option<(Editions, Allowance)> {
+    fn installed(&self, _space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
         (*app == crate::fixture::shop()).then(|| {
             (
                 Editions::new(Digest::component(b"shop")),
@@ -268,6 +267,35 @@ fn a_call_known_to_reach_past_one_shard_runs_across_them_at_once() {
         let alone = |(_, command): &(ShardId, Command)| matches!(command, Command::Call(_));
         assert!(!sent.iter().any(alone), "{assurance:?}: {sent:?}");
     }
+}
+
+/// Keeps what the calls of `cry` log, which no other test makes.
+#[derive(Debug, Default)]
+struct Cries(Mutex<Vec<(ShardId, LogEntry)>>);
+
+impl Scribe for Cries {
+    fn log(&self, _: SpaceId, _: &AppName, entry: LogEntry) {
+        if entry.work().asked() == "cry" {
+            let shard = ShardId::new(entry.shard());
+            self.0.lock().push((shard, entry));
+        }
+    }
+}
+
+#[test]
+fn a_call_that_ran_ahead_is_logged_once_it_is_committed() {
+    let cries = Arc::new(Cries::default());
+    let scribe: Arc<dyn Scribe> = Arc::<Cries>::clone(&cries);
+    oleaph_storage::log_with(Arc::downgrade(&scribe)).unwrap();
+    let pair = Pair::halved(HALF, Assurance::Cft);
+    let answer = pair.run("cry", &["app/shop/b", "app/shop/y"]);
+    assert_eq!(answer, Ok(replied("ok")));
+    let logged = mem::take(&mut *cries.0.lock());
+    let [(ShardId::FIRST, entry)] = &logged[..] else {
+        panic!("logged once: {logged:?}");
+    };
+    assert_eq!(entry.lines().count(), 1);
+    assert!(entry.lines().iter().all(|line| line.text() == "sold"));
 }
 
 /// Each is kept by the shard of its handler, which the call touches no key

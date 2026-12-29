@@ -1,6 +1,7 @@
 //! Names and expressions in the words of `PostgreSQL`.
 
 pub(crate) mod condition;
+pub(crate) mod granted;
 
 use leaph_gql::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
 use leaph_gql::format::{FormatOptions, format_expr};
