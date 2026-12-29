@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+oleaph-shares.workspace = true
 parking_lot.workspace = true
 socket2.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
