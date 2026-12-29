@@ -91,6 +91,7 @@ impl Rehearsing {
         };
         // Those the ledger hands out itself.
         let _posted = copy.take_posted();
+        let _logged = copy.take_logged();
         Some(Self(Box::new(copy)))
     }
 
