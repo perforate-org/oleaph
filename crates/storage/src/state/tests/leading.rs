@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use oleaph_codec::Order;
 
 use super::retention;
+use crate::KeyRow;
 use crate::command::Command;
 use crate::command::script::Holding as _;
 use crate::command::txn::{KeyRange, WriteBatch};
@@ -33,6 +34,16 @@ fn the_first_keys_are_found_past_those_removed() {
             let applied = state.apply(Version::new(version), Command::Kv(batch));
             assert!(applied.is_ok(), "{version}");
         }
+        let mut keys = KeyRow::new();
+        for key in 0..60_u8 {
+            keys.push(&[key]);
+        }
+        let mut there = Vec::new();
+        let view = state.view(Version::new(2)).unwrap();
+        let each = view.get_each(&keys, |place, value| there.push((place, value.is_some())));
+        assert!(each.is_ok(), "all at once");
+        let is_there = (0..60_u8).map(|key| (usize::from(key), !gone.contains(&key)));
+        assert_eq!(there, is_there.collect::<Vec<_>>());
         let left = (0..60_u8).filter(|key| !gone.contains(key));
         let (from, to) = ([3_u8], [57_u8]);
         let within = (Included(from.as_slice()), Excluded(to.as_slice()));

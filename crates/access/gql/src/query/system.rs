@@ -19,7 +19,7 @@ use crate::run::{Broken, Run};
 /// [`Broken`], though never because something was not read.
 pub async fn tell(query: &SystemQuery, lore: Arc<dyn Lore>) -> Result<Answer, Broken<Infallible>> {
     let graph = Held::new(Arc::clone(&lore));
-    let run = Run::of_system(&graph, lore);
+    let run = Run::of_system(&graph, lore).given(query.given().clone());
     let mut found = Found::of(query.plan(), query.columns(), run).await?;
     match found.answer(names()).await? {
         Answered::Named(answer) | Answered::Numbered(answer) => Ok(answer),
@@ -90,7 +90,7 @@ mod tests {
 
     /// The answer to `asked`, in SQL.
     fn told(asked: &str) -> Answer {
-        let parsed = Parsed::of(Text::sql(asked)).unwrap();
+        let parsed = Parsed::of(&Text::sql(asked)).unwrap();
         let query = Query::new(&parsed, &Catalog::default(), &BTreeMap::new());
         let Err(Unfit::System(query)) = query else {
             panic!("{asked}: {query:?} is not for the system");

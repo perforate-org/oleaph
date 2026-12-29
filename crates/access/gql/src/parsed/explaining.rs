@@ -2,7 +2,7 @@
 
 use leaph_gql::parser;
 
-use super::granting::{Whom, whom};
+use super::permitting::granting::{Whom, whom};
 use super::text::Text;
 use crate::parsed::Unfit;
 
@@ -43,13 +43,13 @@ pub(super) fn explaining(text: &str) -> Option<Result<Explaining, Unfit>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::granting::Whom;
+    use super::super::permitting::granting::Whom;
     use super::super::text::Text;
     use super::super::{Parsed, Unfit};
 
     #[test]
     fn it_is_about_a_query_or_the_whole_graph() {
-        let explaining = |text: &str| match Parsed::of(Text::gql(text)) {
+        let explaining = |text: &str| match Parsed::of(&Text::gql(text)) {
             Err(Unfit::Explaining(explaining)) => {
                 let query = explaining.query().map(|query| query.as_str().to_owned());
                 (explaining.of().clone(), query)
@@ -62,7 +62,7 @@ mod tests {
         assert_eq!(explaining(&text), (ada, Some(query.to_owned())));
         let whole = explaining("EXPLAIN ACCESS FOR PUBLIC");
         assert_eq!(whole, (Whom::Everyone, None));
-        let parsed = Parsed::of(Text::gql("EXPLAIN ACCESS FOR ada"));
+        let parsed = Parsed::of(&Text::gql("EXPLAIN ACCESS FOR ada"));
         assert!(matches!(parsed, Err(Unfit::Invalid(_))), "{parsed:?}");
     }
 }

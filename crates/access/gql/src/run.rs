@@ -5,17 +5,15 @@
 //! It is the plainest way to a right answer, and so what a faster one is
 //! held against.
 
+pub(crate) mod batch;
 mod branch;
 pub(crate) mod change;
 pub(crate) mod eval;
 pub(crate) mod facts;
 pub(crate) mod fault;
-pub(crate) mod function;
 pub(crate) mod graph;
 pub(crate) mod group;
-pub(crate) mod known;
 mod lookup;
-pub(crate) mod wanted;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -29,20 +27,21 @@ use leaph_gql::ast::SetOp;
 use oleaph_graph::GlobalVertexId;
 
 use self::branch::Marked;
-use self::eval::Sight;
+use self::eval::known::{Known, kept};
+use self::eval::{Sight, function};
 use self::facts::Facts;
 use self::facts::changed::Changes;
 use self::fault::Fault;
-use self::known::{Known, kept};
+use self::group::wanted::{self, Wanted, last};
 use self::lookup::paged::Ahead;
 use self::lookup::{near, paged, scored, walk, worded};
-use self::wanted::{Wanted, last};
 use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
 use crate::plan::change::{Drawing, Merge};
 use crate::plan::expr::{Expr, Fold, Order};
+use crate::plan::given::Given;
 use crate::plan::ranked::first_of;
 use crate::plan::{
     Around, Aside, Beside, Branch, Fixpoint, Hop, Leading, Listed, Lookup, Repeats, Sets, Slot,
@@ -95,6 +94,9 @@ pub enum Broken<E> {
     /// It asks for something random where there is nothing of the kind.
     #[error("nothing random is to be had here")]
     Certain,
+    /// It takes more than it was to.
+    #[error("it takes too much")]
+    TooMuch,
     /// It has others told of something where nobody can listen.
     #[error("nobody can be notified from here")]
     Unheard,
@@ -155,6 +157,13 @@ impl<'run, G: Graph> Run<'run, G> {
         Self {
             known: Known::new(graph, layouts),
         }
+    }
+
+    /// It, for a query whose parameters have the values `given`.
+    pub(crate) fn given(self, given: Given) -> Self {
+        let (graph, _) = self.known.parts();
+        let facts = self.known.into_facts().for_given(given);
+        Self::resumed(graph, facts)
     }
 
     /// A query of `graph`, which is the system's tables, of which `lore` can
@@ -294,8 +303,9 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Scan(slot, listed) => apart(|| self.scan(*slot, *listed, &rows)).await,
             Step::Census(listed, times) => apart(|| self.census(*times, *listed, &rows)).await,
             Step::Seek(slot, id) => apart(|| self.seek(*slot, id, rows.into_owned())).await,
-            Step::Lookup(slot, label, lookup) => {
-                apart(|| lookup::lookup(&mut self.known, (*slot, *label), lookup, &rows)).await
+            Step::Lookup(slot, label, lookup, untold) => {
+                let (of, by) = ((*slot, *label), (lookup, *untold));
+                apart(|| lookup::lookup(&mut self.known, of, by, &rows)).await
             }
             Step::Along(hop, lookup) => apart(|| self.along(hop, lookup, &rows)).await,
             Step::Hop(hop) => apart(|| walk::hop(&mut self.known, hop, &rows)).await,

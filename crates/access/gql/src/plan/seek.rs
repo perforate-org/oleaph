@@ -10,11 +10,14 @@
 //! read of it, and so are the edges of a vertex. A pattern is gone through
 //! from the vertex, or the edge, that is found the soonest ([`start`]).
 
+mod start;
+pub(super) mod toward;
+
 use std::collections::BTreeSet;
 
 use super::access::{Access, Clues, labeled};
 use super::expr::{Expr, Function};
-use super::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Worded, start};
+use super::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Untold, Worded};
 use crate::catalog::Catalog;
 
 /// `steps`, with a [`Step::Seek`] for each [`Step::Scan`] of which only the
@@ -173,7 +176,10 @@ fn scores(steps: &[Step]) -> Vec<&Score> {
 fn found(slot: Slot, listed: Listed, access: Access) -> Vec<Step> {
     let (step, told) = match access {
         Access::Id(id) => (Step::Seek(slot, id), None),
-        Access::Lookup(label, lookup) => (Step::Lookup(slot, label, lookup), Some(label)),
+        Access::Lookup(label, lookup) => (
+            Step::Lookup(slot, label, lookup, Untold::Everywhere),
+            Some(label),
+        ),
         Access::Worded(score) => {
             let worded = Worded {
                 vertex: slot,
