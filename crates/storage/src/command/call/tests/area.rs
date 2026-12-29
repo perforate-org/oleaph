@@ -110,6 +110,8 @@ fn an_area_s_settings_are_its_own() {
     assert_eq!(ask(&mut state, 3, of(&area)), called(2, "1234 ByShard"));
 }
 
+//= docs/shared-shards.md#run-apps
+//# An app reads and writes the keys of its own space only.
 #[test]
 fn an_app_of_an_area_reaches_no_key_outside_its_own() {
     let [area, _] = areas();
