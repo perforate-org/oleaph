@@ -23,7 +23,7 @@ use leaph_gql::ast::{
     TransactionAccessMode, TransactionActivity, TransactionEnd,
 };
 use leaph_gql::{GqlError, Value, parser, validate};
-use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
+use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan, restated};
 use leaph_sql::{Effect, Lock, Recall, Set, Source, SqlError, Verb};
 
 use self::defining::Defining;
@@ -522,6 +522,7 @@ impl Body {
             None => None,
         };
         let block = body.ok_or_else(|| refuse("an empty query"))?;
+        let block = restated(&block);
         if is_set_after_next(&block) {
             return Err(refuse("a set operation after NEXT").into());
         }

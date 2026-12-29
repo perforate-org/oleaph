@@ -239,6 +239,113 @@ const ANSWERS: &[(&str, &str)] = &[
         "MATCH (a:Person) OPTIONAL CALL (a) { MATCH (a)-[:LIVES]->(c) RETURN c.name AS home } RETURN a.name, home",
         "Ada, Rome; Bob, Rome; Cyd, Oslo; Dan, -",
     ),
+    // Queries within expressions.
+    (
+        "MATCH (a:Person) WHERE EXISTS { (a)-[:LIVES]->() } RETURN a.name",
+        "Ada; Bob; Cyd",
+    ),
+    (
+        "MATCH (a:Person) WHERE NOT EXISTS { (a)-[:LIVES]->() } RETURN a.name",
+        "Dan",
+    ),
+    (
+        "MATCH (a:Person WHERE EXISTS { (a)-[:KNOWS]->(b WHERE b.age IS NULL) }) RETURN a.name",
+        "Cyd",
+    ),
+    (
+        "MATCH (a:Person) WHERE a.age IS NULL OR EXISTS { MATCH (a)-[:LIVES]->(c) WHERE c.name = 'Oslo' RETURN c } RETURN a.name",
+        "Cyd; Dan",
+    ),
+    (
+        "MATCH (a:Person) WHERE EXISTS { MATCH (a)-[:KNOWS]->(b) WHERE EXISTS { MATCH (b)-[:LIVES]->(c)<-[:LIVES]-(a) } } RETURN a.name",
+        "Ada",
+    ),
+    (
+        "MATCH (a:Person) RETURN a.name, EXISTS { (a)-[:KNOWS]->(:Admin) } AS e",
+        "Ada, false; Bob, false; Cyd, true; Dan, false",
+    ),
+    (
+        "MATCH (a:Person) RETURN a.name, VALUE { MATCH (a)-[:KNOWS]->(b) RETURN count(*) } AS n",
+        "Ada, 2; Bob, 1; Cyd, 2; Dan, 0",
+    ),
+    (
+        "MATCH (a:Person) RETURN a.name, VALUE { MATCH (a)-[:LIVES]->(c) RETURN c.name } AS home",
+        "Ada, Rome; Bob, Rome; Cyd, Oslo; Dan, -",
+    ),
+    (
+        "MATCH (a:Person) RETURN a.name, VALUE { MATCH (a)-[:KNOWS]->(b) RETURN b.name AS name ORDER BY name DESC LIMIT 1 } AS last",
+        "Ada, Cyd; Bob, Cyd; Cyd, Dan; Dan, -",
+    ),
+    (
+        "MATCH (a:Person) RETURN a.name, VALUE { MATCH (a)-[:KNOWS]->(b) RETURN max(b.age) + 1 } AS n",
+        "Ada, 41; Bob, 41; Cyd, 32; Dan, -",
+    ),
+    (
+        "MATCH (a:Person)-[:LIVES]->(c) RETURN c.name, count(*) AS n, EXISTS { (c)<-[:LIVES]-(:Admin) } AS e GROUP BY c",
+        "Oslo, 1, false; Rome, 2, true",
+    ),
+    (
+        "MATCH (a:Person) RETURN sum(VALUE { MATCH (a)-[:KNOWS]->(b) RETURN count(*) }) AS n",
+        "5",
+    ),
+    (
+        "MATCH (a:Admin) LET n = VALUE { MATCH (b:Person) WHERE b.age > a.age RETURN b.name } RETURN n",
+        "Cyd",
+    ),
+    (
+        "MATCH (a:Admin) WHERE EXISTS { (a)-[:LIVES]->() } RETURN *",
+        "(Ada)",
+    ),
+    (
+        "MATCH (c:City) RETURN c.name AS n NEXT RETURN n, VALUE { MATCH (p)-[:LIVES]->(c) WHERE c.name = n RETURN count(p) } AS of",
+        "Oslo, 1; Rome, 2",
+    ),
+    // What others say the same of.
+    (
+        "MATCH p = (a:Admin)-[:KNOWS]->(b)-[:LIVES]->(c) RETURN b.name, c.name, PATH_LENGTH(p) AS n",
+        "Bob, Rome, 2; Cyd, Oslo, 2",
+    ),
+    (
+        "MATCH p = (a:Admin)-[:KNOWS]->{1,2}(b)-[:LIVES]->(c {name: 'Oslo'}) WHERE PATH_LENGTH(p) = 3 RETURN PATH_LENGTH(p) AS n, CARDINALITY(ELEMENTS(p)) AS all",
+        "3, 7",
+    ),
+    (
+        "OPTIONAL MATCH p = (a:Ghost)-[:KNOWS]->(b) RETURN PATH_LENGTH(p) AS n",
+        "-",
+    ),
+    (
+        "MATCH (a:Admin)-[e:LIVES]->(c) RETURN PATH_LENGTH(PATH[a, e, c]) AS n, PATH[a] = PATH[a] AS is",
+        "1, true",
+    ),
+    (
+        "MATCH (a:Admin)-[:KNOWS]->(b) | (a:Admin)-[:LIVES]->(b) RETURN b.name",
+        "Bob; Cyd; Rome",
+    ),
+    (
+        "MATCH (a:Admin)-[:KNOWS]->(b) | (a:Admin)-[]->(b) RETURN b.name",
+        "Bob; Cyd; Rome",
+    ),
+    (
+        "MATCH (a:Admin)-[:KNOWS]->(b) |+| (a:Admin)-[]->(b) RETURN b.name",
+        "Bob; Bob; Cyd; Cyd; Rome",
+    ),
+    (
+        "MATCH (a:Admin) MATCH (a)-[:KNOWS]->(b) |+| (a)-[:LIVES]->(c) WHERE a.age > 1 RETURN b.name, c.name",
+        "-, Rome; Bob, -; Cyd, -",
+    ),
+    (
+        "MATCH ALL PATHS (:Admin)-[:KNOWS]->(b) RETURN b.name",
+        "Bob; Cyd",
+    ),
+    (
+        "MATCH (a:Person) OPTIONAL { MATCH (a)-[:KNOWS]->(b) MATCH (b)-[:LIVES]->(c {name: 'Rome'}) } RETURN a.name, b.name",
+        "Ada, Bob; Bob, -; Cyd, Ada; Dan, -",
+    ),
+    (
+        "SELECT n.name AS who FROM CURRENT_GRAPH MATCH (n:Person) WHERE n.age > 30",
+        "Ada; Cyd",
+    ),
+    ("VALUE x = 1 MATCH (n:Admin) RETURN n.age + x AS y", "32"),
     // Results.
     (
         "MATCH (n:Person) RETURN count(*) AS all, count(n.age) AS aged, sum(n.age) AS sum, min(n.age) AS min, max(n.age) AS max",
@@ -363,10 +470,156 @@ const ANSWERS: &[(&str, &str)] = &[
         "ADA!, 3",
     ),
     ("MATCH (n:Admin) RETURN n", "(Ada)"),
+    (
+        "MATCH (a:Admin)((u)-[e:KNOWS]->(v) WHERE u.age < v.age){1,3}(b) RETURN b.name",
+        "Cyd",
+    ),
+    (
+        "MATCH (a {name: 'Bob'})((u)-[:KNOWS]->(v WHERE v.age > 30)){1,2}(b) RETURN b.name",
+        "Ada; Cyd",
+    ),
+    (
+        "MATCH (a:Admin)(()-[]->(:Person)){1}(b) RETURN b.name",
+        "Bob; Cyd",
+    ),
+    (
+        "MATCH (a:Person)((u)-[:KNOWS]->(v) WHERE v.age > a.age){1,2}(b) RETURN a.name, b.name",
+        "Ada, Cyd; Bob, Ada; Bob, Cyd",
+    ),
+    (
+        "MATCH (a:Admin)-[e:KNOWS]->?(b) RETURN b.name, e IS NULL AS n",
+        "Ada, true; Bob, false; Cyd, false",
+    ),
+    (
+        "MATCH (a:Admin)((u)-[:KNOWS]->(v)){2}(b) RETURN b.name, u[1].name AS u, v[0].name AS v",
+        "Ada, Cyd, Cyd; Cyd, Bob, Bob; Dan, Cyd, Cyd",
+    ),
+    (
+        "MATCH ACYCLIC (a:Admin)-[:KNOWS]->+(b) RETURN b.name",
+        "Bob; Cyd; Cyd; Dan; Dan",
+    ),
+    (
+        "MATCH SIMPLE (a:Admin)-[:KNOWS]->+(b) RETURN b.name",
+        "Ada; Ada; Bob; Cyd; Cyd; Dan; Dan",
+    ),
+    (
+        "MATCH ACYCLIC (a:Admin)-[:KNOWS]->(b)-[:KNOWS]->(c)-[:KNOWS]->(d) RETURN d.name",
+        "Dan",
+    ),
+    (
+        "MATCH SIMPLE (a:Admin)-[:KNOWS]->(b)-[:KNOWS]->{2}(d) RETURN d.name",
+        "Ada; Dan",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->*(b) RETURN b.name, PATH_LENGTH(p) AS n",
+        "Ada, 0; Bob, 1; Cyd, 1; Dan, 2",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->+(b) RETURN b.name, PATH_LENGTH(p) AS n",
+        "Ada, 2; Bob, 1; Cyd, 1; Dan, 2",
+    ),
+    (
+        "MATCH ANY SHORTEST (a:Admin)-[e:KNOWS]->*(b {name: 'Dan'}) RETURN e",
+        "[KNOWS(Ada Cyd) KNOWS(Cyd Dan)]",
+    ),
+    (
+        "MATCH p = ALL SHORTEST (a:Admin)-[:KNOWS]-+(b {name: 'Dan'}) RETURN PATH_LENGTH(p) AS n",
+        "2; 2",
+    ),
+    (
+        "MATCH p = SHORTEST 2 (a:Admin)-[:KNOWS]->+(b:Person {name: 'Dan'}) RETURN PATH_LENGTH(p) AS n",
+        "2; 3",
+    ),
+    (
+        "MATCH p = SHORTEST 3 GROUPS (a:Admin)-[:KNOWS]->+(b:Person {name: 'Dan'}) RETURN PATH_LENGTH(p) AS n",
+        "2; 3; 4",
+    ),
+    (
+        "MATCH p = SHORTEST 1 GROUP (a:Admin)-[:KNOWS]->{3,}(b:Person {name: 'Cyd'}) RETURN PATH_LENGTH(p) AS n",
+        "3",
+    ),
+    (
+        "MATCH p = ALL SHORTEST TRAIL (a:Admin)-[:KNOWS]->{3,}(b:Person {name: 'Cyd'}) RETURN PATH_LENGTH(p) AS n",
+        "4; 4",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)((u)-[:KNOWS]->(v) WHERE u.age < 30 OR u.age > 35 OR v.age < 30)+(b {name: 'Dan'}) RETURN PATH_LENGTH(p) AS n",
+        "3",
+    ),
+    (
+        "MATCH ANY (a:Admin)-[e]->(b) RETURN b.name, e IS NULL AS n",
+        "Bob, false; Cyd, false; Rome, false",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Person)-[:KNOWS]->+(a) RETURN a.name, PATH_LENGTH(p) AS n",
+        "Ada, 2; Bob, 3; Cyd, 2",
+    ),
+    (
+        "MATCH (a:Admin), (b:Person WHERE b.age IS NULL) MATCH p = ANY SHORTEST (a)-[:KNOWS]->*(b) RETURN PATH_LENGTH(p) AS n",
+        "2",
+    ),
+    (
+        "MATCH (x:Person) MATCH p = ANY SHORTEST (a:Admin)(()-[:KNOWS]->(v) WHERE v.name <> x.name)+(b {name: 'Dan'}) RETURN x.name, PATH_LENGTH(p) AS n",
+        "Ada, 2; Bob, 2",
+    ),
+    (
+        "MATCH ANY SHORTEST (a:Admin)-[:KNOWS]->*(b:Ghost) RETURN b.name",
+        "",
+    ),
+    (
+        "OPTIONAL MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->*(b:City) RETURN PATH_LENGTH(p) AS n",
+        "-",
+    ),
+    (
+        "MATCH (a:Admin)-[:KNOWS]->{1,2}(b) MATCH (c {name: 'Bob'})(()-[:KNOWS]->(v WHERE v.age > 35)){1,2}(d) RETURN count(*) AS n",
+        "5",
+    ),
+    // Aggregates of what is repeated are of each path.
+    (
+        "MATCH (a:Admin)(()-[:KNOWS]->(v)){1,2}(b) RETURN b.name, SUM(v.age) AS n",
+        "Ada, 71; Bob, 25; Cyd, 40; Cyd, 65; Dan, 40",
+    ),
+    (
+        "MATCH (a:Admin)-[k:KNOWS]->{0,2}(b) RETURN b.name, COUNT(k) AS n",
+        "Ada, 0; Ada, 2; Bob, 1; Cyd, 1; Cyd, 2; Dan, 2",
+    ),
+    (
+        "MATCH (a:Admin)-[k:KNOWS]->{1,2}(b) RETURN MIN(COUNT(k)) AS least, SUM(SIZE(k)) AS all, COUNT(*) AS paths",
+        "1, 8, 5",
+    ),
+    (
+        "MATCH (a:Admin)-[k:KNOWS]->{1,2}(b) WHERE COUNT(k) = 1 RETURN b.name",
+        "Bob; Cyd",
+    ),
+    (
+        "OPTIONAL MATCH (a) WHERE EXISTS { MATCH (a)-[]->(b) } RETURN a.name",
+        "Ada; Bob; Cyd",
+    ),
 ];
 
 /// Expressions of values alone, and what they are.
 const VALUES: &[(&str, &str)] = &[
+    ("[1, 2, 3][0]", "1"),
+    ("[1, 2, 3][-1]", "3"),
+    ("[1, 2, 3][3]", "NULL"),
+    ("[1, 2, 3][-4]", "NULL"),
+    ("[1][NULL]", "NULL"),
+    ("CARDINALITY([1, 2, 3][1..2])", "1"),
+    ("[1, 2, 3][1..][0]", "2"),
+    ("[1, 2, 3][..-1][-1]", "2"),
+    ("CARDINALITY([1, 2, 3][2..1])", "0"),
+    ("CARDINALITY([1, 2, 3][-9..9])", "3"),
+    ("[1][NULL..2]", "NULL"),
+    ("TRIM([1, 2, 3], 1)[-1]", "2"),
+    ("CARDINALITY(TRIM([1, 2], 2))", "0"),
+    ("TRIM(NULL, 1)", "NULL"),
+    ("CHAR_LENGTH(NORMALIZE('e\u{301}'))", "1"),
+    ("CHAR_LENGTH(NORMALIZE('\u{e9}', NFD))", "2"),
+    ("NORMALIZE('\u{fb01}', NFKC)", "fi"),
+    ("CHAR_LENGTH(NORMALIZE('\u{fb03}', NFKD))", "3"),
+    ("'e\u{301}' IS NORMALIZED", "false"),
+    ("'e\u{301}' IS NFD NORMALIZED", "true"),
+    ("'e' IS NOT NORMALIZED", "false"),
     ("trim('  a b  ') || '.'", "a b."),
     ("TRIM(LEADING 'x' FROM 'xxaxx')", "axx"),
     ("TRIM(TRAILING 'x' FROM 'xxaxx')", "xxa"),
@@ -477,6 +730,16 @@ const ORDERED: &[(&str, &str)] = &[
 
 /// Queries that fail over the values they find, and why.
 const FAILING: &[(&str, &str)] = &[
+    ("RETURN TRIM([1], 2)", "invalid operand"),
+    ("RETURN 'a'[0]", "invalid operand"),
+    (
+        "MATCH (a:Admin)-[e:LIVES]->(c), (b:Person {name: 'Dan'}) RETURN PATH[b, e, c]",
+        "invalid operand",
+    ),
+    (
+        "MATCH (a:Admin) RETURN VALUE { MATCH (a)-[:KNOWS]->(b) RETURN b.name } AS n",
+        "more than one row returned by a subquery used as an expression",
+    ),
     ("FOR x IN 3 RETURN x", "only a list has entries"),
     ("RETURN any(x IN 3 WHERE x = 3)", "only a list has entries"),
     (
@@ -512,20 +775,12 @@ const REFUSED: &[(&str, &str)] = &[
     ),
     ("RETURN 1 AS x COMMIT", "a transaction of several requests"),
     (
-        "MATCH (a) WHERE EXISTS { MATCH (a)-[]->(b) } RETURN a",
-        "a query within an expression",
-    ),
-    (
         "MATCH (a)-[:KNOWS]->*(b) RETURN b",
         "a path of any length that may repeat an edge",
     ),
     (
-        "MATCH (a) RETURN VALUE { MATCH (b) RETURN count(*) } AS c",
+        "MATCH (a) RETURN count(*) AS n, VALUE { RETURN a.name } AS c GROUP BY a.name",
         "a query within an expression",
-    ),
-    (
-        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->*(b) RETURN b",
-        "a shortest path",
     ),
     ("USE elsewhere MATCH (a) RETURN a", "USE"),
     (

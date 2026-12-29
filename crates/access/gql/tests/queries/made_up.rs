@@ -5,6 +5,7 @@ mod edits;
 pub(crate) mod model;
 mod model_of_edits;
 mod viewed;
+mod walks;
 
 use std::collections::BTreeMap;
 

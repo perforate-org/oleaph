@@ -128,6 +128,7 @@ pub(super) fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             | Step::Score(_)
             | Step::Unnest { .. }
             | Step::DistinctEdges(_)
+            | Step::DistinctNodes(..)
             | Step::Draw(..)
             | Step::Pair { .. } => {}
             // Past these it is another row, or may be there whatever comes.

@@ -6,6 +6,7 @@ pub(super) mod near;
 pub(super) mod paged;
 pub(super) mod scored;
 pub(super) mod walk;
+mod walks;
 pub(super) mod worded;
 
 use std::collections::BTreeSet;

@@ -187,7 +187,7 @@ unknown one is refused with `0A000`.
 | `INHERITS` | no | `CREATE TABLE copied (age INT) INHERITS (person)` |
 | `CREATE TEMPORARY TABLE` with `ON COMMIT`, [for one connection](../postgresql.md#temporary-tables) | yes | `CREATE TEMPORARY TABLE scratch (id INT PRIMARY KEY)` `CREATE TEMP TABLE IF NOT EXISTS scratch (id INT) ON COMMIT DELETE ROWS` `CREATE TEMP TABLE scratch ON COMMIT DROP AS SELECT * FROM person` |
 | `CREATE TEMPORARY VIEW` and `SEQUENCE` | no | `CREATE TEMP VIEW scratch AS SELECT 1 AS a` `CREATE TEMP SEQUENCE scratch` |
-| `CREATE UNLOGGED TABLE` | no | `CREATE UNLOGGED TABLE scratch (id INT PRIMARY KEY)` |
+| `CREATE UNLOGGED TABLE` | yes | `CREATE UNLOGGED TABLE scratch (id INT PRIMARY KEY)` |
 | `PRIMARY KEY` and `UNIQUE`, over several columns | yes | `CREATE TABLE line (book INT, nth INT, note TEXT UNIQUE, PRIMARY KEY (book, nth))` |
 | `UNIQUE NULLS NOT DISTINCT` | yes | `CREATE TABLE seat (room INT, nth INT, UNIQUE NULLS NOT DISTINCT (room, nth))` `CREATE UNIQUE INDEX ON person (age, name) NULLS NOT DISTINCT` |
 | A table without a primary key | yes | `CREATE TABLE log (line TEXT)` |

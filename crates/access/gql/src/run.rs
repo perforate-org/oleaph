@@ -24,6 +24,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use leaph_gql::Value;
 use leaph_gql::ast::SetOp;
+use leaph_gql_planner::plan::PathEnds;
 use oleaph_graph::GlobalVertexId;
 
 use self::branch::Marked;
@@ -44,11 +45,11 @@ use crate::plan::expr::{Expr, Fold, Order};
 use crate::plan::given::Given;
 use crate::plan::ranked::first_of;
 use crate::plan::{
-    Around, Aside, Beside, Branch, Fixpoint, Hop, Leading, Listed, Lookup, Repeats, Sets, Slot,
-    Step, Unmatched, Unnested,
+    Around, Aside, Beside, Branch, Fixpoint, Hop, Landing, Leading, Listed, Lookup, Repeats, Sets,
+    Slot, Step, Unmatched, Unnested,
 };
-use crate::row::Row;
-use crate::row::element::Element;
+use crate::row::element::{Element, Walk};
+use crate::row::{Held, Row};
 use crate::run::change::reckon::Reckoner;
 use crate::run::graph::Graph;
 use crate::run::group::joined::Joined;
@@ -338,6 +339,7 @@ impl<'run, G: Graph> Run<'run, G> {
                 unnest(*entry, *number, &left_behind(*unnested, rows), &lists)
             }
             Step::DistinctEdges(slots) => Ok(trails(rows, slots)),
+            Step::DistinctNodes(start, edges, ends) => Ok(apart_nodes(rows, *start, edges, *ends)),
             Step::Optional(branch) => apart(|| self.optional(within, branch, rows)).await,
             Step::Pair { left, right, fills } => {
                 apart(|| self.pair(within, (left, right), fills, &rows)).await
@@ -361,10 +363,7 @@ impl<'run, G: Graph> Run<'run, G> {
                 times,
             } => {
                 let folded = apart(|| self.fold((by, sets), folds, *times, &rows)).await?;
-                Ok(match began {
-                    [row, ..] if rows.is_empty() => of_none(row, &folded, &step.places()),
-                    _ => folded,
-                })
+                Ok(of_any((began, &rows), folded, step))
             }
             Step::Window(window) => {
                 apart(|| group::window::window(&mut self.known, window, &rows)).await
@@ -892,16 +891,64 @@ fn unnest<E>(
     Ok(out)
 }
 
-/// What a fold, which fills `places`, makes of no rows: `folded` is still of
-/// the `row` that these are for.
-fn of_none(row: &Row, folded: &[Row], places: &[Slot]) -> Vec<Row> {
-    branch::beside(row.clone(), folded, places, Unmatched::Dropped)
+/// What the fold `step` made of `rows`: where there are none, `folded` is still of the
+/// first row that they `began` as.
+fn of_any((began, rows): (&[Row], &[Row]), folded: Vec<Row>, step: &Step) -> Vec<Row> {
+    match began {
+        [row, ..] if rows.is_empty() => {
+            branch::beside(row.clone(), &folded, &step.places(), Unmatched::Dropped)
+        }
+        _ => folded,
+    }
 }
 
 /// Those of `rows` that have no edge twice in `slots`.
 fn trails(rows: Cow<'_, [Row]>, slots: &[Slot]) -> Vec<Row> {
     let are_trails = rows.iter().map(|row| is_trail(row, slots)).collect();
     kept(rows, are_trails)
+}
+
+/// Those of `rows` whose walk from `start` over `edges` comes to no vertex again,
+/// but for its `ends` if they may meet.
+fn apart_nodes(rows: Cow<'_, [Row]>, start: Slot, edges: &[Slot], ends: PathEnds) -> Vec<Row> {
+    let are_kept = rows.iter().map(|row| {
+        let walk = walk_of(row, start, edges);
+        walk.is_some_and(|walk| are_apart(&walk, ends))
+    });
+    let are_kept = are_kept.collect();
+    kept(rows, are_kept)
+}
+
+/// Whether `walk` comes to no vertex twice, but for its two ends as `ends` say.
+fn are_apart(walk: &Walk, ends: PathEnds) -> bool {
+    let is_round =
+        ends == PathEnds::MayMeet && walk.len() > 0 && walk.vertices().next() == Some(walk.end());
+    let mut met = BTreeSet::new();
+    let mut vertices = walk.vertices().skip(usize::from(is_round));
+    vertices.all(|vertex| met.insert(vertex))
+}
+
+/// Whether `row` may have what is `held` where `landing` says: it has that there, or
+/// nothing yet.
+fn is_met(row: &Row, landing: Landing, held: impl FnOnce() -> Held) -> bool {
+    match landing {
+        Landing::Fill(_) => true,
+        Landing::Meet(slot) => *row.held(slot) == held(),
+    }
+}
+
+/// The walk that `row` has from the vertex in `start` along the edges in `edges`;
+/// `None` if one of them does not go on from there.
+fn walk_of(row: &Row, start: Slot, edges: &[Slot]) -> Option<Walk> {
+    let start = Walk::at(row.held(start).vertex()?);
+    let mut edges = edges.iter().flat_map(|slot| row.held(*slot).elements());
+    edges.try_fold(start, |walk, edge| {
+        if let Element::Edge(edge) = edge {
+            walk.then(*edge)
+        } else {
+            None
+        }
+    })
 }
 
 /// Whether no edge comes twice among those that `row` has in `slots`.

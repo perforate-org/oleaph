@@ -32,13 +32,16 @@ MATCH (p:Person), (t:Team) WHERE p.age > 30 INSERT (p)-[:IN]->(t);
 | An edge that may be missing (`?`) | yes | `MATCH (a:Person)-[:KNOWS]->?(b) RETURN b.name` |
 | Repeated parts of a path | yes | `MATCH (a)((u)-[e:KNOWS]->(v)){1,2}(c) RETURN c.name` |
 | The edges of a repetition as a list | yes | `MATCH (a:Person)-[k:KNOWS]->{1,3}(b) RETURN SIZE(k)` |
-| Alternatives | no | `MATCH (a)-[:KNOWS]->(b) \| (a)-[:IN]->(b) RETURN b.name` `MATCH (a)-[:KNOWS]->(b) \|+\| (a)-[:IN]->(b) RETURN b.name` |
+| Alternatives | yes | `MATCH (a)-[:KNOWS]->(b) \| (a)-[:IN]->(b) RETURN b.name` `MATCH (a)-[:KNOWS]->(b) \|+\| (a)-[:IN]->(b) RETURN b.name` |
 | Path variables, of patterns that repeat an edge | yes | `MATCH p = (a:Person)-[:KNOWS]->{1,3}(b) RETURN PATH_LENGTH(p)` |
-| Path variables, of other patterns | no | `MATCH p = (a:Person)-[:KNOWS]->(b) RETURN p` |
+| Path variables, of other patterns | yes | `MATCH p = (a:Person)-[:KNOWS]->(b) RETURN p` |
 | `WALK` and `TRAIL` | yes | `MATCH WALK (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH TRAIL (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
-| `SIMPLE` and `ACYCLIC` | no | `MATCH SIMPLE (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH ACYCLIC (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
-| Shortest paths | no | `MATCH ANY SHORTEST (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH ALL SHORTEST (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH SHORTEST 2 (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
-| `ANY` and `ALL` paths | no | `MATCH ANY (a)-[:KNOWS]->(b) RETURN b.name` `MATCH ALL PATHS (a)-[:KNOWS]->(b) RETURN b.name` |
+| `SIMPLE` and `ACYCLIC` | yes | `MATCH SIMPLE (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH ACYCLIC (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
+| Shortest paths | yes | `MATCH ANY SHORTEST (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH ALL SHORTEST (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH SHORTEST 2 (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
+| `ANY` and `ALL` paths | yes | `MATCH ANY (a)-[:KNOWS]->(b) RETURN b.name` `MATCH ALL PATHS (a)-[:KNOWS]->(b) RETURN b.name` |
+| Conditions of each edge of a repetition | yes | `MATCH (a:Person)-[k:KNOWS WHERE k.weight > 0]->{1,3}(b) RETURN b.name` `MATCH (a:Person)((u)-[:KNOWS]->(v) WHERE u.age < v.age){1,3}(b) RETURN b.name` `MATCH ANY SHORTEST (a:Person)((u)-[:KNOWS]->(v) WHERE u.age < v.age)+(b) RETURN b.name` |
+| Repetitions of several edges | no | `MATCH (a:Person)(()-[:KNOWS]->()-[:KNOWS]->()){1,2}(b) RETURN b.name` |
+| Shortest paths of several edges | no | `MATCH ANY SHORTEST (a:Person)-[:KNOWS]->(b)-[:IN]->(t) RETURN t.name` |
 | `DIFFERENT EDGES` and `REPEATABLE ELEMENTS` | yes | `MATCH DIFFERENT EDGES (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN c.name` `MATCH REPEATABLE ELEMENTS (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN c.name` |
 | `KEEP` | yes | `MATCH (a)-[:KNOWS]->(b) KEEP WALK RETURN a.name` |
 | `YIELD` after a pattern | yes | `MATCH (n:Person) YIELD n RETURN n.name` |
@@ -52,7 +55,7 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | --- | --- | --- |
 | `WHERE` and `FILTER` | yes | `MATCH (n:Person) WHERE n.age > 30 RETURN n.name` `MATCH (n:Person) FILTER n.age > 30 RETURN n.name` |
 | `OPTIONAL MATCH` | yes | `MATCH (n:Person) OPTIONAL MATCH (n)-[:IN]->(t) RETURN n.name, t.name` |
-| `OPTIONAL` with a block | no | `MATCH (n:Person) OPTIONAL { MATCH (n)-[:IN]->(t) } RETURN t.name` |
+| `OPTIONAL` with a block | yes | `MATCH (n:Person) OPTIONAL { MATCH (n)-[:IN]->(t) } RETURN t.name` |
 | `LET` | yes | `MATCH (n:Person) LET next = n.age + 1 RETURN next` |
 | `FOR`, with `ORDINALITY` or `OFFSET` | yes | `FOR x IN [1, 2] RETURN x` `FOR x IN ['a', 'b'] WITH ORDINALITY i RETURN x, i` `FOR x IN ['a', 'b'] WITH OFFSET i RETURN x, i` |
 | `ORDER BY`, `LIMIT` and `OFFSET` | yes | `MATCH (n:Person) RETURN n.name ORDER BY n.age DESC NULLS LAST OFFSET 1 LIMIT 1` |
@@ -68,9 +71,9 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `OPTIONAL CALL` | yes | `MATCH (t:Team) OPTIONAL CALL (t) { MATCH (n)-[:IN]->(t) RETURN n.name AS who } RETURN t.name, who` |
 | `CALL` of a procedure | no | `CALL db.labels() YIELD label RETURN label` |
 | `SELECT` after a pattern | yes | `MATCH (n:Person) SELECT n.name` |
-| `SELECT … FROM` | no | `SELECT n.name FROM CURRENT_GRAPH MATCH (n:Person)` |
+| `SELECT … FROM` | yes | `SELECT n.name FROM CURRENT_GRAPH MATCH (n:Person)` |
 | `USE` another graph | no | `USE other MATCH (n) RETURN n` |
-| `VALUE` before a query | no | `VALUE x = 1 MATCH (n:Person) RETURN n.age + x` |
+| `VALUE` before a query | yes | `VALUE x = 1 MATCH (n:Person) RETURN n.age + x` |
 
 ## Expressions
 
@@ -81,8 +84,8 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | Comparison, `AND`, `OR`, `XOR` and `NOT` | yes | `MATCH (n:Person) WHERE NOT n.age = 3 AND (n.age > 1 XOR n.age > 40) RETURN n.name` |
 | `IN` a list | yes | `MATCH (n:Person) WHERE n.name IN ['Ada', 'Bo'] RETURN n.name` |
 | `IS NULL` and `IS TRUE` | yes | `MATCH (n:Person) WHERE n.age IS NULL RETURN n.name` `MATCH (n:Person) WHERE (n.age > 3) IS NOT TRUE RETURN n.name` |
-| `EXISTS` | no | `MATCH (n:Person) WHERE EXISTS { (n)-[:IN]->(:Team) } RETURN n.name` `MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:IN]->(t) WHERE t.name = 'Math' RETURN t } RETURN n.name` |
-| `VALUE { … }` as a value | no | `MATCH (n:Person) RETURN n.name, VALUE { MATCH (n)-[:KNOWS]->(m) RETURN COUNT(*) } AS c` |
+| `EXISTS` | yes | `MATCH (n:Person) WHERE EXISTS { (n)-[:IN]->(:Team) } RETURN n.name` `MATCH (n:Person) WHERE EXISTS { MATCH (n)-[:IN]->(t) WHERE t.name = 'Math' RETURN t } RETURN n.name` |
+| `VALUE { … }` as a value | yes | `MATCH (n:Person) RETURN n.name, VALUE { MATCH (n)-[:KNOWS]->(m) RETURN COUNT(*) } AS c` |
 | `CASE`, `COALESCE` and `NULLIF` | yes | `MATCH (n:Person) RETURN CASE WHEN n.age > 30 THEN 'old' ELSE 'young' END` `MATCH (n:Person) RETURN CASE n.age WHEN 36 THEN 'a' ELSE 'b' END` `MATCH (n:Person) RETURN COALESCE(n.age, 0), NULLIF(n.age, 36)` |
 | `CAST` | yes | `RETURN CAST('1' AS INT64), CAST(1 AS STRING), CAST('2026-12-28' AS DATE)` |
 | `IS TYPED` | no | `MATCH (n:Person) WHERE n.age IS TYPED INT64 RETURN n.name` |
@@ -90,12 +93,12 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `IS SOURCE OF`, `IS DESTINATION OF` and `IS DIRECTED` | yes | `MATCH (a)-[k:KNOWS]-(b) WHERE a IS SOURCE OF k RETURN a.name` `MATCH (a)-[k:KNOWS]-(b) WHERE a IS DESTINATION OF k RETURN a.name` `MATCH (a)-[k:KNOWS]->(b) WHERE k IS DIRECTED RETURN a.name` |
 | `SAME`, `ALL_DIFFERENT` and `PROPERTY_EXISTS` | yes | `MATCH (a:Person), (b:Person) WHERE ALL_DIFFERENT(a, b) RETURN a.name` `MATCH (a:Person), (b:Person) WHERE SAME(a, b) RETURN a.name` `MATCH (n:Person) WHERE PROPERTY_EXISTS(n, age) RETURN n.name` |
 | Lists | yes | `RETURN [1, 2, 3]` |
-| Indexing and slicing a list | no | `RETURN [1, 2, 3][0]` `RETURN [1, 2, 3][0..2]` |
+| Indexing and slicing a list | yes | `RETURN [1, 2, 3][0]` `RETURN [1, 2, 3][0..2]` |
 | Records | yes | `RETURN {a: 1, b: 'x'}` `LET r = {a: 1} RETURN r.a` |
 | Parameters | yes | `MATCH (n:Person) WHERE n.age > $age RETURN n.name` |
 | Nodes and edges as values | yes | `MATCH (n:Person)-[k:KNOWS]->(m) RETURN n, k, m` |
 | `ELEMENT_ID` | yes | `MATCH (n:Person) RETURN ELEMENT_ID(n)` |
-| `PATH [ … ]` | no | `MATCH (a)-[e:KNOWS]->(b) RETURN PATH [a, e, b]` |
+| `PATH [ … ]` | yes | `MATCH (a)-[e:KNOWS]->(b) RETURN PATH [a, e, b]` |
 
 ## Aggregates
 
@@ -105,7 +108,7 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `COLLECT_LIST` | yes | `MATCH (n:Person) RETURN COLLECT_LIST(n.name)` |
 | `STDDEV_POP` and `STDDEV_SAMP` | yes | `MATCH (n:Person) RETURN STDDEV_POP(n.age), STDDEV_SAMP(n.age)` |
 | `PERCENTILE_CONT` and `PERCENTILE_DISC` | yes | `MATCH (n:Person) RETURN PERCENTILE_CONT(n.age, 0.5)` `MATCH (n:Person) RETURN PERCENTILE_DISC(n.age, 0.5)` |
-| Aggregates over the edges of a repetition | no | `MATCH (a:Person)-[k:KNOWS]->{1,3}(b) RETURN SUM(k.weight)` |
+| Aggregates over the edges of a repetition | yes | `MATCH (a:Person)-[k:KNOWS]->{1,3}(b) RETURN SUM(k.weight)` |
 
 ## Functions
 
@@ -115,10 +118,10 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | Numbers: `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `DEGREES`, `RADIANS` | yes | `RETURN SIN(1.0), COS(1.0), TAN(1.0), ASIN(1.0), ACOS(1.0), ATAN(1.0), DEGREES(1.0), RADIANS(1.0)` |
 | Texts: `UPPER`, `LOWER`, `TRIM`, `LEFT`, `RIGHT`, `CHAR_LENGTH`, `BYTE_LENGTH` | yes | `RETURN UPPER('a'), LOWER('A'), TRIM(' a '), LEFT('abc', 2), RIGHT('abc', 2), CHAR_LENGTH('abc'), BYTE_LENGTH(X'00')` |
 | Texts: `BTRIM`, `LTRIM`, `RTRIM` | yes | `RETURN BTRIM('xax', 'x'), LTRIM('xa', 'x'), RTRIM('ax', 'x')` |
-| `NORMALIZE` | no | `RETURN NORMALIZE('a')` |
+| `NORMALIZE` | yes | `RETURN NORMALIZE('a')` |
 | Texts: `STARTS WITH`, `ENDS WITH`, `CONTAINS` | yes | `MATCH (n:Person) WHERE n.name STARTS WITH 'A' RETURN n.name` `MATCH (n:Person) WHERE n.name ENDS WITH 'a' RETURN n.name` `MATCH (n:Person) WHERE n.name CONTAINS 'd' RETURN n.name` |
 | Lists: `SIZE`, `CARDINALITY` | yes | `RETURN SIZE([1, 2]), CARDINALITY([1, 2])` |
-| Lists: `TRIM` | no | `RETURN TRIM([1, 2, 3], 1)` |
+| Lists: `TRIM` | yes | `RETURN TRIM([1, 2, 3], 1)` |
 | Paths: `PATH_LENGTH` and `ELEMENTS` | yes | `MATCH p = (a:Person)-[:KNOWS]->{1,3}(b) RETURN PATH_LENGTH(p), ELEMENTS(p)` |
 | Dates and times: the current ones, and from a text | yes | `RETURN CURRENT_DATE, CURRENT_TIMESTAMP, LOCAL_TIMESTAMP` `RETURN CAST('2026-12-28' AS DATE), CAST('2026-12-28T01:02:03' AS TIMESTAMP), CAST('P1D' AS DURATION)` |
 | Dates and times: literals and constructors | no | `RETURN DATE '2026-12-28'` `RETURN DURATION 'P1D'` `RETURN DATE('2026-12-28')` |

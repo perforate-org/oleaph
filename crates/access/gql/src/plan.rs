@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::{CmpOp, SetOp};
+use leaph_gql_planner::plan::PathEnds;
 
 use self::change::{Change, Drawing, Merge};
 use self::column::ResultColumn;
@@ -225,29 +226,104 @@ impl From<bool> for Repeats {
 }
 
 /// How far a hop goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Reach {
     /// One edge.
     One,
     /// Any walk of so many edges.
-    Many(Walks),
+    Many(Box<Walks>),
+}
+
+/// What a walk may not come to twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Once {
+    /// It may come to anything again.
+    Nothing,
+    /// An edge.
+    Edges,
+    /// A vertex, but for its two ends as they say.
+    Vertices(PathEnds),
+}
+
+/// Which walks a hop takes, of all from one vertex to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chosen {
+    /// Every one.
+    All,
+    /// As many as this, none of them longer than one that it leaves out.
+    Paths(usize),
+    /// Those as long as one of the shortest, of as many lengths as this.
+    Lengths(usize),
+}
+
+/// What is asked of each edge of a walk.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Asked {
+    /// Where `conditions` have the vertex that the edge is taken from.
+    pub near: Option<Slot>,
+    /// Where they have the edge.
+    pub edge: Slot,
+    /// Where they have the vertex that it leads to.
+    pub far: Option<Slot>,
+    /// What is true of each. They read the rest of the row too.
+    pub conditions: Vec<Expr>,
+}
+
+impl Asked {
+    /// The places that only its conditions read.
+    pub(crate) fn places(&self) -> impl Iterator<Item = Slot> {
+        [self.near, Some(self.edge), self.far].into_iter().flatten()
+    }
+}
+
+/// What a row has of the edges of a walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// The list of them.
+    Each,
+    /// The edge: there is one in every walk.
+    One,
 }
 
 /// The walks a hop takes, and where a row keeps what is known of one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Walks {
     /// The fewest edges.
     pub least: usize,
-    /// The most edges; `None` when only `edges` ends a walk.
+    /// The most edges; `None` when only `once` or `chosen` ends them.
     pub most: Option<usize>,
-    /// Whether a walk may take an edge twice.
-    pub edges: Repeats,
+    /// What a walk may not come to twice.
+    pub once: Once,
+    /// Which walks it takes.
+    pub chosen: Chosen,
+    /// What it asks of each edge.
+    pub asked: Vec<Asked>,
+    /// What a row has of the edges.
+    pub told: Told,
     /// The list of the vertices its edges set out from.
     pub near: Option<Slot>,
     /// The list of the vertices they come to.
     pub far: Option<Slot>,
     /// The walk itself.
     pub walk: Option<Slot>,
+}
+
+impl Walks {
+    /// The places that it reads of a row for what it asks of an edge.
+    pub(crate) fn reads(&self) -> BTreeSet<Slot> {
+        let mut read = BTreeSet::new();
+        for one in &self.asked {
+            let mut own = BTreeSet::new();
+            for condition in &one.conditions {
+                early::reads(&mut condition.clone(), &mut own);
+            }
+            for place in one.places() {
+                let _was = own.remove(&place);
+            }
+            read.append(&mut own);
+        }
+        read
+    }
 }
 
 /// A hop from a vertex of each row.
@@ -538,6 +614,9 @@ pub(crate) enum Step {
     },
     /// The rows in which no edge comes twice in these places.
     DistinctEdges(Vec<Slot>),
+    /// The rows in which the walk from a vertex along the edges in these places
+    /// comes to no vertex twice, but for its two ends as they say.
+    DistinctNodes(Slot, Vec<Slot>, PathEnds),
     /// A row for each match of a pattern, or the row itself.
     Optional(Branch),
     /// A row for each pair of what two branches find of one row.
@@ -648,6 +727,7 @@ impl Step {
             | Self::Worded(_)
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
+            | Self::DistinctNodes(..)
             | Self::Alike { .. }
             | Self::Project(_, Repeats::Kept) => true,
             // What they draw is for each row, though others be like it.
@@ -713,6 +793,7 @@ impl Step {
             | Self::Let(..)
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
+            | Self::DistinctNodes(..)
             | Self::Fold { .. }
             | Self::Alike { .. }
             | Self::Project(..)
@@ -755,6 +836,13 @@ impl Step {
                 let by = lookup.by.iter_mut().map(|(_, value)| value);
                 lookup.alike.iter_mut().chain(by).collect()
             }
+            Self::Hop(Hop {
+                reach: Reach::Many(walks),
+                ..
+            }) => {
+                let asked = walks.asked.iter_mut();
+                asked.flat_map(|asked| &mut asked.conditions).collect()
+            }
             Self::Unnest { list, .. } => vec![list],
             Self::Fold { by, folds, .. } => {
                 let mut exprs: Vec<_> = by.iter_mut().collect();
@@ -774,6 +862,7 @@ impl Step {
             | Self::Hop(_)
             | Self::Tally(..)
             | Self::DistinctEdges(_)
+            | Self::DistinctNodes(..)
             | Self::Optional(_)
             | Self::Pair { .. }
             | Self::Each { .. }
@@ -820,6 +909,7 @@ impl Step {
             | Self::Worded(_)
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
+            | Self::DistinctNodes(..)
             | Self::Fold { .. }
             | Self::Alike { .. }
             | Self::Project(..)
@@ -871,6 +961,7 @@ impl Step {
                 places.extend(hop.edge.map(landed).into_iter().chain(hop.toward));
                 if let Reach::Many(walks) = &hop.reach {
                     places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
+                    places.extend(walks.asked.iter().flat_map(Asked::places));
                 }
                 if let Self::Page(.., paging) = self {
                     places.push(paging.rest);
@@ -884,6 +975,7 @@ impl Step {
                 [Some(*entry), number].into_iter().flatten().collect()
             }
             Self::DistinctEdges(slots) => slots.clone(),
+            Self::DistinctNodes(start, edges, _) => [&[*start], edges.as_slice()].concat(),
             Self::Optional(Branch { mark, .. }) => vec![*mark],
             Self::Pair { left, right, fills } => {
                 [&[left.mark, right.mark], fills.as_slice()].concat()

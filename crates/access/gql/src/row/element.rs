@@ -148,17 +148,23 @@ impl Walk {
         }
     }
 
+    /// This walk and then `edge`, if that is at its end.
+    pub(crate) fn then(mut self, edge: Edge) -> Option<Self> {
+        let end = self.end();
+        if ![edge.from, edge.to].contains(&end) {
+            return None;
+        }
+        self.hops.push((edge, edge.across(end)));
+        Some(self)
+    }
+
     /// The walk of every edge left in `reader`, each of which must go on
     /// from where the one before led.
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut walk = Self::at(read_vertex(reader)?);
         while reader.remaining() > 0 {
             let edge = read_edge(reader)?;
-            let end = walk.end();
-            if ![edge.from, edge.to].contains(&end) {
-                return Err(DecodeError::Invalid);
-            }
-            walk.hops.push((edge, edge.across(end)));
+            walk = walk.then(edge).ok_or(DecodeError::Invalid)?;
         }
         Ok(walk)
     }
