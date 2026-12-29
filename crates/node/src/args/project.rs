@@ -7,6 +7,7 @@ pub mod job;
 pub(crate) mod keyed;
 pub mod linking;
 pub mod publishing;
+pub mod radicle;
 pub(crate) mod settings;
 
 pub use settings::Unsettled;
