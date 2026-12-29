@@ -14,18 +14,85 @@
 //! its compilation: see [`Interpret::prepare`](crate::Interpret::prepare).
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use crate::command::body::Digest;
 use crate::command::call;
 
 /// Where a process fetches the body of an app's component it does not
 /// have: the meta shard's record of the apps, on a node.
-pub trait Modules: Send + Sync {
+pub trait Modules: fmt::Debug + Send + Sync {
     /// The body of `digest`, once it has it, or `None` when no body of
     /// `digest` is to be had at all.
     fn fetch(&self, digest: Digest) -> Option<Arc<[u8]>>;
+
+    /// The body of `digest`, if it is at hand: this waits for none.
+    fn find(&self, digest: Digest) -> Option<Arc<[u8]>> {
+        self.fetch(digest)
+    }
 }
+
+/// Where one state gets the bodies of its apps from, if it is not to wait for
+/// them where its process does: one made again as it was long ago may need
+/// some that are recorded no more. No part of the state, so any two are
+/// equal.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Library(Option<Arc<Shelf>>);
+
+#[derive(Debug)]
+struct Shelf {
+    source: Arc<dyn Modules>,
+    /// The first body that the source did not have.
+    lacked: OnceLock<Digest>,
+}
+
+impl PartialEq for Library {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Library {}
+
+impl Library {
+    /// That of `source`, which has a body at once or not at all.
+    pub(super) fn of(source: Arc<dyn Modules>) -> Self {
+        let lacked = OnceLock::new();
+        Self(Some(Arc::new(Shelf { source, lacked })))
+    }
+
+    /// As [`body`], from here.
+    pub(super) fn body(&self, digest: Digest) -> Option<Arc<[u8]>> {
+        let Some(own) = &self.0 else {
+            return body(digest);
+        };
+        let kept = had(digest).or_else(|| taken(digest, own.source.fetch(digest)));
+        if kept.is_none() {
+            let _first = own.lacked.get_or_init(|| digest);
+        }
+        kept
+    }
+
+    /// As [`expect`], unless the bodies come from here.
+    pub(super) fn expect(&self, digests: impl IntoIterator<Item = Digest>) {
+        if self.0.is_none() {
+            expect(digests);
+        }
+    }
+
+    /// The first body asked for that was not here: a call of its app ran to
+    /// another end than it had.
+    pub(super) fn lacked(&self) -> Option<Digest> {
+        self.0.as_ref()?.lacked.get().copied()
+    }
+}
+
+/// How often the bodies that a state names are looked for ahead of the calls
+/// that need them, and how long after a look the next one is: for a minute.
+const LOOKS: u32 = 600;
+const APART: Duration = Duration::from_millis(100);
 
 /// The source of the bodies this process lacks.
 static SOURCE: OnceLock<Arc<dyn Modules>> = OnceLock::new();
@@ -58,7 +125,9 @@ pub fn keep(digest: Digest, body: Arc<[u8]>) {
 
 /// Has the bodies of `digests` this process lacks fetched, apart from the
 /// caller, and each prepared as it comes: a replica that starts from a
-/// snapshot then rarely waits on them in its apps' first calls.
+/// snapshot then rarely waits on them in its apps' first calls. One that is
+/// not to be had for long is given up: a state of long ago may name some that
+/// are recorded no more.
 pub(crate) fn expect(digests: impl IntoIterator<Item = Digest>) {
     let lacking: Vec<Digest> = digests
         .into_iter()
@@ -74,8 +143,13 @@ pub(crate) fn expect(digests: impl IntoIterator<Item = Digest>) {
     let _fetching = std::thread::Builder::new()
         .name("oleaph-fetch".to_owned())
         .spawn(move || {
-            for digest in lacking {
-                let _fetched = body(digest);
+            let mut lacking = lacking;
+            for _look in 0..LOOKS {
+                lacking.retain(|&digest| found(digest).is_none());
+                if lacking.is_empty() {
+                    break;
+                }
+                std::thread::sleep(APART);
             }
         });
 }
@@ -88,10 +162,17 @@ pub fn body(digest: Digest) -> Option<Arc<[u8]>> {
     if let Some(body) = had(digest) {
         return Some(body);
     }
-    let fetched = SOURCE
-        .get()?
-        .fetch(digest)
-        .filter(|body| digest.names_component(body))?;
+    taken(digest, SOURCE.get()?.fetch(digest))
+}
+
+/// The body of `digest`, if this process or its source has it at hand.
+fn found(digest: Digest) -> Option<Arc<[u8]>> {
+    had(digest).or_else(|| taken(digest, SOURCE.get()?.find(digest)))
+}
+
+/// `fetched`, kept, if it is the body of `digest`.
+fn taken(digest: Digest, fetched: Option<Arc<[u8]>>) -> Option<Arc<[u8]>> {
+    let fetched = fetched.filter(|body| digest.names_component(body))?;
     keep(digest, Arc::clone(&fetched));
     Some(fetched)
 }
@@ -114,14 +195,48 @@ fn bodies() -> std::sync::MutexGuard<'static, HashMap<Digest, Arc<[u8]>>> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Modules, body, expect, fetch_modules_with, had, keep};
+    use super::{Library, Modules, body, fetch_modules_with, had, keep};
     use crate::command::body::Digest;
 
     const FETCHED: &[u8] = b"a body the source has";
     const FORGED: &[u8] = b"a body the source mistakes for another";
     const EXPECTED: &[u8] = b"a body a head names before a call needs it";
 
+    /// Has one body.
+    #[derive(Debug)]
+    struct Only(&'static [u8]);
+
+    impl Modules for Only {
+        fn fetch(&self, digest: Digest) -> Option<Arc<[u8]>> {
+            digest.names_component(self.0).then(|| Arc::from(self.0))
+        }
+    }
+
+    #[test]
+    fn a_library_tells_what_it_lacked() {
+        let [here, gone, other] = [
+            &b"a body in the library"[..],
+            b"a body in no library",
+            b"another body in no library",
+        ];
+        let library = Library::of(Arc::new(Only(here)));
+        assert_eq!(library.body(Digest::component(here)).as_deref(), Some(here));
+        assert_eq!(library.lacked(), None);
+        library.expect([Digest::component(gone)]);
+        assert_eq!(library.lacked(), None, "it looks for none ahead");
+        for body in [gone, other] {
+            assert_eq!(library.body(Digest::component(body)), None);
+        }
+        assert_eq!(library.lacked(), Some(Digest::component(gone)));
+        assert_eq!(library.clone().lacked(), library.lacked(), "for a copy too");
+        keep(Digest::component(other), Arc::from(other));
+        assert!(library.body(Digest::component(other)).is_some(), "had");
+        assert_eq!(Library::default().lacked(), None);
+        assert_eq!(Library::default(), library, "no part of the state");
+    }
+
     /// Has FETCHED by its digest, and FORGED where another body should be.
+    #[derive(Debug)]
     struct Source;
 
     impl Modules for Source {
@@ -164,7 +279,7 @@ mod tests {
         // A body expected is fetched apart, before anything asks for it.
         let expected = Digest::component(EXPECTED);
         assert_eq!(had(expected), None);
-        expect([expected]);
+        Library::default().expect([expected]);
         let fetched = (0..50_000_000).any(|_| {
             std::thread::yield_now();
             had(expected).is_some()
