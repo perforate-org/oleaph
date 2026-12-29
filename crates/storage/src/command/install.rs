@@ -16,6 +16,7 @@ use std::str::FromStr;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::command::body::Digest;
+use crate::command::script::prefix::Prefix;
 use crate::error::{Error, Result};
 
 mod allowance;
@@ -488,6 +489,13 @@ pub enum Install {
         /// The digest of its body.
         digest: Digest,
     },
+    /// This change, to the apps of an area of the shard instead of its own.
+    Within {
+        /// What the area's keys start with.
+        area: Prefix,
+        /// The change, which is of no area itself.
+        install: Box<Install>,
+    },
 }
 
 /// The tag of [`Install::App`].
@@ -532,6 +540,8 @@ const SWITCH: u8 = 18;
 const ERASURE: u8 = 19;
 /// The tag of [`Install::Config`].
 const CONFIG: u8 = 20;
+/// The tag of [`Install::Within`].
+const WITHIN: u8 = 21;
 
 /// Appends `tag | name | body` for a version of `app` with its `body`.
 fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
@@ -541,6 +551,23 @@ fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Resul
 }
 
 impl Install {
+    /// The same change, to the apps of `area`.
+    pub(crate) fn within(self, area: Prefix) -> Self {
+        Self::Within {
+            area,
+            install: Box::new(self),
+        }
+    }
+
+    /// The area of the shard whose apps it changes; `None` for the shard's own.
+    #[must_use]
+    pub const fn place(&self) -> Option<&Prefix> {
+        match self {
+            Self::Within { area, .. } => Some(area),
+            _ => None,
+        }
+    }
+
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
@@ -556,8 +583,9 @@ impl Install {
     /// an app whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
     /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
-    /// that goes with all its keys, or `20 | name | config` for what a setup
-    /// is told, the name, the body and the config length prefixed.
+    /// that goes with all its keys, `20 | name | config` for what a setup
+    /// is told, or `21 | prefix | change` for a change in an area, the name, the
+    /// body, the config and the prefix length prefixed.
     ///
     /// # Errors
     ///
@@ -654,6 +682,11 @@ impl Install {
                 app.encode(out)?;
                 digest.encode(out);
             }
+            Self::Within { area, install } => {
+                out.push(WITHIN);
+                Prefix::put(Some(area), out)?;
+                install.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -665,6 +698,17 @@ impl Install {
     /// When it does not decode.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
+            WITHIN => {
+                let area = Prefix::read(reader)?.ok_or(DecodeError::Invalid)?;
+                Ok(Self::plain(reader.read()?, reader)?.within(area))
+            }
+            tag => Self::plain(tag, reader),
+        }
+    }
+
+    /// Reads what follows `tag` of a change of no area.
+    fn plain(tag: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match tag {
             APP => Ok(Self::App {
                 app: AppName::decode(reader)?,
                 body: reader.bytes()?.to_vec(),

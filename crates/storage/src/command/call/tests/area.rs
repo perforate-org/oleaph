@@ -1,0 +1,244 @@
+//! Apps of areas of a shard: each knows its own keys and name, and nothing of
+//! the others.
+
+use super::apps::{command, install, shop, version};
+use super::{called, digest, interpreting};
+use crate::across::Deadline;
+use crate::command::Command;
+use crate::command::body::{Access, Digest};
+use crate::command::call::Call;
+use crate::command::install::{Fuel, Install};
+use crate::command::kept::area::Installed;
+use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::script::prefix::Prefix;
+use crate::command::txn::WriteBatch;
+use crate::group;
+use crate::outcome::{Abort, Outcome};
+use crate::state::KvState;
+use crate::version::Version;
+
+/// Two areas side by side.
+fn areas() -> [Prefix; 2] {
+    ["a/", "b/"].map(Prefix::new)
+}
+
+/// What has a shard do `install` in `area`.
+fn within(area: &Prefix, install: Install) -> Install {
+    let Some(Command::Install(install)) = area.command(Command::Install(install)) else {
+        panic!("a change to the apps of an area");
+    };
+    install
+}
+
+/// A call of the app `shop` of `area`, on all of its keys.
+fn of(area: &Prefix) -> Call {
+    let call = Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new());
+    let Some(Command::Call(call)) = area.command(Command::Call(call)) else {
+        panic!("a call of an app of an area");
+    };
+    call
+}
+
+fn ask(state: &mut KvState, version: u64, call: Call) -> Outcome {
+    command(state, version, Command::Call(call))
+}
+
+/// A shard with `body` as `shop` in the first area.
+fn having(body: &str) -> KvState {
+    interpreting();
+    let mut state = KvState::default();
+    let [area, _] = areas();
+    let installed = install(&mut state, 1, within(&area, version(body)));
+    assert_eq!(installed, Outcome::Committed(Version::new(1)));
+    state
+}
+
+#[test]
+fn an_area_has_apps_of_its_own() {
+    let mut state = having("set n one\nall");
+    let [one, other] = areas();
+    assert_eq!(ask(&mut state, 2, of(&one)), called(2, "one"));
+    assert_eq!(
+        ask(&mut state, 3, of(&other)),
+        Outcome::Aborted(Abort::Uninstalled),
+        "the other has none"
+    );
+    let own = Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new());
+    assert_eq!(
+        ask(&mut state, 3, own),
+        Outcome::Aborted(Abort::Uninstalled),
+        "nor has the shard"
+    );
+    let _installed = install(&mut state, 4, within(&other, version("set n two\nall")));
+    assert_eq!(ask(&mut state, 5, of(&other)), called(5, "two"));
+    let key = one.key(&[b"app/shop/".as_slice(), &group::key(b"n", b"")].concat());
+    assert_eq!(state.get(&key).unwrap().as_deref(), Some(b"one".as_slice()));
+    assert_eq!(state.apps().count(), 0, "the shard's record has neither");
+    let versions = state.installed(&other).unwrap();
+    assert_eq!(
+        versions.versions().collect::<Vec<_>>(),
+        [Digest::component(b"set n two\nall")]
+    );
+}
+
+#[test]
+fn what_an_area_keeps_of_its_apps_lies_among_its_keys() {
+    let state = having("setup set n first\nget n");
+    let [area, _] = areas();
+    let keys: Vec<_> = state.keys().map(Result::unwrap).collect();
+    let n = [b"app/shop/".as_slice(), &group::key(b"n", b"")].concat();
+    let expected = [b"app.".to_vec(), group::setup_of("shop"), n].map(|key| area.key(&key));
+    assert_eq!(
+        keys, expected,
+        "the record, the setup's mark and what it wrote"
+    );
+    assert_eq!(Installed::key(&area), b"a/app.");
+}
+
+#[test]
+fn an_area_s_settings_are_its_own() {
+    let mut state = having("given");
+    let [area, other] = areas();
+    let fuel = Fuel::new(1234);
+    let _set = install(&mut state, 2, within(&area, Install::Fuel(fuel)));
+    let fuel_in = |state: &KvState, area| state.installed(area).unwrap().allowance().fuel();
+    assert_eq!(fuel_in(&state, &area), fuel);
+    assert_eq!(fuel_in(&state, &other), state.allowance().fuel());
+    assert_eq!(ask(&mut state, 3, of(&area)), called(2, "1234 ByShard"));
+}
+
+#[test]
+fn an_app_of_an_area_reaches_no_key_outside_its_own() {
+    let [area, _] = areas();
+    for reaching in ["read b/x", "read a/x", "put a/x v", "put b/app/shop/x v"] {
+        let mut state = having(reaching);
+        let ended = ask(&mut state, 2, of(&area));
+        assert!(
+            matches!(ended, Outcome::Aborted(Abort::Undeclared(_))),
+            "{reaching}: {ended:?}"
+        );
+    }
+    let mut state = having("get n");
+    let sharing = Call::app(shop(), b"p".to_vec(), Vec::new(), Vec::new());
+    let sharing = sharing
+        .with_shared(vec![b"x".to_vec()])
+        .within(area.clone());
+    assert_eq!(sharing.shared(), [b"a/x".to_vec()], "the area's");
+    assert_eq!(
+        ask(&mut state, 2, sharing),
+        Outcome::Aborted(Abort::Ungranted)
+    );
+}
+
+#[test]
+fn an_app_of_an_area_asks_for_nothing_the_shard_would_keep() {
+    let [area, _] = areas();
+    for asking in ["later", "tell x", "say hello"] {
+        let mut state = having(asking);
+        assert_eq!(
+            ask(&mut state, 2, of(&area)),
+            Outcome::Aborted(Abort::Unanswerable),
+            "{asking}"
+        );
+    }
+    let mut state = having("get n");
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_nanos(u64::MAX));
+    let message = of(&area).delivering(delivery);
+    assert_eq!(
+        ask(&mut state, 2, message),
+        Outcome::Aborted(Abort::Unanswerable),
+        "nor is it brought a message"
+    );
+}
+
+#[test]
+fn an_app_of_an_area_goes_and_so_do_its_keys() {
+    let mut state = having("set n one\nall");
+    let [area, _] = areas();
+    let _ran = ask(&mut state, 2, of(&area));
+    let _erased = install(&mut state, 3, within(&area, Install::Erasure(shop())));
+    assert_eq!(state.installed(&area).unwrap().apps().count(), 0);
+    assert_eq!(state.len().unwrap(), 1, "but the record");
+    assert!(state.get(&Installed::key(&area)).unwrap().is_some());
+    assert_eq!(
+        ask(&mut state, 4, of(&area)),
+        Outcome::Aborted(Abort::Uninstalled)
+    );
+}
+
+#[test]
+fn an_install_in_an_area_that_fails_changes_nothing() {
+    let mut state = having("get n");
+    let [area, _] = areas();
+    let before = state.installed(&area).unwrap();
+    let switch = Install::Switch {
+        app: "other".parse().unwrap(),
+        digest: digest(1),
+    };
+    assert_eq!(
+        install(&mut state, 2, within(&area, switch)),
+        Outcome::Aborted(Abort::Uninstalled)
+    );
+    let other = Install::App {
+        app: "other".parse().unwrap(),
+        body: b"setup nonsense".to_vec(),
+    };
+    assert!(matches!(
+        install(&mut state, 3, within(&area, other)),
+        Outcome::Aborted(Abort::Unstarted(_))
+    ));
+    assert_eq!(state.installed(&area).unwrap(), before);
+}
+
+#[test]
+fn an_area_tells_what_only_its_apps_write() {
+    let state = having("get n");
+    let [area, other] = areas();
+    let apps = state.installed(&area).unwrap();
+    for kept in ["app.", "app/shop.", "app/other.", "app/shop/x"] {
+        assert!(apps.keeps(&area.key(kept.as_bytes())), "{kept}");
+        let writes = WriteBatch::new().put("a/x", "v");
+        assert!(!apps.guards(&writes));
+        assert!(apps.guards(&writes.put(area.key(kept.as_bytes()), "v")));
+    }
+    for free in ["app", "app/other/x", "x"] {
+        assert!(!apps.keeps(&area.key(free.as_bytes())), "{free}");
+    }
+    assert!(!apps.keeps(&other.key(b"app.")), "another's");
+    assert!(
+        !Installed::read(&area, None).keeps(&area.key(b"app/shop/x")),
+        "of an app that is not installed"
+    );
+    assert_eq!(
+        Installed::read(&area, Some(b"garbled")),
+        Installed::read(&area, None)
+    );
+}
+
+#[test]
+fn a_call_and_a_change_of_an_area_round_trip() {
+    let [area, _] = areas();
+    let calls = [
+        Command::Call(of(&area).with_access(Access::Read)),
+        Command::Install(within(&area, version("echo"))),
+        Command::Install(within(&area, Install::Removal(shop()))),
+    ];
+    for command in calls {
+        let encoded = command.clone().encode().unwrap();
+        assert_eq!(Command::decode(encoded.payload()).unwrap(), command);
+        assert_eq!(area.command(command), None, "an area holds no other");
+    }
+    assert_eq!(of(&area).home(), b"a/app/shop/");
+    assert_eq!(of(&area).place(), Some(&area));
+    let by_digest = Call::new(digest(1), Vec::new(), Vec::new());
+    assert_eq!(area.command(Command::Call(by_digest.clone())), None);
+    assert_eq!(by_digest.clone().within(area), by_digest);
+}
+
+#[test]
+fn a_change_of_an_area_within_another_does_not_decode() {
+    let [area, _] = areas();
+    let twice = Install::Removal(shop()).within(area.clone()).within(area);
+    let encoded = Command::Install(twice).encode().unwrap();
+    assert!(Command::decode(encoded.payload()).is_err());
+}

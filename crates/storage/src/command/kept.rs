@@ -12,6 +12,7 @@
 //! once for the process among its [`modules`]. Both halves of a split
 //! keep every app.
 
+pub(crate) mod area;
 pub(crate) mod bucket;
 pub(crate) mod charge;
 mod heard;
@@ -49,6 +50,7 @@ use crate::command::outcall::journal::{Journal, Told};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};
 use crate::command::script::asked::{Asked, Published};
+use crate::command::script::prefix::Prefix;
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::group;
 use crate::outcome::{Abort, Interpreted};
@@ -65,6 +67,9 @@ const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 /// within the default fuel.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Procedures {
+    /// The area of the shard whose apps these are, if they are not the
+    /// shard's own: it is no part of what [`Procedures::encode`] writes.
+    area: Option<Prefix>,
     bodies: BTreeMap<Digest, Arc<[u8]>>,
     apps: BTreeMap<AppName, Editions>,
     settings: Settings,
@@ -103,6 +108,13 @@ impl Procedures {
     /// app's area that the app is not granted, and [`Abort::Exhausted`]
     /// when the app burned the fuel its space gives it for the period.
     pub(crate) fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
+        if !self.are_where(call) {
+            return Err(Abort::Uninstalled);
+        }
+        if self.area.is_some() && call.cause().is_some() {
+            // An area keeps nothing of what calls ran before.
+            return Err(Abort::Unanswerable);
+        }
         let digest = call.installed(|app| self.apps.get(app))?;
         let Some(app) = call.app_name() else {
             let carried = self.bodies.get(&digest).cloned();
@@ -146,7 +158,8 @@ impl Procedures {
     /// another shard stay out of reach, as the shared keys of any call
     /// that does not fit one shard do.
     pub(crate) fn opening<'call>(&self, call: &'call Call, held: &Spans) -> Cow<'call, Call> {
-        let Some(app) = call.app_name().filter(|_| call.is_web() || call.is_setup()) else {
+        let asks = (call.is_web() || call.is_setup()) && self.are_where(call);
+        let Some(app) = call.app_name().filter(|_| asks) else {
             return Cow::Borrowed(call);
         };
         let prefixes: Vec<Vec<u8>> = self
@@ -174,8 +187,8 @@ impl Procedures {
     /// writes, or changes the graph, while its area stores more than its
     /// space lets it,
     /// [`Abort::Guarded`] when another call writes an app's area, and
-    /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
-    /// publishes. Nothing changes then.
+    /// [`Abort::Unanswerable`] when a call of no app, or of one of an
+    /// area, asks for outcalls or publishes. Nothing changes then.
     pub(crate) fn ran(
         &mut self,
         (at, now): (Version, Deadline),
@@ -198,7 +211,7 @@ impl Procedures {
         if by_app.is_none() && self.guards(writes) {
             return Err(Abort::Guarded);
         }
-        if by_app.is_none() && !asked.is_empty() {
+        if (by_app.is_none() || self.area.is_some()) && !asked.is_empty() {
             return Err(Abort::Unanswerable);
         }
         let (outcalls, published) = asked.into_parts();
@@ -228,7 +241,7 @@ impl Procedures {
     /// grants do not open, by the key or as one beside the graph, or a value
     /// that charges another app.
     fn steps_out(&self, app: &AppName, writes: &WriteBatch) -> bool {
-        let (area, grants) = (app.area(), self.granted(app));
+        let (area, grants) = (self.place(app.area()), self.granted(app));
         writes.ops().iter().any(|op| {
             let key = op.key();
             let of_graph = grants.graph() == Some(Access::Write) && group::is_beside_graph(key);
@@ -337,10 +350,7 @@ impl Procedures {
         let mut keys = writes.ops().iter().map(KvOp::key);
         match self.writers() {
             Writers::Apps => keys.next().is_some(),
-            Writers::Anyone => keys.any(|key| {
-                group::is_set_up(key)
-                    || AppName::owning(key).is_some_and(|app| self.apps.contains_key(app))
-            }),
+            Writers::Anyone => keys.any(|key| self.keeps(key)),
         }
     }
 
@@ -372,6 +382,10 @@ impl Procedures {
         let before = self.apps.get(&app).cloned();
         self.install(install);
         let setup = self.setups.call(&app);
+        let setup = match &self.area {
+            Some(area) => setup.within(area.clone()),
+            None => setup,
+        };
         (Begun::new(app, before), setup)
     }
 
@@ -429,6 +443,8 @@ impl Procedures {
             | Install::Assembly { .. }
             | Install::Preparation(_)
             | Install::Versions { .. } => true,
+            // Of other apps than these.
+            Install::Within { .. } => false,
         }
     }
 
@@ -485,7 +501,8 @@ impl Procedures {
             | Install::Sizes(_)
             | Install::Part(_)
             | Install::Assembly { .. }
-            | Install::Preparation(_) => {}
+            | Install::Preparation(_)
+            | Install::Within { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::ReadFuel(_)
@@ -842,6 +859,7 @@ impl Procedures {
         }
         let setups = Setups::decode(reader)?;
         Ok(Self {
+            area: None,
             bodies,
             apps,
             settings,

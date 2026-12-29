@@ -168,7 +168,7 @@ impl Query {
             Ok(view) => view,
             Err(unreadable) => return Ok(Err(unreadable)),
         };
-        let kept = match kv.resolve(call) {
+        let kept = match kv.resolve(call)? {
             Ok(kept) => answering(state, index, kept, call),
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };

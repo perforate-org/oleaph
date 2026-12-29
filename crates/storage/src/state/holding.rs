@@ -6,6 +6,7 @@ mod setup;
 mod trial;
 
 use std::borrow::Cow;
+use std::mem;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Searchable};
+use crate::command::kept::area::Installed;
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::{Spent, Usage};
@@ -30,6 +32,7 @@ use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
+use crate::command::script::prefix::Prefix;
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch, is_ordered};
@@ -222,19 +225,6 @@ impl<M> KvStateOn<M> {
         })
     }
 
-    /// What `call` runs with here: the body of the Wasm component it
-    /// runs if a call that ran here carried it or an app installed it,
-    /// and for a call of an app, the version installed.
-    ///
-    /// # Errors
-    ///
-    /// [`Abort::Uninstalled`] when it calls an app not installed here,
-    /// and [`Abort::Misdigested`] when it calls an app and carries a
-    /// body.
-    pub fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
-        self.procedures.resolve(call)
-    }
-
     /// `call` as it runs on this shard, whose keys are `held`: the call
     /// of an app's HTTP handler also reaches the keys its app's grants
     /// open there.
@@ -382,6 +372,34 @@ impl<M> KvStateOn<M> {
     }
 }
 
+impl<M: Keys> KvStateOn<M> {
+    /// What `call` runs with here: the body of the Wasm component it
+    /// runs if a call that ran here carried it or an app installed it,
+    /// and for a call of an app, the version installed.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails. The inner error is [`Abort::Uninstalled`] when
+    /// it calls an app not installed here, and [`Abort::Misdigested`] when it
+    /// calls an app and carries a body.
+    pub fn resolve(&self, call: &Call) -> Result<Result<Kept, Abort>, M::Error> {
+        Ok(match call.place() {
+            Some(area) => self.installed(area)?.into_procedures().resolve(call),
+            None => self.procedures.resolve(call),
+        })
+    }
+
+    /// The apps installed in `area`, rather than for the whole shard.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn installed(&self, area: &Prefix) -> Result<Installed, M::Error> {
+        let record = self.latest().get(&Installed::key(area))?;
+        Ok(Installed::read(area, record.as_deref()))
+    }
+}
+
 impl<M: Medium> KvStateOn<M> {
     /// Runs `script` at `version` on the newest values: its writes apply
     /// unless a prepared transaction holds one of its keys, a read of the
@@ -435,14 +453,35 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
+        let install = match install {
+            Install::Within { area, install } => {
+                let change = |state: &mut Self| {
+                    let ended = state.change_apps(version, *install, graph, noted)?;
+                    Ok((ended, state.procedures.record()))
+                };
+                let (ended, record) = self.amid(&area, change)?;
+                return match (ended, record) {
+                    (aborted @ Outcome::Aborted(_), _) => Ok(aborted),
+                    (_, Err(_)) => Ok(Outcome::Aborted(Abort::Full)),
+                    (_, Ok(record)) => {
+                        let batch = WriteBatch::new().put(Installed::key(&area), record);
+                        self.write(version, batch, noted)
+                    }
+                };
+            }
+            Install::Erasure(app) => return self.erase(version, app, noted),
+            install => install,
+        };
         if !self.procedures.meets(&install) {
             return Ok(Outcome::Aborted(Abort::Uninstalled));
         }
-        let Some(app) = setup::begun_by(&install, graph.keys()).cloned() else {
+        // All of an area is on the shard that has it.
+        let held = graph.keys().filter(|_| !self.procedures.are_of_area());
+        let Some(app) = setup::begun_by(&install, held).cloned() else {
             self.procedures.install(install);
             return self.write(version, WriteBatch::new(), noted);
         };
-        let mark = group::setup_of(app.as_str());
+        let mark = self.procedures.place(group::setup_of(app.as_str()));
         let (begun, setup) = self.procedures.begin(app, install);
         let failed = if self.latest().get(&mark)?.is_none() {
             self.set_up(version, (setup, mark), graph, noted)?
@@ -452,6 +491,19 @@ impl<M: Medium> KvStateOn<M> {
         };
         self.procedures.settle(begun, failed.as_ref());
         Ok(failed.map_or(Outcome::Committed(version), Outcome::Aborted))
+    }
+
+    /// Has `run` find the apps of `area` in place of the shard's.
+    fn amid<T>(
+        &mut self,
+        area: &Prefix,
+        run: impl FnOnce(&mut Self) -> Result<T, M::Error>,
+    ) -> Result<T, M::Error> {
+        let apps = self.installed(area)?.into_procedures();
+        let own = mem::replace(&mut self.procedures, apps);
+        let ran = run(self);
+        self.procedures = own;
+        ran
     }
 
     /// Runs `setup` at `version`, with the `mark` that it ran: why it did not,
@@ -493,6 +545,12 @@ impl<M: Medium> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
+        if let Some(area) = call.place().filter(|_| !self.procedures.are_of_area()) {
+            // What it changes besides its keys, an area does not keep.
+            return self.amid(area, |state| {
+                state.call(version, (call, tried), graph, noted)
+            });
+        }
         match call.cause().map_or(Ok(None), |cause| self.unmet(cause)) {
             Ok(None) => {}
             Ok(Some((at, reply))) => {
@@ -561,7 +619,10 @@ impl<M: Medium> KvStateOn<M> {
             self.procedures.burned(app, burned);
         }
         let writes = match by_app.filter(|_| sets_up) {
-            Some(app) => writes.put(group::setup_of(app.as_str()), group::RAN),
+            Some(app) => {
+                let mark = self.procedures.place(group::setup_of(app.as_str()));
+                writes.put(mark, group::RAN)
+            }
             None => writes,
         };
         // What it asked for is named by its version, which no later call's
