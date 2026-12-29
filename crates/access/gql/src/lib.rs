@@ -27,7 +27,6 @@ mod row;
 mod run;
 mod spread;
 
-pub use catalog::bond::{Bond, Numbered};
 pub use catalog::by::{By, Direction, Nulls, Sorted, Unsorted};
 pub use catalog::columns::Laying;
 pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep};
@@ -35,6 +34,7 @@ pub use catalog::index::{
     Building, Carriers, End, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
 pub use catalog::layout::Unlaid;
+pub use catalog::layout::bond::{Bond, Numbered};
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::permit::condition::{

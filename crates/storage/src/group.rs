@@ -544,8 +544,8 @@ pub fn toward_words(key: &[u8]) -> Option<Vec<u8>> {
     let begun = words(own);
     match key.cmp(begun.as_slice()) {
         Ordering::Less => Some(begun),
-        _ if key.starts_with(&begun) => Some(key.to_vec()),
-        _ => own.next().map(words),
+        Ordering::Equal | Ordering::Greater if key.starts_with(&begun) => Some(key.to_vec()),
+        Ordering::Equal | Ordering::Greater => own.next().map(words),
     }
 }
 

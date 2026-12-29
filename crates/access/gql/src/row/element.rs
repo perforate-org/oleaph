@@ -26,8 +26,8 @@ use leaph_gql::value::{ExtensionBinaryDecode, ExtensionValue, ValueBinaryError};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Ends, GlobalVertexId};
 
-use crate::catalog::bond::{Bond, Numbered};
 use crate::catalog::layout::Layouts;
+use crate::catalog::layout::bond::{Bond, Numbered};
 use crate::catalog::numbers::{Form, as_named};
 
 /// An edge: its ends, its label, and which of the edges alike it is. One

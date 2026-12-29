@@ -32,7 +32,7 @@ use super::by::By;
 use super::mark::Mark;
 use super::name::Name;
 use super::permit::visible::Visible;
-use crate::catalog::bond::Numbered;
+use crate::catalog::layout::bond::Numbered;
 
 /// How many vertices an index lets have one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

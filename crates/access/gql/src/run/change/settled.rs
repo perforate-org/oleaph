@@ -12,8 +12,8 @@ use oleaph_graph::{Change, EdgeIntents, EdgeValue, Ends, GlobalVertexId, Removal
 
 pub use self::indexed::{Held, Indexed, Unkept};
 pub use self::newcomers::Newcomers;
-use crate::catalog::bond::{Bond, Numbered};
 use crate::catalog::index::entry::Place;
+use crate::catalog::layout::bond::{Bond, Numbered};
 use crate::catalog::mark::Mark;
 use crate::run::facts::changed::{Changes, Shift, is_new};
 use crate::run::graph::RecordOf;
