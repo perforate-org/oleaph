@@ -12,8 +12,9 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
 pub use self::any::{AnyMedium, AnyRange};
 use super::{
-    Checkpoints, Footprint, History, Keeping, Keys, Medium, Memory, MemoryRange, Paged, PagedError,
-    PagedRange, Record, Shift, Sure as _, Swept, Version, Versions, reaching_of_all,
+    Checkpoints, Depth, Footprint, History, Keeping, Keys, Laid, Medium, Memory, MemoryRange,
+    Paged, PagedError, PagedRange, Record, Shift, Sure as _, Swept, Version, Versions,
+    reaching_of_all,
 };
 use crate::span::{End, Span, Spans};
 
@@ -202,7 +203,7 @@ fn reached(span: &Span, last: Option<&[u8]>) -> Span {
 
 /// What memory reads with: it keeps no version newer than the state's,
 /// and reads every one it keeps whatever the newest.
-const IN_MEMORY: Version = Version::ZERO;
+const IN_MEMORY: Depth = Depth::whole(Version::ZERO);
 
 /// `count`, as a count of keys.
 fn counted(count: usize) -> u64 {
@@ -304,7 +305,7 @@ impl Strata {
         let (start, end) = bounds(span);
         let leaving: Vec<Vec<u8>> = self
             .memory
-            .range(start, end, newest)
+            .range(start, end, Depth::whole(newest))
             .take(budget)
             .map(|record| record.sure().0.into_owned())
             .collect();
@@ -341,7 +342,7 @@ impl Strata {
         let (start, end) = bounds(span);
         let loading: Vec<(Vec<u8>, Versions)> = self
             .pages
-            .range(start, end, newest)
+            .range(start, end, Depth::whole(newest))
             .take(budget)
             .map(|record| record.map(|(key, versions)| (key.into_owned(), versions.into_owned())))
             .collect::<Result<_, _>>()?;
@@ -362,11 +363,11 @@ impl Keys for Strata {
     type Error = PagedError;
     type Range<'a> = StrataRange<'a>;
 
-    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
+    fn versions(&self, key: &[u8], depth: Depth) -> Result<Option<History<'_>>, PagedError> {
         if self.resident.contains(key) {
-            Ok(self.memory.versions(key, newest).sure())
+            Ok(self.memory.versions(key, depth).sure())
         } else {
-            self.pages.versions(key, newest)
+            self.pages.versions(key, depth)
         }
     }
 
@@ -374,12 +375,12 @@ impl Keys for Strata {
         &'a self,
         order: Order,
         (start, end): (Bound<&[u8]>, Bound<&[u8]>),
-        newest: Version,
+        depth: Depth,
     ) -> StrataRange<'a> {
         StrataRange {
             strata: self,
             order,
-            newest,
+            depth,
             pieces: pieces(&self.resident, start, end).into_iter(),
             current: None,
         }
@@ -402,7 +403,7 @@ impl Keys for Strata {
         let mut shadowed = Footprint::ZERO;
         for span in self.resident.iter() {
             let (start, end) = bounds(&span);
-            for record in self.pages.range(start, end, newest) {
+            for record in self.pages.range(start, end, Depth::whole(newest)) {
                 let (key, versions) = record?;
                 shadowed = shadowed.saturating_add(versions.footprint(&key));
             }
@@ -437,6 +438,18 @@ impl Medium for Strata {
         self.unsettled.mark(key);
         self.memory.write(key, newest, change).sure();
         Ok(())
+    }
+
+    fn overlay(
+        &mut self,
+        key: &[u8],
+        row: (Version, Option<&[u8]>),
+        told: impl FnOnce(Option<&[u8]>),
+    ) -> Result<Laid, PagedError> {
+        if self.resident.contains(key) {
+            return Ok(Laid::Not);
+        }
+        self.pages.overlay(key, row, told)
     }
 
     fn sweep(
@@ -605,7 +618,7 @@ fn pieces(resident: &Spans, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Vec<Piece
 pub struct StrataRange<'a> {
     strata: &'a Strata,
     order: Order,
-    newest: Version,
+    depth: Depth,
     pieces: std::vec::IntoIter<Piece>,
     current: Option<Layer<'a>>,
 }
@@ -639,12 +652,10 @@ impl<'a> Iterator for StrataRange<'a> {
                 End::Before(end) => Bound::Excluded(end.as_slice()),
                 End::Unbounded => Bound::Unbounded,
             };
-            let (bounds, newest) = ((start, end), self.newest);
+            let (bounds, depth) = ((start, end), self.depth);
             self.current = Some(match piece.from {
-                Source::Memory => {
-                    Layer::Memory(self.strata.memory.walk(self.order, bounds, newest))
-                }
-                Source::Pages => Layer::Pages(self.strata.pages.walk(self.order, bounds, newest)),
+                Source::Memory => Layer::Memory(self.strata.memory.walk(self.order, bounds, depth)),
+                Source::Pages => Layer::Pages(self.strata.pages.walk(self.order, bounds, depth)),
             });
         }
     }
