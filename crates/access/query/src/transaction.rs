@@ -122,9 +122,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
         let parsed = match Parsed::of(text) {
-            Err(Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_))
-                if !self.access.is_trusted() =>
-            {
+            Err(
+                Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
+            ) if !self.access.is_trusted() => {
                 return Err(Denial::Declaring.into());
             }
             Err(Unfit::Indexing(changes)) => {

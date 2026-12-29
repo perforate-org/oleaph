@@ -147,6 +147,7 @@ shard. Ranges of keys are written `<start>..<end>`, or `<start>..` for all that 
 | `add <id> <addr> <key>`, `promote <id>`, `remove <id>` | [change the nodes](cluster.md#add-and-remove-nodes) of the cluster |
 | `drain <id>`, `undrain <id>` | [moves every shard off a node](cluster.md#add-and-remove-nodes) before it is removed, or lets it hold shards again |
 | `lead <shard> <id>` | has the leader of a shard, on this node, hand its lead to another voter |
+| `senders` | lists [who asks too often](protection.md#who-asks-too-often) of this node |
 | `gateways` | lists where each node serves Redis clients |
 | `rooms`, `dismiss <id>` | show and give up the nodes that keep [pieces of files](storage.md) |
 | `backup <dir>` | writes every `cft` shard that this node holds, and its files, to a new directory, for `--restore` |
@@ -184,8 +185,10 @@ may be larger than memory, or move a range to another space:
 | --- | --- |
 | `install`, `try`, `switch`, `rollback`, `uninstall` | change the version that an app runs |
 | `apps` | lists the apps of every space, their limits and what they used |
+| `rollout <name> <app>` | tells how far a version is that [some people get first](apps.md#give-a-new-version-to-some-people-first). `begin`, `next`, `hold`, `resume` and `abort` after it steer it |
 | `errors <name> <app>`, `pages <name> <app>` | show [why it failed, and how its pages were answered](apps.md#watch-an-app) |
 | `config <name> <app> <file>` | gives an app's [setup](apps.md#set-an-app-up-once) what it reads, or `none` |
+| `migrations <name> <app>` | tells how far [the app's data](apps.md#change-the-data-an-app-keeps) is with a change of its format |
 | `history <name> <app>` | tells [who published which version, and when](apps.md#see-who-published-what) |
 | `controllers <name>` | lists or sets the keys that may change the apps from elsewhere |
 | `publishers <name>` | lists, adds or removes the [CI jobs](apps.md#let-a-ci-service-publish-an-app) that may |

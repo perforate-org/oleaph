@@ -124,7 +124,7 @@ proptest! {
 
 #[test]
 fn an_objects_entry_counts_the_bytes_it_charges_its_buckets_app() {
-    use crate::command::kept::charge::Charge;
+    use crate::command::kept::objects::Charge;
     let charged = |app: &str, bytes: u64, rest: &[u8]| {
         let mut value = Vec::new();
         Charge::new(app.parse().unwrap(), bytes).encode(&mut value);

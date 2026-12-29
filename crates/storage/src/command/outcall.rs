@@ -16,6 +16,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_cohort::Person;
 use oleaph_cow::Id;
 
 pub(crate) mod caller;
@@ -25,7 +26,6 @@ pub(crate) mod daemon;
 pub(crate) mod inbound;
 pub(crate) mod journal;
 pub(crate) mod keeping;
-pub(crate) mod log;
 pub(crate) mod mail;
 pub(crate) mod message;
 pub(crate) mod signed;
@@ -515,9 +515,11 @@ impl Response {
         }
     }
 
-    /// Its status code.
-    pub(crate) const fn status(&self) -> u16 {
-        self.status
+    /// Whether it answers what was asked, and is no error of the server: one
+    /// has a status of 500 or more.
+    #[must_use]
+    pub const fn is_answer(&self) -> bool {
+        self.status < 500
     }
 
     /// Its headers, to change.
@@ -802,7 +804,7 @@ impl Outcalled {
     /// is: of `sent`'s app, of the handler, on the prefixes `sent`
     /// declares, with the answer's arguments.
     pub(crate) fn handing(&self, sent: Sent) -> Handing {
-        let Sent { app, outcall } = sent;
+        let Sent { app, outcall, .. } = sent;
         outcall.handed(app, |context| self.answer.args(context))
     }
 
@@ -860,13 +862,33 @@ impl Outcalled {
 pub struct Sent {
     app: AppName,
     outcall: Outcall,
+    /// Whom the call that asked for it was of: so is the one that takes its
+    /// answer.
+    person: Option<Person>,
 }
 
 impl Sent {
     /// `outcall`, which `app` asked for.
     #[must_use]
     pub const fn new(app: AppName, outcall: Outcall) -> Self {
-        Self { app, outcall }
+        Self {
+            app,
+            outcall,
+            person: None,
+        }
+    }
+
+    /// It, asked for by a call of `person`.
+    pub(crate) fn of_person(self, person: Person) -> Self {
+        Self {
+            person: Some(person),
+            ..self
+        }
+    }
+
+    /// Whom the call that asked for it was of, if that is known.
+    pub(crate) const fn person(&self) -> Option<Person> {
+        self.person
     }
 
     /// It stamped as [`Outcall::stamped`] does.
@@ -911,18 +933,21 @@ impl Sent {
             .handed(self.app.clone(), |_| Vec::new())
     }
 
-    /// Appends the app, then the outcall.
+    /// Appends the app, whom it is of as [`Person::put`] does, then the
+    /// outcall.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.app.encode(out)?;
+        Person::put(self.person, out);
         self.outcall.encode(out)
     }
 
     /// Reads what [`Sent::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self::new(
-            AppName::decode(reader)?,
-            Outcall::decode(reader)?,
-        ))
+        Ok(Self {
+            app: AppName::decode(reader)?,
+            person: Person::read(reader)?,
+            outcall: Outcall::decode(reader)?,
+        })
     }
 }
 

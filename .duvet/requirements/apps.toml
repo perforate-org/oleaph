@@ -106,6 +106,38 @@ target = "docs/apps.md#try-a-version-and-go-back"
 quote = "`GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a `403`, and no WebSocket opens."
 
 [[spec]]
+target = "docs/apps.md#in-the-shadow"
+quote = "Once requests of 3 people do, the new version is taken back."
+
+[[spec]]
+target = "docs/apps.md#in-the-shadow"
+quote = "One request in 20 is tried, and at least one a second when there are fewer."
+
+[[spec]]
+target = "docs/apps.md#who-gets-it"
+quote = "the next version starts with other people"
+
+[[spec]]
+target = "docs/apps.md#when-it-stops-by-itself"
+quote = "Each is counted once, so a single broken device does not stop a version."
+
+[[spec]]
+target = "docs/apps.md#when-it-stops-by-itself"
+quote = "When only the new one fails, this takes 3 people at 5%, 6 at 25% and 12 at 50%."
+
+[[spec]]
+target = "docs/apps.md#when-it-stops-by-itself"
+quote = "Two versions that are alike are confused once in 1,000 rollouts at most."
+
+[[spec]]
+target = "docs/apps.md#when-it-stops-by-itself"
+quote = "The version is held where it is, for you to decide."
+
+[[spec]]
+target = "docs/apps.md#when-it-stops-by-itself"
+quote = "The version waits for it."
+
+[[spec]]
 target = "docs/apps.md#limits"
 quote = "what one app stores, and burns a day"
 
@@ -273,6 +305,30 @@ quote = "When it fails, the app is not installed, and nothing that it wrote is k
 [[spec]]
 target = "docs/apps.md#set-an-app-up-once"
 quote = "is set up with the config of the app itself."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "While the version before may still run on a shard, the new one writes with `down`, so that both can read all that is there."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "A call that reads one of them before that gets it from `up`."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "runs once for the space, on the shard that holds the app's first key"
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "If the data is already in a format that the older version cannot read, the shards first rewrite it with `down`, and then change the version."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "Install a version that handles the value, and it goes on."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "A version that cannot read all the data is refused"
 
 [[spec]]
 target = "docs/apps.md#publish-from-radicle"

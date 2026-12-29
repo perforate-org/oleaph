@@ -16,7 +16,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::command::install::AppName;
-use crate::command::kept::charge::Charge;
+use crate::command::kept::objects::Charge;
 use crate::lifetime::Stored;
 
 /// What an app spent on a shard: see the module docs.

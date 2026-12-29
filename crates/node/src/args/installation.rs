@@ -6,9 +6,10 @@ use std::path::PathBuf;
 
 use oleaph_jobs::PublisherId;
 use oleaph_meta::{Enrolling, Enrolment};
+use oleaph_rollout::{Pace, Plan};
 use oleaph_storage::{
     AppName, BadConfig, Bodies, Config, Daemons, Destinations, Edition, Editions, Fuel, Grants,
-    Heap, Install, Limits, ReadFuel, Searchable, Sizes, Writers,
+    Heap, Install, Limits, ReadFuel, Role, Searchable, Sizes, Writers,
 };
 
 /// What to install could not be told from what an installation says.
@@ -159,15 +160,15 @@ impl Installation {
             },
             Self::Switch(app, edition) => {
                 let kept = kept.ok_or_else(|| Untold::Uninstalled(app.clone()))?;
-                match kept.named(edition) {
+                match kept.shown(Some(edition)) {
                     Some(digest) => Install::Switch { app, digest },
                     None => return Err(Untold::Unkept(app, edition)),
                 }
             }
             Self::Rollback(app) => {
                 let kept = kept.ok_or_else(|| Untold::Uninstalled(app.clone()))?;
-                match kept.before().first() {
-                    Some(&digest) => Install::Switch { app, digest },
+                match kept.roles().find(|(role, _)| *role == Role::Before) {
+                    Some((_, digest)) => Install::Switch { app, digest },
                     None => return Err(Untold::Unprecedented(app)),
                 }
             }
@@ -187,6 +188,42 @@ impl Installation {
     }
 }
 
+/// What is to become of the version of an app that is on its way to everybody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Steer {
+    /// How far it is.
+    Tell,
+    /// To set out: the version, which the app keeps, by the plan.
+    Begin(Edition, Plan),
+    /// To take its next step now.
+    Next,
+    /// To go on once its step's time is over, or not to.
+    Pace(Pace),
+    /// To go to nobody any more.
+    Abort,
+}
+
+impl Steer {
+    /// What `words` ask, those after the app: `begin <version> [<plan>]`,
+    /// `next`, `hold`, `resume`, `abort` or none.
+    #[must_use]
+    pub fn parse(words: &[&str]) -> Option<Self> {
+        Some(match words {
+            [] => Self::Tell,
+            ["begin", version] => Self::Begin(version.parse().ok()?, Plan::default()),
+            ["begin", version, plan @ ..] => {
+                Self::Begin(version.parse().ok()?, plan.join(" ").parse().ok()?)
+            }
+            ["next"] => Self::Next,
+            ["hold"] => Self::Pace(Pace::Held),
+            ["resume"] => Self::Pace(Pace::Going),
+            ["abort"] => Self::Abort,
+            _ => return None,
+        })
+    }
+}
+
 /// What a controller asks of the apps of a space.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -197,19 +234,27 @@ pub enum Inquiry {
     Versions(AppName),
     /// Which versions an app was given, when, and by whom.
     History(AppName),
+    /// How the version of an app that some people get first goes on.
+    Rollout(AppName, Steer),
+    /// How far an app is with the data it keeps.
+    Migrations(AppName),
     /// Who may put versions of its apps from a CI service, or a change to
     /// that.
     Publishers(Publishing),
 }
 
 impl Inquiry {
-    /// The inquiry `verb` makes of `words`: `versions`, `history`,
-    /// `publishers`, or a change that [`Installation::parse`] names.
+    /// The inquiry `verb` makes of `words`: `versions`, `history`, `rollout`,
+    /// `migrations`, `publishers`, or a change that [`Installation::parse`] names.
     #[must_use]
     pub fn parse(verb: &str, words: &[&str]) -> Option<Self> {
         match (verb, words) {
             ("versions", [app]) => app.parse().ok().map(Self::Versions),
             ("history", [app]) => app.parse().ok().map(Self::History),
+            ("rollout", [app, words @ ..]) => {
+                Some(Self::Rollout(app.parse().ok()?, Steer::parse(words)?))
+            }
+            ("migrations", [app]) => app.parse().ok().map(Self::Migrations),
             ("publishers", words) => Publishing::parse(words).map(Self::Publishers),
             _ => Installation::parse(verb, words).map(Self::Change),
         }
@@ -302,7 +347,9 @@ mod tests {
     use oleaph_meta::Enrolling;
     use oleaph_storage::{Config, Debut, Digest, Edition, Editions, Install};
 
-    use super::{Inquiry, Installation, Publishing};
+    use oleaph_rollout::{Pace, Plan};
+
+    use super::{Inquiry, Installation, Publishing, Steer};
 
     /// What `line` asks for.
     fn asked(line: &str) -> Option<Inquiry> {
@@ -345,6 +392,35 @@ mod tests {
         assert_eq!(asked("versions shop"), Some(Inquiry::Versions(shop())));
         assert_eq!(asked("history shop"), Some(Inquiry::History(shop())));
         assert_eq!(asked("history"), None, "of no app");
+        let (version, plan) = (edition(b"c"), "5% 1h, 50% 1h".parse().unwrap());
+        for (words, steer) in [
+            ("", Steer::Tell),
+            (" next", Steer::Next),
+            (" hold", Steer::Pace(Pace::Held)),
+            (" resume", Steer::Pace(Pace::Going)),
+            (" abort", Steer::Abort),
+            (
+                &format!(" begin {version}"),
+                Steer::Begin(version, Plan::default()),
+            ),
+            (
+                &format!(" begin {version} 5% 1h, 50% 1h"),
+                Steer::Begin(version, plan),
+            ),
+        ] {
+            let line = format!("rollout shop{words}");
+            assert_eq!(asked(&line), Some(Inquiry::Rollout(shop(), steer)));
+        }
+        for bad in [
+            "rollout",
+            "rollout shop on",
+            "rollout shop begin 1",
+            "rollout shop next 1",
+        ] {
+            assert_eq!(asked(bad), None, "{bad}");
+        }
+        assert_eq!(asked("migrations shop"), Some(Inquiry::Migrations(shop())));
+        assert_eq!(asked("migrations"), None, "of no app");
         assert_eq!(
             asked("publishers"),
             Some(Inquiry::Publishers(Publishing::List))

@@ -10,6 +10,9 @@
 //! shards is owed, an answer or a message, one member after another runs it with
 //! ([`handlers`](super::handlers)). A mail its daemon fetches, and brings
 //! what came of it: the members only give up one that it never does.
+//!
+//! An app whose data changes its format has the members rewrite what it keeps
+//! too, some values at each height, after all that.
 
 use crate::rejection::{Fault, Undone};
 use std::collections::BTreeSet;
@@ -17,8 +20,8 @@ use std::time::Duration;
 
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Call, Command, Deadline, FieldedState, Mail, OutcallId, Outcalled, Recipient, Unanswered,
-    Version,
+    AppName, Call, Command, Deadline, FieldedState, Install, Mail, OutcallId, Outcalled, Recipient,
+    Unanswered, Version,
 };
 
 use super::answers::{self, Answers};
@@ -38,6 +41,15 @@ enum Errand {
     /// Makes the call that delivers the message, and hands its handler
     /// the reply.
     Deliver(OutcallId, Box<Call>),
+    /// Has this app write some of its values in the format that it writes now.
+    Rewrite(AppName),
+}
+
+/// An app of `kv` with values in a format of before, which it can rewrite.
+fn rewriting(kv: &FieldedState) -> Option<&AppName> {
+    let mut left = kv.rewritings();
+    let goes_on = left.find(|(_, rewriting)| rewriting.stopped().is_none());
+    goes_on.map(|(app, _)| app)
 }
 
 /// The errands of `kv`, the keys `shard` holds, on its `terms`, at `now`, in
@@ -84,7 +96,8 @@ pub(super) fn due(
             _ => refused(id),
         })
     });
-    Errands(due.collect())
+    let rewrite = rewriting(kv).cloned().map(Errand::Rewrite);
+    Errands(due.chain(rewrite).collect())
 }
 
 /// Until when the members wait for what came of `mail`, if `kv` lets the
@@ -130,7 +143,9 @@ pub(super) fn next(
             }
         })
         .min();
-    asked.into_iter().chain(handlers.lapse(kv)).min()
+    let rewrites = rewriting(kv).map(|_app| Deadline::ZERO);
+    let due = asked.into_iter().chain(handlers.lapse(kv));
+    due.chain(rewrites).min()
 }
 
 /// What a shard's members can do now of what its apps asked for, in the
@@ -192,6 +207,10 @@ impl Errand {
             Self::Tell(outcalled) => ledger.hand(outcalled),
             Self::Drop(outcalled) => ledger.carry_out(Command::Outcalled(outcalled)).map(drop),
             Self::Deliver(id, call) => ledger.deliver(id, call),
+            Self::Rewrite(app) => {
+                let step = Command::Install(Install::Rewriting(app));
+                ledger.carry_out(step).map(drop)
+            }
         }
     }
 }
