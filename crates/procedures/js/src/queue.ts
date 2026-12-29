@@ -1,9 +1,10 @@
 /** Queues: first in, first out. */
 
 import { type KeyType, readLimit, type ValueType } from "@oleaph/data";
+import { Standard } from "@oleaph/data/wire";
 import { items } from "./items.ts";
 import { Records, type State, Walk } from "./records.ts";
-import { type Of, Scope, type ScopeKey, Standard } from "./scope.ts";
+import { type Of, Scope, type ScopeKey } from "./scope.ts";
 
 /** Values in line, added at the end and taken from the front: what {@link defineQueue} defines. */
 export class TypedQueue<V> implements Of<TypedQueue<V>> {

@@ -3,10 +3,11 @@
  * for byte as `kept/records.rs` and `kept/records/page.rs` of the Rust SDK say.
  */
 
+import type { Standard } from "@oleaph/data/wire";
 import type { PutOptions } from "./db.ts";
 import { type Held, Pages } from "./paged.ts";
 import { PAGE } from "./pages.ts";
-import type { Scope, Standard } from "./scope.ts";
+import type { Scope } from "./scope.ts";
 
 /** The bytes of a page before its body. */
 const HEAD = 30;

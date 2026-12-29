@@ -52,18 +52,25 @@ async fn a_machine_puts_a_version_by_its_own_key() {
     let (_folder, built) = build("one", "a", "site");
     let courier = job(&wire, "mine");
     let put = async |right, pass| courier.put(&built, (&shop(), right), pass).await;
-    let refused = put(Right::Live, machine(1)).await.unwrap_err().to_string();
+    let refused = put(Right::Live.into(), machine(1))
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(refused.contains("bucket"), "{refused}");
 
     let without = tempfile::TempDir::new().unwrap();
     std::fs::write(without.path().join("app.wasm"), "one").unwrap();
     std::fs::write(without.path().join("app.json"), r#"{"format": 1}"#).unwrap();
     let bare = oleaph_deploy::Built::open(without.path()).unwrap();
-    let done = courier.put(&bare, (&shop(), Right::Live), machine(1)).await;
+    let done = courier
+        .put(&bare, (&shop(), Right::Live.into()), machine(1))
+        .await;
     assert_eq!(done.unwrap().files.sent, 0);
     assert_eq!(entrance.book.published.lock().len(), 1);
 
-    let other = courier.put(&bare, (&shop(), Right::Live), machine(2)).await;
+    let other = courier
+        .put(&bare, (&shop(), Right::Live.into()), machine(2))
+        .await;
     let why = other.unwrap_err().to_string();
     assert!(why.contains("401"), "{why}");
     let more = courier.close(12, machine(1)).await.unwrap_err().to_string();

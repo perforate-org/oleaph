@@ -55,6 +55,12 @@ impl<'bytes> KeyReader<'bytes> {
         Ok(*head)
     }
 
+    /// The bytes that are left.
+    #[must_use]
+    pub const fn rest(&self) -> &'bytes [u8] {
+        self.rest
+    }
+
     /// Whether every byte was read.
     #[must_use]
     pub const fn is_done(&self) -> bool {

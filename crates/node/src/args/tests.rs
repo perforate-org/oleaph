@@ -6,7 +6,7 @@ use crate::args::Joining;
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::{Inquiry, Installation};
 use crate::args::platform::{Platform, Work};
-use crate::args::project::deploying::{Deploying, Way};
+use crate::args::project::deploying::{Deploying, Going, Way};
 use crate::args::project::job::{Doing, Job};
 use crate::args::project::keyed::Keyed;
 use crate::args::project::linking::Linking;
@@ -17,13 +17,14 @@ use oleaph_jobs::{PublisherId, Right};
 use oleaph_link::{Publishing, Repository, Wish};
 use oleaph_meta::SpaceName;
 use oleaph_raft::{NodeId, Waiting};
+use oleaph_rollout::Plan;
 
 use std::num::NonZeroU64;
 
 use oleaph_raft::Rate;
 use oleaph_shard::{Ceiling, Reading, ShardId, ShardState};
 
-use oleaph_storage::{Command, Debut, Keeping, Sure as _, Version, WriteBatch};
+use oleaph_storage::{Command, Keeping, Sure as _, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 
 use super::{
@@ -740,14 +741,17 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
     let read = |line: &str| deploying(line).settle(Path::new("none.toml")).unwrap();
     let built = read(common);
     assert_eq!(built.app().as_str(), "site", "app");
-    let Way::Joining(joining, debut) = built.way() else {
+    let Way::Joining(joining, going) = built.way() else {
         panic!("it joins the cluster");
     };
     assert_eq!(joining.space().as_str(), "ledger", "space");
-    assert_eq!(*debut, Debut::Live, "it is to run");
+    assert_eq!(*going, Going::AtOnce, "it is to run");
+    let slow = read(&format!("{common} --gradual"));
+    let by_default = Going::Gradually(Plan::default());
+    assert!(matches!(slow.way(), Way::Joining(_, slowly) if *slowly == by_default));
     assert_eq!(built.folder(), Path::new("dist/oleaph"), "a build's own");
     let tried = read(&format!("{common} --preview --from out"));
-    let beside = matches!(tried.way(), Way::Joining(_, Debut::Trial));
+    let beside = matches!(tried.way(), Way::Joining(_, Going::Tried));
     assert!(beside, "beside the one that runs");
     assert_eq!(tried.folder(), Path::new("out"), "folder");
     for (bad, error) in [
@@ -760,6 +764,14 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
         (
             "deploy site --dir c --charter r out",
             UsageError::Option("out".to_owned()),
+        ),
+        (
+            "deploy site --dir c --charter r --gradual --preview",
+            UsageError::Both("--gradual", "--preview"),
+        ),
+        (
+            "deploy site --now --pr 1",
+            UsageError::Both("--now", "--pr"),
         ),
     ] {
         assert_eq!(parse(args(bad)), Err(error), "{bad}");
@@ -896,6 +908,45 @@ fn what_a_line_says_not_the_settings_do() {
     assert!(lost.to_string().contains("[deploy.site]"), "{lost}");
     let bare = deploying("deploy bare --pr 12").settle(&file).unwrap_err();
     assert!(bare.to_string().contains("pr-publisher"), "{bare}");
+}
+
+#[test]
+fn the_settings_say_by_which_steps_a_version_goes_live() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("oleaph.toml");
+    let id = "0123456789abcdef".repeat(2);
+    let shop = format!("to = 'https://db.example'\npublisher = '{id}'");
+    let settings =
+        format!("[deploy.shop]\n{shop}\nrollout = '5% 1h'\n[deploy.own]\nrollout = '9% 1h'\n");
+    std::fs::write(&file, settings).unwrap();
+    let way = |line: &str| {
+        let settled = deploying(&format!("deploy {line}")).settle(&file);
+        settled.unwrap().way().clone()
+    };
+    let planned = |line: &str| match way(line) {
+        Way::Job(job) => {
+            let version = "3fa85f64a1b2".parse().unwrap();
+            let began = job.began(version, &"shop".parse().unwrap());
+            began.map(|said| said.split(" by ").last().unwrap().to_owned())
+        }
+        Way::Joining(_, Going::Gradually(plan)) => Some(plan.to_string()),
+        Way::Joining(_, Going::AtOnce | Going::Tried) => None,
+    };
+    let joins = "--dir c --charter r";
+    for (line, plan) in [
+        ("shop", Some("5% 1h")),
+        ("shop --gradual", Some("5% 1h")),
+        ("shop --now", None),
+        ("shop --preview", None),
+        (&format!("own {joins}"), Some("9% 1h")),
+        (&format!("own {joins} --now"), None),
+        (&format!("own {joins} --preview"), None),
+        (&format!("other {joins}"), None),
+    ] {
+        assert_eq!(planned(line).as_deref(), plan, "{line}");
+    }
+    let nowhere = deploying("deploy own").settle(&file).unwrap_err();
+    assert!(nowhere.to_string().contains("[deploy.own]"), "{nowhere}");
 }
 
 #[test]
