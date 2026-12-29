@@ -49,7 +49,7 @@ fn asked(test: &Test) -> String {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_gql::{Extent, Name, Permit, Proviso, Right, Selected, Test};
+    use oleaph_gql::{Allowed, Extent, Name, Permit, Proviso, Right, Selected, Test, Value};
 
     use super::granted;
 
@@ -71,5 +71,27 @@ mod tests {
             granted(&title.unwrap(), Some("aa-b")),
             "GRANT SELECT (\"Title\") ON \"order\" WHERE (owner = CURRENT_USER) TO \"aa-b\""
         );
+    }
+
+    /// `GRANT` takes no array, which is how the catalog tells of several.
+    #[test]
+    fn one_of_several_is_asked_for_by_in() {
+        let name = |name: &str| Name::new(name).unwrap();
+        let own = Proviso::new(vec![Test::asker(name("owner"))], None).unwrap();
+        let permit = Permit::new(Selected::Nodes(name("post")), Right::Select(Extent::All));
+        let allowed = Allowed::from_iter([permit.when(own).unwrap()]);
+        for (names, says) in [
+            (&["a"][..], "(owner = 'a'::text)"),
+            (&["a", "b"], "(owner IN ('a'::text, 'b'::text))"),
+        ] {
+            let names = names.iter().map(|&one| Value::Text(one.to_owned()));
+            let names: Vec<_> = names.collect();
+            let asked = allowed.asked_by(&names);
+            let said: Vec<_> = asked.iter().map(|one| granted(one, None)).collect();
+            assert_eq!(
+                said,
+                [format!("GRANT SELECT ON post WHERE {says} TO PUBLIC")]
+            );
+        }
     }
 }
