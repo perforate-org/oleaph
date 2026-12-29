@@ -6,10 +6,10 @@ use oleaph_graph::EdgeIntents;
 use proptest::prelude::*;
 
 use super::Procedures;
-use super::bucket::BucketName;
 use super::modules::Held;
 use super::shadow::Shadowing;
 use super::usage::Usage;
+use super::usage::bucket::BucketName;
 use crate::across::Deadline;
 use crate::command::body::{Digest, Writing};
 use crate::command::call::Call;
@@ -606,7 +606,7 @@ fn curbs_decode_once_each_in_order_and_never_free() {
 
 #[test]
 fn an_app_writes_no_entry_that_charges_another() {
-    use crate::command::kept::charge::Charge;
+    use crate::command::kept::usage::charge::Charge;
     use crate::command::txn::WriteBatch;
     let shop: AppName = "shop".parse().unwrap();
     let body = b"an app that writes objects".to_vec();

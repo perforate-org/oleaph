@@ -342,6 +342,7 @@ fn a_space_changes_of_its_apps_what_keeps_to_itself() {
             app: app(),
             curb: Curb::Full,
         },
+        Install::Rewriting(app()),
     ];
     for install in refused {
         let why = refusal(&mut ledger, within(SHOP, install.clone()));
@@ -352,6 +353,10 @@ fn a_space_changes_of_its_apps_what_keeps_to_itself() {
         Install::Fuel(Fuel::new(fuel)),
         Install::ReadFuel(ReadFuel::DEFAULT),
         Install::Heap(Heap::DEFAULT),
+        Install::Format {
+            app: app(),
+            with: Digest::component(b"one"),
+        },
     ] {
         assert_eq!(refusal(&mut ledger, within(SHOP, most)), "");
     }

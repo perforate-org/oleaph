@@ -304,7 +304,7 @@ below are covered so far.
 | The app sees which daemon called | Test: [`a_request_reaches_an_app_as_over_http`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_hono_app_reads_who_called_and_the_calls_moment`](../crates/procedures/wasm/tests/js.rs) |
 | The app does not run it a second time: the program gets the first reply. | Test: [`a_call_whose_reply_the_runner_took_with_it_runs_once`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_daemon_s_call_runs_once_until_its_next_turn`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | A call that only reads is not kept, and reads again. | Test: [`a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number`](../crates/storage/src/command/kept/running/tests/apps.rs) |
-| The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/kept/heard.rs) |
+| The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/outcall/heard.rs) |
 
 ## [HTTPS](https.md)
 
@@ -485,7 +485,7 @@ below are covered so far.
 | `erase` deletes everything in it for good. | Model: [`gone`](../specs/tenants/tenants.qnt) |
 | It counts as stored until the members delete it, and that deletion is free. | Test: [`a_value_that_expired_costs_its_space_nothing_more`](../crates/node/tests/console/tenants.rs) |
 | Anyone may call the apps of a space over HTTP, at a node that has the directory's charter, and need not sign. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs) |
-| An app reads and writes the keys of its own space only. | Test: [`an_app_of_an_area_reaches_no_key_outside_its_own`](../crates/storage/src/command/call/tests/area.rs) |
+| An app reads and writes the keys of its own space only. | Test: [`an_app_of_an_area_reaches_no_key_outside_its_own`](../crates/storage/src/command/kept/running/tests/area.rs) |
 | A signed call that may write runs once, however often the request is sent. | Test: [`a_signed_request_is_to_the_space_by_its_name`](../crates/replication/bft/src/replica/rules/shared/housed.rs) |
 | When a space moves to another shard, its apps move with it. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs) |
 | Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |

@@ -31,13 +31,13 @@ use crate::command::call::{Call, Duty};
 use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Revision, Searchable};
 use crate::command::kept::area::{Installed, guarded};
-use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::modules::Modules;
 use crate::command::kept::receipts::Receipts;
 use crate::command::kept::rewriting::Rewriting;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::kept::shadow::{Shadowing, Trying};
+use crate::command::kept::usage::charge::OBJECTS;
 use crate::command::kept::usage::{Spent, Usage};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
@@ -741,19 +741,9 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(app) = by_app {
             self.procedures.burned(app, burned);
         }
-        let writes = match by_app.zip(done) {
-            Some((app, format)) => {
-                let mark = self.procedures.place(group::setup_of(app.as_str()));
-                writes.put(mark, Mark::new(format).bytes())
-            }
-            None => writes,
-        };
-        let writes = match self.procedures.receipts().zip(call.delivery()) {
-            Some((receipts, delivery)) => match receipts.note(writes, (delivery, &reply)) {
-                Ok(written) => written,
-                Err(abort) => return Ok(Outcome::Aborted(abort)),
-            },
-            None => writes,
+        let writes = match self.noting(writes, by_app.zip(done), (call, &reply)) {
+            Ok(written) => written,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         self.procedures.answered(call, &reply, now);
         // What it asked for is named by its version, which no later call's
@@ -768,6 +758,28 @@ impl<M: Medium> KvStateOn<M> {
             at: Stamp::new(version, self.clock.now()),
             reply,
         })
+    }
+
+    /// `writes` of `call`, which replied `reply`, with what the shard notes
+    /// among its keys: up to which format an app did now what each change does
+    /// once, if it `did`, and that one of an area took its message.
+    fn noting(
+        &self,
+        writes: WriteBatch,
+        did: Option<(&AppName, Format)>,
+        (call, reply): (&Call, &Interpreted),
+    ) -> Result<WriteBatch, Abort> {
+        let writes = match did {
+            Some((app, format)) => {
+                let mark = self.procedures.place(group::setup_of(app.as_str()));
+                writes.put(mark, Mark::new(format).bytes())
+            }
+            None => writes,
+        };
+        match self.procedures.receipts().zip(call.delivery()) {
+            Some((receipts, delivery)) => receipts.note(writes, (delivery, reply)),
+            None => Ok(writes),
+        }
     }
 
     /// What is in the way of `call`, which only read, `ran` so, and `touched`
