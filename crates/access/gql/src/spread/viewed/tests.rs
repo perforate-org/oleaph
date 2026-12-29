@@ -450,12 +450,12 @@ impl Graph for Corner {
 
 /// What `look` comes to in a [`Corner`] where nothing is seen, and how many
 /// vertices each read there was of.
-fn looked(looks: &[&[u16]]) -> (Vec<bool>, Vec<usize>) {
+fn looked(looks: &[&[u32]]) -> (Vec<bool>, Vec<usize>) {
     let visible = Catalog::default().visible(&Allowed::default());
     let corner = Corner::default();
     let known = Known::new(Mark::default(), Layouts::default());
     let viewed = Viewed::part(&visible, &known, &corner);
-    let vertex = |vgp: &u16| GlobalVertexId::new(Vgp::new(*vgp), NodeId::new(0));
+    let vertex = |vgp: &u32| GlobalVertexId::new(Vgp::new(*vgp), NodeId::new(0));
     let looked = looks.iter().map(|partitions| {
         let vertices = partitions.iter().map(vertex).collect();
         viewed.look(vertices).now_or_never().unwrap().is_ok()

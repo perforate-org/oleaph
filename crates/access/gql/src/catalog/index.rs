@@ -19,7 +19,7 @@ pub(crate) mod readable;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader, put_count};
-use oleaph_data::Record;
+use oleaph_data::{Record, partition_beside};
 use oleaph_graph::{GlobalVertexId, Vgp};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -273,9 +273,10 @@ impl Index {
     }
 
     /// Where the entries lie that it has as number `id`, each stretch with a
-    /// partition whose shard holds what it begins with.
-    pub(super) fn stretches(&self, id: IndexId) -> Vec<(Vgp, Stretch)> {
-        entry::stretches(id, self.layout())
+    /// partition whose shard holds what it begins with: those that lie beside
+    /// vertices, for `partitions`.
+    pub(super) fn stretches(&self, id: IndexId, partitions: &[Vgp]) -> Vec<(Vgp, Stretch)> {
+        entry::stretches(id, self.layout(), partitions)
     }
 
     /// Appends `name | carriers u8 | label u16 | by | use u8 | purpose u8 |
@@ -483,8 +484,9 @@ impl Indexes {
 
     /// The index among whose entries all of `stretch` lies.
     pub(crate) fn of(&self, stretch: &Stretch) -> Option<&Index> {
+        let beside = partition_beside(&stretch.start).map(Vgp::new);
         let is_in = |(id, index): &(IndexId, &Index)| {
-            let mut whole = index.stretches(*id).into_iter();
+            let mut whole = index.stretches(*id, beside.as_slice()).into_iter();
             whole.any(|(_, whole)| whole.and(stretch.clone()) == *stretch)
         };
         self.iter().find(is_in).map(|(_, index)| index)

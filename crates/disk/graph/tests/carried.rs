@@ -25,7 +25,7 @@ fn value<V: Value>(value: &V) -> EdgeValue {
 }
 
 /// A vertex in each of `vgps`.
-fn vertices<const N: usize>(vgps: [u16; N]) -> (Partitions, [GlobalVertexId; N]) {
+fn vertices<const N: usize>(vgps: [u32; N]) -> (Partitions, [GlobalVertexId; N]) {
     let mut partitions = Partitions::default();
     let added = vgps.map(|vgp| {
         let vgp = Vgp::new(vgp);
@@ -162,7 +162,7 @@ proptest! {
     #[test]
     fn both_ends_lose_the_same_edge(
         values in proptest::collection::vec(any::<u16>(), 1..12),
-        to in 1_u16..3,
+        to in 1_u32..3,
         removals in 1_usize..13,
     ) {
         let (mut partitions, [a, b]) = vertices([1, to]);
@@ -199,7 +199,7 @@ proptest! {
         values in proptest::collection::vec(0..4_u16, 0..8),
         named in proptest::collection::vec(0..4_u16, 0..4),
         least in 0..4_usize,
-        to in 1_u16..3,
+        to in 1_u32..3,
     ) {
         let (mut partitions, [a, b]) = vertices([1, to]);
         let ends = Ends::new(a, WEIGHT, b);

@@ -566,12 +566,12 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_client::{Depth, Hit, Search};
+    use oleaph_graph::Vgp;
     use oleaph_index::{Embedded, Encoder, Index, Reader};
     use oleaph_infer::{Digest, Embedder, ModelFile, Reranker};
     use oleaph_net::{Searching as _, Unsearched};
     use oleaph_raft::Followed;
     use oleaph_shard::{Epoch, Shard, ShardId, ShardStateOn, SpaceId};
-    use oleaph_storage::group::Slot;
     use oleaph_storage::{
         AnyMedium, Command, End, KvStateOn, Outcome, Span, Version, WriteBatch, group,
     };
@@ -609,7 +609,7 @@ mod tests {
     //# Properties of the graph's nodes and edges are not searched.
     #[test]
     fn what_tells_of_the_graph_is_not_indexed() {
-        let record = group::reserved(Slot::FIRST, b"R\0\0\0\x01");
+        let record = [&group::beside(Vgp::FIRST)[..], b"R\0\0\0\x01"].concat();
         // A person's name and city, as their vertex's record has them: text.
         let aki = "\x02\0\x01\0\x02\0\x03\0\x08\0AkiKyoto";
         let keys = [b"a".to_vec(), record, group::catalog(), group::grants()];

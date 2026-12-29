@@ -229,10 +229,10 @@ impl Change {
     /// Appends the change to `out`.
     ///
     /// ```text
-    /// AddNode:    1 | vgp u16 | count u32 | label u16 * count
+    /// AddNode:    1 | vgp u32 | count u32 | label u16 * count
     /// AddEdge:    2 | from u64 | label u16 | to u64
     /// RemoveEdge: 3 | from u64 | label u16 | to u64
-    /// PlaceNode:  4 | otherwise u16 | near u16 | (vgp u16 | neighbors u32) * near
+    /// PlaceNode:  4 | otherwise u32 | near u32 | (vgp u32 | neighbors u32) * near
     ///               | count u32 | label u16 * count
     /// SetProperty:     5 | vertex u64 | property u16 | value
     /// RemoveProperty:  6 | vertex u64 | property u16 | type
@@ -254,7 +254,7 @@ impl Change {
             Self::AddNode { vgp, labels } => {
                 let count = count(labels)?;
                 out.push(ADD_NODE);
-                out.extend_from_slice(&vgp.get().to_le_bytes());
+                vgp.encode(out);
                 put_labels(out, count, labels);
             }
             Self::PlaceNode { place, labels } => {
@@ -322,7 +322,7 @@ impl Change {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             ADD_NODE => {
-                let vgp = Vgp::new(reader.read::<u16>()?);
+                let vgp = Vgp::decode(reader)?;
                 let labels = labels(reader)?;
                 Ok(Self::AddNode { vgp, labels })
             }
@@ -417,7 +417,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn vertices() -> impl Strategy<Value = GlobalVertexId> {
-        (any::<u16>(), any::<u32>())
+        (0..Vgp::COUNT, any::<u32>())
             .prop_map(|(vgp, node)| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node)))
     }
 
@@ -428,15 +428,15 @@ mod tests {
 
     fn changes() -> impl Strategy<Value = Change> {
         prop_oneof![
-            (any::<u16>(), proptest::collection::vec(any::<u16>(), 0..8)).prop_map(
+            (0..Vgp::COUNT, proptest::collection::vec(any::<u16>(), 0..8)).prop_map(
                 |(vgp, labels)| Change::AddNode {
                     vgp: Vgp::new(vgp),
                     labels: labels.into_iter().map(NodeLabel::new).collect(),
                 }
             ),
             (
-                proptest::collection::vec(0_u16..4, 0..8),
-                any::<u16>(),
+                proptest::collection::vec(0_u32..4, 0..8),
+                0..Vgp::COUNT,
                 proptest::collection::vec(any::<u16>(), 0..8)
             )
                 .prop_map(|(near, otherwise, labels)| Change::PlaceNode {

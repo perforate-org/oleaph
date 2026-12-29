@@ -203,7 +203,7 @@ impl System {
             let Carriers::Nodes(label) = index.carriers() else {
                 continue;
             };
-            for (_, stretch) in names.stretches(id) {
+            for (_, stretch) in names.stretches(id, &[]) {
                 let _none = shelves.insert(stretch.start, label);
             }
         }

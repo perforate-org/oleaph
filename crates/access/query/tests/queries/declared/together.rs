@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_client::Error::Contended;
+use oleaph_client::Snapshot;
 use oleaph_query::{Broken, Catalogs, Queries, Text, Transaction, Unanswered, Value};
 use oleaph_sim::Cluster;
 
@@ -288,6 +289,9 @@ fn who_changes_tables_after_a_name_was_learned_begins_anew() {
     over(364, async |cluster| {
         let queries = Queries::new(cluster);
         let mut within = Within::new(&queries);
+        // What a shard was read as of comes before all that it commits then:
+        // the name is learned after the transaction began.
+        let _none = Snapshot::now(cluster, HERE).partitions().await.unwrap();
         within.does(&["INSERT INTO a (x) VALUES (1)"]).await;
         let late = within.ask("CREATE TABLE b (y TEXT)").await;
         let is_contended = matches!(late, Err(Unanswered::Broken(Broken::Unread(Contended))));

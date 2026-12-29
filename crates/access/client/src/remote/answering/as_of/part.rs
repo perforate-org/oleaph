@@ -215,7 +215,7 @@ mod tests {
     use oleaph_gql::{Apart, Graph as _, Page, Stretch};
     use oleaph_graph::Vgp;
     use oleaph_shard::{Epoch, Shard, ShardId, ShardState, SpaceId, Split};
-    use oleaph_storage::group::Slot;
+    use oleaph_storage::group::beside;
     use oleaph_storage::{Command, Deadline, KvState, Order, Sure as _, Version, WriteBatch};
 
     use super::Part;
@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn a_part_has_the_partitions_that_its_shard_holds() {
         let whole = Shard::whole(SpaceId::DEFAULT, ShardId::new(5));
-        let at = Slot::new(7).unwrap().start();
+        let at = beside(Vgp::new(7));
         let split = Split::new(at, ShardId::new(6), Epoch::ZERO);
         let halves = whole.split(&split).unwrap();
         let state = ShardState::new(halves.left().clone(), KvState::default());

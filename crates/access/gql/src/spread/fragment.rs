@@ -11,7 +11,7 @@
 //! first of the others, which wants them all.
 //!
 //! ```text
-//! fragment = question place count u32 (u16(vgp) placed)*
+//! fragment = question place count u32 (u32(vgp) placed)*
 //! placed   = as [`carried`](super::carried)
 //! question = as [`question`](super::question)
 //! ```
@@ -609,7 +609,7 @@ impl Fragment {
         self.list.encode(&mut out)?;
         put_count(&mut out, self.rows.len())?;
         for (vgp, placed) in &self.rows {
-            out.extend_from_slice(&vgp.get().to_le_bytes());
+            vgp.encode(&mut out);
             placed.encode(&mut out)?;
         }
         Ok(out)
@@ -625,7 +625,7 @@ impl Fragment {
         let question = Question::read(&mut reader)?;
         let list = Place::decode(&mut reader)?;
         let rows = (0..reader.read::<u32>()?)
-            .map(|_| Ok((Vgp::new(reader.read()?), Placed::decode(&mut reader)?)))
+            .map(|_| Ok((Vgp::decode(&mut reader)?, Placed::decode(&mut reader)?)))
             .collect::<Result<_, DecodeError>>()?;
         reader.finish()?;
         Ok(Self {

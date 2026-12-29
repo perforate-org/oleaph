@@ -17,7 +17,6 @@ use oleaph_gql::{
 use oleaph_graph::{Ends, GlobalVertexId, Roster, Vgp};
 use oleaph_shard::SpaceId;
 use oleaph_storage::WriteBatch;
-use oleaph_storage::group::Slot;
 
 use super::{Greatest, Pass, Site};
 use crate::catalogs::{Catalogs, Error};
@@ -85,7 +84,8 @@ impl<S: Shards> Site for Live<'_, S> {
     }
 
     async fn mark(&mut self, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
-        self.mark_all(catalog).await
+        let _marked = self.mark_all(catalog).await?;
+        Ok(())
     }
 
     async fn tell(&mut self, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
@@ -185,8 +185,8 @@ impl<S: Shards> Site for Live<'_, S> {
                 }
                 catalog => catalog?,
             };
-            stretches = catalog.stretches(id);
-            self.mark_all(&catalog).await?;
+            let marked = self.mark_all(&catalog).await?;
+            stretches = catalog.stretches(id, &marked);
         }
         self.clear(&stretches).await?;
         let forget = |catalog: &Catalog| match catalog.forget(id) {
@@ -213,12 +213,27 @@ impl<'shards, S: Shards> Live<'shards, S> {
         Self { shards, space }
     }
 
-    /// Marks every partition, so that nobody changes a vertex any more who
-    /// does not know of `catalog`.
-    async fn mark_all(&self, catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
-        let partitions: Vec<_> = every_partition().collect();
-        let work = partitions.chunks(EACH).map(Work::Mark);
-        self.carry_out(&work.collect::<Vec<_>>(), catalog).await
+    /// Marks every partition that has something, so that nobody changes a
+    /// vertex any more who does not know of `catalog`: which they are. The
+    /// first change to another is made only by the newest catalog.
+    async fn mark_all(&self, catalog: &Arc<Catalog>) -> Result<Vec<Vgp>, Unanswered> {
+        let mut partitions = self.partitions().await?;
+        partitions.push(Mark::READ);
+        self.carry_out(&Work::each(&partitions, Work::Mark), catalog)
+            .await?;
+        Ok(partitions)
+    }
+
+    /// The partitions of the graph that have something.
+    async fn partitions(&self) -> Result<Vec<Vgp>, Unanswered> {
+        let mut tries = Tries::default();
+        loop {
+            let graph = Snapshot::now(self.shards, self.space);
+            match graph.partitions().await {
+                Ok(partitions) => return Ok(partitions),
+                Err(error) => tries.again(self.shards, error.into()).await?,
+            }
+        }
     }
 
     /// Removes every entry in `stretches`, which are of an index to which none
@@ -436,11 +451,6 @@ fn unmade(broken: Broken) -> Result<Unmade, Unanswered> {
     } else {
         Err(broken.into())
     }
-}
-
-/// Every partition of a graph.
-pub(super) fn every_partition() -> impl Iterator<Item = Vgp> {
-    (Slot::FIRST.get()..=Slot::LAST.get()).map(Vgp::new)
 }
 
 /// What lists the vertices that `rows` are, or may leave.

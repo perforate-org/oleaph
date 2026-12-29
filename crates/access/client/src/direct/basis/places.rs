@@ -6,7 +6,6 @@ use lara_graph::NodeId;
 use oleaph_gql::{Newcomers, Numbers};
 use oleaph_graph::{Failure, Finding, Found, GlobalVertexId, Refusal, Vgp};
 use oleaph_shard::SpaceId;
-use oleaph_storage::group::Slot;
 use oleaph_storage::{Abort, Settling};
 
 use super::placing::place;
@@ -65,7 +64,7 @@ impl Placed {
         &self,
         newcomers: &Newcomers,
         (shards, space): (&impl Shards, SpaceId),
-        (drawn, settling): (Slot, Settling),
+        (drawn, settling): (Vgp, Settling),
     ) -> Result<Result<Self, BTreeSet<Vgp>>, Error> {
         let Self {
             mut rooms,
@@ -171,7 +170,7 @@ mod tests {
     #[test]
     fn a_partition_leaves_out_no_number_but_the_last() {
         let vertex = |vgp, number| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(number));
-        let new = [0, 1, 2].map(|nth| vertex(u16::MAX, nth));
+        let new = [0, 1, 2].map(|nth| vertex(Vgp::NOWHERE.get(), nth));
         let ids = [vertex(3, 7), vertex(3, 8), vertex(4, 0)];
         let placed = Placed {
             numbers: new.into_iter().zip(ids).collect(),

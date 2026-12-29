@@ -3772,6 +3772,7 @@ dependencies = [
  "oleaph-fetch",
  "oleaph-filecoin",
  "oleaph-follow",
+ "oleaph-graph",
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",

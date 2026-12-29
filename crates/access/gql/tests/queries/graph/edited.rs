@@ -179,7 +179,7 @@ fn retold(held: &Held, changes: &Changes) -> Changes {
 /// added were taken away again, and the edges they add and take away in
 /// order: one that gets its first properties is taken away before others.
 fn in_turn(changes: &Changes) -> Changes {
-    let first = GlobalVertexId::new(Vgp::new(u16::MAX), NodeId::new(0));
+    let first = GlobalVertexId::new(Vgp::NOWHERE, NodeId::new(0));
     let numbers = (0..).map(|nth| GlobalVertexId::new(first.vgp(), NodeId::new(nth)));
     let vertices = changes.added.iter().map(|added| added.vertex);
     let numbers: Placed = vertices.zip(numbers).collect();
@@ -259,7 +259,7 @@ pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed, Result<(
     let doubted = indexed.doubted().into_iter();
     let doubted = doubted.map(|key| (key.clone(), after.entries.get(&key).cloned()));
     let marks: Vec<_> = PARTITIONS.map(|vgp| Mark::key(Vgp::new(vgp))).into();
-    let writes = indexed.writes(&doubted.collect());
+    let writes = indexed.writes(&doubted.collect(), Some(changes.mark));
     let kept = writes.as_ref().map(|_| ()).map_err(Clone::clone);
     for (key, value) in writes.unwrap_or_default() {
         let _before = match value {
@@ -283,7 +283,7 @@ pub(super) fn changed(held: &Held, changes: &Changes) -> (Held, Placed, Result<(
 /// Adds a node with `labels` to the partition `vgp`.
 fn add(
     partitions: &mut Partitions<SharedMemory>,
-    vgp: u16,
+    vgp: u32,
     labels: Vec<NodeLabel>,
 ) -> GlobalVertexId {
     let vgp = Vgp::new(vgp);

@@ -13,7 +13,7 @@ const FULL: u32 = 32 << 20;
 
 /// The bits by which the number of a partition close to another differs
 /// from it: 64 of them stay together when a shard splits, nearly always.
-const CLOSE: u16 = 0x3f;
+const CLOSE: u32 = 0x3f;
 
 /// The bytes under which a partition takes any vertex, before a finer choice
 /// of partition is made: a dozen times what one takes with a vertex or two,
@@ -22,14 +22,21 @@ const ROOMY: u64 = 1 << 20;
 
 /// The low bits of a drawn partition's number that are left out at first,
 /// then fewer: one partition takes the vertices that go anywhere, then, once
-/// those open are [`ROOMY`], 4, 16, 64, 256, 1,024, 4,096 and all, evenly
-/// apart so that a shard splits between them.
+/// those open are [`ROOMY`], 4, 16, 64, 256, 1,024 and 4,096, evenly apart so
+/// that a shard splits between them, and [`FINEST`] in the end.
 ///
 /// An edge between two partitions is kept in both, with a node in each that
 /// stands for the vertex in the other: a graph of a million edges between
 /// 100,000 vertices takes 14 MiB in one partition, 37 in 4 and 129 in 64, and
 /// four times as long to add as in one.
-const COARSE: [u16; 7] = [0x3fff, 0x0fff, 0x03ff, 0xff, 0x3f, 0x0f, 0x03];
+const COARSE: [u32; 7] = [
+    0x1f_ffff, 0x07_ffff, 0x01_ffff, 0x7fff, 0x1fff, 0x07ff, 0x01ff,
+];
+
+/// The low bits that are left out in the end: 16,384 partitions take the
+/// vertices that go anywhere, and the numbers between theirs are for what
+/// goes close to one of them.
+const FINEST: u32 = 0x7f;
 
 /// How many neighbors in it a full partition would weigh as much as: one
 /// that fills up is worth less, so a community larger than a partition
@@ -57,7 +64,7 @@ pub enum Opening {
 
 impl Opening {
     /// The bits left out at first of the partition's number, then fewer.
-    fn coarse(self) -> &'static [u16] {
+    fn coarse(self) -> &'static [u32] {
         match self {
             Self::One => &COARSE,
             Self::Many => COARSE.get(3..).unwrap_or_default(),
@@ -118,7 +125,7 @@ impl Place {
         let first = coarse.first().map(|low| Vgp::new(drawn.get() & !low));
         let finer = coarse.iter().skip(1).map(|low| opened(drawn, *low));
         Self {
-            otherwise: Some(opened(drawn, 0)).filter(held).unwrap_or(drawn),
+            otherwise: Some(opened(drawn, FINEST)).filter(held).unwrap_or(drawn),
             coarser: first.into_iter().chain(finer).filter(held).collect(),
             near: BTreeMap::new(),
         }
@@ -138,7 +145,11 @@ impl Place {
         let Self { near, .. } = Self::near(partitions, drawn);
         let (&busiest, _) = near.iter().max_by_key(|(_, count)| **count)?;
         let close = Vgp::new(busiest.get() ^ (drawn.get() & CLOSE));
-        let otherwise = if holds(close) { close } else { busiest };
+        let otherwise = if close.is_one() && holds(close) {
+            close
+        } else {
+            busiest
+        };
         Some(Self {
             otherwise,
             coarser: Vec::new(),
@@ -201,35 +212,34 @@ impl Place {
         Ok(self.otherwise)
     }
 
-    /// Appends `otherwise u16 | count u8 | (vgp u16) * count`, the coarser
-    /// in their order, then `count u16 | (vgp u16 |
+    /// Appends `otherwise u32 | count u8 | (vgp u32) * count`, the coarser
+    /// in their order, then `count u32 | (vgp u32 |
     /// neighbors u32) * count`, the partitions ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.otherwise.get().to_le_bytes());
+        self.otherwise.encode(out);
         let coarser = u8::try_from(self.coarser.len()).unwrap_or(u8::MAX);
         out.push(coarser);
         for vgp in self.coarser.iter().take(usize::from(coarser)) {
-            out.extend_from_slice(&vgp.get().to_le_bytes());
+            vgp.encode(out);
         }
-        // One more than a `u16` counts would name every partition; the last
-        // is left out then.
-        let count = u16::try_from(self.near.len()).unwrap_or(u16::MAX);
+        // There are fewer partitions than a u32 counts.
+        let count = u32::try_from(self.near.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&count.to_le_bytes());
-        for (vgp, neighbors) in self.near.iter().take(usize::from(count)) {
-            out.extend_from_slice(&vgp.get().to_le_bytes());
+        for (vgp, neighbors) in &self.near {
+            vgp.encode(out);
             out.extend_from_slice(&neighbors.to_le_bytes());
         }
     }
 
     /// Takes one, as [`Place::encode`] wrote it, off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let otherwise = Vgp::new(reader.read::<u16>()?);
+        let otherwise = Vgp::decode(reader)?;
         let coarser = (0..reader.read::<u8>()?)
-            .map(|_| Ok(Vgp::new(reader.read::<u16>()?)))
+            .map(|_| Vgp::decode(reader))
             .collect::<Result<Vec<_>, DecodeError>>()?;
         let mut near = BTreeMap::new();
-        for _ in 0..reader.read::<u16>()? {
-            let vgp = Vgp::new(reader.read::<u16>()?);
+        for _ in 0..reader.read::<u32>()? {
+            let vgp = Vgp::decode(reader)?;
             let neighbors = reader.read::<u32>()?;
             let after = near.last_key_value().is_none_or(|(last, _)| *last < vgp);
             if !after || neighbors == 0 {
@@ -248,7 +258,7 @@ impl Place {
 /// The partition of `drawn` among those that leaving out its bits `low` opens
 /// beside the ones that leaving out two bits more did: were it one of those,
 /// which are full already, `low` says which of the three after it.
-const fn opened(drawn: Vgp, low: u16) -> Vgp {
+const fn opened(drawn: Vgp, low: u32) -> Vgp {
     let step = low.wrapping_add(1);
     let own = drawn.get() & !low;
     if own & step.wrapping_mul(3) != 0 {
@@ -268,13 +278,13 @@ mod tests {
 
     /// Where a vertex goes with a neighbor in each of `near`, or else to
     /// partition 9, when the partitions take `bytes` and others nothing.
-    fn chosen(near: &[u16], bytes: &[(u16, u64)]) -> u16 {
+    fn chosen(near: &[u32], bytes: &[(u32, u64)]) -> u32 {
         let place = Place::near(near.iter().copied().map(Vgp::new), Vgp::new(9));
-        let bytes: BTreeMap<u16, u64> = bytes.iter().copied().collect();
+        let bytes: BTreeMap<u32, u64> = bytes.iter().copied().collect();
         choose(&place, |vgp| bytes.get(&vgp.get()).copied().unwrap_or(0))
     }
 
-    fn choose(place: &Place, bytes: impl Fn(Vgp) -> u64) -> u16 {
+    fn choose(place: &Place, bytes: impl Fn(Vgp) -> u64) -> u32 {
         let Ok(vgp) = place.choose(|vgp| Ok::<_, Infallible>(bytes(vgp)));
         vgp.get()
     }
@@ -320,7 +330,7 @@ mod tests {
 
     #[test]
     fn a_community_that_outgrows_its_partition_goes_close_by() {
-        let among = |near: &[u16], drawn: u16, holds: fn(u16) -> bool| {
+        let among = |near: &[u32], drawn: u32, holds: fn(u32) -> bool| {
             let near = near.iter().copied().map(Vgp::new);
             let place = Place::among(near, Vgp::new(drawn), |vgp| holds(vgp.get()))?;
             let full = |vgp: Vgp| if vgp.get() < 200 { FULL_BYTES } else { 0 };
@@ -341,13 +351,13 @@ mod tests {
         let near = near.map(Vgp::new);
         let place = Place::among(near, Vgp::new(0x0ff0), |_| true).unwrap();
         assert_eq!(choose(&place.around(), |_| 0), 0x96 ^ 0x30, "with room");
-        let anywhere = Place::anywhere(Vgp::new(0x2fff), Opening::Many, |_| true);
+        let anywhere = Place::anywhere(Vgp::new(0x2fff << 7), Opening::Many, |_| true);
         assert_eq!(anywhere.clone().around(), anywhere, "it has none");
     }
 
     #[test]
     fn it_names_each_partition_it_may_choose_once() {
-        let vgps = |near: &[u16]| -> Vec<u16> {
+        let vgps = |near: &[u32]| -> Vec<u32> {
             Place::near(near.iter().copied().map(Vgp::new), Vgp::new(9))
                 .vgps()
                 .map(Vgp::get)
@@ -361,7 +371,7 @@ mod tests {
 
     /// Where a vertex goes when `drawn` is, once the partitions of the first
     /// `full` it would go to are.
-    fn after(place: &Place, full: usize) -> u16 {
+    fn after(place: &Place, full: usize) -> u32 {
         let taken: Vec<_> = place.coarser.iter().take(full).collect();
         choose(place, |vgp| {
             if taken.contains(&&vgp) {
@@ -374,29 +384,39 @@ mod tests {
 
     #[test]
     fn a_vertex_that_goes_anywhere_opens_few_partitions_at_first() {
-        let drawn = Vgp::new(0x2fff);
+        let drawn = Vgp::new(0x2fff << 7);
         let opened = |opening| {
             let place = Place::anywhere(drawn, opening, |_| true);
             (0..=place.coarser.len())
                 .map(|full| after(&place, full))
                 .collect::<Vec<_>>()
         };
-        let from_64 = [0x2f00, 0x2fc0, 0x2ff0, 0x2ffc, 0x2fff];
+        let from_64 = [0x2f00, 0x2fc0, 0x2ff0, 0x2ffc, 0x2fff].map(|at| at << 7);
         assert_eq!(opened(Opening::Many), from_64, "64 at first, then all");
-        let from_one = [&[0, 0x2000, 0x2c00][..], &from_64].concat();
+        let from_one = [&[0, 0x2000 << 7, 0x2c00 << 7][..], &from_64].concat();
         assert_eq!(opened(Opening::One), from_one, "one at first");
 
         let place = Place::anywhere(drawn, Opening::Many, |_| true);
-        assert_eq!(choose(&place, |_| ROOMY), 0x2fff, "whatever that one holds");
+        assert_eq!(
+            choose(&place, |_| ROOMY),
+            0x2fff << 7,
+            "whatever that one holds"
+        );
         assert_eq!(
             place.vgps().map(Vgp::get).collect::<Vec<_>>(),
             from_64,
             "those it may choose"
         );
-        let held = Place::anywhere(drawn, Opening::One, |vgp| vgp.get() > 0x2fd0);
-        assert_eq!(choose(&held, |_| 0), 0x2ff0, "the coarsest the shard holds");
-        let alone = Place::anywhere(Vgp::new(0x2f00), Opening::Many, |vgp| vgp.get() == 0x2f00);
-        assert_eq!(choose(&alone, |_| ROOMY), 0x2f00, "it holds no other");
+        let held = Place::anywhere(drawn, Opening::One, |vgp| vgp.get() > 0x2fd0 << 7);
+        assert_eq!(
+            choose(&held, |_| 0),
+            0x2ff0 << 7,
+            "the coarsest the shard holds"
+        );
+        let alone = Place::anywhere(Vgp::new(0x2f00 << 7), Opening::Many, |vgp| {
+            vgp.get() == 0x2f00 << 7
+        });
+        assert_eq!(choose(&alone, |_| ROOMY), 0x2f00 << 7, "it holds no other");
     }
 
     /// The four times as many partitions that are opened next are three new
@@ -406,8 +426,8 @@ mod tests {
         let most = [1, 4, 16, 64, 256, 1024, 4096, 16384];
         let mut opened = BTreeSet::new();
         for (full, all) in most.into_iter().enumerate() {
-            let mut took = BTreeMap::<u16, u32>::new();
-            for drawn in 0..Vgp::COUNT {
+            let mut took = BTreeMap::<u32, u32>::new();
+            for drawn in (0..Vgp::COUNT).step_by(1 << 7) {
                 let place = Place::anywhere(Vgp::new(drawn), Opening::One, |_| true);
                 let count = took.entry(after(&place, full)).or_default();
                 *count += 1;
@@ -428,7 +448,7 @@ mod tests {
         let near = Place::near([3, 5, 5].map(Vgp::new), Vgp::new(9));
         for place in [
             near,
-            Place::anywhere(Vgp::new(0x2fff), Opening::One, |_| true),
+            Place::anywhere(Vgp::new(0x2fff << 7), Opening::One, |_| true),
         ] {
             let mut out = Vec::new();
             place.encode(&mut out);
@@ -438,9 +458,9 @@ mod tests {
 
     #[test]
     fn malformed_places_are_refused() {
-        let encoded = |near: &[(u16, u32)]| {
-            let mut out = vec![9, 0, 0];
-            out.extend_from_slice(&u16::try_from(near.len()).unwrap().to_le_bytes());
+        let encoded = |near: &[(u32, u32)]| {
+            let mut out = vec![9, 0, 0, 0, 0];
+            out.extend_from_slice(&u32::try_from(near.len()).unwrap().to_le_bytes());
             for (vgp, neighbors) in near {
                 out.extend_from_slice(&vgp.to_le_bytes());
                 out.extend_from_slice(&neighbors.to_le_bytes());

@@ -141,8 +141,8 @@ interface formats {
 /// outcall's answer started writes nothing once it reaches for a node of
 /// another shard.
 interface graph {
-  /// A node: two zero bytes, its partition as a `u16` and its number there
-  /// as a `u32`, from the highest: the key a client's map keeps it under,
+  /// A node: its partition, below 2^21, as a `u32` and its number there as a
+  /// `u32`, from the highest: the key a client's map keeps it under,
   /// read as a big-endian integer.
   type node = u64;
 
@@ -307,7 +307,7 @@ interface engine {
   /// `Page` of `oleaph-gql`.
   record page {
     /// The partition.
-    partition: u16,
+    partition: u32,
     /// The first key, among those of the partition's indexes.
     start: list<u8>,
     /// The first key after them.
