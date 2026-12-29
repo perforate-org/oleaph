@@ -120,6 +120,27 @@ struct Cluster {
     proposed: u64,
     /// Whether its random steps include handovers.
     handovers: Handovers,
+    memory: Memory,
+}
+
+/// What a cluster's replicas keep in memory of the entries they applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Memory {
+    /// All since their snapshots.
+    Whole,
+    /// No more than they must ([`Core::shed`]).
+    Lean,
+}
+
+impl Memory {
+    /// One for each half of the seeds.
+    const fn of(seed: u64) -> Self {
+        if seed.is_multiple_of(2) {
+            Self::Lean
+        } else {
+            Self::Whole
+        }
+    }
 }
 
 /// Whether a cluster's random steps include handovers: runs without them
@@ -143,6 +164,7 @@ impl Cluster {
             committed: BTreeMap::new(),
             proposed: 0,
             handovers: Handovers::Off,
+            memory: Memory::Whole,
         };
         // n1 founds the shard, on its disk before it goes on (a founder
         // that crashes before founds nothing); the others take it from the
@@ -209,6 +231,10 @@ impl Cluster {
             // lets it.
             let settled = self.replicas.get_mut(&id).unwrap().core.settle();
             self.carry(id, settled);
+        }
+        if self.memory == Memory::Lean {
+            let replica = self.replicas.get_mut(&id).unwrap();
+            replica.core.shed(replica.applied);
         }
         self.check_leaders();
         self.check_return(id);
@@ -566,6 +592,7 @@ fn run(voters: u64, seed: u64, crashes: Crashes) {
 fn run_handing(voters: u64, seed: u64, (crashes, handovers): (Crashes, Handovers)) {
     let mut cluster = Cluster::new(voters, seed);
     cluster.handovers = handovers;
+    cluster.memory = Memory::of(seed);
     let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..3000 {
         cluster.step(&mut draws, crashes);
@@ -1448,6 +1475,59 @@ fn a_follower_that_lacks_what_the_leader_compacted_takes_its_snapshot() {
         }
     };
     assert_eq!(progress.matched, Index::new(3), "the leader learns it");
+}
+
+/// The first entry each replica has in memory, once each let go of what
+/// it applied, which is what it committed.
+fn first_kept(cluster: &mut Cluster) -> [u64; 3] {
+    [1, 2, 3].map(|id| {
+        let core = &mut cluster.replicas.get_mut(&node(id)).unwrap().core;
+        core.shed(core.commit());
+        core.base().last().index().get().saturating_add(1)
+    })
+}
+
+#[test]
+fn replicas_let_go_of_what_every_disk_holds() {
+    let mut cluster = committed_without_n3();
+    assert_eq!(first_kept(&mut cluster), [1; 3], "n3's disk holds nothing");
+    let heartbeat = |seen: &mut Cluster| {
+        let deadline = seen.replicas[&node(1)].core.deadline;
+        seen.handle(node(1), Event::Tick(deadline));
+        for _ in 0..4 {
+            deliver(seen);
+        }
+    };
+    heartbeat(&mut cluster);
+    assert_eq!(first_kept(&mut cluster), [1; 3], "nor what it only took");
+    cluster.sync(node(3));
+    deliver(&mut cluster);
+    assert_eq!(first_kept(&mut cluster), [4, 1, 1], "n1 heard from n3");
+    heartbeat(&mut cluster);
+    assert_eq!(first_kept(&mut cluster), [4; 3], "and told the others");
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    assert_eq!(core.snapshotted(), Index::ZERO, "its disk keeps them");
+    assert_eq!(core.compactable(Index::new(3)), Ok(()), "until a snapshot");
+}
+
+#[test]
+fn a_replica_keeps_what_its_machine_did_not_apply() {
+    let mut cluster = committed_at_1000();
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    core.shed(Index::new(1));
+    assert_eq!(core.entry(Index::new(1)), None);
+    assert!(core.entry(Index::new(2)).is_some());
+    core.shed(Index::new(9));
+    assert_eq!(core.entry(Index::new(2)), None, "all it committed");
+}
+
+#[test]
+fn a_replica_that_keeps_its_log_loose_lets_go_of_nothing() {
+    let mut cluster = committed_at_1000();
+    cluster.keep(node(1), Keeping::Loose);
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    core.shed(Index::new(2));
+    assert!(core.entry(Index::new(1)).is_some());
 }
 
 #[test]
