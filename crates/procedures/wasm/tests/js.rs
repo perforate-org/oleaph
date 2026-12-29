@@ -446,6 +446,36 @@ fn a_set_and_a_cell_are_apart_for_each_key() {
     assert_eq!(ask(7, Method::Delete, bob), said("[false]"));
 }
 
+//= docs/app-data.md#volume
+//# read and written at any byte
+#[test]
+fn a_volume_is_read_and_written_at_any_byte() {
+    let mut state = installed();
+    let mut post =
+        |version, path, body| visit(&mut state, (version, 1_000), (Method::Post, path, body));
+    let wrote = post(2, "/volume/4093/4095", "abcdef");
+    assert_eq!(wrote, (200, "cdef\0\0".to_owned()));
+    assert_eq!(post(3, "/volume/0/4094", "xy"), (200, "bc".to_owned()));
+    let (_, said) = post(4, "/volume/8190/0", "xyz");
+    assert!(said.starts_with("RangeError: 3 bytes from 8190"), "{said}");
+}
+
+#[test]
+fn a_journal_and_a_queue_go_on_from_call_to_call() {
+    let mut state = installed();
+    let mut post =
+        |version, path, body| visit(&mut state, (version, 1_000), (Method::Post, path, body));
+    let said = |said: &str| (200, said.to_owned());
+    assert_eq!(
+        post(2, "/records/1", r#"["a","b","c"]"#),
+        said(r#"[0,[[0,"a"],[1,"b"],[2,"c"]],["a"],2]"#)
+    );
+    assert_eq!(
+        post(3, "/records/9", r#"["d","e"]"#),
+        said(r#"[3,[[1,"b"],[2,"c"],[3,"d"],[4,"e"]],["b","c","d","e"],0]"#)
+    );
+}
+
 //= docs/app-data.md#values-that-expire
 //# After that time the key holds nothing
 #[test]
