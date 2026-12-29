@@ -96,13 +96,24 @@ const link = (wish) =>
   wish.repository === "https://github.com/octocat/mailer"
     ? { state: "linked", linked }
     : { state: "refused", why: `${wish.repository}: the service knows no such repository` };
+const read = {
+  app: { name: "oleaph-1f3a9c20", picking: "https://github.com/apps/oleaph-1f3a9c20/installations/new" },
+  repositories: ["mailer", "storefront", "notes", "docs", "website", "design-tokens"].map((name, at) => ({
+    url: `https://github.com/octocat/${name}`, visibility: at % 2 === 0 ? "private" : "public",
+  })),
+};
 export function createHost() {
   let out = false;
+  let github = read;
   return {
     call(name, data) {
       if (name === "leave") { out = true; return null; }
       if (name === "history") return track;
       if (name === "apps") return data === "1" ? apps : null;
+      if (name === "github") return { state: "told", ...github };
+      if (name === "connect") return `${data}: no such organization`;
+      if (name === "pick") return null;
+      if (name === "disconnect") { github = { app: null, repositories: [] }; return { state: "told", ...github }; }
       if (name === "link") return link(data);
       if (out) return { state: "out", why: "" };
       return { state: "in", operator: "abcde-fghij-klmno", overview };
