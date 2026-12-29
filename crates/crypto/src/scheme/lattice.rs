@@ -43,7 +43,7 @@ use crate::Algorithm;
 use crate::derived::Derived;
 use crate::scheme::attempt::{Attempt, Maker};
 
-use self::recent::Recent;
+use self::recent::{Name, Recent};
 
 mod recent;
 
@@ -287,21 +287,30 @@ impl<P: Swift> LatticePublic<P> {
     /// The key with its matrix, as [`Recent`] keeps it.
     fn expanded(&self) -> Option<Arc<P::Expanded>> {
         let recent = P::recent();
-        let name = *blake3::hash(&self.encoded).as_bytes();
         // A thread that panicked holding the keys left them usable: at
         // worst it lost some.
         let known = recent
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&name);
+            .get(&self.encoded);
         known.or_else(|| {
             let key = Arc::new(P::expand(&self.encoded)?);
             let _gone = recent
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .keep(name, Arc::clone(&key));
+                .keep(&self.encoded, Arc::clone(&key));
             Some(key)
         })
+    }
+
+    /// What names the key among all others: the hash of its encoding, which
+    /// [`Recent`] has for those lately used.
+    pub(crate) fn name(&self) -> Name {
+        P::recent()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .name(&self.encoded)
+            .unwrap_or_else(|| recent::name(&self.encoded))
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
@@ -341,11 +350,12 @@ struct Checked {
 }
 
 impl Checked {
-    /// What names `signature` by `key`, of `algorithm`, over `message`:
-    /// each length-prefixed, so that no two triples run together alike.
+    /// What names `signature` by the key of `algorithm` called `key`, over
+    /// `message`: each length-prefixed, so that no two triples run together
+    /// alike.
     fn digest(algorithm: Algorithm, key: &[u8], message: &[u8], signature: &[u8]) -> [u8; 32] {
-        // BLAKE3: the key and the signature are kilobytes, and the
-        // digest is taken for every signature checked, remembered or not.
+        // BLAKE3: a signature is kilobytes, and the digest is taken for
+        // every one checked, remembered or not.
         let [of_key, of_message, of_signature] = [key, message, signature]
             .map(|part| u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
         CHECKED_KEY.hash([
@@ -374,8 +384,9 @@ impl Checked {
     }
 }
 
-/// Whether `signature` is `key`'s over `message`, as `check` says, or
-/// as it said lately: a signature that checked out is not checked again,
+/// Whether `signature` over `message` is good by the key of `algorithm`
+/// called `key`, as no other is, as `check` says, or as it said lately: a
+/// signature that checked out is not checked again,
 /// so that whoever checks one first, off a hold that others wait for,
 /// spares the holder. Only a good signature is kept, so a forgery is
 /// checked each time it comes.
@@ -553,6 +564,17 @@ impl HybridPublic {
         let (lattice, classic) = bytes.split_at_checked(Algorithm::MlDsa65.public_len())?;
         let classic = ed25519_dalek::VerifyingKey::from_bytes(classic.try_into().ok()?).ok()?;
         Some(Self::new(LatticePublic::from_bytes(lattice)?, classic))
+    }
+
+    /// What names the key among all others: the name of its ML-DSA half,
+    /// then the other.
+    #[verifier::external]
+    pub(crate) fn name(&self) -> [u8; 64] {
+        let mut name = [0; 64];
+        let lattice = self.lattice.name();
+        let halves = lattice.iter().chain(self.classic.as_bytes());
+        name.iter_mut().zip(halves).for_each(|(to, from)| *to = *from);
+        name
     }
 
     #[verifier::external]
