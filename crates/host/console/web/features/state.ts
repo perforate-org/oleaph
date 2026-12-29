@@ -1,7 +1,7 @@
 // What the console knows and shows. One place, so that every view reads the same.
 import { computed, host, signal, UrlScheme } from "nsh";
 
-import type { Answer, Apps, Linking, Overview, Track, Wish } from "./api";
+import type { Answer, Apps, Linking, Overview, Sources, Track, Wish } from "./api";
 import { type Space, spacesOf } from "./spaces";
 
 /** How long the console waits before it asks the node again. */
@@ -27,9 +27,6 @@ export const session = signal<Session>({ state: "opening" });
 /** On a phone, whether the sidebar is out. */
 export const sidebarOpen = signal(false);
 
-/** The space that was chosen, by its id. */
-const chosen = signal<string | null>(null);
-
 export const overview = computed(() => {
   const now = session();
   return now.state === "in" ? now.overview : null;
@@ -40,36 +37,48 @@ export const spaces = computed(() => {
   return seen === null ? [] : spacesOf(seen);
 });
 
-/** The space the console shows: the first, until one is chosen. */
-export const space = computed<Space | null>(() => {
-  const all = spaces();
-  return all.find(({ id }) => id === chosen()) ?? all[0] ?? null;
-});
-
 /** What the console may show. */
-export const PAGES = ["overview", "committee", "apps", "link", "nodes", "shards"] as const;
+export const PAGES = ["overview", "committee", "apps", "link", "nodes", "shards", "github"] as const;
 export type Page = (typeof PAGES)[number];
 
 /** The pages that only a space of one kind has. */
 const OF: { readonly [page in Page]?: Space["assurance"] } = { committee: "bft", apps: "cft", link: "cft" };
 
-/** A page, and the app that it is about, if it is about one. */
+/** A page, the space that is chosen by its name, and the app that the page is about, if it is about one. */
 interface Place {
+  /** Empty until one is chosen. */
+  readonly space: string;
   readonly page: Page;
   readonly app: string | null;
 }
 
 /** The address of `place`, after its `#`. An app's name has no character that it escapes. */
-const addressOf = ({ page, app }: Place) => (app === null ? page : `${page}/${app}`);
+const addressOf = ({ space, page, app }: Place) =>
+  [encodeURIComponent(space), page, ...(app === null ? [] : [app])].join("/");
+
+/** What `part` of an address says: nothing if it is not of one. */
+function decoded(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return "";
+  }
+}
 
 /** The place that the browser's address names. */
 function addressed(): Place {
-  const [name, app] = (UrlScheme.url()?.split("#", 2)[1] ?? "").split("/", 2);
+  const [space = "", name, app] = (UrlScheme.url()?.split("#", 2)[1] ?? "").split("/", 3);
   const page = PAGES.find((one) => one === name) ?? "overview";
-  return { page, app: (page === "apps" || page === "link") && app ? app : null };
+  return { space: decoded(space), page, app: (page === "apps" || page === "link") && app ? app : null };
 }
 
 const opened = signal<Place>(addressed());
+
+/** The space the console shows: the first, until one is chosen. */
+export const space = computed<Space | null>(() => {
+  const all = spaces();
+  return all.find(({ name }) => name === opened().space) ?? all[0] ?? null;
+});
 
 /** Whether `of` has the page `page`. */
 export function has(of: Space | null, page: Page): boolean {
@@ -84,7 +93,10 @@ export const page = computed<Page>(() => (has(space(), opened().page) ? opened()
 export const app = computed<string | null>(() => opened().app);
 
 export function turnTo(page: Page, app: string | null = null) {
-  const to = { page, app };
+  go({ space: space()?.name ?? "", page, app });
+}
+
+function go(to: Place) {
   if (addressOf(to) !== addressOf(opened())) {
     opened.set(to);
     UrlScheme.setUrl(`#${addressOf(to)}`, { history: "push" });
@@ -102,13 +114,10 @@ UrlScheme.on("change", follow);
 UrlScheme.on("open", follow);
 
 export function choose(id: string) {
-  chosen.set(id);
-  sidebarOpen.set(false);
-  if (app() === null) {
-    void ask();
-  } else {
-    // Another space has other apps.
-    turnTo("apps");
+  const to = spaces().find((one) => one.id === id);
+  if (to !== undefined) {
+    // Another space has other apps, and may not have the page.
+    go({ space: to.name, page: has(to, page()) ? page() : "overview", app: null });
   }
 }
 
@@ -144,9 +153,72 @@ export const track = history.value;
 /** The apps of the space. */
 export const apps = installed.value;
 
+/** The node's GitHub App, and when it told of it: nothing until it did. */
+const connected = signal<{ readonly at: number; readonly value: Sources } | null>(null);
+/** Whether it is being asked. */
+let asking = false;
+
+/** The node's GitHub App and the repositories that it reads. */
+export const github = computed<Sources | null>(() => connected()?.value ?? null);
+
+/** Asks the node for its GitHub App, as GitHub has it now. */
+export async function reconnect() {
+  if (!asking) {
+    asking = true;
+    connected.set({ value: (await host.call("github")) as Sources, at: Date.now() });
+    asking = false;
+  }
+}
+
+/** Asks it, unless what it told is fresh. What failed is left to be read. */
+async function refresh() {
+  const last = connected();
+  if (last === null || (last.value.state === "told" && Date.now() - last.at >= FRESH)) {
+    await reconnect();
+  }
+}
+
+/** Has the browser make an app at GitHub, for `organization` if it names one: why it does not, if so. */
+export async function connect(organization: string): Promise<string | null> {
+  return (await host.call("connect", organization.trim() || null)) as string | null;
+}
+
+/** Leaves for the page of GitHub's to pick the repositories of the node's app at. */
+export async function pick() {
+  const now = github();
+  if (now?.state === "told" && now.app !== null) {
+    await host.call("pick", now.app.picking);
+  }
+}
+
+/** Has the node forget its GitHub App. */
+export async function disconnect() {
+  connected.set({ value: (await host.call("disconnect")) as Sources, at: Date.now() });
+}
+
+/** The repository that the page to link one starts with. */
+let wanted = "";
+
+/** Turns to the page that links the repository at `url`. */
+export function linkTo(url: string) {
+  wanted = url;
+  turnTo("link");
+}
+
+/** The repository that was asked for, once. */
+export function asked(): string {
+  const url = wanted;
+  wanted = "";
+  return url;
+}
+
 /** Asks the node for what the page shows besides the overview. */
 async function ask() {
-  await (page() === "apps" || page() === "link" ? installed.ask() : history.ask());
+  const now = page();
+  await Promise.all([
+    now === "apps" || now === "link" ? installed.ask() : history.ask(),
+    ...(now === "github" || now === "link" ? [refresh()] : []),
+  ]);
 }
 
 /** Has the jobs of a repository put versions of an app, as `wish` says. */
@@ -177,6 +249,7 @@ export async function look() {
 /** Has this browser forget its key. */
 export async function leave() {
   await host.call("leave");
+  connected.set(null);
   session.set({ state: "opening" });
   await look();
 }

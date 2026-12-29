@@ -39,7 +39,7 @@ use oleaph_graph::{EdgeIntents, Touched};
 use self::charge::Charge;
 use self::heard::Heard;
 use self::leaving::Leaving;
-use self::modules::{Library, Modules};
+use self::modules::{Held, Library, Modules};
 use self::received::Received;
 use self::rewriting::{Rewriting, Rewritings, Stopped};
 use self::running::{Body, Kept, formats};
@@ -76,6 +76,8 @@ const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 pub(crate) struct Procedures {
     bodies: BTreeMap<Digest, Arc<[u8]>>,
     apps: BTreeMap<AppName, Editions>,
+    /// The bodies of their versions, for the calls of them.
+    held: Held,
     /// No app here is of a version that the space's records named only
     /// before this. The default on a Byzantine fault tolerant shard.
     revision: Revision,
@@ -483,6 +485,7 @@ impl Procedures {
             Some(editions) => self.apps.insert(app, editions),
             None => self.apps.remove(&app),
         };
+        self.hold();
     }
 
     /// The app has the version of `body`, as `debut` says: one that is not
@@ -490,7 +493,6 @@ impl Procedures {
     fn takes(&mut self, app: AppName, body: Vec<u8>, debut: Debut) {
         let body: Arc<[u8]> = Arc::from(body);
         let digest = Digest::component(&body);
-        modules::keep(digest, Arc::clone(&body));
         let editions = match (self.apps.get(&app), debut) {
             (Some(kept), _) => {
                 let mut kept = kept.clone();
@@ -504,6 +506,8 @@ impl Procedures {
             (None, Debut::Trial) => return,
         };
         self.put(app, editions);
+        // It stays, as it is held by now.
+        modules::keep(digest, body);
     }
 
     /// The app has `editions` from now on. Where they write another format
@@ -518,6 +522,7 @@ impl Procedures {
             self.rewritings.resume(&app);
         }
         let _was = self.apps.insert(app, editions);
+        self.hold();
     }
 
     /// The app writes its data in `format` from now on.
@@ -572,6 +577,13 @@ impl Procedures {
         for (app, _) in self.apps.iter().filter(|(_, kept)| changed(kept)) {
             self.rewritings.add(app, &came);
         }
+        self.hold();
+    }
+
+    /// Has the process keep the bodies of the versions that the apps have
+    /// now, and those alone.
+    fn hold(&mut self) {
+        self.held = holding(&self.apps);
     }
 
     /// The revision of the space's records whose apps are installed here.
@@ -651,15 +663,18 @@ impl Procedures {
                 for (app, editions) in new {
                     self.put(app, editions);
                 }
+                self.hold();
                 self.library
                     .expect(self.apps.values().flat_map(Editions::running));
             }
             Install::Setup { app, editions, .. } => {
-                self.library.expect(editions.running());
+                let running: Vec<Digest> = editions.running().collect();
                 self.put(app, editions);
+                self.library.expect(running);
             }
             Install::Removal(app) | Install::Erasure(app) => {
                 let _was = self.apps.remove(&app);
+                self.hold();
                 self.forgo(&app);
             }
             Install::Curb {
@@ -1005,6 +1020,7 @@ impl Procedures {
         }
         // A head read back from a snapshot names apps whose bodies this
         // process may lack: fetch them ahead of their first calls.
+        let held = holding(&apps);
         modules::expect(apps.values().flat_map(Editions::running));
         let revision = Revision::new(reader.read()?);
         let settings = Settings::decode(reader)?;
@@ -1055,6 +1071,7 @@ impl Procedures {
         Ok(Self {
             bodies,
             apps,
+            held,
             revision,
             settings,
             outbox,
@@ -1070,6 +1087,11 @@ impl Procedures {
             library: Library::default(),
         })
     }
+}
+
+/// The bodies of the versions of `apps`, held.
+fn holding(apps: &BTreeMap<AppName, Editions>) -> Held {
+    Held::of(apps.values().flat_map(Editions::all))
 }
 
 /// What an app that the shard does not have yet writes first, as `body` says:

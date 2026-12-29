@@ -68,7 +68,7 @@ pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
-    Modules, body as module, fetch_modules_with, keep as keep_module,
+    Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
 pub use command::kept::running::log::{Scribe, log, log_with};
