@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use oleaph_jobs::Right;
 use oleaph_rollout::Plan;
-use oleaph_storage::{AppName, Debut};
+use oleaph_storage::{AppName, Config, Debut};
 
 use crate::args::project::job::{Doing, Job};
 use crate::args::project::keyed::{self, Keyed};
@@ -75,6 +75,7 @@ pub struct Deployment {
     way: Way,
     app: AppName,
     folder: PathBuf,
+    setup: Config,
     machine: Option<Keyed>,
 }
 
@@ -201,6 +202,7 @@ impl Deploying {
         let mut settings = Settings::read(file)?;
         let place = settings.take(&self.app);
         let from = self.folder.or_else(|| place.as_ref()?.folder());
+        let setup = place.as_ref().map(Place::setup).unwrap_or_default();
         let plan = place.as_ref().and_then(Place::plan).cloned();
         let plan = match self.haste {
             Haste::Unsaid => plan,
@@ -210,7 +212,7 @@ impl Deploying {
         let way = match (self.told, place) {
             (Told::Way(way), _) => way,
             (Told::Job(doing, right), Some(place)) => {
-                Way::Job(place.job(self.app.clone(), (doing, right))?)
+                Way::Job(place.job(&self.app, (doing, right))?)
             }
             (Told::Job(..), None) => return Err(Unsettled::Nowhere(self.app)),
         };
@@ -225,6 +227,7 @@ impl Deploying {
             way,
             app: self.app,
             folder: from.unwrap_or_else(|| PathBuf::from(BUILT)),
+            setup,
             machine: self.machine,
         })
     }
@@ -241,6 +244,12 @@ impl Deployment {
     #[must_use]
     pub const fn app(&self) -> &AppName {
         &self.app
+    }
+
+    /// What its setup is told, if it is not installed yet.
+    #[must_use]
+    pub const fn setup(&self) -> &Config {
+        &self.setup
     }
 
     /// The machine that puts it there with a key of its own, if one does.

@@ -26,6 +26,7 @@ mod heap;
 mod host;
 mod limits;
 mod mailbox;
+mod own;
 mod slots;
 mod web;
 
@@ -37,9 +38,10 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
+use oleaph_data::Formats;
 use oleaph_storage::{
-    Body, Call, Caller, Calling, Card, Deadline, Digest, Face, Incoming, Interpret, Interpreted,
-    Library, Readiness, Response, Sizes, Unadmitted,
+    Body, Call, Caller, Calling, Card, Deadline, Digest, Duty, Face, Incoming, Interpret,
+    Interpreted, Library, Readiness, Response, Sizes, Unadmitted,
 };
 use wasmtime::{Engine, Store, Trap};
 
@@ -113,7 +115,7 @@ impl Wasm {
         let host = Host::new(
             Mailbox::default(),
             (Deadline::ZERO, Caller::Anonymous),
-            body.heap(),
+            &body,
         );
         let fuel = body.fuel().get();
         let (said, _burned) = match procedures {
@@ -140,7 +142,7 @@ impl Wasm {
         };
         let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
-        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
+        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let fuel = body.fuel().get();
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
@@ -185,7 +187,7 @@ impl Wasm {
         };
         let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
-        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), body.heap());
+        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let printed = Printed::default();
         let visitor = Visitor::new(host, call.args(), printed.clone());
         let errands = (&mailbox, call, &mut *session);
@@ -304,6 +306,7 @@ fn drive<T: Send + 'static>(
 impl Interpret for Wasm {
     fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let ran = match call.procedure_name().map(std::str::from_utf8) {
+            Some(Ok(name)) if own::is_own(name) => Ran::Refused(Refused::Own),
             Some(Ok(name)) => self.run(body, name, call, session),
             Some(Err(_)) => Ran::Refused(Refused::Unnamed),
             None => Ran::Refused(Refused::NotAProcedure),
@@ -316,8 +319,52 @@ impl Interpret for Wasm {
     }
 
     fn catalog(&self, body: Body<'_>) -> Result<Vec<Card>, String> {
-        self.cards(body)
-            .map_err(|refused| refused.says().to_owned())
+        let mut cards = self
+            .cards(body)
+            .map_err(|refused| refused.says().to_owned())?;
+        // No question is answered by those, which no one may call.
+        cards.retain(|card| !own::is_own(card.name()));
+        Ok(cards)
+    }
+
+    fn formats(&self, body: Body<'_>) -> Result<Formats, String> {
+        let cards = self
+            .cards(body)
+            .map_err(|refused| refused.says().to_owned())?;
+        let said = cards.iter().find(|card| card.name() == own::FORMATS);
+        // What the SDK found wrong with them stands in their place.
+        said.map_or_else(
+            || Ok(Formats::default()),
+            |card| {
+                let says = card.description();
+                says.parse().map_err(|_| says.to_owned())
+            },
+        )
+    }
+
+    fn own(
+        &self,
+        duty: Duty,
+        body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Option<Interpreted> {
+        let name = match duty {
+            Duty::Setup => {
+                let cards = match self.cards(body) {
+                    Ok(cards) => cards,
+                    // Whether it has a setup is not known, so it is not left out.
+                    Err(refused) => return Some(Ran::Refused(refused).into()),
+                };
+                let has = cards.iter().any(|card| card.name() == own::SETUP);
+                has.then_some(own::SETUP)?
+            }
+            // Those that say formats have both.
+            Duty::Rewriting => own::REWRITE,
+            Duty::Change => own::ONCE,
+            _ => return None,
+        };
+        Some(self.run(body, name, call, session).into())
     }
 
     fn visit(
@@ -376,6 +423,8 @@ enum Refused {
     NotAProcedure,
     /// The procedure's name is not UTF-8.
     Unnamed,
+    /// The procedure is one that only the database calls.
+    Own,
     /// The body is not a component of the `oleaph:db` world.
     NotAComponent,
     /// The store took no fuel.
@@ -409,6 +458,7 @@ impl Refused {
         match self {
             Self::NotAProcedure => "ERR the call names no procedure",
             Self::Unnamed => "ERR the procedure's name is not UTF-8",
+            Self::Own => "ERR only the database calls the procedures of oleaph:",
             Self::NotAComponent => "ERR the body is not a component of oleaph:db procedures",
             Self::Unmetered => "ERR the call could not be given its fuel",
             Self::Stalled => "ERR the procedure waited on nothing",

@@ -1,9 +1,8 @@
 //! Where a structure keeps its data, and the structures an app makes.
 
-use oleaph_data::{Key, Map, Value};
+use oleaph_data::{Key, Map, Path, ScopeKey, Standard, Value};
 
 use crate::kept::cell::Cell;
-use crate::kept::path::{Path, ScopeKey, Standard};
 use crate::kept::set::Set;
 
 /// Where a structure keeps its data: a place of its own in the app's area,

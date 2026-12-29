@@ -198,8 +198,15 @@ fn a_handler_that_gives_no_response_fails() {
 #[test]
 fn a_call_of_a_handler_with_no_request_fails() {
     let mut state = installed("echo");
-    let mut call = Call::app(shop(), Vec::new(), Vec::new(), vec![b"junk".to_vec()]);
-    call.callee = Callee::Web;
+    let asked = incoming(Method::Get);
+    let whole = Call::web(shop(), &asked).unwrap();
+    let mut encoded = Vec::new();
+    whole.encode(&mut encoded).unwrap();
+    let carried = Vec::try_from(&asked).unwrap();
+    let mut places = encoded.windows(carried.len());
+    let at = places.position(|bytes| bytes == carried).unwrap();
+    encoded[at..at + carried.len()].fill(0xff);
+    let call = Call::decode(&mut Reader::new(&encoded)).unwrap();
     assert_eq!(
         apply(&mut state, 2, call),
         Outcome::Called {
@@ -250,7 +257,7 @@ fn replacing(body: &str, next: &str, share: &str) -> KvState {
 fn is_answered(state: &KvState, shadowing: &Shadowing, trying: Trying) -> bool {
     let kept = state.in_shadow(shadowing, trying).unwrap();
     let mut keys = state;
-    let ran = shadowing.call().run(shadowing.at(), &mut keys, &kept);
+    let ran = kept.run(shadowing.call(), shadowing.at(), &mut keys);
     let ran = ran.unwrap_or_else(|never| match never {}).unwrap();
     shadowing.call().is_answered_by(&ran.into_parts().0)
 }

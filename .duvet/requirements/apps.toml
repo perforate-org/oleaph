@@ -252,3 +252,47 @@ quote = "it signs a token for one version and its files, good for 10 minutes."
 [[spec]]
 target = "docs/apps.md#publish-from-a-machine-of-your-own"
 quote = "It reads them from the checkout that it runs in, or takes them from `--repository <name>` and `--branch <name>`."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "It runs when a space installs the app for the first time, before the first call."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "What differs from one space to another goes in a config, as JSON of up to 64 KiB."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "The setup runs once. A new version does not run it again, nor does the same app when it is uninstalled and installed again, as its data stays."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "When it fails, the app is not installed, and nothing that it wrote is kept."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "is set up with the config of the app itself."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "While the version before may still run on a shard, the new one writes with `down`, so that both can read all that is there."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "A call that reads one of them before that gets it from `up`."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "runs once for the space, on the shard that holds the app's first key"
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "If the data is already in a format that the older version cannot read, the shards first rewrite it with `down`, and then change the version."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "Install a version that handles the value, and it goes on."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "A version that cannot read all the data is refused"

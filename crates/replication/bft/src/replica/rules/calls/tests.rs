@@ -115,7 +115,8 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
 /// having read nothing.
 fn ahead(call: Call) -> Command {
     let made = (SpaceId::DEFAULT, call);
-    let ran = (Digest::component(b"asks"), Deadline::from_millis(1));
+    let release = Digest::component(b"asks").into();
+    let ran = (release, Deadline::from_millis(1));
     let shards = vec![(Span::FULL.into(), Version::new(1))];
     let claim = Claim::new(made, ran, Scout::default(), shards).unwrap();
     let primary = Primary::new(SpaceId::DEFAULT, "app/shop/n");
@@ -261,6 +262,17 @@ fn no_controller_installs_a_version_whose_body_no_member_was_sent() {
 }
 
 #[test]
+fn no_controller_has_an_app_rewrite_its_data() {
+    let mut ledger = installed();
+    let step = Command::Install(Install::Rewriting(shop()));
+    let ended = settled(&mut ledger, 1, vec![step]);
+    assert!(
+        matches!(ended.as_slice(), [Settled::Disallowed(_)]),
+        "{ended:?}"
+    );
+}
+
+#[test]
 fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
     let mut burned = Burned::new();
     burned.reply(1023);
@@ -272,6 +284,13 @@ fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
         burned.holds_back(&Command::Call(burning(0))),
         "ten MiB fill it"
     );
+    let app = Command::Install(Install::App {
+        app: shop(),
+        body: Vec::new(),
+    });
+    assert!(burned.holds_back(&app), "a setup is a call");
+    let removal = Command::Install(Install::Removal(shop()));
+    assert!(!burned.holds_back(&removal));
 }
 
 /// The call that the client of `seed` signed a request of `method` for, to

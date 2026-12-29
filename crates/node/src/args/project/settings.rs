@@ -9,7 +9,7 @@ use std::str::FromStr;
 use oleaph_jobs::{PublisherId, Right};
 use oleaph_meta::SpaceName;
 use oleaph_rollout::Plan;
-use oleaph_storage::AppName;
+use oleaph_storage::{AppName, BadConfig, Config};
 use serde::{Deserialize, Deserializer, de};
 
 use crate::args::project::job::{Doing, Job, Origin};
@@ -59,24 +59,119 @@ pub(crate) struct Settings {
     deploy: BTreeMap<String, Place>,
 }
 
-/// Where the jobs of a publisher put an app: each is what the option of the
-/// same name says.
+/// How an app is deployed.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(try_from = "Written")]
 pub(crate) struct Place {
+    /// Where its jobs put it, if any do.
+    jobs: Option<Jobs>,
+    from: Option<PathBuf>,
+    /// What its setup is told.
+    setup: Config,
+    /// By which steps a version goes to everybody, if not at once.
+    rollout: Option<Plan>,
+}
+
+/// Where the jobs of a publisher put an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Jobs {
+    to: Origin,
+    publisher: PublisherId,
+    /// The one that shows its pull requests, which has no right to more.
+    pr_publisher: Option<PublisherId>,
+    space: SpaceName,
+}
+
+/// What the file says of an app: each is what the option of the same name
+/// says, but for `setup`, which its setup is told as JSON.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Written {
     #[serde(default, deserialize_with = "spelled_if_any")]
     to: Option<Origin>,
     #[serde(default, deserialize_with = "spelled_if_any")]
     publisher: Option<PublisherId>,
-    /// The one that shows its pull requests, which has no right to more.
     #[serde(default, deserialize_with = "spelled_if_any")]
     pr_publisher: Option<PublisherId>,
-    #[serde(default = "SpaceName::default_name", deserialize_with = "spelled")]
-    space: SpaceName,
+    #[serde(default, deserialize_with = "spelled_if_any")]
+    space: Option<SpaceName>,
     from: Option<PathBuf>,
-    /// By which steps a version goes to everybody, if not at once.
+    setup: Option<toml::Table>,
     #[serde(default, deserialize_with = "spelled_if_any")]
     rollout: Option<Plan>,
+}
+
+/// What the file says of an app does not go together.
+#[derive(Debug, thiserror::Error)]
+enum Amiss {
+    /// It says something of the jobs, and not this.
+    #[error("missing field `{0}`")]
+    Missing(&'static str),
+    /// JSON has no such number.
+    #[error("`setup` has a number that is not finite")]
+    Endless,
+    #[error(transparent)]
+    Long(#[from] BadConfig),
+}
+
+impl TryFrom<Written> for Place {
+    type Error = Amiss;
+
+    fn try_from(written: Written) -> Result<Self, Amiss> {
+        let Written {
+            to,
+            publisher,
+            pr_publisher,
+            space,
+            from,
+            setup,
+            rollout,
+        } = written;
+        let jobs = match (to, publisher) {
+            (Some(to), Some(publisher)) => Some(Jobs {
+                to,
+                publisher,
+                pr_publisher,
+                space: space.unwrap_or_else(SpaceName::default_name),
+            }),
+            (Some(_), None) => return Err(Amiss::Missing("publisher")),
+            (None, None) if pr_publisher.is_none() && space.is_none() => None,
+            (None, _) => return Err(Amiss::Missing("to")),
+        };
+        let setup = match setup {
+            Some(told) => Config::new(json(toml::Value::Table(told))?.to_string().into_bytes())?,
+            None => Config::default(),
+        };
+        Ok(Self {
+            jobs,
+            from,
+            setup,
+            rollout,
+        })
+    }
+}
+
+/// What `told` says, as JSON: a date or a time as its text.
+fn json(told: toml::Value) -> Result<serde_json::Value, Amiss> {
+    Ok(match told {
+        toml::Value::String(text) => text.into(),
+        toml::Value::Integer(number) => number.into(),
+        toml::Value::Float(number) => serde_json::Number::from_f64(number)
+            .ok_or(Amiss::Endless)?
+            .into(),
+        toml::Value::Boolean(held) => held.into(),
+        toml::Value::Datetime(moment) => moment.to_string().into(),
+        toml::Value::Array(all) => all
+            .into_iter()
+            .map(json)
+            .collect::<Result<Vec<_>, _>>()?
+            .into(),
+        toml::Value::Table(named) => named
+            .into_iter()
+            .map(|(name, its)| Ok((name, json(its)?)))
+            .collect::<Result<serde_json::Map<_, _>, Amiss>>()?
+            .into(),
+    })
 }
 
 /// What a string spells.
@@ -159,22 +254,25 @@ impl Place {
         self.rollout.as_ref()
     }
 
-    /// The job that asks there for what `asked` says to `app`.
+    /// What the setup of the app is told.
+    pub(super) fn setup(&self) -> Config {
+        self.setup.clone()
+    }
+
+    /// The job that asks for what `asked` says of `app`.
     ///
     /// # Errors
     ///
-    /// When it does not say where, or no publisher that may.
-    pub(super) fn job(self, app: AppName, asked: (Doing, Right)) -> Result<Job, Unsettled> {
-        let (Some(to), Some(publisher)) = (self.to, self.publisher) else {
-            return Err(Unsettled::Nowhere(app));
-        };
+    /// When it is not said where jobs ask, or no publisher that may.
+    pub(super) fn job(self, app: &AppName, asked: (Doing, Right)) -> Result<Job, Unsettled> {
+        let jobs = self.jobs.ok_or_else(|| Unsettled::Nowhere(app.clone()))?;
         let publisher = match asked.1 {
-            Right::PullRequest(_) | Right::Closing(_) => {
-                self.pr_publisher.ok_or(Unsettled::Unshown(app))?
-            }
-            Right::Live | Right::Candidate | _ => publisher,
+            Right::PullRequest(_) | Right::Closing(_) => jobs
+                .pr_publisher
+                .ok_or_else(|| Unsettled::Unshown(app.clone()))?,
+            Right::Live | Right::Candidate | _ => jobs.publisher,
         };
-        Ok(Job::new(to, (self.space, publisher), asked))
+        Ok(Job::new(jobs.to, (jobs.space, publisher), asked))
     }
 }
 
@@ -183,7 +281,7 @@ mod tests {
     use std::path::Path;
 
     use oleaph_jobs::Right;
-    use oleaph_storage::AppName;
+    use oleaph_storage::{AppName, Config};
 
     use super::{Settings, Unsettled};
     use crate::args::project::job::{Doing, Job};
@@ -229,25 +327,56 @@ mod tests {
         ] {
             let asked = (Doing::Telling, right);
             let told = job("https://db.example", ("games", id), asked);
-            let read = shop.clone().job(app("shop"), asked).unwrap();
+            let read = shop.clone().job(&app("shop"), asked).unwrap();
             assert_eq!(read, told, "{right}: all of it");
         }
         let site = settings.take(&app("site")).unwrap();
         assert_eq!(site.folder(), None, "a build's own");
+        assert_eq!(site.setup(), Config::default(), "told nothing");
         let pull = (Doing::Putting, Right::PullRequest(12));
-        let unshown = site.clone().job(app("site"), pull).unwrap_err();
+        let unshown = site.clone().job(&app("site"), pull).unwrap_err();
         assert!(matches!(unshown, Unsettled::Unshown(_)), "{unshown}");
         let live = (Doing::Putting, Right::Live);
         let plain = job("http://localhost:1", ("default", ID), live);
-        let read = site.clone().job(app("site"), live).unwrap();
+        let read = site.clone().job(&app("site"), live).unwrap();
         assert_eq!(read, plain, "unless it says");
         assert_eq!(site.plan(), None, "to everybody at once");
         let slow = settings.take(&app("slow")).unwrap();
         assert_eq!(slow.plan().unwrap().to_string(), "5% 1h, 50% 1h");
-        let nowhere = slow.job(app("slow"), live).unwrap_err();
+        let nowhere = slow.job(&app("slow"), live).unwrap_err();
         assert!(matches!(nowhere, Unsettled::Nowhere(_)), "{nowhere}");
         let other = settings.take(&app("other"));
         assert_eq!(other, None, "an app it says nothing of");
+    }
+
+    #[test]
+    fn a_file_says_what_a_setup_is_told_as_json() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("oleaph.toml");
+        let text = "[deploy.shop.setup]\ncurrency = 'JPY'\nrates = [1, 0.5]\nopen = true\n\
+                    since = 2026-12-28\n[deploy.shop.setup.of]\nname = \"a \\\"b\\\"\"\n";
+        std::fs::write(&file, text).unwrap();
+        let app = "shop".parse().unwrap();
+        let shop = Settings::read(&file).unwrap().take(&app).unwrap();
+        let told: serde_json::Value = serde_json::from_slice(shop.setup().bytes()).unwrap();
+        let meant = serde_json::json!({
+            "currency": "JPY",
+            "rates": [1, 0.5],
+            "open": true,
+            "since": "2026-12-28",
+            "of": {"name": "a \"b\""},
+        });
+        assert_eq!(told, meant);
+        let nowhere = shop.job(&app, (Doing::Putting, Right::Live)).unwrap_err();
+        assert!(matches!(nowhere, Unsettled::Nowhere(_)), "{nowhere}");
+        let long = "a".repeat(Config::MOST);
+        for (setup, tells) in [
+            ("a = [{ b = inf }]", "not finite"),
+            (&format!("a = '{long}'"), "bytes at most"),
+        ] {
+            let why = refused(&format!("[deploy.shop.setup]\n{setup}"));
+            assert!(why.contains(tells), "{why}");
+        }
     }
 
     #[test]
@@ -265,11 +394,7 @@ mod tests {
         for (right, id) in [(Right::Live, ids[0]), (Right::PullRequest(1), ids[1])] {
             let asked = (Doing::Putting, right);
             let told = Job::new(to.clone(), (space.clone(), id), asked);
-            assert_eq!(
-                place.clone().job(shop.clone(), asked).unwrap(),
-                told,
-                "{right}"
-            );
+            assert_eq!(place.clone().job(&shop, asked).unwrap(), told, "{right}");
         }
     }
 
@@ -288,6 +413,15 @@ mod tests {
                 &format!("[deploy.shop]\n{to}\nrollout = '5%'"),
                 "not a step",
             ),
+            (
+                &format!("[deploy.shop]\npublisher = '{ID}'"),
+                "missing field `to`",
+            ),
+            (
+                &format!("[deploy.shop]\npr-publisher = '{ID}'"),
+                "missing field `to`",
+            ),
+            ("[deploy.shop]\nspace = 'games'", "missing field `to`"),
             (
                 &format!("[deploy.shop]\n{to}\npublisher = '{ID}'\ntoken = 'a'"),
                 "unknown field `token`",

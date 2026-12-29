@@ -52,6 +52,7 @@ impl Settings {
             | Install::Removal(_)
             | Install::Erasure(_)
             | Install::Grants { .. }
+            | Install::Config { .. }
             | Install::Curb { .. }
             | Install::Limits { .. }
             | Install::Sizes(_)
@@ -60,7 +61,9 @@ impl Settings {
             | Install::Preparation(_)
             | Install::Versions { .. }
             | Install::Trial { .. }
-            | Install::Switch { .. } => {}
+            | Install::Switch { .. }
+            | Install::Rewriting(_)
+            | Install::Format { .. } => {}
         }
     }
 

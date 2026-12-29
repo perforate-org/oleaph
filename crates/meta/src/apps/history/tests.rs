@@ -8,7 +8,8 @@ use proptest::prelude::*;
 use super::*;
 use crate::alone::Alone;
 use crate::apps::bodies::tests::of_app;
-use crate::client::{deliver, history, install_as};
+use crate::apps::data::starting::tests::set_up;
+use crate::remote::client::{deliver, history, install_as};
 use crate::{Answer, Call, Installing, Space, SpaceName, answer_client, control};
 
 /// When the tests begin, in seconds since 1970.
@@ -144,6 +145,7 @@ fn an_app_s_history_tells_each_change_and_who_made_it() {
     let client = Installer::Client(&controller);
 
     puts(&meta, "shop", (b"one", Debut::Live), (operator, NOW));
+    set_up(&meta, Space::founding().id());
     puts(&meta, "shop", (b"one", Debut::Live), (client, NOW + 1));
     puts(&meta, "shop", (b"two", Debut::Trial), (client, NOW + 2));
     puts(&meta, "shop", (b"two", Debut::Trial), (operator, NOW + 3));

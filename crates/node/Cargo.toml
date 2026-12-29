@@ -99,6 +99,7 @@ hmac.workspace = true
 http-body-util.workspace = true
 hyper-util.workspace = true
 hyper.workspace = true
+oleaph-data.workspace = true
 oleaph-objects = { workspace = true, features = ["memory"] }
 proptest.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }
