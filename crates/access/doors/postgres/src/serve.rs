@@ -16,7 +16,7 @@ use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
 use crate::cancel::Running;
-use crate::connection::{After, Connection};
+use crate::connection::{After, Channels, Connection};
 use crate::frame::{First, Key, Malformed};
 use crate::guard::{Guard, no_database};
 use crate::line::{Came, Duplex, Line};
@@ -39,6 +39,9 @@ pub trait Databases: Send + Sync + 'static {
 
     /// The catalogs that their queries have read.
     fn known(&self) -> &Arc<Known>;
+
+    /// The channels that their clients listen on.
+    fn channels(&self) -> &Arc<Channels>;
 
     /// The space that is called `name`, if there is one.
     fn space(&self, name: &str) -> impl Future<Output = Option<SpaceId>> + Send;
@@ -135,7 +138,8 @@ impl<'a, D: Databases> Meets<'a, D> {
         let Some(space) = self.databases.space(&startup.database).await else {
             return turned_away(line, no_database(&startup)).await;
         };
-        let asked = (shards, Arc::clone(self.databases.known()));
+        let known = Arc::clone(self.databases.known());
+        let asked = (shards, known, Arc::clone(self.databases.channels()));
         let entry = self.running.enter(Key {
             process: getrandom::u32().map_err(io::Error::other)?,
             secret: getrandom::u32().map_err(io::Error::other)?,
@@ -174,6 +178,18 @@ async fn serve_one<S: Shards>(line: Line, mut connection: Connection<'_, S>) -> 
 async fn answer<S: Shards>(mut line: Line, connection: &mut Connection<'_, S>) -> io::Result<()> {
     let mut replies = Replies::default();
     loop {
+        tokio::select! {
+            stirs = line.stirs() => stirs?,
+            heard = connection.hear() => {
+                replies.told(&heard);
+                if let Err(lost) = connection.check() {
+                    replies.refused(&lost);
+                    return line.send(&mut replies).await;
+                }
+                line.send(&mut replies).await?;
+                continue;
+            }
+        }
         let Came {
             messages,
             malformed,

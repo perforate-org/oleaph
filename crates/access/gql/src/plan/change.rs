@@ -17,17 +17,22 @@ pub(crate) enum Drawing {
     Fraction,
     /// The next number of a sequence.
     Next(Sequence),
+    /// The last number that a sequence gave, or null before the first.
+    Last(Sequence),
     /// The first of these, which the sequence is set to, unless either is
     /// null. It goes on after that where the second is true, else with it.
     Set(Sequence, Box<[Expr; 2]>),
+    /// Nothing, an empty text, but whoever listens on the channel that the
+    /// first of these names is to be told of the second.
+    Notice(Box<[Expr; 2]>),
 }
 
 impl Drawing {
     /// What it computes of each row.
     pub(crate) fn exprs(&mut self) -> &mut [Expr] {
         match self {
-            Self::Uuid(_) | Self::Fraction | Self::Next(_) => &mut [],
-            Self::Set(_, exprs) => &mut **exprs,
+            Self::Uuid(_) | Self::Fraction | Self::Next(_) | Self::Last(_) => &mut [],
+            Self::Set(_, exprs) | Self::Notice(exprs) => &mut **exprs,
         }
     }
 }

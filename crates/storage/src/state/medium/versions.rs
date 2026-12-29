@@ -11,11 +11,13 @@ use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
 
+pub(in crate::state) use self::front::Front;
 pub(in crate::state) use self::rows::Before;
 use self::rows::Rows;
 pub(in crate::state) use self::stored::Stored;
 use crate::version::Version;
 
+mod front;
 mod patch;
 mod rows;
 mod stored;
@@ -564,7 +566,7 @@ mod tests {
     use crate::command::Command;
     use crate::command::txn::WriteBatch;
     use crate::group;
-    use crate::state::KvState;
+    use crate::state::{Depth, KvState};
     use crate::version::Version;
 
     fn encoded(state: &KvState) -> u64 {
@@ -719,7 +721,7 @@ mod tests {
             let keys = &state.keys;
             let newest = state.version;
             let mut walked = Footprint::ZERO;
-            for record in keys.range(std::ops::Bound::Unbounded, std::ops::Bound::Unbounded, newest) {
+            for record in keys.range(std::ops::Bound::Unbounded, std::ops::Bound::Unbounded, Depth::whole(newest)) {
                 let (key, versions) = record.sure();
                 walked = walked.saturating_add(versions.footprint(&key));
             }

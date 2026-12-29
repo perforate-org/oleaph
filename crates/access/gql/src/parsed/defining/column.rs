@@ -1,5 +1,6 @@
 //! The columns of tables as statements declare them and change them.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use leaph_gql::Value;
@@ -17,7 +18,7 @@ use crate::catalog::table::kind::{self, Kind};
 use crate::catalog::table::preset::{Filling, Giving, Preset, Uuids};
 use crate::catalog::table::source::Source;
 use crate::catalog::table::{Column, Need, Rows, Storage, Undeclared};
-use crate::plan::given::NOW;
+use crate::plan::given::{NOW, USER};
 use crate::plan::lower::{self, Refused};
 use crate::run::eval::constant;
 
@@ -34,8 +35,9 @@ pub(super) fn declared(written: &Written, catalog: &Catalog) -> Result<Column, U
     let property = catalog.property(&name(written.name())?);
     let kind = stored(written.value_type())?;
     let preset = written.default();
-    let preset = preset.map(|value| default(value, written.value_type(), catalog));
-    let preset = preset.transpose()?;
+    let preset = preset.map_or(Ok(None), |value| {
+        default(value, written.value_type(), catalog)
+    })?;
     let need = match written.nullability() {
         Nullability::NotNull => Need::Required,
         _ => Need::Optional,
@@ -50,15 +52,23 @@ pub(super) fn declared(written: &Written, catalog: &Catalog) -> Result<Column, U
     Ok(column.preset_to(preset))
 }
 
-/// The default `value` of a column that keeps values of `kind`.
+/// The default `value` of a column that keeps values of `kind`; `None` when
+/// that is to have none.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "leaph may come to say more than this knows"
 )]
-fn default(value: &ColumnDefault, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Unmade> {
+fn default(
+    value: &ColumnDefault,
+    kind: &ValueType,
+    catalog: &Catalog,
+) -> Result<Option<Preset>, Unmade> {
     let number = |giving, steps: &_| Ok(Preset::number(giving, *steps));
-    match value {
-        ColumnDefault::Value(value) => Ok(preset(value, kind, catalog)?),
+    let preset = match value {
+        ColumnDefault::Value(stated) if is_null(stated.value()) => return Ok(None),
+        ColumnDefault::Value(stated) => {
+            Ok(preset(stated.value(), stated.written(), kind, catalog)?)
+        }
         ColumnDefault::Next(name) => next(name, kind, catalog),
         ColumnDefault::Generated(Generated::Serial(steps)) => number(Giving::Free, steps),
         ColumnDefault::Generated(Generated::Identity(steps)) => number(Giving::Identity, steps),
@@ -66,7 +76,16 @@ fn default(value: &ColumnDefault, kind: &ValueType, catalog: &Catalog) -> Result
         ColumnDefault::Generated(Generated::RandomUuid) => Ok(uuids(Uuids::Random, kind)?),
         ColumnDefault::Generated(Generated::TimelyUuid) => Ok(uuids(Uuids::Timely, kind)?),
         _ => Err(refused("a default that is made for each row").into()),
+    };
+    preset.map(Some)
+}
+
+/// Whether `value` is no value, whatever it is cast to.
+fn is_null(value: &Expr) -> bool {
+    if let ExprKind::Paren(inner) | ExprKind::Cast { expr: inner, .. } = &value.kind {
+        return is_null(inner);
     }
+    matches!(value.kind, ExprKind::Literal(Value::Null))
 }
 
 /// The next number of the sequence called `text` as the default of a column
@@ -121,8 +140,8 @@ pub(super) fn altered(
         }
         ColumnChange::Default(preset) => {
             let preset = preset.as_ref();
-            let preset = preset.map(|value| default(value, column.kind(), catalog));
-            Ok(same.preset_to(preset.transpose()?))
+            let preset = preset.map_or(Ok(None), |value| default(value, column.kind(), catalog))?;
+            Ok(same.preset_to(preset))
         }
         ColumnChange::Identity(given, steps) => {
             if column.filling().is_some() {
@@ -151,9 +170,9 @@ fn retyped(column: &Column, kind: &ValueType, catalog: &Catalog) -> Result<Colum
     let retyped = column.clone().of_kind(stored(kind)?);
     match column.filling() {
         None => Ok(retyped),
-        Some(Filling::Written(value)) => {
-            let as_it_is = preset(value, kind, catalog);
-            let preset = as_it_is.or_else(|_| preset(&cast(value, kind), kind, catalog));
+        Some(Filling::Written(value, written)) => {
+            let as_it_is = preset(value, written, kind, catalog);
+            let preset = as_it_is.or_else(|_| preset(&cast(value, kind), written, kind, catalog));
             Ok(retyped.preset_to(Some(preset?)))
         }
         Some(Filling::Uuid(made)) => Ok(retyped.preset_to(Some(uuids(made, kind)?))),
@@ -230,22 +249,58 @@ fn uuids(uuids: Uuids, kind: &ValueType) -> Result<Preset, Refused> {
         .map_err(|error| refused(&format!("a default that is {error}")))
 }
 
-/// The default `value` of a column that keeps values of `kind`.
-fn preset(value: &Expr, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Refused> {
+/// The default `value`, `written` so in SQL, of a column that keeps values of
+/// `kind`.
+fn preset(
+    value: &Expr,
+    written: &str,
+    kind: &ValueType,
+    catalog: &Catalog,
+) -> Result<Preset, Refused> {
     let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
-    let some_time = BTreeMap::from([(NOW.to_owned(), Value::ZonedDateTime(0, 0, 0))]);
-    let made = constant(&lower::preset(value, catalog, &some_time)?);
-    let made = made.map_err(|fault| refuse(&fault))?;
-    let kept = store(made, kind).map_err(|error| refuse(&error))?;
+    let some = BTreeMap::from([
+        (NOW.to_owned(), Value::ZonedDateTime(0, 0, 0)),
+        (USER.to_owned(), Value::Text("anyone".to_owned())),
+    ]);
+    let made = |expression: &Expr| {
+        let made = constant(&lower::preset(expression, catalog, &some)?);
+        made.map_err(|fault| refuse(&fault))
+    };
+    let given = made(value)?;
+    let (value, kept) = match store(given, kind) {
+        // A date is what is left of a moment.
+        Err(_) if is_of_time(kind) => {
+            let left = cast(value, kind);
+            let kept = store(made(&left)?, kind);
+            (Cow::Owned(left), kept)
+        }
+        kept => (Cow::Borrowed(value), kept),
+    };
+    let kept = kept.map_err(|error| refuse(&error))?;
     let is_labels = Kind::new(kind).is_some_and(|kind| kind.enumerated().is_some());
     let preset = if is_labels {
         // Those of its type may be others some day.
         Source::new(&literal(kept))
     } else {
-        Source::new(value)
+        Source::new(&*value)
     };
     let preset = preset.ok_or_else(|| refused("a default of this form"))?;
-    Ok(Preset::Source(preset))
+    Ok(Preset::Source(preset, written.to_owned()))
+}
+
+/// Whether values of `kind` say when something is.
+const fn is_of_time(kind: &ValueType) -> bool {
+    matches!(
+        kind,
+        ValueType::Date
+            | ValueType::Time
+            | ValueType::LocalTime { .. }
+            | ValueType::ZonedTime { .. }
+            | ValueType::DateTime
+            | ValueType::LocalDateTime { .. }
+            | ValueType::ZonedDateTime { .. }
+            | ValueType::Timestamp
+    )
 }
 
 /// What says `value`, a label or a list of such.
@@ -262,8 +317,9 @@ fn literal(value: Value) -> Expr {
 pub(super) fn reworded(column: &Column, labels: &[String; 2]) -> Column {
     let preset = column.preset();
     let preset = preset.and_then(|preset| Source::new(&other(preset, labels)));
+    // It is told by the label that it is.
     let after = column.clone().reworded(labels.clone());
-    after.preset_to(preset.map(Preset::Source))
+    after.preset_to(preset.map(|preset| Preset::Source(preset, String::new())))
 }
 
 /// `expr`, a [literal], with the second of `labels` for the first.

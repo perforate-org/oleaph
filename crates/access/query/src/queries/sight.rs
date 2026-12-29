@@ -42,7 +42,7 @@ impl<'g> Sight<'g> {
     /// What `asker` sees by `grants`, and by what names, those in `catalog`.
     pub(super) fn of(asker: &Asker, grants: &'g Grants, catalog: Arc<Catalog>) -> Self {
         let allowed = match asker {
-            Asker::Trusted => None,
+            Asker::Trusted(_) => None,
             Asker::Caller(caller) => grants.of(caller.as_ref()),
             Asker::Signed(caller, _) => grants.of(Some(caller)),
         };

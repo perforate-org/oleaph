@@ -56,6 +56,7 @@ use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Method, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_crypto::Trust;
+use oleaph_doors::listening::Heard;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::CONNECTION_ID as ID;
 use oleaph_storage::{Call, Deadline, Interpreted};
@@ -65,7 +66,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
-use self::channels::{Ears, Heard};
+use self::channels::Ears;
 use self::events::{EVENTS, Event};
 use self::grip::{Control, Grip, Said};
 use self::speaker::{Speaker, Told};
@@ -74,8 +75,9 @@ use crate::asked::{Channel, Visit};
 use crate::{Apps, MOST_MESSAGE};
 use oleaph_edge::target_of;
 
-pub use self::channels::{Channels, Relay};
+pub use self::channels::Channels;
 pub use self::speaker::{SIGNED, Speaking};
+pub use oleaph_doors::listening::Relay;
 
 /// How long a client that signs what it says has to send its first frame.
 const TO_SPEAK: Duration = Duration::from_secs(10);
