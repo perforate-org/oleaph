@@ -626,7 +626,7 @@ fn a_shard_runs_a_component_it_kept_without_its_body() {
 }
 
 #[test]
-fn an_app_reads_the_format_from_before_and_writes_its_newest() {
+fn a_procedure_of_no_app_reads_what_changed_as_its_code_does_and_writes_the_first_format() {
     let kept = oleaph_data::Map::<String, u64>::named("waits");
     let waits = kept.clone().settled(2);
     let mut state = KvState::default();
@@ -662,7 +662,7 @@ fn an_app_reads_the_format_from_before_and_writes_its_newest() {
         .get(&waits.key(&"ann".to_owned()))
         .unwrap_or_else(|never| match never {})
         .map(Cow::into_owned);
-    assert_eq!(held.as_deref(), Some(b"\xC1\x0212000".as_slice()));
+    assert_eq!(held.as_deref(), Some(b"12".as_slice()), "in seconds again");
 }
 
 //= docs/app-data.md#what-an-app-keeps
@@ -1128,13 +1128,15 @@ fn an_apps_calls_count_the_fuel_they_burn() {
         body: GUEST.to_vec(),
     };
     let _installed = command(&mut state, 1, Command::Install(install));
-    let burned = |shard: &KvState| {
+    let whole = |shard: &KvState| {
         shard
             .usage()
             .find(|(app, _)| **app == shop)
             .map_or(0, |(_, spent)| spent.fuel())
     };
-    assert_eq!(burned(&state), 0, "nothing ran yet");
+    let setup = whole(&state);
+    assert!(setup > 0, "its setup ran");
+    let burned = |shard: &KvState| whole(shard).saturating_sub(setup);
     let echo = Call::app(
         shop.clone(),
         b"echo".to_vec(),
@@ -1232,6 +1234,8 @@ fn a_curbed_app_runs_only_what_its_curb_lets_it() {
 }
 
 mod objects;
+mod rewriting;
+mod setup;
 mod web;
 
 #[test]

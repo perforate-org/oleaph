@@ -4,8 +4,8 @@ use std::io::{Read as _, Write as _};
 
 use oleaph_storage::Edition;
 
-use super::deploying::{built, patched};
-use super::{GUEST, WEB_GUEST, controlled_from, edition_of};
+use super::deploying::patched;
+use super::{WEB_GUEST, built, controlled_from, edition_of, unchanged};
 use crate::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
 
 /// Those who use the app.
@@ -143,8 +143,10 @@ fn everybody(version: Edition) -> String {
 #[test]
 fn some_people_get_a_version_before_everybody_does() {
     let mut site = Site::new();
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
-    let first = site.deploys(GUEST);
+    // The next one reads all that this one writes.
+    let before = unchanged(site.afar.dir.path());
+    let (old, new) = (edition_of(&before), edition_of(WEB_GUEST));
+    let first = site.deploys(&before);
     assert!(
         first.contains(&format!("run version {old} of site ")),
         "there is none before it: {first}"

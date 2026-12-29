@@ -20,8 +20,9 @@ use crate::command::script::Graphing;
 use crate::command::script::asked::Published;
 use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Scout, holds_just};
-use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Whole};
+use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
+use crate::group;
 use crate::lifetime::{Lifetime, Stored};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::{Span, Spans};
@@ -30,6 +31,7 @@ use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, V
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
+pub use self::holding::{Trials, Tried};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
@@ -44,7 +46,6 @@ pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
-pub use self::trial::{Trials, Tried};
 pub use self::versions::{Footprint, Versions};
 pub use self::view::{Entry, View};
 
@@ -57,7 +58,6 @@ mod medium;
 mod parcel;
 mod standing;
 mod transit;
-mod trial;
 mod versions;
 mod view;
 
@@ -581,17 +581,13 @@ impl<M: Keys> KvStateOn<M> {
                 if let Some(abort) = self.blocks(&batch) {
                     return Ok(Outcome::Aborted(abort));
                 }
-                if batch.ops().len() < MOST_ERASED {
+                if batch.ops().len() <= MOST_ERASED {
                     self.procedures.install(Install::Erasure(app));
                 }
                 batch
             }
             Command::Install(install) => {
-                if !self.procedures.meets(&install) {
-                    return Ok(Outcome::Aborted(Abort::Uninstalled));
-                }
-                self.procedures.install(install);
-                WriteBatch::new()
+                return self.change_apps(version, install, graph, noted);
             }
             Command::Hand(step) => {
                 let kept = Kept::new(&self.keys, self.version);
@@ -608,13 +604,15 @@ impl<M: Keys> KvStateOn<M> {
         self.write(version, writes, noted)
     }
 
-    /// What removes the first of the keys that `app` keeps its own.
+    /// What removes the first of the keys that `app` keeps its own, and that it
+    /// was set up: it will be again, over whatever is left.
     fn erased(&self, app: &AppName) -> Result<WriteBatch, M::Error> {
         let area = app.area();
+        let batch = WriteBatch::new().delete(group::setup_of(app.as_str()));
         self.range(Bound::Included(&area), Bound::Unbounded)
             .take_while(|entry| !matches!(entry, Ok((key, _)) if !key.starts_with(&area)))
             .take(MOST_ERASED)
-            .try_fold(WriteBatch::new(), |batch, entry| {
+            .try_fold(batch, |batch, entry| {
                 let (key, _value) = entry?;
                 Ok(batch.delete(key))
             })
@@ -674,6 +672,10 @@ impl<M: Keys> KvStateOn<M> {
         let version = at.version();
         if let Some(handing) = committed.part().hands() {
             noted(Noted::Handed(handing.span()));
+            match handing.way() {
+                Way::Give => self.procedures.gave(handing.span()),
+                Way::Take => self.procedures.took(handing.span()),
+            }
             let note = |id| noted(Noted::Txn(id));
             let passed = (committed.id(), version);
             self.transit
@@ -742,7 +744,7 @@ impl<M: Keys> KvStateOn<M> {
         if let Some(by) = prepare.part().writer()
             && let Err(abort) = self.procedures.written_by(
                 by.app(),
-                by.digest(),
+                by.release(),
                 (prepare.transaction().writes(), drawn),
             )
         {
@@ -1571,7 +1573,7 @@ impl<M: Keys> KvStateOn<M> {
             return Ok(None);
         };
         let middle = self.after(&reached)?.unwrap_or(reached);
-        let Some(start) = crate::group::whole(&middle) else {
+        let Some(start) = group::whole(&middle) else {
             return Ok(Some(middle));
         };
         let start = start.to_vec();

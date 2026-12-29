@@ -26,7 +26,9 @@
 //!        | 23 standing bytes(name) publisher [u8; 16]
 //!        | 24 history bytes(name) bytes(app)
 //!        | 25 steer bytes(name) bytes(app) bytes(steering)
-//!        | 26 sight sighting
+//!        | 26 sight sighting | 27 started started
+//!        | 28 progress bytes(name) bytes(app) | 29 looked looked
+//!        | 30 migration bytes(name) bytes(app)
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
@@ -37,6 +39,7 @@
 //!        | 18 enrolled enrolled | 19 published published
 //!        | 20 standing (0 none | 1 some standing)
 //!        | 21 history (0 none | 1 some bytes(history)) | 22 rolling rolling
+//!        | 23 progress progress | 24 migration (0 none | 1 some migration)
 //! nodes    = count u32 u64*, strictly ascending
 //! durability = 0 sync | 1 interval millis u64
 //! protecting = 1 protected bytes(space) protection
@@ -65,8 +68,11 @@
 //! `enrolling` that of [`Enrolling`], `steering` that of [`Steering`] and
 //! `publishers` that of [`Publishers`](crate::Publishers). `publication`,
 //! `published`, `standing`, `rolling`, `reported`, `created`, `mixing`,
-//! `keeping` and `installing` are as their own `encode` write them. An
-//! announce, a spend and a sighting are answered as a report is.
+//! `keeping`, `started`, `progress`, `looked`, `migration` and `installing` are as their own `encode`
+//! write them. An announce, a spend, a sighting, a looked and a started are answered as a
+//! report is.
+
+pub(crate) mod client;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -82,20 +88,23 @@ use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AppName, Digest, Install, Packed};
 use oleaph_wal::Protection;
 
+use self::client::{
+    Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, deliver,
+    enrol, enrol_as, history, install_as, keep, looked, migration, mix, part, progress, protect,
+    publish, registry, report, sight, spend, standing, started, steer,
+};
 use crate::apps::Installing;
 use crate::apps::Spending;
 use crate::apps::bodies::Consignment;
 use crate::apps::controllers::{Controllers, Controlling, Installer};
+use crate::apps::data::Migration;
+use crate::apps::data::looked::Looked;
+use crate::apps::data::starting::{Progress, Started};
 use crate::apps::history::History;
 use crate::apps::publications::{Publication, Published, Standing, seconds};
 use crate::apps::publishers::{Enrolled, Enrolling};
 use crate::apps::rollouts::seen::Sighting;
 use crate::apps::rollouts::{Rolling, Steering};
-use crate::client::{
-    Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, deliver,
-    enrol, enrol_as, history, install_as, keep, mix, part, protect, publish, registry, report,
-    sight, spend, standing, steer,
-};
 #[cfg(doc)]
 use crate::moving::Flushed;
 use crate::moving::operator::{Handover, Operating};
@@ -136,6 +145,10 @@ const STANDING: u8 = 23;
 const HISTORY: u8 = 24;
 const STEER: u8 = 25;
 const SIGHT: u8 = 26;
+const STARTED: u8 = 27;
+const PROGRESS: u8 = 28;
+const LOOKED: u8 = 29;
+const MIGRATION: u8 = 30;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -159,6 +172,8 @@ const PUBLISHED: u8 = 19;
 const STANDS: u8 = 20;
 const RECOUNTED: u8 = 21;
 const ROLLING: u8 = 22;
+const PROGRESSED: u8 = 23;
+const MIGRATING: u8 = 24;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -193,6 +208,12 @@ pub enum Call {
     /// Read the part of this digest of the body of an app, for a version of
     /// one in the space so called.
     Part(SpaceName, Digest),
+    /// Read how far the first install of the app of this name in the space so
+    /// called is.
+    Progress(SpaceName, AppName),
+    /// Read how far the app of this name in the space so called is with the data
+    /// it keeps.
+    Migration(SpaceName, AppName),
     /// Hand the region to the operator the handover names: [`operate`].
     Operate(Handover),
     /// Record a move the operator signed: [`order`].
@@ -209,6 +230,10 @@ pub enum Call {
     Announce(Announcement),
     /// Record what a shard's apps [`spend`].
     Spend(Spending),
+    /// Record what came of setting an app up: [`started`].
+    Started(Started),
+    /// Record how far a shard is with the data of an app: [`looked`].
+    Looked(Looked),
     /// Have these [`control`] the space so called.
     Control(SpaceName, Controllers),
     /// Read the [`controllers`] of the space so called.
@@ -324,11 +349,33 @@ fn put_named(out: &mut Vec<u8>, tag: u8, name: &SpaceName) -> io::Result<()> {
     put_bytes(out, name.as_str().as_bytes())
 }
 
+/// Writes `tag`, `bytes(name)` and the text of `said`.
+fn put_text(
+    out: &mut Vec<u8>,
+    tag: u8,
+    (name, said): (&SpaceName, &impl ToString),
+) -> io::Result<()> {
+    put_named(out, tag, name)?;
+    put_bytes(out, said.to_string().as_bytes())
+}
+
 /// Writes `tag`, `bytes(name)` and `bytes(app)`, which the calls about one app
 /// of a space begin with.
 fn put_app(out: &mut Vec<u8>, tag: u8, (name, app): (&SpaceName, &AppName)) -> io::Result<()> {
     put_named(out, tag, name)?;
     put_bytes(out, app.as_str().as_bytes())
+}
+
+/// Appends an [`Answer::NotLeader`].
+fn put_leader(out: &mut Vec<u8>, leader: Option<NodeId>) {
+    out.push(NOT_LEADER);
+    match leader {
+        Some(id) => {
+            out.push(SOME);
+            out.extend_from_slice(&id.get().to_le_bytes());
+        }
+        None => out.push(NONE),
+    }
 }
 
 /// Writes what [`Call::History`] found, tagged.
@@ -440,6 +487,10 @@ pub enum Answer {
     Rolling(Rolling),
     /// The publisher [`Call::Standing`] read, if it is one.
     Standing(Option<Standing>),
+    /// What [`Call::Progress`] read.
+    Progress(Progress),
+    /// What [`Call::Migration`] read: nothing of an app that is not there.
+    Migration(Option<Migration>),
 }
 
 impl Call {
@@ -517,14 +568,18 @@ impl Call {
                 out.push(SPEND);
                 spending.encode(&mut out)?;
             }
-            Self::Control(name, controllers) => {
-                put_named(&mut out, CONTROL, name)?;
-                put_bytes(&mut out, controllers.to_string().as_bytes())?;
+            Self::Progress(name, app) => put_app(&mut out, PROGRESS, (name, app))?,
+            Self::Migration(name, app) => put_app(&mut out, MIGRATION, (name, app))?,
+            Self::Looked(looked) => {
+                out.push(LOOKED);
+                looked.encode(&mut out)?;
             }
-            Self::Enrol(name, enrolling) => {
-                put_named(&mut out, ENROL, name)?;
-                put_bytes(&mut out, enrolling.to_string().as_bytes())?;
+            Self::Started(started) => {
+                out.push(STARTED);
+                started.encode(&mut out)?;
             }
+            Self::Control(name, controllers) => put_text(&mut out, CONTROL, (name, controllers))?,
+            Self::Enrol(name, enrolling) => put_text(&mut out, ENROL, (name, enrolling))?,
             Self::Publish(name, publication) => {
                 put_named(&mut out, PUBLISH, name)?;
                 publication.encode(&mut out)?;
@@ -533,16 +588,12 @@ impl Call {
                 put_named(&mut out, STANDING, name)?;
                 out.extend_from_slice(id.as_bytes());
             }
-            Self::History(name, app) => {
-                put_app(&mut out, HISTORY, (name, app))?;
-            }
+            Self::History(name, app) => put_app(&mut out, HISTORY, (name, app))?,
             Self::Steer(name, app, steering) => {
                 put_app(&mut out, STEER, (name, app))?;
                 put_bytes(&mut out, steering.to_string().as_bytes())?;
             }
-            Self::Controllers(name) => {
-                put_named(&mut out, CONTROLLERS, name)?;
-            }
+            Self::Controllers(name) => put_named(&mut out, CONTROLLERS, name)?,
             Self::Sight(sighting) => {
                 out.push(SIGHT);
                 sighting.encode(&mut out)?;
@@ -577,6 +628,10 @@ impl Call {
             NOTE => Self::Note(Note::decode(&mut reader)?),
             ANNOUNCE => Self::Announce(Announcement::decode(&mut reader)?),
             SPEND => Self::Spend(Spending::decode(&mut reader)?),
+            STARTED => Self::Started(Started::decode(&mut reader)?),
+            LOOKED => Self::Looked(Looked::decode(&mut reader)?),
+            MIGRATION => Self::Migration(read_name(&mut reader)?, read_text(&mut reader)?),
+            PROGRESS => Self::Progress(read_name(&mut reader)?, read_text(&mut reader)?),
             CONTROL => Self::Control(read_name(&mut reader)?, read_text(&mut reader)?),
             ENROL => Self::Enrol(read_name(&mut reader)?, read_text(&mut reader)?),
             PUBLISH => Self::Publish(read_name(&mut reader)?, Publication::decode(&mut reader)?),
@@ -617,16 +672,7 @@ impl Answer {
                 out.push(REGISTERED);
                 registry.encode(&mut out)?;
             }
-            Self::NotLeader(leader) => {
-                out.push(NOT_LEADER);
-                match leader {
-                    Some(id) => {
-                        out.push(SOME);
-                        out.extend_from_slice(&id.get().to_le_bytes());
-                    }
-                    None => out.push(NONE),
-                }
-            }
+            Self::NotLeader(leader) => put_leader(&mut out, *leader),
             Self::Failed(reason) => {
                 out.push(FAILED);
                 put_bytes(&mut out, reason.as_bytes())?;
@@ -667,6 +713,15 @@ impl Answer {
             Self::Published(published) => {
                 out.push(PUBLISHED);
                 published.encode(&mut out)?;
+            }
+            Self::Progress(progress) => {
+                out.push(PROGRESSED);
+                progress.encode(&mut out)?;
+            }
+            Self::Migration(None) => out.extend_from_slice(&[MIGRATING, NONE]),
+            Self::Migration(Some(migration)) => {
+                out.extend_from_slice(&[MIGRATING, SOME]);
+                migration.encode(&mut out)?;
             }
             Self::Standing(None) => out.extend_from_slice(&[STANDS, NONE]),
             Self::Standing(Some(standing)) => {
@@ -730,6 +785,8 @@ impl Answer {
             })?),
             ENROLLED => Self::Enrolled(Enrolled::decode(&mut reader)?),
             PUBLISHED => Self::Published(Published::decode(&mut reader)?),
+            PROGRESSED => Self::Progress(Progress::decode(&mut reader)?),
+            MIGRATING => Self::Migration(read_optional(&mut reader, Migration::decode)?),
             STANDS => Self::Standing(read_optional(&mut reader, Standing::decode)?),
             RECOUNTED => Self::History(read_optional(&mut reader, read_text)?),
             ROLLING => Self::Rolling(Rolling::decode(&mut reader)?),
@@ -771,7 +828,7 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         .map(Answer::Created),
         Call::Mix(one, other) => mix(meta, one, other).await.map(Answer::Mixing),
         Call::Keep(name, durability) => keep(meta, name, *durability).await.map(Answer::Keeping),
-        Call::Install(name, install) => crate::client::install(meta, name, install)
+        Call::Install(name, install) => client::install(meta, name, install)
             .await
             .map(Answer::Installing),
         Call::Deliver(name, sent) => deliver(
@@ -795,6 +852,14 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
             .map(Answer::Protecting),
         Call::Announce(announcement) => announce(meta, announcement).await.map(Answer::Reported),
         Call::Spend(spending) => spend(meta, spending).await.map(Answer::Reported),
+        Call::Progress(name, app) => progress(meta, name, app, Installer::Operator)
+            .await
+            .map(Answer::Progress),
+        Call::Started(given) => started(meta, given).await.map(Answer::Reported),
+        Call::Looked(given) => looked(meta, given).await.map(Answer::Reported),
+        Call::Migration(name, app) => migration(meta, name, app, Installer::Operator)
+            .await
+            .map(Answer::Migration),
         Call::Control(name, them) => control(meta, name, them).await.map(Answer::Controlling),
         Call::Controllers(name) => controllers(meta, name).await.map(Answer::Controlling),
         Call::Enrol(name, enrolling) => enrol(meta, name, enrolling).await.map(Answer::Enrolled),
@@ -847,6 +912,14 @@ pub async fn answer_client(
     if let Call::Part(name, digest) = call {
         let found = part(meta, name, *digest, Installer::Client(key)).await;
         return Some(settled(found.map(Answer::Parted)));
+    }
+    if let Call::Progress(name, app) = call {
+        let found = progress(meta, name, app, Installer::Client(key)).await;
+        return Some(settled(found.map(Answer::Progress)));
+    }
+    if let Call::Migration(name, app) = call {
+        let found = migration(meta, name, app, Installer::Client(key)).await;
+        return Some(settled(found.map(Answer::Migration)));
     }
     if let Call::History(name, app) = call {
         let told = history(meta, (name, app), Installer::Client(key)).await;
@@ -948,6 +1021,42 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// As [`Meta::report`].
     pub async fn sight(&self, sighting: Sighting) -> Result<Reported> {
         expected!(self.call(Call::Sight(sighting)).await?, Reported)
+    }
+
+    /// [`started`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`started`], and as [`Meta::call`].
+    pub async fn started(&self, given: Started) -> Result<Reported> {
+        let answer = self.call(Call::Started(given)).await?;
+        let Answer::Reported(reported) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(reported)
+    }
+
+    /// [`looked`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`looked`], and as [`Meta::call`].
+    pub async fn looked(&self, given: Looked) -> Result<Reported> {
+        let answer = self.call(Call::Looked(given)).await?;
+        let Answer::Reported(reported) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(reported)
+    }
+
+    /// How far `app` in the space called `name` is with the data it keeps:
+    /// nothing of one that is not there.
+    ///
+    /// # Errors
+    ///
+    /// As [`Meta::call`].
+    pub async fn migration(&self, name: SpaceName, app: AppName) -> Result<Option<Migration>> {
+        migrating(self.call(Call::Migration(name, app)).await?)
     }
 
     /// [`announce`] on the meta shard's leader.
@@ -1284,6 +1393,34 @@ impl<'client, A: Ask> Outside<'client, A> {
         enrolled(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
     }
 
+    /// How far the first install of `app` in the space called `name` is, for a
+    /// controller to know.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn progress(&self, name: SpaceName, app: AppName) -> Result<Progress> {
+        let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
+        let call = Call::Progress(name, app);
+        let answer = follow(Some(leader), |node| self.ask_on(node, &call)).await?;
+        let Answer::Progress(progress) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(progress)
+    }
+
+    /// As [`Meta::migration`], as a controller: nothing when it is none of the
+    /// space called `name` either.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn migration(&self, name: SpaceName, app: AppName) -> Result<Option<Migration>> {
+        let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
+        let call = Call::Migration(name, app);
+        migrating(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
+    }
+
     /// As [`Meta::history`], as a controller: none when it is none of the
     /// space called `name` either.
     ///
@@ -1367,6 +1504,14 @@ where
     Ok(answer)
 }
 
+/// What an answer tells of an app's data.
+fn migrating(answer: Answer) -> Result<Option<Migration>> {
+    let Answer::Migration(migration) = answer else {
+        return Err(unanswered(answer));
+    };
+    Ok(migration)
+}
+
 /// The error for an answer that is not the one the call expects.
 fn unanswered(answer: Answer) -> MetaError {
     match answer {
@@ -1384,6 +1529,8 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Enrolled(_)
         | Answer::Published(_)
         | Answer::Standing(_)
+        | Answer::Progress(_)
+        | Answer::Migration(_)
         | Answer::History(_)
         | Answer::Rolling(_)
         | Answer::Operating(_)
@@ -1396,568 +1543,4 @@ fn unanswered(answer: Answer) -> MetaError {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use futures_util::FutureExt as _;
-    use oleaph_codec::{DecodeError, Reader, put_bytes};
-    use oleaph_consensus::NodeId;
-    use oleaph_shard::ShardId;
-    use proptest::prelude::*;
-
-    use oleaph_shard::SpaceId;
-
-    use super::{Answer, Ask, Call, Chartered, Creation, HOPS, Meta, Peer, follow, io};
-    use oleaph_storage::{AppName, Digest, Install, Packed, ParcelDigest, Span, Spent, Writers};
-
-    use crate::SpaceName;
-    use crate::alone::Alone;
-    use crate::apps::rollouts::{Rolling, Steering};
-    use crate::apps::{Day, Spending};
-
-    use oleaph_jobs::PublisherId;
-
-    use crate::apps::Installing;
-    use crate::apps::controllers::Controllers;
-    use crate::apps::controllers::Controlling;
-    use crate::apps::publications::tests::publications;
-    use crate::apps::publications::{Published, Standing};
-    use crate::apps::publishers::Enrolled;
-    use crate::client::{Created, Keeping, Mixing};
-    use crate::moving::operator::tests::{operator, signer};
-    use crate::moving::operator::{Handover, Operating, Unhanded};
-    use crate::moving::tests::stages;
-    use crate::moving::{
-        Advance, Advanced, Destination, Flushed, Mark, Medium, Move, Moves, Note, Noted, Order,
-        Ordered, Unordered,
-    };
-    use crate::nodes::announcement::tests::announcements;
-    use crate::nodes::announcement::tests::gateways;
-    use crate::nodes::placement::Reported;
-    use crate::nodes::placement::tests::{placements, shards};
-    use crate::registry::Registry;
-    use crate::space::durability::tests::durabilities;
-    use crate::space::mix::tests::mixes;
-    use crate::space::signing::Protecting;
-    use crate::space::signing::tests::protections;
-    use crate::space::tests::{names, spaces};
-
-    /// A registry of `placements`, one per shard but the meta shard, and
-    /// `next`.
-    fn registry(
-        next: u64,
-        placements: Vec<crate::Placement>,
-        gateways: Vec<crate::Gateway>,
-    ) -> Registry {
-        let by_id: BTreeMap<_, _> = placements
-            .into_iter()
-            .filter(|placement| placement.id() != ShardId::META)
-            .map(|placement| (placement.id(), placement))
-            .collect();
-        let by_node: BTreeMap<_, _> = gateways
-            .into_iter()
-            .map(|gateway| (gateway.node(), gateway))
-            .collect();
-        let mut out = next.to_le_bytes().to_vec();
-        out.extend_from_slice(&u32::try_from(by_id.len()).unwrap().to_le_bytes());
-        for placement in by_id.values() {
-            let mut encoded = Vec::new();
-            placement.encode(&mut encoded).unwrap();
-            put_bytes(&mut out, &encoded).unwrap();
-        }
-        // No spaces, mixes, durabilities, signers, apps, guarded
-        // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
-        // spaces, grants
-        // spending, or stand-ins.
-        out.extend_from_slice(&[0; 64]);
-        out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
-        for gateway in by_node.values() {
-            gateway.encode(&mut out);
-        }
-        // No judges, no keepers, no layout ever, and nobody away.
-        out.extend_from_slice(&[0; 22]);
-        Registry::decode(&mut Reader::new(&out)).unwrap()
-    }
-
-    fn creations() -> impl Strategy<Value = Creation> {
-        (
-            names(),
-            proptest::collection::btree_set(any::<u64>(), 0..4),
-            any::<u64>(),
-        )
-            .prop_map(|(name, replicas, membership)| {
-                let replicas = replicas.into_iter().map(NodeId::new).collect();
-                Creation::new(name, replicas, membership)
-            })
-    }
-
-    fn charters() -> impl Strategy<Value = Chartered> {
-        (
-            names(),
-            any::<u32>(),
-            any::<u64>(),
-            proptest::collection::btree_set(any::<u64>(), 0..4),
-        )
-            .prop_map(|(name, space, shard, members)| {
-                let members = members.into_iter().map(NodeId::new).collect();
-                Chartered::new(name, SpaceId::new(space), ShardId::new(shard), members)
-            })
-    }
-
-    fn installs() -> impl Strategy<Value = Install> {
-        let app = || "[a-z]{1,8}".prop_map(|name| name.parse::<AppName>().expect("a name"));
-        prop_oneof![
-            (app(), proptest::collection::vec(any::<u8>(), 0..8))
-                .prop_map(|(app, body)| Install::App { app, body }),
-            app().prop_map(Install::Removal),
-            Just(Install::Writers(Writers::Apps)),
-            Just(Install::Writers(Writers::Anyone)),
-        ]
-    }
-
-    fn spendings() -> impl Strategy<Value = Spending> {
-        (
-            any::<u32>(),
-            any::<u64>(),
-            any::<u64>(),
-            proptest::collection::vec(("[a-z]{1,8}", any::<u64>(), any::<u64>()), 0..4),
-        )
-            .prop_map(|(space, shard, day, apps)| {
-                let apps = apps
-                    .into_iter()
-                    .map(|(name, fuel, stored)| {
-                        let app = name.parse::<AppName>().expect("a name");
-                        (app, Spent::new(fuel, stored))
-                    })
-                    .collect::<Vec<_>>();
-                Spending::new(
-                    (SpaceId::new(space), ShardId::new(shard)),
-                    Day::new(day),
-                    apps,
-                )
-            })
-    }
-
-    fn controllers() -> impl Strategy<Value = Controllers> {
-        proptest::collection::vec(any::<u8>(), 0..3).prop_map(|seeds| {
-            let keys: Vec<String> = seeds
-                .into_iter()
-                .map(|seed| {
-                    oleaph_crypto::NodeSecret::from_seed([seed; 32])
-                        .public_key(oleaph_crypto::KeyPurpose::Transport)
-                        .to_string()
-                })
-                .collect();
-            keys.join(" ").parse().unwrap_or_default()
-        })
-    }
-
-    fn calls() -> impl Strategy<Value = Call> {
-        prop_oneof![
-            Just(Call::Allocate),
-            Just(Call::Registry),
-            placements().prop_map(Call::Report),
-            creations().prop_map(Call::Create),
-            charters().prop_map(Call::Charter),
-            (names(), names()).prop_map(|(one, other)| Call::Mix(one, other)),
-            (names(), durabilities()).prop_map(|(name, durability)| Call::Keep(name, durability)),
-            (names(), protections()).prop_map(|(name, protection)| Call::Protect(name, protection)),
-            (names(), installs()).prop_map(|(name, install)| Call::Install(name, install)),
-            (names(), crate::apps::bodies::tests::consignments())
-                .prop_map(|(name, sent)| Call::Deliver(name, sent)),
-            (names(), any::<[u8; 32]>())
-                .prop_map(|(name, seed)| Call::Part(name, Digest::component(&seed))),
-            (names(), controllers()).prop_map(|(name, them)| Call::Control(name, them)),
-            names().prop_map(Call::Controllers),
-            (names(), crate::apps::publishers::tests::enrollings())
-                .prop_map(|(name, enrolling)| Call::Enrol(name, enrolling)),
-            (names(), publications()).prop_map(|(name, sent)| Call::Publish(name, sent)),
-            (names(), "[a-z]{1,8}")
-                .prop_map(|(name, app)| Call::History(name, app.parse().unwrap())),
-            (
-                names(),
-                "[a-z]{1,8}",
-                crate::apps::rollouts::tests::steerings()
-            )
-                .prop_map(|(name, app, steering)| {
-                    Call::Steer(name, app.parse().unwrap(), steering)
-                }),
-            (names(), any::<[u8; 16]>())
-                .prop_map(|(name, id)| Call::Standing(name, PublisherId::new(id))),
-            (any::<u8>(), any::<u64>()).prop_map(|(seed, serial)| {
-                Call::Operate(Handover::sign(operator(seed, serial), &signer(seed)))
-            }),
-            orders().prop_map(Call::Order),
-            Just(Call::Moves),
-            announcements().prop_map(Call::Announce),
-            spendings().prop_map(Call::Spend),
-            crate::apps::rollouts::tests::sightings().prop_map(Call::Sight),
-            (any::<u64>(), stages())
-                .prop_map(|(serial, stage)| Call::Advance(Advance::new(serial, stage))),
-            (
-                any::<u64>(),
-                proptest::collection::btree_set(proptest::collection::vec(any::<u8>(), 0..4), 0..4)
-            )
-                .prop_map(|(serial, lasts)| {
-                    let marks = lasts
-                        .into_iter()
-                        .map(|last| Mark::new(last, ParcelDigest::new([3; 32])))
-                        .collect();
-                    Call::Note(Note::new(serial, Flushed::default().following(marks)))
-                }),
-        ]
-    }
-
-    fn answers() -> impl Strategy<Value = Answer> {
-        prop_oneof![
-            any::<u64>().prop_map(|id| Answer::Allocated(ShardId::new(id))),
-            Just(Answer::Reported(Reported::Recorded)),
-            Just(Answer::Reported(Reported::Stale)),
-            (
-                any::<u64>(),
-                proptest::collection::vec(placements(), 0..3),
-                proptest::collection::vec(gateways(), 0..3)
-            )
-                .prop_map(|(next, placements, gateways)| {
-                    Answer::Registry(registry(next, placements, gateways))
-                }),
-            proptest::option::of(any::<u64>())
-                .prop_map(|leader| Answer::NotLeader(leader.map(NodeId::new))),
-            ".{0,8}".prop_map(Answer::Failed),
-            shards().prop_map(|shard| Answer::Created(Created::Founded(shard))),
-            spaces().prop_map(|space| Answer::Created(Created::Taken(space))),
-            Just(Answer::Created(Created::Spent)),
-            mixes().prop_map(|mix| Answer::Mixing(Mixing::Allowed(mix))),
-            Just(Answer::Mixing(Mixing::Alike)),
-            names().prop_map(|name| Answer::Mixing(Mixing::Unknown(name))),
-            (spaces(), durabilities()).prop_map(|(space, durability)| {
-                Answer::Keeping(Keeping::Kept(space, durability))
-            }),
-            spaces().prop_map(|space| Answer::Keeping(Keeping::Unkept(space))),
-            names().prop_map(|name| Answer::Keeping(Keeping::Unknown(name))),
-            (spaces(), protections()).prop_map(|(space, protection)| {
-                Answer::Protecting(Protecting::Protected(space, protection))
-            }),
-            spaces().prop_map(|space| Answer::Protecting(Protecting::Unprotected(space))),
-            names().prop_map(|name| Answer::Protecting(Protecting::Unknown(name))),
-            spaces().prop_map(|space| Answer::Installing(Installing::Installed(space))),
-            spaces().prop_map(|space| Answer::Installing(Installing::Uninstalled(space))),
-            names().prop_map(|name| Answer::Installing(Installing::Unknown(name))),
-            spaces().prop_map(|space| Answer::Installing(Installing::Uncontrolled(space))),
-            spaces().prop_map(|space| Answer::Installing(Installing::Reserved(space))),
-            spaces().prop_map(|space| Answer::Installing(Installing::Unkept(space))),
-            spaces().prop_map(|space| Answer::Installing(Installing::Lent(space))),
-            crate::apps::bodies::tests::lacked()
-                .prop_map(|parts| Answer::Installing(Installing::Lacking(parts))),
-            Just(Answer::Parted(None)),
-            proptest::collection::vec(any::<u8>(), 0..8)
-                .prop_map(|part| Answer::Parted(Some(Packed::kept(&part)))),
-            (spaces(), controllers()).prop_map(|(space, them)| {
-                Answer::Controlling(Controlling::Controlled(space, them))
-            }),
-            spaces().prop_map(|space| Answer::Controlling(Controlling::Chartered(space))),
-            names().prop_map(|name| Answer::Controlling(Controlling::Unknown(name))),
-            (spaces(), crate::apps::publishers::tests::publishers())
-                .prop_map(|(space, them)| Answer::Enrolled(Enrolled::Enrolled(space, them))),
-            spaces().prop_map(|space| Answer::Enrolled(Enrolled::Taken(space))),
-            spaces().prop_map(|space| {
-                Answer::Published(Published::Installing(Installing::Installed(space)))
-            }),
-            Just(Answer::Published(Published::Struck)),
-            Just(Answer::Published(Published::Expired)),
-            any::<u64>().prop_map(|turn| Answer::Published(Published::Overtaken(turn))),
-            Just(Answer::Standing(None)),
-            proptest::option::of(crate::apps::history::tests::histories())
-                .prop_map(Answer::History),
-            crate::apps::rollouts::tests::rollings(spaces(), names()).prop_map(Answer::Rolling),
-            (crate::apps::publishers::tests::enrolments(), any::<u64>())
-                .prop_map(|(of, turn)| Answer::Standing(Some(Standing::new(of, turn)))),
-            spaces().prop_map(|space| Answer::Enrolled(Enrolled::Uncontrolled(space))),
-            spaces().prop_map(|space| Answer::Enrolled(Enrolled::Unrecorded(space))),
-            names().prop_map(|name| Answer::Enrolled(Enrolled::Unknown(name))),
-            (spaces(), ".{0,8}").prop_map(|(space, says)| Answer::Installing(
-                Installing::Unadmitted(space, oleaph_storage::Unadmitted::Unfit(says))
-            )),
-            spaces().prop_map(|space| Answer::Installing(Installing::Unadmitted(
-                space,
-                oleaph_storage::Unadmitted::Uninterpreted
-            ))),
-            Just(Answer::Operating(Operating::Handed)),
-            Just(Answer::Operating(Operating::Unhanded(Unhanded::Forged))),
-            any::<u64>()
-                .prop_map(|serial| Answer::Operating(Operating::Unhanded(Unhanded::Stale(serial)))),
-            any::<u64>().prop_map(|serial| Answer::Ordered(Ordered::Recorded(serial))),
-            Just(Answer::Ordered(Ordered::Unordered(Unordered::Forged))),
-            Just(Answer::Ordered(Ordered::Unordered(Unordered::Unoperated))),
-            any::<u64>()
-                .prop_map(|next| Answer::Ordered(Ordered::Unordered(Unordered::Stale(next)))),
-            names().prop_map(|name| Answer::Ordered(Ordered::Unknown(name))),
-            spaces().prop_map(|space| Answer::Ordered(Ordered::Unmovable(space))),
-            spaces().prop_map(|space| Answer::Ordered(Ordered::Unfit(space))),
-            spaces().prop_map(|space| Answer::Ordered(Ordered::Untrusting(space))),
-            Just(Answer::Ordered(Ordered::Looped)),
-            Just(Answer::Moves(Moves::default())),
-            Just(Answer::Advanced(Advanced::Recorded)),
-            any::<u64>().prop_map(|serial| Answer::Advanced(Advanced::Unknown(serial))),
-            stages().prop_map(|stage| Answer::Advanced(Advanced::Settled(stage))),
-            Just(Answer::Noted(Noted::Recorded)),
-            any::<u64>().prop_map(|serial| Answer::Noted(Noted::Unknown(serial))),
-            any::<u64>().prop_map(|round| Answer::Noted(Noted::Behind(round))),
-        ]
-    }
-
-    /// Orders of a move to pages, signed by a key of their own.
-    fn orders() -> impl Strategy<Value = Order> {
-        (any::<u8>(), any::<u64>(), names()).prop_map(|(seed, serial, name)| {
-            let given = Move::new(serial, name, Span::FULL, Destination::Medium(Medium::Pages));
-            Order::sign(given, &signer(seed))
-        })
-    }
-
-    /// Runs [`follow`] from `leader` against nodes that answer as
-    /// `answers` says, and returns the answer and the nodes asked in turn.
-    fn followed(leader: Option<u64>, answers: impl Fn(NodeId) -> Answer) -> (Answer, Vec<u64>) {
-        let mut asked = Vec::new();
-        let answer = follow(leader.map(NodeId::new), |node| {
-            asked.push(node.get());
-            std::future::ready(Ok(answers(node)))
-        })
-        .now_or_never()
-        .unwrap()
-        .unwrap();
-        (answer, asked)
-    }
-
-    #[test]
-    fn calls_follow_the_leader_each_node_names() {
-        let (answer, asked) = followed(Some(1), |node| match node.get() {
-            3 => Answer::Allocated(ShardId::new(7)),
-            other => Answer::NotLeader(Some(NodeId::new(other.saturating_add(1)))),
-        });
-        assert_eq!(
-            answer,
-            Answer::Allocated(ShardId::new(7)),
-            "the leader answers"
-        );
-        assert_eq!(asked, [1, 2, 3], "each hint followed");
-    }
-
-    #[test]
-    fn calls_stop_where_no_leader_is_known() {
-        let none = Answer::NotLeader(None);
-        assert_eq!(
-            followed(None, |_| Answer::Allocated(ShardId::new(7))),
-            (none.clone(), vec![]),
-            "no one to ask"
-        );
-        assert_eq!(
-            followed(Some(1), |_| Answer::NotLeader(None)),
-            (none, vec![1]),
-            "no one named"
-        );
-        assert_eq!(
-            followed(Some(1), |node| Answer::NotLeader(Some(node))),
-            (Answer::NotLeader(Some(NodeId::new(1))), vec![1]),
-            "names itself, and is not asked again"
-        );
-        let (_, asked) = followed(Some(1), |node| {
-            Answer::NotLeader(Some(NodeId::new(node.get().saturating_add(1))))
-        });
-        assert_eq!(asked.len(), HOPS, "at most {HOPS} asks");
-    }
-
-    #[test]
-    fn a_version_installed_by_calls_goes_over_the_one_before() {
-        let meta = Alone::empty();
-        let name = SpaceName::default_name();
-        let ask = |call: Call| {
-            let meta = &meta;
-            async move { Ok(super::answer(meta, &call).await) }
-        };
-        // It packs badly, so that one over it is worth it.
-        let mut state = 1_u32;
-        let mut body: Vec<u8> = std::iter::repeat_with(|| {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            state.to_be_bytes()[0]
-        })
-        .take(1_000)
-        .collect();
-        let first = Digest::component(&body);
-        for base in [None, Some(first)] {
-            let version = Install::App {
-                app: "shop".parse().unwrap(),
-                body: body.clone(),
-            };
-            let ended = super::install_by(name.clone(), version, ask).now_or_never();
-            assert!(matches!(ended, Some(Ok(Installing::Installed(_)))));
-            let part = Call::Part(name.clone(), Digest::component(&body));
-            let part = ask(part).now_or_never().unwrap().and_then(super::parted);
-            assert_eq!(part.unwrap().unwrap().base(), base);
-            body[0] ^= 1;
-        }
-    }
-
-    /// No other node, for a replica that leads.
-    struct Nobody;
-
-    impl Ask for Nobody {
-        async fn ask(&self, node: NodeId, _peer: &Peer, _call: &Call) -> io::Result<Answer> {
-            Err(io::Error::other(format!("there is no {node}")))
-        }
-    }
-
-    #[test]
-    fn what_is_asked_of_an_app_is_told_as_the_leader_tells_it() {
-        let alone = Alone::empty();
-        let meta = Meta::new(&alone, &Nobody);
-        let name = SpaceName::default_name;
-        let shop = || "shop".parse::<AppName>().unwrap();
-        let history = || {
-            let told = meta.history(name(), shop()).now_or_never();
-            told.unwrap().unwrap().unwrap()
-        };
-        assert_eq!(history().iter().count(), 0, "none was installed");
-        let install = Install::App {
-            app: shop(),
-            body: b"one".to_vec(),
-        };
-        let installed = meta.install(name(), install).now_or_never();
-        assert!(matches!(installed, Some(Ok(Installing::Installed(_)))));
-        assert_eq!(history().iter().count(), 1);
-        let steered = meta.steer(name(), shop(), Steering::Tell).now_or_never();
-        assert!(matches!(steered, Some(Ok(Rolling::Settled(..)))));
-    }
-
-    #[test]
-    fn a_part_is_there_or_not() {
-        assert_eq!(Answer::decode(&[17, 0]), Ok(Answer::Parted(None)));
-        assert_eq!(Answer::decode(&[17, 2]), Err(DecodeError::Tag(2)));
-        assert_eq!(
-            Answer::decode(&[21, 2]),
-            Err(DecodeError::Tag(2)),
-            "history"
-        );
-    }
-
-    #[test]
-    fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[27]), Err(DecodeError::Tag(27)), "call");
-        assert_eq!(
-            Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
-            Err(DecodeError::Tag(4)),
-            "durability"
-        );
-        assert_eq!(Answer::decode(&[23]), Err(DecodeError::Tag(23)), "answer");
-        assert_eq!(
-            Answer::decode(&[15, 10]),
-            Err(DecodeError::Tag(10)),
-            "installing"
-        );
-        assert_eq!(
-            Answer::decode(&[16, 4]),
-            Err(DecodeError::Tag(4)),
-            "controlling"
-        );
-        assert_eq!(
-            Call::decode(&[17, 1, 0, 0, 0, b'a', 1, 0, 0, 0, b'k']),
-            Err(DecodeError::Invalid),
-            "no controller's key"
-        );
-        assert_eq!(Answer::decode(&[13, 4]), Err(DecodeError::Tag(4)), "noted");
-        assert_eq!(
-            Call::decode(&[11, 0, 0, 0, 0, 0, 0, 0, 0, 4]),
-            Err(DecodeError::Tag(4)),
-            "stage"
-        );
-        assert_eq!(
-            Answer::decode(&[12, 4]),
-            Err(DecodeError::Tag(4)),
-            "advanced"
-        );
-        assert_eq!(
-            Answer::decode(&[9, 9]),
-            Err(DecodeError::Tag(9)),
-            "operating"
-        );
-        assert_eq!(
-            Answer::decode(&[10, 10]),
-            Err(DecodeError::Tag(10)),
-            "ordered"
-        );
-        assert_eq!(
-            Answer::decode(&[2, 9]),
-            Err(DecodeError::Tag(9)),
-            "reported"
-        );
-        assert_eq!(Answer::decode(&[4, 9]), Err(DecodeError::Tag(9)), "leader");
-        assert_eq!(Answer::decode(&[6, 9]), Err(DecodeError::Tag(9)), "created");
-        assert_eq!(Answer::decode(&[7, 9]), Err(DecodeError::Tag(9)), "mixing");
-        assert_eq!(Answer::decode(&[8, 9]), Err(DecodeError::Tag(9)), "keeping");
-        let mut twice = vec![4, 1, 0, 0, 0, b'a'];
-        twice.extend_from_slice(&0_u64.to_le_bytes());
-        twice.extend_from_slice(&2_u32.to_le_bytes());
-        twice.extend_from_slice(&[7_u64.to_le_bytes(), 7_u64.to_le_bytes()].concat());
-        assert_eq!(
-            Call::decode(&twice),
-            Err(DecodeError::Invalid),
-            "a replica twice"
-        );
-        assert_eq!(
-            Answer::decode(&[5, 1, 0, 0, 0, 0xFF]),
-            Err(DecodeError::Invalid),
-            "not utf-8"
-        );
-        assert_eq!(Call::decode(&[1, 0]), Err(DecodeError::Trailing), "call");
-        let Answer::Registry(registry) = Answer::decode(&{
-            let mut out = vec![3];
-            registry(5, Vec::new(), Vec::new())
-                .encode(&mut out)
-                .unwrap();
-            out
-        })
-        .unwrap() else {
-            panic!("a registry");
-        };
-        assert_eq!(registry.next(), ShardId::new(5), "next");
-        let mut placement = Vec::new();
-        crate::Placement::new(oleaph_shard::Shard::first(), BTreeSet::new(), 0)
-            .encode(&mut placement)
-            .unwrap();
-        let mut out = 5_u64.to_le_bytes().to_vec();
-        out.extend_from_slice(&2_u32.to_le_bytes());
-        for _ in 0..2 {
-            put_bytes(&mut out, &placement).unwrap();
-        }
-        out.extend_from_slice(
-            &[
-                0_u32.to_le_bytes(),
-                0_u32.to_le_bytes(),
-                0_u32.to_le_bytes(),
-            ]
-            .concat(),
-        );
-        assert_eq!(
-            Registry::decode(&mut Reader::new(&out)),
-            Err(DecodeError::Invalid),
-            "the same shard twice"
-        );
-    }
-
-    proptest! {
-        #[test]
-        fn calls_roundtrip(call in calls()) {
-            prop_assert_eq!(Call::decode(&call.encode().unwrap()), Ok(call));
-        }
-
-        #[test]
-        fn answers_roundtrip(answer in answers()) {
-            prop_assert_eq!(Answer::decode(&answer.encode().unwrap()), Ok(answer));
-        }
-
-        #[test]
-        fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..48)) {
-            drop(Call::decode(&bytes));
-            drop(Answer::decode(&bytes));
-        }
-    }
-}
+mod tests;

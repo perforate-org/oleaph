@@ -53,25 +53,26 @@ mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
-pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
-pub use command::call::{
-    Awaited, Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target,
-    Unadmitted, Uncatalogued, Unregistered, admit, catalog, face, interpret_with, prepare,
-    readiness, register,
-};
+pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};
+pub use command::call::{Call, Callee, Duty, Language, Target};
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    Allowance, AppName, Backed, BadAppName, BadBodies, BadCurb, BadDestination, BadEdition,
-    BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes, BadWriters,
-    Bodies, Candidate, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel,
-    Grant, Grants, Heap, Install, Lacked, Limits, Manifest, Measure, Packed, ReadFuel, Role,
-    Searchable, Shown, Sizes, Unmade, Unpacked, Writers, is_label,
+    Allowance, AppName, Backed, BadAppName, BadBodies, BadConfig, BadCurb, BadDestination,
+    BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes,
+    BadWriters, Bodies, Candidate, Config, Curb, Debut, Destination, Destinations, Edition,
+    Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Manifest, Measure,
+    Packed, ReadFuel, Role, Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
 };
 pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
     Modules, body as module, fetch_modules_with, keep as keep_module,
+};
+pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
+pub use command::kept::running::{
+    Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
+    Unregistered, admit, catalog, face, formats, interpret_with, prepare, readiness, register,
 };
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;

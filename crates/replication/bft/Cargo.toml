@@ -34,6 +34,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 lara-graph.workspace = true
+oleaph-data.workspace = true
 oleaph-graph = { workspace = true, features = ["testing"] }
 criterion.workspace = true
 futures-util.workspace = true

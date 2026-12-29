@@ -28,9 +28,13 @@ type Answering = (name: string, args: readonly Uint8Array[]) => string | undefin
 /** What answers calls the SDK makes itself, such as a job's timers. */
 const answerers: Answering[] = [];
 
-/** Answers the calls `answerer` says are its, before any table does. */
-export function answering(answerer: Answering): void {
+/** The cards of those of them that the database is to know. */
+const known: Card[] = [];
+
+/** Answers the calls `answerer` says are its, before any table does, and says `cards`. */
+export function answering(answerer: Answering, ...cards: Card[]): void {
   answerers.push(answerer);
+  known.push(...cards);
 }
 
 /** The reply of the SDK's own procedure `name`, if it is one. */
@@ -73,6 +77,6 @@ export function procedures(table: Record<string, Procedure>, cards: Card[] = [])
         throw failure(error);
       }
     },
-    catalog: () => cards.map((card) => card.said()),
+    catalog: () => [...cards, ...known].map((card) => card.said()),
   };
 }

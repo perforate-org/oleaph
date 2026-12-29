@@ -173,9 +173,9 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
-        out.extend_from_slice(&[0; 24]);
+        out.extend_from_slice(&[0; 36]);
     } else {
-        out.extend_from_slice(&[0; 48]);
+        out.extend_from_slice(&[0; 60]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
@@ -684,6 +684,16 @@ fn a_client_learns_the_shards_from_any_node() {
         2,
         "asked the first node, then the next"
     );
+}
+
+#[test]
+fn a_client_learns_the_shards_of_a_space_from_its_region() {
+    let nodes = Nodes::new(&[(1, Node::Leads)], registry(&halves()));
+    let client = client(nodes, &[1]);
+    assert_eq!(client.shards(), [Shard::first()], "the founding map");
+    let of = |space| client.refresh_of(space).now_or_never().unwrap();
+    assert_eq!(of(SpaceId::DEFAULT), halves(), "both halves");
+    assert_eq!(of(SpaceId::new(9)), [], "none of the others");
 }
 
 #[test]

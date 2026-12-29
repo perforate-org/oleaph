@@ -2,20 +2,24 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_codec::{Order, Reader};
+use oleaph_data::{Format, Formats, marked, unmarked};
 use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use proptest::prelude::*;
 
 use super::{
-    Allowance, Body, Call, Callee, Calling, Declared, Digest, Incoming, Interpret, Interpreted,
-    Kept, Language, Ran, Readiness, Response, Unadmitted, admit, interpret_with,
+    Body, Calling, Declared, Interpret, Kept, Ran, Readiness, Unadmitted, Unregistered, admit,
+    catalog, interpret_with, register,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::run_apart;
-use crate::command::install::{AppName, Sizes};
+use crate::command::body::{Card, Digest};
+use crate::command::call::{Call, Callee, Duty, Language};
+use crate::command::install::{Allowance, AppName, Sizes};
+use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::message::Message;
-use crate::command::outcall::{Outcall, Recipient};
+use crate::command::outcall::{Outcall, Recipient, Response};
 use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::graphing::Graphless;
 use crate::command::script::library::{Library, Registered, Writes};
@@ -24,8 +28,8 @@ use crate::command::script::seek::tests::{echo, tea};
 use crate::command::script::{Holding as _, Lives, Op, Session, When};
 use crate::command::txn::{KeyRange, ReadSet, WriteBatch};
 use crate::group::{self, Slot};
-use crate::outcome::{Abort, Answer, Outcome};
-use crate::span::{End, Span, Spans, Window};
+use crate::outcome::{Abort, Answer, Interpreted, Outcome};
+use crate::span::{End, Limit, Span, Spans, Window};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -47,7 +51,11 @@ fn prepared(digest: Digest) -> bool {
 /// sets one too, whose handler declares the prefix, and `tell PREFIX` sends
 /// the app a message, whose reply goes to such a handler; `say TEXT`
 /// publishes on `room`, `node` adds a vertex to the partition 1, and `beside
-/// KEY` reads a key beside the graph.
+/// KEY` reads a key beside the graph; `leave KEY VALUE` writes a key without a
+/// look at what it holds. A line `setup LINE` is one of the setup
+/// of a body, and of nothing else: `config NAME`
+/// writes what the setup is told. So is `once N LINE` one of the change `N`,
+/// and `formats LINE` tells of the formats of the app's data.
 struct Lines;
 
 /// The values of every key of the area of the app `call` asks, one after
@@ -72,6 +80,10 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
                 .is_ok();
         }
         [b"beside", key] => return session.read_beside(&[key.to_vec()]).is_ok(),
+        [b"leave", key, value] => {
+            session.write(WriteBatch::new().put(key.to_vec(), value.to_vec()));
+            return true;
+        }
         [b"say", text] => {
             let text = String::from_utf8_lossy(text).into_owned();
             session.publish(Published::new("room", Said::Text(text.into())));
@@ -89,10 +101,62 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
     true
 }
 
+/// What `line` of a body has `call` do, if it is one of that call's: one of
+/// the setup, of a change or of any other call.
+fn due<'line>(line: &'line [u8], call: &Call) -> Option<&'line [u8]> {
+    let own = |of: &[u8]| line.strip_prefix(of);
+    match call.duty() {
+        Some(Duty::Setup) => own(b"setup "),
+        Some(Duty::Change) => own(&[b"once ", call.args().concat().as_slice(), b" "].concat()),
+        Some(Duty::Rewriting) => None,
+        None => {
+            let is_own = [b"setup ".as_slice(), b"once ", b"formats "];
+            (!is_own.iter().any(|of| line.starts_with(of))).then_some(line)
+        }
+    }
+}
+
+/// Has the values that `call` gives end in a `+` for each format that they are
+/// taken through, up to the one `writing`: `bad` cannot be, and `stuck` stays
+/// as it is.
+fn rewritten(call: &Call, writing: Format, session: &mut Calling<'_, '_>) -> Interpreted {
+    session.burn(
+        u64::try_from(call.args().len())
+            .unwrap()
+            .saturating_mul(1000),
+    );
+    let entries = call.rewrites().zip(call.args().iter().skip(1).step_by(2));
+    for (key, value) in entries {
+        let (format, value) = unmarked(value).unwrap();
+        if value == b"bad" {
+            return Interpreted::Failed(b"not to be read".to_vec());
+        }
+        if value == b"stuck" {
+            continue;
+        }
+        let steps = writing.get().saturating_sub(format.get());
+        let steps = usize::try_from(steps).unwrap();
+        let value = [value, b"+".repeat(steps).as_slice()].concat();
+        let put = Op::Put {
+            key,
+            value: marked(writing, value),
+            when: When::Always,
+            lives: Lives::AsBefore,
+        };
+        if !matches!(session.run(&put), Ok(Ok(_))) {
+            return Interpreted::Failed(b"refused".to_vec());
+        }
+    }
+    Interpreted::Replied(Vec::new())
+}
+
 impl Interpret for Lines {
     fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let mut reply = Vec::new();
         for line in body.bytes().split(|&byte| byte == b'\n') {
+            let Some(line) = due(line, call) else {
+                continue;
+            };
             if line == b"echo" {
                 call.keys()
                     .iter()
@@ -142,6 +206,12 @@ impl Interpret for Lines {
                     when: When::Always,
                     lives: Lives::AsBefore,
                 },
+                [b"config", name] => Op::Put {
+                    key: named(name),
+                    value: call.args().concat(),
+                    when: When::Always,
+                    lives: Lives::AsBefore,
+                },
                 [b"get", name] => Op::Get { key: named(name) },
                 // A key as it is, outside an app's area.
                 [b"put", key, value] => Op::Put {
@@ -164,6 +234,44 @@ impl Interpret for Lines {
             }
         }
         Interpreted::Replied(reply)
+    }
+
+    fn own(
+        &self,
+        duty: Duty,
+        body: Body<'_>,
+        call: &Call,
+        session: &mut Calling<'_, '_>,
+    ) -> Option<Interpreted> {
+        if duty == Duty::Rewriting {
+            return Some(rewritten(call, body.writing(), session));
+        }
+        let mut lines = body.bytes().split(|&byte| byte == b'\n');
+        lines
+            .any(|line| due(line, call).is_some())
+            .then(|| self.interpret(body, call, session))
+    }
+
+    /// The lines `formats LINE`, each as [`Formats`] has it.
+    fn formats(&self, body: Body<'_>) -> Result<Formats, String> {
+        let text = String::from_utf8_lossy(body.bytes());
+        let lines = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("formats "));
+        let lines: Vec<_> = lines.collect();
+        if lines.is_empty() {
+            return Ok(Formats::default());
+        }
+        let formats = lines.join("\n").parse();
+        formats.map_err(|bad: oleaph_data::BadFormats| bad.to_string())
+    }
+
+    /// The lines `card NAME`, each of a procedure that reads no keys.
+    fn catalog(&self, body: Body<'_>) -> Result<Vec<Card>, String> {
+        let text = String::from_utf8_lossy(body.bytes());
+        let names = text.lines().filter_map(|line| line.strip_prefix("card "));
+        let card = |name: &str| Card::new(name.into(), String::new(), Access::Read, Vec::new());
+        Ok(names.map(card).collect())
     }
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
@@ -202,7 +310,7 @@ impl Interpret for Lines {
             b"lines" => {
                 // The path is the status to answer, if it is one.
                 let status = target.trim_start_matches('/').parse().unwrap_or(200);
-                let lines = Body::new(body.digest(), &sent, body.allowance);
+                let lines = Body::new(body.digest(), &sent, Allowance::DEFAULT);
                 return match self.interpret(lines, call, session) {
                     Interpreted::Replied(reply) => Ok(Response::new(status, Vec::new(), reply)),
                     Interpreted::Failed(failure) => Err(failure),
@@ -296,6 +404,16 @@ fn a_failed_call_writes_its_body_and_nothing_else() {
 }
 
 #[test]
+fn an_interpreter_tells_of_the_procedures_of_a_body() {
+    interpreting();
+    let lines = b"card pay\necho\ncard ship".as_slice();
+    let body = Body::new(Digest::component(lines), lines, Allowance::DEFAULT);
+    let cards = catalog(Language::Wasm, body).unwrap();
+    let names: Vec<_> = cards.iter().map(Card::name).collect();
+    assert_eq!(names, ["pay", "ship"]);
+}
+
+#[test]
 fn a_call_touches_only_the_names_it_declares() {
     interpreting();
     let mut state = KvState::default();
@@ -308,6 +426,11 @@ fn a_call_touches_only_the_names_it_declares() {
         apply(&mut state, 2, call(&["k"], Some("stray"))),
         Outcome::Aborted(Abort::Undeclared(b"plain".to_vec())),
         "a read"
+    );
+    assert_eq!(
+        apply(&mut state, 3, call(&["k"], Some("leave plain 1"))),
+        Outcome::Aborted(Abort::Undeclared(b"plain".to_vec())),
+        "a write that reads nothing first"
     );
 }
 
@@ -440,8 +563,8 @@ fn a_call_of_a_function_names_it() {
 fn a_process_with_lines_registers_no_library() {
     interpreting();
     assert_eq!(
-        super::register(b"code"),
-        Err(super::Unregistered::Refused("ERR no libraries".to_owned()))
+        register(b"code"),
+        Err(Unregistered::Refused("ERR no libraries".to_owned()))
     );
 }
 
@@ -481,7 +604,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
 
     let declaring = call(&["a"], None);
     let mut held = living();
-    let mut keys = Declared::new(&declaring, &mut held);
+    let mut keys = Declared::new(&declaring, None, &mut held);
     let (first, past) = (group::prefix(b"a"), group::end(b"a"));
     let x = group::key(b"a", b"x");
     assert_eq!(
@@ -517,7 +640,20 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         keys.first_between(Order::Descending, within, 1).unwrap(),
         [group::key(b"a", b"y")]
     );
-    let (ok, strayed) = keys.into_parts();
+    // The session let the call at these, which it does not declare.
+    let z = group::key(b"b", b"z");
+    let beside = keys
+        .beside(&[z.clone(), group::key(b"b", b"none")])
+        .unwrap();
+    let [Some((value, _lasting)), None] = beside.as_slice() else {
+        panic!("{beside:?}")
+    };
+    assert_eq!(value, b"v");
+    let span = Span::new(group::prefix(b"b"), End::Before(group::end(b"b"))).unwrap();
+    let window = Window::new(span, Order::Ascending, Limit::entries(1));
+    let windows = keys.windows(&[window], 1).unwrap();
+    assert_eq!(windows, Some(vec![vec![(z, b"v".to_vec())]]));
+    let (ok, strayed, _read) = keys.into_parts();
     assert!(ok.is_none() && strayed.is_none(), "nothing strayed");
 
     let (below, under) = (group::prefix(b"b"), group::end(b"b"));
@@ -527,7 +663,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         (Unbounded, Excluded(past.as_slice())),
         (Included(below.as_slice()), Excluded(under.as_slice())),
     ] {
-        let mut outside = Declared::new(&declaring, &mut held);
+        let mut outside = Declared::new(&declaring, None, &mut held);
         assert!(
             outside.keys_between(start, end).is_err(),
             "{start:?}..{end:?}"
@@ -539,7 +675,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         assert!(ahead.is_err());
         assert!(outside.into_parts().1.is_some(), "strayed");
     }
-    let mut past_it = Declared::new(&declaring, &mut held);
+    let mut past_it = Declared::new(&declaring, None, &mut held);
     assert!(
         past_it.held(&past).is_err(),
         "the first key past the name's"
@@ -626,7 +762,7 @@ fn a_run_tells_the_body_it_keeps() {
     let kept = |call: Call| {
         let state = KvState::default();
         let with = state.resolve(&call).unwrap();
-        let ran = call.run(Deadline::ZERO, &mut &state, &with);
+        let ran = with.run(&call, Deadline::ZERO, &mut &state);
         let ran = ran.unwrap_or_else(|never| match never {}).unwrap();
         ran.keeps().map(<[u8]>::to_vec)
     };
@@ -807,7 +943,9 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 
 mod ahead;
 mod apps;
+mod rewriting;
 mod rollout;
+mod setup;
 mod tried;
 mod web;
 
@@ -886,7 +1024,7 @@ fn what_a_call_read_beside_the_graph_is_among_its_reads() {
         stopped: None,
         asked: Asked::default(),
         burned: 0,
-        beside: ReadSet::new([b"b".to_vec(), b"c".to_vec()].into(), vec![span.clone()]),
+        read: ReadSet::new([b"b".to_vec(), b"c".to_vec()].into(), vec![span.clone()]),
     };
     let declared = call(&["a"], None).reads();
     let mut reads = declared.clone();
@@ -906,7 +1044,7 @@ fn a_call_reads_stretches_that_it_does_not_declare() {
     assert_eq!(written, Ok(Outcome::Committed(Version::new(1))));
     let call = call(&["a"], None);
     let mut holding = &state;
-    let mut declared = Declared::new(&call, &mut holding);
+    let mut declared = Declared::new(&call, None, &mut holding);
     let span = Span::new("d", End::Before(b"f".to_vec())).unwrap();
     let entry = |key: &str, value: &str| (key.into(), value.into());
     let found = vec![entry("d", "1"), entry("e", "2")];

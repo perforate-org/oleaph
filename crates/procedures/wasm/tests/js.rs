@@ -21,10 +21,10 @@ use oleaph_grants::Grants;
 use oleaph_objects::{Secret, VoucherId};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Deadline, Digest,
-    Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState, Language, Method,
-    Noted, OutcallId, Outcalled, Outcome, Response, Said, Searched, Seek, Seeking, Sure as _,
-    Version, WriteBatch, group,
+    Abort, Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Config,
+    Deadline, Digest, Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState,
+    Language, Method, Noted, OutcallId, Outcalled, Outcome, Response, Said, Searched, Seek,
+    Seeking, Sure as _, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -79,6 +79,32 @@ fn applied(state: &mut KvState, version: u64, command: Command) {
         .apply(version, command)
         .unwrap_or_else(|never| match never {});
     assert_eq!(outcome, Outcome::Committed(version));
+}
+
+#[test]
+fn an_app_sets_itself_up_with_its_config() {
+    interpreting();
+    let install = |config: &[u8]| {
+        let mut state = KvState::default();
+        let config = Install::Config {
+            app: js(),
+            config: Config::new(config).unwrap(),
+        };
+        let _told = state
+            .apply(Version::new(1), Command::Install(config))
+            .sure();
+        let body = js_guest();
+        let install = Command::Install(Install::App { app: js(), body });
+        let ended = state.apply(Version::new(2), install).sure();
+        (ended, state)
+    };
+    let (ended, mut state) = install(br#"{"count":41}"#);
+    assert_eq!(ended, Outcome::Committed(Version::new(2)));
+    assert_eq!(get(&mut state, 3, "/count"), (200, "41".to_owned()));
+    let (ended, state) = install(br#"{"count":-1}"#);
+    let why = b"a count is not negative".to_vec();
+    assert_eq!(ended, Outcome::Aborted(Abort::Unstarted(why)));
+    assert_eq!(state.apps().count(), 0);
 }
 
 fn called(state: &mut KvState, (version, moment): (u64, u64), call: Call) -> Interpreted {
@@ -139,6 +165,8 @@ fn get(state: &mut KvState, version: u64, target: &str) -> (u16, String) {
     visit(state, (version, 1_000), (Method::Get, target, ""))
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# A call that reads one of them before that gets it from `up`.
 #[test]
 fn an_app_reads_the_format_from_before_and_writes_its_newest() {
     let mut state = KvState::default();
@@ -457,11 +485,11 @@ fn a_hono_app_searches_where_the_node_keeps_an_index() {
     let kept = Kept::installed(Some(body.into()), Allowance::DEFAULT, digest);
     let found = |index| {
         let incoming = Incoming::new(Method::Get, "/find/tea", Vec::new(), Vec::new());
-        let ran = Call::web(js(), &incoming).unwrap().run(
-            Deadline::from_millis(1_000),
-            &mut &state,
-            &kept.clone().searching(index),
-        );
+        let call = Call::web(js(), &incoming).unwrap();
+        let ran =
+            kept.clone()
+                .searching(index)
+                .run(&call, Deadline::from_millis(1_000), &mut &state);
         let (reply, ..) = ran.unwrap().unwrap().into_parts();
         let Interpreted::Replied(bytes) = reply else {
             panic!("no response: {reply:?}");

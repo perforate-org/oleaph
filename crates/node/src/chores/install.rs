@@ -15,7 +15,17 @@
 //! A new version of an app is proposed only once this node has compiled
 //! it, so the shard runs the version before until then rather than wait
 //! on the compilation in its log; one that does not compile is never
-//! proposed. Each node with a replica that does not lead starts to
+//! proposed.
+//!
+//! An app installed for the first time takes no call before the shard that
+//! holds its first key set it up, as that shard installs it. The leader of
+//! that shard tells the meta shard what came of it, which has the others let
+//! the app take calls, or takes the app out of its records.
+//!
+//! What an app keeps is rewritten, as `rewriting` says, when a version of it
+//! changes the format.
+//!
+//! Each node with a replica that does not lead starts to
 //! compile the new version as soon as it sees it recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,15 +35,15 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{
-    Day, Enrolled, Entry, History, Installing, Leaving, Meta, Publishers, Registry, SpaceName,
-    module,
+    Came, Day, Enrolled, Entry, History, Installing, Leaving, Meta, Publishers, Registry,
+    SpaceName, Started, Unreadable, module,
 };
 use oleaph_net::{Inbox, Quic, Replica};
 use oleaph_raft::Deadline;
-use oleaph_shard::ShardId;
+use oleaph_shard::{ShardId, ShardStateOn, SpaceId};
 use oleaph_storage::{
-    Allowance, AppName, Command, Curb, Destinations, Digest, Editions, Grants, Install, Outcome,
-    Readiness, Searchable, Unadmitted, Writers,
+    Abort, Allowance, AppName, Command, Config, Curb, Destinations, Digest, Editions, Grants,
+    Install, Medium, Outcome, Readiness, Searchable, Start, Unadmitted, Writers,
 };
 
 use crate::args::archival::moment::Moment;
@@ -68,6 +78,9 @@ pub enum Unrecorded {
          days after that one was closed"
     )]
     Lent(SpaceName),
+    /// The version does not read all of the data that the app has.
+    #[error("{0}: `migrations` tells which there are")]
+    Unreadable(#[from] Unreadable),
     /// A committee keeps the space, and takes versions of its apps from its
     /// controllers alone.
     #[error("{0} is kept by a committee, and has no publishers")]
@@ -112,6 +125,11 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
         Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
         Installing::Lent(_) => Err(Unrecorded::Lent(name)),
+        Installing::Unreadable(_, unreadable) => Err(Unrecorded::Unreadable(unreadable)),
+        Installing::Returning(_, format) => Ok(format!(
+            "ok: {name}'s shards rewrite its data in format {format} first, which that version \
+             reads: `migrations` tells how far they are"
+        )),
         other @ (Installing::Lacking(_) | _) => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
 }
@@ -200,12 +218,21 @@ pub async fn install(inbox: &Inbox, ask: &Quic) -> Option<usize> {
                 Some(wanted(&replica, &newest, ready))
             };
             let changes = asserted(changes, latest).await;
-            applied = applied.saturating_add(apply(&replica, changes).await);
+            let (made, failed) = apply(&replica, changes).await;
+            applied = applied.saturating_add(made);
+            for started in failed.into_iter().chain(set_up(&replica, &registry)) {
+                // The next round says it again if the meta shard did not hear.
+                let _reported = Meta::new(&meta, ask).started(started).await;
+            }
         } else {
             // What its leader would propose, read only to prepare the
             // versions here too.
             drop(wanted(&replica, &registry, ready));
         }
+    }
+    for looked in rewriting::rewrite(inbox, &registry).await {
+        // So it does this, which the meta shard may have forgotten since.
+        let _reported = Meta::new(&meta, ask).looked(looked).await;
     }
     Some(applied)
 }
@@ -292,13 +319,19 @@ impl Steps {
     }
 }
 
-/// Proposes `changes` on `replica`, which this node leads: how many applied.
-async fn apply(replica: &Replica, changes: Vec<Install>) -> usize {
+/// Proposes `changes` on `replica`, which this node leads: how many applied,
+/// and which apps' setups failed.
+async fn apply(replica: &Replica, changes: Vec<Install>) -> (usize, Vec<Started>) {
+    let space = replica.read_local(|state| state.shard().space());
     let mut applied = 0_usize;
+    let mut failed = Vec::new();
     for change in changes {
         let mut steps = Steps::default();
         loop {
             let proposed = replica.propose(Command::Install(change.clone())).await;
+            if let Ok(outcome) = &proposed {
+                failed.extend(failure(space, &change, outcome));
+            }
             let step = replica.read_local(|state| {
                 let installed = state.kv().apps().map(|(app, _)| app);
                 Step::of(&proposed, &change, installed)
@@ -309,31 +342,44 @@ async fn apply(replica: &Replica, changes: Vec<Install>) -> usize {
         }
         applied = applied.saturating_add(steps.0);
     }
-    applied
+    (applied, failed)
+}
+
+/// That the setup of the app that `change` has `space` start failed, if that
+/// is what its `outcome` says.
+fn failure(space: SpaceId, change: &Install, outcome: &Outcome) -> Option<Started> {
+    let Install::Versions { app, editions } = change else {
+        return None;
+    };
+    let (Start::Starting(number), Outcome::Aborted(Abort::Unstarted(reason))) =
+        (editions.start(), outcome)
+    else {
+        return None;
+    };
+    let reason = String::from_utf8_lossy(reason).into_owned();
+    Some(Started::new(
+        (space, app.clone()),
+        number,
+        Came::Failed(reason),
+    ))
+}
+
+/// The apps that `registry` records as starting and that the shard of
+/// `replica` set up.
+fn set_up(replica: &Replica, registry: &Registry) -> Vec<Started> {
+    let (space, installed) = replica.read_local(|state| {
+        let space = state.shard().space();
+        (space, Shape::installed(state, registry.apps(space)))
+    });
+    installed.set_up(space, registry.apps(space))
 }
 
 /// What makes the shard of `replica` as `registry` records its
 /// space, with the versions that are `ready`.
 fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
     let (space, installed) = replica.read_local(|state| {
-        let kv = state.kv();
-        let installed = Shape {
-            apps: kv
-                .apps()
-                .map(|(app, editions)| (app.clone(), editions.clone()))
-                .collect(),
-            writers: kv.writers(),
-            allowance: kv.allowance(),
-            destinations: kv.destinations().clone(),
-            searchable: kv.searchable(),
-            grants: kv
-                .grants()
-                .map(|(app, grants)| (app.clone(), grants.clone()))
-                .collect(),
-            curbs: kv.curbs().map(|(app, curb)| (app.clone(), curb)).collect(),
-            leaving: BTreeMap::new(),
-        };
-        (state.shard().space(), installed)
+        let space = state.shard().space();
+        (space, Shape::installed(state, registry.apps(space)))
     });
     let leaving: BTreeMap<AppName, Leaving> = registry
         .leaving(space, SystemTime::now())
@@ -357,7 +403,12 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
             .curbs(space, Day::today())
             .map(|(app, curb)| (app.clone(), curb))
             .collect(),
+        configs: registry
+            .configs(space)
+            .map(|(app, config)| (app.clone(), config.clone()))
+            .collect(),
         leaving,
+        marks: BTreeMap::new(),
     };
     changes(recorded, &installed, ready)
 }
@@ -380,19 +431,111 @@ struct Shape {
     grants: BTreeMap<AppName, Grants>,
     /// What curbs each app that spent more than its limits let it.
     curbs: BTreeMap<AppName, Curb>,
+    /// What the setup of each app told anything is told.
+    configs: BTreeMap<AppName, Config>,
     /// The apps that stood in for others, and are none of those above.
     leaving: BTreeMap<AppName, Leaving>,
+    /// The recorded apps whose first key is on the shard: it sets them up.
+    marks: BTreeMap<AppName, Mark>,
+}
+
+/// Whether a shard that holds an app's first key set the app up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// It did, or the one that it has the key from.
+    Set,
+    /// It is to.
+    Unset,
+}
+
+impl Shape {
+    /// What the shard of `state` has installed, whose space has `recorded`.
+    fn installed<'a>(
+        state: &ShardStateOn<impl Medium>,
+        recorded: impl Iterator<Item = (&'a AppName, &'a Editions)>,
+    ) -> Self {
+        let kv = state.kv();
+        let marks = recorded.filter_map(|(app, _)| {
+            let key = oleaph_storage::group::setup_of(app.as_str());
+            if !state.shard().keys().contains(&key) {
+                return None;
+            }
+            // One that does not read is seen the next time.
+            let is_set = kv.latest().get(&key).ok()?.is_some();
+            let mark = if is_set { Mark::Set } else { Mark::Unset };
+            Some((app.clone(), mark))
+        });
+        Self {
+            apps: kv
+                .apps()
+                .map(|(app, editions)| (app.clone(), editions.clone()))
+                .collect(),
+            writers: kv.writers(),
+            allowance: kv.allowance(),
+            destinations: kv.destinations().clone(),
+            searchable: kv.searchable(),
+            grants: kv
+                .grants()
+                .map(|(app, grants)| (app.clone(), grants.clone()))
+                .collect(),
+            curbs: kv.curbs().map(|(app, curb)| (app.clone(), curb)).collect(),
+            configs: kv
+                .configs()
+                .map(|(app, config)| (app.clone(), config.clone()))
+                .collect(),
+            leaving: BTreeMap::new(),
+            marks: marks.collect(),
+        }
+    }
+
+    /// Whether the shard set `app` up at the versions `recorded`, which the
+    /// meta shard has yet to hear.
+    fn runs(&self, app: &AppName, recorded: &Editions) -> bool {
+        self.marks.get(app) == Some(&Mark::Set)
+            && self.apps.get(app) == Some(&recorded.clone().at(Start::Running))
+    }
+
+    /// Those of `recorded`, the apps of `space`, that the meta shard has as
+    /// starting and that the shard set up.
+    fn set_up<'a>(
+        &self,
+        space: SpaceId,
+        recorded: impl Iterator<Item = (&'a AppName, &'a Editions)>,
+    ) -> Vec<Started> {
+        let starting = recorded.filter_map(|(app, editions)| match editions.start() {
+            Start::Starting(number) if self.runs(app, editions) => {
+                Some(Started::new((space, app.clone()), number, Came::Up))
+            }
+            Start::Starting(_) | Start::Running => None,
+        });
+        starting.collect()
+    }
+
+    /// Whether the shard has `app` as `recorded`, and nothing left to do for
+    /// it.
+    fn has(&self, app: &AppName, recorded: &Editions) -> bool {
+        if recorded.start() != Start::Running && self.marks.contains_key(app) {
+            return self.runs(app, recorded);
+        }
+        self.apps.get(app) == Some(recorded)
+    }
 }
 
 /// What makes a shard that is as `installed` says as `recorded` says,
 /// with each version that is `ready`: an app is left for a later round while
 /// a version it is to run is not, be it for some people only.
 fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
-    let mut changes: Vec<Install> = recorded
+    // A setup is told the one, and reaches what the other opens to it.
+    let mut changes: Vec<Install> = differing(&recorded.configs, &installed.configs)
+        .map(|(app, config)| Install::Config { app, config })
+        .collect();
+    let granted = differing(&recorded.grants, &installed.grants);
+    changes.extend(granted.map(|(app, grants)| Install::Grants { app, grants }));
+    let versions = recorded
         .apps
         .iter()
         .filter(|(app, editions)| {
-            if installed.apps.get(*app) == Some(*editions) {
+            if installed.has(app, editions) {
                 return false;
             }
             // One only tried may be no app at all, and holds nothing up: it
@@ -408,8 +551,8 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
         .map(|(app, editions)| Install::Versions {
             app: app.clone(),
             editions: editions.clone(),
-        })
-        .collect();
+        });
+    changes.extend(versions);
     changes.extend(
         installed
             .apps
@@ -445,34 +588,27 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
     if recorded.searchable != installed.searchable {
         changes.push(Install::Searchable(recorded.searchable));
     }
-    let apps: BTreeSet<&AppName> = recorded
-        .grants
-        .keys()
-        .chain(installed.grants.keys())
-        .collect();
-    changes.extend(apps.into_iter().filter_map(|app| {
-        let grants = recorded.grants.get(app);
-        (grants != installed.grants.get(app)).then(|| Install::Grants {
-            app: app.clone(),
-            grants: grants.cloned().unwrap_or_default(),
-        })
-    }));
-    let curbed: BTreeSet<&AppName> = recorded
-        .curbs
-        .keys()
-        .chain(installed.curbs.keys())
-        .collect();
-    changes.extend(curbed.into_iter().filter_map(|app| {
-        let curb = recorded.curbs.get(app).copied().unwrap_or_default();
-        (curb != installed.curbs.get(app).copied().unwrap_or_default()).then(|| Install::Curb {
-            app: app.clone(),
-            curb,
-        })
-    }));
+    let curbed = differing(&recorded.curbs, &installed.curbs);
+    changes.extend(curbed.map(|(app, curb)| Install::Curb { app, curb }));
     changes
 }
 
+/// What each app has by `recorded` and not by `installed`, in app name order:
+/// one that is in neither, or in one alone, has the default there.
+fn differing<'a, V: Clone + Default + PartialEq>(
+    recorded: &'a BTreeMap<AppName, V>,
+    installed: &'a BTreeMap<AppName, V>,
+) -> impl Iterator<Item = (AppName, V)> + 'a {
+    let apps: BTreeSet<&AppName> = recorded.keys().chain(installed.keys()).collect();
+    apps.into_iter().filter_map(|app| {
+        let value = recorded.get(app).cloned().unwrap_or_default();
+        let had = installed.get(app).cloned().unwrap_or_default();
+        (value != had).then(|| (app.clone(), value))
+    })
+}
+
 pub(crate) mod asked;
+pub(crate) mod rewriting;
 pub mod shadow;
 #[cfg(test)]
 mod tests;
