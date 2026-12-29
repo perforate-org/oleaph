@@ -94,6 +94,17 @@ impl Holding {
         Ok((leap, reached))
     }
 
+    /// Writes keys of the ledger into files, as [`Runner::gather`] does,
+    /// unless a height is being applied, which does so itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::gather`].
+    pub(super) fn gather(&self) -> io::Result<()> {
+        let runner = self.runner.try_write();
+        runner.map_or(Ok(()), |mut runner| runner.gather())
+    }
+
     /// Goes on in the epoch of `config`, as [`Runner::enter`] does.
     pub(super) fn enter(&self, config: Config, consents: Consents) {
         self.runner.write().enter(config, consents);

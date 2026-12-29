@@ -264,6 +264,10 @@ impl<M: Gathers> Gathers for ShardStateOn<M> {
         self.kv.changed()
     }
 
+    fn waiting(&self) -> usize {
+        self.kv.waiting()
+    }
+
     fn gathering(&self) -> Option<Gathering> {
         self.kv.gathering()
     }
