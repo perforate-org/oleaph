@@ -4,7 +4,7 @@
 //! It is a shard of its own, apart from the registry, which would otherwise
 //! take a mutation for every space. Anyone opens a space there, or
 //! only its openers if it has some ([`Tenants::opened_by`]), under a name none
-//! goes by, for themselves or for another, whose it is to erase; whoever proves that
+//! goes by, or one it makes so ([`Naming`]), for themselves or for another, whose it is to erase; whoever proves that
 //! it [ended](oleaph_bft::Standing::Ended), as nobody paid its shard for it,
 //! has it erased too. A steward of the
 //! directory moves one to another shard, or to one it has to itself from then
@@ -22,6 +22,9 @@
 //! tenants/entry/<number>           a space's name, owner, shard and
 //!                                  stage
 //! tenants/name/<name>              the number of the one that goes by it
+//! tenants/asked/<name>/<owner>     instead, where it tags the names: the
+//!                                  number of the one of this owner that was
+//!                                  asked for by it
 //! tenants/shared/<shard>           a shard that takes some: how many
 //!                                  errands it was asked, how many
 //!                                  spaces it has, the minute until
@@ -61,6 +64,7 @@ pub mod founding;
 pub mod heirs;
 pub(crate) mod listing;
 mod load;
+mod naming;
 pub mod removing;
 pub mod standings;
 
@@ -82,6 +86,7 @@ pub use self::door::Taking;
 pub use self::entry::{Asking, Listed, Moving, Phase};
 use self::founding::Purpose;
 use self::load::{Asked, Load, unasking};
+pub use self::naming::{Naming, Sought};
 use crate::SpaceName;
 use crate::nodes::standing::Standing;
 use crate::whole;
@@ -510,6 +515,9 @@ pub enum Unlistable {
     /// A name a space goes by already.
     #[error("the name {0} is taken")]
     Taken(SpaceName),
+    /// A name that leaves no room for the tag the directory puts after it.
+    #[error("the name {0} is too long: the directory puts a tag after it")]
+    Lengthy(SpaceName),
     /// A space the directory does not list.
     #[error("{0} is not listed")]
     Unlisted(Tenant),
@@ -565,6 +573,7 @@ impl From<PagedError> for Unlistable {
 pub struct Tenants {
     stewards: BTreeSet<Principal>,
     openers: Writers,
+    naming: Naming,
 }
 
 impl Tenants {
@@ -575,6 +584,7 @@ impl Tenants {
         Self {
             stewards: stewards.into_iter().collect(),
             openers: Writers::Anyone,
+            naming: Naming::default(),
         }
     }
 
@@ -585,6 +595,19 @@ impl Tenants {
     #[must_use]
     pub fn opened_by(self, openers: Writers) -> Self {
         Self { openers, ..self }
+    }
+
+    /// The directory, where spaces go by what `naming` makes of the names they
+    /// are asked for by. It is for good: those opened before would not be found.
+    #[must_use]
+    pub fn called(self, naming: Naming) -> Self {
+        Self { naming, ..self }
+    }
+
+    /// What it calls the spaces it opens.
+    #[must_use]
+    pub const fn naming(&self) -> Naming {
+        self.naming
     }
 
     /// Space `tenant`, if `kv` lists it.
@@ -634,15 +657,6 @@ impl Tenants {
         named.collect()
     }
 
-    /// The space that goes by `name`, if `kv` lists one.
-    ///
-    /// # Errors
-    ///
-    /// When what `kv` holds of it does not read.
-    pub fn named(kv: &FieldedState, name: &SpaceName) -> Result<Option<Tenant>, Unlistable> {
-        held(kv, &Self::name_key(name), tenant)
-    }
-
     /// The errand of `shard` at `place`, if `kv` holds one.
     ///
     /// # Errors
@@ -656,15 +670,7 @@ impl Tenants {
         load::errand(kv, (shard, place))
     }
 
-    /// The key of the number of the space that goes by `name`, which
-    /// [`Tenants::number`] reads.
-    #[must_use]
-    pub fn name_key(name: &SpaceName) -> Vec<u8> {
-        [NAMES, name.as_str().as_bytes()].concat()
-    }
-
-    /// The space whose number `bytes` are, the value under
-    /// [`Tenants::name_key`].
+    /// The space whose number `bytes` are, the value under [`Naming::key`].
     ///
     /// # Errors
     ///
@@ -1016,20 +1022,22 @@ impl Tenants {
         if self.openers.admit(sender) == Admit::Forbidden {
             return Err(Unlistable::Uninvited(sender));
         }
-        if Self::named(kv, &name)?.is_some() {
+        let key = self.naming.key(&name, owner);
+        if held(kv, &key, tenant)?.is_some() {
             return Err(Unlistable::Taken(name));
         }
         let (shard, load) = Self::emptiest(kv)?;
         let opened = held(kv, OPENED, tenant)?.map_or(0, Tenant::get);
         let tenant = Tenant::new(next(opened)?);
+        let given = self.naming.given(&name, tenant)?;
         let number = tenant.get().to_le_bytes();
         let tenancy = Tenancy::new([owner]).opened(second_of(now));
         let errand = Errand::Open(tenant, tenancy);
         let batch = load
             .ask(WriteBatch::new(), shard, &errand)?
             .put(OPENED, number)
-            .put(Self::name_key(&name), number);
-        let entry = Listed::opening(name, owner, (shard, load.asked()));
+            .put(key, number);
+        let entry = Listed::opening(given, owner, (shard, load.asked()));
         entry.list(batch, tenant)
     }
 
@@ -1199,6 +1207,7 @@ impl Tenants {
     /// `proofs` show it. What they show stays so, so that an old proof is as
     /// good as a new one.
     fn learn(
+        &self,
         kv: &FieldedState,
         proofs: &Proofs<'_>,
         tenant: Tenant,
@@ -1220,7 +1229,7 @@ impl Tenants {
             }
             Phase::Asking(asking) => adopting::answered(kv, proofs, tenant, (entry, asking)),
             Phase::Erasing(place) if has_run((entry.shard(), place)) => {
-                Self::buried(kv, tenant, (entry, place))
+                self.buried(kv, tenant, (entry, place))
             }
             Phase::Open | Phase::Lost | Phase::Moving(_) | Phase::Erasing(_) => {
                 Err(Unlistable::Unproved(tenant))
@@ -1243,6 +1252,7 @@ impl Tenants {
     /// Forgets `tenant`, of `entry`, with the errands about it: its shard
     /// erased it by the one at `place`.
     fn buried(
+        &self,
         kv: &FieldedState,
         tenant: Tenant,
         (entry, place): (Listed, u64),
@@ -1253,7 +1263,7 @@ impl Tenants {
             .put(numbered(SHARED, shard.get()), load.to_bytes())
             .delete(Self::entry_key(tenant))
             .delete(entry::pending(tenant))
-            .delete(Self::name_key(entry.name()))
+            .delete(self.naming.key_of(entry.name(), entry.owner()))
             .delete(Errand::key(shard, entry.opened()))
             .delete(Errand::key(shard, place));
         Ok(unasking(batch, &entry.unspent(shard).1))
@@ -1350,7 +1360,7 @@ impl Rules for Tenants {
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
         told(asked(command).and_then(|ask| match ask {
-            Ask::Learn(tenant) => Self::learn(kv, proofs, tenant),
+            Ask::Learn(tenant) => self.learn(kv, proofs, tenant),
             Ask::Relieve(from, to) => Self::relieve(kv, proofs, (from, to)),
             Ask::Lapse(tenant) => Self::lapse(kv, proofs, tenant),
             Ask::Weigh(shard) => Self::weigh(kv, proofs, shard),
@@ -1390,7 +1400,7 @@ mod tests {
     use oleaph_storage::{Deadline, FieldedState, Span, Version};
 
     use super::founding::Purpose;
-    use super::{Ask, Phase, Tenants};
+    use super::{Ask, Naming, Phase, Tenants, held, tenant};
     use crate::SpaceName;
     use crate::nodes::standing::Standing;
 
@@ -1475,7 +1485,8 @@ mod tests {
             assert_eq!(ask(&mut kv, owner, &open(name)), "", "{name}");
         }
         let shop: SpaceName = "shop".parse().unwrap();
-        assert_eq!(Tenants::named(&kv, &shop).unwrap(), Some(FIRST));
+        let key = Naming::AsAsked.key(&shop, principal("bob"));
+        assert_eq!(held(&kv, &key, tenant).unwrap(), Some(FIRST));
         let listed = Tenants::listed(&kv, FIRST).unwrap().unwrap();
         assert_eq!(listed.name(), &shop);
         assert_eq!(listed.owner(), principal("ann"));
@@ -1527,6 +1538,34 @@ mod tests {
         assert_eq!(ask(&mut kv, "ann", &open("shop")), "");
         refused(&mut kv, "bob", &open("shop"), "the name shop is taken");
         assert_eq!(Tenants::listed(&kv, SECOND).unwrap(), None, "none opened");
+    }
+
+    //= docs/shared-shards.md#tag-the-names
+    //# Everybody can open a `shop`, and each gets a different tag.
+    #[test]
+    fn a_directory_that_tags_names_gives_each_owner_their_own() {
+        let mut kv = directory();
+        let rules = Tenants::new([principal("sam")]).called(Naming::Tagged);
+        assert_eq!(rules.naming(), Naming::Tagged);
+        let called = |listing: &FieldedState, tenant| {
+            let listed = Tenants::listed(listing, tenant).unwrap().unwrap();
+            listed.name().to_string()
+        };
+        for owner in ["ann", "bob"] {
+            assert_eq!(ask_of(&rules, &mut kv, owner, &open("shop")), "", "{owner}");
+        }
+        assert_eq!(
+            [FIRST, SECOND].map(|tenant| called(&kv, tenant)),
+            ["shop-r6f6zyk", "shop-gbtczx4"]
+        );
+        // Whoever opened one by the name has that one.
+        let again = ask_of(&rules, &mut kv, "ann", &open("shop"));
+        assert!(again.contains("the name shop is taken"), "{again}");
+        // What another goes by is only the start of one's own.
+        assert_eq!(ask_of(&rules, &mut kv, "eve", &open("shop-r6f6zyk")), "");
+        assert_eq!(called(&kv, Tenant::new(3)), "shop-r6f6zyk-6h7jzvn");
+        let long = ask_of(&rules, &mut kv, "ann", &open(&"a".repeat(56)));
+        assert!(long.contains("too long"), "{long}");
     }
 
     //= docs/shared-shards.md#charge-for-it

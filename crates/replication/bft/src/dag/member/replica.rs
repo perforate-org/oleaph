@@ -30,9 +30,10 @@ use self::desk::Desk;
 pub use self::foreseen::Foreseen;
 use self::foreseen::Sighted;
 use self::foresight::Foresight;
-use self::intake::{Charge, Handed, Intake, Waiter};
+use self::intake::{Charge, Handed, Intake, Listener, Waiter};
 use self::listeners::Listeners;
 pub use self::listeners::Parting;
+use self::room::Room;
 use self::usher::Usher;
 use super::{Applying, Course, Done, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
@@ -263,6 +264,7 @@ pub struct Replica<H> {
     desk: Desk,
     /// Which lane each command handed in waits in.
     usher: Usher,
+    room: Room,
     /// Whoever waits for what becomes of a command.
     listeners: Arc<Listeners>,
     /// What the member holds of the shard. Whoever only reads it waits for
@@ -283,6 +285,7 @@ impl<H: Host> Replica<H> {
         let holding = member.holding().clone();
         let intake = Intake::of(&member, host.now());
         let usher = Usher::of(&holding);
+        let room = Room::of(&member.shard());
         let inner = Inner {
             member,
             peers,
@@ -300,6 +303,7 @@ impl<H: Host> Replica<H> {
             hearing: Mutex::new(Standing::Abreast),
             desk: Desk::default(),
             usher,
+            room,
             listeners,
             holding,
             inner: Mutex::new(inner),
@@ -1121,11 +1125,15 @@ impl<H: Host> Replica<H> {
         if command.len() > SignedBatch::ROOM {
             return self.offer(self.sign(command)).await;
         }
+        let place = self.room.place(Lane::Node, command.len())?;
         let ingress = self.draft(command);
         // The ledger finds the request it may carry checked already.
         let asked = self.intake.foresight().asked(&ingress, self.host.now());
         let (sender, receiver) = oneshot::channel();
-        match self.desk.put((ingress, asked), sender) {
+        match self
+            .desk
+            .put((ingress, asked), Listener::new(sender, place))
+        {
             Charge::First => self.draw(&mut self.inner.lock()),
             // They are signed with the first.
             Charge::After => {}
@@ -1289,7 +1297,7 @@ impl<H: Host> Replica<H> {
     /// height ran it.
     async fn submit_bytes(&self, command: Vec<u8>) -> Result<Settled> {
         let (sender, receiver) = oneshot::channel();
-        self.enqueue(command, Waiter::One(sender))?;
+        self.enqueue(command, sender)?;
         self.hear(receiver).await
     }
 
@@ -1298,7 +1306,8 @@ impl<H: Host> Replica<H> {
         receiver.await.map_err(|_closed| {
             self.inner.lock().check().err().unwrap_or_else(|| {
                 Error::Failed(
-                    "the outcome is unknown: the replica went on without the blocks that tell"
+                    "the outcome is unknown: the command expired as it waited for a block, or \
+                     the replica went on without the blocks that tell"
                         .into(),
                 )
             })
@@ -1306,8 +1315,8 @@ impl<H: Host> Replica<H> {
     }
 
     /// The order of `bytes`, handed in at `now`, as a block is to carry it,
-    /// with the lane it waits in.
-    fn abridged(&self, bytes: Vec<u8>, now: Time) -> (Docket, Lane) {
+    /// with the lane it waits in, and until when it may apply.
+    fn abridged(&self, bytes: Vec<u8>, now: Time) -> (Docket, Lane, Option<Time>) {
         let foresight = self.intake.foresight();
         foresight.abridged(bytes, now, |gist| {
             let good = || foresight.good(gist, now);
@@ -1315,16 +1324,18 @@ impl<H: Host> Replica<H> {
         })
     }
 
-    /// Gives `command`, which `waiter` waits for, to the member, with
+    /// Gives `command`, of which `sender` tells, to the member, with
     /// those that others give meanwhile: a step takes long, as it signs a
     /// block and writes it down, and is the same work for one command as
     /// for many.
-    fn enqueue(&self, command: Vec<u8>, waiter: Waiter) -> Result<()> {
-        let (docket, lane) = self.abridged(command, self.host.now());
+    fn enqueue(&self, command: Vec<u8>, sender: oneshot::Sender<Settled>) -> Result<()> {
+        let (docket, lane, until) = self.abridged(command, self.host.now());
         let bytes = docket.as_bytes().to_vec();
+        let place = self.room.place(lane, bytes.len())?;
         let given = Given::of(docket);
         let given = given.map_err(|long| Error::Failed(long.to_string().into()))?;
-        let given = Laned::new(lane, given);
+        let given = Laned::new(lane, given).until(until);
+        let waiter = Waiter::One(Listener::new(sender, place));
         match self.intake.put(Handed::new(bytes, given, waiter)) {
             Charge::First => self.take_in(&mut self.inner.lock()),
             // Who put the first is yet to take them all in.
@@ -1383,6 +1394,7 @@ impl<H: Host> Replica<H> {
                 return None;
             }
         };
+        self.listeners.forget(done.late());
         for (to, message) in done.sends() {
             self.host.send(*to, message);
         }
@@ -1639,6 +1651,7 @@ mod foreseen;
 mod foresight;
 mod intake;
 mod listeners;
+mod room;
 #[cfg(test)]
 mod tests;
 mod usher;

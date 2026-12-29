@@ -524,6 +524,7 @@ impl Wait {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
     sealed: Sealed,
+    late: Vec<Given>,
     made: Vec<Block>,
     taken: Vec<BlockId>,
     wanted: BTreeSet<Cited>,
@@ -552,6 +553,13 @@ impl Step {
     #[must_use]
     pub fn sealed(&self) -> &[Section] {
         self.sealed.next()
+    }
+
+    /// The commands it was given that waited for so long that they are of no
+    /// use any more ([`Laned::until`]): none of its blocks carries them.
+    #[must_use]
+    pub fn late(&self) -> &[Given] {
+        &self.late
     }
 
     /// The blocks it made, in order: to keep, so that a restart finds
@@ -1203,7 +1211,7 @@ impl Core {
         self.decide(&mut step);
         self.advance(&mut step);
         // What goes with a later block goes ahead of it.
-        step.sealed = self.pending.seal();
+        (step.sealed, step.late) = self.pending.seal();
         if !self.unladen() {
             self.busy = self.now;
         }
@@ -1748,7 +1756,7 @@ impl Core {
             } else {
                 self.dag.spare_room(rules)
             };
-            self.pending.lade(room)
+            self.pending.lade(room, self.now)
         });
         match load {
             Load::Along(batch) => {
