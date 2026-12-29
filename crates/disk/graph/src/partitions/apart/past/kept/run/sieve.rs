@@ -3,6 +3,8 @@
 //! one word, as in Putze, Sanders and Singler, "Cache-, Hash- and
 //! Space-Efficient Bloom Filters" (2007).
 
+use std::ops::BitOr as _;
+
 use crate::id::GlobalVertexId;
 
 /// How many vertices share a word: about eight bits are there for each.
@@ -39,14 +41,15 @@ impl Sieve {
 
     /// The word that tells of `vertex`, and its bits there.
     fn place(&self, vertex: GlobalVertexId) -> (usize, u64) {
-        // The last steps of splitmix64: ids that are close come out far apart.
+        // Ids that are close come out far apart: the first product carries what
+        // tells them apart upwards, and the second, once turned, everywhere.
         let mixed = vertex.to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let mixed = (mixed ^ (mixed >> 32)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let mixed = mixed.swap_bytes().wrapping_mul(0x94d0_49bb_1331_11eb);
         let words = u64::try_from(self.0.len()).unwrap_or(0);
         let word = (mixed >> 32).wrapping_mul(words) >> 32;
         let [one, two, three, ..] = mixed.to_le_bytes();
         let bit = |byte: u8| 1_u64 << (byte & 63);
-        let bits = bit(one) | bit(two) | bit(three);
+        let bits = [one, two, three].map(bit).into_iter().fold(0, u64::bitor);
         (usize::try_from(word).unwrap_or(usize::MAX), bits)
     }
 }

@@ -37,7 +37,7 @@ use crate::value::{AnyProperty, PropertyValue};
 /// About how many bytes the past of a graph takes at most. An edge added or
 /// removed takes some ten at each of its ends, so it holds hundreds of
 /// thousands of them.
-const MOST: usize = 1 << 23;
+const MOST: usize = 8_388_608;
 
 /// The changes a graph went through since a version, to read it as it
 /// was: see the module docs.

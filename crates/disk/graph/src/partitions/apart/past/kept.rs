@@ -21,9 +21,10 @@ const YOUNG: usize = 128;
 /// How many runs of a size become one.
 const FAN: usize = 8;
 
-/// How many things a run holds that is not to grow any more: one takes less
-/// than a millisecond to make.
-const GROWN: usize = YOUNG * FAN * FAN;
+/// How many things a run of the newest holds, one made of [`FAN`] such, and
+/// one made of as many of those, which grows no more: it takes less than a
+/// millisecond to make.
+const SIZES: [usize; 3] = [YOUNG, 1024, 8192];
 
 /// Things done, each with its version and its vertex: they come in order, and
 /// the oldest go first.
@@ -39,15 +40,9 @@ pub(super) struct Kept {
     young: Vec<Thing>,
 }
 
-/// How often a run of `len` things was made of several.
-const fn grown(len: usize) -> u8 {
-    if len >= GROWN {
-        2
-    } else if len >= YOUNG * FAN {
-        1
-    } else {
-        0
-    }
+/// The size of a run of `len` things: the last of [`SIZES`] it has.
+fn size(len: usize) -> Option<usize> {
+    SIZES.into_iter().rev().find(|size| len >= *size)
 }
 
 impl Kept {
@@ -63,7 +58,11 @@ impl Kept {
     fn settle(&mut self) {
         let young = std::mem::take(&mut self.young);
         self.keep(young);
-        while let Some(alike) = self.alike() {
+        // What they become may complete the next size.
+        for _ in SIZES {
+            let Some(alike) = self.alike() else {
+                break;
+            };
             let runs = self.runs.split_off(alike);
             let things: Vec<Thing> = runs.iter().flat_map(|run| run.all()).collect();
             self.size = self.runs.iter().map(|run| run.size()).sum();
@@ -82,9 +81,9 @@ impl Kept {
     /// Where the runs begin that are to become one, if some are.
     fn alike(&self) -> Option<usize> {
         let first = self.runs.len().checked_sub(FAN)?;
-        let mut last = self.runs.get(first..)?.iter().map(|run| grown(run.len()));
-        let size = last.next().filter(|size| *size < grown(GROWN))?;
-        last.all(|other| other == size).then_some(first)
+        let mut last = self.runs.get(first..)?.iter().map(|run| size(run.len()));
+        let one = last.next().filter(|one| *one != size(usize::MAX))?;
+        last.all(|other| other == one).then_some(first)
     }
 
     /// The version of the newest.
@@ -240,17 +239,22 @@ mod tests {
     fn runs_become_one_until_they_are_grown() {
         let mut kept = Kept::default();
         let mut lens = Vec::new();
-        for at in 0..2 * GROWN + YOUNG * FAN + 3 * YOUNG {
+        let [young, more, grown] = SIZES;
+        for at in 0..9 * grown + more + 3 * young {
             let node = u32::try_from(at * 7 % 100_000).unwrap();
             let vertex = GlobalVertexId::new(Vgp::new(3), NodeId::new(node));
             let step = Side::new(EdgeLabel::new(1), Direction::Outgoing, vertex);
             kept.push(u64::try_from(at >> 8).unwrap(), vertex, &Done::Added(step));
             lens = kept.runs.iter().map(|run| run.len()).collect();
-            assert!(lens.len() < 2 + 2 * FAN, "{lens:?}");
+            assert!(lens.len() < 9 + 2 * FAN, "{lens:?}");
         }
-        let settled = YOUNG * FAN;
-        assert_eq!(lens, [GROWN, GROWN, settled, YOUNG, YOUNG, YOUNG]);
+        assert_eq!(lens[..9], [grown; 9], "those grow no more");
+        assert_eq!(lens[9..], [more, young, young, young]);
         let held: usize = lens.iter().sum();
-        assert!(kept.size < 12 * held, "{} bytes of {held}", kept.size);
+        let bytes = kept.size.div_euclid(held);
+        assert!((6..12).contains(&bytes), "{bytes} for each");
+        let (first, whole) = (kept.runs[0].newest(), kept.size);
+        assert_eq!(kept.forget(0, whole), None, "it takes no more than that");
+        assert_eq!(kept.forget(0, whole - 1), Some(first), "the oldest go");
     }
 }
