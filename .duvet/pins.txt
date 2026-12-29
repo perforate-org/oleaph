@@ -223,14 +223,15 @@ bc97c22911df0460 crates/host/publish/src/tests/files.rs the_entrance_takes_no_fi
 56c9a6baf8cafe63 crates/meta/src/apps/bodies/tests.rs a_version_goes_over_the_one_before
 b2df7921c4ada54b crates/meta/src/apps/history/tests.rs the_newest_changes_of_an_app_stay
 a8ca9f189b8247d9 crates/meta/src/apps/publications/tests.rs a_job_puts_its_version_once
-c6addd3bd3195761 crates/meta/src/apps/publications/tests.rs a_job_that_knew_of_fewer_changes_changes_nothing
+6c88cbb691b73b5d crates/meta/src/apps/publications/tests.rs a_job_that_knew_of_fewer_changes_changes_nothing
+7fc16870a2a4789b crates/meta/src/apps/publications/tests.rs a_stand_in_is_set_up_as_its_app_is
 0e2bcc431c95d13d crates/meta/src/apps/publications/tests.rs an_app_has_so_many_stand_ins_at_once_and_each_for_so_long
 3e24bb0e8e44733b crates/meta/src/apps/publications/tests.rs an_app_in_its_own_right_never_goes_with_a_pull_request
 bf07cbb92ac2065e crates/meta/src/apps/publishers/tests.rs an_app_that_is_uninstalled_loses_its_publishers
 5c040b8b9a318b46 crates/meta/src/apps/tests.rs an_app_over_its_limits_is_curbed_until_its_day_is_over
 f4a2c3f4651715f2 crates/meta/src/nodes/keepers/tests.rs a_region_holds_no_more_than_may_be_lost
 24e98963cc545252 crates/meta/src/nodes/keepers/tests.rs the_code_goes_by_how_many_keepers_there_are
-317eb0e74c9c0d18 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
+bcdc618ad30884c1 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
 3d572f65d0d3209f crates/meta/src/space.rs names_follow_the_rule
 2c7754f791c7ab36 crates/meta/src/space/tenants.rs a_space_opened_for_another_is_theirs
 8ce69c215e60440c crates/meta/src/space/tenants.rs a_space_opens_where_the_fewest_are
@@ -344,7 +345,7 @@ af36348be424c3a1 crates/node/tests/console/nodes.rs a_fourth_node_takes_over_for
 16b3d5d4139a0f21 crates/node/tests/console/nodes.rs a_node_splits_a_shard_that_outgrows_its_ceiling
 eb8132528768a75f crates/node/tests/console/objects.rs a_node_that_offers_room_is_a_keeper_until_it_is_dismissed
 2c4e8b9c5c90d316 crates/node/tests/console/objects/kept.rs a_bucket_comes_back_from_its_copies_once_its_cluster_is_gone
-09b9eea60104ca1e crates/node/tests/console/objects/pieces.rs a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces
+878c6146bb2a1069 crates/node/tests/console/objects/pieces.rs a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces
 abb3a56bbb57b394 crates/node/tests/console/objects/pieces.rs the_members_of_a_committee_keep_a_piece_each_of_a_large_object
 5b2e34cfe4cd9dba crates/node/tests/console/search.rs a_node_answers_searches_over_http
 3d9feff351bd57fa crates/node/tests/console/search.rs a_node_with_a_reranker_reads_what_a_reranked_search_found
@@ -383,6 +384,7 @@ b1375fc5c5e62c13 crates/procedures/wasm/src/tests/edits.rs a_call_draws_the_same
 36cb7a407f9a2b8c crates/procedures/wasm/src/tests/fuel.rs a_call_stops_at_the_read_that_takes_it_past_its_fuel
 1c92d8ec813d9d0a crates/procedures/wasm/src/tests/fuel.rs a_handler_burns_what_it_writes_too
 18b83ca05517da7c crates/procedures/wasm/src/tests/objects.rs an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket
+691ae3babd3d8241 crates/procedures/wasm/src/tests/setup.rs an_app_whose_setup_fails_is_not_installed
 d016358e727c4b5a crates/procedures/wasm/src/tests/web.rs a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment
 040216b5d6ae5cc8 crates/procedures/wasm/tests/js.rs a_hono_app_reads_who_called_and_the_calls_moment
 cd8d65f6c2311aa9 crates/procedures/wasm/tests/js.rs a_map_gives_its_ends_and_deletes_a_range
@@ -464,7 +466,10 @@ c45db34b0ae4bd18 crates/storage/src/command/call/tests/ahead.rs a_shard_refuses_
 4832453203cae1be crates/storage/src/command/call/tests/apps.rs a_daemon_s_call_runs_once_until_its_next_turn
 a8a353f95a6e1297 crates/storage/src/command/call/tests/apps.rs a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number
 2b2ce0a617c17355 crates/storage/src/command/call/tests/apps.rs only_apps_write_a_guarded_shard_and_anyone_reads_it
+0ec731677876f5ec crates/storage/src/command/call/tests/setup.rs a_setup_runs_once_before_any_call
+33b46a4e29de403d crates/storage/src/command/call/tests/setup.rs a_setup_that_fails_leaves_nothing
 cb46175bb6638258 crates/storage/src/command/call/tests/web.rs a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads
+cb0427e663b8293f crates/storage/src/command/install/config.rs one_that_is_too_long_is_refused_and_does_not_decode
 3fa1db9811ebee21 crates/storage/src/command/install/editions.rs those_it_ran_last_are_kept
 78323cc259adf435 crates/storage/src/command/install/editions.rs whatever_is_asked_keeps_few_and_none_twice
 b152b908dd123c9c crates/storage/src/command/install/parts/tests.rs a_part_packs_over_the_one_it_replaces
