@@ -8,7 +8,7 @@
 ///
 /// It models `install` in `crates/node/src/chores/install.rs`,
 /// `KvState::set_up` in `crates/storage/src/state/setup.rs` and
-/// `apps::started` in `crates/meta/src/apps/starting.rs`.
+/// `apps::started` in `crates/meta/src/apps/data/starting.rs`.
 ///
 /// The rules:
 ///

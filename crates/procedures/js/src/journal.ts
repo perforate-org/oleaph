@@ -1,10 +1,11 @@
 /** Journals: records that are only ever added. */
 
 import { type Bounds, type KeyType, type RangeOptions, readLimit, type ValueType } from "@oleaph/data";
+import { Standard } from "@oleaph/data/wire";
 import * as db from "./db.ts";
 import { items } from "./items.ts";
 import { Records, type State } from "./records.ts";
-import { type Of, Scope, type ScopeKey, Standard } from "./scope.ts";
+import { type Of, Scope, type ScopeKey } from "./scope.ts";
 
 /** What of a journal is kept: all without either. */
 export interface JournalOptions {

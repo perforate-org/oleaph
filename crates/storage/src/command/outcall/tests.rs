@@ -1,4 +1,5 @@
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cohort::Person;
 use proptest::prelude::*;
 
 use super::message::Message;
@@ -7,6 +8,7 @@ use super::{
 };
 use crate::across::Deadline;
 use crate::command::call::{Call, Target};
+use crate::command::install::AppName;
 use crate::outcome::Interpreted;
 use crate::version::Version;
 
@@ -105,8 +107,13 @@ fn outcalleds() -> impl Strategy<Value = Outcalled> {
 
 proptest! {
     #[test]
-    fn outcalls_round_trip(outcall in outcalls()) {
-        let sent = Sent::new("shop".parse().unwrap(), outcall);
+    fn outcalls_round_trip(outcall in outcalls(), person in prop::option::of(bytes())) {
+        let app: AppName = "shop".parse().unwrap();
+        let sent = Sent::new(app, outcall);
+        let sent = match person {
+            Some(person) => sent.of_person(Person::named(&person)),
+            None => sent,
+        };
         let mut out = Vec::new();
         sent.encode(&mut out).unwrap();
         let mut reader = Reader::new(&out);

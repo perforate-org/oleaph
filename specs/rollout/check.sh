@@ -26,10 +26,10 @@ if runs mutants; then
     "a decision from before a person held it|s/o.stage == c.stage, not\(c.held\),/o.stage == c.stage,/"
     "a wish for the next stage given twice|s/(\| Next\(o\) => all \{\s+o.turn == c.turn, )o.stage == c.stage,/\$1/"
     "a wish to stop another candidate|s/(\| Abort\(turn\) => all \{\s+)turn == c.turn,/\$1/"
-    "a node that said nothing overlooked|s/Nodes.forall\(n => told/Nodes.exists(n => told/"
-    "what a node said of an earlier stage|s/told.get\(n\) == \{ turn: c.turn, stage: c.stage \}/told.get(n).turn == c.turn/"
-    "a stage that a shard does not have yet|s/(action tell\(n: str\): bool = all \{\s+record.rollout != Still,\s+)Shards.forall/\$1Shards.exists/"
-    "a new leader that takes the word of the last|s/told' = Nodes.mapBy\(_ => \{ turn: 0, stage: 0 \}\),\n    recordsSame/told' = told,\n    recordsSame/"
+    "a shard that said nothing overlooked|s/Shards.forall\(s => told/Shards.exists(s => told/"
+    "what a shard said of an earlier stage|s/told.get\(s\) == \{ turn: c.turn, stage: c.stage \}/told.get(s).turn == c.turn/"
+    "what a shard said of an earlier candidate|s/told.get\(s\) == \{ turn: c.turn, stage: c.stage \}/told.get(s).stage == c.stage/"
+    "what a shard said earlier and is heard of later|s/or had.stage < say.stage/or had.stage != say.stage/"
   )
   check_mutants "$spec" two
 fi
