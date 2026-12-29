@@ -690,7 +690,7 @@ fn placed(shards: &Scripted) -> oleaph_graph::Place {
 
 #[test]
 fn a_vertex_goes_to_the_shard_with_the_most_neighbors() {
-    use oleaph_graph::{Applied, Numbered, Place, Vgp};
+    use oleaph_graph::{Applied, Opening, Place, Vgp};
     let near = |partitions: &[u16], otherwise| {
         Place::near(
             partitions.iter().copied().map(Vgp::new),
@@ -707,7 +707,7 @@ fn a_vertex_goes_to_the_shard_with_the_most_neighbors() {
     // What the shards draw is the same each time.
     let drawn = oleaph_storage::group::Slot::of(&1_u128.to_le_bytes()).get();
     assert_eq!(add_vertex(&shards, &[]), Ok(Ok(vertex(3, 0))), "answered");
-    let anywhere = Place::anywhere(Vgp::new(drawn), Numbered::InTurn, |vgp| vgp.get() >= 8);
+    let anywhere = Place::anywhere(Vgp::new(drawn), Opening::One, |vgp| vgp.get() >= 8);
     assert_ne!(
         anywhere,
         Place::from(Vgp::new(drawn)),

@@ -5,7 +5,7 @@ use oleaph_gql::Unkept;
 use oleaph_storage::{Settling, Unsettled};
 
 use crate::shards::pauses::{Pauses, pauses};
-use crate::shards::{Error, Shards};
+use crate::shards::{Error, Shards, meets};
 
 /// Why changes were not made.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -55,7 +55,8 @@ impl From<Error> for Unmade {
 #[derive(Debug)]
 pub struct Tries {
     pauses: Pauses,
-    settling: Settling,
+    /// Where vertices go since a run was outrun.
+    settling: Option<Settling>,
     carrying: Carrying,
 }
 
@@ -63,7 +64,7 @@ impl Default for Tries {
     fn default() -> Self {
         Self {
             pauses: pauses(),
-            settling: Settling::default(),
+            settling: None,
             carrying: Carrying::Properties,
         }
     }
@@ -71,8 +72,8 @@ impl Default for Tries {
 
 impl Tries {
     /// Where the vertices that the next one adds go.
-    pub(super) const fn settling(&self) -> Settling {
-        self.settling
+    pub(super) fn settling(&self, shards: &impl Shards) -> Settling {
+        self.settling.unwrap_or_else(|| meets::first(shards))
     }
 
     /// What the edges that the next one adds carry.
@@ -101,7 +102,8 @@ impl Tries {
         }
         let pause = self.pauses.next().ok_or(Unmade::Outrun(error))?;
         // Others may add to the same partitions all the time.
-        self.settling = Settling::Around;
+        self.settling = Some(Settling::Around);
+        meets::note(shards);
         shards.pause(pause).await;
         Ok(())
     }

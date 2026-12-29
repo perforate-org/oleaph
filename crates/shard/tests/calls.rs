@@ -583,8 +583,12 @@ fn a_call_puts_its_vertices_together_and_near_their_neighbors() {
             "{added:?}"
         );
     }
-    let used = side.state.graph().held().count();
-    assert!(used > 16, "each call elsewhere: {used}");
+    let used: Vec<_> = side.state.graph().held().map(Vgp::get).collect();
+    assert_eq!(
+        used,
+        [8192, 9000, 12288],
+        "few while they are small: the shard's two of the first four, and the neighbor's"
+    );
 }
 
 /// A call that only reads as of a version sees the graph of it, if the

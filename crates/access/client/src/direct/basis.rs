@@ -116,7 +116,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         changes: &Changes,
         tries: &Tries,
     ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Error> {
-        self.place(changes, (draw(self.shards), tries.settling()))
+        self.place(changes, (draw(self.shards), tries.settling(self.shards)))
             .await
     }
 

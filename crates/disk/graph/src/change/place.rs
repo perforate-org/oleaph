@@ -40,27 +40,27 @@ const COARSE: [u16; 7] = [0x3fff, 0x0fff, 0x03ff, 0xff, 0x3f, 0x0f, 0x03];
 /// weight; 16 and more cut more, and kept no partition near full.
 const WEIGHT: i128 = 4;
 
-/// Who numbers a new vertex, which it has from then on.
+/// How many partitions take the vertices that go anywhere while a graph is
+/// small.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "whoever adds it does, or the shard it goes to"
+    reason = "they share one, or are spread over many"
 )]
-pub enum Numbered {
-    /// Its shard, as it adds it, after those before it.
-    InTurn,
-    /// Whoever adds it, before its shard does: of those that number one of
-    /// the same partition at the same moment one goes on, and the others
-    /// draw again, so they are spread over more partitions from the first.
-    Ahead,
+pub enum Opening {
+    /// One.
+    One,
+    /// 64: of the calls that number a vertex of the same partition at the
+    /// same moment one goes on, and the others run again.
+    Many,
 }
 
-impl Numbered {
+impl Opening {
     /// The bits left out at first of the partition's number, then fewer.
     fn coarse(self) -> &'static [u16] {
         match self {
-            Self::InTurn => &COARSE,
-            Self::Ahead => COARSE.get(3..).unwrap_or_default(),
+            Self::One => &COARSE,
+            Self::Many => COARSE.get(3..).unwrap_or_default(),
         }
     }
 }
@@ -110,11 +110,11 @@ impl Place {
     ///
     /// Few partitions are opened while the graph is small, as its edges take
     /// the least memory within one, and four times as many whenever those are
-    /// full enough: one at first, or 64 for a vertex `numbered` ahead.
+    /// full enough: as many at first as `opening` says.
     #[must_use]
-    pub fn anywhere(drawn: Vgp, numbered: Numbered, holds: impl Fn(Vgp) -> bool) -> Self {
+    pub fn anywhere(drawn: Vgp, opening: Opening, holds: impl Fn(Vgp) -> bool) -> Self {
         let held = |vgp: &Vgp| holds(*vgp);
-        let coarse = numbered.coarse();
+        let coarse = opening.coarse();
         let first = coarse.first().map(|low| Vgp::new(drawn.get() & !low));
         let finer = coarse.iter().skip(1).map(|low| opened(drawn, *low));
         Self {
@@ -146,11 +146,14 @@ impl Place {
         })
     }
 
-    /// The one it goes to when none of its neighbors' is worth it, whatever
-    /// these hold.
+    /// Where it goes when none of its neighbors' is worth it, whatever these
+    /// hold.
     #[must_use]
     pub fn around(self) -> Self {
-        Self::from(self.otherwise)
+        Self {
+            near: BTreeMap::new(),
+            ..self
+        }
     }
 
     /// Every partition it may choose, each once, ascending.
@@ -338,6 +341,8 @@ mod tests {
         let near = near.map(Vgp::new);
         let place = Place::among(near, Vgp::new(0x0ff0), |_| true).unwrap();
         assert_eq!(choose(&place.around(), |_| 0), 0x96 ^ 0x30, "with room");
+        let anywhere = Place::anywhere(Vgp::new(0x2fff), Opening::Many, |_| true);
+        assert_eq!(anywhere.clone().around(), anywhere, "it has none");
     }
 
     #[test]
@@ -370,27 +375,27 @@ mod tests {
     #[test]
     fn a_vertex_that_goes_anywhere_opens_few_partitions_at_first() {
         let drawn = Vgp::new(0x2fff);
-        let opened = |numbered| {
-            let place = Place::anywhere(drawn, numbered, |_| true);
+        let opened = |opening| {
+            let place = Place::anywhere(drawn, opening, |_| true);
             (0..=place.coarser.len())
                 .map(|full| after(&place, full))
                 .collect::<Vec<_>>()
         };
         let from_64 = [0x2f00, 0x2fc0, 0x2ff0, 0x2ffc, 0x2fff];
-        assert_eq!(opened(Numbered::Ahead), from_64, "64 at first, then all");
+        assert_eq!(opened(Opening::Many), from_64, "64 at first, then all");
         let from_one = [&[0, 0x2000, 0x2c00][..], &from_64].concat();
-        assert_eq!(opened(Numbered::InTurn), from_one, "one at first");
+        assert_eq!(opened(Opening::One), from_one, "one at first");
 
-        let place = Place::anywhere(drawn, Numbered::Ahead, |_| true);
+        let place = Place::anywhere(drawn, Opening::Many, |_| true);
         assert_eq!(choose(&place, |_| ROOMY), 0x2fff, "whatever that one holds");
         assert_eq!(
             place.vgps().map(Vgp::get).collect::<Vec<_>>(),
             from_64,
             "those it may choose"
         );
-        let held = Place::anywhere(drawn, Numbered::InTurn, |vgp| vgp.get() > 0x2fd0);
+        let held = Place::anywhere(drawn, Opening::One, |vgp| vgp.get() > 0x2fd0);
         assert_eq!(choose(&held, |_| 0), 0x2ff0, "the coarsest the shard holds");
-        let alone = Place::anywhere(Vgp::new(0x2f00), Numbered::Ahead, |vgp| vgp.get() == 0x2f00);
+        let alone = Place::anywhere(Vgp::new(0x2f00), Opening::Many, |vgp| vgp.get() == 0x2f00);
         assert_eq!(choose(&alone, |_| ROOMY), 0x2f00, "it holds no other");
     }
 
@@ -403,7 +408,7 @@ mod tests {
         for (full, all) in most.into_iter().enumerate() {
             let mut took = BTreeMap::<u16, u32>::new();
             for drawn in 0..Vgp::COUNT {
-                let place = Place::anywhere(Vgp::new(drawn), Numbered::InTurn, |_| true);
+                let place = Place::anywhere(Vgp::new(drawn), Opening::One, |_| true);
                 let count = took.entry(after(&place, full)).or_default();
                 *count += 1;
             }
@@ -423,7 +428,7 @@ mod tests {
         let near = Place::near([3, 5, 5].map(Vgp::new), Vgp::new(9));
         for place in [
             near,
-            Place::anywhere(Vgp::new(0x2fff), Numbered::InTurn, |_| true),
+            Place::anywhere(Vgp::new(0x2fff), Opening::One, |_| true),
         ] {
             let mut out = Vec::new();
             place.encode(&mut out);
