@@ -11,7 +11,7 @@ mod server;
 mod shelf;
 
 use std::collections::BTreeMap;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use oleaph_follow::{Source, State, Status, follow, removal};
@@ -116,6 +116,31 @@ fn rows(server: &Server, query: &str) -> BTreeMap<String, String> {
     let rows = answer.lines().map(|line| line.split_once('|').unwrap());
     rows.map(|(id, json)| (id.to_owned(), json.to_owned()))
         .collect()
+}
+
+/// A program that reads the log of `slot`, whose publication has its name.
+fn reading(server: &Server, slot: &str) -> Command {
+    let published = format!("publication_names={slot}");
+    let address = server.address("owner");
+    let mut command = server.command(
+        "pg_recvlogical",
+        [
+            "--start",
+            "--no-loop",
+            "-d",
+            &address,
+            "-S",
+            slot,
+            "-o",
+            "proto_version=1",
+            "-o",
+            &published,
+            "-f",
+            "/dev/null",
+        ],
+    );
+    let _same = command.stderr(Stdio::null());
+    command
 }
 
 /// Rows of `(id int, name text)` as documents.
@@ -302,6 +327,44 @@ async fn a_table_that_is_altered_is_copied_again() {
     let made =
         "SELECT (SELECT count(*) FROM pg_replication_slots), (SELECT count(*) FROM pg_publication)";
     assert_eq!(server.ask(made), "1|1", "the old ones are gone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slot_that_another_still_has_is_waited_for() {
+    let Some(server) = Server::start("") else {
+        return;
+    };
+    server.tell("CREATE TABLE t (id int PRIMARY KEY, name text);; INSERT INTO t VALUES (1, 'a')");
+    let shelf = Shelf::default();
+    let ours = source(&server, "");
+    let mut follower = Follower::new(&ours, &shelf);
+    let _following = follower
+        .until(|status| status.state == State::Following)
+        .await;
+    drop(follower);
+    let held = "(SELECT bool_or(active) FROM pg_replication_slots)";
+    server.until(&format!("NOT {held}"));
+    // Another reads the log, and does not leave yet.
+    let slot = server.ask("SELECT slot_name FROM pg_replication_slots");
+    let mut other = reading(&server, &slot).spawn().unwrap();
+    server.until(held);
+    let mut next = Follower::new(&ours, &shelf);
+    server.tell("INSERT INTO t VALUES (2, 'b');; SELECT pg_sleep(1)");
+    assert_eq!(next.status.borrow().state, State::Starting);
+    other.kill().unwrap();
+    assert!(!other.wait().unwrap().success());
+    next.fill(&shelf, || rows(&server, NAMED)).await;
+    let _again = next.until(|status| status.state == State::Following).await;
+    drop(next);
+    server.until(&format!("NOT {held}"));
+    // One who stays is told of.
+    let mut staying = reading(&server, &slot).spawn().unwrap();
+    server.until(held);
+    let error = Follower::new(&ours, &shelf).error().await;
+    assert!(error.contains(&slot), "{error}");
+    assert!(error.contains("55006"), "{error}");
+    staying.kill().unwrap();
+    assert!(!staying.wait().unwrap().success());
 }
 
 #[tokio::test(flavor = "multi_thread")]

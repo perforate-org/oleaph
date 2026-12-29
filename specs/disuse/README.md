@@ -15,7 +15,7 @@ deleted once every replica's image is of that stamp or later.
 The code calls a stamp a `Revision`. A shard takes all the apps of its space with one, in a
 [`Lineup`](../../crates/storage/src/command/install/lineup.rs), and each replica tells the meta
 shard what its image says, in an [`ImageReport`](../../crates/meta/src/nodes/image.rs).
-[`disuse.rs`](../../crates/meta/src/apps/disuse.rs) deletes the bodies. The model is
+[`disuse.rs`](../../crates/meta/src/apps/bodies/disuse.rs) deletes the bodies. The model is
 [`disuse.qnt`](disuse.qnt).
 
 ## What it checks
@@ -32,6 +32,9 @@ shard what its image says, in an [`ImageReport`](../../crates/meta/src/nodes/ima
   counts.
 - A shard skips versions with a stamp that is not newer than its own. A leader may log late what it
   read before the last change, and that body may be gone.
+- An app that is installed for the first time is [set up](../setup/README.md) by a log entry of its
+  own. A shard refuses one read from records older than its own stamp, for the same reason. It keeps
+  its stamp, as it may still have old versions of other apps.
 - The reports of a shard count only when all members of one membership report that same membership.
   Otherwise a new member, which started from an old image, could be overlooked.
 - The shards that reported must cover all keys. Otherwise a shard that has just split off could be

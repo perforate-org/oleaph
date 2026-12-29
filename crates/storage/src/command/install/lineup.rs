@@ -37,6 +37,16 @@ impl Revision {
     pub const fn next(self) -> Self {
         Self(self.0.saturating_add(1))
     }
+
+    /// Appends the count, a u64.
+    pub(super) fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0.to_le_bytes());
+    }
+
+    /// Reads what [`Revision::encode`] wrote off the front of `reader`.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        reader.read().map(Self)
+    }
 }
 
 /// What a [`Lineup`] says of an app.
@@ -135,7 +145,7 @@ impl Lineup {
     ///
     /// When there are more apps than can be counted.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        out.extend_from_slice(&self.revision.get().to_le_bytes());
+        self.revision.encode(out);
         put_count(out, self.apps.len()).map_err(Error::too_large)?;
         for (app, listed) in &self.apps {
             app.encode(out)?;
@@ -156,7 +166,7 @@ impl Lineup {
     ///
     /// When it does not decode, or an app is out of order or there twice.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let revision = Revision::new(reader.read()?);
+        let revision = Revision::decode(reader)?;
         let mut apps: BTreeMap<AppName, Listed> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let app = AppName::decode(reader)?;

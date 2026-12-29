@@ -20,6 +20,7 @@ use crate::error::{Error, Result};
 
 mod allowance;
 mod bodies;
+mod config;
 mod curb;
 mod destinations;
 mod editions;
@@ -33,9 +34,10 @@ mod sizes;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
+pub use config::{BadConfig, Config};
 pub use curb::{BadCurb, Curb};
 pub use destinations::{BadDestination, Destination, Destinations};
-pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown};
+pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
 pub use lineup::{Lineup, Listed, Revision};
@@ -407,6 +409,13 @@ pub enum Install {
         /// What it may reach.
         grants: Grants,
     },
+    /// What the setup of the app is told from now on.
+    Config {
+        /// The app.
+        app: AppName,
+        /// What it is told.
+        config: Config,
+    },
     /// What curbs the app from now on, for what it spent beyond what its
     /// space lets it.
     Curb {
@@ -460,6 +469,20 @@ pub enum Install {
     /// meta shard records the bodies; a Byzantine fault tolerant one, whose
     /// members trust no such record, takes it from no one.
     Versions(Lineup),
+    /// The app is, from now on, of these versions, and is set up first if they
+    /// say that it [starts](Start::Starting) and the shard holds its first
+    /// key. It is for the shards that take [`Install::Versions`], which run no
+    /// setup, and like it carries no body. A shard at a later [`Revision`]
+    /// refuses it, as the body may be gone, and one at an earlier revision
+    /// stays there, as it may run other versions that were replaced since.
+    Setup {
+        /// The revision of the records that say so.
+        revision: Revision,
+        /// Its name.
+        app: AppName,
+        /// Its versions.
+        editions: Editions,
+    },
     /// The app, which is installed, keeps this Wasm component beside the
     /// one it is, to be tried: a shard that has no such app takes no notice.
     Trial {
@@ -519,6 +542,22 @@ const TRIAL: u8 = 17;
 const SWITCH: u8 = 18;
 /// The tag of [`Install::Erasure`].
 const ERASURE: u8 = 19;
+/// The tag of [`Install::Config`].
+const CONFIG: u8 = 20;
+/// The tag of [`Install::Setup`].
+const SETUP: u8 = 21;
+
+/// Appends `tag | name` for a change of `app`.
+fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
+    out.push(tag);
+    app.encode(out)
+}
+
+/// Appends `tag | name | body` for a version of `app` with its `body`.
+fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
+    put_app(out, tag, app)?;
+    put_bytes(out, body).map_err(Error::too_large)
+}
 
 impl Install {
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
@@ -535,27 +574,19 @@ impl Install {
     /// bodies of requests and responses may be, `15 | lineup` for
     /// every app of the space, whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
-    /// to try, or `18 | name | digest` for one to switch to, the name and the body length
-    /// prefixed.
+    /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
+    /// that goes with all its keys, `20 | name | config` for what a setup
+    /// is told, or `21 | revision u64 | name | versions` for an app to set up,
+    /// the name, the body and the config length prefixed.
     ///
     /// # Errors
     ///
     /// [`Error::BatchTooLarge`] when the body is too long to prefix.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
-            Self::App { app, body } => {
-                out.push(APP);
-                app.encode(out)?;
-                put_bytes(out, body).map_err(Error::too_large)?;
-            }
-            Self::Removal(app) => {
-                out.push(REMOVAL);
-                app.encode(out)?;
-            }
-            Self::Erasure(app) => {
-                out.push(ERASURE);
-                app.encode(out)?;
-            }
+            Self::App { app, body } => put_body(out, APP, (app, body))?,
+            Self::Removal(app) => put_app(out, REMOVAL, app)?,
+            Self::Erasure(app) => put_app(out, ERASURE, app)?,
             Self::Writers(writers) => {
                 out.push(WRITERS);
                 writers.encode(out);
@@ -585,18 +616,19 @@ impl Install {
                 searchable.encode(out);
             }
             Self::Grants { app, grants } => {
-                out.push(GRANTS);
-                app.encode(out)?;
+                put_app(out, GRANTS, app)?;
                 grants.encode(out)?;
             }
+            Self::Config { app, config } => {
+                put_app(out, CONFIG, app)?;
+                config.encode(out)?;
+            }
             Self::Curb { app, curb } => {
-                out.push(CURB);
-                app.encode(out)?;
+                put_app(out, CURB, app)?;
                 curb.encode(out);
             }
             Self::Limits { app, limits } => {
-                out.push(LIMITS);
-                app.encode(out)?;
+                put_app(out, LIMITS, app)?;
                 limits.encode(out);
             }
             Self::Sizes(sizes) => {
@@ -612,8 +644,7 @@ impl Install {
                 debut,
                 manifest,
             } => {
-                out.push(ASSEMBLY);
-                app.encode(out)?;
+                put_app(out, ASSEMBLY, app)?;
                 debut.encode(out);
                 manifest.encode(out)?;
             }
@@ -625,14 +656,19 @@ impl Install {
                 out.push(VERSIONS);
                 lineup.encode(out)?;
             }
-            Self::Trial { app, body } => {
-                out.push(TRIAL);
+            Self::Setup {
+                revision,
+                app,
+                editions,
+            } => {
+                out.push(SETUP);
+                revision.encode(out);
                 app.encode(out)?;
-                put_bytes(out, body).map_err(Error::too_large)?;
+                editions.encode(out);
             }
+            Self::Trial { app, body } => put_body(out, TRIAL, (app, body))?,
             Self::Switch { app, digest } => {
-                out.push(SWITCH);
-                app.encode(out)?;
+                put_app(out, SWITCH, app)?;
                 digest.encode(out);
             }
         }
@@ -663,6 +699,10 @@ impl Install {
                 app: AppName::decode(reader)?,
                 grants: Grants::decode(reader)?,
             }),
+            CONFIG => Ok(Self::Config {
+                app: AppName::decode(reader)?,
+                config: Config::decode(reader)?,
+            }),
             CURB => Ok(Self::Curb {
                 app: AppName::decode(reader)?,
                 curb: Curb::decode(reader)?,
@@ -680,6 +720,11 @@ impl Install {
             }),
             PREPARATION => Ok(Self::Preparation(Manifest::decode(reader)?)),
             VERSIONS => Ok(Self::Versions(Lineup::decode(reader)?)),
+            SETUP => Ok(Self::Setup {
+                revision: Revision::decode(reader)?,
+                app: AppName::decode(reader)?,
+                editions: Editions::decode(reader)?,
+            }),
             TRIAL => Ok(Self::Trial {
                 app: AppName::decode(reader)?,
                 body: reader.bytes()?.to_vec(),

@@ -12,7 +12,10 @@ use crate::alone::Alone;
 use crate::apps::bodies::{Module, carried, module};
 use crate::nodes::image::ImageReport;
 use crate::space::SpaceName;
-use crate::{Announcement, Installing, Placement, announce, create, discard, install};
+use crate::{
+    Announcement, Came, Installing, Placement, Reported, Started, announce, create, discard,
+    install, started,
+};
 
 /// A meta shard, whose one other shard is the first.
 struct Records(Alone);
@@ -35,6 +38,13 @@ impl Records {
         let app = app.parse().unwrap();
         let body = body.to_vec();
         self.install("default", &Install::App { app, body });
+    }
+
+    /// The shop is set up, whose first install had this `number`.
+    fn sets_up(&self, number: u64) {
+        let up = Started::new((SpaceId::DEFAULT, shop()), number, Came::Up);
+        let told = started(&self.0, &up).now_or_never().unwrap().unwrap();
+        assert_eq!(told, Reported::Recorded);
     }
 
     fn removes(&self, app: &str) {
@@ -181,17 +191,18 @@ fn a_body_that_an_app_keeps_stays() {
     records.removes("cart");
     assert_eq!(records.discards(), 0, "left later than that");
     records.runs("shop", b"one");
-    past(5);
+    records.sets_up(3);
+    past(6);
     assert_eq!(records.discards(), 0, "run again");
     assert_eq!(records.count(LEFT), 0);
     // The version before is kept to go back to, as are two more.
     for body in [b"two", b"thr", b"fou"] {
         records.runs("shop", body);
     }
-    past(8);
+    past(9);
     assert_eq!(records.discards(), 0);
     records.runs("shop", b"fiv");
-    past(9);
+    past(10);
     assert_eq!(records.discards(), 1);
     assert!(
         !records.has(b"one") && records.has(b"two"),
@@ -206,6 +217,7 @@ fn a_part_stays_while_one_is_packed_over_it() {
     let old = noise(1, 100_000);
     let new = [&old[..], b"and more"].concat();
     records.runs("shop", &old);
+    records.sets_up(1);
     records.runs("shop", &new);
     assert_eq!(records.count(b"over/"), 1, "packed over the one before");
     let digest = Digest::component(&new);
@@ -220,7 +232,7 @@ fn a_part_stays_while_one_is_packed_over_it() {
     for body in [b"two", b"thr", b"fou"] {
         records.runs("shop", body);
     }
-    records.hears((1, 5), &whole, (&[1], 1));
+    records.hears((1, 6), &whole, (&[1], 1));
     assert_eq!(records.discards(), 1, "the old one");
     assert!(records.has(&new), "with what it is packed over");
     assert_eq!(records.count(b"part/"), 5);
@@ -234,7 +246,7 @@ fn a_part_stays_while_one_is_packed_over_it() {
     assert_eq!(lost, None);
 
     records.runs("shop", b"fiv");
-    records.hears((1, 6), &whole, (&[1], 1));
+    records.hears((1, 7), &whole, (&[1], 1));
     assert_eq!(records.discards(), 1, "the new one");
     assert_eq!(records.count(b"part/"), 4, "both parts went");
     assert_eq!(records.count(b"over/"), 0);

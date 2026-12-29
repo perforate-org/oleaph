@@ -29,7 +29,7 @@ use oleaph_consensus::{NodeId, Transaction};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Deadline, Digest, Editions, KvStateOn, Medium, Revision, Spans, WriteBatch};
 
-use super::{APPS, APPS_END, bodies};
+use crate::apps::{APPS, APPS_END};
 use crate::nodes::image::{IMAGES, IMAGES_END, ImageReport};
 use crate::{Result, Unread};
 
@@ -98,7 +98,7 @@ impl Left {
 
 /// Records in `txn` that an app of `space` keeps the versions `now` from
 /// `revision` on, where it kept those `before`.
-pub(super) fn turn(
+pub(in crate::apps) fn turn(
     txn: &mut impl Transaction,
     (space, revision): (SpaceId, Revision),
     before: Option<&Editions>,
@@ -192,7 +192,7 @@ pub(crate) fn discard(
     for (space, digest) in bodies.into_keys() {
         txn.delete(left_key(space, digest));
     }
-    bodies::delete(txn, &gone)?;
+    super::delete(txn, &gone)?;
     Ok(Some(gone.len()))
 }
 
