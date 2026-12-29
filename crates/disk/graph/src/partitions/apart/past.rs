@@ -15,10 +15,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
-use lara_graph::{Direction, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_cow::{Id, Sharing};
 
 use crate::change::Change;
+use crate::found::Fans;
 use crate::found::{Finding, Found};
 use crate::id::{GlobalVertexId, Vgp};
 use crate::intent::{Act, EdgeIntent};
@@ -111,7 +112,7 @@ impl Id for Place {
 
 /// What a change did at a vertex.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Done {
+pub(in crate::partitions) enum Done {
     /// It added the vertex.
     Vertex,
     /// It added an edge of the vertex.
@@ -319,7 +320,8 @@ impl Past {
     /// finds in the graph's order, then the edges gone since.
     ///
     /// It holds of a version past which this reaches ([`Past::reaches`])
-    /// and of every one before it.
+    /// and of every one before it, and of each up to the one beside it: when
+    /// nothing was done since that one, nothing is looked for.
     ///
     /// # Errors
     ///
@@ -329,9 +331,99 @@ impl Past {
         &self,
         graph: &Partitions,
         read: &GraphRead,
-        sees: impl Fn(u64) -> bool,
+        (until, sees): (u64, impl Fn(u64) -> bool),
     ) -> Finding {
+        if self.is_over_by(until) {
+            return graph.read(read);
+        }
         self.then(read, graph.read(&whole(read)), sees)
+    }
+
+    /// Whether nothing was done past the version `until`.
+    fn is_over_by(&self, until: u64) -> bool {
+        let newest = self.next.0.checked_sub(1);
+        let newest = newest.and_then(|turn| self.order.get(&Turn(turn)));
+        newest.is_none_or(|(version, _)| *version <= until)
+    }
+
+    /// Where the edges of `label` lead in `direction` from each of `vertices`,
+    /// as [`Past::read`] reads the graph, and in one list, as
+    /// [`Partitions::fans`] says.
+    ///
+    /// # Errors
+    ///
+    /// Why one of them is not read.
+    pub fn fans(
+        &self,
+        graph: &Partitions,
+        vertices: &[GlobalVertexId],
+        (label, direction): (EdgeLabel, Direction),
+        (until, sees): (u64, impl Fn(u64) -> bool),
+    ) -> Result<Fans, Refusal> {
+        if self.is_over_by(until) {
+            return graph.fans(vertices, label, direction);
+        }
+        let reads = vertices.iter();
+        let reads = reads.map(|vertex| Neighbors::new(*vertex, label, direction));
+        let reads: Vec<_> = reads.map(GraphRead::Neighbors).collect();
+        let mut fans = Fans::of(vertices.len());
+        for found in self.read_each(graph, &reads, (until, sees)) {
+            if let Found::Neighbors(others) = found? {
+                fans.push(others);
+            }
+        }
+        Ok(fans)
+    }
+
+    /// How many edges of `label` go in `direction` from each of `vertices`, as
+    /// [`Past::read`] reads the graph.
+    ///
+    /// # Errors
+    ///
+    /// Why one of them is not read.
+    pub fn degrees(
+        &self,
+        graph: &Partitions,
+        vertices: &[GlobalVertexId],
+        (label, direction): (EdgeLabel, Direction),
+        (until, sees): (u64, impl Fn(u64) -> bool),
+    ) -> Result<Vec<u32>, Refusal> {
+        if self.is_over_by(until) {
+            return graph.degrees(vertices, label, direction);
+        }
+        let reads = vertices.iter();
+        let reads = reads.map(|vertex| Neighbors::new(*vertex, label, direction));
+        let reads: Vec<_> = reads.map(GraphRead::Degree).collect();
+        let mut degrees = Vec::with_capacity(vertices.len());
+        for found in self.read_each(graph, &reads, (until, sees)) {
+            if let Found::Degree(degree) = found? {
+                degrees.push(degree);
+            }
+        }
+        Ok(degrees)
+    }
+
+    /// Whether each of `vertices` is there and carries `label`, as
+    /// [`Past::read`] reads the graph.
+    #[must_use]
+    pub fn carry(
+        &self,
+        graph: &Partitions,
+        vertices: &[GlobalVertexId],
+        label: NodeLabel,
+        (until, sees): (u64, impl Fn(u64) -> bool),
+    ) -> Vec<bool> {
+        let vertices = vertices.iter();
+        if self.is_over_by(until) {
+            let carries = vertices.map(|vertex| graph.carries(*vertex, Some(label)));
+            return carries.collect();
+        }
+        let labels = vertices.map(|vertex| {
+            let read = GraphRead::Labels(*vertex);
+            self.then(&read, graph.read(&read), &sees)
+        });
+        let carries = |found| matches!(found, Ok(Found::Labels(those)) if those.contains(&label));
+        labels.map(carries).collect()
     }
 
     /// Runs each of `reads` as [`Past::read`] does: what each finds, in their
@@ -341,8 +433,11 @@ impl Past {
         &self,
         graph: &Partitions,
         reads: &[GraphRead],
-        sees: impl Fn(u64) -> bool,
+        (until, sees): (u64, impl Fn(u64) -> bool),
     ) -> Vec<Finding> {
+        if self.is_over_by(until) {
+            return graph.read_each(reads);
+        }
         let whole: Vec<_> = reads.iter().map(whole).collect();
         let found = reads.iter().zip(graph.read_each(&whole));
         found
@@ -477,7 +572,7 @@ const fn whole(read: &GraphRead) -> GraphRead {
 
 /// Undoes in `found`, what `read` finds after the changes `unseen` of its
 /// vertex, oldest first, each of them.
-pub(super) fn undone<'a>(
+pub(in crate::partitions) fn undone<'a>(
     read: &GraphRead,
     found: &mut Found,
     unseen: impl DoubleEndedIterator<Item = &'a Done> + Clone,
@@ -661,5 +756,18 @@ mod tests {
         assert!(past.done.is_empty() && past.reaches(5), "as it is now");
         past.forget_past(5, 0);
         assert_eq!(past.first(), 5, "nothing more");
+    }
+
+    #[test]
+    fn nothing_was_done_past_the_newest_version() {
+        let vertex = |node: u32| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+        let mut past = Past::since(0);
+        assert!(past.is_over_by(0), "nothing was done at all");
+        let link = EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(0), vertex(1)));
+        past.note_edge(3, &link, &Effect::from(Applied::Linked));
+        assert_eq!(
+            [2, 3, 4].map(|until| past.is_over_by(until)),
+            [false, true, true]
+        );
     }
 }

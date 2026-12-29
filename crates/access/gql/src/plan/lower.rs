@@ -5,9 +5,11 @@
 
 mod change;
 mod closing;
+mod declared;
 mod drawing;
 mod expr;
 mod names;
+pub(crate) mod narrow;
 mod window;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,11 +30,14 @@ use leaph_gql_planner::plan::{
 };
 
 use self::closing::closing;
+use self::declared::{Declared, declared};
 use self::drawing::Draws;
-use self::expr::Terms;
 pub(crate) use self::expr::{Filler, clause, preset, unseen_presets};
+use self::expr::{Hearing, Terms};
 use self::names::Scope;
+use self::narrow::{counting_rows, narrow};
 use crate::catalog::layout::Layouts;
+use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
@@ -40,9 +45,10 @@ use crate::catalog::{Catalog, Named};
 use crate::plan::beside::beside;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
-use crate::plan::narrow::{counting_rows, narrow};
 use crate::plan::ranked::ranked;
 use crate::plan::seek::seek;
+use crate::plan::seek::toward::toward;
+use crate::plan::told::Told;
 use crate::plan::{
     Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
     Taken, Unmatched, Unnested, Walks,
@@ -90,10 +96,16 @@ pub(crate) struct Lowered {
     pub layouts: Layouts,
     /// The labels of edges that it says, by their names.
     pub edges: Vec<(EdgeLabel, Name)>,
-    /// The sequences that it counts by.
+    /// The sequences that it counts by, or asks how far they came.
     pub sequences: BTreeSet<Sequence>,
+    /// What it goes by that the tables say.
+    pub told: BTreeSet<Told>,
+    /// The mark from which on a graph is as the tables say there.
+    pub sure: Mark,
     /// The names of it that the catalog has a number for.
     pub known: BTreeSet<Name>,
+    /// The parameters whose values it is made by, and those: it is a plan for no others.
+    pub settled: BTreeMap<String, Option<Value>>,
     /// Names the catalog has no number for. Nothing goes by them, unless
     /// the catalog is an old one.
     pub unknown: Vec<String>,
@@ -101,11 +113,12 @@ pub(crate) struct Lowered {
 
 impl Lowered {
     /// Whether the edges that it says go by the same numbers in `newer`,
-    /// and it has the sequences that this counts by.
+    /// it has the sequences that this counts by, and its tables say what this
+    /// goes by.
     pub(crate) fn holds_by(&self, newer: &Catalog) -> bool {
         let is_there =
             |sequence: &Sequence| newer.sequence_told(&sequence.name()) == Some(*sequence);
-        if !self.sequences.iter().all(is_there) {
+        if !self.sequences.iter().all(is_there) || Told::all_since(&self.told, newer).is_none() {
             return false;
         }
         let mut edges = self.edges.iter();
@@ -146,12 +159,16 @@ pub(crate) fn lower(
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Refused> {
     let mut lower = Lower {
-        terms: Terms::new(catalog, parameters)?,
+        terms: Terms::new(catalog, parameters)?.heard(match purpose {
+            Purpose::Read => Hearing::Later,
+            Purpose::Change(_) => Hearing::Now,
+        }),
         purpose,
         sequences: BTreeSet::new(),
     };
     let mut scope = Scope::default();
     let mut steps = beside(seek(lower.steps(plan.ops(), &mut scope)?, catalog));
+    steps = toward(steps, catalog, scope.free());
     lower.terms.learned()?;
     if steps.iter_mut().any(nests_change) {
         return Err(Refused::unsupported("a change within a query"));
@@ -161,18 +178,28 @@ pub(crate) fn lower(
         Purpose::Read | Purpose::Change(Ending::Result) => scope.visible(),
     };
     let sequences = std::mem::take(&mut lower.sequences);
-    let (known, unknown) = lower.terms.into_names();
+    let (known, unknown, settled) = lower.terms.into_parts();
+    let Declared { steps, told } = match purpose {
+        Purpose::Read => {
+            let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
+            let Declared { steps, told } = declared(steps, catalog);
+            Declared {
+                steps: closing(ranked(
+                    narrow(early(counting_rows(steps), &slots), catalog),
+                    catalog,
+                )),
+                told,
+            }
+        }
+        // They would keep for later what a change makes untrue.
+        Purpose::Change(_) => Declared {
+            steps,
+            told: BTreeSet::new(),
+        },
+    };
     Ok(Lowered {
         plan: Plan {
-            steps: match purpose {
-                Purpose::Read => {
-                    let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
-                    let steps = early(counting_rows(steps), &slots);
-                    closing(ranked(narrow(steps), catalog))
-                }
-                // They would keep for later what a change makes untrue.
-                Purpose::Change(_) => steps,
-            },
+            steps,
             columns,
             ending: match purpose {
                 Purpose::Read => Ending::Result,
@@ -181,11 +208,14 @@ pub(crate) fn lower(
         },
         layouts: catalog.layouts(),
         sequences,
+        sure: Told::all_since(&told, catalog).unwrap_or_default(),
+        told,
         edges: known
             .iter()
             .filter_map(|name| Some((catalog.edge_label(name)?, name.clone())))
             .collect(),
         known,
+        settled,
         unknown,
     })
 }
@@ -664,6 +694,7 @@ impl<'q> Lower<'q> {
             taken,
             reach,
             closing: Vec::new(),
+            toward: None,
         })
     }
 
@@ -840,7 +871,11 @@ impl<'q> Lower<'q> {
     ) -> Result<Step, Refused> {
         let mut number = |given: Option<&ast::Expr>| {
             let number = given.map(|given| self.terms.expr(given, scope));
-            Ok(number.transpose()?.map(at_once))
+            let mut number = number.transpose()?;
+            if let Some(number) = &mut number {
+                self.terms.settle(number);
+            }
+            Ok(number.map(at_once))
         };
         Ok(Step::Slice {
             skip: number(skip)?,

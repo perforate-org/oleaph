@@ -16,16 +16,16 @@ use super::seek::{Sought, check, find};
 use super::{Assigned, Doomed, assign_all, kept};
 use crate::catalog::Catalog;
 use crate::catalog::table::Rows;
-use crate::catalog::table::naming::{Owed, Party, Same, Through};
 use crate::catalog::table::reference::{Action, Checked, Reference};
 use crate::catalog::table::rules::{Breach, Why};
 use crate::plan::lower;
 use crate::run::Broken;
 use crate::run::eval::constant;
+use crate::run::eval::known::Known;
+use crate::run::facts::naming::{Owed, Party, Same, Through};
 use crate::run::facts::{Facts, Held, Turned};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::known::Known;
 
 /// What becomes of the rows that name something that is no more.
 #[derive(Debug, Clone)]

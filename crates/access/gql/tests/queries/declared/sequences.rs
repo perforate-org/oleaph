@@ -49,7 +49,7 @@ fn made(catalog: &Catalog, text: &str) -> Table {
 
 /// What `text` defines.
 fn defined(catalog: &Catalog, text: &str) -> Definition {
-    match Parsed::of(Text::sql(text)) {
+    match Parsed::of(&Text::sql(text)) {
         Err(Unfit::Defining(defining)) => Definition::of(&defining, catalog).unwrap(),
         other => panic!("{text}: {other:?}"),
     }
@@ -201,7 +201,7 @@ fn a_sequence_goes_only_with_what_is_there_to_stay() {
 #[test]
 fn an_edit_holds_as_long_as_the_sequences_that_it_counts_by() {
     let mut asked = having(&["CREATE SEQUENCE s", "CREATE SEQUENCE r"]);
-    let parsed = Parsed::of(Text::sql("SELECT nextval('s')")).unwrap();
+    let parsed = Parsed::of(&Text::sql("SELECT nextval('s')")).unwrap();
     let edit = Edit::new(&parsed, asked.held().catalog(), &BTreeMap::new()).unwrap();
     assert!(edit.holds_by(asked.held().catalog()));
     asked.does("DROP SEQUENCE r");
