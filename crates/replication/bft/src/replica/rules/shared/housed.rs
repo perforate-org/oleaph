@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use oleaph_crypto::Principal;
+use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Barred, Call, Caller, Command, Curb, Destinations, Digest, Draft, Finished, Fuel,
-    Grants, Heap, Install, Installed, KvState, Manifest, Op, Outcome, Packed, Script, SpaceId,
-    Span, Version, Window, WriteBatch, Writers,
+    Abort, Barred, Call, Caller, Command, Curb, Deadline, Destinations, Digest, Draft, Face,
+    Finished, Fuel, Grants, Heap, Install, Installed, KvState, Manifest, Op, Outcome, Packed,
+    RequestHead, Script, SpaceId, Span, Version, Window, WriteBatch, Writers,
 };
 
 use super::{
@@ -230,6 +230,38 @@ fn whoever_likes_calls_an_app_that_a_writer_alone_installs() {
         &refusal(&mut ledger, called(absent, "tells", "0")),
         "t9 is not on the shard",
     );
+}
+
+#[test]
+fn a_signed_request_is_to_the_space_by_its_name() {
+    let opened = Residence::opened(Tenancy::new([me()]));
+    let batch = opened.put(SHOP, WriteBatch::new()).unwrap();
+    let batch = batch.put(SHOP.name(), "games");
+    let rules = Shared::new(ShardId::new(2)).on(Quota::new(1_000_000, 0));
+    let mut ledger = holding(1, rules, batch);
+    done(&mut ledger, vec![install(SHOP, b"one")]);
+    let by_bob = |space: &str| {
+        let key = SigningKey::from_seed(Algorithm::MlDsa65, [5; 32]);
+        let target = format!("/{space}/shop/note?arg=a");
+        let head = RequestHead::new(
+            ("POST", "node", &target),
+            Vec::new(),
+            Deadline::from_millis(60_000),
+        );
+        let request = head.sign(b"", Chain::direct(key.verifying_key()), &key);
+        let asked = (space, &shop().into());
+        let call = oleaph_web::proven(request.unwrap(), b"", asked, Face::Procedures).unwrap();
+        SHOP.prefix().command(Command::Call(call)).unwrap()
+    };
+    assert_eq!(told(&ran(&mut ledger, 0, vec![by_bob("games")])), [None]);
+    let count = |ledger: &Ledger| kept_by(ledger, SHOP, b"count").map(|count| count.len());
+    assert_eq!(count(&ledger), Some(1), "it ran");
+    assert_eq!(told(&ran(&mut ledger, 0, vec![by_bob("games")])), [None]);
+    assert_eq!(count(&ledger), Some(1), "once, whoever hands it over again");
+    says(&refusal(&mut ledger, by_bob("chess")), "another call");
+    let unnamed = &mut both();
+    done(unnamed, vec![install(SHOP, b"one")]);
+    says(&refusal(unnamed, by_bob("games")), "no name to sign for");
 }
 
 #[test]

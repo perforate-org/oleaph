@@ -142,14 +142,48 @@ fn an_app_of_an_area_asks_for_nothing_the_shard_would_keep() {
             "{asking}"
         );
     }
+}
+
+#[test]
+fn an_app_of_an_area_takes_a_message_once_wherever_the_area_goes() {
+    let mut state = having("set n one\nall");
+    let [area, other] = areas();
+    let delivery = |id| Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(9));
+    let message = |area: &Prefix| of(area).delivering(delivery(1));
+    assert_eq!(ask(&mut state, 2, message(&area)), called(2, "one"));
+    let two = || version("set n two\nall");
+    let _installed = install(&mut state, 3, within(&area, two()));
+    assert_eq!(ask(&mut state, 4, message(&area)), called(3, "one"));
+    let n = area.key(&[b"app/shop/".as_slice(), &group::key(b"n", b"")].concat());
+    let held = |state: &KvState| state.get(&n).unwrap().map(std::borrow::Cow::into_owned);
+    assert_eq!(held(&state), Some(b"one".to_vec()), "it did not run again");
+    let _installed = install(&mut state, 5, within(&other, two()));
+    assert_eq!(ask(&mut state, 6, message(&other)), called(6, "two"));
+
+    // The keys of the area are all that another shard needs.
+    let keys: Vec<_> = state.keys().map(Result::unwrap).collect();
+    let batch = keys.iter().fold(WriteBatch::new(), |batch, key| {
+        batch.put(key.clone(), state.get(key).unwrap().unwrap())
+    });
+    let mut moved = KvState::default();
+    let _put = command(&mut moved, 1, Command::Kv(batch));
+    assert_eq!(ask(&mut moved, 2, message(&area)), called(1, "one"));
+    let another = of(&area).delivering(delivery(2));
+    assert_eq!(ask(&mut moved, 3, another), called(3, "two"));
+}
+
+#[test]
+fn no_writer_of_an_area_says_which_messages_it_took() {
     let mut state = having("get n");
-    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_nanos(u64::MAX));
-    let message = of(&area).delivering(delivery);
-    assert_eq!(
-        ask(&mut state, 2, message),
-        Outcome::Aborted(Abort::Unanswerable),
-        "nor is it brought a message"
-    );
+    let [area, _] = areas();
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(9));
+    let _ran = ask(&mut state, 2, of(&area).delivering(delivery));
+    let taken = area.key(&[b"app.took/".as_slice(), &[1; 20]].concat());
+    assert!(state.get(&taken).unwrap().is_some());
+    let forget = Command::Kv(WriteBatch::new().delete(taken));
+    assert_eq!(state.lets(&area, &forget), Ok(false));
+    let near = Command::Kv(WriteBatch::new().delete(area.key(b"app.took")));
+    assert_eq!(state.lets(&area, &near), Ok(true), "another key");
 }
 
 #[test]

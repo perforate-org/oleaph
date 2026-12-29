@@ -472,7 +472,8 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     installs(bob.path(), &charters, ("game", "web", WEB_GUEST));
 
     let get = |target: &str| http(&addr, "GET", target, "");
-    let says = |said: &str, last: &str| assert!(said.ends_with(&format!("\r\n\r\n{last}")), "{said}");
+    let says =
+        |said: &str, last: &str| assert!(said.ends_with(&format!("\r\n\r\n{last}")), "{said}");
     says(&get("/shop/till/echo?arg=a&arg=b"), "ab");
     says(&get("/shop/till/caller"), "anonymous");
     for method in ["GET", "POST"] {

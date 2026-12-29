@@ -300,7 +300,14 @@ pub fn asks(call: &Call, space: &str, face: Face) -> Result<(), Unproven> {
     if !request.is_signed(&body) {
         return Err(Unproven::Forged(Forged::Signature));
     }
-    let asked = proven(request.clone(), &body, (space, &shown), face);
+    let asked = proven(request.clone(), &body, (space, &shown), face).map(|asked| {
+        // Where the space lies is not for its caller to know: whoever checks
+        // this knows which space is there.
+        match call.place() {
+            Some(area) => asked.within(area.clone()),
+            None => asked,
+        }
+    });
     if asked.as_ref() == Ok(call) {
         Ok(())
     } else {

@@ -5,7 +5,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardState;
 use oleaph_storage::{
-    AppName, Command, Debut, Digest, Install, Lacked, Manifest, Outcome, Packed, Version,
+    AppName, Command, Debut, Digest, Install, Lacked, Manifest, Outcome, Packed, Prefix, Version,
 };
 
 use super::{Bodies, LOOSE_FOR};
@@ -209,6 +209,30 @@ fn parts_and_bodies_are_bounded() {
     refused(&mut bodies, preparation(&over), "body");
     assert!(bodies.read(assembly(&most), NOW).is_ok());
     refused(&mut bodies, whole(&vec![0; 64 * PART + 1]), "body");
+}
+
+#[test]
+fn a_space_sends_a_quarter_of_the_loose_parts_and_brings_all_it_has() {
+    let mut bodies = Bodies::new();
+    let areas = [b"a", b"b"].map(|area| Prefix::new(area));
+    let own = |part: &[u8], area: &Prefix| area.command(self::part(part)).unwrap();
+    let parts: Vec<Vec<u8>> = (0..33).map(|n| vec![n; PART]).collect();
+    let (last, rest) = parts.split_last().unwrap();
+    let mut taken = rest.iter().map(|part| own(part, &areas[0]));
+    let refused_at = taken.position(|part| bodies.read(part, NOW).is_err());
+    assert_eq!(
+        refused_at,
+        Some(31),
+        "32 MiB, with what each says of itself"
+    );
+    let another = bodies.read(own(last, &areas[1]), NOW);
+    assert!(another.is_ok(), "another has room: {another:?}");
+    for part in &parts {
+        let landed = bodies.land(Packed::plain(part), (&areas[0], NOW));
+        assert_eq!(landed, Ok(()), "it comes along");
+    }
+    let held = parts.iter().map(|part| Digest::component(part));
+    assert!(held.into_iter().all(|digest| bodies.part(digest).is_some()));
 }
 
 #[test]

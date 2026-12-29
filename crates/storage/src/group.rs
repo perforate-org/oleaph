@@ -98,6 +98,15 @@ pub(crate) const INSTALLED: &[u8] = b"app.";
 /// The key of what the bodies of those apps are made of, right after it.
 pub(crate) const MADE_OF: &[u8] = b"app.parts";
 
+/// What the keys that say which messages those apps took begin with
+/// ([`Receipts`](crate::command::kept::Receipts)).
+pub(crate) const TAKEN: &[u8] = b"app.took/";
+
+/// Whether the shard alone writes `key`, one of an area, of its apps as a whole.
+pub(crate) fn is_of_all_apps(key: &[u8]) -> bool {
+    [INSTALLED, MADE_OF].contains(&key) || key.starts_with(TAKEN)
+}
+
 /// What ends the key that says that an app's setup ran, in place of the `/`
 /// that ends its area: the byte before that, which no app's name holds.
 const SET_UP: u8 = b'.';
@@ -492,7 +501,7 @@ pub(crate) fn is_set_up(key: &[u8]) -> bool {
 /// Whether `key` may be one that only an app writes, or the shard for one, if
 /// there is such an app: every such key is.
 pub(crate) fn is_near_apps(key: &[u8]) -> bool {
-    key.starts_with(APPS) || [INSTALLED, MADE_OF].contains(&key)
+    key.starts_with(APPS) || is_of_all_apps(key)
 }
 
 /// The prefix of the plot of `key` in an app's area, through its end.

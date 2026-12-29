@@ -8,8 +8,9 @@
 //! its name within the area, whatever apps others have.
 //!
 //! A call of one runs as a call of an app of the shard does, with this record
-//! in place of the shard's. It may not ask for what a shard keeps until it is
-//! answered: outcalls, timers, messages.
+//! in place of the shard's, and one that takes a message says so in a key
+//! ([`Receipts`](super::receipts::Receipts)). It may not ask for what a shard
+//! keeps until it is answered: outcalls, timers, messages.
 
 use oleaph_codec::Reader;
 

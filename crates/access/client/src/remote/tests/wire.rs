@@ -10,7 +10,7 @@ use oleaph_meta::Registry;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
-    ParcelDigest, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
+    ParcelDigest, Prefix, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -753,6 +753,50 @@ fn a_grounded_call_holds_as_many_proofs_as_an_outline_has_parts() {
         Request::Shard(ShardId::new(3), call)
     };
     holds_at_most(grounded, oleaph_storage::MAX_PARTS);
+}
+
+#[test]
+fn a_certified_call_holds_no_other() {
+    let nested = |depth| {
+        let shard = Request::Shard(ShardId::new(3), Call::Certified(Box::new(Call::Begin)));
+        let mut bytes = shard.encode().unwrap();
+        let begin = bytes.pop().unwrap();
+        let certify = *bytes.last().unwrap();
+        bytes.extend(std::iter::repeat_n(certify, depth));
+        bytes.push(begin);
+        bytes
+    };
+    assert!(Request::decode(&nested(0)).is_ok(), "a read");
+    assert!(Request::decode(&nested(1)).is_err(), "not another");
+    // Whoever sends it does not choose how deep a stack reading it takes.
+    let deep = nested(1 << 20);
+    assert!(Request::decode(&deep).is_err(), "however many");
+}
+
+#[test]
+fn only_what_is_asked_of_apps_is_asked_of_an_area_s() {
+    let within = |asked| {
+        let call = Call::Within(Prefix::new(b"shop/"), Box::new(asked));
+        Request::Shard(ShardId::new(3), call)
+    };
+    let read = |request: &Request| Request::decode(&request.encode().unwrap());
+    let face = || Call::Face(crate::fixture::shop().into());
+    for asked in [
+        face(),
+        Call::Editions(crate::fixture::shop()),
+        Call::Parting(Parting::Held(Digest::component(b"part"))),
+        Call::Parting(Parting::Lacking {
+            app: None,
+            parts: Vec::new(),
+        }),
+    ] {
+        let request = within(asked);
+        assert_eq!(read(&request), Ok(request));
+    }
+    let nested = Call::Within(Prefix::new(b"shop/"), Box::new(face()));
+    for asked in [Call::Begin, Call::Certified(Box::new(Call::Begin)), nested] {
+        assert!(read(&within(asked.clone())).is_err(), "{asked:?}");
+    }
 }
 
 #[test]
