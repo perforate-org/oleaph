@@ -5,7 +5,10 @@ use leaph_sql::SqlError;
 use oleaph_gql::Unfit;
 use oleaph_query::Unanswered;
 
+mod blame;
 mod states;
+
+use self::blame::Blame;
 
 /// What came of something, by its `SQLSTATE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +59,8 @@ pub(crate) enum State {
     OutOfRange,
     TooLong,
     DivisionByZero,
+    /// Arrays within an array that are not as long as each other.
+    Uneven,
     /// No reach that a frame of rows has.
     Frame,
     /// Parts that no rows are told into.
@@ -152,6 +157,7 @@ impl State {
             Self::OutOfRange => "22003",
             Self::TooLong => "22001",
             Self::DivisionByZero => "22012",
+            Self::Uneven => "2202E",
             Self::Frame => "22013",
             Self::Parts => "22014",
             Self::Place => "22016",
@@ -212,6 +218,9 @@ pub(crate) struct Refusal {
     said: String,
     /// Where it was, if there is more to say of that than which statement.
     place: Option<String>,
+    /// What of a table it is about, each by the letter that a client knows it
+    /// by.
+    blamed: Vec<(u8, String)>,
 }
 
 impl Refusal {
@@ -222,6 +231,7 @@ impl Refusal {
             state,
             said: said.into(),
             place: None,
+            blamed: Vec::new(),
         }
     }
 
@@ -284,6 +294,8 @@ impl Refusal {
             (b'C', code.to_owned()),
             (b'M', self.said.clone()),
         ];
+        let blamed = self.blamed.iter();
+        fields.extend(blamed.map(|(letter, said)| (*letter, said.clone())));
         let place = self.place.iter();
         fields.extend(place.map(|place| (b'W', place.clone())));
         fields
@@ -292,7 +304,18 @@ impl Refusal {
 
 impl From<Unanswered> for Refusal {
     fn from(why: Unanswered) -> Self {
-        Self::new(State::from(&why), why.to_string())
+        let state = State::from(&why);
+        let blame = if let Unanswered::Taken(about) = &why {
+            Blame::taken(about)
+        } else if let Unanswered::Breach { why, about, .. } = &why {
+            Blame::breach(*why, about)
+        } else {
+            return Self::new(state, why.to_string());
+        };
+        Self {
+            blamed: blame.fields,
+            ..Self::new(state, blame.said.unwrap_or_else(|| why.to_string()))
+        }
     }
 }
 

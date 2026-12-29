@@ -97,7 +97,7 @@ impl<'l, 'q> Draws<'l, 'q> {
                 sequence.map(|sequence| Drawing::Set(sequence, Box::new([number, is_given])))
             }
             (Drawn::Notify, [channel, payload]) => {
-                if self.purpose == Purpose::Read {
+                if matches!(self.purpose, Purpose::Read(_)) {
                     let what = "a notice by a query that only reads";
                     return Err(Refused::unsupported(what));
                 }
@@ -116,7 +116,7 @@ impl<'l, 'q> Draws<'l, 'q> {
         names: &ast::Expr,
         scope: &mut Scope,
     ) -> Result<Option<Sequence>, Refused> {
-        if self.purpose == Purpose::Read {
+        if matches!(self.purpose, Purpose::Read(_)) {
             return Err(Refused::unsupported(
                 "a sequence in a query that only reads",
             ));

@@ -10,7 +10,7 @@ use oleaph_data::{PropertyId, Record};
 
 use super::Rows;
 use crate::catalog::by::By;
-use crate::catalog::index::entry::Unordered;
+use crate::catalog::index::part::Unordered;
 
 /// Values as they compare: those that are alike have the same.
 type Told = Vec<Vec<u8>>;

@@ -6,8 +6,10 @@
 mod altered;
 mod columns;
 mod comments;
+mod computed;
 mod conditions;
 mod enums;
+mod explained;
 mod gone;
 mod inline;
 mod keys;
@@ -733,6 +735,18 @@ fn an_index_has_no_place_for_a_document() {
         let found = asked.gql(&format!("MATCH (i:item) WHERE i.{condition} RETURN i.name"));
         assert_eq!(found.len(), rows, "{condition}");
     }
+}
+
+#[test]
+fn an_array_that_is_given_has_as_many_dimensions_as_it_says_in_sql() {
+    let asked = Asked::default();
+    let one = |number| Value::List(vec![Value::Int64(number)]);
+    let given = BTreeMap::from([("1".to_owned(), Value::List(vec![one(1), one(2)]))]);
+    let [answer, apart] = asked.held().sql("SELECT $1::bigint[]", &given).unwrap();
+    assert_eq!(answer.rows(), [given.values().cloned().collect::<Vec<_>>()]);
+    assert_eq!(answer.rows(), apart.rows());
+    let cast = "RETURN CAST($1 AS LIST<INT64>)";
+    assert!(asked.held().gql(cast, &given).is_err());
 }
 
 /// How many digits after the point each column of `answer` shows.

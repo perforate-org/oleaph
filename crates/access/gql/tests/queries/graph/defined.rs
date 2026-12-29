@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use oleaph_gql::{
     Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents, Finds,
-    IndexChange, IndexId, Key, Labeled, Mark, More, Name, Occasion, Otherwise, Parsed, Part, Phase,
-    Reference, Relabelling, Rows, Sharing, Table, TableChange, Text, Undeclared, Unfit, Unindexed,
-    Value, Wanted, adapt, ends_from, fill, fill_edges, numbered_edges,
+    IndexChange, IndexExtent, IndexId, IndexPart, Key, Labeled, Mark, More, Name, Occasion,
+    Otherwise, Parsed, Part, Phase, Reference, Relabelling, Rows, Sharing, Table, TableChange,
+    Text, Undeclared, Unfit, Unindexed, Value, Wanted, adapt, ends_from, fill, fill_edges,
+    numbered_edges, unenumerated,
 };
 
 use super::edited::{changed, learn, now};
@@ -107,11 +108,13 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             of,
             by,
             beside,
+            only,
             finds,
             otherwise,
         }) => {
-            let of = numbered(&held.catalog, of, (by, beside));
-            (index(held, name, (of.0, &of.1), *finds), *otherwise)
+            let (of, by) = numbered(&held.catalog, of, (by, beside));
+            let extent = IndexExtent::from(by).only(only.clone());
+            (index(held, name, (of, extent), *finds), *otherwise)
         }
         TableChange::Index(IndexChange::Drop {
             name,
@@ -125,6 +128,10 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         TableChange::Own(name, owner) => {
             let next = turn(held, |catalog| catalog.own(name, *owner));
             (next, Otherwise::Fails)
+        }
+        // Rows are changed with the names, which only a site does.
+        TableChange::Rename(_) | TableChange::Empty(..) => {
+            (Err(Failed::Undefined), Otherwise::Fails)
         }
         // It keeps no numbers.
         TableChange::Restart(..) => (Ok(()), Otherwise::Fails),
@@ -147,9 +154,10 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             (next, Otherwise::Fails)
         }
         TableChange::Relabel(change) => (relabel(held, change), change.otherwise()),
-        TableChange::Unenumerate(name, _, otherwise) => {
-            (turn(held, |catalog| catalog.unenumerate(name)), *otherwise)
-        }
+        TableChange::Unenumerate(name, _, otherwise) => (
+            turn(held, |catalog| unenumerated(catalog, name)),
+            *otherwise,
+        ),
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
     };
     match (done, otherwise) {
@@ -192,7 +200,7 @@ pub(super) fn numbered(
     catalog: &Catalog,
     of: &Labeled,
     (by, beside): (&[Wanted], &[Name]),
-) -> (Carriers, By) {
+) -> (Carriers, By<IndexPart>) {
     let by = by.iter().map(|one| one.sorted(catalog).unwrap());
     let beside = beside.iter().map(|one| catalog.property(one).unwrap());
     (
@@ -252,7 +260,7 @@ fn bind(held: &mut Held, rows: Rows, key: &Key) -> Result<(), Failed> {
         Ok(_) | Err(Undeclared::Unkept(_)) => {}
         Err(error) => return Err(error.into()),
     }
-    let of = (rows.carriers(), key.by());
+    let of = (rows.carriers(), key.by().clone());
     index(held, key.name(), of, Sharing::One)?;
     held.catalog = held.catalog.bind(rows, key)?;
     held.mark = held.catalog.mark();
@@ -268,8 +276,8 @@ fn unbind(held: &mut Held, rows: Rows, name: &Name) -> Result<(), Failed> {
 fn drop_index(held: &mut Held, name: &Name, finds: Option<Finds>) -> Result<(), Failed> {
     let id = held.catalog.index_called(name, finds);
     let id = id.ok_or_else(|| Unindexed::Unknown(name.clone()))?;
-    held.catalog.is_free(id)?;
-    held.catalog = held.catalog.release(id)?;
+    held.catalog.is_free(id, name)?;
+    held.catalog = held.catalog.release(id, name)?;
     let released = held.catalog.indexes().get(id);
     if released.is_some_and(|index| index.phase() < Phase::Leaving) {
         return Ok(());
@@ -281,7 +289,7 @@ fn drop_index(held: &mut Held, name: &Name, finds: Option<Finds>) -> Result<(), 
 /// Has the table of `rows` hold, whose `keys` are new.
 fn settle(held: &mut Held, rows: Rows, keys: &[Key]) -> Result<(), Failed> {
     for key in keys {
-        let of = (rows.carriers(), key.by());
+        let of = (rows.carriers(), key.by().clone());
         index(held, key.name(), of, Sharing::One)?;
     }
     serve(held)?;
@@ -317,10 +325,10 @@ fn serve(held: &mut Held) -> Result<(), Failed> {
 fn index(
     held: &mut Held,
     name: &Name,
-    (of, by): (Carriers, &By),
+    (of, extent): (Carriers, impl Into<IndexExtent>),
     finds: impl Into<Finds>,
 ) -> Result<(), Failed> {
-    let (catalog, id) = held.catalog.index(name, (of, by.clone()), finds)?;
+    let (catalog, id) = held.catalog.index(name, (of, extent), finds)?;
     build(held, of, (&catalog, id))
 }
 

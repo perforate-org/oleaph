@@ -6,7 +6,8 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::sort_order::Incomparable;
 use leaph_gql_eval::window::WindowError;
 
-use crate::catalog::index::entry::Unordered;
+use crate::catalog::index::entry::Doubled;
+use crate::catalog::index::part::Unordered;
 use crate::catalog::permit::writable::Act;
 use crate::catalog::system::Untold;
 use crate::catalog::table::rules::Breach;
@@ -69,6 +70,10 @@ pub enum Fault {
     /// Two values for one property.
     #[error("a property is set to two values at once")]
     Clash,
+    /// A property that is to go by another name, of something that has it for more
+    /// than the table alone.
+    #[error("a row has this for another table or index as well, or has something else by the name")]
+    Shared,
     /// Two rows for one vertex that is there, or would be.
     #[error("ON CONFLICT DO UPDATE comes to one node twice")]
     Twice,
@@ -98,8 +103,9 @@ pub enum Fault {
     #[error("the property has an index, which cannot order this value")]
     Unordered,
     /// A value that another vertex or edge has, where only one may.
+    /// What that is, is not known to whom an App tells of it.
     #[error("another has this value, and only one may")]
-    Taken,
+    Taken(Option<Doubled>),
     /// An edge that carries its properties in a way that is newer than the
     /// catalog the query goes by.
     #[error("an edge has its properties with it in a way that the catalog does not say")]

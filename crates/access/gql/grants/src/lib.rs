@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{InvalidPrincipal, Principal};
-use oleaph_gql::{Allowed, Granting, Permit, Value, Whom};
+use oleaph_gql::{Allowed, Granting, Permit, Recall, Value, Whom};
 
 /// Why a `GRANT` or a `REVOKE` changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -120,6 +120,22 @@ impl Grants {
             Cow::Borrowed(allowed) => allowed.asked_by(&names),
             Cow::Owned(allowed) => Cow::Owned(allowed.asked_by(&names).into_owned()),
         })
+    }
+
+    /// These once something is called otherwise, as `recall` says.
+    #[must_use]
+    pub fn recalled(&self, recall: &Recall) -> Self {
+        let said = self.0.as_ref().map(|Said { everyone, each }| {
+            let each = each.iter().filter_map(|(principal, allowed)| {
+                let allowed = allowed.recalled(recall);
+                (!allowed.is_empty()).then_some((*principal, allowed))
+            });
+            Said {
+                everyone: everyone.recalled(recall),
+                each: each.collect(),
+            }
+        });
+        Self(said)
     }
 
     /// These once `granting` is done.

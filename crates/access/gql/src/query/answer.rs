@@ -270,8 +270,8 @@ mod tests {
     use oleaph_codec::Reader;
 
     use super::{Answer, Unplaced};
+    use crate::catalog::source::Source;
     use crate::catalog::table::sequence::Separate;
-    use crate::catalog::table::source::Source;
     use crate::plan::column::ResultColumn;
     use crate::query::aftermath::Aftermath;
     use crate::query::recalled::Recalled;

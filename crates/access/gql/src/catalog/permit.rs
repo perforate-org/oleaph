@@ -3,6 +3,7 @@
 mod by_label;
 pub(crate) mod condition;
 pub(crate) mod criterion;
+pub(crate) mod recalled;
 pub(crate) mod rule;
 pub(crate) mod visible;
 pub(crate) mod writable;
@@ -14,6 +15,7 @@ use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
 
 use self::condition::{Kept, Proviso, Unconditional};
+use self::recalled::Recall;
 use super::Named;
 use super::name::Name;
 
@@ -64,7 +66,22 @@ pub enum Right {
     Select(Extent),
 }
 
+/// What a right is that is of so much.
+type Extended = fn(Extent) -> Right;
+
 impl Right {
+    /// How much it is to do that to, and what makes it of that; `None` when it
+    /// is of all there is.
+    const fn extent(&self) -> Option<(Extended, &Extent)> {
+        match self {
+            Self::See | Self::Delete => None,
+            Self::Read(extent) => Some((Self::Read, extent)),
+            Self::Create(extent) => Some((Self::Create, extent)),
+            Self::Update(extent) => Some((Self::Update, extent)),
+            Self::Select(extent) => Some((Self::Select, extent)),
+        }
+    }
+
     /// Appends `u8 (name)?`, the byte greater by `more`.
     fn encode(&self, more: u8, out: &mut Vec<u8>) -> std::io::Result<()> {
         let (tag, one): (u8, _) = match self {
@@ -269,6 +286,13 @@ impl Allowed {
     /// The permits, in one order.
     pub fn iter(&self) -> impl Iterator<Item = &Permit> {
         self.0.iter()
+    }
+
+    /// What it is once something is called otherwise, as `recall` says: it goes
+    /// with what it is of.
+    #[must_use]
+    pub fn recalled(&self, recall: &Recall) -> Self {
+        recall.all(self)
     }
 
     /// To see and read all there is, and change nothing.

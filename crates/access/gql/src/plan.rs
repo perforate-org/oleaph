@@ -4,7 +4,7 @@
 //! A plan holds only steps this crate carries out, so one that exists can
 //! be run. It borrows nothing and may cross threads.
 
-mod access;
+pub(crate) mod access;
 mod beside;
 pub(crate) mod change;
 pub(crate) mod column;
@@ -15,8 +15,6 @@ pub(crate) mod lower;
 mod narrow;
 pub(crate) mod ranked;
 pub(crate) mod returned;
-mod seek;
-mod start;
 pub(crate) mod window;
 
 use std::collections::BTreeSet;

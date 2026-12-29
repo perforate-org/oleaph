@@ -11,11 +11,11 @@ use leaph_sql::schema::Steps;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
-use super::source::Source;
 use super::{Rows, Undeclared, choice};
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::permit::visible::Visible;
+use crate::catalog::source::Source;
 
 /// How many numbers are taken of a sequence at once, at most, while they are
 /// used up.
@@ -346,6 +346,26 @@ impl Sequences {
             separate.owner = owner;
         }
         Ok(next)
+    }
+
+    /// These, where the one called `name` is called `now`.
+    pub(super) fn recalled(&self, name: &Name, now: &Name) -> Self {
+        let mut next = self.clone();
+        if let Some(separate) = next.0.remove(name) {
+            let _none = next.0.insert(now.clone(), separate);
+        }
+        next
+    }
+
+    /// These, where those that belong to the first column belong to the second.
+    pub(super) fn handed(&self, [before, now]: [Owner; 2]) -> Self {
+        let mut next = self.clone();
+        for separate in next.0.values_mut() {
+            if separate.owner == Some(before) {
+                separate.owner = Some(now);
+            }
+        }
+        next
     }
 
     /// These without the one called `name`.

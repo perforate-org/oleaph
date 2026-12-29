@@ -323,7 +323,7 @@ fn change(changes: &Changes) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>,
     let placed = host::change(&outline).map_err(|refusal| {
         let refusal = Refusal::from(refusal);
         if refusal == Refusal::Taken {
-            Broken::from(Fault::Taken)
+            Broken::from(Fault::Taken(None))
         } else {
             Broken::Unread(refusal)
         }

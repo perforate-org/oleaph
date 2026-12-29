@@ -3,6 +3,7 @@
 
 mod beside;
 pub(crate) mod changed;
+pub(crate) mod claims;
 pub(crate) mod deeds;
 pub(crate) mod glimpse;
 pub(crate) mod held;
@@ -23,6 +24,7 @@ use oleaph_graph::{
 
 use self::beside::Beside;
 use self::changed::{Changed, Changes, Keeping, is_new};
+use self::claims::{Claimed, Claims, Holding};
 use self::deeds::{Deed, Deeds};
 use self::glimpse::Glimpsed;
 use self::held::{Properties, Read, Want};
@@ -30,15 +32,16 @@ use super::Broken;
 use super::fault::Fault;
 use super::graph::{Graph, Listing};
 use crate::catalog::Catalog;
-use crate::catalog::bond::Numbered;
 use crate::catalog::by::By;
-use crate::catalog::index::entry::Seen;
+use crate::catalog::index::entry::{Holder, Place, Seen};
+use crate::catalog::index::part::Reckons;
 use crate::catalog::index::readable::Readable;
-use crate::catalog::index::{Carriers, IndexId, Indexes};
-use crate::catalog::layout::{Layouts, packed};
+use crate::catalog::index::{Carriers, IndexId, Indexes, Sharing};
+use crate::catalog::layout::{Layouts, Numbered, packed};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 use crate::catalog::system::{Lore, Untold, names};
+use crate::catalog::table::alteration::Moving;
 use crate::catalog::table::naming::{Owed, Party, Same, Through};
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::rules::{self, Breach, Doubt};
@@ -67,6 +70,8 @@ pub(crate) struct Facts {
     /// What the vertices were that were written since rows were last held
     /// against those they name: nothing for one that was not there.
     began: BTreeMap<GlobalVertexId, Option<Held>>,
+    /// What only one may have that was written.
+    claims: Claims,
     /// What is still to be looked at when all is over.
     owed: Owed,
     /// What the graph says of its indexes, once that is read.
@@ -91,6 +96,17 @@ pub(super) struct Turned {
     pub was: Option<Held>,
     /// Now, if it is there.
     pub is: Option<Held>,
+}
+
+/// What a row keeps by what a column of its table is called now, where that is
+/// something else.
+#[derive(Debug)]
+pub(super) struct Moved {
+    owner: Owner,
+    /// Before any of it was written, if it was there.
+    was: Option<Record>,
+    /// Now, if it is there.
+    is: Option<Record>,
 }
 
 /// The ids that some new vertices are to get.
@@ -199,15 +215,109 @@ impl Facts {
             Some((rows, all.position(|reference| reference == was)?))
         };
         self.owed = mem::take(&mut self.owed).moved(now);
+        self.heed(catalog);
+    }
+
+    /// Has changes keep to the indexes and the layouts of `catalog` from here on.
+    fn heed(&mut self, catalog: &Catalog) {
         self.indexes = catalog.indexes().clone();
         let had = |owner| self.changed.had(owner);
         self.properties = mem::take(&mut self.properties).laid_anew(catalog.layouts(), had);
+    }
+
+    /// Goes by `catalog` from here on, which calls something otherwise and has the
+    /// same tables, their references each in its place.
+    pub(super) fn recall(&mut self, catalog: &Catalog) {
+        self.tables = catalog.tables().clone();
+        self.heed(catalog);
+    }
+
+    /// What each of `owners` keeps, and what was written of it or is gone kept,
+    /// once a column is as `moving` says. All rows of its table are among them.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Shared`].
+    pub(super) fn moved(
+        &self,
+        moving: Moving,
+        mut owners: BTreeSet<Owner>,
+    ) -> Result<Vec<Moved>, Fault> {
+        owners.extend(self.changed.met().into_iter().map(Owner::Node));
+        let edges = self
+            .changed
+            .written_edges()
+            .chain(self.changed.gone_edges());
+        owners.extend(edges.map(Owner::Edge));
+        let moved = owners.into_iter().filter_map(|owner| {
+            let now = self.last(owner)?;
+            let before = self.changed.before(owner, now);
+            let is_there = self.shift(owner).is_some();
+            let now = is_there.then_some(now);
+            if now.is_some_and(|now| self.is_shared(moving, now)) {
+                return Some(Err(Fault::Shared));
+            }
+            let record = |seen| moving.record(rules::row(moving.rows(), seen)?);
+            Some(Ok(Moved {
+                owner,
+                was: record(before),
+                is: record(now),
+            }))
+        });
+        moved.collect()
+    }
+
+    /// Whether `now`, if it is a row of the table that `moving` is of, has
+    /// something under one of the two properties for anything else.
+    fn is_shared(&self, moving: Moving, now: Seen<'_>) -> bool {
+        let [from, to] = moving.properties();
+        let Some(record) = rules::row(moving.rows(), Some(now)) else {
+            return false;
+        };
+        let labels = match now {
+            Seen::Node(labels, _) => labels,
+            Seen::Edge(..) => &[],
+        };
+        let others = labels.iter().map(|label| Rows::Nodes(*label));
+        let mut others = others.filter(|rows| *rows != moving.rows());
+        let mut is_of_others = || {
+            others.any(|rows| {
+                let table = self.tables.get(rows);
+                let has = |property| table.is_some_and(|table| table.column(property).is_some());
+                let is_by = |property| self.indexes.are_by(|of| rows.are(of), property);
+                [from, to].into_iter().any(|one| has(one) || is_by(one))
+            })
+        };
+        record.get(to).is_some() || (record.get(from).is_some() && is_of_others())
+    }
+
+    /// Has what was `moved` be so.
+    pub(super) fn settle_moved(&mut self, moving: Moving, moved: Vec<Moved>) {
+        for Moved { owner, was, is } in moved {
+            if let Some(was) = was {
+                self.changed.restate(owner, was);
+            }
+            let Some(is) = is else { continue };
+            let before = self.record(owner).cloned();
+            self.properties.write(owner, is);
+            if let Some(before) = before {
+                self.changed.rewritten(owner, before);
+            }
+        }
+        for (labels, record) in self.began.values_mut().flatten() {
+            let kept = rules::row(moving.rows(), Some(Seen::Node(labels, record)));
+            if let Some(kept) = kept.and_then(|kept| moving.record(kept)) {
+                *record = kept;
+            }
+        }
     }
 
     /// Has index `id`, which the graph knows nothing of, have its entry of each
     /// of `owners`, which are all known.
     pub(super) fn fill(&mut self, id: IndexId, owners: impl IntoIterator<Item = Owner>) {
         let _new = self.fresh.insert(id);
+        let owners: Vec<_> = owners.into_iter().collect();
+        self.claims.write(owners.iter().copied());
         self.changed.fill(owners);
     }
 
@@ -259,8 +369,29 @@ impl Facts {
         &self,
         rows: Rows,
         (now, whole): (Seen<'_>, Record),
-    ) -> Result<Record, Breach> {
-        rules::adapted(&self.tables, rows, (now, whole))
+        reckons: &dyn Reckons<Error = Fault>,
+    ) -> Result<Record, Fault> {
+        rules::adapted(&self.tables, rows, (now, whole), reckons)
+    }
+
+    /// What `after` keeps once it has what its tables have computed of the rest;
+    /// `None` when they have nothing.
+    pub(super) fn computed(
+        &self,
+        after: Seen<'_>,
+        reckons: &dyn Reckons<Error = Fault>,
+    ) -> Result<Option<Record>, Fault> {
+        rules::computed(&self.tables, after, reckons)
+    }
+
+    /// Nothing, unless one of the properties that something `said` to have is
+    /// computed by a table that `after` is in.
+    pub(super) fn unsaid(
+        &self,
+        after: Seen<'_>,
+        said: &BTreeSet<PropertyId>,
+    ) -> Result<(), Breach> {
+        rules::unsaid(&self.tables, after, said)
     }
 
     /// Whether something is declared of the edges of `label`.
@@ -316,16 +447,18 @@ impl Facts {
     /// The new edges among what was written since this was last asked, whose
     /// ends are still to be looked at.
     pub(super) fn added(&mut self) -> BTreeSet<Edge> {
-        let owners = mem::take(&mut self.touched).owners.into_iter();
-        let edges = owners.filter_map(|owner| {
-            let (before, _) = self.shift(owner)?;
-            if let (Owner::Edge(edge), None) = (owner, before) {
+        let owners = mem::take(&mut self.touched).owners;
+        let edges = owners.iter().filter_map(|owner| {
+            let (before, _) = self.shift(*owner)?;
+            if let (Owner::Edge(edge), None) = (*owner, before) {
                 Some(edge)
             } else {
                 None
             }
         });
-        edges.collect()
+        let edges = edges.collect();
+        self.claims.write(owners);
+        edges
     }
 
     /// The conditions of the table of `rows` that `record`, what a row of it
@@ -341,13 +474,18 @@ impl Facts {
     }
 
     /// Has what was written since [`Self::added`] was last asked keep values of
-    /// the types that its tables declare: a [`Breach`] when it has others.
-    pub(super) fn retype(&mut self) -> Result<(), Breach> {
+    /// the types that its tables declare: a [`Breach`] when it has others. What
+    /// they have computed it has as `reckons` says.
+    pub(super) fn retype(&mut self, reckons: &dyn Reckons<Error = Fault>) -> Result<(), Fault> {
         let mut retyped = Vec::new();
         for owner in &self.touched.owners {
-            let shift = self.shift(*owner);
-            let typed = shift.map(|(before, after)| self.typed(before, after));
-            retyped.extend(typed.transpose()?.flatten().map(|typed| (*owner, typed)));
+            let Some((before, after)) = self.shift(*owner) else {
+                continue;
+            };
+            let typed = self.typed(before, after)?;
+            let now = typed.as_ref().map_or(after, |typed| after.keeping(typed));
+            let computed = self.computed(now, reckons)?;
+            retyped.extend(computed.or(typed).map(|record| (*owner, record)));
         }
         for (owner, typed) in retyped {
             self.rewrite(owner, typed);
@@ -384,6 +522,17 @@ impl Facts {
             is: self.held(vertex),
         });
         turned.collect()
+    }
+
+    /// Has nobody look at what names a vertex that is gone, all of whose labels
+    /// were such that `nothing_names` one.
+    pub(super) fn unlearn_turned(&mut self, nothing_names: impl Fn(&NodeLabel) -> bool) {
+        let mut began = mem::take(&mut self.began);
+        began.retain(|vertex, was| {
+            let labels = was.iter().flat_map(|(labels, _)| labels);
+            self.held(*vertex).is_some() || !labels.into_iter().all(&nothing_names)
+        });
+        self.began = began;
     }
 
     /// The vertices that were written, each with what it is now, if it is
@@ -427,7 +576,8 @@ impl Facts {
     /// `by` lie together, if there is one to go by: the least that would do.
     pub(super) fn leading(&self, label: NodeLabel, by: &By) -> Option<Readable> {
         let all = self.indexes.readable(Carriers::Nodes(label));
-        let leading = all.filter(|index| index.by().leads(by));
+        let is_led = |index: &Readable| index.plain().is_some_and(|own| own.leads(by));
+        let leading = all.filter(is_led);
         leading.min_by_key(|index| index.by().sorted().len())
     }
 
@@ -445,18 +595,21 @@ impl Facts {
     /// What `owner` was before any change, if it was there, and what it is,
     /// if all of that is known and it is not gone.
     pub(super) fn shift(&self, owner: Owner) -> Option<(Option<Seen<'_>>, Seen<'_>)> {
-        let record = self.record(owner)?;
-        let now = match owner {
-            Owner::Node(vertex) => {
-                self.is_there(vertex).ok()?;
-                Seen::Node(self.labels(vertex)?, record)
-            }
-            Owner::Edge(edge) => {
-                self.is_linked(edge).ok()?;
-                Seen::Edge(edge.label(), record)
-            }
-        };
+        match owner {
+            Owner::Node(vertex) => self.is_there(vertex).ok()?,
+            Owner::Edge(edge) => self.is_linked(edge).ok()?,
+        }
+        let now = self.last(owner)?;
         Some((self.changed.before(owner, now), now))
+    }
+
+    /// What `owner` is, or was when it went, if all of that is known.
+    fn last(&self, owner: Owner) -> Option<Seen<'_>> {
+        let record = self.record(owner)?;
+        Some(match owner {
+            Owner::Node(vertex) => Seen::Node(self.labels(vertex)?, record),
+            Owner::Edge(edge) => Seen::Edge(edge.label(), record),
+        })
     }
 
     /// Whether changes keep the entries of indexes of `owner` or keep to a
@@ -553,10 +706,40 @@ impl Facts {
         }
     }
 
-    /// All that was changed.
-    pub(crate) fn changes(&self) -> Result<Changes, Fault> {
+    /// What came to have a value that only one may since this was last asked, where
+    /// nothing else that was written has it.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Taken`] when something else has, and [`Fault::Unordered`].
+    pub(crate) fn claim(&mut self, reckons: &dyn Reckons<Error = Fault>) -> Result<Claimed, Fault> {
+        let mut claims = mem::take(&mut self.claims);
+        let facts = &*self;
+        let claimed = claims.claim(&Reckoned { facts, reckons })?;
+        self.claims = claims;
+        Ok(claimed)
+    }
+
+    /// Nothing, if nothing else has what is `claimed`, where the graph has `told`
+    /// under each of its keys.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Taken`] when something does.
+    pub(crate) fn grant(
+        &self,
+        (claimed, told): (&Claimed, &[Option<Vec<u8>>]),
+        reckons: &dyn Reckons<Error = Fault>,
+    ) -> Result<(), Fault> {
+        let facts = self;
+        claimed.granted(told, &Reckoned { facts, reckons })
+    }
+
+    /// All that was changed, where `reckons` says what indexes have of it that is
+    /// computed.
+    pub(crate) fn changes(&self, reckons: &dyn Reckons<Error = Fault>) -> Result<Changes, Fault> {
         self.changed.all(
-            Keeping::of((&self.indexes, &self.fresh), &self.properties),
+            Keeping::of((&self.indexes, &self.fresh), &self.properties, reckons),
             |vertex| self.labels(vertex),
             |owner| self.record(owner),
         )
@@ -1154,6 +1337,65 @@ fn numbered_alike(edges: impl Iterator<Item = Edge>) -> impl Iterator<Item = Edg
     })
 }
 
+/// What is known of the graph, and who says what indexes have of it that is
+/// computed.
+struct Reckoned<'f> {
+    facts: &'f Facts,
+    reckons: &'f dyn Reckons<Error = Fault>,
+}
+
+impl Reckoned<'_> {
+    /// What `seen` has that only one may.
+    fn all(&self, seen: Seen<'_>) -> Result<Vec<Place>, Fault> {
+        let indexes = &self.facts.indexes;
+        let all = indexes.upkeep_but(&BTreeSet::new(), [None, Some(seen)], self.reckons)?;
+        let all = all.gained.into_iter();
+        Ok(all
+            .filter(|place| place.sharing() == Sharing::One)
+            .collect())
+    }
+}
+
+impl Holding for Reckoned<'_> {
+    fn turned(&self, owner: Owner) -> Result<Option<claims::Turned>, Fault> {
+        let Some((before, after)) = self.facts.shift(owner) else {
+            return Ok(None);
+        };
+        let (indexes, fresh) = (&self.facts.indexes, &self.facts.fresh);
+        let was = indexes.upkeep_but(fresh, [before, None], self.reckons)?;
+        let lost = was.lost.into_iter().collect();
+        let has = self.all(after)?;
+        Ok(Some(claims::Turned { lost, has }))
+    }
+
+    fn has(&self, owner: Owner, place: &Place) -> Result<bool, Fault> {
+        let there = match owner {
+            Owner::Node(vertex) => self.facts.is_there(vertex),
+            Owner::Edge(edge) => self.facts.is_linked(edge),
+        };
+        if there.is_err() {
+            return Ok(false);
+        }
+        // All is known of what something was written of.
+        let Some(now) = self.facts.last(owner) else {
+            return Ok(true);
+        };
+        Ok(self.all(now)?.contains(place))
+    }
+
+    fn is_new(&self, place: &Place) -> bool {
+        self.facts.fresh.contains(&place.index())
+    }
+
+    fn told(&self, place: &Place, kept: &[u8]) -> Option<Owner> {
+        let index = self.facts.indexes.get(place.index())?;
+        Some(match Holder::of(index.carriers(), kept)? {
+            Holder::Vertex(vertex) => Owner::Node(vertex),
+            Holder::Edge(edge) => Owner::Edge(Edge::new(edge.ends, edge.number)),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeId, NodeLabel};
@@ -1161,11 +1403,13 @@ mod tests {
     use oleaph_data::{PropertyId, Record};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-    use super::{Edge, Edges, Facts, Glimpsed, Owner, Want, told_apart};
+    use super::{Edge, Edges, Facts, Fault, Glimpsed, Owner, Want, told_apart};
     use crate::catalog::Catalog;
+    use crate::catalog::index::part::Reckons;
     use crate::catalog::index::{Indexes, Purpose, Sharing};
     use crate::catalog::name::Name;
     use crate::catalog::numbers::Form;
+    use crate::catalog::source::Clause;
     use crate::catalog::table::Rows;
     use crate::catalog::table::tests::done;
     use crate::plan::Taken;
@@ -1205,6 +1449,44 @@ mod tests {
         let edges = [edge(known, 1), edge(known, 2), edge(other, 3)].into();
         let unknown = Want::Record(Owner::Edge(edge(known, 2)));
         assert_eq!(facts.unindexed_edges(&edges), [unknown].into());
+    }
+
+    /// Nothing here is computed.
+    struct Nothing;
+
+    impl Reckons for Nothing {
+        type Error = Fault;
+
+        fn value(&self, _clause: &Clause, _record: &Record) -> Result<Value, Fault> {
+            Ok(Value::Null)
+        }
+    }
+
+    #[test]
+    fn the_graph_is_asked_nothing_of_an_index_that_is_new() {
+        let vertex = |number| GlobalVertexId::new(Vgp::new(3), NodeId::new(number));
+        let known = EdgeLabel::new(0x8000);
+        let since = PropertyId::new(1);
+        let name = Name::new("i").unwrap();
+        let (indexes, id) = Indexes::default()
+            .with((&name, Purpose::Asked), (known.into(), since), Sharing::One)
+            .unwrap();
+        let seven = Value::Int32(7).to_binary_bytes().unwrap();
+        let has = Record::of([(since, seven)]).unwrap();
+        let written = || {
+            let mut facts = Facts {
+                indexes: indexes.clone(),
+                ..Facts::default()
+            };
+            let edge = facts.add_edge(Ends::new(vertex(1), known, vertex(2)), has.clone());
+            assert_eq!(facts.added(), [edge].into());
+            (facts, edge)
+        };
+        let (mut held, _) = written();
+        assert_eq!(held.claim(&Nothing).unwrap().keys().len(), 1);
+        let (mut new, edge) = written();
+        new.fill(id, [Owner::Edge(edge)]);
+        assert_eq!(new.claim(&Nothing).unwrap().keys().len(), 0);
     }
 
     /// Sees nothing.

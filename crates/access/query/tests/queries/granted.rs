@@ -275,6 +275,116 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
     });
 }
 
+#[test]
+fn who_may_do_what_goes_by_the_names_of_the_transaction_that_says_so() {
+    SimRuntime::with_seed(766).block_on(async {
+        let cluster = cluster(766).await;
+        let trusted = Queries::new(&cluster);
+        let public = trusted.by(None);
+        let none = BTreeMap::new();
+        for text in [
+            "CREATE TABLE person (name TEXT, ill TEXT)",
+            "INSERT INTO person VALUES ('Ada', 'yes')",
+            "GRANT SELECT (name) ON person TO PUBLIC",
+        ] {
+            drop(trusted.sql(HERE, text, &[]).await.unwrap());
+        }
+        for (made, seen, unseen) in [
+            // What was granted before, and in it, before the name and after.
+            (
+                &[
+                    "ALTER TABLE person RENAME COLUMN name TO called",
+                    "ALTER TABLE person ADD COLUMN age INT DEFAULT 7",
+                    "GRANT SELECT (age) ON person TO PUBLIC",
+                    "ALTER TABLE person RENAME COLUMN age TO years",
+                    "ALTER TABLE person RENAME TO patient",
+                ][..],
+                "SELECT called, years FROM patient",
+                "SELECT ill FROM patient",
+            ),
+            (
+                &["ALTER TABLE patient RENAME COLUMN years TO since"],
+                "SELECT called, since FROM patient",
+                "SELECT ill FROM patient",
+            ),
+            (
+                &[
+                    "ALTER TABLE patient RENAME COLUMN called TO name",
+                    "REVOKE SELECT (name) ON patient FROM PUBLIC",
+                ],
+                "SELECT since FROM patient",
+                "SELECT name FROM patient",
+            ),
+        ] {
+            let mut within = Transaction::new(&trusted, HERE);
+            for text in made {
+                drop(within.ask(Text::sql(*text), &none).await.unwrap());
+            }
+            within.commit().await.unwrap();
+            let answer = public.ask(HERE, Text::sql(seen), &none).await.unwrap();
+            assert_eq!(answer.rows().len(), 1, "{seen}");
+            assert!(!answer.rows()[0].contains(&Value::Null), "{seen}");
+            let refused = public.ask(HERE, Text::sql(unseen), &none).await;
+            assert!(refused.is_err(), "{unseen}: {refused:?}");
+        }
+    });
+}
+
+#[test]
+fn what_is_computed_tells_nobody_of_a_column_that_they_do_not_see() {
+    SimRuntime::with_seed(765).block_on(async {
+        let cluster = cluster(765).await;
+        let queries = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        for statement in [
+            "CREATE TABLE person (name TEXT, mail TEXT, \
+             low TEXT GENERATED ALWAYS AS (lower(mail)) STORED)",
+            "CREATE INDEX lows ON person (lower(mail))",
+            "CREATE INDEX adas ON person (name) WHERE mail = 'Ada@x'",
+            "INSERT INTO person (name, mail) VALUES ('Ada', 'Ada@x'), ('Bob', 'Bob@x')",
+        ] {
+            let _made = queries.sql(HERE, statement, &[]).await.unwrap();
+        }
+        let asked = [
+            "SELECT name FROM person WHERE lower(mail) = 'ada@x'",
+            "SELECT name FROM person WHERE name = 'Ada' AND mail = 'Ada@x'",
+            "SELECT name FROM person WHERE low = 'ada@x'",
+            "SELECT low FROM person WHERE name = 'Ada' AND low IS NOT NULL",
+            "SELECT indexname FROM pg_indexes WHERE tablename = 'person' AND indexname <> 'x'",
+            "SELECT column_name FROM information_schema.columns \
+             WHERE generation_expression IS NOT NULL",
+        ];
+        for text in asked {
+            let all = queries.read(HERE, Text::sql(text), &none).await.unwrap();
+            assert!(!all.rows().is_empty(), "{text}");
+        }
+        for (grant, seen) in [
+            (
+                "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES person TO PUBLIC",
+                [0; 6],
+            ),
+            (
+                "GRANT READ ON GRAPH CURRENT_GRAPH NODES person { name } TO PUBLIC",
+                [0; 6],
+            ),
+            // What was computed is a column as any other, once it is granted.
+            (
+                "GRANT READ ON GRAPH CURRENT_GRAPH NODES person { low } TO PUBLIC",
+                [0, 0, 1, 1, 0, 0],
+            ),
+        ] {
+            say(&cluster, grant).await.unwrap();
+            let public = queries.by(None);
+            let mut told = Vec::new();
+            for text in asked {
+                let answer = public.ask(HERE, Text::sql(text), &none).await;
+                told.push(answer.map_or(0, |answer| answer.rows().len()));
+            }
+            assert_eq!(told, seen, "{grant}");
+        }
+    });
+}
+
 //= docs/queries.md#seeing-what-is-granted
 //# A sequence is listed only to those who see the column that it belongs to,
 //# and `has_sequence_privilege(…, 'USAGE')` says whether they may take its

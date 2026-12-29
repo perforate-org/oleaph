@@ -7,8 +7,9 @@ use std::time::Duration;
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Draft, IndexChange, Mark, Occasion, Parsed, Permission,
-    Permitting, Refused, Sequence, Shape, Text, USER, Unfit, Unplaced, Value, Written,
+    Answer, Answered, Catalog, Defining, Draft, Explained, Fault, IndexChange, Mark, Occasion,
+    Parsed, Permission, Permitting, Refused, Sequence, Shape, Text, USER, Unfit, Unplaced, Value,
+    Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
@@ -291,6 +292,28 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         Ok(answer)
     }
 
+    /// Has another who has a value that only one may be told of now, if one is
+    /// known of, and not only once the changes are to be made: whoever goes back
+    /// to a [`Saved`] then may go on. It costs one more look at the shards after
+    /// each query that gives such a value to something.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], after which it is as after a query that had no answer.
+    pub async fn claim(&mut self) -> Result<(), Unanswered> {
+        let Some(SoFar(Some(mut edits))) = self.so_far.take_if(|so_far| so_far.0.is_some()) else {
+            return Ok(());
+        };
+        let claimed = edits.written.claim();
+        let claimed = claimed.map_err(|fault| edits.names.told(fault))?;
+        let held = Box::pin(self.basis.values(claimed.keys())).await;
+        let held = held.map_err(Broken::Unread)?;
+        let granted = edits.written.grant(&claimed, &held);
+        granted.map_err(|fault| edits.names.told(fault))?;
+        self.so_far = Some(SoFar(Some(edits)));
+        Ok(())
+    }
+
     /// `unplaced` with the ids that the new vertices are to have, as they have
     /// in what is `written` from here on, if it tells of any.
     async fn placed(
@@ -318,6 +341,25 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             return Ok(parsed.shape(own)?);
         }
         self.access.shape(self.basis.space(), parsed).await
+    }
+
+    /// As [`Queries::explain`], by what it declared itself among it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Queries::explain`].
+    pub async fn explain(
+        &self,
+        text: &Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Explained, Unanswered> {
+        let parsed = Parsed::of(text.clone())?;
+        if let Some(own) = self.own() {
+            let parameters = &*parsed.timed(parameters, || self.now);
+            return Ok(Explained::of(&parsed, own, parameters)?);
+        }
+        let asked = (&parsed, parameters);
+        self.access.explain(self.basis.space(), asked).await
     }
 
     /// As [`Queries::sequence`], by what it declared itself among it.
@@ -407,7 +449,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                     // more, and the next one is not to.
                     let _newer = self.access.catalog(space).await;
                 }
-                let _numbers = made?;
+                let _numbers = made.map_err(|unmade| hand.told(unmade))?;
             }
             Names::Own(own, counts) => {
                 let site = Within::new(graph, (written, own, counts));
@@ -441,6 +483,15 @@ impl Names {
         match self {
             Self::Shared(hand) => hand.mark(),
             Self::Own(own, _) => own.latest().mark(),
+        }
+    }
+
+    /// Why a query by them has no answer that `fault` stopped.
+    fn told(&self, fault: Fault) -> Unanswered {
+        let broken = Broken::Fault(fault);
+        match self {
+            Self::Shared(hand) => hand.told(broken),
+            Self::Own(own, _) => own.told(broken),
         }
     }
 }

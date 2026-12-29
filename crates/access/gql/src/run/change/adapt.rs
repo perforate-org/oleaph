@@ -19,6 +19,7 @@ use crate::plan::lower;
 use crate::plan::{Along, Taken};
 use crate::row::element::Owner;
 use crate::run::Broken;
+use crate::run::change::reckon::Reckoner;
 use crate::run::eval::{Sight, constant};
 use crate::run::facts::Facts;
 use crate::run::facts::changed::Changes;
@@ -106,7 +107,7 @@ pub async fn adapt<G: Graph>(
     };
     let greatest = adapt_all(&mut known, (catalog, rows), &owners).await?;
     Ok(Adapted {
-        changes: known.facts().changes()?,
+        changes: known.facts().changes(&Reckoner::default())?,
         greatest,
     })
 }
@@ -123,9 +124,14 @@ pub(super) async fn adapt_all<G: Graph>(
     let presets = presets(catalog, rows)?;
     let mints = mint(known, (catalog, rows), owners).await?;
     let adapted = known.settle(|sight| {
+        let reckoner = Reckoner::default();
         let all = owners.iter().map(|owner| {
             let made = mints.given.get(owner).into_iter().flatten();
-            adapted(sight, *owner, (rows, presets.iter().chain(made)))
+            adapted(
+                (sight, &reckoner),
+                *owner,
+                (rows, presets.iter().chain(made)),
+            )
         });
         all.collect::<Result<Vec<_>, _>>()
     });
@@ -249,7 +255,7 @@ fn row<'s>(
 /// `owner` with what it is to keep, unless it is no row of the table of
 /// `rows`, whose defaults are `presets`, or as it is to be.
 fn adapted<'p>(
-    sight: &Sight<'_>,
+    (sight, reckoner): (&Sight<'_>, &Reckoner),
     owner: Owner,
     (rows, presets): (Rows, impl Iterator<Item = &'p (PropertyId, Vec<u8>)>),
 ) -> Result<Option<(Owner, Record)>, Fault> {
@@ -261,8 +267,8 @@ fn adapted<'p>(
         .iter()
         .map(|(property, value)| (property, value.to_vec()));
     let whole = Record::of(values.chain(missing.cloned())).map_err(|_| Fault::NotKept)?;
-    let whole = sight.facts().adapted(rows, (now, whole))?;
-    meet(sight, sight.facts().unmet(rows, &whole))?;
+    let whole = sight.facts().adapted(rows, (now, whole), reckoner)?;
+    meet(reckoner, sight.facts().unmet(rows, &whole))?;
     if let Owner::Edge(edge) = owner {
         super::conform::joins(sight, edge)??;
     }

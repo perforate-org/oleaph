@@ -52,7 +52,9 @@ impl Asked {
 
     /// Its plan.
     pub(crate) fn lowered(&self) -> Result<Lowered, Unfit> {
-        Parsed::of(self.text.clone())?.lowered(Purpose::Read, &self.names, &self.parameters)
+        let parsed = Parsed::of(self.text.clone())?;
+        let purpose = Purpose::Read(parsed.ending());
+        parsed.lowered(purpose, &self.names, &self.parameters)
     }
 
     /// Appends it: `text | count u32 (name value)* | names`.
