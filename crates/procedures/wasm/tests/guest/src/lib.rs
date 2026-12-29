@@ -4,7 +4,7 @@
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Raw, Refusal, Reply, Request, Returned, Scope, Set, Shared, Timer, Upload, Voucher, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Journal, Kind, Map, Message, Method, NodeId, NodeLabel, Procedures, Property, Queue, Raw, Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, Timer, Upload, Volume, Voucher, When};
 
 struct Guest;
 
@@ -30,6 +30,11 @@ fn counters() -> Map<Raw, i64> {
 /// it out.
 fn stamina() -> Map<String, i64> {
     Map::named("stamina")
+}
+
+/// How long each player waits, once in seconds and now in milliseconds.
+fn waits() -> Map<String, u64> {
+    Map::<String, u32>::named("waits").change(2, |seconds| u64::from(seconds) * 1000, |ms| (ms / 1000) as u32)
 }
 
 /// Where the keys under `prefix` end: just before the least key past
@@ -60,6 +65,7 @@ fn said(error: Error) -> Vec<u8> {
         Error::Refused(Refusal::Reserved) => "reserved",
         Error::Refused(Refusal::Crowded) => "crowded",
         Error::Refused(Refusal::Declined) => "declined",
+        Error::OutOfBounds => "out of bounds",
         Error::Refused(_) | Error::Malformed(_) | _ => "malformed",
     };
     format!("refused: {why}").into_bytes()
@@ -103,6 +109,20 @@ impl Procedures for Guest {
                 .takes("note", Kind::Text, "why, which a call may leave out too")
                 .answers(&["stamina"]),
         ]
+    }
+
+    /// Keeps the config it is given, but one that it does not take.
+    fn setup() -> Option<Setup> {
+        Some(Setup::new(|update, config| {
+            if config.is_empty() {
+                return Ok(());
+            }
+            let _was = update.put(&raw(), &Raw::new("config"), &config.to_vec())?;
+            if config == b"none" {
+                return Err(Failed::with("no such config"));
+            }
+            Ok(())
+        }))
     }
 
     fn call(mut call: Call) -> Result<Vec<u8>, Failed> {
@@ -158,6 +178,22 @@ impl Procedures for Guest {
                     return Err(Failed::with("not enough stamina"));
                 }
                 Ok(update.add(&stamina(), &player, -cost)?.to_string().into_bytes())
+            }
+            // Doubles how long the player the first argument names waits: how
+            // long that was before, and is.
+            "wait-twice" => {
+                let player = call.text(0)?;
+                let mut update = call.update();
+                let was = update.get(&waits(), &player)?.unwrap_or(1000);
+                let put = update.put(&waits(), &player, &(was * 2))?.unwrap_or_default();
+                let is = update.range(&waits(), &.., 1)?.pop().map(|(_, is)| is).unwrap_or_default();
+                Ok(format!("{put} {is}").into_bytes())
+            }
+            // Adds to a map whose values changed, which is not done.
+            "wait-more" => {
+                let waits = Map::<String, i64>::named("waits").change(2, |seconds| seconds, |ms| *ms);
+                let player = call.text(0)?;
+                replied(call.update().add(&waits, &player, 1).map(|sum| sum.to_string().into_bytes()))
             }
             // Sets the prefix's key to the first argument for as many
             // milliseconds as the second says, or users/1 outside the app's
@@ -243,6 +279,42 @@ impl Procedures for Guest {
                         (to, lent) => views.set_expiring(&mut update, &to, Duration::from_millis(lent.unsigned_abs()))?,
                     };
                     Ok(format!("{came:?}").into_bytes())
+                })())
+            }
+            // Writes the second argument into a volume from the byte the
+            // first says, once it has two pages, and reads as many bytes from
+            // the one the third says; fails after that when a fourth is given.
+            "volume" => {
+                let volume = Volume::named("volume");
+                let bytes = call.text(1)?;
+                let [to, from] = [0, 2].map(|index| integer(&call, index, 0).unsigned_abs());
+                let fails = call.arg(3).is_ok();
+                let mut update = call.update();
+                let read = replied((|| {
+                    if volume.size(&update)? == 0 {
+                        volume.grow(&mut update, 2)?;
+                    }
+                    volume.write(&mut update, to, bytes.as_bytes())?;
+                    let mut read = vec![0; bytes.len()];
+                    volume.read(&update, from, &mut read)?;
+                    Ok(read)
+                })());
+                if fails { Err(Failed::with("it is to fail")) } else { read }
+            }
+            // Adds what follows the first argument to a journal that keeps its
+            // last four and to a queue, and takes as many from the queue as
+            // that says: the journal, what was taken and how many are left.
+            "records" => {
+                let (journal, queue) = (Journal::named("journal").max_len(4), Queue::named("queue"));
+                let limit = u32::try_from(integer(&call, 0, 0)).unwrap_or(0);
+                let said = call.args().iter().skip(1).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>();
+                let mut update = call.update();
+                replied((|| {
+                    let numbers = journal.extend(&mut update, &said)?;
+                    queue.extend(&mut update, &said)?;
+                    let taken = queue.pop_many(&mut update, limit)?;
+                    let kept = journal.range(&update, &.., 9)?;
+                    Ok(format!("{numbers:?} {kept:?} {taken:?} {}", queue.len(&update)?).into_bytes())
                 })())
             }
             // Puts its arguments in a map of a scope and takes the first and
@@ -395,6 +467,7 @@ impl Procedures for Guest {
             "caller" => Ok(match call.query().caller() {
                 Caller::Anonymous => b"anonymous".to_vec(),
                 Caller::Principal(principal) => [b"principal ".as_slice(), principal.as_bytes()].concat(),
+                Caller::Daemon(name) => [b"daemon ".as_slice(), name.as_bytes()].concat(),
                 Caller::Shard => b"shard".to_vec(),
                 _ => b"other".to_vec(),
             }),

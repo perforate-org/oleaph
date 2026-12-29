@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::task::JoinSet;
 
-use super::fare::{Fare, Witness, now};
+use crate::chores::balance::fare::{Fare, Witness, now};
 
 /// How often the others are asked.
 const EVERY: Duration = Duration::from_secs(10);
@@ -154,6 +154,8 @@ mod tests {
 
     const AT: Deadline = Deadline::from_millis(1_798_000_000_000);
 
+    //= docs/browser.md#what-it-shows
+    //# is shown as "No response", with what it said last and when
     #[test]
     fn what_a_node_said_last_is_kept_once_it_is_silent() {
         let told = |heard: &Heard| {
@@ -171,7 +173,7 @@ mod tests {
             json!({ "id": "2", "addr": addr, "standing": "unasked", "last": null, "fare": null })
         );
         let fare = json!({
-            "version": "0.0.1", "started": 7, "room": { "free": 1, "total": 2 }, "shards": [],
+            "version": "0.0.1", "started": 7, "room": { "free": 1, "total": 2 }, "reserve": 20, "shards": [],
         });
         let seen = Steered::Seen(fare.to_string().into_bytes());
         let answering = unasked.after(Some(seen), AT);

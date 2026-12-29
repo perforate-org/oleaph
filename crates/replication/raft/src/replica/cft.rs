@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use oleaph_aside::aside;
 use oleaph_cft::{
     ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Left, Node, NotLeader, Outcome,
-    Pace, Part, Patience, Record, Standing, Start, Status, Syncs, Term, Ticket, Time, Trail,
-    Trailed,
+    Pace, Part, Patience, Payload, Record, Standing, Start, Status, Syncs, Term, Ticket, Time,
+    Trail, Trailed,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
@@ -32,7 +32,7 @@ use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
-use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Spans, WriteBatch};
+use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Span, Spans, WriteBatch};
 use oleaph_wal::{Integrity, Keyring, Protection};
 
 use super::load::{Busy, Load};
@@ -48,7 +48,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Followed, Ground, Picture, ShardMachine};
+use self::machine::{Followed, Following, Ground, Looked, Picture, ShardMachine};
 use self::order::Order;
 use self::pledge::Answered;
 use self::post::{Directory, Post, Sender};
@@ -162,7 +162,16 @@ impl<C: Config> Replica<C> {
         }
         ground.home().enter()?;
         let machine = ShardMachine::open(ground.clone(), shard)?;
-        for (peer_id, peer) in machine.peers() {
+        // It applies the end of its log only once it hears that others hold
+        // it too, whom it has to reach for that, and who may start again as
+        // it does: it reads there who they are.
+        let logged = journal.1.entries.iter().filter_map(|entry| {
+            let Payload::Command(order) = entry.payload() else {
+                return None;
+            };
+            Order::met(order)
+        });
+        for (peer_id, peer) in machine.peers().into_iter().chain(logged) {
             directory.learn(peer_id, &peer);
         }
         let (opened, planted) = founded(journal, &machine)?;
@@ -717,7 +726,8 @@ impl<C: Config> Replica<C> {
     }
 
     /// Runs `follow` against the state as this replica applied it, with
-    /// the keys it changed since `follow` last ran: [`Followed::Everything`]
+    /// the keys of `following` it changed since who follows those last ran it:
+    /// [`Followed::Everything`]
     /// the first time, and whenever the state was replaced by an image or
     /// split since, so that the follower starts over from the state it
     /// gets. Keys are kept from the first call until
@@ -727,27 +737,47 @@ impl<C: Config> Replica<C> {
     /// The search index of a replica follows its changes this way.
     pub fn follow_changes<R>(
         &self,
+        following: Following,
         follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
     ) -> R {
-        self.machine.follow(follow)
+        self.machine.follow(following, follow)
     }
 
-    /// Stops keeping the keys this replica changes for a follower.
-    pub fn unfollow_changes(&self) {
-        self.machine.unfollow();
+    /// Some of the keys of [`Following::Words`] in `span` that have a value in
+    /// the state as this replica applied it, whether or not its shard holds
+    /// them. A command may apply between two looks.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be read.
+    pub fn words_in(&self, span: &Span) -> Result<Looked> {
+        self.machine.words_in(span)
+    }
+
+    /// Stops keeping the keys of `following` this replica changes for a
+    /// follower.
+    pub fn unfollow_changes(&self, following: Following) {
+        self.machine.unfollow(following);
     }
 
     /// Adds `id`, reached as `peer`, as a learner: once every replica can
     /// reach it, the leader starts sending it the log, or its snapshot. It
     /// does not vote. Returns once the change committed;
-    /// [`Replica::progress`] then tells when it caught up.
+    /// [`Replica::progress`] then tells when it caught up. One that is a
+    /// learner already stays one, reached as `peer` from now on: whoever
+    /// did not hear that it was added, or added it to only some shards,
+    /// asks again.
     ///
     /// # Errors
     ///
     /// [`Error::NotLeader`] when this replica does not lead, and
     /// [`Error::Raft`] while another change is under way.
     pub async fn add_learner(&self, id: NodeId, peer: Peer) -> Result<u64> {
-        let _met = self.order(&Order::Meet(id, peer), Effect::Writes).await?;
+        let (met, _) = self.order(&Order::Meet(id, peer), Effect::Writes).await?;
+        let settled = self.settled_members();
+        if settled.is_some_and(|all| all.peer(id).is_some() && !all.votes(id)) {
+            return Ok(met.get());
+        }
         self.edit(Edit::Learn(id)).await
     }
 

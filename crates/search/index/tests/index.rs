@@ -46,6 +46,9 @@ fn found(index: &Index, query: &str) -> Result<Vec<String>, IndexError> {
         .collect())
 }
 
+//= docs/search.md#search
+//# A space can index the text of its values and answer searches by words, in
+//# Japanese and English, and by meaning.
 #[test]
 fn a_document_is_found_by_its_words_until_it_changes() {
     let index = Index::new(Encoder::Lexical);
@@ -220,6 +223,9 @@ fn embeddings_find_what_words_find_and_follow_changes() {
     );
 }
 
+//= docs/search.md#search
+//# A space can index the text of its values and answer searches by words, in
+//# Japanese and English, and by meaning.
 #[test]
 fn embeddings_find_passages_that_share_no_word_with_the_query() {
     let index = Index::new(tiny().unwrap());
@@ -361,7 +367,7 @@ fn settling_takes_any_number_of_documents() {
     assert_eq!(index.len(), 1200, "the rest are gone");
     assert!(index.search("w1200", 1).unwrap().is_empty(), "of those");
     assert_eq!(index.search("w1199", 1).unwrap().len(), 1);
-    index.settle(Version::new(3), []).unwrap();
+    index.settle::<Vec<u8>>(Version::new(3), []).unwrap();
     assert!(index.is_empty(), "nothing is left");
 }
 

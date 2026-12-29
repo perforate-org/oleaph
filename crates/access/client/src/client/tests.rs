@@ -173,17 +173,17 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
-        out.extend_from_slice(&[0; 24]);
+        out.extend_from_slice(&[0; 32]);
     } else {
-        out.extend_from_slice(&[0; 48]);
+        out.extend_from_slice(&[0; 56]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());
     put_addr(&mut out, REDIS.into());
-    // No node runs a judge, none keeps pieces of chunks, and there was
-    // never a layout of any.
-    out.extend_from_slice(&[0; 18]);
+    // No node runs a judge, none keeps pieces of chunks, there was
+    // never a layout of any, and no node is away.
+    out.extend_from_slice(&[0; 22]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -262,6 +262,9 @@ impl Node {
         if let Some(less) = left.checked_sub(1) {
             *left = less;
             return Some(Err(io::ErrorKind::NotConnected.into()));
+        }
+        if matches!(request, Request::Map) {
+            return None;
         }
         if matches!(request, Request::Shard(_, Call::Submit(_))) {
             let settles = Self::Settles(Outcome::Committed(Version::new(5)));
@@ -684,6 +687,16 @@ fn a_client_learns_the_shards_from_any_node() {
 }
 
 #[test]
+fn a_client_learns_the_shards_of_a_space_from_its_region() {
+    let nodes = Nodes::new(&[(1, Node::Leads)], registry(&halves()));
+    let client = client(nodes, &[1]);
+    assert_eq!(client.shards(), [Shard::first()], "the founding map");
+    let of = |space| client.refresh_of(space).now_or_never().unwrap();
+    assert_eq!(of(SpaceId::DEFAULT), halves(), "both halves");
+    assert_eq!(of(SpaceId::new(9)), [], "none of the others");
+}
+
+#[test]
 fn a_client_keeps_its_map_when_no_node_answers() {
     let nodes = Nodes::new(&[(1, Node::Down)], registry(&halves()));
     let client = client(nodes, &[1]);
@@ -712,6 +725,22 @@ fn a_client_tells_why_no_node_answered() {
     assert_eq!(learned(&turned, &[1, 2, 3]), Err(mismatched), "the first");
     let another = [(1, Node::Turns(Mismatch::Release)), (2, Node::Leads)];
     assert_eq!(learned(&another, &[1, 2]), Ok(()), "another answers");
+}
+
+#[test]
+fn a_client_that_enters_asks_again_while_no_node_answers() {
+    let entered = |node: Node| {
+        let client = client(Nodes::new(&[(1, node)], registry(&halves())), &[1]);
+        let told = client.learn_patiently().now_or_never().unwrap();
+        (told, client.reach.asked.lock().len())
+    };
+    assert_eq!(entered(Node::Leads), (Ok(()), 1), "at once");
+    assert_eq!(entered(Node::Down), (Err(Unheard::Silent), 21), "a while");
+    let (told, asked) = entered(Node::Turns(Mismatch::Release));
+    assert!(matches!(told, Err(Unheard::Mismatched { .. })), "{told:?}");
+    assert_eq!(asked, 1, "it never will");
+    #[cfg(feature = "bft")]
+    assert_eq!(entered(Node::Boots(3)), (Ok(()), 4), "once it is up");
 }
 
 #[test]
@@ -883,6 +912,23 @@ fn a_call_no_leader_answers_gives_up() {
     let tries = u32::try_from(ROUTE_TRIES).unwrap();
     assert_eq!(*client.time.pauses.lock(), tries, "every try");
     assert_eq!(client.reach.calls().len(), ROUTE_TRIES, "every try asked");
+}
+
+#[test]
+fn nodes_that_do_not_answer_are_not_waited_for_each_round() {
+    let nodes = Nodes::new(
+        &[
+            (1, Node::Down),
+            (2, Node::Loses),
+            (3, Node::Follows(None)),
+            (4, Node::Follows(None)),
+        ],
+        registry(&[Shard::first()]),
+    );
+    let client = client(nodes, &[1, 2, 3, 4]);
+    assert_eq!(begin(&client, ShardId::FIRST), None, "nobody leads");
+    let calls = client.reach.calls();
+    assert!(calls.starts_with(&[1, 2, 3, 4, 3, 4, 1]), "{calls:?}");
 }
 
 #[test]
@@ -1105,6 +1151,9 @@ fn a_follower_takes_the_listing_of_the_first_member_that_gives_one_it_would_take
     assert_eq!(refused, None, "none the shard would take");
 }
 
+//= docs/apps.md#byzantine-fault-tolerant-spaces
+//# it is answered once `f + 1` members give the same answer at the same
+//# version
 #[cfg(feature = "bft")]
 #[test]
 fn a_committee_s_read_holds_once_f_plus_one_agree() {
@@ -1333,6 +1382,9 @@ fn a_member_whose_answer_was_lost_is_asked_a_few_times_more() {
     );
 }
 
+//= docs/apps.md#byzantine-fault-tolerant-spaces
+//# it is answered once `f + 1` members give the same answer at the same
+//# version
 #[cfg(feature = "bft")]
 #[test]
 fn a_committee_that_does_not_agree_is_not_believed() {
@@ -1654,14 +1706,14 @@ fn transaction_ids_carry_the_origin() {
 fn judging(registry: &Registry, judges: &[u8]) -> Registry {
     let mut out = Vec::new();
     registry.encode(&mut out).unwrap();
-    let at = out.len().saturating_sub(18);
+    let at = out.len().saturating_sub(22);
     out.truncate(at);
     out.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
     for judge in judges {
         out.extend_from_slice(&u64::from(*judge).to_le_bytes());
         out.extend_from_slice(&[*judge; 32]);
     }
-    out.extend_from_slice(&[0; 14]);
+    out.extend_from_slice(&[0; 18]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 

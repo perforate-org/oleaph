@@ -22,6 +22,7 @@ use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Scout, holds_just};
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
+use crate::group;
 use crate::lifetime::{Lifetime, Stored};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::{Span, Spans};
@@ -30,22 +31,21 @@ use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, V
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
+pub use self::holding::{Trials, Tried};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Forgotten, Freezing,
-    Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes, Layering,
-    Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged, PagedCheckpoint, PagedError,
-    PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata,
-    StrataRange, Stratified, Sure, Swept, Unshown, Written,
+    AnyMedium, AnyRange, Budget, Checkpoints, Earlier, Fielded, FieldedRange, Footprint, Forgotten,
+    Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys, Lanes,
+    Layering, Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged, PagedCheckpoint,
+    PagedError, PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving, StateLeaves, Stock,
+    Strata, StrataRange, Stratified, Sure, Swept, Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
-pub use self::trial::{Trials, Tried};
-pub use self::versions::{Footprint, Versions};
 pub use self::view::{Entry, View};
 
 mod chunks;
@@ -57,8 +57,6 @@ mod medium;
 mod parcel;
 mod standing;
 mod transit;
-mod trial;
-mod versions;
 mod view;
 
 /// The most keys that one command erases of an app.
@@ -581,17 +579,13 @@ impl<M: Keys> KvStateOn<M> {
                 if let Some(abort) = self.blocks(&batch) {
                     return Ok(Outcome::Aborted(abort));
                 }
-                if batch.ops().len() < MOST_ERASED {
+                if batch.ops().len() <= MOST_ERASED {
                     self.procedures.install(Install::Erasure(app));
                 }
                 batch
             }
             Command::Install(install) => {
-                if !self.procedures.meets(&install) {
-                    return Ok(Outcome::Aborted(Abort::Uninstalled));
-                }
-                self.procedures.install(install);
-                WriteBatch::new()
+                return self.change_apps(version, install, graph, noted);
             }
             Command::Hand(step) => {
                 let kept = Kept::new(&self.keys, self.version);
@@ -608,13 +602,15 @@ impl<M: Keys> KvStateOn<M> {
         self.write(version, writes, noted)
     }
 
-    /// What removes the first of the keys that `app` keeps its own.
+    /// What removes the first of the keys that `app` keeps its own, and that it
+    /// was set up: it will be again, over whatever is left.
     fn erased(&self, app: &AppName) -> Result<WriteBatch, M::Error> {
         let area = app.area();
+        let batch = WriteBatch::new().delete(group::setup_of(app.as_str()));
         self.range(Bound::Included(&area), Bound::Unbounded)
             .take_while(|entry| !matches!(entry, Ok((key, _)) if !key.starts_with(&area)))
             .take(MOST_ERASED)
-            .try_fold(WriteBatch::new(), |batch, entry| {
+            .try_fold(batch, |batch, entry| {
                 let (key, _value) = entry?;
                 Ok(batch.delete(key))
             })
@@ -727,7 +723,7 @@ impl<M: Keys> KvStateOn<M> {
         graph: &mut (dyn Graphing + Send),
     ) -> Result<Result<(), Abort>, M::Error> {
         if let Some(cause) = prepare.part().cause() {
-            match self.unmet(cause) {
+            match self.unmet(&cause) {
                 Ok(None) => {}
                 Ok(Some(_)) => return Ok(Err(Abort::Delivered)),
                 Err(abort) => return Ok(Err(abort)),
@@ -873,7 +869,7 @@ impl<M: Keys> KvStateOn<M> {
             let (due, procedures) = (&mut self.due, &mut self.procedures);
             self.keys.write(&key, version, |history| {
                 let before = history.due();
-                let held = history.at(history.newest());
+                let held = history.value();
                 let over = held.map_or(0, <[u8]>::len);
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, value.as_deref());
@@ -905,7 +901,7 @@ impl<M: Keys> KvStateOn<M> {
             } => Ok(Some((key, Some(Stored::new(&value, lifetime).encode())))),
             KvOp::Delete { key } => {
                 let history = self.keys.versions(&key, self.version)?;
-                let holds = history.is_some_and(|history| history.at(history.newest()).is_some());
+                let holds = history.is_some_and(|history| history.value().is_some());
                 Ok(holds.then_some((key, None)))
             }
         }
@@ -918,7 +914,7 @@ impl<M: Keys> KvStateOn<M> {
             return Ok(None);
         };
         Ok(history
-            .at(self.version)
+            .value()
             .and_then(Stored::read)
             .map(|stored| (stored.value().to_vec(), stored.lifetime())))
     }
@@ -1205,7 +1201,7 @@ impl<M: Keys> KvStateOn<M> {
         let reads = transaction.reads();
         for key in reads.keys() {
             let history = self.keys.versions(key, self.version)?;
-            if history.is_some_and(|history| history.at(self.version).is_some_and(expires)) {
+            if history.is_some_and(|history| history.value().is_some_and(expires)) {
                 return Ok(Some(key.clone()));
             }
         }
@@ -1258,10 +1254,8 @@ impl<M: Keys> KvStateOn<M> {
         let (then, now) = (self.clock.at(read_at), self.clock.now());
         let written_since = |key: &[u8], history: &History<'_>| {
             let newest = history.newest();
-            let lifetime = history
-                .at(read_at)
-                .and_then(Stored::read)
-                .map(Stored::lifetime);
+            let read = history.at(read_at);
+            let lifetime = read.as_deref().and_then(Stored::read).map(Stored::lifetime);
             let expired =
                 lifetime.is_some_and(|lifetime| lifetime.lives_at(then) && !lifetime.lives_at(now));
             if newest > read_at {
@@ -1571,7 +1565,7 @@ impl<M: Keys> KvStateOn<M> {
             return Ok(None);
         };
         let middle = self.after(&reached)?.unwrap_or(reached);
-        let Some(start) = crate::group::whole(&middle) else {
+        let Some(start) = group::whole(&middle) else {
             return Ok(Some(middle));
         };
         let start = start.to_vec();
@@ -1627,9 +1621,10 @@ impl<M: Keys> KvStateOn<M> {
     /// locks | procedures | transit
     /// ```
     ///
-    /// keys in order and each key's versions oldest first; tag 1 carries a
+    /// keys in order and each key's versions newest first; tag 1 carries a
     /// length prefixed value as the state stores it, with its lifetime,
-    /// tag 0 marks a removal. The clock is the moment the last command
+    /// tag 2 a patch that makes the value out of the one after it, and tag 0
+    /// marks a removal. The clock is the moment the last command
     /// applied at, `u64`, then the marked versions and their moments,
     /// `count u32 | (version u64 | moment u64)*`. The lookback is
     /// the retention, the [`HistoryLimit`], the oldest version it lets read

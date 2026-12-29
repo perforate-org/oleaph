@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    By, Carriers, Catalog, Column, Definition, Direction, End, Name, Nulls, Parsed, Phase, Query,
-    Rows, Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
+    By, Carriers, Catalog, Column, Definition, Direction, End, Finds, Name, Nulls, Parsed, Phase,
+    Query, Rows, Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
 };
 use oleaph_system::{SETTINGS, Standing, Told};
 
@@ -249,6 +249,25 @@ fn an_index_is_told_of_with_its_table_alone() {
     let kept = client.ask("SELECT conname FROM pg_constraint WHERE contype <> 'f' ORDER BY 1");
     let kept: Vec<_> = kept.unwrap().iter().map(|row| said(&row[0])).collect();
     assert_eq!(kept, ["knows_no_key", "person_email_key", "person_pkey"]);
+}
+
+#[test]
+fn an_index_of_words_is_told_from_the_others() {
+    let (declared, person) = unindexed(
+        &Catalog::default(),
+        "CREATE TABLE person (name text, height int)",
+    );
+    let [name_of, height] =
+        [0, 1].map(|nth| declared.table(person).unwrap().columns()[nth].property());
+    let called = Name::new("words").unwrap();
+    let by = By::from(name_of).keeping([height]).unwrap();
+    let index = declared.index(&called, (person.carriers(), by), Finds::Words);
+    let client = Client::of(index.unwrap().0);
+    let text = "SELECT pg_get_indexdef(c.oid), a.amname, i.indisunique FROM pg_class c \
+                JOIN pg_am a ON a.oid = c.relam JOIN pg_index i ON i.indexrelid = c.oid";
+    let told =
+        "CREATE INDEX words ON public.person USING bm25 (name) INCLUDE (height) | bm25 | false";
+    assert_eq!(rows(&client, text), [told]);
 }
 
 /// The rows that answer `text`, the cells of each apart by bars.
@@ -562,13 +581,22 @@ fn what_rows_meet_is_told_as_postgresql_does() {
     let client = Client::of(catalog);
     for (text, wanted) in [
         (
+            "SELECT pg_get_constraintdef(oid, true) FROM pg_constraint ORDER BY conname",
+            &[
+                "PRIMARY KEY (no)",
+                "CHECK (price > 0)",
+                "CHECK (was > price AND no <> 3)",
+                "CHECK (no > 1)",
+            ][..],
+        ),
+        (
             "SELECT k.conname, k.contype, k.conkey, k.confkey, k.conindid, k.connoinherit, pg_get_constraintdef(k.oid) \
              FROM pg_constraint k ORDER BY k.conname",
             &[
                 "item_pkey | p | {1} | - | 805306368 | true | PRIMARY KEY (no)",
                 "item_price_check | c | {2} | - | 0 | false | CHECK ((price > 0))",
                 "less | c | {1,2,3} | - | 0 | false | CHECK ((was > price AND no <> 3))",
-                "other_no_check | c | {1} | - | 0 | false | CHECK ((no > 1 -- not one\n))",
+                "other_no_check | c | {1} | - | 0 | false | CHECK ((no > 1))",
             ][..],
         ),
         (
@@ -582,7 +610,7 @@ fn what_rows_meet_is_told_as_postgresql_does() {
             &[
                 "item_price_check | ((price > 0))",
                 "less | ((was > price AND no <> 3))",
-                "other_no_check | ((no > 1 -- not one\n))",
+                "other_no_check | ((no > 1))",
             ],
         ),
         (

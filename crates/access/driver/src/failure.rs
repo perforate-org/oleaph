@@ -351,6 +351,7 @@ mod tests {
             (Broken::Fault(Fault::Taken).into(), Code::AlreadyExists),
             (Broken::TooMany.into(), Code::QueryFailed),
             (breach(Why::Null(property)), Code::ConstraintViolation),
+            (breach(Why::Unlabelled(property)), Code::TypeMismatch),
             (breach(Why::Undeclared(property)), Code::ConstraintViolation),
             (breach(Why::Fixed(property)), Code::ConstraintViolation),
             (breach(Why::Ends), Code::ConstraintViolation),
@@ -463,6 +464,8 @@ mod tests {
         Unheard::Mismatched { node, peer, why }.into()
     }
 
+    //= docs/install.md#which-versions-go-together
+    //# Otherwise a client fails with `incompatible-release`.
     #[test]
     fn a_node_that_a_client_cannot_talk_to_is_named() {
         let said = Failure::from(mismatched(Mismatch::Stranger)).message;

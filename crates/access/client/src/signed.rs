@@ -379,6 +379,8 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
                     Reply::Statuses(settled.into_iter().map(told).collect())
                 }
                 Ok(settled) => Reply::Status(told(settled)),
+                // Another member may have room.
+                Err(Error::Busy) => Reply::NoReplica,
                 Err(error) => Reply::Failed(error.to_string()),
             }
         }
@@ -422,6 +424,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Fate(_)
         | Call::Locked(_)
         | Call::Search(_)
+        | Call::Words(_)
         | Call::Route(_)
         | Call::Procedures
         | Call::Face(_)
@@ -468,8 +471,8 @@ fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
     }
 }
 
-/// The split and the handover a quorum of `replica`'s committee endorsed,
-/// with their signatures, if it knows of any.
+/// The splits, the handovers and the foundings that quorums of `replica`'s
+/// committee endorsed, with their signatures, as far as it knows of any.
 fn reshaped<H: Host>(replica: &Replica<H>) -> Reply {
     let mut bytes = Vec::new();
     let known = replica.reshaped();
@@ -767,6 +770,8 @@ mod tests {
         )
     }
 
+    //= docs/architecture.md#consensus
+    //# a write signed for one cluster applies in no other
     #[test]
     fn a_signed_write_speaks_for_its_key_in_its_shard_alone() {
         let shard = Shard::whole(SpaceId::new(2), ShardId::new(5));

@@ -7,11 +7,72 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oleaph_crypto::Derived;
 
-use crate::Right;
+use crate::word::{CANDIDATE, LIVE};
 
 const CONTEXT: &str = "oleaph 2026-12 what a job asks for";
 /// What an audience starts with, for whoever reads a token.
 const PREFIX: &str = "oleaph:";
+
+/// What a job asks to do with a version of an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Right {
+    /// Put it in the app's stand-in for the pull request with this number,
+    /// which has data of its own.
+    PullRequest(u64),
+    /// Remove the app's stand-in for the pull request with this number, with
+    /// its data. This is of no version.
+    Closing(u64),
+    /// Put it next to the live one, for a controller to make live.
+    Candidate,
+    /// Make it live.
+    Live,
+}
+
+/// What the number of a pull request comes after.
+const PULL_REQUEST: &str = "pr-";
+const CLOSING: &str = "close-";
+
+/// The text is no right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a right is written `live|candidate|pr-<number>|close-<number>`")]
+#[non_exhaustive]
+pub struct BadRight;
+
+/// `live`, `candidate`, `pr-12` or `close-12`.
+impl fmt::Display for Right {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PullRequest(number) => write!(f, "{PULL_REQUEST}{number}"),
+            Self::Closing(number) => write!(f, "{CLOSING}{number}"),
+            Self::Candidate => f.write_str(CANDIDATE),
+            Self::Live => f.write_str(LIVE),
+        }
+    }
+}
+
+impl FromStr for Right {
+    type Err = BadRight;
+
+    fn from_str(text: &str) -> Result<Self, BadRight> {
+        let of = |prefix| text.strip_prefix(prefix)?.parse().ok();
+        let right = match text {
+            CANDIDATE => Self::Candidate,
+            LIVE => Self::Live,
+            _ => {
+                let closing = || of(CLOSING).map(Self::Closing);
+                let numbered = of(PULL_REQUEST).map(Self::PullRequest).or_else(closing);
+                numbered.ok_or(BadRight)?
+            }
+        };
+        // Each is written in one way: no `pr-+12`.
+        if right.to_string() == text {
+            Ok(right)
+        } else {
+            Err(BadRight)
+        }
+    }
+}
 
 /// The number of a publisher, which a controller draws at random when they
 /// register it.
@@ -193,6 +254,22 @@ mod tests {
         let audiences: std::collections::BTreeSet<String> =
             asks.iter().map(Ask::audience).collect();
         assert_eq!(audiences.len(), asks.len());
+    }
+
+    #[test]
+    fn a_right_reads_as_it_is_written() {
+        for (right, text) in [
+            (Right::Live, "live"),
+            (Right::Candidate, "candidate"),
+            (Right::PullRequest(12), "pr-12"),
+            (Right::Closing(0), "close-0"),
+        ] {
+            assert_eq!(right.to_string(), text);
+            assert_eq!(text.parse(), Ok(right));
+        }
+        for bad in ["", "pr", "pr-", "pr-+1", "pr-01", "close-x", "Live"] {
+            assert_eq!(bad.parse::<Right>(), Err(BadRight), "{bad}");
+        }
     }
 
     #[test]

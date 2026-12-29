@@ -104,6 +104,8 @@ fn a_keepers_record_names_its_node() {
     );
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-cft-space
+//# The leader picks a code by the number of such nodes
 #[test]
 fn the_code_goes_by_how_many_keepers_there_are() {
     let code = |keepers| Layout::code_for(keepers).map(|code| code.to_string());
@@ -164,6 +166,8 @@ fn a_node_takes_one_seat_of_a_group_at_most_whatever_its_room() {
     assert_eq!(shares.into_values().collect::<Vec<_>>(), [256, 256, 256]);
 }
 
+//= docs/storage.md#where-chunks-are-stored-in-a-cft-space
+//# no more of them share a region or a data center than may be lost
 #[test]
 fn a_region_holds_no_more_than_may_be_lost() {
     let place = |id: u64| ["tokyo/a", "osaka/a", "osaka/b"][usize::try_from(id % 3).unwrap()];

@@ -1,15 +1,18 @@
 mod files;
+mod machine;
 
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::sync::{Arc, LazyLock};
 use std::thread;
+use std::time::Duration;
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeyPair, KeySize};
 use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use http_body_util::BodyExt as _;
 use hyper::header::CONTENT_TYPE;
 use oleaph_codec::put_bytes;
 use oleaph_jobs::{Grant, Issuer, Publisher, Source};
@@ -93,6 +96,11 @@ impl Ledger for Arc<Book> {
             "games" => Grant::Live(main()),
             "waits" => Grant::Candidates(main()),
             "pulls" => Grant::PullRequests,
+            "mine" => {
+                let app = "shop".parse().unwrap();
+                let enrolment = Enrolment::new(app, machine::publisher());
+                return Ok((id == ID).then(|| Standing::new(enrolment, 3)));
+            }
             "broken" => return Err(MetaError::NoLeader),
             _ => return Ok(None),
         };
@@ -219,12 +227,17 @@ const fn placed() -> Published {
     Published::Installing(Installing::Installed(Space::founding()))
 }
 
+/// `request`, as one that comes from this machine.
+fn arriving<B>(request: Request<B>) -> Request<Arriving<B>> {
+    request.map(|body| Arriving::new(body, Load::from(None)))
+}
+
 impl Entrance {
     async fn answers<B>(&self, request: Request<B>) -> (u16, String)
     where
-        B: Body<Data = Bytes, Error: Into<Box<dyn std::error::Error + Send + Sync>>> + Send + Unpin,
+        B: Body<Data = Bytes, Error: Send> + Send + Unpin,
     {
-        let response = self.intake.answer(request).await;
+        let response = self.intake.answer(arriving(request)).await;
         let status = response.status().as_u16();
         let of_json = response.headers()[CONTENT_TYPE] == "application/json";
         assert_eq!(of_json, status < 300);
@@ -301,6 +314,8 @@ async fn a_job_puts_a_version_by_its_token() {
     }
 }
 
+//= docs/apps.md#let-a-ci-service-publish-an-app
+//# show the version of a pull request, on data of its own
 #[tokio::test]
 async fn a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it() {
     let entrance = entrance();

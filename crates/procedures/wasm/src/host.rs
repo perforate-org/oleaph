@@ -496,15 +496,30 @@ impl oleaph::db::clock::Host for Host {
     }
 }
 
+impl oleaph::db::formats::Host for Host {
+    async fn writing(&mut self) -> Option<u32> {
+        // The records of an app keep no format yet: each writes its newest.
+        None
+    }
+}
+
 impl oleaph::db::caller::Host for Host {
     async fn get(&mut self) -> oleaph::db::caller::Caller {
         use oleaph::db::caller::Caller as Told;
-        match self.caller {
+        match &self.caller {
             Caller::Principal(principal) => Told::Principal(principal.as_bytes().to_vec()),
             Caller::Shard => Told::Shard,
-            // No one, or a caller of a kind this host does not know: either
-            // proved nothing.
-            Caller::Anonymous | _ => Told::Anonymous,
+            // No one, a daemon, of which another function tells, or a caller
+            // of a kind this host does not know: none proved who they are.
+            Caller::Anonymous | Caller::Daemon(_) | _ => Told::Anonymous,
+        }
+    }
+
+    async fn daemon(&mut self) -> Option<String> {
+        if let Caller::Daemon(name) = &self.caller {
+            Some(name.to_string())
+        } else {
+            None
         }
     }
 }

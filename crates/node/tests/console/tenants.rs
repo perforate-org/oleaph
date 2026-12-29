@@ -120,6 +120,8 @@ fn hosting(
     (console, [directory, east, west], args)
 }
 
+//= docs/shared-shards.md#use-a-space
+//# Only that key reads, writes and erases it.
 #[test]
 fn whoever_opens_a_space_reads_and_writes_it_alone() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -164,12 +166,16 @@ fn whoever_opens_a_space_reads_and_writes_it_alone() {
     starts((&bob, "game", &both), "a = axe\nb = (none)\n");
 }
 
+//= docs/shared-shards.md#charge-for-it
+//# only that principal opens spaces
+//= docs/shared-shards.md#charge-for-it
+//# It can neither write nor erase it afterwards.
 #[test]
 fn where_openers_are_named_only_they_open_spaces() {
     let [node, ann, cashier] = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let keys = [&ann, &cashier].map(|dir| key_of(dir.path()));
     let [hers, theirs] = [&ann, &cashier].map(|dir| principal_of(dir.path()));
-    let rules = format!("steward OWN\nopener {theirs}");
+    let rules = format!("steward OWN\nopener {theirs}\nnames tagged");
     let paid = format!("100 0\nprepaid {theirs} 1 0 1");
     let (mut console, charters) = chartering(node.path(), &keys, (&rules, &paid));
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
@@ -181,12 +187,19 @@ fn where_openers_are_named_only_they_open_spaces() {
     let own = console.ask("tenant 90 open shop", 1);
     assert!(own.contains("may not open spaces here"), "{own}");
 
-    let opened = (true, format!("ok: shop is open for {hers}"));
+    let opened = (true, format!("ok: shop-r6f6zyk is open for {hers}"));
     assert_eq!(lodge(&cashier, &["open-for", "shop", &hers]), opened);
-    let told = (true, "ok: 500 credits were paid for shop in all".to_owned());
-    assert_eq!(lodge(&cashier, &["pay", "shop", "500"]), told);
+    let told = (
+        true,
+        "ok: 500 credits were paid for shop-r6f6zyk in all".to_owned(),
+    );
+    assert_eq!(lodge(&cashier, &["pay", "shop-r6f6zyk", "500"]), told);
     let put = |who: &tempfile::TempDir| {
-        let (_, shown) = ask(who.path(), &charters, ("shop", &["put", "a", "apple"]));
+        let (_, shown) = ask(
+            who.path(),
+            &charters,
+            ("shop-r6f6zyk", &["put", "a", "apple"]),
+        );
         shown
     };
     let wrote = put(&ann);
@@ -195,6 +208,9 @@ fn where_openers_are_named_only_they_open_spaces() {
     assert!(stolen.starts_with("refused: "), "{stolen}");
 }
 
+//= docs/shared-shards.md#set-it-up
+//# Such a guest can read the directory, and open, read and write a space of
+//# its own, and nothing else.
 #[test]
 fn a_guest_reads_and_writes_what_is_its_own_alone() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -229,6 +245,10 @@ fn a_guest_reads_and_writes_what_is_its_own_alone() {
     assert!(!shown.contains("a = "), "{shown}");
 }
 
+//= docs/shared-shards.md#charge-for-it
+//# A space that never paid cannot be written.
+//= docs/shared-shards.md#charge-for-it
+//# Each space counts as 2 KiB even when empty.
 #[test]
 fn a_space_that_is_not_paid_for_is_read_and_not_written() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -280,6 +300,8 @@ fn a_space_that_is_not_paid_for_is_read_and_not_written() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#charge-for-it
+//# that many days after the balance reached zero, the nodes delete it
 /// A credit lasts a byte for a second, the space itself is 2,048 of them,
 /// and nobody is given time to pay.
 #[test]
@@ -303,6 +325,8 @@ fn a_node_erases_a_space_that_nobody_pays_for_by_itself() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#use-a-space
+//# It counts as stored until the members delete it, and that deletion is free.
 /// Nobody reads it again: its member finds it.
 #[test]
 fn a_value_that_expired_costs_its_space_nothing_more() {
@@ -404,6 +428,9 @@ fn nodes_that_share_no_shard_carry_errands_between_theirs() {
     }
 }
 
+//= docs/shared-shards.md#where-spaces-go
+//# Data, owner and usage stay the same, and clients find the new place without
+//# a change.
 #[test]
 fn a_steward_moves_a_space_and_its_owner_finds_it() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -501,6 +528,9 @@ fn a_steward_gives_a_space_a_shard_to_itself() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# a node agrees only if it was started with `--founding <n>`, and to at most
+//# `<n>` shards
 #[test]
 fn a_node_founds_a_shard_for_a_space_and_brings_it_there() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -559,6 +589,9 @@ fn a_node_founds_a_shard_for_a_space_and_brings_it_there() {
     drop(again.quit());
 }
 
+//= docs/shared-shards.md#give-a-space-a-shard-of-its-own
+//# goes by itself within a minute or so after the space moved away or was
+//# erased
 #[test]
 fn a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -744,6 +777,9 @@ fn a_node_moves_a_space_off_a_shard_that_is_about_to_be_full() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#empty-a-shard
+//# The directory's nodes move those that are there to the other shared shards,
+//# many at a time, but fill none of these to 80% or more.
 #[test]
 fn a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty() {
     let node = tempfile::tempdir().unwrap();
@@ -786,6 +822,8 @@ fn a_node_with_no_shared_shard_and_no_charter_has_no_errands_nor_records() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#set-it-up
+//# clients need only the directory's charter
 #[test]
 fn the_directory_s_charter_leads_to_shards_whose_committees_changed() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -851,6 +889,10 @@ fn renew(console: &mut Console, dir: &Path, shard: u64) {
     assert_eq!(changed, on, "changed");
 }
 
+//= docs/backup.md#restore-a-bft-space
+//# Shards that [spaces share](shared-shards.md) are taken out one by one.
+//= docs/backup.md#restore-a-bft-space
+//# It works for any moment at which that shard already knew the other.
 #[test]
 fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
     let [node, states] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -902,4 +944,130 @@ fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
         let (done, said) = rewind(&[archive], &charters[1], taken, &["--shard", shard]);
         assert!(!done && said.contains(why), "{said}");
     }
+}
+
+/// Has the directory begin `step` once no step before it is still going on: a
+/// space is open where it came to a little before the shard that it left has
+/// erased it.
+fn sets_off(console: &mut Console, step: &str) {
+    let mut answer = String::new();
+    let has_begun = console.rounds_until("errand", |console| {
+        answer = console.ask(&format!("tenant 90 {step}"), 1);
+        answer == "ok"
+    });
+    assert!(has_begun, "{step}: {answer}");
+}
+
+//= docs/backup.md#replace-a-shared-shard
+//# Clients need no change, and the owners of the spaces do nothing.
+//= docs/backup.md#replace-a-shared-shard
+//# One that had left is untouched, and its old copy on shard 93 is deleted.
+#[test]
+fn spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs() {
+    let [node, states] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let rules = ("steward OWN", "100 0");
+    let more = ["--archive", archive];
+    let (mut console, charters, args) = hosting(node.path(), &[], rules, &more);
+    let directory = &charters[..1];
+    let on = |name: &str, ops: &[&str]| ask(node.path(), directory, (name, ops)).1;
+    let puts = |name: &str, value: &str| {
+        let put = on(name, &["put", "a", value]);
+        assert!(put.starts_with("committed at"), "{name}: {put}");
+    };
+    let holds = |name: &str, value: &str| {
+        let got = on(name, &["get", "a"]);
+        assert!(got.starts_with(&format!("a = {value}")), "{name}: {got}");
+    };
+    for shard in ["91", "92"] {
+        assert_eq!(console.ask(&format!("tenant 90 share {shard}"), 1), "ok");
+    }
+    for name in ["shop", "game", "news"] {
+        assert!(lodge(node.path(), directory, &["open", name]).0, "{name}");
+        puts(name, "apple");
+    }
+    let own = principal_of(node.path());
+    let listed = |[shop, game, news]: [&str; 3]| {
+        format!("t1 shop {shop} {own}\nt2 game {game} {own}\nt3 news {news} {own}")
+    };
+    // Two on the shard that will be gone.
+    for (tenant, shard) in [(1, 91), (2, 91), (3, 92)] {
+        let _moved = console.ask(&format!("tenant 90 move {tenant} {shard}"), 1);
+    }
+    let two = listed(["s91 open", "s91 open", "s92 open"]);
+    comes_to(&mut console, ("tenants 90", 3), &two);
+    let before = shard_past(&mut console, &[archive], ("s91", ""));
+    let then = shard_past(&mut console, &[archive], ("s91", &before));
+
+    // One is changed since, one leaves, and one comes.
+    puts("shop", "pear");
+    sets_off(&mut console, "move 2 92");
+    sets_off(&mut console, "move 3 91");
+    let since = listed(["s91 open", "s92 open", "s91 open"]);
+    comes_to(&mut console, ("tenants 90", 3), &since);
+    puts("game", "plum");
+    // The directory hears that s91 erased the one that left: otherwise s93 is
+    // told so with the rest that s91 was asked, and there is nothing to clear.
+    for chore in ["errand", "errand"] {
+        console.after(chore);
+    }
+    let _until = shard_past(&mut console, &[archive], ("s91", &then));
+    assert!(console.quit().is_empty(), "nothing more");
+
+    let taken = (then.as_str(), states.path());
+    let (done, restored) = rewind(&[archive], &charters[1], taken, &["--shard", "91"]);
+    assert!(done, "{restored}");
+    let member = alone(node.path(), 93, &args[3]);
+    let charter = states.path().join("93");
+    let lines = format!("shard 93\nshared 90 100 0\n{restored}{member}");
+    std::fs::write(&charter, lines).unwrap();
+    let again = args.iter().map(|arg| {
+        if *arg == charters[1] {
+            charter.to_str().unwrap()
+        } else {
+            arg.as_str()
+        }
+    });
+    let again: Vec<_> = again.collect();
+    let mut later = Console::start(&again, node.path());
+    let vouchers = later.ask("vouchers", 6);
+    let peers: Vec<_> = vouchers.lines().collect();
+    believe(&mut later, node.path(), (93, 0), &peers[..2].join("\n"));
+    assert_eq!(later.ask("tenant 90 stand 93", 1), "ok");
+    let domain = peers.iter().find(|line| line.starts_with("peer 93 "));
+    let domain = domain.and_then(|line| line.split(' ').next_back()).unwrap();
+    let replace = format!("replace 91 93 {domain}");
+    believe(&mut later, node.path(), (90, 0), &replace);
+
+    let on_again = listed(["s93 open", "s92 open", "s93 lost"]);
+    comes_to(&mut later, ("tenants 90", 3), &on_again);
+    holds("shop", "apple");
+    holds("game", "plum");
+    for name in ["shop", "game"] {
+        puts(name, "fig");
+        holds(name, "fig");
+    }
+    let shown = later.ask("tenant 90 shards", 2);
+    assert_eq!(shown, "s92 epoch 0 shared\ns93 epoch 0 shared");
+    // The directory had it erase what it held of the one that left.
+    let (mut round, mut until) = (0, String::new());
+    let is_cleared = later.rounds_until("errand", |later| {
+        round += 1;
+        until = shard_past(later, &[archive], ("s90", &until));
+        let to = states.path().join(format!("directory-{round}"));
+        let (was_taken, said) = rewind(&[archive], &charters[0], (&until, &to), &[]);
+        assert!(was_taken, "{said}");
+        tells(&to, "tenants/clearing/")
+    });
+    assert!(is_cleared, "s93 keeps what left before");
+    // That can come back.
+    sets_off(&mut later, "move 2 93");
+    let back = listed(["s93 open", "s93 open", "s93 lost"]);
+    comes_to(&mut later, ("tenants 90", 3), &back);
+    holds("game", "fig");
+    let lost = on("news", &["get", "a"]);
+    assert!(lost.contains("was lost with the shard"), "{lost}");
+    assert!(lodge(node.path(), directory, &["erase", "news"]).0);
+    assert!(later.quit().is_empty(), "nothing more");
 }

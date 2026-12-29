@@ -10,7 +10,6 @@
 //! ```
 
 pub mod args;
-pub mod bodies;
 pub mod charter;
 pub mod chores;
 pub mod client;
@@ -56,23 +55,26 @@ use crate::charter::lineage::{self, Lineage};
 use crate::charter::restore;
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
+use crate::chores::balance::fare::Witness;
 use crate::chores::committees::{self, errand, follow};
 use crate::chores::install::Unrecorded;
 use crate::chores::{
     Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
 };
 use crate::console::{Reply, execute};
-use crate::shown::fare::Witness;
 use crate::shown::overview::{Desk, Doors, Protocol, View};
 use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
-use oleaph_join::secret;
+use oleaph_join::secret::SecretFile;
+use oleaph_words::Words;
 
 /// The folder of a node's own where its BFT replicas keep theirs.
 const REPLICAS: &str = "bft";
 /// Where in its directory a node saves its search indexes.
 const INDEXES: &str = "index";
+/// Where in its directory a node saves its indexes of the words of texts.
+const WORDS: &str = "words";
 /// Where in its directory a node keeps the pages its apps drew.
 const PAGES: &str = "pages";
 /// Where it keeps the certificates that it has made.
@@ -103,17 +105,23 @@ pub enum NodeError {
     Unsent(#[from] oleaph_publish::Unsent),
     /// The project's settings do not say how to deploy an app.
     #[error(transparent)]
-    Unsettled(#[from] args::installation::Unsettled),
+    Unsettled(#[from] args::project::Unsettled),
     /// No repository was linked to an app.
     #[error(transparent)]
     Unlinked(#[from] client::installing::linking::Unlinked),
     /// The jobs of a repository cannot be told how to deploy an app.
     #[error(transparent)]
     Pipeless(#[from] oleaph_link::Unlinked),
+    /// The checkout does not tell what a machine built.
+    #[error(transparent)]
+    Untraced(#[from] client::installing::checkout::Untraced),
+    /// What a Radicle node's CI broker told of was not put in place.
+    #[error(transparent)]
+    Unfollowed(#[from] client::installing::radicle::Unfollowed),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
-         services give one in OLEAPH_TOKEN"
+         services give one in OLEAPH_TOKEN. A machine with a key of its own names it with --key"
     )]
     Passless,
     /// The meta shard was not reached, or failed.
@@ -242,7 +250,7 @@ pub enum NodeError {
 ///
 /// When the secret cannot be read or written.
 pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
-    let (secret, _) = secret::load_or_create(dir)?;
+    let (secret, _) = SecretFile::of_node(dir).load_or_create()?;
     Ok(secret.public_key(purpose))
 }
 
@@ -264,7 +272,7 @@ pub fn vote(dir: &Path, seating: Seating) -> io::Result<VerifyingKey> {
 ///
 /// When the secret cannot be read or written.
 pub fn operator_key(path: &Path) -> io::Result<DualKey> {
-    let (secret, _) = secret::operator(path)?;
+    let (secret, _) = SecretFile::of_operator(path).load_or_create()?;
     Ok(secret.public())
 }
 
@@ -276,18 +284,18 @@ pub fn operator_key(path: &Path) -> io::Result<DualKey> {
 ///
 /// When the secret cannot be read.
 pub fn operator_sign(path: &Path, statement: &[u8]) -> io::Result<String> {
-    let secret = secret::existing_operator(path)?;
+    let secret = SecretFile::of_operator(path).load()?;
     Ok(format!("signature {}", secret.sign(statement)))
 }
 
-/// The principal the node in `dir` signs BFT ingress as, creating its
+/// The principal of the key for `purpose` of the node in `dir`, creating its
 /// secret if there is none.
 ///
 /// # Errors
 ///
 /// When the secret cannot be read or written.
-pub fn caller(dir: &Path) -> io::Result<Principal> {
-    key(dir, KeyPurpose::Caller).map(|key| Principal::of(&key))
+pub fn principal(dir: &Path, purpose: KeyPurpose) -> io::Result<Principal> {
+    key(dir, purpose).map(|key| Principal::of(&key))
 }
 
 /// Tells the console the node is ready, and where it serves its
@@ -483,10 +491,13 @@ async fn judge(settings: &Settings) -> Result<Option<Arc<oleaph_judge::Judge>>, 
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
     // A node that serves no clients itself opens many files all the same.
     let _files = oleaph_doors::widen();
+    if let Some(most) = settings.unanswered() {
+        oleaph_doors::allow_unanswered(most);
+    }
     if let Some(most) = settings.connections_each() {
         oleaph_doors::allow_each(most);
     }
-    let (secret, _) = secret::load_or_create(settings.dir())?;
+    let (secret, _) = SecretFile::of_node(settings.dir()).load_or_create()?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
         store,
@@ -526,7 +537,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut checks = Rounds::new(Chore::Check, split::EVERY);
     let mut records = Rounds::new(Chore::Record, report::EVERY);
     let mut follows = Rounds::new(Chore::Follow, follow::EVERY);
-    let mut keeps = Rounds::new(Chore::Keep, space::KEPT_EVERY);
+    let mut keeps = Rounds::new(Chore::Keep, chores::KEPT_EVERY);
     let mut replaces = Rounds::new(Chore::Endorse, committees::endorse::EVERY);
     let mut errands = Rounds::new(Chore::Errand, errand::EVERY);
     let starts = Starts::new(&anchors, &credentials);
@@ -555,10 +566,17 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut seating = balance::seat::Seating::default();
+    let witness = Witness::new(
+        (settings.id(), settings.dir(), settings.upkeep().reserve()),
+        store.inbox(),
+        replicas.clone(),
+    );
     let mut placing = space::Placing::default();
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES));
+    let words = Words::new(settings.dir().join(WORDS));
+    server.score_with(words.clone());
+    let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES), words);
     let indexes = match reader(&settings)? {
         Some(reader) => indexes.read_by(reader),
         None => indexes,
@@ -592,6 +610,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     if archiving.is_none() {
         turns.over(Chore::Archive);
     }
+    let mut homes = balance::homes::Round::default();
     let chores = async {
         loop {
             // A shard founded since the last round is among them.
@@ -651,7 +670,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     // A scraper that failed asks again on its next scrape.
                     if let Ok(stream) = connection {
                         let held = replicas.all();
-                        let beside = shown::metrics::Beside::new((&chunks, archiving.as_ref()), (&held, &views));
+                        let beside = shown::metrics::Beside::new((&chunks, archiving.as_ref()), (&held, &views), &homes);
                         drop(shown::metrics::answer(&store, beside, stream).await);
                     }
                 }
@@ -661,7 +680,14 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     drop(split::grow(&store, &quic, settings.ceilings()).await);
                     // A lead or shard left as it is moves on a later check.
                     let _stepped = balancing.next(&store, &quic, &settings).await;
+                    // A replica not placed is on a later one, too.
+                    balance::homes::inquire(&store);
+                    homes =
+                        balance::homes::next((&store, &quic), &witness, settings.upkeep().lost_after()).await;
                     let _seated = seating.next(&store, &quic, settings.id()).await;
+                    if homes.pace() == balance::homes::Pace::Moving {
+                        checks.hasten(balance::homes::SOON);
+                    }
                     turns.end(Chore::Check);
                 }
                 Some(birth) = born.recv() => {
@@ -885,6 +911,11 @@ impl Serving {
     /// Has `indexes` answer the searches clients ask of this node.
     fn search_with(&self, indexes: &index::Indexes) {
         self.server.search_with(Arc::new(indexes.clone()));
+    }
+
+    /// Has `words` tell clients how well texts go with words.
+    fn score_with(&self, words: Words) {
+        self.server.score_with(Arc::new(words));
     }
 
     /// Has `router` route the questions clients ask of this node.
@@ -1179,7 +1210,7 @@ async fn desk(
     (store, committees, quic): (&Store, &Replicas, &Quic),
 ) -> Result<Option<Desk>, NodeError> {
     let witness = Witness::new(
-        (settings.id(), settings.dir()),
+        (settings.id(), settings.dir(), settings.upkeep().reserve()),
         store.inbox(),
         committees.clone(),
     );
@@ -1371,7 +1402,7 @@ async fn open(
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
     let chunks = Arc::new(client::chunks::Chunks::open(
-        &settings.dir().join(bodies::CHUNKS),
+        &settings.dir().join(charter::bodies::CHUNKS),
         settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
     )?);
     server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
@@ -1485,7 +1516,7 @@ async fn bft(
     let said = match &founding {
         // One that ran before holds what it started from, or let it go.
         Some(founding) if !dir.exists() => {
-            let depot = Depot::open(settings.dir().join(bodies::CHUNKS))?;
+            let depot = Depot::open(settings.dir().join(charter::bodies::CHUNKS))?;
             let missing = founding::unstash(founding, &parsed, path, &depot).await;
             founding::without(shard, missing.map_err(Unfounded::from)?)
         }

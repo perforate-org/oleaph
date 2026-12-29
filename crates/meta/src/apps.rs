@@ -21,8 +21,10 @@
 //!
 //! and the bodies of the versions as [`bodies`] does, what apps spent as
 //! [`spending`] keeps it, and who else may install
-//! apps as [`controllers`], [`publishers`] and [`publications`] do. Who gave an
-//! app which version is told as [`history`] keeps it.
+//! apps as [`controllers`], [`publishers`] and [`publications`] do, and what
+//! an app that has yet to be set up is told, and why one failed to be, as
+//! [`starting`] does. Who gave an app which version is told as [`history`]
+//! keeps it.
 //!
 //! A space without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
@@ -44,9 +46,9 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Curb, Debut, Destinations, Digest, Edition, Editions, Fuel, Grants,
-    Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, ReadFuel, Searchable, Sizes, Spent,
-    Unadmitted, Writers,
+    Allowance, AppName, Bodies, Config, Curb, Debut, Destinations, Digest, Edition, Editions, Fuel,
+    Grants, Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, ReadFuel, Searchable,
+    Sizes, Spent, Start, Unadmitted, Writers,
 };
 
 use self::history::{Act, Change};
@@ -54,6 +56,7 @@ use self::spending::{
     SPENT, SPENT_END, WINDOWS, WINDOWS_END, Window, spent_by, spent_of, window_key,
 };
 use self::stand_ins::{Leaving, STANDS, STANDS_END};
+use self::starting::{CONFIGS, CONFIGS_END, FAILED, FAILED_END};
 use crate::Unread;
 use crate::space::{Space, SpaceName};
 
@@ -64,6 +67,7 @@ pub(crate) mod publications;
 pub(crate) mod publishers;
 pub(crate) mod spending;
 pub(crate) mod stand_ins;
+pub(crate) mod starting;
 
 pub(crate) use spending::spend;
 pub use spending::{Day, Spending};
@@ -140,6 +144,10 @@ pub(crate) struct Apps {
     /// Until when each stand-in for a pull request lasts, in seconds since
     /// 1970.
     stands: BTreeMap<SpaceId, BTreeMap<AppName, u64>>,
+    /// What the setup of each app is told that is told anything.
+    configs: BTreeMap<SpaceId, BTreeMap<AppName, Config>>,
+    /// Why each app is not installed whose setup failed.
+    failed: BTreeMap<SpaceId, BTreeMap<AppName, String>>,
 }
 
 impl Apps {
@@ -205,6 +213,18 @@ impl Apps {
     /// may reach, by name.
     pub(crate) fn grants(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Grants)> {
         self.grants.get(&space).into_iter().flatten()
+    }
+
+    /// What the setup of each app of `space` is told that is told anything,
+    /// by name.
+    pub(crate) fn configs(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Config)> {
+        self.configs.get(&space).into_iter().flatten()
+    }
+
+    /// Why each app of `space` is not installed whose setup failed, by name.
+    pub(crate) fn failed(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &str)> {
+        let failed = self.failed.get(&space).into_iter().flatten();
+        failed.map(|(app, reason)| (app, reason.as_str()))
     }
 
     /// What each app of `space` that spent anything spent on all its
@@ -303,15 +323,7 @@ impl Apps {
                 .searchable
                 .insert(installs(id_of(&key, SEARCHABLE)?)?, searchable_of(*record)?);
         }
-        for entry in kv.range(Bound::Included(GRANTS), Bound::Excluded(GRANTS_END)) {
-            let (key, value) = entry.map_err(Unread::Medium)?;
-            let (id, app) = named_in(&key, GRANTS)?;
-            let _earlier = apps
-                .grants
-                .entry(installs(id)?)
-                .or_default()
-                .insert(app, granted(&value)?);
-        }
+        apps.grants = named_of(kv, (GRANTS, GRANTS_END), &installs, granted)?;
         for entry in kv.range(Bound::Included(SPENT), Bound::Excluded(SPENT_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
             let (id, app) = spent_by(&key)?;
@@ -351,6 +363,8 @@ impl Apps {
             let stands = apps.stands.entry(installs(id)?).or_default();
             let _earlier = stands.insert(app, stand_ins::read(&until)?);
         }
+        apps.configs = named_of(kv, (CONFIGS, CONFIGS_END), &installs, starting::told)?;
+        apps.failed = named_of(kv, (FAILED, FAILED_END), &installs, spelled)?;
         Ok(apps)
     }
 
@@ -362,13 +376,15 @@ impl Apps {
     /// count u32 | (space u32 | count u32 | (name | fuel u64 | stored
     /// u64)*)* | count u32 | (space u32 | count u32 | (name | limits |
     /// day u64 | fuel u64)*)* | count u32 | (space u32 | count u32 | (name |
-    /// until u64)*)*`: the apps of each space that has any, then
+    /// until u64)*)* | (count u32 | (space u32 | count u32 | (name |
+    /// text)*)*){2}`: the apps of each space that has any, then
     /// the spaces only apps write, then the fuel, the fuel of reads, the
     /// memory, the bodies and the destinations of each space that records
     /// them, then the spaces indexed for search, then the grants of each
     /// app granted any, what each app that spent anything spent, the
-    /// limits and the window of each app with limits, and until when each
-    /// stand-in for a pull request lasts, all in order, the
+    /// limits and the window of each app with limits, until when each
+    /// stand-in for a pull request lasts, what each app's setup is told and
+    /// why each that failed did, all in order, the
     /// records of reads, memory and bodies, the destinations, the grants and
     /// the limits as text, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -453,7 +469,8 @@ impl Apps {
                 out.extend_from_slice(&until.to_le_bytes());
             }
         }
-        Ok(())
+        put_named(out, &self.configs, |config| config.bytes())?;
+        put_named(out, &self.failed, |reason| reason.as_bytes())
     }
 
     /// Reads what [`Apps::encode`] wrote off the front of `reader`, for
@@ -486,10 +503,18 @@ impl Apps {
                 Ok(named)
             })?,
             searchable: by_space(reader, &installs, |reader| searchable_of(reader.read()?))?,
-            grants: by_space(reader, &installs, |reader| filled(decode_grants(reader)?))?,
+            grants: by_space(reader, &installs, |reader| {
+                filled(decode_named(reader, granted)?)
+            })?,
             spent: by_space(reader, &installs, |reader| filled(decode_spent(reader)?))?,
             limits: by_space(reader, &installs, |reader| filled(decode_limits(reader)?))?,
             stands: by_space(reader, &installs, |reader| filled(decode_stands(reader)?))?,
+            configs: by_space(reader, &installs, |reader| {
+                filled(decode_named(reader, starting::told)?)
+            })?,
+            failed: by_space(reader, &installs, |reader| {
+                filled(decode_named(reader, spelled)?)
+            })?,
         })
     }
 }
@@ -567,18 +592,40 @@ fn decode_stands(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, u64>, Deco
     Ok(apps)
 }
 
-/// Reads `count u32 | (name | grants)*` off the front of `reader`, the
-/// names in order.
-fn decode_grants(reader: &mut Reader<'_>) -> Result<BTreeMap<AppName, Grants>, DecodeError> {
-    let mut apps: BTreeMap<AppName, Grants> = BTreeMap::new();
+/// Reads `count u32 | (name | bytes(value))*` off the front of `reader`, the
+/// names in order, and each value as `value` reads it.
+fn decode_named<V>(
+    reader: &mut Reader<'_>,
+    value: impl Fn(&[u8]) -> Result<V, DecodeError>,
+) -> Result<BTreeMap<AppName, V>, DecodeError> {
+    let mut apps: BTreeMap<AppName, V> = BTreeMap::new();
     for _ in 0..reader.read::<u32>()? {
         let app = spelled(reader.bytes()?)?;
         if apps.last_key_value().is_some_and(|(last, _)| *last >= app) {
             return Err(DecodeError::Invalid);
         }
-        let _new = apps.insert(app, granted(reader.bytes()?)?);
+        let _new = apps.insert(app, value(reader.bytes()?)?);
     }
     Ok(apps)
+}
+
+/// Appends `count u32 | (space u32 | count u32 | (name | bytes(value))*)*`,
+/// each value as `bytes` writes it.
+fn put_named<V>(
+    out: &mut Vec<u8>,
+    named: &BTreeMap<SpaceId, BTreeMap<AppName, V>>,
+    bytes: impl Fn(&V) -> &[u8],
+) -> io::Result<()> {
+    put_count(out, named.len())?;
+    for (id, apps) in named {
+        out.extend_from_slice(&id.get().to_le_bytes());
+        put_count(out, apps.len())?;
+        for (app, value) in apps {
+            put_bytes(out, app.as_str().as_bytes())?;
+            put_bytes(out, bytes(value))?;
+        }
+    }
+    Ok(())
 }
 
 /// Reads `count u32 | (name | versions)*` off the front of `reader`,
@@ -717,8 +764,11 @@ impl Installing {
 /// the body of each app it runs from here, the app's version since replaced
 /// or not.
 ///
-/// Whether it is recorded: a version to try of an app that is not installed
-/// is not.
+/// An app that is installed for the first time has yet to be set up, as
+/// [`starting`] says.
+///
+/// Whether it is recorded: a version to try of an app that is not installed,
+/// or not set up yet, is not.
 ///
 /// # Errors
 ///
@@ -729,15 +779,14 @@ pub(crate) fn record_version(
     (manifest, debut): (&Manifest, Debut),
     act: &Act,
 ) -> crate::Result<bool> {
-    let (space, app) = of;
-    let kept = editions(txn, space, app)?;
+    let kept = editions(txn, of.0, of.1)?;
     let taken = match (kept.clone(), debut) {
-        (Some(mut editions), _) => {
+        (Some(mut editions), _) if editions.start() == Start::Running => {
             editions.take(manifest.body(), debut);
             editions
         }
-        (None, Debut::Live) => Editions::new(manifest.body()),
-        (None, Debut::Trial) => return Ok(false),
+        (_, Debut::Live) => starting::begin(txn, of, manifest.body())?,
+        (_, Debut::Trial) => return Ok(false),
     };
     bodies::record(txn, manifest)?;
     let change = match debut {
@@ -839,10 +888,12 @@ pub(crate) fn record(
             txn.delete(grants_key(space, app));
             txn.delete(limits_key(space, app));
             txn.delete(window_key(space, app));
+            starting::forget(txn, (space, app));
             publishers::forget(txn, space, app)?;
             publications::forget(txn, space, app);
             history::forget(txn, space, app)?;
         }
+        Install::Config { app, config } => starting::tell(txn, (space, app), config),
         Install::Limits { app, limits } => {
             if *limits == Limits::NONE {
                 txn.delete(limits_key(space, app));
@@ -1042,6 +1093,27 @@ fn spelled_of<M: Medium, T: FromStr>(
     Ok(spelled_out)
 }
 
+/// What there is of each app, by its space.
+type BySpace<T> = BTreeMap<SpaceId, BTreeMap<AppName, T>>;
+
+/// What each app of each space that `installs` lets apps be installed in has
+/// written under `prefix`, before `end`, as `value` reads it.
+fn named_of<M: Medium, T>(
+    kv: &KvStateOn<M>,
+    (prefix, end): (&[u8], &[u8]),
+    installs: impl Fn(SpaceId) -> Result<SpaceId, DecodeError>,
+    value: impl Fn(&[u8]) -> Result<T, DecodeError>,
+) -> Result<BySpace<T>, Unread<M::Error>> {
+    let mut named = BySpace::new();
+    for entry in kv.range(Bound::Included(prefix), Bound::Excluded(end)) {
+        let (key, bytes) = entry.map_err(Unread::Medium)?;
+        let (id, app) = named_in(&key, prefix)?;
+        let apps = named.entry(installs(id)?).or_default();
+        let _earlier = apps.insert(app, value(&bytes)?);
+    }
+    Ok(named)
+}
+
 /// What a record spells as text.
 fn spelled<T: FromStr>(bytes: &[u8]) -> Result<T, DecodeError> {
     std::str::from_utf8(bytes)
@@ -1104,4 +1176,4 @@ fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

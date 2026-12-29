@@ -92,6 +92,7 @@ const SECTION_TAG: u8 = 17;
 const LEAN_TAG: u8 = 18;
 const ASKS_TAG: u8 = 19;
 const STAYS_TAG: u8 = 20;
+const POST_TAG: u8 = 21;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, for a chunk, and for some of the keys.
@@ -155,6 +156,10 @@ pub enum Message {
     Asks(Epoch, Nonce),
     /// The sender has not gone on from the epoch it was asked of last.
     Stays(Box<Stay>),
+    /// An order by which the committee changes itself or its shard, as it
+    /// encodes, that the sender signed and that no height it applied holds
+    /// yet: the receiver offers it in its own blocks as well.
+    Post(Vec<u8>),
     /// How an epoch ended, on the word of the members of its committee
     /// that the sender knows closed it. Those that closed it bring each
     /// other's together with it; with a quorum's it shows a member that
@@ -202,6 +207,7 @@ impl Message {
             | Self::Sits(_)
             | Self::Asks(..)
             | Self::Stays(_)
+            | Self::Post(_)
             | Self::Succeeded(_)
             | Self::Awaits) => Err(other),
         }
@@ -233,7 +239,7 @@ impl Message {
     /// kept, then the count of authors and each with its round, for a
     /// section the count of its bytes and the bytes, for a block without its
     /// commands the block ([`Lean::encode`]), for a
-    /// parcel the count of its bytes and the bytes, and for a parcel's name
+    /// parcel or an order the count of its bytes and the bytes, and for a parcel's name
     /// its length, `u32`, and its hash; for a state the certificate and the outline, for a
     /// part of one its height and whether the manifest, which chunk or
     /// the way to which subtree, and for a manifest or a chunk the height,
@@ -316,6 +322,7 @@ impl Message {
                 out.write_all(nonce.as_bytes())
             }
             Self::Stays(stay) => stay.encode(out),
+            Self::Post(order) => put_bytes(out, order),
             Self::Succeeded(succession) => succession.encode(out),
             Self::Awaits => Ok(()),
         }
@@ -338,6 +345,7 @@ impl Message {
             Self::Sits(_) => SITS_TAG,
             Self::Asks(..) => ASKS_TAG,
             Self::Stays(_) => STAYS_TAG,
+            Self::Post(_) => POST_TAG,
             Self::Succeeded(_) => SUCCEEDED_TAG,
             Self::Awaits => AWAITS_TAG,
             Self::Twigs(..) => TWIGS_TAG,
@@ -425,6 +433,13 @@ impl Message {
             SITS_TAG => Self::Sits(Epoch::new(reader.read()?)),
             ASKS_TAG => Self::Asks(Epoch::new(reader.read()?), Nonce::new(reader.read()?)),
             STAYS_TAG => Self::Stays(Box::new(Stay::decode(&mut reader)?)),
+            POST_TAG => {
+                let order = reader.bytes()?;
+                if order.len() > Parcel::LIMIT {
+                    return Err(DecodeError::Invalid);
+                }
+                Self::Post(order.to_vec())
+            }
             SUCCEEDED_TAG => Self::Succeeded(Box::new(Succession::decode(&mut reader)?)),
             AWAITS_TAG => Self::Awaits,
             _ => return Err(DecodeError::Invalid),
@@ -595,6 +610,7 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
         | Message::Sits(_)
         | Message::Asks(..)
         | Message::Stays(_)
+        | Message::Post(_)
         | Message::Succeeded(_)
         | Message::Awaits => None,
         Message::Want(names) => {

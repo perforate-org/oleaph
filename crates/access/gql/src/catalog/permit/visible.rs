@@ -21,10 +21,12 @@ use oleaph_data::PropertyId;
 use oleaph_graph::GlobalVertexId;
 
 use super::by_label::{ByLabel, Making, Share, Shown};
+use super::criterion::Criterion;
 use super::rule::{Rule, RuleId, Rules};
 use super::{Allowed, Right};
+use crate::catalog::by::By;
 use crate::catalog::layout::Layouts;
-use crate::catalog::numbers::{Numbers, as_named};
+use crate::catalog::numbers::{Numbers, as_named, is_given};
 
 /// A vertex as someone sees it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -168,6 +170,23 @@ impl Visible {
         self.nodes.may_read(label, property)
     }
 
+    /// What tells the vertices that are seen for `label` and show the text that
+    /// they have under `text` from the others in an index of these texts that goes
+    /// by `by`; `None` where that takes a look at the graph.
+    pub(crate) fn texts(
+        &self,
+        (label, text): (NodeLabel, PropertyId),
+        by: &By,
+    ) -> Option<Criterion> {
+        let rule = |id| Criterion::of(self.rule(id)?, by);
+        // A program that numbers a label tells no index what carries it.
+        let carries = |own: NodeLabel| {
+            let is_told = is_given(own.id());
+            is_told.then_some(Criterion::Label(own))
+        };
+        self.nodes.reads_when((label, text), rule, carries)
+    }
+
     /// Whether some of the edges that the graph keeps by `label` may be seen
     /// where their ends are.
     pub(crate) fn has_edges(&self, label: EdgeLabel) -> bool {
@@ -231,13 +250,13 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Rules, Visible};
-    use crate::Need;
     use crate::catalog::name::Name;
     use crate::catalog::permit::by_label::tests::by_label;
     use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
     use crate::catalog::table::tests::{KNOWS, PERSON, done};
     use crate::catalog::table::{Column, Rows};
     use crate::catalog::{Catalog, Named};
+    use crate::{Need, Subject};
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
@@ -407,6 +426,31 @@ mod tests {
         let seen = both.seen(&both.visible(&allowed), Some(&writable));
         let is_known = ["name", "age"].map(|text| seen.property(&name(text)).is_some());
         assert_eq!(is_known, [true, false]);
+    }
+
+    #[test]
+    fn who_writes_what_they_never_read_is_told_nothing_that_is_said_of_it() {
+        let (catalog, rows) = done(&Catalog::default(), PERSON);
+        let age = catalog.property(&name("age")).unwrap();
+        let catalog = catalog.remark(&Subject::Table(rows), Some("a table"));
+        let column = Subject::Column(rows, age);
+        let catalog = catalog.unwrap().remark(&column, Some("a column")).unwrap();
+        let person = |right| Permit::new(Selected::Nodes(name("person")), right);
+        let one = || Extent::Property(name("age"));
+        let write = || person(Right::Update(one()));
+        let told = |permits: &[Permit]| {
+            let allowed: Allowed = permits.iter().cloned().collect();
+            let writable = catalog.writable(&allowed, &[]);
+            let seen = catalog.seen(&catalog.visible(&allowed), Some(&writable));
+            assert!(seen.table(rows).unwrap().column(age).is_some());
+            let texts = seen.comments().map(|(_, text)| text.to_owned());
+            texts.collect::<Vec<_>>()
+        };
+        assert!(told(&[write()]).is_empty());
+        let see = || person(Right::See);
+        assert_eq!(told(&[write(), see()]), ["a table"]);
+        let read = person(Right::Read(one()));
+        assert_eq!(told(&[write(), see(), read]), ["a table", "a column"]);
     }
 
     #[test]

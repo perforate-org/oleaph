@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 
 use oleaph_gql::{
-    Answer, Answered, By, Carriers, Catalog, Definition, Draft, Edit, IndexChange, Key, Name,
-    Named, Parsed, Phase, Piece, Refused, Rows, Sharing, TableChange, Text, Undeclared, Unfit,
-    Whereabouts, Written,
+    Answer, Answered, By, Carriers, Catalog, Definition, Draft, Edit, Finds, IndexChange, Key,
+    Name, Named, Parsed, Phase, Piece, Refused, Rows, Sharing, TableChange, Text, Undeclared,
+    Unfit, Whereabouts, Written,
 };
 
 use super::defined::{numbered, since};
@@ -87,7 +87,7 @@ impl Within<'_> {
     }
 
     fn change(&mut self, piece: &Piece<'_>) -> Result<(), Failed> {
-        match piece.change(&self.catalog).map_err(Unfit::from)? {
+        match piece.change(&self.catalog)? {
             TableChange::Make(rows, table, _) => {
                 self.catalog = self.catalog.declare(rows, &table)?;
                 self.settle(rows, table.keys())
@@ -109,15 +109,31 @@ impl Within<'_> {
                 name,
                 of,
                 by,
-                sharing,
+                beside,
+                finds,
                 ..
             }) => {
-                let (of, by) = numbered(&self.catalog, &of, &by);
-                self.index(&name, (of, &by), sharing)
+                let (of, by) = numbered(&self.catalog, &of, (&by, &beside));
+                self.index(&name, (of, &by), finds)
             }
-            TableChange::Count(..)
+            TableChange::Show(name, view, instead) => {
+                self.catalog = self.catalog.show(&name, &view, instead)?;
+                Ok(())
+            }
+            TableChange::Unshow(name, ..) => {
+                self.catalog = self.catalog.unshow(&name)?;
+                Ok(())
+            }
+            TableChange::Enumerate(name, labels) => {
+                self.catalog = self.catalog.enumerate(&name, &labels)?;
+                Ok(())
+            }
+            TableChange::Relabel(_)
+            | TableChange::Unenumerate(..)
+            | TableChange::Count(..)
             | TableChange::Own(..)
             | TableChange::Restart(..)
+            | TableChange::Remark(..)
             | TableChange::Uncount(..)
             | TableChange::Narrow(..)
             | TableChange::Alter(..)
@@ -165,9 +181,9 @@ impl Within<'_> {
         &mut self,
         name: &Name,
         (of, by): (Carriers, &By),
-        sharing: Sharing,
+        finds: impl Into<Finds>,
     ) -> Result<(), Failed> {
-        let (catalog, id) = self.catalog.index(name, (of, by.clone()), sharing)?;
+        let (catalog, id) = self.catalog.index(name, (of, by.clone()), finds)?;
         self.catalog = catalog;
         self.fill(of, id)
     }

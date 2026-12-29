@@ -9,10 +9,12 @@
 
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
+use oleaph_data::PropertyId;
 use oleaph_gql::{
     Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, Fault, IndexChange,
-    Key, Mark, More, Name, Otherwise, Reference, Rows, Sharing, Table, TableChange, Undeclared,
-    Unfit, Unindexed,
+    Key, Mark, More, Name, Otherwise, Reference, Relabelling, Rows, Sharing, Table, TableChange,
+    Undeclared, Unfit, Unindexed,
 };
 
 use crate::catalogs::Error;
@@ -60,22 +62,48 @@ impl<L: Site> Tabling<L> {
         if !names.is_empty() {
             let _latest = self.with(|held| held.learn(&names)).await?;
         }
+        let together = definition.together(&*self.read().await?)?;
+        if !together.is_empty() {
+            for change in &together {
+                self.one(change, &together).await?;
+            }
+            return Ok(());
+        }
         for piece in definition.pieces() {
             let catalog = self.read().await?;
-            let change = piece.change(&catalog).map_err(Unfit::from)?;
-            self.one(&change).await?;
+            let change = piece.change(&catalog)?;
+            self.one(&change, &[]).await?;
         }
         Ok(())
     }
 
-    /// Makes `change`, and what is in its way go if it says so.
-    async fn one(&mut self, change: &TableChange) -> Result<(), Unanswered> {
+    /// Makes `change`, and what is in its way go if it says so or if that is
+    /// `together` with it.
+    async fn one(
+        &mut self,
+        change: &TableChange,
+        together: &[TableChange],
+    ) -> Result<(), Unanswered> {
+        let mut cleared = None;
         loop {
-            match (self.once(change).await, change.dependents()) {
+            let done = self.once(change).await;
+            if let Some(first) = self.first(&done, together).await? {
+                Box::pin(self.one(first, together)).await?;
+                continue;
+            }
+            if let Err(Unanswered::Catalog(Error::Undeclared(why))) = &done
+                && cleared.replace(why.clone()).as_ref() == Some(why)
+            {
+                // It went already: whoever puts it back means to keep it.
+                return done;
+            }
+            match (done, change.dependents()) {
                 (
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Referred(rows, name)))),
-                    Dependents::Go,
-                ) => {
+                    dependents,
+                ) if dependents == Dependents::Go
+                    || together.iter().any(|other| other.is_of_table(rows)) =>
+                {
                     let gone = self.without(rows, |held| held.unbind(rows, &name)).await;
                     // Someone else may have dropped it.
                     held(gone, Otherwise::Holds)?;
@@ -87,32 +115,73 @@ impl<L: Site> Tabling<L> {
                     let unnumber = |held: &Catalog| Ok::<_, Undeclared>(held.unnumber(&name));
                     let _latest = self.with(unnumber).await?;
                 }
+                (
+                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Viewed(name)))),
+                    Dependents::Go,
+                ) => self.viewed(|held| Ok(held.unshown(&name))).await?,
+                (
+                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Typed(_, of, _)))),
+                    Dependents::Go,
+                ) => self.lose(of).await?,
                 (done, _) => return done,
             }
         }
     }
 
-    /// Makes `change`, unless something else is in its way.
+    /// Has the table of the rows that `of` begins with be without the column for the
+    /// property that it ends with, and without what needs that.
+    async fn lose(&mut self, of: (Rows, PropertyId)) -> Result<(), Unanswered> {
+        let (rows, property) = of;
+        let catalog = self.read().await?;
+        let table = catalog.table(rows);
+        let Some(column) = table.and_then(|table| table.column(property)) else {
+            return Ok(());
+        };
+        let gone = TableChange::Narrow(rows, column.clone(), Dependents::Go, Otherwise::Holds);
+        Box::pin(self.one(&gone, &[])).await
+    }
+
+    /// The change, of those that go `together`, to make before the one that
+    /// came to `done`.
+    async fn first<'c>(
+        &mut self,
+        done: &Result<(), Unanswered>,
+        together: &'c [TableChange],
+    ) -> Result<Option<&'c TableChange>, Unanswered> {
+        let Err(Unanswered::Catalog(Error::Undeclared(why))) = done else {
+            return Ok(None);
+        };
+        if together.is_empty() {
+            return Ok(None);
+        }
+        let catalog = self.read().await?;
+        Ok(together.iter().find(|one| one.goes_first(why, &catalog)))
+    }
+
+    /// Makes `change`, unless something else is in its way. Each of these is
+    /// boxed that goes through rows, as in [`Self::with`].
     async fn once(&mut self, change: &TableChange) -> Result<(), Unanswered> {
         match change {
             TableChange::Make(rows, table, otherwise) => {
-                held(self.make(*rows, table).await, *otherwise)
+                held(Box::pin(self.make(*rows, table)).await, *otherwise)
             }
             TableChange::Widen(rows, column, more, otherwise) => {
-                held(self.widen(*rows, column, more).await, *otherwise)
+                held(Box::pin(self.widen(*rows, column, more)).await, *otherwise)
             }
             TableChange::Narrow(rows, column, _, otherwise) => {
-                held(self.narrow(*rows, column).await, *otherwise)
+                held(Box::pin(self.narrow(*rows, column)).await, *otherwise)
             }
-            TableChange::Alter(rows, altered) => self.alter(*rows, altered).await,
-            TableChange::Bind(rows, key) => self.bind(*rows, key).await,
-            TableChange::Refer(rows, reference) => self.refer(*rows, reference).await,
-            TableChange::Require(rows, condition) => self.require(*rows, condition).await,
+            TableChange::Alter(rows, altered) => Box::pin(self.alter(*rows, altered)).await,
+            TableChange::Bind(rows, key) => Box::pin(self.bind(*rows, key)).await,
+            TableChange::Refer(rows, reference) => Box::pin(self.refer(*rows, reference)).await,
+            TableChange::Require(rows, condition) => Box::pin(self.require(*rows, condition)).await,
             TableChange::Unbind(rows, name, _, otherwise) => {
                 let gone = self.without(*rows, |held| held.unbind(*rows, name)).await;
                 held(gone, *otherwise)
             }
-            TableChange::Drop(rows, _, otherwise) => held(self.drop(*rows).await, *otherwise),
+            TableChange::Drop(rows, _, otherwise) => {
+                held(Box::pin(self.drop(*rows)).await, *otherwise)
+            }
             TableChange::Index(change) => self.indexing.change(change).await,
             TableChange::Count(name, separate, otherwise) => {
                 let made = self.with(|held| held.count(name, separate)).await;
@@ -134,8 +203,52 @@ impl<L: Site> Tabling<L> {
                 held(gone.map(|_| ()), *otherwise)?;
                 self.forget(&before).await
             }
+            TableChange::Show(name, view, instead) => {
+                self.viewed(|held| held.show(name, view, *instead)).await
+            }
+            TableChange::Unshow(name, _, otherwise) => {
+                held(self.viewed(|held| held.unshow(name)).await, *otherwise)
+            }
+            TableChange::Enumerate(name, labels) => {
+                let _latest = self.with(|held| held.enumerate(name, labels)).await?;
+                Ok(())
+            }
+            TableChange::Relabel(change) => {
+                held(Box::pin(self.relabel(change)).await, change.otherwise())
+            }
+            TableChange::Unenumerate(name, _, otherwise) => {
+                held(self.viewed(|held| held.unenumerate(name)).await, *otherwise)
+            }
+            TableChange::Remark(subject, text) => {
+                let remark = |held: &Catalog| held.remark(subject, text.as_deref());
+                let _latest = self.with(remark).await?;
+                Ok(())
+            }
             TableChange::Astray(error, otherwise) => held(Err(error.clone().into()), *otherwise),
         }
+    }
+
+    /// Makes `change` to the views, and has everyone hear of it who may have
+    /// read what is another thing by now.
+    fn viewed<'a>(
+        &'a mut self,
+        change: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync + 'a,
+    ) -> BoxFuture<'a, Result<(), Unanswered>> {
+        Box::pin(async move {
+            let latest = self.with(change).await?;
+            self.site().mark(&latest).await
+        })
+    }
+
+    /// Has an enumerated type be as `change` says, and the rows that have labels of
+    /// it.
+    async fn relabel(&mut self, change: &Relabelling) -> Result<(), Unanswered> {
+        self.viewed(|held| change.begun(held)).await?;
+        let begun = self.read().await?;
+        for (rows, altered) in change.columns(&begun) {
+            self.alter(rows, &altered).await?;
+        }
+        self.viewed(|held| change.done(held)).await
     }
 
     /// Declares `table` of `rows`.
@@ -245,7 +358,7 @@ impl<L: Site> Tabling<L> {
             // Someone else changed the table meanwhile.
             let change = IndexChange::Drop {
                 name: key.name().clone(),
-                sharing: Some(Sharing::One),
+                finds: Some(Sharing::One.into()),
                 otherwise: Otherwise::Holds,
             };
             self.indexing.change(&change).await?;
@@ -400,14 +513,17 @@ impl<L: Site> Tabling<L> {
     }
 
     /// The catalog with `change` made to it.
-    async fn with<E: Send>(
-        &mut self,
-        change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync,
-    ) -> Result<Arc<Catalog>, Unanswered>
+    ///
+    /// Boxed, as many of these are within the poll of one future, which would
+    /// take a megabyte of the stack without optimization.
+    fn with<'a, E: Send + 'a>(
+        &'a mut self,
+        change: impl Fn(&Catalog) -> Result<Catalog, E> + Send + Sync + 'a,
+    ) -> BoxFuture<'a, Result<Arc<Catalog>, Unanswered>>
     where
         Error: From<E>,
     {
-        self.site().change(change).await
+        Box::pin(self.site().change(change))
     }
 
     /// The catalog as it is now.
@@ -433,7 +549,11 @@ fn held(done: Result<(), Unanswered>, otherwise: Otherwise) -> Result<(), Unansw
                 | Undeclared::NoColumn(_)
                 | Undeclared::NoKey(_)
                 | Undeclared::SequenceExists(_)
-                | Undeclared::NoSequence(_),
+                | Undeclared::NoSequence(_)
+                | Undeclared::ViewExists(_)
+                | Undeclared::NoView(_)
+                | Undeclared::NoType(_)
+                | Undeclared::LabelExists(_),
             ))),
             Otherwise::Holds,
         ) => Ok(()),

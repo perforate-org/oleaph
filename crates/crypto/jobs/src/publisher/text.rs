@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! <service> <issuer> <repository> <owner> <workflow> <grant>
+//! key <principal> pr|candidate|live
 //! service = github | gitlab
 //! grant   = pr | candidate <source> | live <source>
 //! source  = branch:<name> | tags | environment:<name>
@@ -15,12 +16,10 @@
 use std::fmt;
 use std::str::FromStr;
 
-use super::{Grant, Publisher, Right, Source};
-use crate::word::{Issuing, Word, issuer, name};
+use super::{Grant, Jobs, Publisher, Reach, Source, Who};
+use crate::word::{CANDIDATE, Issuing, KEY, LIVE, Word, issuer, name, principal};
 
 const PULL_REQUESTS: &str = "pr";
-const CANDIDATE: &str = "candidate";
-const LIVE: &str = "live";
 const BRANCH: &str = "branch:";
 const TAGS: &str = "tags";
 const ENVIRONMENT: &str = "environment:";
@@ -29,55 +28,11 @@ const ENVIRONMENT: &str = "environment:";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
     "a publisher is written `github|gitlab <issuer> <repository> <owner> <workflow> \
-     pr|candidate|live [branch:<name>|tags|environment:<name>]`"
+     pr|candidate|live [branch:<name>|tags|environment:<name>]` or `key <principal> \
+     pr|candidate|live`"
 )]
 #[non_exhaustive]
 pub struct BadPublisher;
-
-/// What the number of a pull request comes after.
-const PULL_REQUEST: &str = "pr-";
-const CLOSING: &str = "close-";
-
-/// The text is no right.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a right is written `live|candidate|pr-<number>|close-<number>`")]
-#[non_exhaustive]
-pub struct BadRight;
-
-/// `live`, `candidate`, `pr-12` or `close-12`.
-impl fmt::Display for Right {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::PullRequest(number) => write!(f, "{PULL_REQUEST}{number}"),
-            Self::Closing(number) => write!(f, "{CLOSING}{number}"),
-            Self::Candidate => f.write_str(CANDIDATE),
-            Self::Live => f.write_str(LIVE),
-        }
-    }
-}
-
-impl FromStr for Right {
-    type Err = BadRight;
-
-    fn from_str(text: &str) -> Result<Self, BadRight> {
-        let of = |prefix| text.strip_prefix(prefix)?.parse().ok();
-        let right = match text {
-            CANDIDATE => Self::Candidate,
-            LIVE => Self::Live,
-            _ => {
-                let closing = || of(CLOSING).map(Self::Closing);
-                let numbered = of(PULL_REQUEST).map(Self::PullRequest).or_else(closing);
-                numbered.ok_or(BadRight)?
-            }
-        };
-        // Each is written in one way: no `pr-+12`.
-        if right.to_string() == text {
-            Ok(right)
-        } else {
-            Err(BadRight)
-        }
-    }
-}
 
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -99,7 +54,26 @@ impl fmt::Display for Grant {
     }
 }
 
+impl fmt::Display for Reach {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::PullRequests => PULL_REQUESTS,
+            Self::Candidates => CANDIDATE,
+            Self::Live => LIVE,
+        })
+    }
+}
+
 impl fmt::Display for Publisher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Who::Jobs(jobs) => jobs.fmt(f),
+            Who::Machine(principal, reach) => write!(f, "{KEY} {principal} {reach}"),
+        }
+    }
+}
+
+impl fmt::Display for Jobs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -132,11 +106,24 @@ fn grant(words: &[&str]) -> Option<Grant> {
     }
 }
 
+fn reach(word: &str) -> Option<Reach> {
+    match word {
+        PULL_REQUESTS => Some(Reach::PullRequests),
+        CANDIDATE => Some(Reach::Candidates),
+        LIVE => Some(Reach::Live),
+        _ => None,
+    }
+}
+
 impl FromStr for Publisher {
     type Err = BadPublisher;
 
     fn from_str(text: &str) -> Result<Self, BadPublisher> {
         let words: Vec<&str> = text.split(' ').collect();
+        if let [KEY, whose, may] = *words {
+            let whose = principal(whose).ok_or(BadPublisher)?;
+            return Ok(Self::machine(whose, reach(may).ok_or(BadPublisher)?));
+        }
         let [service, url, repository, owner, workflow, ref rights @ ..] = *words else {
             return Err(BadPublisher);
         };
@@ -153,6 +140,7 @@ impl FromStr for Publisher {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_crypto::Principal;
     use proptest::prelude::*;
 
     use super::*;
@@ -204,27 +192,41 @@ mod tests {
         let text = "github https://token.actions.githubusercontent.com 123 45 \
                     .github/workflows/put%20it.yml live environment:100%25%20real";
         let publisher: Publisher = text.parse().unwrap();
-        assert_eq!(publisher.workflow, ".github/workflows/put it.yml");
-        assert_eq!(
-            publisher.grant,
-            Grant::Live(Source::Environment("100% real".to_owned()))
+        let expected = Publisher::new(
+            Issuer::github(),
+            123,
+            45,
+            ".github/workflows/put it.yml".to_owned(),
+            Grant::Live(Source::Environment("100% real".to_owned())),
         );
+        assert_eq!(publisher, expected.unwrap());
         assert_eq!(publisher.to_string(), text);
     }
 
+    //= docs/apps.md#publish-from-a-machine-of-your-own
+    //# The right is `pr`, `candidate` or `live`, as for a job but with no
+    //# source
     #[test]
-    fn a_right_reads_as_it_is_written() {
-        for (right, text) in [
-            (Right::Live, "live"),
-            (Right::Candidate, "candidate"),
-            (Right::PullRequest(12), "pr-12"),
-            (Right::Closing(0), "close-0"),
+    fn a_machine_is_a_line() {
+        let anonymous = Principal::from_bytes(&[4]).unwrap();
+        for (text, reach) in [
+            ("key 2vxsx-fae pr", Reach::PullRequests),
+            ("key 2vxsx-fae candidate", Reach::Candidates),
+            ("key 2vxsx-fae live", Reach::Live),
         ] {
-            assert_eq!(right.to_string(), text);
-            assert_eq!(text.parse(), Ok(right));
+            let publisher = Publisher::machine(anonymous, reach);
+            assert_eq!(publisher.to_string(), text);
+            assert_eq!(text.parse(), Ok(publisher));
         }
-        for bad in ["", "pr", "pr-", "pr-+1", "pr-01", "close-x", "Live"] {
-            assert_eq!(bad.parse::<Right>(), Err(BadRight), "{bad}");
+        for bad in [
+            "key 2vxsx-fae",
+            "key 2vxsx-fae all",
+            "key 2vxsx-fae live branch:main",
+            "key 2VXSX-FAE live",
+            "key 2vxsx-fab live",
+            "2vxsx-fae live",
+        ] {
+            assert_eq!(bad.parse::<Publisher>(), Err(BadPublisher), "{bad}");
         }
     }
 

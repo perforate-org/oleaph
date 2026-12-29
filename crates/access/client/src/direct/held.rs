@@ -43,6 +43,10 @@ const PATIENCE: Duration = Duration::from_millis(500);
 /// it do not have.
 const SOUGHT_AT_ONCE: usize = 8;
 
+/// How long a read goes on asking for a chunk that the nodes that answered do
+/// not have enough of: about as long as a command is tried.
+const PERSISTENCE: Duration = Duration::from_secs(9);
+
 /// What asking every node for a chunk came to.
 enum Sought {
     Found(Chunk),
@@ -100,18 +104,28 @@ impl<S: Shards> Direct<'_, S> {
     /// Those that are to keep it and answered that they lack their part are
     /// handed it again.
     ///
+    /// Once as many nodes are lost as the chunk outlasts, it takes every other
+    /// one that keeps it, and any of these may be out of reach for a moment:
+    /// while one does not answer and the others do not have enough, all are
+    /// asked again.
+    ///
     /// # Errors
     ///
     /// [`Error::Unmapped`] when the client knows no shard of `space`,
     /// or no replicas of it, and [`Error::Unanswered`] when those that
-    /// answered do not have enough of it, and one did not answer.
+    /// answered do not have enough of it, and one did not answer for some
+    /// seconds.
     pub async fn chunk(
         self,
         space: SpaceId,
         key: Option<&[u8]>,
         name: ChunkName,
     ) -> Result<Option<Chunk>, Error> {
-        let (found, lacking) = self.find(space, key, Gathered::new(name)).await?;
+        let mut gathered = Gathered::new(name);
+        let (found, lacking) = match self.find(space, key, &mut gathered).await {
+            Err(Error::Unanswered) => (Some(self.insist(space, &mut gathered).await?), None),
+            told => told?,
+        };
         if let (Some(chunk), Some(lacking)) = (&found, lacking) {
             // One that does not take it is left for the next read.
             let _held = lacking.hand(self.shards, chunk).await;
@@ -153,7 +167,7 @@ impl<S: Shards> Direct<'_, S> {
         if let Some(share) = replicas.share(self.shards, &gathered, part).await {
             return Ok(Some(share));
         }
-        let (found, _lacking) = self.find(space, Some(key), gathered).await?;
+        let (found, _lacking) = self.find(space, Some(key), &mut gathered).await?;
         Ok(found.and_then(cut))
     }
 
@@ -233,7 +247,7 @@ impl<S: Shards> Direct<'_, S> {
         self,
         space: SpaceId,
         key: Option<&[u8]>,
-        mut gathered: Gathered,
+        gathered: &mut Gathered,
     ) -> Result<(Option<Chunk>, Option<Lacking>), Error> {
         let name = gathered.name();
         let mut seats = Vec::new();
@@ -241,7 +255,7 @@ impl<S: Shards> Direct<'_, S> {
         seats.extend(self.keepers(space, name, Layouts::before));
         let mut lacking = None;
         for keepers in seats {
-            let (found, lack) = keepers.gather(self.shards, &mut gathered).await;
+            let (found, lack) = keepers.gather(self.shards, gathered).await;
             let _lacking = lacking.get_or_insert(lack);
             if found.is_some() {
                 return Ok((found, lacking));
@@ -249,13 +263,13 @@ impl<S: Shards> Direct<'_, S> {
         }
         if let Some(key) = key {
             let replicas = self.replicas(space, key).await?;
-            let (found, lack) = replicas.gather(self.shards, &mut gathered).await;
+            let (found, lack) = replicas.gather(self.shards, gathered).await;
             let _lacking = lacking.get_or_insert(lack);
             if found.is_some() {
                 return Ok((found, lacking));
             }
         }
-        match self.everywhere(space, &mut gathered).await {
+        match self.everywhere(space, gathered).await {
             Sought::Found(chunk) => Ok((Some(chunk), lacking)),
             // If none of those that are to keep it said that it lacks it,
             // one that was not asked, as it is not known, may have it.
@@ -264,6 +278,29 @@ impl<S: Shards> Direct<'_, S> {
             }
             Sought::Nowhere | Sought::Unanswered => Err(Error::Unanswered),
         }
+    }
+
+    /// Asks every node again, for [`PERSISTENCE`] or so, until those that
+    /// answer have enough of the chunk that `gathered` is of, together with
+    /// what that has already.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unanswered`] when they do not have it by then.
+    async fn insist(self, space: SpaceId, gathered: &mut Gathered) -> Result<Chunk, Error> {
+        let mut over = pin!(self.shards.pause(PERSISTENCE));
+        for pause in pauses() {
+            let paused = pin!(self.shards.pause(pause));
+            if let Either::Left(_) = select(over.as_mut(), paused).await {
+                break;
+            }
+            // One may be known by now that was not, or be reached elsewhere.
+            let _shards = self.shards.refresh().await;
+            if let Sought::Found(chunk) = self.everywhere(space, gathered).await {
+                return Ok(chunk);
+            }
+        }
+        Err(Error::Unanswered)
     }
 
     /// Asks every node this client knows for whatever it has of the chunk
