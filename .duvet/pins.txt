@@ -332,7 +332,10 @@ f0eeb8fbf51c1fc3 crates/node/src/chores/balance/homes/tests.rs a_round_tells_its
 af6b035bbc069732 crates/node/src/client/daemon/resident.rs an_app_is_at_a_host_of_its_own
 940d728e7272a731 crates/node/src/client/doors/certified.rs a_certificate_of_no_use_is_told_once
 457fa6b52acbd7a2 crates/node/src/client/doors/engine/origins.rs what_is_told_of_a_source_has_no_password
+f767ec0c651e7488 crates/node/src/client/installing/following.rs only_those_listed_have_a_say_and_only_forward
+556486e99bc82ac4 crates/node/src/client/installing/following.rs what_fails_is_tried_again_less_and_less
 88994a6cd73c6e85 crates/node/src/client/installing/linking.rs what_a_project_has_is_not_written_over
+e80d8f5f0a1cc88c crates/node/src/client/installing/radicle.rs a_patch_has_a_number_of_its_own
 23add74b9543b04d crates/node/src/client/keeping.rs a_round_tells_of_a_place_that_is_not_paid_for
 be316a181fc05ebe crates/node/src/client/keeping.rs an_operator_is_told_in_time_to_pay
 70e9652d61ba346f crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
@@ -350,7 +353,9 @@ c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shar
 2d10d463a3d03864 crates/node/tests/console/archive.rs every_member_of_a_committee_goes_back_to_the_same_state
 ed188e5718a21c83 crates/node/tests/console/browser.rs a_console_opens_while_no_shard_has_a_leader
 22d8b819719c27a8 crates/node/tests/console/browser.rs an_operator_links_a_repository_and_sees_what_it_deploys
+7a59c3eb636f38d8 crates/node/tests/console/deploying.rs a_branch_is_followed_wherever_git_is_spoken
 f15b2460b15beace crates/node/tests/console/deploying.rs a_machine_puts_an_app_with_a_key_of_its_own
+eca9a784c9494e22 crates/node/tests/console/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
 c749f29e49ce6fc9 crates/node/tests/console/doors/edge.rs a_node_has_certificates_made_for_the_names_it_serves
 83530f90fca5b592 crates/node/tests/console/doors/edge.rs nodes_that_a_name_leads_to_share_its_certificate
 be65104ff643ad7c crates/node/tests/console/doors/edge.rs what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts
