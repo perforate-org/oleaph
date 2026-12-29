@@ -3635,12 +3635,15 @@ dependencies = [
 name = "oleaph-link"
 version = "0.0.1"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "getrandom 0.4.3",
  "hyper",
  "oleaph-fetch",
  "oleaph-jobs",
  "oleaph-meta",
  "oleaph-storage",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror",
