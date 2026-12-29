@@ -21,7 +21,7 @@ use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::parsed::{Parsed, Unfit};
-use crate::{Definition, Pace, TableChange, Text};
+use crate::{Definition, Pace, Query, TableChange, Text};
 
 /// When columns are added, and by whom.
 fn later() -> Occasion {
@@ -598,6 +598,25 @@ fn a_query_is_told_the_tables_that_it_is_of() {
     assert_eq!(table, all.table(nodes));
 }
 
+#[test]
+fn a_query_that_heeds_tables_is_sure_of_a_graph_since_they_held() {
+    let (person, _) = done(&Catalog::default(), PERSON);
+    let (catalog, edges) = done(&person, KNOWS);
+    let ask = |text: &str| {
+        let parsed = Parsed::gql(text).unwrap();
+        Query::new(&parsed, &catalog, &BTreeMap::new()).unwrap()
+    };
+    let earlier = [None, Some(Mark::default()), Some(person.mark())];
+    let since = catalog.table(edges).unwrap().sure();
+    let heeding = ask("MATCH (:person)-[:knows]->(b:person) RETURN count(*)");
+    assert!(heeding.heeds());
+    assert_eq!(earlier.map(|mark| heeding.is_sure(mark)), [false; 3]);
+    assert!(heeding.is_sure(Some(since)) && heeding.is_sure(Some(catalog.mark())));
+    let other = ask("MATCH (a:person) RETURN a.name");
+    assert!(!other.heeds());
+    assert_eq!(earlier.map(|mark| other.is_sure(mark)), [true; 3]);
+}
+
 /// `catalog` with the sequence that `sql` makes.
 fn counting(catalog: &Catalog, sql: &str) -> Catalog {
     match defined(catalog, sql) {
@@ -605,6 +624,49 @@ fn counting(catalog: &Catalog, sql: &str) -> Catalog {
             catalog.count(&name, &separate).unwrap()
         }
         (change, _) => panic!("{sql}: {change:?}"),
+    }
+}
+
+#[test]
+fn a_query_is_told_the_sequences_that_it_reads_and_what_they_number() {
+    let (mut catalog, people) = done(&Catalog::default(), PERSON);
+    for sql in [
+        "CREATE SEQUENCE alone",
+        "CREATE SEQUENCE of_age OWNED BY person.age",
+    ] {
+        catalog = counting(&catalog, sql);
+    }
+    let (catalog, counted) = done(&catalog, "CREATE TABLE counted (id SERIAL)");
+    let sequence = |of: &str| catalog.sequence_by(&[of]).unwrap().unwrap();
+    for (of, separate, tables) in [
+        ("alone", vec!["alone"], [false, false]),
+        ("of_age", vec!["of_age"], [true, false]),
+        ("counted_id_seq", vec![], [false, true]),
+    ] {
+        let read = [sequence(of)].into();
+        let told = catalog.only_tables(&BTreeSet::new(), &read, Default::default());
+        let names: Vec<_> = told.separate().map(|(name, _)| name.to_string()).collect();
+        assert_eq!(names, separate, "{of}");
+        let is_there = |rows| told.table(rows).is_some();
+        assert_eq!([people, counted].map(is_there), tables, "{of}");
+        assert_eq!(told.sequence_by(&[of]), catalog.sequence_by(&[of]), "{of}");
+    }
+}
+
+/// The names that `parsed` hands on for a query by `catalog`.
+fn handed(parsed: &Parsed, catalog: &Catalog) -> Catalog {
+    let prepared = parsed.prepared(catalog, &BTreeMap::new()).unwrap();
+    prepared.names.catalog.clone()
+}
+
+#[test]
+fn a_query_in_gql_hands_on_the_sequence_that_it_reads() {
+    let (person, _) = done(&Catalog::default(), PERSON);
+    let catalog = counting(&person, "CREATE SEQUENCE s");
+    let last = "CALL pg_sequence_last_value(['s']) YIELD value RETURN value";
+    for (text, wanted) in [(last, 1), ("MATCH (a:person) RETURN a.name", 0)] {
+        let names = handed(&Parsed::gql(text).unwrap(), &catalog);
+        assert_eq!(names.separate().count(), wanted, "{text}");
     }
 }
 
