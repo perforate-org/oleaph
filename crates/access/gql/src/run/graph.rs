@@ -11,9 +11,9 @@ use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Beside, edge_record_key};
 use oleaph_graph::{Ask, Degree, Ends, Fans, GlobalVertexId, Neighbors, NodeLabels, Refusal, Vgp};
 
+use crate::catalog::bond::{Bond, Numbered, node_of};
 use crate::catalog::index::IndexId;
 use crate::catalog::index::entry::Stretch;
-use crate::catalog::layout::bond::{Bond, Numbered, node_of};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::as_named;
 use crate::catalog::permit::criterion::Criterion;

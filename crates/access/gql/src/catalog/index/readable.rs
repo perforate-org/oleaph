@@ -4,8 +4,8 @@ use oleaph_graph::GlobalVertexId;
 
 use super::entry::Shelf;
 use super::{Index, IndexId, Sharing, Sought};
-use crate::catalog::by::{By, Sorted};
-use crate::catalog::layout::bond::Numbered;
+use crate::catalog::bond::Numbered;
+use crate::catalog::index::by::{By, Sorted};
 use crate::catalog::mark::Mark;
 
 /// An index that is ready, as the [`Indexes`](super::Indexes) of a query say

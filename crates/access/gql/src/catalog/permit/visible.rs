@@ -24,7 +24,6 @@ use super::by_label::{ByLabel, Making, Share, Shown};
 use super::criterion::Criterion;
 use super::rule::{Rule, RuleId, Rules};
 use super::{Allowed, Right};
-use crate::catalog::by::By;
 use crate::catalog::layout::Layouts;
 use crate::catalog::numbers::{Numbers, as_named, is_given};
 
@@ -171,14 +170,14 @@ impl Visible {
     }
 
     /// What tells the vertices that are seen for `label` and show the text that
-    /// they have under `text` from the others in an index of these texts that goes
-    /// by `by`; `None` where that takes a look at the graph.
+    /// they have under `text` from the others in an index of these texts that has
+    /// what is under `kept` too; `None` where that takes a look at the graph.
     pub(crate) fn texts(
         &self,
         (label, text): (NodeLabel, PropertyId),
-        by: &By,
+        kept: &[PropertyId],
     ) -> Option<Criterion> {
-        let rule = |id| Criterion::of(self.rule(id)?, by);
+        let rule = |id| Criterion::of(self.rule(id)?, kept);
         // A program that numbers a label tells no index what carries it.
         let carries = |own: NodeLabel| {
             let is_told = is_given(own.id());

@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::Catalog;
+use crate::catalog::bond::Numbered;
 use crate::catalog::index::entry::Seen;
 use crate::catalog::index::{Building, Carriers};
-use crate::catalog::layout::bond::Numbered;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
 use crate::run::Broken;

@@ -320,7 +320,7 @@ pub(super) mod tests {
     use oleaph_data::PropertyId;
 
     use super::{Extent, extent};
-    use crate::catalog::by::{By, Sorted};
+    use crate::catalog::index::by::{By, Sorted};
     use crate::catalog::index::{Phase, Sharing};
     use crate::catalog::{Catalog, Named};
     use crate::plan::Lookup;

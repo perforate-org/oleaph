@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use oleaph_codec::DecodeError;
 
 use super::{Link, Numbers, mark, numbered};
+use crate::catalog::bond::Numbered;
 use crate::catalog::index::Sharing;
 use crate::catalog::index::entry::Place;
-use crate::catalog::layout::bond::Numbered;
 use crate::catalog::mark::Mark;
 use crate::run::facts::changed::{Changes, Revised};
 

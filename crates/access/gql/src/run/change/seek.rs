@@ -10,7 +10,7 @@ use oleaph_codec::Order;
 use oleaph_data::Record;
 use oleaph_graph::GlobalVertexId;
 
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::mark::Mark;
 use crate::catalog::table::Rows;

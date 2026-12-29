@@ -23,7 +23,7 @@ use oleaph_graph::{
 
 pub(crate) use self::rules::{Held, Judge};
 use crate::catalog::Catalog;
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::index::fence::{Fences, Made};
 use crate::catalog::index::{Carriers, Index, IndexId, Indexes};
@@ -860,7 +860,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
         if visible.always_has_nodes(label) && visible.nodes_show(label, text) {
             return Ok(Population::All);
         }
-        let told = visible.texts((label, text), by);
+        let told = visible.texts((label, text), by.beside());
         if let Some(told) = told.filter(|_| telling == Telling::Shortest) {
             return Ok(Population::Where(told));
         }

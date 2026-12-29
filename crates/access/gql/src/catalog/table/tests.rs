@@ -15,7 +15,7 @@ use super::sequence::{Sequence, Sequences};
 use super::view::{Instead, Virtual, Virtuals};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
 use crate::catalog::Catalog;
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::index::{IndexId, Phase, Sharing};
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
