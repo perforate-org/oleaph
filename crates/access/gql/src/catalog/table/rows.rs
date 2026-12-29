@@ -18,6 +18,9 @@ pub enum Rows {
     Edges(EdgeLabel),
 }
 
+/// The column that a sequence belongs to: it goes with that.
+pub(crate) type Owner = (Rows, PropertyId);
+
 impl Rows {
     /// What an index of them is of.
     #[must_use]
