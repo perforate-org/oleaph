@@ -55,6 +55,12 @@ impl Ceiling {
         None => Self(NonZeroU64::MIN),
     };
 
+    /// 128 MiB, for the graph of a BFT shard alone. The graph stays in memory
+    /// wherever the keys go, and each checkpoint copies and hashes all of its
+    /// pages while the member stands still: measured on four cores, for 65 ms with
+    /// 127 MiB of pages, and for 530 ms with 957 MiB.
+    pub const GRAPH: Self = Self::DEFAULT;
+
     /// A ceiling of `bytes`.
     #[must_use]
     pub const fn new(bytes: NonZeroU64) -> Self {
@@ -84,6 +90,15 @@ impl Ceiling {
         } else {
             Ok(None)
         }
+    }
+
+    /// Where a shard whose state is `reading` should split for its graph:
+    /// where that halves when it alone takes more than the ceiling, otherwise
+    /// `None`. Also `None` when the graph is a single partition.
+    #[must_use]
+    pub fn graph_split_point<M>(self, reading: Reading<'_, M>) -> Option<Vec<u8>> {
+        let is_above = reading.graph_footprint() > Footprint::new(self.0.get());
+        is_above.then(|| reading.graph_middle()).flatten()
     }
 }
 
@@ -140,6 +155,8 @@ mod tests {
     use oleaph_storage::Sure as _;
     use std::num::NonZeroU64;
 
+    use oleaph_graph::{Change, Vgp};
+    use oleaph_storage::group::Slot;
     use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::{BadCeiling, Ceiling};
@@ -176,6 +193,26 @@ mod tests {
         assert_eq!(Ceiling::default(), Ceiling::DEFAULT, "default");
         assert_eq!(Ceiling::DEFAULT.bytes().get(), 128 << 20, "128 MiB");
         assert_eq!(ceiling(12).to_string(), "12 B", "display");
+    }
+
+    #[test]
+    fn a_shard_splits_for_its_graph_only_when_that_alone_is_above_the_ceiling() {
+        let mut state = state(&["a", "b", "c", "d"]);
+        for (step, vgp) in (5..).zip([3, 5, 9, 11]) {
+            let vgp = Vgp::new(vgp);
+            let labels = Vec::new();
+            let added = Command::Graph(Change::AddNode { vgp, labels });
+            let _outcome = state.apply(Version::new(step), added).sure();
+        }
+        let reading = Reading::from(&state);
+        let graph = reading.graph_footprint().bytes();
+        let all = reading.footprint().sure().bytes();
+        assert!(graph < all, "the keys take some of it");
+        assert_eq!(ceiling(graph).graph_split_point(reading), None, "at it");
+        let middle = Slot::new(9).unwrap().start().to_vec();
+        let above = ceiling(graph - 1).graph_split_point(reading);
+        assert_eq!(above, Some(middle), "just above it");
+        assert_eq!(Ceiling::GRAPH.bytes().get(), 128 << 20, "128 MiB");
     }
 
     #[test]

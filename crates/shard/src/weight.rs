@@ -113,6 +113,35 @@ impl<'s, M: Medium> Weight<'s, M> {
     }
 }
 
+/// The bytes that `graph` takes, all partitions together.
+pub(crate) fn graph_footprint(graph: &Partitions) -> Footprint {
+    let bytes = graph.footprints().map(|(_, bytes)| bytes);
+    Footprint::new(bytes.fold(0, u64::saturating_add))
+}
+
+/// The key to split a shard at so that its graph, `graph`, is cut in two
+/// halves as nearly even as whole partitions allow, whatever its keys take.
+/// `None` when the graph is of one partition, which no split cuts: another
+/// split would only take keys from beside it, again and again.
+pub(crate) fn graph_middle(graph: &Partitions) -> Option<Vec<u8>> {
+    let half = graph_footprint(graph).bytes().div_ceil(2);
+    let mut before = 0_u64;
+    let mut partitions = graph.footprints().peekable();
+    let mut parted = None;
+    while let Some((_, bytes)) = partitions.next() {
+        // Nothing is past the last, so the cut stays before it.
+        let Some((next, _)) = partitions.peek() else {
+            break;
+        };
+        parted = Slot::new(next.get());
+        before = before.saturating_add(bytes);
+        if before >= half {
+            break;
+        }
+    }
+    Some(parted?.start().to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -122,6 +151,7 @@ mod tests {
     use oleaph_storage::{Command, Sure as _, Version, WriteBatch};
     use proptest::prelude::*;
 
+    use super::graph_middle;
     use crate::reading::Reading;
     use crate::state::ShardState;
 
@@ -242,6 +272,24 @@ mod tests {
         let state = state(&contents);
         let cut = Reading::from(&state).middle().sure();
         assert_eq!(cut, Some(start(4)), "past the partition");
+    }
+
+    #[test]
+    fn a_graph_halves_between_partitions_whatever_the_keys_take() {
+        let start = |number| Some(Slot::new(number).unwrap().start().to_vec());
+        let cut = |partitions: &[(u16, usize)]| {
+            let contents = Contents {
+                keys: [(b"a".to_vec(), 100_000), (b"zz".to_vec(), 100_000)].into(),
+                partitions: partitions.iter().copied().collect(),
+            };
+            graph_middle(state(&contents).graph())
+        };
+        assert_eq!(cut(&[(3, 10), (5, 10), (9, 10), (11, 10)]), start(9));
+        assert_eq!(cut(&[(3, 10), (5, 10), (9, 10)]), start(9), "past half");
+        assert_eq!(cut(&[(3, 10), (9, 800)]), start(9), "before the last");
+        assert_eq!(cut(&[(3, 800), (9, 10)]), start(9), "past the first");
+        assert_eq!(cut(&[(3, 800)]), None, "one partition stays whole");
+        assert_eq!(cut(&[]), None, "no graph");
     }
 
     #[test]
