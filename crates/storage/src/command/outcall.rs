@@ -25,6 +25,7 @@ pub(crate) mod daemon;
 pub(crate) mod inbound;
 pub(crate) mod journal;
 pub(crate) mod keeping;
+pub(crate) mod log;
 pub(crate) mod message;
 pub(crate) mod signed;
 

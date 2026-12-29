@@ -149,6 +149,7 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `GRANT` and `REVOKE` to read | yes | `GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person TO PUBLIC` |
 | `GRANT` and `REVOKE` to write | yes | `GRANT CREATE ON GRAPH CURRENT_GRAPH NODES Person {name} TO PUBLIC` `GRANT UPDATE ON GRAPH CURRENT_GRAPH NODES Person {age} TO PUBLIC` `GRANT DELETE ON GRAPH CURRENT_GRAPH EDGES KNOWS TO PUBLIC` |
 | `GRANT` with a condition | yes | `GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Person FOR (p:Person) WHERE p.name = MSG_CALLER() TO PUBLIC` |
+| `EXPLAIN ACCESS`, which tells what someone sees and why (not in the standard) | yes | `EXPLAIN ACCESS FOR PUBLIC MATCH (n:Person) RETURN n` `EXPLAIN ACCESS FOR PUBLIC` |
 | `CREATE GRAPH` and `CREATE GRAPH TYPE` | no | `CREATE GRAPH g ANY` `CREATE GRAPH TYPE t { NODE Person }` |
 | `CREATE SCHEMA` | no | `CREATE SCHEMA /a` |
 | `SESSION SET` | no | `SESSION SET TIME ZONE 'UTC'` |
