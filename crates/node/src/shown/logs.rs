@@ -1,4 +1,8 @@
-//! What the apps that ran on the node logged, kept on its disk.
+//! What the apps that ran on the node logged, kept on its disk, and told to
+//! those who may see it.
+
+mod answering;
+mod tidying;
 
 use std::io;
 use std::path::Path;
@@ -7,6 +11,8 @@ use std::sync::Arc;
 use oleaph_logs::{Limits, Logs};
 use oleaph_storage::Scribe;
 
+pub use self::answering::Answering;
+pub use self::tidying::tidy;
 use crate::chores::balance::fare::size_of_disk;
 
 /// Where the logs of apps lie, within the directory of a node.

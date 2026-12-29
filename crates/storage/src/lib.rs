@@ -56,8 +56,7 @@ pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter};
 pub use command::call::{
     Awaited, Body, Call, Callee, Calling, Face, Interpret, Kept, Language, Readiness, Target,
-    Unadmitted, Uncatalogued, Unregistered, admit, catalog, face, interpret_with, prepare,
-    readiness, register,
+    Uncatalogued, Unregistered, admit, catalog, face, interpret_with, prepare, readiness, register,
 };
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
@@ -65,7 +64,8 @@ pub use command::install::{
     BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes,
     BadWriters, Bodies, Config, Curb, Debut, Destination, Destinations, Edition, Editions, Exceeds,
     Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed,
-    ReadFuel, Revision, Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
+    ReadFuel, Revision, Searchable, Shown, Sizes, Start, Unadmitted, Unmade, Unpacked, Writers,
+    is_label,
 };
 pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};

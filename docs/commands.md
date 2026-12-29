@@ -12,6 +12,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph client` | runs reads and writes as one transaction ([Clients](cluster.md#clients)) |
 | `oleaph apps` | installs and changes [apps](apps.md#install-an-app) from another machine |
 | `oleaph deploy` | puts [an app and its files](apps.md#deploy-a-site) in place |
+| `oleaph logs <app>` | shows [what the calls of an app logged](apps.md#read-its-logs), on every node |
 | `oleaph link <app>` | has [the CI jobs of a repository](apps.md#link-a-repository) deploy an app from then on |
 | `oleaph follow <app>` | builds an app and puts it in place whenever [a branch](apps.md#follow-a-branch) has a new commit |
 | `oleaph radicle <app>` | puts what [a Radicle node's CI broker](apps.md#publish-from-radicle) tells of in place |
@@ -184,6 +185,7 @@ may be larger than memory, or move a range to another space:
 | --- | --- |
 | `install`, `try`, `switch`, `rollback`, `uninstall` | change the version that an app runs |
 | `apps` | lists the apps of every space, their limits and what they used |
+| `logs <name> <app> [<option>…]` | shows [what the calls of an app logged](apps.md#read-its-logs), on every node |
 | `errors <name> <app>`, `pages <name> <app>` | show [why it failed, and how its pages were answered](apps.md#watch-an-app) |
 | `config <name> <app> <file>` | gives an app's [setup](apps.md#set-an-app-up-once) what it reads, or `none` |
 | `history <name> <app>` | tells [who published which version, and when](apps.md#see-who-published-what) |

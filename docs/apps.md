@@ -70,6 +70,7 @@ currency = "JPY"
 - When it fails, the app is not installed, and nothing that it wrote is kept. `oleaph deploy` and
   `oleaph apps` say why, and so does `apps` on the console. Change the app or the config, and install
   it again.
+- What it prints is in [the logs of the app](#read-its-logs), as `setup`.
 - It has the fuel and the memory of one call. It writes the app's own data, and the graph if the app
   is granted that.
 - The config is no place for a secret: whoever may read the space's records can read it.
@@ -521,10 +522,41 @@ Astro adapter says so of files whose names hold their hash.
 
 ## Watch an app
 
+### Read its logs
+
+Every node keeps what the calls it ran printed, and how each ended: with `console.log` in JavaScript,
+with `println!` and `eprintln!` in Rust. `oleaph logs` asks all of them, as a controller of the space:
+
+```sh
+oleaph logs shop --dir ./me --peer 1=10.0.0.1:7000,<key> --space default --since 1h
+```
+
+```text
+2026-12-28T08:03:13.120Z http /pay 500 request 019b6417-40a0-7c3e-9f05-5b1f0c6f2a11 shard 1 version 5f0c2ad1b9e4 12ms on n2
+    info   paying order 71
+    error  card declined
+```
+
+- `--follow` goes on with what comes. `--level warn`, `--text declined` and `--where user=5`, for
+  lines in JSON, pick calls. `--last` shows more than the last 100.
+- An answer over HTTP tells the number of its request in the header `oleaph-request`, unless it is
+  a page kept from an earlier request. `--request <number>` shows what was logged for it.
+- A write shows on the node that ran it, and in a `bft` space on every member: `on n1,n2,n3,n4`.
+- The operator reads the same at the console of a node, with `logs default shop` and the same
+  options but `--follow`.
+- A node keeps the logs of an app for 7 days, up to 1 GiB, and gives all logs a tenth of its disk at
+  most. They are not replicated: a node that is gone takes its logs with it.
+- A call that printed nothing and succeeded within a second leaves nothing. The query of a URL is
+  never kept, as people put secrets there. What an app prints is kept as it is.
+- A call keeps its first and last 128 lines, and a line its first 16 KiB. An app that prints more
+  than 1 MiB a second loses calls, and `oleaph logs` says how many.
+
+### See what fails
+
 Ask the console of a node why an app's HTTP handler failed there, and how its pages are answered:
 
 ```text
-errors default shop    # what each failure printed and why it happened, how often, and the path
+errors default shop    # what each failure printed and why it happened, how often, the path, and the request
 pages default shop     # how many requests a kept page answered, and how long the drawing takes
 ```
 

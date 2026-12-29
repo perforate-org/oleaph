@@ -12,11 +12,9 @@ use std::time::Instant;
 
 use oleaph_logs::{Entry, Lines, Logs, Moment, Outcome, Owner, RequestId, Trigger, Work};
 
-use super::Response;
 use crate::across::Deadline;
 use crate::command::body::Digest;
 use crate::command::install::AppName;
-use crate::outcome::Interpreted;
 use crate::span::SpaceId;
 
 /// Who keeps what the apps of a node log.
@@ -117,26 +115,6 @@ impl Logging {
         // Its number may take a hash of the whole call.
         Logged((!entry.is_quiet()).then(|| Box::new(entry.of(request()))))
     }
-}
-
-/// What a call of an HTTP handler that `visited` came to.
-pub(crate) fn answered(visited: &Result<Response, Vec<u8>>) -> Outcome {
-    match visited {
-        Ok(response) => Outcome::Answered(response.status()),
-        Err(reason) => failed(reason),
-    }
-}
-
-/// What a call of a procedure that replied `reply` came to.
-pub(crate) fn done(reply: &Interpreted) -> Outcome {
-    match reply {
-        Interpreted::Replied(_) => Outcome::Done,
-        Interpreted::Failed(reason) => failed(reason),
-    }
-}
-
-fn failed(reason: &[u8]) -> Outcome {
-    Outcome::Failed(String::from_utf8_lossy(reason).into_owned())
 }
 
 #[cfg(test)]

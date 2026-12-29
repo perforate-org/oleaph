@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_codec::{Order, Reader};
 use oleaph_graph::{Change, Found, GraphRead, Vgp};
+use oleaph_logs::RequestId;
 use proptest::prelude::*;
 
 use super::{
@@ -373,6 +374,33 @@ fn a_call_reaches_and_fits_the_keys_of_its_names() {
         "b and the body lie outside"
     );
     assert_eq!(Call::new(digest(1), Vec::new(), Vec::new()).reach(), None);
+}
+
+#[test]
+fn a_call_carries_the_number_of_its_request() {
+    let shop = || {
+        Call::app(
+            "shop".parse().unwrap(),
+            "buy".into(),
+            Vec::new(),
+            Vec::new(),
+        )
+    };
+    let number = RequestId::hashed([3; 16]);
+    let numbered = shop().numbered(number);
+    assert_eq!(numbered.request(), Some(number));
+    let now = Deadline::from_millis(5);
+    assert_eq!(numbered.number(now), number);
+    let mut out = Vec::new();
+    numbered.encode(&mut out).unwrap();
+    assert_eq!(Call::decode(&mut Reader::new(&out)).unwrap(), numbered);
+
+    assert_eq!(shop().request(), None);
+    let made = shop().number(now);
+    assert_eq!(made, shop().number(now), "every replica makes the same");
+    assert_ne!(made, shop().number(Deadline::from_millis(6)));
+    let by_digest = call(&["a"], None);
+    assert_eq!(by_digest.clone().numbered(number), by_digest);
 }
 
 fn bytes() -> impl Strategy<Value = Vec<u8>> {
@@ -866,25 +894,6 @@ fn a_body_of_up_to_its_spaces_size_is_admitted() {
     let small: Sizes = "body 4 code 4 functions 4 globals 4".parse().unwrap();
     assert_eq!(admit(Language::Wasm, &[0; 4], &small), Ok(()));
     assert!(admit(Language::Wasm, &[0; 5], &small).is_err());
-}
-
-#[test]
-fn why_a_body_is_unadmitted_round_trips() {
-    let small: Sizes = "body 1 code 1 functions 1 globals 1".parse().unwrap();
-    let exceeds = small
-        .admit(crate::command::install::Measure::Code(2))
-        .unwrap_err();
-    for unadmitted in [
-        Unadmitted::Exceeds(exceeds),
-        Unadmitted::Uninterpreted,
-        Unadmitted::Unfit("the body is not Wasm".to_owned()),
-    ] {
-        let mut out = Vec::new();
-        unadmitted.encode(&mut out).unwrap();
-        assert_eq!(Unadmitted::decode(&mut Reader::new(&out)), Ok(unadmitted));
-    }
-    assert!(Unadmitted::decode(&mut Reader::new(&[3])).is_err());
-    assert!(Unadmitted::decode(&mut Reader::new(&[2, 1, 0, 0, 0, 0xFF])).is_err());
 }
 
 /// What a call runs with says what it may do in the graph: not the same as

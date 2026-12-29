@@ -1456,6 +1456,15 @@ impl<'client, A: Ask> Outside<'client, A> {
         told(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
     }
 
+    /// Who controls the space called `name`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn controllers(&self, name: SpaceName) -> Result<Controlling> {
+        Ok(self.found(&Call::Controllers(name)).await?.1)
+    }
+
     /// What `question` finds of who controls a space, and the leader
     /// that answered it: found from each node it knows, until one leads to
     /// it.
