@@ -3,8 +3,13 @@ name: mutants
 # Every mutant runs the whole workspace's tests, so a run of all of them
 # takes hours: on every push to main, runs queued behind each other and
 # most were cancelled by the next merge before they started. Pull requests
-# test the mutants in their diff; all of them run once a night, and on
-# demand.
+# test the mutants in their diff; a seventh of all of them runs every night,
+# and all of them on demand.
+#
+# All of them take 40 runners five hours each (December 2026), of the 60 that
+# run at once: every night, eight at a time, they were not done by the next.
+# Nor would those of the crates that changed since be fewer: on days of 40
+# to 70 merges they are 84 to 96 of a hundred.
 on:
   # Pull requests run this from ci.yml, when their change concerns it, so
   # that ci.yml's `all checks` waits for it before the merge queue.
@@ -25,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: Of the forty shards of all mutants, those to test, as a JSON list (all of them if empty)
+        description: Of the 56 shards of all mutants, those to test, as a JSON list (all of them if empty)
         type: string
 
 concurrency:
@@ -42,25 +47,28 @@ env:
 
 jobs:
   mutants:
-    name: mutation testing (${{ matrix.shard }}/${{ inputs.shards && strategy.job-total || 40 }})
+    name: mutation testing (${{ matrix.shard }}/${{ github.event_name == 'workflow_dispatch' && 56 || strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 355
     # Pull requests take as many as their mutants call for, ten at most
     # (ci.yml's `changes`), which leaves room for the other jobs inside those
-    # that run at once; the nightly run takes forty, eight at a time.
+    # that run at once; a night takes eight of the week's 56.
     strategy:
       fail-fast: false
-      # The nightly run, often started hours late by GitHub, ran in the day
-      # and held all twenty runners for most of an hour: eight at a time
-      # leave the rest to pull requests.
+      # All mutants at once would hold every runner for hours: eight at a
+      # time leave the rest to pull requests.
       max-parallel: ${{ github.event_name == 'pull_request' && 10 || 8 }}
       matrix:
-        shard: ${{ fromJSON(inputs.shards || inputs.only || '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39]') }}
+        shard: ${{ fromJSON(inputs.shards || inputs.only || (github.event_name == 'schedule' && '[0,1,2,3,4,5,6,7]') || '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55]') }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: This week's commit (nightly)
+        id: week
+        if: github.event_name == 'schedule'
+        run: .github/mutants-week.sh
       - name: Install the pinned toolchain
         run: rustup toolchain install
       # cargo-mutants builds in copies of the tree without `target/`, so a
@@ -86,10 +94,16 @@ jobs:
         run: |
           git diff "origin/${{ github.base_ref }}..." > pr.diff
           .github/mutants.sh ${{ matrix.shard }}/${{ strategy.job-total }} --in-diff pr.diff
-      - name: All mutants
-        if: github.event_name != 'pull_request'
+      - name: The night's part of all mutants
+        if: github.event_name == 'schedule'
         timeout-minutes: 340
-        run: .github/mutants.sh ${{ matrix.shard }}/40
+        env:
+          NIGHT: ${{ steps.week.outputs.night }}
+        run: .github/mutants.sh "$((NIGHT * 8 + ${{ matrix.shard }}))/56"
+      - name: All mutants
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 340
+        run: .github/mutants.sh ${{ matrix.shard }}/56
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -115,6 +129,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: This week's commit (nightly)
+        if: github.event_name == 'schedule'
+        run: .github/mutants-week.sh
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: kunobi-ninja/kache-action@v1

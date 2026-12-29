@@ -20,7 +20,7 @@ type Made<P> = (Catalog, Arc<P>);
 
 /// Plans of one text, the last one first.
 #[derive(Debug)]
-pub(super) struct Plans<P>(RwLock<Arc<[Made<P>]>>);
+pub(in crate::parsed) struct Plans<P>(RwLock<Vec<Made<P>>>);
 
 impl<P> Default for Plans<P> {
     fn default() -> Self {
@@ -30,21 +30,41 @@ impl<P> Default for Plans<P> {
 
 impl<P> Plans<P> {
     /// The plan by `catalog`, which `make` makes if there is none yet.
-    pub(super) fn by<E>(
+    pub(in crate::parsed) fn by<E>(
         &self,
         catalog: &Catalog,
         make: impl FnOnce() -> Result<P, E>,
     ) -> Result<Arc<P>, E> {
-        let known = Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner));
-        if let Some((_, plan)) = known.iter().find(|(of, _)| of == catalog) {
-            return Ok(Arc::clone(plan));
+        if let Some(plan) = self.find(catalog, |_| true) {
+            return Ok(plan);
         }
         let plan = Arc::new(make()?);
-        let first = (catalog.clone(), Arc::clone(&plan));
-        // One that somebody else made by now is made again when it is asked for.
-        let all = iter::once(first).chain(known.iter().cloned()).take(MOST);
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = all.collect();
+        self.keep(catalog, &plan);
         Ok(plan)
+    }
+
+    /// The last plan by `catalog` that `fits`, if there is one.
+    pub(in crate::parsed) fn find(
+        &self,
+        catalog: &Catalog,
+        fits: impl Fn(&P) -> bool,
+    ) -> Option<Arc<P>> {
+        let fits = |(of, plan): &&Made<P>| of == catalog && fits(plan);
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(fits)
+            .map(|(_, plan)| Arc::clone(plan))
+    }
+
+    /// Keeps `plan`, which is by `catalog`.
+    pub(in crate::parsed) fn keep(&self, catalog: &Catalog, plan: &Arc<P>) {
+        let first = (catalog.clone(), Arc::clone(plan));
+        let mut kept = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        // One that somebody else made by now is there twice, until it is forgotten.
+        let all = iter::once(first).chain(kept.iter().cloned()).take(MOST);
+        *kept = all.collect();
     }
 }
 

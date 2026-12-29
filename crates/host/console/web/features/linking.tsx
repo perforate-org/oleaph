@@ -1,43 +1,15 @@
 // Linking a repository to an app, so that its CI jobs put the app's versions.
-import { computed, signal, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 
-import { FileCard, PageHeader, Panel, Status, Step } from "@/components/console/parts";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Ask, Chip, FileCard, PageHeader, Panel, Refusal, Small, Status, Step } from "@/components/console/parts";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { Linked, Wish } from "./api";
+import type { Linked, Picked, Wish } from "./api";
+import { calledOf, named, offered, visibilityOf } from "./repositories";
 import type { Space } from "./spaces";
-import { link, turnTo } from "./state";
+import { asked as wanted, github, link, pick, turnTo } from "./state";
 import { type Asked, BLANK, wished } from "./wish";
-
-interface AskProps {
-  readonly label: string;
-  readonly value: string;
-  readonly onChange: (value: string) => void;
-  /** What it is unless told, or how it looks. */
-  readonly hint: string;
-  readonly secret?: true;
-}
-
-/** Asks for a line of text. */
-function Ask(props: AskProps) {
-  return (
-    <Field class="min-w-0 flex-1 basis-0 max-md:basis-auto">
-      <FieldLabel>{props.label}</FieldLabel>
-      <Input
-        value={props.value}
-        onValueChange={props.onChange}
-        placeholder={props.hint}
-        masked={props.secret}
-        autoComplete="off"
-        autoCapitalize="none"
-        autoCorrect={false}
-      />
-    </Field>
-  );
-}
 
 const ROW = "flex-row gap-4 max-md:flex-col";
 
@@ -67,11 +39,57 @@ function Left(props: { app: string; linked: Linked }) {
   );
 }
 
+/** Those of the node's GitHub App that may be meant by what was typed. */
+function Offers(props: { all: readonly Picked[]; typed: string; onChoose: (url: string) => void }) {
+  const offers = computed(() => offered(props.all, props.typed));
+  return (
+    <If when={offers().some.length > 0}>
+      <View role="group" accessibilityLabel="Repositories" class="rounded-lg border border-border p-1">
+        <Each of={offers().some} key={({ url }) => url}>
+          {(one) => (
+            <View
+              role="button"
+              accessibilityLabel={calledOf(one())}
+              onPress={() => props.onChoose(one().url)}
+              class="min-h-9 flex-row items-center gap-2 rounded-md px-2 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring max-md:min-h-11"
+            >
+              <Text class="min-w-0 truncate text-[14px] leading-[20px] text-foreground">{calledOf(one())}</Text>
+              <Chip>{visibilityOf(one())}</Chip>
+            </View>
+          )}
+        </Each>
+        <If when={offers().more > 0}>
+          <Small class="px-2 py-1.5">{`${offers().more} more`}</Small>
+        </If>
+      </View>
+    </If>
+  );
+}
+
+/** Where the offers come from, or how to have some. */
+function Source() {
+  const app = () => {
+    const now = github();
+    return now?.state === "told" && now.app !== null;
+  };
+  return (
+    <Button variant="outline" size="sm" onPress={() => (app() ? pick() : turnTo("github"))}>
+      {app() ? "Choose at GitHub" : "Connect GitHub"}
+    </Button>
+  );
+}
+
 export function LinkPage(props: { space: Space; app: string | null }) {
-  const asked = signal<Asked>({ ...BLANK, app: props.app ?? "" });
+  const asked = signal<Asked>({ ...BLANK, app: props.app ?? "", repository: wanted() });
+  const all = () => {
+    const now = github();
+    return now?.state === "told" ? now.repositories : [];
+  };
+  /** Whether the node reads the repository by its GitHub App, and needs no token. */
+  const isRead = () => named(all(), asked().repository) !== null;
   const refused = signal<string | null>(null);
   const linked = signal<{ readonly app: string; readonly linked: Linked } | null>(null);
-  const wish = computed<Wish | null>(() => wished(props.space, asked()));
+  const wish = computed<Wish | null>(() => wished(props.space, isRead() ? { ...asked(), token: "" } : asked()));
   const change = (more: Partial<Asked>) => asked.set({ ...asked(), ...more });
   const submit = async () => {
     const now = wish();
@@ -93,7 +111,7 @@ export function LinkPage(props: { space: Space; app: string | null }) {
         else={
           <>
             <PageHeader title="Link repository" />
-            <Panel title="Repository">
+            <Panel title="Repository" action={<Source />}>
               <View class="gap-4">
                 <Ask
                   label="URL"
@@ -101,15 +119,18 @@ export function LinkPage(props: { space: Space; app: string | null }) {
                   onChange={(repository) => change({ repository })}
                   hint="https://github.com/me/shop"
                 />
+                <Offers all={all()} typed={asked().repository} onChoose={(repository) => change({ repository })} />
                 <View class={ROW}>
                   <Ask label="Branch" value={asked().branch} onChange={(branch) => change({ branch })} hint="Default branch" />
-                  <Ask
-                    label="Access token"
-                    value={asked().token}
-                    onChange={(token) => change({ token })}
-                    hint="Private repositories only"
-                    secret
-                  />
+                  <If when={!isRead()}>
+                    <Ask
+                      label="Access token"
+                      value={asked().token}
+                      onChange={(token) => change({ token })}
+                      hint="Private repositories only"
+                      secret
+                    />
+                  </If>
                 </View>
                 <Ask
                   label="Build command"
@@ -146,12 +167,7 @@ export function LinkPage(props: { space: Space; app: string | null }) {
               </View>
             </Panel>
             <If when={refused()}>
-              {(why) => (
-                <Alert variant="destructive" class="w-full rounded-lg">
-                  <AlertTitle>Not linked</AlertTitle>
-                  <AlertDescription>{why()}</AlertDescription>
-                </Alert>
-              )}
+              {(why) => <Refusal title="Not linked" why={why()} />}
             </If>
             <View class="flex-row">
               <Button disabled={wish() === null} onPress={submit}>
