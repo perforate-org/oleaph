@@ -105,7 +105,7 @@ impl Chunks {
         let began = Instant::now();
         let mut every = tokio::time::interval(LOOK_EVERY);
         loop {
-            let _at = every.tick().await;
+            let look = every.tick().await.saturating_duration_since(began);
             // A look that learned nothing new goes by what it knew.
             let _learned = client.learn().await;
             let Ok(kept) = self.depot.spaces() else {
@@ -114,10 +114,10 @@ impl Chunks {
             let stakes = Direct::new(client).stakes(me, client.shards(), kept);
             doubts.retain(|space, _| stakes.contains_key(space));
             self.tally().keep(|space| stakes.contains_key(space));
-            for space in rounds.due(stakes, began.elapsed()) {
+            for space in rounds.due(stakes, look) {
                 let doubts = doubts.entry(space).or_default();
                 let mended = self.round(me, client, (space, doubts)).await;
-                rounds.ended(space, mended.as_ref(), began.elapsed());
+                rounds.ended(space, mended.as_ref(), look);
             }
         }
     }
@@ -235,8 +235,10 @@ impl Rounds {
         due
     }
 
-    /// Notes that a round of `space` ended at `now`, and what it came
-    /// to, if it read the catalog.
+    /// Notes that the round of `space` that was due at `now` ended, and what
+    /// it came to, if it read the catalog. The wait for the next starts at
+    /// `now` too: looks are as far apart as the shortest wait, which would
+    /// else be over just after one, and last until the look after it.
     fn ended(&mut self, space: SpaceId, mended: Option<&Mended>, now: Duration) {
         let Some(round) = self.0.get_mut(&space) else {
             return;

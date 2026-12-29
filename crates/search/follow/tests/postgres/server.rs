@@ -141,7 +141,8 @@ impl Server {
         }
     }
 
-    fn command<A: AsRef<OsStr>>(
+    /// The program `program` of the server, with `args`, as who runs the server.
+    pub(crate) fn command<A: AsRef<OsStr>>(
         &self,
         program: &str,
         args: impl IntoIterator<Item = A>,
