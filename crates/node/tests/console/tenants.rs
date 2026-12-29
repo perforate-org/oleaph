@@ -239,13 +239,13 @@ fn a_guest_reads_and_writes_what_is_its_own_alone() {
         assert!(lodge(who, "balance", name).0, "{name} is its own");
     }
     let unallowed = "refused: the shard does not let the sender do this";
-    let (done, shown) = ask(&bob, "shop", &["get", "a"]);
-    let failed = shown.strip_prefix("oleaph: ").unwrap();
-    assert!(!done && failed.starts_with(unallowed), "{shown}");
-    let (_, shown) = ask(&bob, "shop", &["put", "a", "b"]);
-    assert!(shown.starts_with(unallowed), "{shown}");
-    let (_, shown) = ask(&ann, "shop", &["get", "a"]);
-    assert!(shown.starts_with("a = shop"), "as it was: {shown}");
+    let (done, read) = ask(&bob, "shop", &["get", "a"]);
+    let failed = read.strip_prefix("oleaph: ").unwrap();
+    assert!(!done && failed.starts_with(unallowed), "{read}");
+    let (_, written) = ask(&bob, "shop", &["put", "a", "b"]);
+    assert!(written.starts_with(unallowed), "{written}");
+    let (_, left) = ask(&ann, "shop", &["get", "a"]);
+    assert!(left.starts_with("a = shop"), "as it was: {left}");
     let taken = (false, "oleaph: the name is taken".to_owned());
     assert_eq!(lodge(&bob, "balance", "shop"), taken);
     // What the node's operator does not share is nobody's.
