@@ -2,11 +2,12 @@ use futures_util::FutureExt as _;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::Transaction as _;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Config, Install, KvState, Manifest, Start};
+use oleaph_storage::{AppName, Config, Install, KvState, Manifest, Start, Sure as _};
 use proptest::prelude::*;
 
 use super::{Came, MOST_TOLD, Progress, Started, progress, settle};
 use crate::alone::Alone;
+use crate::apps::bodies::disuse::is_any_left;
 use crate::apps::history::{Act, Author};
 use crate::apps::tests::{Applying, recording, shop};
 use crate::apps::{Apps, record_version};
@@ -62,6 +63,24 @@ fn an_app_runs_once_its_shard_says_that_it_is_set_up() {
     assert!(!hears(&mut kv, 1, Came::Failed("late".into())));
     recording(&mut kv, GAMES, &version(b"two"));
     assert_eq!(start(&kv), Some(Start::Running), "the next needs none");
+}
+
+#[test]
+fn what_came_of_an_install_is_a_change_of_the_versions() {
+    let mut kv = KvState::default();
+    let changes = |state: &KvState| read(state).revision(GAMES).get();
+    recording(&mut kv, GAMES, &version(b"one"));
+    assert_eq!(changes(&kv), 1);
+    assert!(hears(&mut kv, 1, Came::Failed("no currency".into())));
+    assert_eq!(changes(&kv), 2, "the app is gone");
+    assert!(is_any_left(&kv).sure(), "and its body is to go");
+    recording(&mut kv, GAMES, &version(b"one"));
+    assert!(!is_any_left(&kv).sure(), "it is needed again");
+    assert!(hears(&mut kv, 2, Came::Up));
+    assert_eq!(changes(&kv), 4, "it takes calls");
+    assert!(!is_any_left(&kv).sure());
+    assert!(!hears(&mut kv, 2, Came::Up));
+    assert_eq!(changes(&kv), 4, "no news");
 }
 
 #[test]

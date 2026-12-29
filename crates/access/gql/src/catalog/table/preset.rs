@@ -2,13 +2,15 @@
 
 use std::time::Duration;
 
+use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql::value::uuid::Uuid;
 use leaph_sql::Missteps;
 use leaph_sql::schema::Steps;
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::choice;
+use super::condition::text;
 use super::sequence::{Sequence, decode_steps, encode_steps};
 use super::source::Source;
 use crate::catalog::mark::Mark;
@@ -19,8 +21,8 @@ const DRAWN: &str = "oleaph 2026-12 uuids of new rows";
 /// What a column has where a row says nothing of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Preset {
-    /// What this comes to when the row is written.
-    Source(Source<Expr>),
+    /// What this comes to when the row is written, and how SQL says that.
+    Source(Source<Expr>, String),
     /// The next number of the column's own [`Sequence`].
     Number {
         /// Whether a row may say another.
@@ -42,8 +44,8 @@ pub(crate) enum Preset {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[expect(clippy::exhaustive_enums, reason = "whoever tells has to tell of all")]
 pub enum Filling<'c> {
-    /// What this comes to when the row is written.
-    Written(&'c Expr),
+    /// What this comes to when the row is written, and how SQL says that.
+    Written(&'c Expr, &'c str),
     /// The next number of the column's own.
     Number(Giving),
     /// The next number of this, which is there by itself.
@@ -135,7 +137,7 @@ impl Preset {
                 steps: steps.retyped(before, now)?,
                 since,
             }),
-            Self::Next(_) | Self::Source(_) | Self::Uuid(_) => Ok(self),
+            Self::Next(_) | Self::Source(..) | Self::Uuid(_) => Ok(self),
         }
     }
 
@@ -148,14 +150,14 @@ impl Preset {
                 steps,
                 since,
             },
-            Self::Next(_) | Self::Source(_) | Self::Uuid(_) => self,
+            Self::Next(_) | Self::Source(..) | Self::Uuid(_) => self,
         }
     }
 
     /// It as it is told.
     pub(super) fn filling(&self) -> Filling<'_> {
         match self {
-            Self::Source(source) => Filling::Written(source),
+            Self::Source(source, written) => Filling::Written(source, written),
             Self::Number { giving, .. } => Filling::Number(*giving),
             Self::Next(sequence) => Filling::Next(*sequence),
             Self::Uuid(uuids) => Filling::Uuid(*uuids),
@@ -175,17 +177,18 @@ impl Preset {
                 steps,
                 since: mark,
             },
-            Self::Number { .. } | Self::Next(_) | Self::Source(_) | Self::Uuid(_) => self,
+            Self::Number { .. } | Self::Next(_) | Self::Source(..) | Self::Uuid(_) => self,
         }
     }
 
-    /// Appends `kind u8 | (expression | giving u8 since u64 steps | uuids u8 |
+    /// Appends `kind u8 | (expression written | giving u8 since u64 steps | uuids u8 |
     /// sequence)`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         match self {
-            Self::Source(source) => {
+            Self::Source(source, written) => {
                 out.push(0);
                 source.encode(out)?;
+                put_bytes(out, written.as_bytes())?;
             }
             Self::Number {
                 giving,
@@ -219,7 +222,10 @@ impl Preset {
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
-            0 => Source::decode(reader).map(Self::Source),
+            0 => Ok(Self::Source(
+                Source::decode(reader)?,
+                text(reader)?.to_owned(),
+            )),
             1 => Ok(Self::Number {
                 giving: choice(reader, [Giving::Free, Giving::Refused, Giving::Identity])?,
                 since: Mark::read(reader)?,
@@ -252,5 +258,55 @@ mod tests {
         assert!(before.is_sorted(), "as the rows are");
         let after = Uuids::Timely.drawn(&[1; 32], Duration::from_millis(6), 1);
         assert!(before[99] < after[0], "later ones");
+    }
+}
+
+/// When a column is added, and by whom: what the rows that there are get by
+/// default is as if they were written then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Occasion {
+    now: Duration,
+    by: Option<String>,
+}
+
+impl Occasion {
+    /// It is `now`, since the Unix epoch, and `by` names who adds it, if that is
+    /// known.
+    #[must_use]
+    pub fn new(now: Duration, by: Option<&Value>) -> Self {
+        let by = match by {
+            Some(Value::Text(name)) => Some(name.clone()),
+            _ => None,
+        };
+        Self { now, by }
+    }
+
+    /// The time since the Unix epoch.
+    pub(crate) const fn now(&self) -> Duration {
+        self.now
+    }
+
+    /// The name of who adds it.
+    pub(crate) fn by(&self) -> Option<&str> {
+        self.by.as_deref()
+    }
+
+    /// Appends `seconds u64, nanoseconds u32, bytes(by)`; nobody is called
+    /// nothing.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        out.extend_from_slice(&self.now.as_secs().to_le_bytes());
+        out.extend_from_slice(&self.now.subsec_nanos().to_le_bytes());
+        put_bytes(out, self.by().unwrap_or_default().as_bytes())
+    }
+
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let seconds = Duration::from_secs(reader.read()?);
+        let nanos = Duration::from_nanos(reader.read::<u32>()?.into());
+        let by = text(reader)?;
+        Ok(Self {
+            now: seconds.saturating_add(nanos),
+            by: (!by.is_empty()).then(|| by.to_owned()),
+        })
     }
 }

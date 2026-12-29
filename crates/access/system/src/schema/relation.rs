@@ -2,12 +2,13 @@
 
 use oleaph_gql::Value;
 
+use super::Method;
 use super::column::Column;
 use super::index::Index;
 use super::sequence::Sequence;
 use super::view::View;
-use super::{Home, Method};
 use crate::cell::{Cell as _, NO, YES};
+use crate::home::Home;
 use crate::object::Oid;
 
 /// A table, or something of the kind.

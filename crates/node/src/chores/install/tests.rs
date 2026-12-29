@@ -5,7 +5,8 @@ use oleaph_meta::{Came, Leaving, Started};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Abort, Allowance, AppName, Bodies, Config, Debut, Destinations, Digest, Edition, Editions,
-    Fuel, Heap, Install, Outcome, ReadFuel, Searchable, Start, Version, Writers,
+    Fuel, Heap, Install, Lineup, Listed, Outcome, ReadFuel, Revision, Searchable, Start, Version,
+    Writers,
 };
 
 use super::{
@@ -29,6 +30,26 @@ fn with(apps: &[(&str, &[u8])]) -> Shape {
         apps: these(apps),
         ..Shape::default()
     }
+}
+
+/// `shape` as it was after `changes` changes of its apps.
+fn at(changes: u64, shape: Shape) -> Shape {
+    Shape {
+        revision: Revision::new(changes),
+        ..shape
+    }
+}
+
+/// The lineup after `changes` changes: the apps that run the version of a
+/// body, and those left alone.
+fn lineup(changes: u64, apps: &[(&str, Option<&[u8]>)]) -> Install {
+    let listed = |body: Option<&[u8]>| {
+        body.map_or(Listed::Awaited, |body| {
+            Listed::Recorded(Editions::new(Digest::component(body)))
+        })
+    };
+    let apps = apps.iter().map(|&(name, body)| (app(name), listed(body)));
+    Install::Versions(Lineup::new(Revision::new(changes), apps.collect()))
 }
 
 /// Whether `digest` is of a version these tests record, but not `lost`.
@@ -55,21 +76,52 @@ fn a_stand_in_that_is_no_more_goes_with_what_it_kept() {
             (app("shop-pr-2"), Leaving::Erased),
             (app("shop-pr-3"), Leaving::Removed),
         ]),
-        ..with(&[("shop", b"shop 1")])
+        ..at(4, with(&[("shop", b"shop 1")]))
     };
-    let installed = with(&[
+    let installed = |changes, others: &[(&str, &[u8])]| at(changes, with(others));
+    let there: [(&str, &[u8]); 4] = [
         ("old", b"old"),
         ("shop", b"shop 1"),
         ("shop-pr-1", b"shop 2"),
         ("shop-pr-3", b"shop 2"),
-    ]);
-    assert_eq!(
-        changes(recorded, &installed, ready),
+    ];
+    let gone = || {
         [
-            Install::Removal(app("old")),
             Install::Erasure(app("shop-pr-1")),
             Install::Removal(app("shop-pr-3")),
         ]
+    };
+    // The others go at once, and it stays until all it kept is erased.
+    let left_alone = [
+        ("shop", Some(b"shop 1".as_slice())),
+        ("shop-pr-1", None),
+        ("shop-pr-3", None),
+    ];
+    assert_eq!(
+        changes(recorded.clone(), &installed(3, &there), ready),
+        [&[lineup(4, &left_alone)][..], &gone()].concat()
+    );
+    // One may have lasted long enough with no change of the records.
+    assert_eq!(
+        changes(recorded.clone(), &installed(4, &there[1..]), ready),
+        gone()
+    );
+    assert_eq!(
+        changes(recorded, &installed(3, &there[1..2]), ready),
+        [lineup(4, &left_alone[..1])]
+    );
+}
+
+#[test]
+fn an_app_that_went_from_a_shard_alone_comes_back() {
+    let recorded = at(4, with(&[("shop", b"shop 1"), ("cart", b"cart")]));
+    let whole = [
+        ("cart", Some(b"cart".as_slice())),
+        ("shop", Some(b"shop 1".as_slice())),
+    ];
+    assert_eq!(
+        changes(recorded, &at(4, with(&[("shop", b"shop 1")])), ready),
+        [lineup(4, &whole)]
     );
 }
 
@@ -121,29 +173,45 @@ fn a_change_is_proposed_until_it_is_whole() {
 }
 
 #[test]
-fn a_missing_or_older_app_is_installed_and_an_unrecorded_one_removed() {
-    let recorded = with(&[("shop", b"shop 2"), ("cart", b"cart")]);
-    let installed = with(&[("shop", b"shop 1"), ("old", b"old")]);
+fn the_apps_recorded_replace_those_installed_together() {
+    let recorded = at(4, with(&[("shop", b"shop 2"), ("cart", b"cart")]));
+    let installed = at(2, with(&[("shop", b"shop 1"), ("old", b"old")]));
     assert_eq!(
         changes(recorded, &installed, ready),
-        [
-            Install::Versions {
-                app: app("cart"),
-                editions: Editions::new(Digest::component(b"cart")),
-            },
-            Install::Versions {
-                app: app("shop"),
-                editions: Editions::new(Digest::component(b"shop 2")),
-            },
-            Install::Removal(app("old")),
-        ]
+        [lineup(
+            4,
+            &[("cart", Some(b"cart")), ("shop", Some(b"shop 2"))]
+        )]
     );
 }
 
 #[test]
-fn a_version_that_is_not_ready_waits() {
-    let made = changes(with(&[("shop", b"lost")]), &with(&[]), ready);
-    assert_eq!(made, []);
+fn records_behind_what_a_shard_took_change_no_app() {
+    let recorded = at(2, with(&[("shop", b"shop 1")]));
+    let installed = at(3, with(&[("shop", b"shop 2")]));
+    assert_eq!(changes(recorded, &installed, ready), []);
+}
+
+#[test]
+fn a_shard_whose_apps_are_those_recorded_is_told_the_revision_once() {
+    let apps = with(&[("shop", b"shop 1")]);
+    assert_eq!(
+        changes(at(3, apps.clone()), &at(1, apps), ready),
+        [lineup(3, &[("shop", Some(b"shop 1"))])]
+    );
+}
+
+#[test]
+fn a_version_that_is_not_ready_waits_and_holds_no_other_app_up() {
+    let old = [("cart", b"cart".as_slice()), ("shop", b"shop 1")];
+    let lost = at(2, with(&[("cart", b"cart"), ("shop", b"lost")]));
+    assert_eq!(changes(lost.clone(), &at(1, with(&old)), ready), []);
+    let removed = at(1, with(&[old[0], old[1], ("old", b"old")]));
+    let without = lineup(2, &[("cart", Some(b"cart")), ("shop", None)]);
+    assert_eq!(changes(lost.clone(), &removed, ready), [without]);
+    let other = at(1, with(&[("shop", b"shop 1")]));
+    let beside = lineup(2, &[("cart", Some(b"cart")), ("shop", None)]);
+    assert_eq!(changes(lost, &other, ready), [beside]);
 }
 
 #[test]
@@ -154,15 +222,12 @@ fn other_writers_fuel_destinations_and_search_follow_the_apps() {
         allowance: Allowance::new(Fuel::new(7), ReadFuel::MOST, Heap::MOST, Bodies::MOST),
         destinations: destinations.clone(),
         searchable: Searchable::Text,
-        ..with(&[("shop", b"shop 1")])
+        ..at(1, with(&[("shop", b"shop 1")]))
     };
     assert_eq!(
         changes(recorded, &with(&[]), ready),
         [
-            Install::Versions {
-                app: app("shop"),
-                editions: Editions::new(Digest::component(b"shop 1")),
-            },
+            lineup(1, &[("shop", Some(b"shop 1"))]),
             Install::Writers(Writers::Apps),
             Install::Fuel(Fuel::new(7)),
             Install::ReadFuel(ReadFuel::MOST),
@@ -240,8 +305,8 @@ fn curbs_follow_the_meta_shards_judgement_and_none_frees() {
 
 #[test]
 fn a_version_tried_goes_with_the_one_that_runs_and_holds_it_up_for_nothing() {
-    let mut recorded = with(&[("shop", b"shop 1")]);
-    let installed = recorded.clone();
+    let installed = at(1, with(&[("shop", b"shop 1")]));
+    let mut recorded = at(2, installed.clone());
     let shop = recorded.apps.get_mut(&app("shop")).unwrap();
     shop.take(Digest::component(b"lost"), Debut::Trial);
     let asked = std::cell::RefCell::new(Vec::new());
@@ -251,10 +316,13 @@ fn a_version_tried_goes_with_the_one_that_runs_and_holds_it_up_for_nothing() {
     });
     assert_eq!(
         made,
-        [Install::Versions {
-            app: app("shop"),
-            editions: recorded.apps[&app("shop")].clone(),
-        }]
+        [Install::Versions(Lineup::new(
+            Revision::new(2),
+            BTreeMap::from([(
+                app("shop"),
+                Listed::Recorded(recorded.apps[&app("shop")].clone()),
+            )]),
+        ))]
     );
     assert!(
         asked.borrow().contains(&Digest::component(b"lost")),
@@ -271,22 +339,35 @@ fn starting(apps: &[(&str, &[u8])], number: u64) -> Shape {
     shape
 }
 
+/// The setup of `name` as `recorded` says.
+fn setup(recorded: &Shape, name: &str) -> Install {
+    Install::Setup {
+        revision: recorded.revision,
+        app: app(name),
+        editions: recorded.apps[&app(name)].clone(),
+    }
+}
+
+/// `installed`, on the shard that holds the first key of the shop.
+fn marked(installed: Shape, mark: Mark) -> Shape {
+    Shape {
+        marks: BTreeMap::from([(app("shop"), mark)]),
+        ..installed
+    }
+}
+
 #[test]
 fn a_setup_runs_with_its_config_and_grants() {
     let config = Config::new(*b"{}").unwrap();
     let grants: oleaph_storage::Grants = "read:users/".parse().unwrap();
-    let shop = [("shop", b"shop 1".as_slice())];
     let recorded = Shape {
         configs: BTreeMap::from([(app("shop"), config.clone())]),
         grants: BTreeMap::from([(app("shop"), grants.clone())]),
-        ..starting(&shop, 1)
+        ..at(1, starting(&[("shop", b"shop 1")], 1))
     };
-    let versions = Install::Versions {
-        app: app("shop"),
-        editions: recorded.apps[&app("shop")].clone(),
-    };
+    let setup = setup(&recorded, "shop");
     assert_eq!(
-        changes(recorded, &with(&[]), ready),
+        changes(recorded, &marked(with(&[]), Mark::Unset), ready),
         [
             Install::Config {
                 app: app("shop"),
@@ -296,7 +377,7 @@ fn a_setup_runs_with_its_config_and_grants() {
                 app: app("shop"),
                 grants,
             },
-            versions,
+            setup,
         ]
     );
 }
@@ -304,43 +385,68 @@ fn a_setup_runs_with_its_config_and_grants() {
 #[test]
 fn an_app_starts_once_on_the_shard_of_its_first_key() {
     let shop = [("shop", b"shop 1".as_slice())];
-    let recorded = starting(&shop, 1);
-    let start = [Install::Versions {
-        app: app("shop"),
-        editions: recorded.apps[&app("shop")].clone(),
-    }];
-    let marked = |installed: Shape, mark| Shape {
-        marks: BTreeMap::from([(app("shop"), mark)]),
-        ..installed
+    let recorded = at(2, starting(&shop, 1));
+    let start = [setup(&recorded, "shop")];
+    let made = |installed: Shape, mark| {
+        let installed = marked(at(1, installed), mark);
+        changes(recorded.clone(), &installed, ready)
     };
-    let made = |installed: &Shape| changes(recorded.clone(), installed, ready);
 
-    assert_eq!(made(&marked(with(&[]), Mark::Unset)), start, "to set up");
-    let up = marked(with(&shop), Mark::Set);
-    assert_eq!(made(&up), [], "until the meta shard heard");
+    assert_eq!(made(with(&[]), Mark::Unset), start, "to set up");
+    let up = marked(at(1, with(&shop)), Mark::Set);
     assert!(up.runs(&app("shop"), &recorded.apps[&app("shop")]));
+    // It has what the records say from then on, and all the more once the meta
+    // shard heard.
+    let running = [lineup(2, &[("shop", Some(b"shop 1"))])];
+    assert_eq!(changes(recorded.clone(), &up, ready), running);
+    assert_eq!(changes(recorded.clone(), &at(2, up), ready), []);
     // Whichever shard set up the app, one that has the mark from it runs it
     // at once.
-    assert_eq!(made(&marked(recorded.clone(), Mark::Set)), start);
-    assert_eq!(made(&marked(with(&shop), Mark::Unset)), start);
+    assert_eq!(made(recorded.clone(), Mark::Set), start);
+    assert_eq!(made(with(&shop), Mark::Unset), start);
+}
+
+#[test]
+fn a_setup_waits_for_its_version_and_not_for_the_other_apps() {
+    let apps = [("cart", b"cart".as_slice()), ("shop", b"shop 1")];
+    let recorded = at(2, starting(&apps, 1));
+    let holder = marked(at(1, with(&[])), Mark::Unset);
+    let mut others = starting(&apps[..1], 1).apps;
+    let cart = Listed::Recorded(others.remove(&app("cart")).unwrap());
+    let beside = BTreeMap::from([(app("cart"), cart), (app("shop"), Listed::Awaited)]);
+    let beside = Install::Versions(Lineup::new(Revision::new(2), beside));
+    assert_eq!(
+        changes(recorded.clone(), &holder, ready),
+        [beside, setup(&recorded, "shop")]
+    );
+    let lost = at(2, starting(&[("shop", b"lost")], 1));
+    assert_eq!(changes(lost, &holder, ready), []);
+}
+
+#[test]
+fn records_behind_what_a_shard_took_set_no_app_up() {
+    let recorded = at(2, starting(&[("shop", b"shop 1")], 1));
+    let holder = |changes| marked(at(changes, with(&[])), Mark::Unset);
+    let start = [setup(&recorded, "shop")];
+    assert_eq!(changes(recorded.clone(), &holder(2), ready), start);
+    assert_eq!(changes(recorded, &holder(3), ready), []);
 }
 
 #[test]
 fn an_app_waits_on_the_other_shards_until_it_is_set_up() {
     let shop = [("shop", b"shop 1".as_slice())];
-    let recorded = starting(&shop, 1);
+    let recorded = at(1, starting(&shop, 1));
     let start = |shape: &Shape| {
-        [Install::Versions {
-            app: app("shop"),
-            editions: shape.apps[&app("shop")].clone(),
-        }]
+        let listed = Listed::Recorded(shape.apps[&app("shop")].clone());
+        let apps = BTreeMap::from([(app("shop"), listed)]);
+        [Install::Versions(Lineup::new(shape.revision, apps))]
     };
     let made = |says: &Shape, installed| changes(says.clone(), installed, ready);
     let without = with(&[]);
     assert_eq!(made(&recorded, &without), start(&recorded));
     assert_eq!(made(&recorded, &recorded), []);
     assert!(!recorded.runs(&app("shop"), &recorded.apps[&app("shop")]));
-    let up = with(&shop);
+    let up = at(2, with(&shop));
     assert_eq!(made(&up, &recorded), start(&up), "it takes calls now");
 }
 
@@ -349,10 +455,7 @@ fn only_the_shard_that_set_an_app_up_tells_that() {
     let space = SpaceId::new(7);
     let shop = [("shop", b"shop 1".as_slice())];
     let recorded = starting(&shop, 3);
-    let marked = |mark| Shape {
-        marks: BTreeMap::from([(app("shop"), mark)]),
-        ..with(&shop)
-    };
+    let marked = |mark| marked(with(&shop), mark);
     let told = |shard: &Shape, meta: &Shape| shard.set_up(space, meta.apps.iter());
     let up = Started::new((space, app("shop")), 3, Came::Up);
     assert_eq!(told(&marked(Mark::Set), &recorded), [up]);
@@ -365,7 +468,8 @@ fn only_the_shard_that_set_an_app_up_tells_that() {
 fn only_a_setup_that_failed_is_told_as_one() {
     let space = SpaceId::new(7);
     let failed = Outcome::Aborted(Abort::Unstarted(b"no currency".to_vec()));
-    let start = |start| Install::Versions {
+    let start = |start| Install::Setup {
+        revision: Revision::new(1),
         app: app("shop"),
         editions: Editions::new(Digest::component(b"shop 1")).at(start),
     };

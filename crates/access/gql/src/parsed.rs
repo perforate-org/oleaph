@@ -42,7 +42,7 @@ use crate::catalog::name::Name;
 use crate::catalog::system::names;
 use crate::plan::SystemQuery;
 use crate::plan::column::ResultColumn;
-use crate::plan::given::{Given, NOW};
+use crate::plan::given::{Given, NOW, time};
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
@@ -313,10 +313,13 @@ impl Parsed {
         }
         let answered = self.answered(Purpose::Read, catalog, parameters)?;
         // What a statement in SQL means is for the tables to say too.
+        let Lowered {
+            known, sequences, ..
+        } = &answered.0;
         let names = match self.0.text.language() {
-            Language::Gql => catalog.only_read(&answered.0.known),
-            Language::Sql | Language::Counted => {
-                catalog.only_tables(&answered.0.known, self.mentioned())
+            Language::Gql if sequences.is_empty() => catalog.only_read(known),
+            Language::Gql | Language::Sql | Language::Counted => {
+                catalog.only_tables(known, sequences, self.mentioned())
             }
         };
         let prepared = Arc::new(Prepared::new(answered, Handed::new(names), parameters));
@@ -524,13 +527,6 @@ fn is_set_after_next(block: &StatementBlock) -> bool {
         .next
         .iter()
         .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
-}
-
-/// The moment that is `since` the Unix epoch, as a query is told of it: in
-/// UTC.
-fn time(since: Duration) -> Value {
-    let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
-    Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
 }
 
 /// The plan of `sql` as [`lower::lower`] has it, which is to list what it

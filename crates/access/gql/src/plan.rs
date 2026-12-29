@@ -12,10 +12,10 @@ pub(crate) mod early;
 pub(crate) mod expr;
 pub(crate) mod given;
 pub(crate) mod lower;
-pub(crate) mod narrow;
 pub(crate) mod ranked;
 pub(crate) mod returned;
 mod seek;
+pub(crate) mod told;
 pub(crate) mod window;
 
 use std::collections::BTreeSet;
@@ -673,17 +673,22 @@ impl Step {
 
     /// Whether it, or a step within it, gives rows values that nobody can tell before.
     pub(crate) fn draws(&self) -> bool {
-        self.has(|step| matches!(step, Self::Draw(..)))
+        self.draws_any(|_| true)
+    }
+
+    /// Whether it, or a step within it, draws anything that is `such`.
+    pub(crate) fn draws_any(&self, such: fn(&Drawing) -> bool) -> bool {
+        self.has(&|step| matches!(step, Self::Draw(_, drawing) if such(drawing)))
     }
 
     /// Whether it, or a step within it, wants to know how well texts go with
     /// some words, which no part of a graph tells.
     pub(crate) fn scores_texts(&self) -> bool {
-        self.has(|step| matches!(step, Self::Score(_) | Self::Worded(_)))
+        self.has(&|step| matches!(step, Self::Score(_) | Self::Worded(_)))
     }
 
     /// Whether it, or a step within it, is one that `is_it` says.
-    fn has(&self, is_it: fn(&Self) -> bool) -> bool {
+    fn has(&self, is_it: &dyn Fn(&Self) -> bool) -> bool {
         let any = |steps: &[Self]| steps.iter().any(|step| step.has(is_it));
         let has_within = match self {
             Self::Optional(branch) | Self::Merge(branch, _) => any(&branch.steps),

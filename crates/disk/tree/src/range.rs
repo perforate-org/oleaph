@@ -9,6 +9,7 @@ use oleaph_pages::PageId;
 use crate::TreeError;
 use crate::node::{Branch, DEPTH, Entry, Node, descend, find, load_branch};
 use crate::space::Source;
+use crate::value::Value;
 
 /// The entries of a [`Tree`](crate::Tree) between two bounds, in key order from
 /// [`Tree::range`](crate::Tree::range), or either way from
@@ -134,8 +135,26 @@ impl<'t> Range<'t> {
         }
     }
 
-    /// The next key and value, if any is left before the last bound.
-    fn step(&mut self) -> Result<Option<Pair>, TreeError> {
+    /// The entries left, their values to be read as far as they are asked
+    /// for.
+    pub const fn values(self) -> Values<'t> {
+        Values(self)
+    }
+
+    /// The next key and value, if any is left before the last bound. After
+    /// an error, or the last, there is none.
+    fn step(&mut self) -> Option<Result<(Vec<u8>, Value<'t>), TreeError>> {
+        if self.state == State::Done {
+            return None;
+        }
+        let step = self.go_on().transpose();
+        if !matches!(step, Some(Ok(_))) {
+            self.state = State::Done;
+        }
+        step
+    }
+
+    fn go_on(&mut self) -> Result<Option<(Vec<u8>, Value<'t>)>, TreeError> {
         if let State::Start(first) = std::mem::replace(&mut self.state, State::Going) {
             self.start(&first)?;
         }
@@ -150,24 +169,34 @@ impl<'t> Range<'t> {
         {
             return Ok(None);
         }
-        Ok(Some((key, entry.value().load(space)?.into_owned())))
+        Ok(Some((key, Value::new(space, entry.value().open()))))
     }
 }
 
-/// A key and its value.
-type Pair = (Vec<u8>, Vec<u8>);
-
 impl Iterator for Range<'_> {
-    type Item = Result<Pair, TreeError>;
+    type Item = Result<(Vec<u8>, Vec<u8>), TreeError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.state == State::Done {
-            return None;
-        }
-        let step = self.step().transpose();
-        if !matches!(step, Some(Ok(_))) {
+        let read = self
+            .step()?
+            .and_then(|(key, value)| Ok((key, value.into_bytes()?)));
+        if read.is_err() {
             self.state = State::Done;
         }
-        step
+        Some(read)
+    }
+}
+
+/// The entries of a [`Range`], each a key and its value, of which no more
+/// is read than is asked for: see [`Range::values`].
+#[derive(Debug)]
+#[must_use = "a range reads nothing until it is iterated"]
+pub struct Values<'t>(Range<'t>);
+
+impl<'t> Iterator for Values<'t> {
+    type Item = Result<(Vec<u8>, Value<'t>), TreeError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.step()
     }
 }

@@ -31,6 +31,7 @@ use oleaph_storage::Command;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 
 use crate::charter::Committees;
+use crate::charter::restore::BODIES;
 use crate::charter::restore::unsound;
 use crate::chores::archive::bodies::{Bodies, Reach, Those, blocking, is_recent};
 use crate::chores::archive::lines::Lines;
@@ -157,6 +158,12 @@ impl Archiving {
     pub fn with(mut self, bodies: Bodies) -> Self {
         self.bodies = Some(bodies);
         self
+    }
+
+    /// The archive they send to.
+    #[must_use]
+    pub const fn archive(&self) -> &Archive {
+        &self.archive
     }
 
     /// How the rounds, checks and trims went, as a page in the Prometheus
@@ -361,7 +368,7 @@ impl Checks {
         let led = led(replicas);
         if let Some(shard) = due.filter(|shard| led.contains(shard)) {
             let audit = Audit::of(archive.clone());
-            let going = tokio::task::spawn_blocking(move || audit.check(shard));
+            let going = tokio::task::spawn_blocking(move || audit.check(shard, BODIES));
             self.going = Some((shard, going));
         }
         said

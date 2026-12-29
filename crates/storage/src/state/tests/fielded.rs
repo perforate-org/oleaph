@@ -18,7 +18,7 @@ use crate::span::{End, Limit, Span, Window};
 use crate::state::medium::{
     Fielded, Gathering, Gathers as _, Housing as _, Mend, Shelf, Shelving, StateLeaves, Stock,
 };
-use crate::state::{Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
+use crate::state::{Depth, Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
 use crate::version::Version;
 
 const HANDS: NonZeroUsize = NonZeroUsize::MIN;
@@ -84,7 +84,7 @@ impl Pair {
         let keys = &self.fielded.keys;
         if let Some(fields) = keys.fields() {
             let digest = |label: &Vec<u8>| {
-                let versions = keys.versions(&label[1..], version).unwrap();
+                let versions = keys.versions(&label[1..], Depth::whole(version)).unwrap();
                 versions.map(|versions| versions.digest())
             };
             let written: Vec<_> = labels

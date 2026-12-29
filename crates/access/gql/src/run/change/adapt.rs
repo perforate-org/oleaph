@@ -14,6 +14,7 @@ use crate::catalog::index::entry::Seen;
 use crate::catalog::table::preset::Mint;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Rows, Table};
+use crate::plan::given::told;
 use crate::plan::lower;
 use crate::plan::{Along, Taken};
 use crate::row::element::Owner;
@@ -202,14 +203,17 @@ async fn mint<G: Graph>(
 /// it, but for what is made for each row. A row that has nothing in one of the
 /// others was to have nothing.
 fn presets(catalog: &Catalog, rows: Rows) -> Result<Presets, Fault> {
-    let (mut presets, nothing) = (Vec::new(), BTreeMap::new());
+    let mut presets = Vec::new();
+    let at = catalog.table(rows).and_then(Table::widened_at);
+    let known = at.map(told).unwrap_or_default();
     for column in catalog.table(rows).into_iter().flat_map(Table::new_columns) {
         let Some(preset) = column.preset() else {
             continue;
         };
         // It could be computed as it was declared, unless it says what time
-        // it is: that a row was there before says nothing of when.
-        let preset = lower::preset(preset, catalog, &nothing).ok();
+        // it is and that is not known: that a row was there before its table
+        // says nothing of when.
+        let preset = lower::preset(preset, catalog, &known).ok();
         let value = preset.as_ref().map(constant).transpose()?;
         let bytes = value.as_ref().map(kept).transpose()?.flatten();
         presets.extend(bytes.map(|bytes| (column.property(), bytes)));

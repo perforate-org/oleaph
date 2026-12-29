@@ -24,6 +24,7 @@ if runs mutants; then
     "reports of different memberships counted together|s/r.seats == seats and r.stamp >= since/r.stamp >= since/"
     "a shard not heard of overlooked|s/Keys.subseteq\(covered\(left.get\(body\)\)\)/covered(left.get(body)) != Set()/"
     "a version logged late that the app left|s/if \(version.stamp > state.stamp\)/if (true)/"
+    "an app set up late at a version that it left|s/if \(version.stamp >= state.stamp\)/if (true)/"
     "the stamp of the first time it was left|s/known.set\(body, stamp \+ 1\)/known.setBy(body, was => if (was == 0) stamp + 1 else was)/"
     "one that was stopped not noted as left|s/left' = runs.exclude\(now\)/left' = (if (runs.size() == 2) Set() else runs.exclude(now))/"
     "a body deleted from under another|s/    bodies.keys\(\).forall\(other => not\(bodies.get\(other\).contains\(body\)\)\),\n//"

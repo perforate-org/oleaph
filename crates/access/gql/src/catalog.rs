@@ -41,8 +41,10 @@ use self::table::comment::{Comments, Subject};
 use self::table::condition::Condition;
 use self::table::enumeration::Enumerated;
 use self::table::key::Key;
+use self::table::preset::Occasion;
 use self::table::reference::Reference;
-use self::table::sequence::{Owner, Separate, Sequence, Unsequenced};
+use self::table::rows::Owner;
+use self::table::sequence::{Separate, Sequence, Unsequenced};
 use self::table::view::{Instead, Virtual, Virtuals};
 use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Undeclared};
 
@@ -226,7 +228,7 @@ impl Catalog {
     }
 
     /// Each of them, those that nobody asked for too.
-    fn every_index(&self) -> impl Iterator<Item = &Index> {
+    pub(crate) fn every_index(&self) -> impl Iterator<Item = &Index> {
         self.indexes.iter().map(|(_, index)| index)
     }
 
@@ -957,7 +959,12 @@ impl Catalog {
     /// [`Undeclared::Missing`], [`Undeclared::ColumnExists`],
     /// [`Undeclared::KeyExists`], [`Undeclared::Unreferred`],
     /// [`Undeclared::Laid`] and [`Undeclared::Busy`].
-    pub fn widen(&self, rows: Rows, column: &Column, more: &More) -> Result<Self, Undeclared> {
+    pub fn widen(
+        &self,
+        rows: Rows,
+        (column, at): (&Column, &Occasion),
+        more: &More,
+    ) -> Result<Self, Undeclared> {
         if let (Storage::Inline, Rows::Edges(label)) = (column.storage(), rows)
             && let Some(layout) = self.layouts.get(label)
             && !column.lies().is_some_and(|column| layout.has(column))
@@ -966,7 +973,7 @@ impl Catalog {
         }
         let name = self.property_called(column.property());
         self.is_uncalled(rows, [column])?;
-        let tables = self.after(rows, Step::Widen(column, more, &name))?;
+        let tables = self.after(rows, Step::Widen((column, at), more, &name))?;
         Ok(self.tabled(tables, &self.indexes))
     }
 
@@ -1499,15 +1506,20 @@ impl Catalog {
     }
 
     /// What it says of `names` and of the tables they name, those that edges
-    /// go between among them, whose keys are what `src` and `dst` read; and
+    /// go between among them, whose keys are what `src` and `dst` read; of
+    /// `sequences`, with the tables that they number; and
     /// nothing of the others. It has all views that a statement reads which says
     /// `sources`, and the enumerated types that these name, or that this does as it
     /// says `types`.
     pub(crate) fn only_tables(
         &self,
         names: &BTreeSet<Name>,
+        sequences: &BTreeSet<Sequence>,
         [sources, types]: [BTreeSet<Name>; 2],
     ) -> Self {
+        let numbered = self.tables.numbered_by(sequences);
+        let of_numbered = numbered.iter().map(|rows| self.called(*rows));
+        let names: BTreeSet<_> = names.iter().cloned().chain(of_numbered).collect();
         let is_named = |rows| names.contains(&self.called(rows));
         let (ends, _) = self.tables.only(is_named).spoken();
         let is_end = |rows| matches!(rows, Rows::Nodes(label) if ends.contains(&label));
@@ -1518,10 +1530,11 @@ impl Catalog {
             .map(|label| self.called(Rows::Nodes(label)));
         let properties = properties.into_iter();
         let properties = properties.map(|property| self.property_called(property));
-        let names = names.iter().cloned().chain(labels).chain(properties);
+        let names = names.into_iter().chain(labels).chain(properties);
         let views = self.views_read(sources);
         let by_views = views.iter().flat_map(|(_, view)| view.types());
         let tables = tables.naming(by_views.chain(&types), &self.tables);
+        let tables = tables.with_sequences(sequences, &self.tables);
         Self {
             tables: Arc::new(tables),
             views: Arc::new(views),
@@ -1531,7 +1544,7 @@ impl Catalog {
 
     /// As [`Self::only_tables`], but for what no query that only reads goes by.
     pub(crate) fn only_read(&self, names: &BTreeSet<Name>) -> Self {
-        let only = self.only_tables(names, Default::default());
+        let only = self.only_tables(names, &BTreeSet::new(), Default::default());
         Self {
             tables: Arc::new(only.tables.for_reading()),
             ..only

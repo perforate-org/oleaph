@@ -5,6 +5,7 @@
 //! sent   = errand asker count u32 (text count u32 (bytes(name) bytes(value))*)*
 //! asker  = 0 trusted | 1 nobody who signed | 2 bytes(principal)
 //!        | 3 bytes(principal) delivery [28]
+//!        | 4 trusted, and others hear what they are told
 //! report = 1 count u32 answer* | 2 outrun | 3 declined | 4 unknown
 //!        | 5 alike
 //! ```
@@ -15,7 +16,7 @@ use std::io;
 use oleaph_client::Errand;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
-use oleaph_gql::{Answer, Parsed, Text, Value};
+use oleaph_gql::{Answer, Heeded, Parsed, Text, Value};
 use oleaph_storage::Delivery;
 
 use crate::asker::Asker;
@@ -30,6 +31,7 @@ const TRUSTED: u8 = 0;
 const NOBODY: u8 = 1;
 const SOMEBODY: u8 = 2;
 const SIGNED: u8 = 3;
+const HEEDED: u8 = 4;
 
 const DONE: u8 = 1;
 const OUTRUN: u8 = 2;
@@ -43,7 +45,8 @@ pub(crate) fn encode(errand: &Errand, who: &Asker, asked: &[Asked<'_>]) -> io::R
     let mut out = Vec::new();
     errand.encode(&mut out);
     match who {
-        Asker::Trusted => out.push(TRUSTED),
+        Asker::Trusted(Heeded::Nobody) => out.push(TRUSTED),
+        Asker::Trusted(Heeded::Whoever) => out.push(HEEDED),
         Asker::Caller(None) => out.push(NOBODY),
         Asker::Caller(Some(principal)) => {
             out.push(SOMEBODY);
@@ -73,7 +76,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Asker, Vec<Written>), Deco
     let mut reader = Reader::new(bytes);
     let errand = Errand::decode(&mut reader)?;
     let who = match reader.read::<u8>()? {
-        TRUSTED => Asker::Trusted,
+        TRUSTED => Asker::Trusted(Heeded::Nobody),
+        HEEDED => Asker::Trusted(Heeded::Whoever),
         NOBODY => Asker::Caller(None),
         SOMEBODY => Asker::Caller(Some(read_principal(&mut reader)?)),
         SIGNED => {
@@ -197,9 +201,9 @@ mod tests {
 
     #[test]
     fn how_many_rows_changed_comes_without_them() {
-        let counted = [
-            1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF,
-        ];
+        // One answer, with nothing beside its rows, and no columns.
+        let words = [1, 0, 0, 0, u32::MAX].map(u32::to_le_bytes);
+        let counted = [&[1], words.as_flattened()].concat();
         let Ok(Report::Done(answers)) = Report::decode(&counted) else {
             panic!("it is a report");
         };
