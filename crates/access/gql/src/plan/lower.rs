@@ -9,6 +9,7 @@ mod declared;
 mod drawing;
 mod expr;
 mod names;
+pub(crate) mod narrow;
 mod window;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,20 +35,20 @@ use self::drawing::Draws;
 pub(crate) use self::expr::{Filler, clause, preset, unseen_presets};
 use self::expr::{Hearing, Terms};
 use self::names::Scope;
+use self::narrow::{counting_rows, narrow};
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
-use crate::catalog::table::told::Told;
 use crate::catalog::{Catalog, Named};
 use crate::plan::beside::beside;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
-use crate::plan::narrow::{counting_rows, narrow};
 use crate::plan::ranked::ranked;
 use crate::plan::seek::seek;
 use crate::plan::seek::toward::toward;
+use crate::plan::told::Told;
 use crate::plan::{
     Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
     Taken, Unmatched, Unnested, Walks,
@@ -95,7 +96,7 @@ pub(crate) struct Lowered {
     pub layouts: Layouts,
     /// The labels of edges that it says, by their names.
     pub edges: Vec<(EdgeLabel, Name)>,
-    /// The sequences that it counts by.
+    /// The sequences that it counts by, or asks how far they came.
     pub sequences: BTreeSet<Sequence>,
     /// What it goes by that the tables say.
     pub told: BTreeSet<Told>,

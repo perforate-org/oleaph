@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use super::hub::{Ears, Heard, Hub, Inbox};
+use oleaph_doors::listening::{Ears, Heard, Inbox};
+
+use super::hub::{Hub, Said};
 use crate::command::Listened;
 use crate::reply::Reply;
 
@@ -10,7 +12,7 @@ use crate::reply::Reply;
 /// it listened on any.
 #[derive(Debug, Default)]
 pub(super) struct Listens {
-    heard: Option<(Inbox, Ears)>,
+    heard: Option<(Inbox<Said>, Ears<Said>)>,
     channels: BTreeSet<Vec<u8>>,
     patterns: BTreeSet<Vec<u8>>,
 }
@@ -113,18 +115,18 @@ impl Listens {
 pub(super) struct Behind;
 
 /// What a connection that heard `heard` is sent: none when it was cut.
-fn pushed(heard: Heard) -> Option<Reply> {
+fn pushed(heard: Heard<Said>) -> Option<Reply> {
     match heard {
-        Heard::Message { channel, message } => Some(Reply::Push(vec![
+        Heard::Message(Said::Message { channel, message }) => Some(Reply::Push(vec![
             Reply::text("message"),
             Reply::Bulk(channel.to_vec()),
             Reply::Bulk(message.to_vec()),
         ])),
-        Heard::Matched {
+        Heard::Message(Said::Matched {
             pattern,
             channel,
             message,
-        } => Some(Reply::Push(vec![
+        }) => Some(Reply::Push(vec![
             Reply::text("pmessage"),
             Reply::Bulk(pattern.to_vec()),
             Reply::Bulk(channel.to_vec()),

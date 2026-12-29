@@ -97,6 +97,9 @@ pub enum Broken<E> {
     /// It takes more than it was to.
     #[error("it takes too much")]
     TooMuch,
+    /// It has others told of something where nobody can listen.
+    #[error("nobody can be notified from here")]
+    Unheard,
 }
 
 /// `rows`, or what is to become them, unless they are too many.

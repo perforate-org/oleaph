@@ -319,7 +319,7 @@ fn holds(tables: &Tables, rows: Rows, after: Seen<'_>) -> Result<(), Breach> {
     if let Some(property) = missing(table, now).next() {
         return Err(Breach::new(rows, Why::Null(property)));
     }
-    if (table.openness, table.stage) == (Openness::Strict, Stage::Declared) {
+    if table.openness == Openness::Strict && table.stage == Stage::Declared {
         let known = declared(tables, after);
         let mut others = now.iter().map(|(property, _)| property);
         if let Some(property) = others.find(|other| !known.contains(other)) {

@@ -68,7 +68,8 @@ fn standing<E>(broken: Broken<Apart<E>>) -> Result<Standing, E> {
         | Broken::TooMany
         | Broken::Lost
         | Broken::TooMuch
-        | Broken::Certain => Ok(Standing::Whole),
+        | Broken::Certain
+        | Broken::Unheard => Ok(Standing::Whole),
     }
 }
 

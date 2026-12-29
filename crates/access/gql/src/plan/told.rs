@@ -14,8 +14,7 @@ use oleaph_data::PropertyId;
 use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, End, Index, Phase, Sharing};
 use crate::catalog::mark::Mark;
-use crate::catalog::table::Rows;
-use crate::catalog::table::{Table, Telling};
+use crate::catalog::table::{Rows, Table};
 
 /// What a plan goes by that the tables of a [`Catalog`] say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,7 +42,7 @@ impl Told {
             }
         };
         let table = said.standing_table(rows).filter(|_| is_said)?;
-        Some(unique.map_or(table.sure, |index| index.since().max(table.sure)))
+        Some(unique.map_or_else(|| table.sure(), |index| index.since().max(table.sure())))
     }
 
     /// The mark from which on a graph is as `catalog` says, if it says all of
@@ -76,7 +75,7 @@ impl<'c> Said<'c> {
             let key = table.primary().and_then(|key| key.by().alone());
             // A primary key is declared with its table, so no row lacks it.
             let mut columns = table.column(property).into_iter();
-            table.telling == Telling::All
+            table.tells_all()
                 && key == Some(property)
                 && columns.any(|column| is_exact(column.kind()))
         });

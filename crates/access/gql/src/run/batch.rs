@@ -34,7 +34,7 @@ use super::graph::Graph;
 use super::group::wanted;
 use super::{Broken, Run, Within, is_within_bounds, lookup};
 use crate::plan::expr::{Expr, Order};
-use crate::plan::narrow::live_after;
+use crate::plan::lower::narrow::live_after;
 use crate::plan::ranked::first_of;
 use crate::plan::{Listed, Reach, Repeats, Slot, Step};
 use crate::row::{Held, Row};

@@ -10,7 +10,7 @@ use oleaph_gql::{
     Unfit, Whereabouts, Written,
 };
 
-use super::defined::{numbered, since};
+use super::defined::{numbered, occasion, since};
 use super::edited::{changed, now};
 use super::{Failed, Held};
 
@@ -93,7 +93,7 @@ impl Within<'_> {
                 self.settle(rows, table.keys())
             }
             TableChange::Widen(rows, column, more, _) => {
-                self.catalog = self.catalog.widen(rows, &column, &more)?;
+                self.catalog = self.catalog.widen(rows, (&column, &occasion()), &more)?;
                 self.settle(rows, &more.keys)
             }
             TableChange::Refer(rows, reference) => {

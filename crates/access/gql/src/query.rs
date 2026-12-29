@@ -1,5 +1,6 @@
 //! A query on its way from its text to its answer.
 
+pub(crate) mod aftermath;
 pub(crate) mod answer;
 pub(crate) mod cause;
 pub(crate) mod edit;
@@ -22,10 +23,10 @@ use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::prepared::Prepared;
 use crate::parsed::{Parsed, Unfit};
+use crate::plan::Plan;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::Given;
 use crate::plan::lower::Ending;
-use crate::plan::{Plan, Step};
 use crate::row::Row;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
@@ -100,7 +101,11 @@ impl Query {
         let mut run = self.begun(graph);
         let plan = &self.prepared.lowered.plan;
         let spread = Spread::new(graph, &self.asked);
-        let is_for_one = !plan.steps.iter().any(Step::scores_texts);
+        // How well texts go with words, and what is drawn, no part tells.
+        let is_for_one = !plan
+            .steps
+            .iter()
+            .any(|step| step.scores_texts() || step.draws());
         let rows = if is_for_one && let Some(rows) = spread.found(&mut run).await? {
             rows
         } else {

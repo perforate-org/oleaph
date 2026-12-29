@@ -13,8 +13,8 @@ use futures_util::future::BoxFuture;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, Fault, IndexChange,
-    Key, Mark, More, Name, Otherwise, Reference, Relabelling, Rows, Sharing, Table, TableChange,
-    Undeclared, Unfit, Unindexed,
+    Key, Mark, More, Name, Occasion, Otherwise, Reference, Relabelling, Rows, Sharing, Table,
+    TableChange, Undeclared, Unfit, Unindexed,
 };
 
 use crate::catalogs::Error;
@@ -27,13 +27,16 @@ use crate::unanswered::{Broken, Unanswered};
 #[derive(Debug)]
 pub(crate) struct Tabling<L> {
     indexing: Indexing<L>,
+    /// When all is changed, and by whom.
+    occasion: Occasion,
 }
 
 impl<L: Site> Tabling<L> {
-    /// Those of `site`.
-    pub(crate) const fn new(site: L) -> Self {
+    /// Those of `site`, which are changed on that `occasion`.
+    pub(crate) const fn new(site: L, occasion: Occasion) -> Self {
         Self {
             indexing: Indexing::new(site),
+            occasion,
         }
     }
 
@@ -262,12 +265,13 @@ impl<L: Site> Tabling<L> {
 
     /// Adds `column` to the table of `rows`, and `more` of it.
     async fn widen(&mut self, rows: Rows, column: &Column, more: &More) -> Result<(), Unanswered> {
+        let column = (column, &self.occasion.clone());
         let catalog = self.with(|held| held.widen(rows, column, more)).await?;
         let begun = since(&catalog, rows);
         let settled = self.settle(rows, &more.keys, &catalog).await;
         let back = |held: &Catalog| {
             if since(held, rows) == begun {
-                held.narrow(rows, column.property())
+                held.narrow(rows, column.0.property())
             } else {
                 Ok(held.clone())
             }
