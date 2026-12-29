@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ExprKind, TruthValue};
 
-use super::super::granting::refused;
 use super::super::indexing::named;
+use super::granting::refused;
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::permit::condition::{Comparison, Proviso, Test};
