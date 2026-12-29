@@ -137,10 +137,12 @@ def places(report: dict, source: dict) -> Promise:
 
 
 def words(promise: Promise) -> str:
-    """The promise as its page has it, on one line."""
+    """The promise as its page has it, on one line. A block of code is a span."""
     page = Path(promise.page).read_bytes()
     start, end = promise.places[0][0], promise.places[-1][1]
-    return " ".join(page[start:end].decode().split())
+    said = page[start:end].decode().strip()
+    code = re.fullmatch(r"```\w*\n(?P<code>[^`]*)```", said)
+    return " ".join((f"`{code['code'].strip()}`" if code else said).split())
 
 
 def row(promise: Promise, backed: list[Backing], reason: str | None) -> str:
@@ -163,7 +165,7 @@ class Quotes:
         annotations = report["annotations"]
         self.linked = report["sources"][f"{SCHEMA}sources.json#linked"]
         promised = annotations[f"{SCHEMA}annotations.json#requirement"].values()
-        self.promises = sorted(places(report, promise["origin"]) for promise in promised)
+        self.promises = sorted({places(report, promise["origin"]) for promise in promised})
         self.backed: dict[Promise, list[Backing]] = defaultdict(list)
         self.reasons: dict[Promise, str] = {}
         self.wrong: list[str] = []

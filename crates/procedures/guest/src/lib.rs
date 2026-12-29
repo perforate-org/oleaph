@@ -89,7 +89,7 @@
 //! const LEVEL: Property<u32> = Property::new(0);
 //!
 //! /// The players of level 10 or more, and who are friends of these.
-//! fn veterans(graph: &Graph) -> Graph {
+//! fn veterans<'call>(graph: &Graph<'call>) -> Graph<'call> {
 //!     let players = SubGraph::default().nodes_where(PLAYER, LEVEL, |level| level >= 10);
 //!     graph.sub_graph(players.edges(FRIEND))
 //! }
