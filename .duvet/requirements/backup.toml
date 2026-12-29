@@ -95,3 +95,27 @@ quote = "It works for any moment at which that shard already knew the other."
 target = "docs/backup.md#restore-a-bft-space"
 quote = "If the space had split and one member's archive does not cover all of it, pass the archives of several."
 reason = "A test starts a space that had split again from one archive that covers all of it, and none from the archives of several."
+
+[[spec]]
+target = "docs/backup.md#replace-a-shared-shard"
+quote = "Clients need no change, and the owners of the spaces do nothing."
+
+[[spec]]
+target = "docs/backup.md#replace-a-shared-shard"
+quote = "A space that was on shard 91 is as it was at the moment you chose. What was written later is lost."
+
+[[spec]]
+target = "docs/backup.md#replace-a-shared-shard"
+quote = "One that was opened later is there, but empty."
+
+[[spec]]
+target = "docs/backup.md#replace-a-shared-shard"
+quote = "One that had moved to shard 91 later is `lost`. Its owner can erase it and open it again."
+
+[[spec]]
+target = "docs/backup.md#replace-a-shared-shard"
+quote = "One that had left is untouched, and its old copy on shard 93 is deleted."
+
+[[spec]]
+target = "docs/backup.md#replace-a-shared-shard"
+quote = "A replacement cannot be taken back, and the id 91 cannot be used again."

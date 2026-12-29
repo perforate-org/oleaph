@@ -329,7 +329,7 @@ fn plain(commands: &[Command]) -> Vec<u8> {
 
 /// The first command of `waiting`, which it takes from there, if a section
 /// with `room` bytes left has room for it.
-pub(super) fn fitting(waiting: &mut VecDeque<Command>, room: usize) -> Option<Command> {
+fn fitting(waiting: &mut VecDeque<Command>, room: usize) -> Option<Command> {
     let _fits = waiting.front().filter(|command| command.framed() <= room)?;
     waiting.pop_front()
 }

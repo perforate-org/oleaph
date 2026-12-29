@@ -25,6 +25,7 @@ use oleaph_bft::Domain;
 use oleaph_client::{Client, Reach, Time};
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
+use oleaph_meta::tenants::Naming;
 use oleaph_shard::{ShardId, SpaceId};
 
 use crate::Error;
@@ -56,8 +57,9 @@ enum Leads {
     Names,
     /// Every key of a space, which goes by a name.
     Keys(SpaceId, SpaceName),
-    /// The directory of the spaces that share shards, by name.
-    Tenants,
+    /// The directory of the spaces that share shards, by the names it gives
+    /// them so.
+    Tenants(Naming),
     /// Spaces that the directory leads to.
     Shared,
 }
@@ -69,7 +71,7 @@ impl Anchor {
     fn of(charter: &Charter) -> Option<Self> {
         let leads = match charter.keeps() {
             Keeps::Registry => Leads::Names,
-            Keeps::Directory(_) => Leads::Tenants,
+            Keeps::Directory(tenants) => Leads::Tenants(tenants.naming()),
             Keeps::Shared(_) => Leads::Shared,
             Keeps::Data | _ => {
                 let (space, name) = charter.space()?;
@@ -114,7 +116,7 @@ impl Anchor {
         let standing = self.standing(dir);
         match &self.leads {
             Leads::Names => client.finding(self.shard, standing),
-            Leads::Tenants => client.listing(self.shard, standing),
+            Leads::Tenants(naming) => client.listing((self.shard, *naming), standing),
             Leads::Shared => client.sharing(self.shard, standing),
             Leads::Keys(space, name) => client.anchored(name, (*space, self.shard), standing),
         }
