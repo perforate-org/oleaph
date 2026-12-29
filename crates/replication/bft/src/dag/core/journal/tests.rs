@@ -2,10 +2,10 @@
 //! again with it.
 
 use oleaph_consensus::NodeId;
-use oleaph_wal::{Lsn, Options};
+use oleaph_wal::{Lsn, Options, Payload as _};
 use proptest::prelude::*;
 
-use super::{Journal, Kept};
+use super::{Journal, Kept, Record};
 use crate::checkpoint::{Height, Milestone};
 use crate::dag::Base;
 use crate::dag::{
@@ -22,6 +22,20 @@ fn config(node: u64) -> Config {
 /// Opens the journal in `dir`.
 fn open(dir: &tempfile::TempDir) -> (Journal, Kept) {
     Journal::open(dir.path(), Options::default()).unwrap()
+}
+
+/// The bytes `record` goes into the log as.
+fn put(record: &Record<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    record.put(&mut out).unwrap();
+    out
+}
+
+/// The record of `tag` that holds `held`, as it is.
+fn plain(tag: u8, held: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    super::plain(tag, &mut out, |out| out.write_all(held)).unwrap();
+    out
 }
 
 /// Members 2 to 4 with their blocks of round 1.
@@ -119,19 +133,18 @@ fn a_member_starts_again_with_the_parcels_its_blocks_name() {
 fn a_record_that_is_none_is_not_read() {
     let mut kept = Kept::default();
     let at = Lsn::new(1);
-    let packed = |tag, held: &[u8]| super::record(tag, |out| out.write_all(held)).unwrap();
+    let packed = |tag, held: &[u8]| super::packed(tag, |out| out.write_all(held)).unwrap();
     assert!(kept.note(at, &packed(9, &[])).is_err(), "no such record");
-    assert!(kept.note(at, &packed(2, &[1, 2, 3])).is_err(), "no parcel");
-    assert!(kept.note(at, &packed(1, &[0])).is_err(), "no block");
-    assert!(super::block(&packed(2, &[0])).is_err(), "not a block");
+    assert!(kept.note(at, &plain(2, &[1, 2, 3])).is_err(), "no parcel");
+    assert!(kept.note(at, &plain(1, &[0])).is_err(), "no block");
+    assert!(super::block(&plain(2, &[0])).is_err(), "not a block");
     assert!(kept.note(at, &[1, 2, 3]).is_err(), "no frame");
     assert!(
         kept.note(at, &packed(3, &[1, 0, 0, 0, 0, 0, 0, 0]))
             .is_err(),
         "no base"
     );
-    let loose = super::FORMAT.write(Vec::new(), |out| out.write_all(&[2, 9, 0, 0, 0, 1]));
-    assert!(kept.note(at, &loose.unwrap()).is_err(), "not packed");
+    assert!(kept.note(at, &plain(3, &[9, 0, 0, 0, 1])).is_err(), "loose");
     assert_eq!(kept, Kept::default());
 }
 
@@ -381,7 +394,7 @@ fn blocks_written_down_twice_are_taken_in_once() {
     // starts again with, before the base that goes with them.
     let mut core = Core::new(config(1));
     let own = core.handle(Event::Start).made()[0].clone();
-    let written = super::record(super::BLOCK, |out| own.encode(out)).unwrap();
+    let written = put(&Record::Block(&own));
     let mut kept = Kept::default();
     let at = Lsn::new(1);
     kept.note(at, &written).unwrap();
@@ -393,27 +406,39 @@ fn blocks_written_down_twice_are_taken_in_once() {
 }
 
 #[test]
-fn what_repeats_takes_less_than_it_does_in_a_message() {
+fn a_block_and_a_parcel_are_written_as_they_travel() {
     let mut core = Core::new(config(1));
     let load = Parcel::new(&vec![7; Batch::LIMIT + 1]).unwrap();
-    let written = super::record(super::PARCEL, |out| out.write_all(load.packed())).unwrap();
-    assert!(written.len() * 10 < load.bytes().len());
-    // One whose bytes are all signature and hashes takes hardly more.
+    let written = put(&Record::Parcel(&load));
+    assert_eq!(written, plain(super::PARCEL, load.packed()));
+    assert!(written.len() * 10 < load.bytes().len(), "packed before");
     let own = core.handle(Event::Start).made()[0].clone();
     let mut message = Vec::new();
     own.encode(&mut message).unwrap();
-    let kept = super::record(super::BLOCK, |out| own.encode(out)).unwrap();
-    assert!(kept.len() < message.len() + 64);
+    let kept = put(&Record::Block(&own));
+    assert_eq!(kept, plain(super::BLOCK, &message));
+    assert!(kept.len() < message.len() + 16);
     assert_eq!(super::block(&kept).unwrap(), own);
+}
+
+#[test]
+fn a_record_that_is_packed_takes_less_than_what_it_holds() {
+    let written = super::packed(super::CLOSING, |out| out.write_all(&[7; 1_000])).unwrap();
+    assert!(written.len() < 100, "{}", written.len());
+    assert_eq!(put(&Record::Packed(written.clone())), written);
 }
 
 proptest! {
     #[test]
-    fn what_is_packed_comes_back(
-        tag: u8,
+    fn what_is_written_comes_back(
+        tag in prop_oneof![1_u8..6, any::<u8>()],
         held in proptest::collection::vec(prop_oneof![Just(0), any::<u8>()], 0..2000),
     ) {
-        let written = super::record(tag, |out| out.write_all(&held)).unwrap();
-        prop_assert_eq!(super::unpack(&written).unwrap(), (tag, held));
+        let written = match tag {
+            super::BLOCK | super::PARCEL => plain(tag, &held),
+            _ => super::packed(tag, |out| out.write_all(&held)).unwrap(),
+        };
+        let (read, back) = super::unpack(&written).unwrap();
+        prop_assert_eq!((read, &*back), (tag, &held[..]));
     }
 }

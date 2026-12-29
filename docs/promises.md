@@ -381,6 +381,14 @@ below are covered so far.
 | **Who has many under way leaves twice as much to others**: those from one address or network have a third of them at most. | Test: [`those_of_one_place_leave_room_to_shake_hands_to_others`](../crates/net/src/endpoint/knocks.rs) |
 | **While 64 or more shake hands, each has to show first that it is at the address it says** | Test: [`one_shows_that_it_is_there_first_while_many_who_did_not_shake_hands`](../crates/net/src/endpoint/knocks.rs) |
 | **A handshake has 10 seconds.** | Test: [`one_that_goes_on_with_nothing_is_not_waited_for`](../crates/net/src/endpoint/knocks.rs) |
+| **Requests: 100 a second, and 3,000 at once after a rest.** | Test: [`a_pace_says_how_often`](../crates/host/doors/src/senders.rs) |
+| That is over HTTP and HTTPS, to S3, search and the console, and those of [guests](shared-shards.md). | Test: [`each_request_goes_on_record_and_says_whom_it_comes_from`](../crates/host/edge/src/tests/clients.rs) |
+| **Failures to prove who they are: 1 a second, and 60 at once after a rest.** | Test: [`a_pace_says_how_often`](../crates/host/doors/src/senders.rs) |
+| A signature that is wrong or has expired is one | Test: [`that_a_signature_does_not_hold_goes_on_record`](../crates/access/http/src/tests.rs) |
+| and so is a key, a token or a password that does not hold | Test: [`who_shows_nobody_is_told_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`nobody_is_answered_without_a_key_that_holds`](../crates/access/doors/search/src/tests/keys.rs); Test: [`a_fault_of_who_asks_is_told_from_one_of_what_it_asks`](../crates/access/objects/src/s3/tests.rs) |
+| as a node or client connects over QUIC | Test: [`that_a_key_is_not_trusted_goes_on_record`](../crates/net/src/endpoint/knocks.rs) |
+| `senders` in the node's console lists who did, how many times and when. | Test: [`those_who_do_too_much_are_listed`](../crates/node/src/console/senders.rs) |
+| The node counts for 16,384 senders at once, and remembers the last 256 who did too much, until it stops. | Test: [`a_crowd_takes_no_more_room`](../crates/host/doors/src/senders.rs) |
 
 ## [GQL and SQL](queries.md)
 
