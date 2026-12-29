@@ -25,21 +25,20 @@
 //! # Record format
 //!
 //! Each record is a `oleaph_codec` frame, magic `ODJL`, version 1. It
-//! holds a tag, and what the tag says as one LZ4 block after its length,
-//! `u32`. The commands of a block name the same keys again and again, and
-//! many of its batches carry the same client's key: it takes about two
-//! thirds of the bytes a message takes. Each record is packed alone, for
-//! [`Journal::block`] reads one without those before it.
+//! holds a tag, and what the tag says. A block and a parcel go in as they
+//! travel: their author packed the commands, and packing them again took
+//! milliseconds of each round to save a hundredth of the bytes. The others
+//! are packed here, as one LZ4 block after its length, `u32`.
 //!
 //! ```text
 //! 1 block:  a block as messages encode it
 //! 2 parcel: its bytes as its author packed them
-//! 3 base:   the position of the first record that goes with it, `u64`,
-//!           and the base as it encodes itself
+//! 3 base:   packed, the position of the first record that goes with it,
+//!           `u64`, and the base as it encodes itself
 //! 4 epoch:  as a base, with the epoch the member sits in, as
 //!           [`Handover`] encodes itself, before the base
-//! 5 closing: the end of that epoch, as [`Closing`] encodes itself: the
-//!           member makes no block of it from there on
+//! 5 closing: packed, the end of that epoch, as [`Closing`] encodes
+//!           itself: the member makes no block of it from there on
 //! ```
 //!
 //! A parcel comes before the block that names it. Of what comes before
@@ -47,13 +46,14 @@
 //! Blocks of rounds the member keeps none of from the base may be among
 //! them: [`Core::resume`] passes them over.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
 use lz4_flex::block::{compress_prepend_size, decompress_size_prepended};
 use oleaph_codec::{DecodeError, Format, Reader};
-use oleaph_wal::{Lsn, Options, Start, Wal};
+use oleaph_wal::{Lsn, Options, Payload, Start, Wal};
 
 use super::{Closing, Config, Core, Handover, Step};
 use crate::dag::ledger::Base;
@@ -249,14 +249,14 @@ impl Journal {
         let made = step.made().iter().map(|block| block.header().id());
         let held = step.taken().iter().copied().chain(made);
         let held: Vec<&Block> = held.filter_map(|name| core.block(name)).collect();
-        let mut records = self.records(core, held)?;
+        let mut records = self.records(core, held);
         if let Some(base) = step.base() {
             let kept = core.kept();
             self.since
                 .retain(|round, _| kept(*round) || *round == core.round());
             let next = self.wal.next_lsn();
             let from = self.since.values().min().copied().unwrap_or(next);
-            records.push(self.based(from, base)?);
+            records.push(Record::Packed(self.based(from, base)?));
             return self.start(from, records);
         }
         if records.is_empty() {
@@ -296,23 +296,23 @@ impl Journal {
     /// written first of all.
     fn records<'a>(
         &mut self,
-        core: &Core,
+        core: &'a Core,
         blocks: impl IntoIterator<Item = &'a Block>,
-    ) -> io::Result<Vec<Vec<u8>>> {
+    ) -> Vec<Record<'a>> {
         let mut records = Vec::new();
         let mut next = self.wal.next_lsn();
         for block in blocks {
             let from = next;
             let named = block.header().payload().apart();
             if let Some(parcel) = named.and_then(|named| core.parcel(named)) {
-                records.push(record(PARCEL, |out| out.write_all(parcel.packed()))?);
+                records.push(Record::Parcel(parcel));
                 next = next.next();
             }
-            records.push(record(BLOCK, |out| block.encode(out))?);
+            records.push(Record::Block(block));
             self.note(block, from, next);
             next = next.next();
         }
-        Ok(records)
+        records
     }
 
     /// Notes that `block` is written as the record at `at`, and with it
@@ -342,7 +342,7 @@ impl Journal {
     ///
     /// As [`Wal::append_batch`].
     pub fn close(&mut self, closing: &Closing) -> oleaph_wal::Result<()> {
-        let closing = record(CLOSING, |out| closing.encode(out))?;
+        let closing = packed(CLOSING, |out| closing.encode(out))?;
         self.wal.append_batch(vec![closing]).map(drop)
     }
 
@@ -368,8 +368,8 @@ impl Journal {
     fn turn(&mut self, core: &Core, base: &Base) -> oleaph_wal::Result<()> {
         let from = self.wal.next_lsn();
         self.since.clear();
-        let mut records = self.records(core, core.held())?;
-        records.push(self.based(from, base)?);
+        let mut records = self.records(core, core.held());
+        records.push(Record::Packed(self.based(from, base)?));
         self.start(from, records)
     }
 
@@ -377,7 +377,7 @@ impl Journal {
     /// blocks since the record at `from`.
     fn based(&self, from: Lsn, base: &Base) -> io::Result<Vec<u8>> {
         let tag = self.handover.as_ref().map_or(BASE, |_| EPOCH);
-        record(tag, |out| {
+        packed(tag, |out| {
             out.write_all(&from.get().to_le_bytes())?;
             if let Some(handover) = &self.handover {
                 handover.encode(out)?;
@@ -388,13 +388,32 @@ impl Journal {
 
     /// Writes down `records`, the last a base that goes with what is
     /// written since `from`, syncs, and lets go of what is before.
-    fn start(&mut self, from: Lsn, records: Vec<Vec<u8>>) -> oleaph_wal::Result<()> {
+    fn start(&mut self, from: Lsn, records: Vec<Record<'_>>) -> oleaph_wal::Result<()> {
         let _written = self.wal.append_batch(records)?;
         if let Some(before) = from.get().checked_sub(1) {
             let _purged = self.wal.purge_through(Lsn::new(before))?;
         }
         self.written.retain(|_, at| from.le(at));
         Ok(())
+    }
+}
+
+/// A record of the journal, which writes itself into the log.
+#[derive(Debug)]
+enum Record<'a> {
+    Block(&'a Block),
+    Parcel(&'a Parcel),
+    /// One that [`packed`] made.
+    Packed(Vec<u8>),
+}
+
+impl Payload for Record<'_> {
+    fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Block(block) => plain(BLOCK, out, |out| block.encode(out)),
+            Self::Parcel(parcel) => plain(PARCEL, out, |out| out.write_all(parcel.packed())),
+            Self::Packed(bytes) => bytes.put(out),
+        }
     }
 }
 
@@ -410,21 +429,39 @@ fn block(bytes: &[u8]) -> Result<Block, DecodeError> {
     Ok(block)
 }
 
-/// The record of `tag` with what `body` writes, packed.
-fn record(tag: u8, body: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<Vec<u8>> {
-    let mut held = Vec::new();
-    body(&mut held)?;
-    FORMAT.write(Vec::new(), |out| {
+/// Appends to `out` the record of `tag` with what `body` writes, as it is.
+fn plain(
+    tag: u8,
+    out: &mut Vec<u8>,
+    body: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    let _out = FORMAT.write(out, |out| {
         out.write_all(&[tag])?;
-        out.write_all(&compress_prepend_size(&held))
-    })
+        body(out)
+    })?;
+    Ok(())
 }
 
-/// The tag of the record `bytes`, and what was packed under it.
-fn unpack(bytes: &[u8]) -> Result<(u8, Vec<u8>), DecodeError> {
+/// The record of `tag` with what `body` writes, packed.
+fn packed(tag: u8, body: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    let mut held = Vec::new();
+    body(&mut held)?;
+    let mut record = Vec::new();
+    plain(tag, &mut record, |out| {
+        out.write_all(&compress_prepend_size(&held))
+    })?;
+    Ok(record)
+}
+
+/// The tag of the record `bytes`, and what it holds under it.
+fn unpack(bytes: &[u8]) -> Result<(u8, Cow<'_, [u8]>), DecodeError> {
     let mut reader = FORMAT.read(bytes)?;
     let tag = reader.read()?;
-    let held = decompress_size_prepended(reader.rest()).map_err(|_| DecodeError::Invalid)?;
+    let held = reader.rest();
+    let held = match tag {
+        BLOCK | PARCEL => Cow::Borrowed(held),
+        _ => Cow::Owned(decompress_size_prepended(held).map_err(|_| DecodeError::Invalid)?),
+    };
     Ok((tag, held))
 }
 
