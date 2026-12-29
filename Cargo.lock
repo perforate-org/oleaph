@@ -3075,6 +3075,7 @@ dependencies = [
  "oleaph-hands",
  "oleaph-itf",
  "oleaph-shard",
+ "oleaph-shares",
  "oleaph-storage",
  "oleaph-wal",
  "oleaph-web",
@@ -3272,6 +3273,7 @@ dependencies = [
 name = "oleaph-doors"
 version = "0.0.1"
 dependencies = [
+ "oleaph-shares",
  "parking_lot",
  "rustix",
  "socket2",
@@ -3922,6 +3924,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "proptest",
+ "serde_json",
  "thiserror",
  "wit-bindgen 0.64.1",
 ]
@@ -4121,6 +4124,13 @@ dependencies = [
  "proptest",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "oleaph-shares"
+version = "0.0.1"
+dependencies = [
+ "parking_lot",
 ]
 
 [[package]]

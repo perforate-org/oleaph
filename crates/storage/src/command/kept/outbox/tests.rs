@@ -7,6 +7,7 @@ use crate::across::Deadline;
 use crate::command::outcall::mail::{LIFE, Mail, MailId};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::outcome::Abort;
+use crate::span::{End, Span};
 use crate::version::Version;
 
 const NOW: Deadline = Deadline::from_millis(1_000);
@@ -115,6 +116,15 @@ fn halves_keep_the_numbers_and_number_apart() {
     put(&mut low, 4, [mail("bot", "z", 1)]);
     let last = numbers(&low, "bot").pop().unwrap();
     assert_eq!(last, MailId::new(first.line(), 4), "in the line it had");
+}
+
+#[test]
+fn an_outcall_is_from_where_its_handler_first_key_is() {
+    let mut outbox = Outbox::default();
+    put(&mut outbox, 1, [mail("bot", "m", 1)]);
+    let from = |start: &str| Span::new(start, End::Unbounded).unwrap();
+    assert!(outbox.is_from(&from("app/shop/m")));
+    assert!(!outbox.is_from(&from("app/shop/n")));
 }
 
 #[test]

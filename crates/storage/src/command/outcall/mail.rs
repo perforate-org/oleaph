@@ -281,3 +281,15 @@ const LINE: &str = "oleaph 2026-12 mails to a daemon";
 const WRITTEN: u8 = 0;
 /// The tag of one that a shard keeps.
 const POSTED: u8 = 1;
+
+#[cfg(test)]
+mod tests {
+    use super::{Line, MailId};
+
+    #[test]
+    fn a_mail_is_shown_by_its_line_and_its_number() {
+        let line = Line::new(std::array::from_fn(|at| if at == 0 { 0xa } else { 0xff }));
+        let shown = MailId::new(line, 12).to_string();
+        assert_eq!(shown, format!("0a{}.12", "ff".repeat(15)));
+    }
+}
