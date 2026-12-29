@@ -10,8 +10,8 @@ use std::num::NonZeroU64;
 
 use oleaph_cow::{Id, Sharing};
 
+use crate::state::medium::versions::{Before, Forgot};
 use crate::state::medium::{Medium, Swept};
-use crate::state::versions::{Entry, Forgot};
 use crate::state::{Noted, Versions};
 use crate::version::Version;
 
@@ -282,9 +282,9 @@ impl Forgetting {
 }
 
 /// Tells `noted` of `forgotten`, versions of `key` that go.
-fn tell(key: &[u8], forgotten: &[Entry], noted: &mut impl FnMut(Noted<'_>)) {
-    for (version, value) in forgotten {
-        noted(Noted::Forgot(key, *version, value.as_deref()));
+fn tell(key: &[u8], forgotten: Before<'_>, noted: &mut impl FnMut(Noted<'_>)) {
+    for (version, value) in forgotten.after(None) {
+        noted(Noted::Forgot(key, version, value.as_deref()));
     }
 }
 

@@ -15,6 +15,7 @@ mod references;
 mod sequences;
 mod together;
 mod views;
+mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 

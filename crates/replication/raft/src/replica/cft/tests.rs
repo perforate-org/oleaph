@@ -512,6 +512,42 @@ fn a_replica_that_crashed_comes_back_from_its_journal() {
 }
 
 #[test]
+fn replicas_that_all_crashed_find_each_other_by_what_their_logs_hold() {
+    SimRuntime::with_seed(6).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        for node in 2..=3 {
+            let _added = leader.add_learner(id(node), peer(node)).await.unwrap();
+            while leader.progress(id(node)) != Progress::CaughtUp {
+                SimRuntime::sleep(Duration::from_millis(10)).await;
+            }
+            let _promoted = leader.promote(id(node)).await.unwrap();
+        }
+        let (index, _) = leader.replicate(put("k")).await.unwrap();
+        for node in 1..=3 {
+            cluster.applied(node, index).await;
+        }
+        for node in 1..=3 {
+            cluster.stop(node, Stop::AsACrash);
+        }
+        // None applies the end of its log before it hears that others hold it
+        // too, and a node hears only those that a replica of its own lists.
+        for node in 1..=3 {
+            let started = cluster.start(node);
+            for other in 1..=3 {
+                let is_listed = started.lists(id(other), peer(other).key());
+                assert!(is_listed, "n{node} does not list n{other}");
+            }
+        }
+        let next = cluster.leader().await;
+        assert!(next.replicate(put("l")).await.is_ok(), "it goes on");
+    });
+}
+
+#[test]
 fn a_split_starts_the_new_shard_on_the_same_members() {
     SimRuntime::with_seed(5).block_on(async {
         let cluster = Cluster::founded(&[1, 2, 3]);
@@ -717,7 +753,7 @@ fn a_lone_voter_answers_a_write_without_waiting_for_its_clock() {
 
 /// What a follower of `replica`'s changes is handed now.
 fn followed(replica: &Replica<Test>) -> crate::Followed {
-    replica.follow_changes(|_, followed| followed)
+    replica.follow_changes(crate::Following::Keys, |_, followed| followed)
 }
 
 #[test]
@@ -738,7 +774,7 @@ fn a_follower_hears_of_each_key_written_until_it_stops() {
             crate::Followed::Keys(Vec::new()),
             "nothing since"
         );
-        leader.unfollow_changes();
+        leader.unfollow_changes(crate::Following::Keys);
         let _unheard = leader.replicate(put("b")).await.unwrap();
         assert_eq!(
             followed(&leader),

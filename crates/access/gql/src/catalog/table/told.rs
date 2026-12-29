@@ -122,6 +122,7 @@ mod tests {
     use crate::catalog::index::{End, Phase, Sharing};
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
+    use crate::catalog::permit::{Permit, Right, Selected};
     use crate::catalog::table::Rows;
     use crate::catalog::table::tests::{begun, done};
 
@@ -215,13 +216,23 @@ mod tests {
         let person = catalog.node_label(&name("person"));
         assert_eq!(Said(&catalog).label_at(near, End::From), person);
         assert_eq!(Said(&catalog).label_at(near, End::To), None);
+        // Whoever does not see the cities is not told that there are no others.
+        let see = |of| Permit::new(of, Right::See);
+        let allowed = [
+            Selected::Nodes(name("person")),
+            Selected::Edges(name("near")),
+        ];
+        let allowed = allowed.map(see).into_iter().collect();
+        let seen = catalog.seen(&catalog.visible(&allowed), None);
+        assert!(seen.table(rows).is_some());
+        assert_eq!(Said(&seen).label_at(near, End::To), None);
     }
 
     #[test]
     fn a_primary_key_that_is_indexed_tells_vertices_apart() {
         let sql = "CREATE TABLE person (id INT PRIMARY KEY, mail TEXT NOT NULL UNIQUE, \
                    price DECIMAL(5, 2), age INT NOT NULL, \
-                   boss TEXT REFERENCES person (mail))";
+                   boss TEXT REFERENCES person (mail), CHECK (age > 0))";
         let (catalog, rows) = done(&Catalog::default(), sql);
         let id = apart(&catalog, "person", "id");
         assert_eq!(id.since(&catalog), None, "no index is there yet");
@@ -243,6 +254,10 @@ mod tests {
         assert_eq!(columns, [5, 3], "but for those that may be NULL");
         let names = [&all, &read].map(|of| of.table(rows).unwrap().references().len());
         assert_eq!(names, [1, 0]);
+        let keys = [&all, &read].map(|of| of.table(rows).unwrap().keys().len());
+        assert_eq!(keys, [2, 1], "but for the primary one");
+        let checks = [&all, &read].map(|of| of.table(rows).unwrap().conditions().len());
+        assert_eq!(checks, [1, 0]);
 
         // Neither another index of theirs nor one of others tells them apart.
         let (pets, pet) = done(&catalog, "CREATE TABLE pet (id INT PRIMARY KEY)");

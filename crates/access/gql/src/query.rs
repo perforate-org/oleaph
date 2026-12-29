@@ -22,10 +22,10 @@ use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::parsed::prepared::Prepared;
 use crate::parsed::{Parsed, Unfit};
-use crate::plan::Plan;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::Given;
 use crate::plan::lower::Ending;
+use crate::plan::{Plan, Step};
 use crate::row::Row;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
@@ -100,7 +100,8 @@ impl Query {
         let mut run = self.begun(graph);
         let plan = &self.prepared.lowered.plan;
         let spread = Spread::new(graph, &self.asked);
-        let rows = if let Some(rows) = spread.found(&mut run).await? {
+        let is_for_one = !plan.steps.iter().any(Step::scores_texts);
+        let rows = if is_for_one && let Some(rows) = spread.found(&mut run).await? {
             rows
         } else {
             let began = vec![Row::default()];

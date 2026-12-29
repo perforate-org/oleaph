@@ -1466,7 +1466,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Err(error) => {
                     let error = misrouted(error)?;
                     // The call may be the first to hear that its keys moved.
-                    let _shards = self.shards.refresh().await;
+                    let _shards = self.shards.refresh_of(space).await;
                     error
                 }
             };
@@ -1609,7 +1609,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
         match abort {
             Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
-            Abort::Crowded => Ok(Error::Refused(abort)),
+            Abort::Crowded | Abort::Starting => Ok(Error::Refused(abort)),
             Abort::Locked { .. } | Abort::Held { .. } => {
                 clear(self.shards, shard, &abort).await;
                 Ok(Error::Refused(abort))
@@ -1657,7 +1657,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Learns the shards afresh, as `held` does not hold what it should: the
     /// error that says so.
     async fn moved(self, held: Shard) -> Error {
-        let _shards = self.shards.refresh().await;
+        let _shards = self.shards.refresh_of(held.space()).await;
         Error::Misrouted(Box::new(held))
     }
 
@@ -1950,7 +1950,7 @@ fn outrun(abort: Abort) -> Result<Error, Error> {
         | Abort::Held { .. }
         | Abort::RolledBack(_)
         | Abort::Fenced(_) => Ok(Error::Contended),
-        Abort::Crowded => Ok(Error::Refused(abort)),
+        Abort::Crowded | Abort::Starting => Ok(Error::Refused(abort)),
         Abort::Unlisted(_) | _ => Err(Error::Refused(abort)),
     }
 }

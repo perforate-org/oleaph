@@ -580,17 +580,17 @@ dependencies = [
 [[package]]
 name = "concorde-highlight"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#bc38209c19951ebcb8290731272b2440ec1c7626"
+source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
 
 [[package]]
 name = "concorde-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
+source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
 
 [[package]]
 name = "concorde-rank"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
+source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
 dependencies = [
  "concorde-index",
 ]
@@ -598,7 +598,7 @@ dependencies = [
 [[package]]
 name = "concorde-segment"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=bc38209c19951ebcb8290731272b2440ec1c7626#7f89c49c204188fb4e62b9edea4b383e5a8bb5d2"
+source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
 dependencies = [
  "concorde-index",
  "concorde-rank",
@@ -3075,6 +3075,7 @@ dependencies = [
  "oleaph-hands",
  "oleaph-itf",
  "oleaph-shard",
+ "oleaph-shares",
  "oleaph-storage",
  "oleaph-wal",
  "oleaph-web",
@@ -3272,6 +3273,7 @@ dependencies = [
 name = "oleaph-doors"
 version = "0.0.1"
 dependencies = [
+ "oleaph-shares",
  "parking_lot",
  "rustix",
  "socket2",
@@ -3467,6 +3469,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-coding",
  "oleaph-crypto",
+ "oleaph-doors",
  "oleaph-edge",
  "oleaph-fetch",
  "oleaph-meta",
@@ -3721,6 +3724,8 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-gql",
+ "oleaph-graph",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
@@ -3802,6 +3807,7 @@ dependencies = [
  "oleaph-vault",
  "oleaph-wal",
  "oleaph-wasm",
+ "oleaph-words",
  "parking_lot",
  "proptest",
  "rcgen",
@@ -3920,6 +3926,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "proptest",
+ "serde_json",
  "thiserror",
  "wit-bindgen 0.64.1",
 ]
@@ -3936,6 +3943,8 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-deploy",
+ "oleaph-doors",
+ "oleaph-edge",
  "oleaph-fetch",
  "oleaph-jobs",
  "oleaph-meta",
@@ -4120,6 +4129,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-shares"
+version = "0.0.1"
+dependencies = [
+ "parking_lot",
+]
+
+[[package]]
 name = "oleaph-sim"
 version = "0.0.1"
 dependencies = [
@@ -4276,6 +4292,30 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-storage",
  "thiserror",
+]
+
+[[package]]
+name = "oleaph-words"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+ "leaph-gql",
+ "oleaph-client",
+ "oleaph-codec",
+ "oleaph-consensus",
+ "oleaph-crypto",
+ "oleaph-data",
+ "oleaph-gql",
+ "oleaph-graph",
+ "oleaph-index",
+ "oleaph-net",
+ "oleaph-raft",
+ "oleaph-shard",
+ "oleaph-storage",
+ "parking_lot",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

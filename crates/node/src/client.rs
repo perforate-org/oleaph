@@ -30,7 +30,6 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
 use hyper::Request;
-use hyper::body::Incoming;
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
@@ -117,12 +116,12 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
     let (lodging, name) = (client.lodging(), joining.space());
     match lodger.lodges() {
         Lodges::Open => {
-            let _id: SpaceId = lodging.open(name).await?;
-            Ok(format!("ok: {name} is open"))
+            let (_id, given) = lodging.open(name).await?;
+            Ok(format!("ok: {given} is open"))
         }
         Lodges::OpenFor(owner) => {
-            lodging.open_for(name, owner).await?;
-            Ok(format!("ok: {name} is open for {owner}"))
+            let given = lodging.open_for(name, owner).await?;
+            Ok(format!("ok: {given} is open for {owner}"))
         }
         Lodges::Move(to) => {
             lodging.rehouse(name, to).await?;
@@ -744,7 +743,7 @@ impl oleaph_http::Apps for Apps {
             .await
     }
 
-    async fn publish(&self, request: Request<Incoming>) -> Handed {
+    async fn publish(&self, request: Request<oleaph_edge::Arriving>) -> Handed {
         if !request.uri().path().starts_with(oleaph_publish::PATH) {
             return Handed::Continue(request);
         }

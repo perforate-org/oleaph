@@ -78,13 +78,14 @@ impl Aimed<'_> {
             catalog: self.catalog,
             held,
             met: &met(after, &[]),
+            scores: &[],
         };
         match clues.access(to, Listed::Every) {
             access @ Access::Lookup(..) if access.extent() != Extent::One => None,
             Access::Lookup(label, lookup) => {
                 Some(Step::Lookup(self.free, label, lookup, Untold::Later))
             }
-            Access::Id(_) | Access::Listed(_) => None,
+            Access::Id(_) | Access::Worded(_) | Access::Listed(_) => None,
         }
     }
 }

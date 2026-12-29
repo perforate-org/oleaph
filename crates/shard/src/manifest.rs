@@ -81,7 +81,7 @@ impl Manifest {
             .collect()
     }
 
-    /// Writes `tiles u32 | (span | digest)* | chunks u32 | (vgp u16 | page
+    /// Writes `tiles u32 | (span | digest)* | chunks u32 | (vgp u32 | page
     /// u32 | digest [32])* | belongings`, the digest of a tile tag 0 for
     /// none, or 1 and its 32 bytes, and the belongings as
     /// [`Belongings::encode`] does.
@@ -186,7 +186,7 @@ impl Cutting {
         })
     }
 
-    /// Appends `kind u8 | body`: keys 1 `span`, pages 2 `vgp u16 | page
+    /// Appends `kind u8 | body`: keys 1 `span`, pages 2 `vgp u32 | page
     /// u32`.
     ///
     /// # Errors

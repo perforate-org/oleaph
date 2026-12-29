@@ -6,6 +6,7 @@
 //! shard <id>
 //! registry | shared <directory shard id> [<units each> <units more>] | steward <principal>
 //! opener <principal>
+//! names tagged
 //! space <id> <name>
 //! member <id> <addr> <transport key> <vote key> <operator>
 //! writer <principal>
@@ -49,7 +50,10 @@
 //! spaces in it, on the shards those principals name
 //! ([`Tenants`]). With `opener` lines too, only those principals open them,
 //! for whomever they name: whom the spaces pay is one then, so that nobody
-//! takes names and places for nothing. Neither takes `writer` lines, and
+//! takes names and places for nothing. With a line `names tagged` a space goes
+//! by the name it is opened by and a tag that no other ever has, so that no
+//! name is one person's to take, nor another's once it is erased
+//! ([`Naming`]). It is there from the start, or never. Neither takes `writer` lines, and
 //! neither splits. Every member must read the same lines.
 //!
 //! A charter with a `space` line makes a Byzantine fault tolerant
@@ -145,7 +149,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{Callers, Principal, Trust, VerifyingKey, from_hex};
 use oleaph_meta::global::Standing;
-use oleaph_meta::tenants::Tenants;
+use oleaph_meta::tenants::{Naming, Tenants};
 use oleaph_meta::{Chartered, SpaceName};
 use oleaph_shard::{Ceiling, ShardId, SpaceId};
 
@@ -219,6 +223,9 @@ pub enum CharterError {
     /// `opener` lines for a shard that keeps no directory.
     #[error("an `opener` line needs a `steward` line: only a directory opens spaces")]
     OpenersOfNone,
+    /// A `names` line for a shard that keeps no directory.
+    #[error("a `names` line needs a `steward` line: only a directory names spaces")]
+    NamesOfNone,
     /// The node's archive keeps more days than the charter lets it.
     #[error(
         "the charter lets an archive keep {most} days at most, and this node's keeps {kept}: \
@@ -306,6 +313,9 @@ pub enum Problem {
     /// An opener named twice.
     #[error("{0} is an opener already")]
     SameOpener(Principal),
+    /// A second `names` line.
+    #[error("a charter says once what spaces are called")]
+    SecondNames,
 }
 
 /// What a BFT shard keeps: data its writers write as they please, or
@@ -346,7 +356,7 @@ impl std::fmt::Display for Form {
             Self::Charter => {
                 "`shard <id>`, `registry`, `shared <shard id> [<units each> <units more> [<size each> [<size>]]]`, \
                  `steward <principal>`, `opener <principal>`, \
-                 `space <id> <name>`, \
+                 `names tagged`, `space <id> <name>`, \
                  `member <id> <addr> <transport key> <vote key> <operator>`, \
                  `writer <principal>`, `controller <principal>`, `callers classical`, \
                  `ic-root-key <mainnet or DER in hex>`, `pace <milliseconds>`, \
@@ -479,6 +489,7 @@ struct Draft {
     till: Option<Till>,
     stewards: BTreeSet<Principal>,
     openers: BTreeSet<Principal>,
+    naming: Option<Naming>,
 }
 
 impl Draft {
@@ -523,6 +534,10 @@ impl Draft {
             }
             ["steward", principal] => self.steward(principal),
             ["opener", principal] => name(&mut self.openers, principal, Problem::SameOpener),
+            ["names", "tagged"] => match self.naming.replace(Naming::Tagged) {
+                Some(_) => Err(Problem::SecondNames),
+                None => Ok(()),
+            },
             ["space", id, name] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 let name = name.parse().map_err(|_| Problem::Unreadable)?;
@@ -604,7 +619,9 @@ impl Draft {
         let keeps = match (self.keeps.unwrap_or_default(), self.till) {
             (Keeps::Directory(_), None) => {
                 let openers = only(std::mem::take(&mut self.openers));
-                Keeps::Directory(Tenants::new(self.stewards).opened_by(openers))
+                let naming = self.naming.take().unwrap_or_default();
+                let tenants = Tenants::new(self.stewards).opened_by(openers);
+                Keeps::Directory(tenants.called(naming))
             }
             (keeps, None) => keeps,
             (Keeps::Shared(rules), Some(till)) => Keeps::Shared(rules.paid_at(till)),
@@ -614,6 +631,9 @@ impl Draft {
         };
         if !self.openers.is_empty() {
             return Err(CharterError::OpenersOfNone);
+        }
+        if self.naming.is_some() {
+            return Err(CharterError::NamesOfNone);
         }
         let ruled = matches!(keeps, Keeps::Shared(_) | Keeps::Directory(_));
         if ruled && !self.writers.is_empty() {
@@ -939,9 +959,16 @@ mod tests {
             guarded,
             "either first"
         );
+        let tagged = Tenants::new([ann]).called(oleaph_meta::tenants::Naming::Tagged);
+        assert_eq!(
+            keeps(&format!("names tagged\n{names}")),
+            Keeps::Directory(tagged)
+        );
         for other in ["", "registry", "shared 90"] {
             let refused = parse(&format!("{other}\n{opener}"));
             assert_eq!(refused, Err(CharterError::OpenersOfNone), "{other}");
+            let nameless = parse(&format!("{other}\nnames tagged"));
+            assert_eq!(nameless, Err(CharterError::NamesOfNone), "{other}");
         }
 
         let twice = |problem| Err(CharterError::Line { line: 3, problem });
@@ -956,6 +983,10 @@ mod tests {
             ),
             (format!("{opener}\n{opener}"), Problem::SameOpener(bob)),
             ("\nopener bob".to_owned(), Problem::Unreadable),
+            (
+                "names tagged\nnames tagged".to_owned(),
+                Problem::SecondNames,
+            ),
             (format!("{line}\n{line}"), Problem::SecondTill),
             (
                 format!("\nprepaid {ann} 270 54"),

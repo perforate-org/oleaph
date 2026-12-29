@@ -39,7 +39,7 @@ use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::founding::Purpose;
-use oleaph_meta::tenants::{Ask, Listed, Phase, Tenants, standings};
+use oleaph_meta::tenants::{Ask, Listed, Naming, Phase, Sought, Tenants, standings};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
 
@@ -313,6 +313,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Search(_)
+        | Call::Words(_)
         | Call::Route(_)
         | Call::Procedures
         | Call::Query(_)
@@ -367,6 +368,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Misrouted(_)
         | Reply::Statuses(_)
         | Reply::Found(..)
+        | Reply::Worded(_)
         | Reply::Judged(_)
         | Reply::Parted(_)
         | Reply::Routed(_)
@@ -408,6 +410,9 @@ pub enum Unopened {
     /// The name is another's.
     #[error("the name is taken")]
     Taken,
+    /// The name leaves no room for the tag that the directory puts after it.
+    #[error("the name is too long: the directory puts a tag after it")]
+    Lengthy,
     /// No space goes by the name.
     #[error("no space goes by the name")]
     Unnamed,
@@ -484,6 +489,9 @@ pub(super) type At = (BTreeSet<NodeId>, Version);
 pub trait Lodges: Shards {
     /// The directory it was given, if any.
     fn directory(&self) -> Option<ShardId>;
+
+    /// How that calls the spaces it opens.
+    fn naming(&self) -> Naming;
 
     /// Whom it signs as, if it signs.
     fn writer(&self) -> Option<Principal>;
@@ -567,10 +575,27 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let Some(directory) = self.client.directory() else {
             return Ok(None);
         };
+        match self.client.naming().sought(name) {
+            Sought::Under(key) => self.under((directory, at), key).await,
+            Sought::Is(tenant) => {
+                let at = self.client.begun(directory, at).await?;
+                let listed = self.listed((directory, &at), tenant).await?;
+                let listed = listed.filter(|listed| listed.name() == name);
+                Ok(listed.map(|listed| (tenant, listed)))
+            }
+            Sought::Nowhere | _ => Ok(None),
+        }
+    }
+
+    /// The space whose number `directory` has under `key` at version `at`, or
+    /// now, as it lists it then; `None` when it has none there.
+    async fn under(
+        &self,
+        (directory, at): (ShardId, Option<Version>),
+        key: Vec<u8>,
+    ) -> Result<Option<(Tenant, Listed)>, Unresolved> {
         let at = self.client.begun(directory, at).await?;
-        let number = Tenants::name_key(name);
-        let number = self.client.value(directory, &at, number).await;
-        let Some(number) = number? else {
+        let Some(number) = self.client.value(directory, &at, key).await? else {
             return Ok(None);
         };
         let tenant = Tenants::number(&number).map_err(|_| Unresolved::Unanswered)?;
@@ -687,44 +712,53 @@ impl<'client, C: Lodges> Lodging<'client, C> {
 
     /// Opens a space named `name` that shares a shard with others, as
     /// this client's signer's, and has its shard hold it: its id here, which
-    /// may be read and written at once. One this signer opened before under
-    /// the name is told as if it were new.
+    /// may be read and written at once, and the name it goes by. One this signer
+    /// opened before under the name is told as if it were new.
     ///
     /// # Errors
     ///
     /// [`Unopened`]; after [`Unopened::Pending`] or [`Unopened::Unanswered`]
     /// it may be open still, and asking again tells.
-    pub async fn open(&self, name: &SpaceName) -> Result<SpaceId, Unopened> {
+    pub async fn open(&self, name: &SpaceName) -> Result<(SpaceId, SpaceName), Unopened> {
         let (directory, owner) = self.owned()?;
         let ask = Ask::Open(name.clone());
-        let home = self.opened(directory, (name, owner), &ask).await?;
-        Ok(self.client.house(name, home)?)
+        let (home, given) = self.opened(directory, (name, owner), &ask).await?;
+        Ok((self.client.house(&given, home)?, given))
     }
 
     /// Opens a space named `name` that shares a shard with others for
-    /// `owner`, whose it then is, and has its shard hold it. One that `owner`
-    /// has under the name is told as if it were new.
+    /// `owner`, whose it then is, and has its shard hold it: the name it goes by.
+    /// One that `owner` has under the name is told as if it were new.
     ///
     /// # Errors
     ///
     /// As [`open`](Self::open).
-    pub async fn open_for(&self, name: &SpaceName, owner: Principal) -> Result<(), Unopened> {
+    pub async fn open_for(
+        &self,
+        name: &SpaceName,
+        owner: Principal,
+    ) -> Result<SpaceName, Unopened> {
         let (directory, _) = self.owned()?;
         let ask = Ask::OpenFor(name.clone(), owner);
-        let _home = self.opened(directory, (name, owner), &ask).await?;
-        Ok(())
+        let (_home, given) = self.opened(directory, (name, owner), &ask).await?;
+        Ok(given)
     }
 
-    /// Where the space of `owner` named `name` is that `directory` opens
-    /// as it is `ask`ed, once its shard holds it.
+    /// Where the space is that `directory` opens for `owner` as it is `ask`ed,
+    /// by `name`, once its shard holds it, and what it goes by.
     async fn opened(
         &self,
         directory: ShardId,
         (name, owner): (&SpaceName, Principal),
         ask: &Ask,
-    ) -> Result<Home, Unopened> {
+    ) -> Result<(Home, SpaceName), Unopened> {
+        let naming = self.client.naming();
+        if !naming.takes(name) {
+            return Err(Unopened::Lengthy);
+        }
         let at = self.ask_directory(directory, ask).await?;
-        let listed = self.looked_up(name, at).await?;
+        let key = naming.key(name, owner);
+        let listed = self.under((directory, at), key).await?;
         let (tenant, listed) = listed.ok_or(Unopened::Refused)?;
         if listed.owner() != owner || matches!(listed.phase(), Phase::Erasing(_)) {
             return Err(Unopened::Taken);
@@ -732,7 +766,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let listed = found(listed)?;
         self.errands(directory, (listed.shard(), listed.opened()))
             .await?;
-        Ok(Home::new(tenant, listed.shard()))
+        let home = Home::new(tenant, listed.shard());
+        Ok((home, listed.name().clone()))
     }
 
     /// Moves the space named `name` to the shard `to`, which others
