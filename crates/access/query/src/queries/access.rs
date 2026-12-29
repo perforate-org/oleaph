@@ -7,10 +7,10 @@ use std::time::Duration;
 use futures_util::future::{OptionFuture, join, try_join};
 use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
-use oleaph_client::{Basis, Shards, Snapshot, Unmade};
+use oleaph_client::{Basis, Moment, Shards, Snapshot, Unmade};
 use oleaph_gql::{
-    Answer, Catalog, Edit, Explained, Heeded, Mark, Named, Parsed, Refused, Sequence, Shape,
-    SystemQuery, Unfit, Value, tell,
+    Answer, Answered, Catalog, Edit, Explained, Found, Graph, Heeded, Mark, Named, Parsed, Query,
+    Refused, Sequence, Shape, SystemQuery, Unfit, Value, Viewed, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_meta::Assurance;
@@ -242,6 +242,52 @@ impl<'shards, S: Shards> Access<'shards, S> {
         let seen = Sight::of(&self.asker, grants, catalog);
         let standing = standing(&self.asker, grants);
         told((seen.names(), &standing), query, parameters).await
+    }
+
+    /// The answer of `graph`, that of `space`, to `query`, for whoever has
+    /// `sight` of it.
+    pub(super) async fn run(
+        &self,
+        (space, graph): (SpaceId, Moment<'_, S>),
+        query: &Query,
+        sight: &Sight<'_>,
+    ) -> Result<Answer, Unanswered> {
+        match sight {
+            Sight::Whole(_) => {
+                let found = Box::pin(query.spread(&graph)).await?;
+                Box::pin(self.tell(space, found, sight)).await
+            }
+            Sight::Part(_, view) => {
+                let graph = Viewed::new(view, &graph);
+                let answer = async {
+                    let found = Box::pin(query.spread(&graph)).await?;
+                    Box::pin(self.tell(space, found, sight)).await
+                };
+                let answer = answer.await;
+                graph.sure()?;
+                answer
+            }
+        }
+    }
+
+    /// What was `found` in `space` as an answer to whoever has `sight` of
+    /// it, by the names there are.
+    async fn tell<G: Graph<Error = Error>>(
+        &self,
+        space: SpaceId,
+        mut found: Found<'_, '_, G>,
+        sight: &Sight<'_>,
+    ) -> Result<Answer, Unanswered> {
+        self.heed(space, found.mark(), sight.names().mark()).await;
+        match Box::pin(found.answer(sight.names())).await? {
+            Answered::Named(answer) => Ok(answer),
+            Answered::Numbered(_) => {
+                let newer = sight.by(self.catalog(space).await?);
+                match Box::pin(found.answer(newer.names())).await? {
+                    Answered::Named(answer) | Answered::Numbered(answer) => Ok(answer),
+                }
+            }
+        }
     }
 
     /// Who might do what in `space` when that was read last.

@@ -7,6 +7,7 @@ pub(crate) mod recalled;
 pub(crate) mod rule;
 pub(crate) mod visible;
 pub(crate) mod writable;
+pub(crate) mod written;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;

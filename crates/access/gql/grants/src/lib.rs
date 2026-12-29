@@ -112,13 +112,9 @@ impl Grants {
         let allowed = each.get(reader).map_or(Cow::Borrowed(everyone), |own| {
             Cow::Owned(everyone.iter().chain(own.iter()).cloned().collect())
         });
-        let names = [
-            Value::Text(reader.to_string()),
-            Value::Bytes(reader.as_bytes().to_vec()),
-        ];
         Some(match allowed {
-            Cow::Borrowed(allowed) => allowed.asked_by(&names),
-            Cow::Owned(allowed) => Cow::Owned(allowed.asked_by(&names).into_owned()),
+            Cow::Borrowed(allowed) => asked_by(allowed, reader),
+            Cow::Owned(allowed) => Cow::Owned(asked_by(&allowed, reader).into_owned()),
         })
     }
 
@@ -174,6 +170,16 @@ impl Grants {
     }
 }
 
+/// `allowed` where `reader`, who signed, asks: what it says of whoever asks it
+/// says of them.
+#[must_use]
+pub fn asked_by<'a>(allowed: &'a Allowed, reader: &Principal) -> Cow<'a, Allowed> {
+    allowed.asked_by(&[
+        Value::Text(reader.to_string()),
+        Value::Bytes(reader.as_bytes().to_vec()),
+    ])
+}
+
 /// Takes back from `allowed` all that `permits` cover, if it is anything.
 fn clear(allowed: &mut Allowed, permits: &[Permit]) {
     for permit in permits {
@@ -192,7 +198,11 @@ fn withdraw(allowed: &mut Allowed, permits: &[Permit]) -> Result<(), Mistaken> {
 }
 
 /// Who `whom` is, unless it is everyone.
-fn principal(whom: &Whom) -> Result<Option<Principal>, Mistaken> {
+///
+/// # Errors
+///
+/// [`Mistaken::Nobody`].
+pub fn principal(whom: &Whom) -> Result<Option<Principal>, Mistaken> {
     match whom {
         Whom::Everyone => Ok(None),
         Whom::Principal(text) => match text.parse() {
