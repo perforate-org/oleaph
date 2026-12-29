@@ -11,12 +11,12 @@ use leaph_gql::ast::Ranking;
 use leaph_gql_eval::first::{First, first_rows};
 use leaph_gql_eval::sort_order::{Incomparable, compare_sort_keys, try_sort_by};
 
-use super::group::{Groups, counted};
-use super::{Broken, is_within_bounds, within_bounds};
+use super::{Groups, counted};
 use crate::plan::expr::{Expr, Order};
 use crate::plan::ranked::{first_of, sliced};
 use crate::plan::{Repeats, Slot, Step};
 use crate::row::Row;
+use crate::run::{Broken, is_within_bounds, within_bounds};
 
 /// So many rows are no more work than one.
 const FEW: usize = 1 << 10;
@@ -164,7 +164,7 @@ fn first(most: usize, keys: &[(Expr, Order)], rows: Vec<Row>) -> Vec<Row> {
 
 /// `rows`, each with what it is ordered by, in the order of `orders`, those
 /// alike as they came: the first `most` of them, or all.
-pub(super) fn sorted<T>(
+pub(in crate::run) fn sorted<T>(
     rows: impl Iterator<Item = (T, Vec<Value>)>,
     orders: &[Order],
     most: Option<usize>,
