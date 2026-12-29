@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::apps::{GUEST, WEB_GUEST, http, http_signed};
 use super::archive::{rewind, shard_past, tells};
@@ -450,7 +451,7 @@ fn installs(who: &Path, charters: &[String], (name, app, file): (&str, &str, &st
 //# Anyone may call the apps of a space over HTTP, at a node that has the
 //# directory's charter, and need not sign.
 //= docs/shared-shards.md#run-apps
-//# When a space moves to another shard, its apps move with it.
+//# When a space moves to another shard, its apps move with it, and so do their timers.
 #[test]
 fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -489,6 +490,23 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     says(&get("/game/web/count"), "0");
     let missing = get("/game/till/echo?arg=a");
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    // A timer long due, and one that comes due about when the space moved.
+    let soon = SystemTime::now() + Duration::from_secs(3);
+    let soon = soon.duration_since(UNIX_EPOCH).unwrap().as_millis();
+    for (key, at) in [("k", 1), ("z", soon)] {
+        let ring = format!("/shop/till/ring?key={key}&arg={at}");
+        says(&http(&addr, "POST", &ring, ""), "set");
+    }
+    let rings = |console: &mut Console, key: &str| {
+        let take = format!("/shop/till/take?key={key}");
+        let mut taken = String::new();
+        let rang = console.rounds_within("errand", BRINGS, |_| {
+            taken = http(&addr, "POST", &take, "");
+            taken.ends_with("\r\n\r\nctx rang")
+        });
+        assert!(rang, "{key}: {taken}");
+    };
+    rings(&mut console, "k");
 
     let home = console.ask("tenants 90", 2);
     let to = if home.contains("shop s91") { 92 } else { 91 };
@@ -502,6 +520,7 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     says(&get("/shop/web/count"), "2");
     says(&http(&addr, "POST", "/shop/web/count", ""), "3");
     says(&get("/shop/till/echo?arg=a"), "a");
+    rings(&mut console, "z");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

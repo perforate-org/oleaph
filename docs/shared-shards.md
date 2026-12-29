@@ -72,8 +72,12 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   that only reads counts for nothing. An app of some MiB takes more units than a space has in a second,
   so installing it can take a little longer.
 - What the apps are made of counts as stored by the space.
-- When a space moves to another shard, its apps move with it. They answer as before.
-- Timers, messages to other apps, calling out over HTTP and publishing do not work yet. `fuel`,
+- When a space moves to another shard, its apps move with it, and so do their timers. They answer as
+  before.
+- An app may set timers. A timer counts as stored until it fires, and firing it costs what a call
+  does. One that comes due while the space has no units left, holds as much as it may, or has not been
+  paid for waits until it may run.
+- Messages to other apps, calling out over HTTP and publishing do not work yet. `fuel`,
   `read-fuel` and `memory` can be lowered but not raised.
 
 ## Tag the names
