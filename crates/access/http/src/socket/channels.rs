@@ -94,6 +94,12 @@ impl Channels {
         let _reached = self.listening.lock().hand(channel, message);
     }
 
+    /// How many channels are listened on.
+    #[cfg(test)]
+    pub(crate) fn listened(&self) -> usize {
+        self.listening.lock().places().count()
+    }
+
     /// Ears for a new connection, which hear nothing until they listen.
     pub(super) fn ears(self: &Arc<Self>) -> Ears {
         let (inbox, heard) = listening::Ears::new();
