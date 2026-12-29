@@ -64,11 +64,12 @@ impl Vgp {
     #[must_use]
     pub fn drawn(seed: u64) -> Self {
         // The steps of splitmix64, each of which can be taken back, so seeds
-        // that are close come out far apart.
+        // that are close come out far apart. Its last one is left out, as it
+        // hardly changes the high bits, which alone count here.
         let mixed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        let share = ((mixed ^ (mixed >> 31)) >> 32).wrapping_mul(u64::from(Self::COUNT)) >> 32;
+        let share = (mixed >> 32).wrapping_mul(u64::from(Self::COUNT)) >> 32;
         Self(u32::try_from(share).unwrap_or(0))
     }
 
