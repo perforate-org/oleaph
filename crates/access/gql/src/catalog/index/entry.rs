@@ -28,7 +28,8 @@
 //! begins as another does, so that all that is alike under the first few lies
 //! together. What has nothing under one of them but the first has [`NULL`]
 //! there. It is like nothing else, so it lies as many to a value do also where
-//! one is to have it. No
+//! one is to have it, unless one alone is ([`Sharing::Alone`]): such an index has
+//! what has nothing under the first as well. No
 //! slot begins with these bytes ([`Slot`](oleaph_graph::Vgp)s end long
 //! before), so a shard may split such an index anywhere. One of the edges of
 //! each vertex has a run of entries for each, which the shard holds that holds
@@ -104,7 +105,8 @@ pub struct Place {
 impl Place {
     /// That of the values that are kept as `kept`, in an index of such a
     /// `layout` whose number is `id`. `None` where the first is a null, unless
-    /// each vertex has entries of its own: those are to be of all its edges.
+    /// that is a value as any other, or each vertex has entries of its own: those
+    /// are to be of all its edges.
     pub(super) fn of(
         id: IndexId,
         layout: Layout,
@@ -119,6 +121,7 @@ impl Place {
             .map(|kept| kept.as_deref().map_or(Ok(None), told));
         let values = values.collect::<Result<Vec<_>, _>>()?;
         let layout = match layout {
+            Layout::Whole(Sharing::Alone) => Layout::Whole(Sharing::One),
             Layout::Whole(_) if values.first().is_none_or(Option::is_none) => return Ok(None),
             Layout::Whole(Sharing::One) if values.contains(&None) => Layout::Whole(Sharing::Many),
             Layout::Whole(_) | Layout::At(_) | Layout::Words => layout,
@@ -153,7 +156,8 @@ impl Place {
 
     /// How many may have the value: with [`Sharing::One`], there
     /// must be nothing yet where an entry goes. As many as there are when some
-    /// of it is a null.
+    /// of it is a null, unless that is a value as any other: then it is
+    /// [`Sharing::One`] too.
     #[must_use]
     pub const fn sharing(&self) -> Sharing {
         match self.layout {
@@ -191,7 +195,7 @@ impl Place {
                 key.extend_from_slice(&vertex);
                 (key, Vec::new())
             }
-            Sharing::One => (key, vertex.to_vec()),
+            Sharing::One | Sharing::Alone => (key, vertex.to_vec()),
         }
     }
 
@@ -224,7 +228,7 @@ impl Place {
                     (key, Vec::new())
                 }
             }
-            Layout::Whole(Sharing::One) => {
+            Layout::Whole(Sharing::One | Sharing::Alone) => {
                 let told = [near, number, far];
                 (key, [told.as_flattened(), packed].concat())
             }

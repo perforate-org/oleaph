@@ -14,7 +14,7 @@ use std::mem;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{CopyHeader, CopyLayout, CopyMarks, CopyStatement, CopyWay};
 use oleaph_gql::{Answer, ResultColumn, numbered};
-use oleaph_query::{Text, Value};
+use oleaph_query::{Path, Text, Value};
 
 use self::csv::Csv;
 pub(super) use self::lines::Stage;
@@ -74,6 +74,7 @@ impl Copying {
     pub(super) fn new(
         (statement, data): (CopyStatement, Data),
         columns: impl Iterator<Item = (String, Option<Kind>)>,
+        path: &Path,
     ) -> Result<Self, Refusal> {
         let columns: Vec<_> = columns.map(|(name, kind)| Column { name, kind }).collect();
         if columns.is_empty() {
@@ -91,7 +92,7 @@ impl Copying {
             CopyWay::Out => Way::Out(data),
             CopyWay::In => {
                 let insert = statement.insert(&names).unwrap_or_default();
-                Way::In(Text::counted(insert))
+                Way::In(Text::counted(insert).within(path.clone()))
             }
         };
         Ok(Self {
@@ -124,12 +125,17 @@ impl Copying {
         Layout::of(self.statement.layout(), &self.names())
     }
 
-    /// Sends `replies` the rows of `answer`.
+    /// Sends `replies` the rows of `answer`, to a session that goes by `zone`.
     ///
     /// # Errors
     ///
     /// When a value is none of the type of its column.
-    pub(super) fn send(&self, answer: &Answer, replies: &mut Replies) -> Result<(), Refusal> {
+    pub(super) fn send(
+        &self,
+        answer: &Answer,
+        zone: Option<&SessionZone>,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
         let layout = self.layout()?;
         let (format, width) = (self.format(), self.columns.len());
         replies.copies_out(format, width);
@@ -157,7 +163,7 @@ impl Copying {
                 let given = row.get(place).unwrap_or(&Value::Null);
                 let scale = answer.columns().get(place).map_or(0, ResultColumn::scale);
                 let mut written = Vec::new();
-                let filled = value::write(*kind, format, (given, scale), &mut written)?;
+                let filled = value::write(*kind, format, (given, scale), zone, &mut written)?;
                 values.push((filled == Filled::Value).then_some(written));
             }
             replies.copied(|out| {

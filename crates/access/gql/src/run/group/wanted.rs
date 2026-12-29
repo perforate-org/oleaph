@@ -16,6 +16,7 @@ use crate::plan::expr::{Expr, Order};
 use crate::plan::ranked::{first_of, sliced};
 use crate::plan::{Repeats, Slot, Step};
 use crate::row::Row;
+use crate::run::eval::function::comparable;
 use crate::run::{Broken, is_within_bounds, within_bounds};
 
 /// So many rows are no more work than one.
@@ -170,6 +171,7 @@ pub(in crate::run) fn sorted<T>(
     most: Option<usize>,
 ) -> Result<Vec<T>, Incomparable> {
     let by = Ranking::RowNumber;
+    let rows = rows.map(|(row, keys)| (row, keys.into_iter().map(comparable).collect()));
     first_rows(rows.map(Ok), orders, most.map(|most| First { by, most }))
 }
 

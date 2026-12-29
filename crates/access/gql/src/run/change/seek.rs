@@ -47,13 +47,15 @@ pub(super) async fn check<G: Graph>(
     let naming = find(known, &naming.collect::<Vec<_>>()).await?;
     let mut broken = missing.into_iter().zip(naming);
     let broken = broken.find(|(_, rows)| !rows.is_empty());
-    broken.map_or(Ok(()), |((.., ((rows, place), side)), _)| {
-        let why = match side {
-            Party::Naming => Why::Unmatched(*place),
-            Party::Named => Why::Named(*place),
-        };
-        Err(Fault::Breach(Breach::new(*rows, why)).into())
-    })
+    let Some(((reference, _, same, ((rows, place), side)), _)) = broken else {
+        return Ok(());
+    };
+    let (why, by) = match side {
+        Party::Naming => (Why::Unmatched(*place), reference.by()),
+        Party::Named => (Why::Named(*place), reference.key()),
+    };
+    let held = same.kept(by).map_err(Fault::from)?;
+    Err(Fault::Breach(Breach::new(*rows, why).of(held)).into())
 }
 
 /// How many rows are looked for.

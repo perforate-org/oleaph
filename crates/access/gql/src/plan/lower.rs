@@ -10,6 +10,7 @@ mod drawing;
 mod expr;
 mod names;
 pub(crate) mod narrow;
+mod told;
 mod window;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,9 +37,11 @@ pub(crate) use self::expr::{Filler, clause, preset, unseen_presets};
 use self::expr::{Hearing, Terms};
 use self::names::Scope;
 use self::narrow::{counting_rows, narrow};
+pub(crate) use self::told::Call;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
+use crate::catalog::table::reference::timing::Untimed;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
 use crate::catalog::{Catalog, Named};
@@ -79,6 +82,9 @@ pub enum Refused {
     /// old one.
     #[error(transparent)]
     NoSequence(Unsequenced),
+    /// It says when something is checked that is not there or never waits.
+    #[error(transparent)]
+    Untimed(Untimed),
 }
 
 impl Refused {
@@ -147,14 +153,40 @@ pub(crate) enum Ending {
     Counted,
 }
 
-/// What a cast to a list has of lists that are within a list.
+/// What a query is written in, and of what.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Nested {
-    /// They are no entries of the type that it says, as in GQL.
-    Refused,
-    /// They are its other dimensions, as in SQL, where the type of an array
-    /// does not say how many there are.
-    Kept,
+pub(crate) enum Speech {
+    /// GQL. A list within a list is no entry of the type that a cast says.
+    Gql,
+    /// SQL of a graph. The type of an array does not say how many dimensions
+    /// there are, so a list within a list is one more. What functions of the
+    /// system say is given to it, as a [`Call`] has it.
+    Sql,
+    /// SQL of the system, which such functions are asked of as it runs.
+    System,
+}
+
+/// The functions of the system that `plan`, of SQL, calls for `purpose` and whose
+/// answers `parameters` do not say. One that is called with what another says
+/// is found once that is said.
+pub(crate) fn calls(
+    plan: &PhysicalPlan,
+    purpose: Purpose,
+    catalog: &Catalog,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<Vec<Call>, Refused> {
+    let mut lower = Lower {
+        terms: Terms::new(catalog, parameters)?.speaking(Speech::Sql),
+        purpose,
+        sequences: BTreeSet::new(),
+    };
+    let lowered = lower.steps(plan.ops(), &mut Scope::default());
+    let calls = lower.terms.into_calls();
+    // What they say may be what is refused for want of it.
+    if calls.is_empty() {
+        let _steps = lowered?;
+    }
+    Ok(calls)
 }
 
 /// The steps of `plan`, for `purpose`, its names read in `catalog` and its parameters in
@@ -165,13 +197,13 @@ pub(crate) enum Nested {
 /// [`Refused`].
 pub(crate) fn lower(
     plan: &PhysicalPlan,
-    (purpose, nested): (Purpose, Nested),
+    (purpose, speech): (Purpose, Speech),
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Refused> {
     let mut lower = Lower {
         terms: Terms::new(catalog, parameters)?
-            .nesting(nested)
+            .speaking(speech)
             .heard(match purpose {
                 Purpose::Read(_) => Hearing::Later,
                 Purpose::Change(_) => Hearing::Now,
@@ -1048,7 +1080,7 @@ mod tests {
     use leaph_gql::type_check::NoSchema;
     use leaph_gql_planner::build_block_plan;
 
-    use super::{Ending, Nested, Purpose, each_step, lower};
+    use super::{Ending, Purpose, Speech, each_step, lower};
     use crate::catalog::{Catalog, Named};
     use crate::plan::ranked::sliced;
     use crate::plan::{Slot, Step, Unnested};
@@ -1060,7 +1092,7 @@ mod tests {
         let plan = build_block_plan(&block, None).unwrap();
         let lowered = lower(
             &plan,
-            (Purpose::Read(Ending::Result), Nested::Kept),
+            (Purpose::Read(Ending::Result), Speech::Sql),
             &Catalog::default(),
             &BTreeMap::new(),
         )
@@ -1088,7 +1120,7 @@ mod tests {
         let plan = build_block_plan(&block, None).unwrap();
         let lowered = lower(
             &plan,
-            (Purpose::Read(Ending::Result), Nested::Kept),
+            (Purpose::Read(Ending::Result), Speech::Sql),
             &catalog,
             &BTreeMap::new(),
         )
@@ -1103,7 +1135,7 @@ mod tests {
         let plan = leaph_sql::plan(query, &NoSchema, None).unwrap();
         let mut lowered = lower(
             &plan,
-            (Purpose::Read(Ending::Result), Nested::Kept),
+            (Purpose::Read(Ending::Result), Speech::Sql),
             &Catalog::default(),
             &BTreeMap::new(),
         )
@@ -1129,7 +1161,7 @@ mod tests {
             let given = BTreeMap::from([("1".to_owned(), Value::Int64(most))]);
             let mut lowered = lower(
                 &plan,
-                (Purpose::Read(Ending::Result), Nested::Kept),
+                (Purpose::Read(Ending::Result), Speech::Sql),
                 &Catalog::default(),
                 &given,
             )

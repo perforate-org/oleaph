@@ -8,11 +8,11 @@ use oleaph_codec::{Reader, put_bytes, put_count};
 
 use leaph_sql::schema::Steps;
 
+use super::alteration::renaming::renamed;
 use super::comment::Subject;
 use super::enumeration::Enumerations;
 use super::kind::Kind;
-use super::preset::Occasion;
-use super::renaming::renamed;
+use super::preset::{Filling, Occasion};
 use super::sequence::{Sequence, Sequences};
 use super::view::{Instead, Virtual, Virtuals};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
@@ -80,6 +80,8 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Relabel(..)
         | TableChange::Unenumerate(..)
         | TableChange::Rename(..)
+        | TableChange::House(..)
+        | TableChange::Unhouse(..)
         | TableChange::Empty(..)
         | TableChange::Astray(..) => panic!("{sql} is of no table"),
     }
@@ -508,8 +510,9 @@ fn the_indexes_of_a_table_go_with_it() {
     let (one, key) = indexed(&settled, "person_pkey", rows, "id");
     let (two, mine) = indexed(&one, "ages", rows, "age");
     let by = |column| (rows.carriers(), property(column));
-    let is_unique =
-        |catalog: &Catalog, column| catalog.is_unique(rows.carriers(), &By::from(property(column)));
+    let is_unique = |catalog: &Catalog, column| {
+        catalog.is_unique(rows.carriers(), &By::from(property(column)), Sharing::One)
+    };
     assert!(is_unique(&two, "id"));
     assert!(!is_unique(&two, "name"), "nothing sees to it yet");
     let (building, _) = settled.index(&name("i"), by("id"), Sharing::One).unwrap();
@@ -1064,4 +1067,59 @@ fn numbers_are_for_whoever_may_make_or_write_what_has_them() {
         let counted = catalog.countable(&catalog.writable(&allowed, &[]));
         assert_eq!(counted, wanted.into_iter().collect(), "{said}");
     }
+}
+
+/// `catalog` with a table `copy` whose column has the numbers of `pet.no`, and the
+/// rows of both.
+fn sharing(catalog: &Catalog) -> (Catalog, [Rows; 2]) {
+    let (one, pet) = done(catalog, "CREATE TABLE pet (no SERIAL, name TEXT)");
+    let copy = "CREATE TABLE copy (nr INT DEFAULT nextval('pet_no_seq'), name TEXT)";
+    let (both, copy) = done(&one, copy);
+    (both, [pet, copy])
+}
+
+#[test]
+fn a_column_may_count_by_the_sequence_of_another() {
+    let (catalog, [pet, copy]) = sharing(&Catalog::default());
+    let own = first(&catalog, pet).sequence(pet).unwrap();
+    let next = Some(Filling::Next(own));
+    assert_eq!(first(&catalog, copy).filling(), next);
+    let kept = Catalog::decode(&catalog.encode().unwrap()).unwrap();
+    assert_eq!(kept, catalog);
+    assert!(catalog.is_counting(copy, &name("PET_no_seq")));
+    assert!(!catalog.is_counting(pet, &name("pet_no_seq")), "its own");
+    assert!(!catalog.is_counting(copy, &name("other")));
+
+    // It goes on as that, whatever becomes of the column.
+    let (wide, _) = begun(&catalog, "ALTER TABLE pet ALTER COLUMN no TYPE BIGINT");
+    let wide = wide.unwrap();
+    let wider = first(&wide, pet).sequence(pet).unwrap();
+    assert_ne!(wider, own);
+    assert_eq!(first(&wide, copy).filling(), Some(Filling::Next(wider)));
+
+    // What it needs stays, unless it is no longer to count by that.
+    let numbering = Undeclared::Numbering(name("pet_no_seq"));
+    for sql in [
+        "DROP TABLE pet",
+        "ALTER TABLE pet DROP COLUMN no",
+        "ALTER TABLE pet ALTER COLUMN no DROP DEFAULT",
+    ] {
+        assert_eq!(begun(&catalog, sql).0, Err(numbering.clone()), "{sql}");
+        let plain = catalog.unnumber(&name("pet_no_seq"));
+        assert_eq!(first(&plain, copy).filling(), None);
+        assert_eq!(first(&plain, pet).sequence(pet), Some(own));
+        assert!(begun(&plain, sql).0.is_ok(), "{sql}");
+    }
+    for sql in ["ALTER TABLE pet DROP COLUMN name", "DROP TABLE copy"] {
+        assert!(begun(&catalog, sql).0.is_ok(), "{sql}");
+    }
+}
+
+#[test]
+fn a_column_counts_by_no_sequence_that_may_not_come_to_be() {
+    let (plain, _) = done(&Catalog::default(), "CREATE TABLE pet (name TEXT)");
+    let (wider, _) = begun(&plain, "ALTER TABLE pet ADD COLUMN no SERIAL");
+    let wider = wider.unwrap();
+    let copy = "CREATE TABLE copy (nr INT DEFAULT nextval('pet_no_seq'))";
+    assert_eq!(begun(&wider, copy).0, Err(Undeclared::Unnumbered));
 }

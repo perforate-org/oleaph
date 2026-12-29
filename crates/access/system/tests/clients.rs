@@ -81,7 +81,7 @@ fn declared(catalog: &Catalog, text: &str) -> Catalog {
     let keys = catalog.table(rows).unwrap().keys().to_vec();
     for key in keys {
         let by = (rows.carriers(), key.by().clone());
-        let (indexed, id) = catalog.index(key.name(), by, Sharing::One).unwrap();
+        let (indexed, id) = catalog.index(key.name(), by, key.sharing()).unwrap();
         catalog = indexed.advance(id, Phase::Ready).unwrap();
     }
     catalog
@@ -169,6 +169,7 @@ impl Client {
             ("session.version", text("PostgreSQL 16.0")),
             ("session.database", text("shop")),
             ("session.schema", text("public")),
+            ("session.schemas", text("public")),
             ("session.user", text("ann")),
             (SETTINGS, Value::Record(settings.into())),
         ];
@@ -313,6 +314,37 @@ fn a_key_is_seen_to_by_the_index_that_holds_its_columns_to_one() {
     let text = "SELECT c.relname FROM pg_constraint k \
                 JOIN pg_class c ON c.oid = k.conindid WHERE k.contype = 'u'";
     assert_eq!(rows(&Client::of(catalog), text), ["falling"]);
+}
+
+#[test]
+fn keys_whose_nulls_are_alike_are_told_apart() {
+    let seat = "CREATE TABLE seat (a integer, b integer, CONSTRAINT alike \
+                UNIQUE NULLS NOT DISTINCT (a, b), CONSTRAINT apart UNIQUE (a, b))";
+    let client = Client::of(declared(&Catalog::default(), seat));
+    for (text, wanted) in [
+        (
+            "SELECT indexdef FROM pg_indexes ORDER BY indexname",
+            &[
+                "CREATE UNIQUE INDEX alike ON public.seat USING btree (a, b) NULLS NOT DISTINCT",
+                "CREATE UNIQUE INDEX apart ON public.seat USING btree (a, b)",
+            ][..],
+        ),
+        (
+            "SELECT conname, pg_get_constraintdef(k.oid), indnullsnotdistinct \
+             FROM pg_constraint k JOIN pg_index ON indexrelid = conindid ORDER BY conname",
+            &[
+                "alike | UNIQUE NULLS NOT DISTINCT (a, b) | true",
+                "apart | UNIQUE (a, b) | false",
+            ],
+        ),
+        (
+            "SELECT constraint_name, nulls_distinct \
+             FROM information_schema.table_constraints ORDER BY 1",
+            &["alike | NO", "apart | YES"],
+        ),
+    ] {
+        assert_eq!(rows(&client, text), wanted, "{text}");
+    }
 }
 
 #[test]

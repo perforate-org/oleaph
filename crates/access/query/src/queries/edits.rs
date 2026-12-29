@@ -9,8 +9,7 @@ use futures_util::future::{Either, join3, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Named, Parsed, Refused, Unfit, Unplaced,
-    Value, Writer,
+    Answer, Answered, Changes, Draft, Edit, Named, Parsed, Refused, Unfit, Unplaced, Value, Writer,
 };
 use oleaph_grants::Grants;
 use oleaph_graph::{GlobalVertexId, Vgp};
@@ -19,7 +18,7 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::Lifetime;
 use oleaph_storage::group::{self, Slot};
 
-use super::access::Access;
+use super::access::{Access, Audience};
 use super::hand::Hand;
 use crate::numbers::Numbering;
 use crate::sent::{self, Asked, Report};
@@ -117,18 +116,30 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         if asked.iter().any(|(parsed, _)| parsed.is_edit()) {
             self.admit(space, &hand).await?;
         }
-        let mut edits = edits(asked, hand.names());
+        let mut asks_beside = asked.iter().map(|(parsed, _)| parsed);
+        let asks_beside = asks_beside.any(|parsed| parsed.asks_beside(hand.names()));
+        // Whoever sees all is told of what is granted to others by the system alone.
+        let told_of = if asks_beside && self.access.is_trusted() {
+            self.access.granted_now(space).await?
+        } else {
+            Arc::clone(grants)
+        };
+        let edits_by = |by: &Hand| {
+            let who = (self.access.asker(), &*told_of);
+            Audience::new(by.names(), who).edits(asked)
+        };
+        let mut edits = edits_by(&hand);
         // One that is refused may be right by what was declared since, but for one
-        // that asks the system.
+        // that asks the system. That is told what is declared now.
         let is_behind = edits.as_ref().map_or_else(
             |unfit| !matches!(unfit, Unfit::System(_)),
-            |edits| has_unknown(edits),
+            |edits| asks_beside || has_unknown(edits),
         );
         // Names are learned only once the newest catalog lacks them: SQL
         // means a label that is there already, whatever its case.
         if is_behind {
             hand = hand.by(self.access.catalog(space).await?);
-            edits = self::edits(asked, hand.names());
+            edits = edits_by(&hand);
         }
         let names = edits.as_ref().err().and_then(unlearned);
         // They are told the same of a name that is hidden from them as of one
@@ -136,7 +147,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         if let Some(names) = names.filter(|names| hand.may_name(names)) {
             let catalog = self.access.learn(space, names).await?;
             hand = hand.hearing(names, catalog);
-            edits = self::edits(asked, hand.names());
+            edits = edits_by(&hand);
         }
         Ok(Fitted {
             edits: edits?,
@@ -496,29 +507,6 @@ fn placed(
 ) -> Vec<Answer> {
     let answers = answers.into_iter();
     answers.map(|answer| answer.placed(placed)).collect()
-}
-
-/// Each of `asked` by the names in `catalog`; [`Refused::Unlearned`] says
-/// every name that one of them writes and the catalog lacks.
-pub(crate) fn edits(asked: &[Asked<'_>], catalog: &Catalog) -> Result<Vec<Edit>, Unfit> {
-    let mut edits = Vec::new();
-    let mut unlearned = Vec::new();
-    for (parsed, parameters) in asked {
-        match Edit::new(parsed, catalog, parameters) {
-            Ok(edit) => edits.push(edit),
-            Err(Unfit::Refused(Refused::Unlearned(names))) => {
-                let names = names.into_iter().filter(|name| !unlearned.contains(name));
-                let names: Vec<_> = names.collect();
-                unlearned.extend(names);
-            }
-            Err(unfit) => return Err(unfit),
-        }
-    }
-    if unlearned.is_empty() {
-        Ok(edits)
-    } else {
-        Err(Refused::Unlearned(unlearned).into())
-    }
 }
 
 /// The names that `unfit` says are to be learned.

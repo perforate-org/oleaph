@@ -67,11 +67,8 @@ pub(in crate::run) async fn window<G: Graph>(
 /// What `window` makes of `rows`, part by part.
 fn made(sight: &Sight<'_>, window: &Window, rows: &[Row]) -> Result<Vec<Parted>, Fault> {
     let of = |exprs: &mut dyn Iterator<Item = &Expr>, row| {
-        let values: Vec<_> = exprs
-            .map(|expr| sight.eval(expr, row))
-            .collect::<Result<_, _>>()?;
-        function::known(&values)?;
-        Ok::<_, Fault>(values)
+        let values = exprs.map(|expr| Ok(function::comparable(sight.eval(expr, row)?)));
+        values.collect::<Result<Vec<_>, Fault>>()
     };
     let keys = rows.iter().map(|row| {
         let by = of(&mut window.by.iter(), row)?;

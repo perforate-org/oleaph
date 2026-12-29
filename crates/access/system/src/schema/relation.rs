@@ -8,15 +8,14 @@ use super::index::Index;
 use super::sequence::Sequence;
 use super::view::View;
 use crate::cell::{Cell as _, NO, YES};
-use crate::home::Home;
+use crate::home::{Home, Placed};
 use crate::object::Oid;
 
 /// A table, or something of the kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Relation {
     id: Oid,
-    name: String,
-    home: Home,
+    placed: Placed,
     columns: Vec<Column>,
     shape: Shape,
 }
@@ -56,17 +55,11 @@ impl Company {
 }
 
 impl Relation {
-    /// The one known by `id` and called `name` in `home`.
-    pub(crate) fn new(
-        (id, name): (Oid, String),
-        home: Home,
-        columns: Vec<Column>,
-        shape: Shape,
-    ) -> Self {
+    /// The one known by `id`, which is `placed` so.
+    pub(crate) fn new((id, placed): (Oid, Placed), columns: Vec<Column>, shape: Shape) -> Self {
         Self {
             id,
-            name,
-            home,
+            placed,
             columns,
             shape,
         }
@@ -79,12 +72,17 @@ impl Relation {
 
     /// Its name.
     pub(crate) fn name(&self) -> &str {
-        &self.name
+        self.placed.name()
     }
 
     /// The schema that it is in.
-    pub(crate) const fn home(&self) -> Home {
-        self.home
+    pub(crate) const fn home(&self) -> &Home {
+        self.placed.home()
+    }
+
+    /// That and its name.
+    pub(crate) const fn placed(&self) -> &Placed {
+        &self.placed
     }
 
     /// Its columns.
@@ -106,7 +104,7 @@ impl Relation {
         (ties, checks): (Company, i16),
     ) -> [(&'static str, Value); 29] {
         let (kind, method, replica) = match &self.shape {
-            Shape::Table(..) if self.home == Home::Public => ('r', Method::Heap.oid(), 'd'),
+            Shape::Table(..) if self.home().is_open() => ('r', Method::Heap.oid(), 'd'),
             Shape::Table(..) => ('r', Method::Heap.oid(), 'n'),
             Shape::View(_) => ('v', Oid::NONE, 'n'),
             Shape::Index(index) => ('i', index.method().oid(), 'n'),
@@ -119,8 +117,8 @@ impl Relation {
         let columns = i16::try_from(self.columns.len()).unwrap_or(i16::MAX);
         [
             ("oid", self.id.cell()),
-            ("relname", self.name.as_str().cell()),
-            ("relnamespace", self.home.oid().cell()),
+            ("relname", self.name().cell()),
+            ("relnamespace", self.home().oid().cell()),
             ("reltype", row.cell()),
             ("reloftype", Oid::NONE.cell()),
             ("relowner", owner.cell()),
@@ -172,7 +170,7 @@ impl Relation {
             ("table_type", kind.cell()),
             (
                 "is_insertable_into",
-                if self.home == Home::Public && matches!(self.shape, Shape::Table(..)) {
+                if self.home().is_open() && matches!(self.shape, Shape::Table(..)) {
                     YES
                 } else {
                     NO
@@ -187,8 +185,8 @@ impl Relation {
     pub(crate) fn place(&self, database: &str) -> [(&'static str, Value); 3] {
         [
             ("table_catalog", database.cell()),
-            ("table_schema", self.home.name().cell()),
-            ("table_name", self.name.as_str().cell()),
+            ("table_schema", self.home().name().cell()),
+            ("table_name", self.name().cell()),
         ]
     }
 }

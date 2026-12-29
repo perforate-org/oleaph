@@ -119,6 +119,19 @@ impl Sheet {
     pub fn rows(&self) -> impl Iterator<Item = &[(&'static str, Value)]> {
         self.0.iter().map(Vec::as_slice)
     }
+
+    /// The rows as a value: a list of records.
+    pub(crate) fn into_value(self) -> Value {
+        let record = |row: Vec<(&'static str, Value)>| {
+            let fields = row.into_iter();
+            Value::Record(
+                fields
+                    .map(|(name, value)| (name.to_owned(), value))
+                    .collect(),
+            )
+        };
+        Value::List(self.0.into_iter().map(record).collect())
+    }
 }
 
 impl<R: IntoIterator<Item = (&'static str, Value)>> FromIterator<R> for Sheet {

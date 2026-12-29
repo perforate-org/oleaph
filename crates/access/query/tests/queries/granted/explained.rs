@@ -7,8 +7,8 @@ use oleaph_client::{Call, Reply, Shards};
 use oleaph_crypto::Principal;
 use oleaph_meta::Assurance;
 use oleaph_query::{
-    Answer, Broken, Denial, Mistaken, Queries, ResultColumn, Text, Transaction, Unanswered, Unfit,
-    Ungranted, Value,
+    Answer, Broken, Denial, Mistaken, Queries, ResultColumn, Text, Unanswered, Unfit, Ungranted,
+    Value,
 };
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -433,7 +433,7 @@ fn it_is_for_the_owner_alone_and_goes_by_itself() {
                 );
             }
         }
-        let mut transaction = Transaction::new(&owner, HERE);
+        let mut transaction = owner.begin(HERE);
         let within = transaction.ask(Text::gql(text), &BTreeMap::new()).await;
         assert!(
             matches!(within, Err(Unanswered::Unfit(Unfit::Explaining(_)))),

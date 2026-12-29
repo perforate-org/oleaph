@@ -13,6 +13,7 @@ use openraft_rt_sim::SimRuntime;
 use crate::graph::{HERE, MIDDLE, cluster, slot};
 use crate::moved::hand_over;
 
+mod derived;
 mod led;
 mod sought;
 

@@ -1,5 +1,9 @@
 //! What a column of a table becomes, and what of tables is called otherwise.
 
+pub(crate) mod renaming;
+pub(crate) mod step;
+pub(crate) mod undeclared;
+
 use oleaph_data::{PropertyId, Record};
 
 use super::condition::Condition;
@@ -196,9 +200,11 @@ pub(in crate::catalog) fn moved(
 ) -> Result<Tables, Undeclared> {
     let mut own = tables.settled_one(moving.rows(), table)?.clone();
     let [from, to] = moving.properties();
+    let mut recalled = Vec::new();
     for column in &mut own.columns {
         if column.property() == from {
-            *column = column.moved(to, since);
+            let moved = column.moved(to, since);
+            recalled.push([std::mem::replace(column, moved.clone()), moved]);
         }
     }
     for key in &mut own.keys {
@@ -216,5 +222,7 @@ pub(in crate::catalog) fn moved(
     next.sequences = next
         .sequences
         .handed([from, to].map(|property| (moving.rows(), property)));
-    Ok(next)
+    recalled.iter().try_fold(next, |next, both| {
+        next.counting_on(moving.rows(), both.each_ref())
+    })
 }

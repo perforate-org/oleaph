@@ -47,6 +47,47 @@ fn rows_may_share_a_part_of_a_key_but_not_all_of_it() {
 }
 
 #[test]
+fn a_null_may_be_the_same_as_another() {
+    let mut asked = Asked::default();
+    asked.does(
+        "CREATE TABLE seat (id INTEGER PRIMARY KEY, room INTEGER, nth INTEGER, \
+         UNIQUE NULLS NOT DISTINCT (room, nth))",
+    );
+    asked.changes("INSERT INTO seat VALUES (1, 1, 1), (2, 1, NULL), (3, NULL, 1), (4, NULL, NULL)");
+    for taken in ["1, 1", "1, NULL", "NULL, 1", "NULL, NULL"] {
+        let insert = format!("INSERT INTO seat VALUES (9, {taken})");
+        asked.change_fails(&insert, "only one may");
+    }
+    asked.change_fails(
+        "INSERT INTO seat VALUES (8, 2, NULL), (9, 2, NULL)",
+        "only one may",
+    );
+    asked.change_fails("UPDATE seat SET room = NULL WHERE id = 1", "only one may");
+    asked.changes("DELETE FROM seat WHERE id = 3");
+    asked.changes("UPDATE seat SET room = NULL WHERE id = 1");
+    // An index has what it is asked for, and no more.
+    for (wanted, ids) in [
+        ("room = 1", vec![2]),
+        ("room < 5", vec![2]),
+        ("room IS NULL", vec![1, 4]),
+        ("room IS NULL AND nth IS NULL", vec![4]),
+    ] {
+        let found = asked.sql(&format!("SELECT id FROM seat WHERE {wanted} ORDER BY id"));
+        assert_eq!(numbers(&found), ids, "{wanted}");
+    }
+    let met = asked.returned(
+        "INSERT INTO seat VALUES (9, 1, 7), (8, 1, 7) ON CONFLICT (room, nth) DO NOTHING \
+         RETURNING id",
+    );
+    assert_eq!(numbers(&met), [9]);
+    // It does not look for a row by what it does not have.
+    asked.change_fails(
+        "INSERT INTO seat VALUES (10, 1, NULL) ON CONFLICT (room, nth) DO NOTHING",
+        "only one may",
+    );
+}
+
+#[test]
 fn a_row_meets_another_by_all_of_a_key() {
     let mut asked = Asked::default();
     asked.does(LINE);

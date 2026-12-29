@@ -15,6 +15,8 @@ use self::granting::{Granting, Whom, refused};
 use super::Unfit;
 use super::indexing::named;
 use super::tables::Named as Schema;
+use super::text::Text;
+use super::views::by;
 use crate::catalog::Catalog;
 use crate::catalog::permit::condition::Proviso;
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
@@ -29,8 +31,8 @@ pub struct Permitting(Said);
 enum Said {
     /// GQL, which is of labels, be they there or not.
     Gql(Granting),
-    /// SQL, which is of the tables that there are.
-    Sql(Box<leaph_sql::Parsed>),
+    /// SQL, which is of the tables that there are, and how it reads without them.
+    Sql(Text, Box<leaph_sql::Parsed>),
 }
 
 /// What a statement comes to, one [`Granting`] for each that it names.
@@ -42,9 +44,9 @@ impl Permitting {
         Self(Said::Gql(granting))
     }
 
-    /// `sql`, if it grants anything or takes it back.
-    pub(super) const fn sql(sql: Box<leaph_sql::Parsed>) -> Self {
-        Self(Said::Sql(sql))
+    /// `text`, which reads as `parsed`, if that grants anything or takes it back.
+    pub(super) fn sql(text: &Text, parsed: Box<leaph_sql::Parsed>) -> Self {
+        Self(Said::Sql(text.clone(), parsed))
     }
 
     /// What kind of statement it is.
@@ -53,7 +55,7 @@ impl Permitting {
         match &self.0 {
             Said::Gql(Granting::Grant { .. }) => Verb::Grant,
             Said::Gql(Granting::Revoke { .. } | Granting::Clear { .. }) => Verb::Revoke,
-            Said::Sql(sql) => sql.verb(),
+            Said::Sql(_, parsed) => parsed.verb(),
         }
     }
 }
@@ -69,7 +71,7 @@ impl Permission {
     pub fn of(permitting: &Permitting, catalog: &Catalog) -> Result<Self, Unfit> {
         let sql = match &permitting.0 {
             Said::Gql(granting) => return Ok(Self(vec![granting.clone()])),
-            Said::Sql(sql) => sql,
+            Said::Sql(text, _) => by(text, catalog)?,
         };
         let Lowered::Granting(said) = sql.lower(&Schema::new(catalog))? else {
             return Err(SqlError::GrantStatement.into());

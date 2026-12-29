@@ -3,7 +3,7 @@
 use oleaph_gql::{Sheet, Value};
 
 use super::DATABASE;
-use super::system::{ARRAY_INPUT, LABEL_INPUT, ROW_INPUT};
+use super::system::{ARRAY_INPUT, LABEL_INPUT, ROW_INPUT, public};
 use crate::cell::Cell as _;
 use crate::home::Home;
 use crate::object::Oid;
@@ -31,7 +31,6 @@ pub(crate) fn functions() -> impl Iterator<Item = (&'static str, Oid)> {
 /// The rows of `table`, if there are always the same.
 pub(super) fn rows(table: &str, roles: &Roles, session: &Session) -> Option<Sheet> {
     Some(match table {
-        "pg_namespace" => namespaces(),
         "pg_am" => methods(),
         "pg_opclass" => class::rows(OWNER),
         "pg_collation" => collations(),
@@ -56,29 +55,6 @@ pub(super) fn rows(table: &str, roles: &Roles, session: &Session) -> Option<Shee
         ]]),
         _ => return None,
     })
-}
-
-/// What may be done in the schema `public`: all may see it.
-fn public() -> Value {
-    let whom = [format!("{KEEPER_NAME}=UC"), "=U".to_owned()];
-    let granted = whom.map(|whom| Value::Text(format!("{whom}/{KEEPER_NAME}")));
-    Value::List(granted.into())
-}
-
-fn namespaces() -> Sheet {
-    let homes = Home::ALL.into_iter().map(|home| {
-        let (owner, granted) = match home {
-            Home::Public => (KEEPER, public()),
-            Home::System | Home::Information | Home::Toast => (OWNER, Value::Null),
-        };
-        [
-            ("oid", home.oid().cell()),
-            ("nspname", home.name().cell()),
-            ("nspowner", owner.cell()),
-            ("nspacl", granted),
-        ]
-    });
-    homes.collect()
 }
 
 fn methods() -> Sheet {

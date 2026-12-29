@@ -10,9 +10,7 @@ use futures_util::future::join_all;
 use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
 use oleaph_graph::Vgp;
 use oleaph_meta::Assurance;
-use oleaph_query::{
-    Answer, Broken, Denial, Queries, Statement, Text, Transaction, Unanswered, Value,
-};
+use oleaph_query::{Answer, Broken, Denial, Queries, Statement, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
@@ -333,7 +331,7 @@ fn who_made_a_table_in_a_transaction_does_not_read_of_it_again() {
         let led = Led::new(&cluster, Way::Clear);
         let queries = Queries::new(&led);
         let none = BTreeMap::new();
-        let mut making = Transaction::new(&queries, HERE);
+        let mut making = queries.begin(HERE);
         let make = Text::sql("CREATE TABLE note (no INTEGER)");
         drop(making.ask(make, &none).await.unwrap());
         making.commit().await.unwrap();

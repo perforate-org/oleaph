@@ -6,27 +6,29 @@ mod notices;
 use std::collections::BTreeMap;
 
 use oleaph_client::Error::Contended;
-use oleaph_query::{Broken, Catalogs, Queries, Text, Transaction, Unanswered, Value};
+use oleaph_query::{
+    Broken, Catalogs, CheckedAt, Path, Queries, Saved, Text, Timing, Transaction, Unanswered, Value,
+};
 use oleaph_sim::Cluster;
 
 use super::{Asked, counts_kept, numbers, over, text};
 use crate::graph::HERE;
 
 /// A transaction asked in SQL.
-pub(super) struct Within(Transaction<'static, Cluster>);
+pub(crate) struct Within(Transaction<'static, Cluster>);
 
 impl Within {
-    pub(super) fn new(queries: &Queries<'static, Cluster>) -> Self {
-        Self(Transaction::new(queries, HERE))
+    pub(crate) fn new(queries: &Queries<'static, Cluster>) -> Self {
+        Self(queries.begin(HERE))
     }
 
-    pub(super) async fn ask(&mut self, text: &str) -> Result<Vec<Vec<Value>>, Unanswered> {
+    pub(crate) async fn ask(&mut self, text: &str) -> Result<Vec<Vec<Value>>, Unanswered> {
         let answer = self.0.ask(Text::sql(text), &BTreeMap::new()).await?;
         Ok(answer.rows().to_vec())
     }
 
     /// The rows that each of `texts` comes to.
-    pub(super) async fn all(&mut self, texts: &[&str]) -> Vec<Vec<Vec<Value>>> {
+    pub(crate) async fn all(&mut self, texts: &[&str]) -> Vec<Vec<Vec<Value>>> {
         let mut all = Vec::new();
         for text in texts {
             let rows = self.ask(text).await;
@@ -36,19 +38,26 @@ impl Within {
     }
 
     /// Asks each of `texts`, whatever rows it comes to.
-    pub(super) async fn does(&mut self, texts: &[&str]) {
+    pub(crate) async fn does(&mut self, texts: &[&str]) {
         let _rows = self.all(texts).await;
     }
 
     /// Has all that it did be so for others.
-    pub(super) async fn commit(self) {
+    pub(crate) async fn commit(self) {
         self.0.commit().await.unwrap();
     }
 
     /// None of what it did is to be, as `why` says.
-    pub(super) async fn comes_to_nothing(self, why: &str) {
+    pub(crate) async fn comes_to_nothing(self, why: &str) {
         let error = self.0.commit().await.map(drop).unwrap_err().to_string();
         assert!(error.contains(why), "{error}");
+    }
+
+    /// Has the constraint called `named`, or all of them, be heeded `when` it says.
+    async fn heed(&mut self, named: Option<&str>, when: CheckedAt) -> Result<(), Unanswered> {
+        let named = named.map(|name| vec![(None, name.to_owned())]);
+        let timing = Timing::new(named, Path::default(), when);
+        self.0.heed(&timing).await
     }
 
     /// `text` comes to nothing, as `why` says, and what came before it stays.
@@ -480,7 +489,7 @@ fn what_only_one_may_have_is_told_of_before_the_end() {
         ] {
             asked.does(text).await;
         }
-        let mut transaction = Transaction::new(&queries, HERE);
+        let mut transaction = queries.begin(HERE);
         // Whether each may be, after those before it that may.
         for (text, may) in [
             ("UPDATE t SET w = 1 WHERE k = 1", true),
@@ -534,5 +543,208 @@ fn what_only_one_may_have_is_told_of_before_the_end() {
             .await;
         let wanted = [[1, 2], [2, 1], [3, 3], [4, 4], [5, 11]];
         assert_eq!(left, wanted.map(|row| row.map(Value::Int32)));
+    });
+}
+
+#[test]
+fn what_is_declared_is_told_of_beside_the_rows_of_a_table() {
+    over(361, async |cluster| {
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        within.does(&SHOP).await;
+        let told = within
+            .all(&[
+                "INSERT INTO person (name) SELECT relname FROM pg_class WHERE relname = 'bought' \
+                 RETURNING name",
+                "SELECT p.name FROM person p JOIN pg_class c ON c.relname = p.name",
+                "SELECT p.name FROM person p LEFT JOIN pg_class c ON c.relname = p.name \
+                 WHERE c.oid IS NULL ORDER BY p.name",
+            ])
+            .await;
+        assert_eq!(
+            told,
+            [
+                names(&["bought"]),
+                names(&["bought"]),
+                names(&["Ann", "Bob"])
+            ]
+        );
+        within.commit().await;
+        let mut after = Within::new(&queries);
+        let joined = "SELECT p.name FROM person p, pg_class c WHERE c.relname = p.name";
+        assert_eq!(after.all(&[joined]).await, [names(&["bought"])]);
+    });
+}
+
+#[test]
+fn what_the_system_says_is_asked_for_beside_the_rows_of_a_table() {
+    over(362, async |cluster| {
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        within.does(&SHOP).await;
+        let named = "INSERT INTO person (name) VALUES ('bought'::regclass::text) RETURNING name";
+        let one = "SELECT p.name FROM person p WHERE p.name = to_regclass('public.bought')::text";
+        // One is asked of what another says, and the same one twice.
+        let several = "SELECT p.name || pg_table_is_visible('person'::regclass) \
+                       || 'person'::regclass::text || to_regclass('none')::text IS NULL, \
+                       'person'::regclass::text FROM person p WHERE p.name = 'Ann'";
+        let beside = "SELECT p.name FROM person p JOIN pg_class c ON c.relname = p.name \
+                      WHERE c.oid = 'bought'::regclass";
+        // Neither one of another name nor one of something else says the same.
+        let apart = "SELECT to_regtype('integer')::text, to_regclass('integer')::text, \
+                     to_regclass('bought')::text FROM person p WHERE p.name = 'Ann'";
+        assert_eq!(
+            within.all(&[apart]).await,
+            [[[text("integer"), Value::Null, text("bought")]]]
+        );
+        let both = [[Value::Bool(true), text("person")]];
+        assert_eq!(
+            within.all(&[named, one, several, beside]).await,
+            [
+                names(&["bought"]),
+                names(&["bought"]),
+                both.map(Vec::from).to_vec(),
+                names(&["bought"])
+            ]
+        );
+        let missing = "SELECT 'none'::regclass FROM person";
+        let of_rows = "SELECT name::regclass FROM person";
+        let refusals = [(missing, "none"), (of_rows, "of what a row")];
+        for (query, why) in refusals {
+            within.fails(query, why).await;
+        }
+        within.commit().await;
+        // It is what is declared now, also for one who knew less.
+        let old = Queries::new(cluster);
+        let known = old.sql(HERE, one, &[]).await.unwrap();
+        assert_eq!(known.rows(), names(&["bought"]));
+        let asked = Asked(cluster);
+        asked.does("CREATE TABLE later (a INTEGER)").await;
+        let late = "SELECT 'later'::regclass::text FROM person WHERE name = 'Ann'";
+        let late = old.sql(HERE, late, &[]).await.unwrap();
+        assert_eq!(late.rows(), names(&["later"]));
+        let deletes = "DELETE FROM person WHERE name = 'bought'::regclass::text";
+        let _gone = old.sql(HERE, deletes, &[]).await.unwrap();
+        assert_eq!(asked.sql(one).await, names(&[]));
+        let view = "CREATE VIEW named AS SELECT name, 'person'::regclass FROM person";
+        for (query, why) in refusals.into_iter().chain([(view, "asks the system")]) {
+            asked.sql_fails(query, why).await;
+        }
+    });
+}
+
+#[test]
+fn a_transaction_says_when_constraints_are_checked() {
+    over(771, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE team (id INTEGER PRIMARY KEY)")
+            .await;
+        asked
+            .does(
+                "CREATE TABLE seat (id INTEGER PRIMARY KEY, team INTEGER, \
+                 CONSTRAINT theirs FOREIGN KEY (team) REFERENCES team DEFERRABLE)",
+            )
+            .await;
+        let queries = Queries::new(cluster);
+        let stray = "INSERT INTO seat VALUES (1, 7)";
+        let comes = "INSERT INTO team VALUES (7)";
+        let more = "CREATE TABLE more (id INTEGER)";
+        // By names that others may know, and by its own.
+        for (begins, named) in [
+            (&[][..], None),
+            (&[], Some("theirs")),
+            (&[more], None),
+            (&[more], Some("theirs")),
+        ] {
+            let begun = async || {
+                let mut within = Within::new(&queries);
+                within.does(begins).await;
+                within.heed(named, CheckedAt::Commit).await.unwrap();
+                within.does(&[stray]).await;
+                within
+            };
+            begun().await.comes_to_nothing("theirs").await;
+            let mut early = begun().await;
+            let saved = early.0.save();
+            let error = early.heed(None, CheckedAt::Each).await.unwrap_err();
+            assert!(error.to_string().contains("theirs"), "{error}");
+            // It is as before that, and what is said waits again.
+            early.0.back(saved);
+            early.does(&[comes]).await;
+            early.heed(named, CheckedAt::Each).await.unwrap();
+            early
+                .fails("INSERT INTO seat VALUES (2, 8)", "theirs")
+                .await;
+        }
+        // It is said before the table changes, and holds for what comes after.
+        let mut whole = Within::new(&queries);
+        whole.heed(None, CheckedAt::Commit).await.unwrap();
+        whole.does(&[more, stray, comes]).await;
+        let error = whole.heed(Some("none"), CheckedAt::Each).await.unwrap_err();
+        assert!(error.to_string().contains("\"none\""), "{error}");
+        let mut last = Within::new(&queries);
+        last.heed(None, CheckedAt::Commit).await.unwrap();
+        // It takes back what it said, where that was after.
+        last.0.back(Saved::default());
+        last.fails(stray, "theirs").await;
+        last.heed(None, CheckedAt::Commit).await.unwrap();
+        last.heed(Some("theirs"), CheckedAt::Commit).await.unwrap();
+        last.does(&[stray, comes]).await;
+        last.commit().await;
+        assert_eq!(
+            asked.sql("SELECT team FROM seat").await,
+            [[Value::Int32(7)]]
+        );
+    });
+}
+
+#[test]
+fn rows_that_are_new_are_told_apart_before_they_have_ids() {
+    over(368, async |cluster| {
+        let asked = Asked::of(cluster);
+        asked.does("CREATE TABLE seat (no INT, team INT)").await;
+        asked.does("INSERT INTO seat VALUES (1, 7)").await;
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        within
+            .does(&[
+                "INSERT INTO seat VALUES (2, 7), (3, 7), (4, 8)",
+                "MERGE INTO seat USING (VALUES (1), (2), (5)) AS n (no) ON n.no = seat.no \
+                 WHEN MATCHED THEN UPDATE SET team = 9 WHEN NOT MATCHED THEN INSERT VALUES (no, 9)",
+                "UPDATE seat SET team = 6 WHERE _id IN (SELECT _id FROM seat WHERE no > 3)",
+                "DELETE FROM seat WHERE _id = (SELECT _id FROM seat WHERE no = 3)",
+            ])
+            .await;
+        for (query, expected) in [
+            (
+                "SELECT (no * 10 + team)::int FROM seat ORDER BY no",
+                &[19, 29, 46, 56][..],
+            ),
+            (
+                "SELECT count(*)::int FROM seat a JOIN seat b ON a._id = b._id",
+                &[4],
+            ),
+            (
+                "SELECT count(*)::int FROM seat a JOIN seat b ON a._id <> b._id",
+                &[12],
+            ),
+            (
+                "SELECT count(*)::int FROM (SELECT FROM seat ORDER BY _id LIMIT 3) AS s",
+                &[3],
+            ),
+            ("SELECT (array_agg(no ORDER BY no, _id))[1] FROM seat", &[1]),
+            (
+                "SELECT (row_number() OVER (PARTITION BY _id ORDER BY _id))::int AS no \
+                 FROM seat",
+                &[1; 4],
+            ),
+            ("SELECT count(DISTINCT _id)::int AS no FROM seat", &[4]),
+        ] {
+            let expected: Vec<_> = expected.iter().map(|no| [Value::Int32(*no)]).collect();
+            let answer = within.ask(query).await;
+            assert_eq!(answer.expect(query), expected);
+        }
+        within.commit().await;
     });
 }

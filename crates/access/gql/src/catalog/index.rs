@@ -34,21 +34,23 @@ use self::fence::Fences;
 pub use self::id::IndexId;
 use self::part::{Extent, Part, Reckons};
 use self::readable::Readable;
+use super::by::By;
 use super::mark::Mark;
 use super::name::Name;
 use super::permit::visible::Visible;
-use crate::catalog::by::By;
 use crate::catalog::layout::Numbered;
 use crate::catalog::source::Clause;
 
 /// How many vertices an index lets have one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
 pub enum Sharing {
     /// As many as there are.
     Many,
-    /// One.
+    /// One, unless something of the value is a NULL.
     One,
+    /// One, whatever is a NULL: to it, NULL is a value as any other.
+    Alone,
 }
 
 /// What an index finds what carries its label by.
@@ -521,6 +523,8 @@ impl Index {
             (Finds::Values(Sharing::One), Sought::One) => 2,
             (Finds::Words, _) => 3,
             (Finds::Values(_), Sought::Seen) => 4,
+            (Finds::Values(Sharing::Alone), Sought::Any) => 5,
+            (Finds::Values(Sharing::Alone), Sought::One) => 6,
         }
     }
 
@@ -532,6 +536,8 @@ impl Index {
             2 => Some((Finds::Values(Sharing::One), Sought::One)),
             3 => Some((Finds::Words, Sought::Any)),
             4 => Some((Finds::Values(Sharing::Many), Sought::Seen)),
+            5 => Some((Finds::Values(Sharing::Alone), Sought::Any)),
+            6 => Some((Finds::Values(Sharing::Alone), Sought::One)),
             _ => None,
         }
     }
@@ -560,7 +566,7 @@ impl Index {
         let is_read = read.all(|property| visible.nodes_show(label, property));
         let sought = match self.sharing() {
             _ if visible.always_has_nodes(label) => self.sought,
-            Sharing::One => Sought::One,
+            Sharing::One | Sharing::Alone => Sought::One,
             Sharing::Many => return None,
         };
         let seen = self.clone();

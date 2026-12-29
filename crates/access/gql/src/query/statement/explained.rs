@@ -464,7 +464,7 @@ impl Telltale<'_> {
             Listed::None => "nothing".to_owned(),
             Listed::With(label) => {
                 let name = self.0.catalog().node_label_name(label);
-                name.map_or_else(|| "vertices".to_owned(), ToString::to_string)
+                name.map_or_else(|| "vertices".to_owned(), |name| self.0.own(name))
             }
         }
     }
@@ -549,7 +549,7 @@ impl Telltale<'_> {
         });
         let all: Vec<_> = alike.chain(next).collect();
         let scan = Explained {
-            index: lookup.index.name().map(ToString::to_string),
+            index: lookup.index.name().map(|name| self.0.own(name)),
             ..scan
         };
         match all.as_slice() {
@@ -565,7 +565,7 @@ impl Telltale<'_> {
             Taken::Of(label) => self.0.catalog().edge_label_name(*label),
             Taken::Fitting(_) | Taken::None => None,
         };
-        let name = name.map_or_else(|| "edges".to_owned(), ToString::to_string);
+        let name = name.map_or_else(|| "edges".to_owned(), |name| self.0.own(name));
         let row = self.0.apart(&name);
         let (direction, end) = match hop.along {
             Along::Out => ("Forward", "to"),
@@ -758,11 +758,17 @@ impl Telltale<'_> {
                 let names = labels
                     .iter()
                     .filter_map(|label| catalog.node_label_name(*label));
-                (*slot, names.map(ToString::to_string).collect::<Vec<_>>())
+                (
+                    *slot,
+                    names.map(|name| self.0.own(name)).collect::<Vec<_>>(),
+                )
             }
             Change::Edge { slot, label, .. } => {
                 let name = catalog.edge_label_name(*label);
-                (*slot, name.map(ToString::to_string).into_iter().collect())
+                (
+                    *slot,
+                    name.map(|name| self.0.own(name)).into_iter().collect(),
+                )
             }
             Change::Mint(_) | Change::Rewrite(_) | Change::Delete(_) => return String::new(),
         };

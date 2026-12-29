@@ -27,8 +27,8 @@ use leaph_gql::ast::SetOp;
 use oleaph_graph::GlobalVertexId;
 
 use self::branch::Marked;
+use self::eval::Sight;
 use self::eval::known::{Known, kept};
-use self::eval::{Sight, function};
 use self::facts::Facts;
 use self::facts::changed::Changes;
 use self::fault::Fault;
@@ -791,9 +791,7 @@ impl<'run, G: Graph> Run<'run, G> {
             .settle(|sight| {
                 let of = |row| -> Result<Vec<_>, Fault> {
                     let keys = keys.iter().map(|(key, _)| sight.eval(key, row));
-                    let keys: Vec<_> = keys.collect::<Result<_, _>>()?;
-                    function::known(&keys)?;
-                    Ok(keys)
+                    keys.collect()
                 };
                 rows.iter().map(of).collect::<Result<Vec<_>, _>>()
             })
