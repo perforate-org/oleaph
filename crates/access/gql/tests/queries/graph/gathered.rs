@@ -184,12 +184,14 @@ fn a_hop_makes_no_row_that_the_edge_which_closes_the_circle_would_drop() {
 #[test]
 fn whoever_does_not_see_all_is_answered_at_once_too() {
     let (held, _) = people();
-    let view = View::new(&Allowed::default(), held.catalog());
     let parsed = Parsed::gql("MATCH (a)-[:KNOWS]->(b) RETURN b.name").unwrap();
-    let query = Query::new(&parsed, view.catalog(), &BTreeMap::new()).unwrap();
-    let all = Gathered::new(&held);
-    let viewed = Viewed::new(&view, &all);
-    let found = query.spread(&viewed).now_or_never().unwrap();
-    assert!(found.is_ok(), "nothing, for all they know");
-    assert_eq!(held.trips(), 0, "no rows went from part to part");
+    for allowed in [Allowed::default(), Allowed::to_read()] {
+        let view = View::new(&allowed, held.catalog());
+        let query = Query::new(&parsed, view.catalog(), &BTreeMap::new()).unwrap();
+        let all = Gathered::new(&held);
+        let viewed = Viewed::new(&view, &all);
+        let found = query.spread(&viewed).now_or_never().unwrap();
+        assert!(found.is_ok(), "whatever is there for them");
+        assert_eq!(held.trips(), 0, "no rows went from part to part");
+    }
 }

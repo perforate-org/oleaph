@@ -757,4 +757,14 @@ mod tests {
         past.forget_past(5, 0);
         assert_eq!(past.first(), 5, "nothing more");
     }
+
+    #[test]
+    fn nothing_was_done_past_the_newest_version() {
+        let vertex = |node: u32| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+        let mut past = Past::since(0);
+        assert!(past.is_over_by(0), "nothing was done at all");
+        let link = EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(0), vertex(1)));
+        past.note_edge(3, &link, &Effect::from(Applied::Linked));
+        assert_eq!([2, 3, 4].map(|until| past.is_over_by(until)), [false, true, true]);
+    }
 }
