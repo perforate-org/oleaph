@@ -2,6 +2,9 @@
 //! scripts apply: those of operations, and those of another language, on
 //! one shard or across several.
 
+mod setup;
+mod trial;
+
 use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
@@ -9,16 +12,17 @@ use std::sync::Arc;
 use oleaph_codec::Order;
 use oleaph_graph::Touched;
 
+pub use self::trial::{Trials, Tried};
 use super::medium::leading;
 use super::standing::{Fate, Lock, Sought};
-use super::{Keys, KvStateOn, Medium, Noted, Tried, View};
+use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
 use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
-use crate::command::install::{Allowance, AppName, Grants, Writers};
-use crate::command::install::{Curb, Destinations, Editions, Searchable};
+use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
+use crate::command::install::{Curb, Destinations, Editions, Install, Searchable};
 use crate::command::kept::leaving::stays;
 use crate::command::kept::usage::Spent;
 use crate::command::outcall::cause::Cause;
@@ -28,6 +32,7 @@ use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::{Graphing, Holding, Script};
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch, is_ordered};
+use crate::group;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{Span, Spans};
@@ -291,6 +296,11 @@ impl<M> KvStateOn<M> {
         self.procedures.grants()
     }
 
+    /// The apps whose setups are told anything here, each with what.
+    pub fn configs(&self) -> impl Iterator<Item = (&AppName, &Config)> {
+        self.procedures.configs()
+    }
+
     /// The apps installed here that spent more than their space lets
     /// them, each with what curbs it.
     pub fn curbs(&self) -> impl Iterator<Item = (&AppName, Curb)> {
@@ -411,6 +421,62 @@ impl<M: Medium> KvStateOn<M> {
         })
     }
 
+    /// Makes the change `install` says at `version`, and runs the setup of the
+    /// app that it installs if that is this shard's to do and never ran.
+    ///
+    /// The app takes calls here from then on. One whose setup fails is as it
+    /// was before.
+    pub(super) fn change_apps(
+        &mut self,
+        version: Version,
+        install: Install,
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        if !self.procedures.meets(&install) {
+            return Ok(Outcome::Aborted(Abort::Uninstalled));
+        }
+        let Some(app) = setup::begun_by(&install, graph.keys()).cloned() else {
+            self.procedures.install(install);
+            return self.write(version, WriteBatch::new(), noted);
+        };
+        let mark = group::setup_of(app.as_str());
+        let (begun, setup) = self.procedures.begin(app, install);
+        let failed = if self.latest().get(&mark)?.is_none() {
+            self.set_up(version, (setup, mark), graph, noted)?
+        } else {
+            let _committed: Outcome = self.write(version, WriteBatch::new(), noted)?;
+            None
+        };
+        self.procedures.settle(begun, failed.as_ref());
+        Ok(failed.map_or(Outcome::Committed(version), Outcome::Aborted))
+    }
+
+    /// Runs `setup` at `version`, with the `mark` that it ran: why it did not,
+    /// if it did not. An app with none gets its mark all the same, so that a
+    /// setup it has later does not run over its data.
+    fn set_up(
+        &mut self,
+        version: Version,
+        (setup, mark): (Call, Vec<u8>),
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Option<Abort>, M::Error> {
+        let call = match graph.keys() {
+            Some(held) => self.opened(&setup, held).into_owned(),
+            None => setup,
+        };
+        let ended = self.call(version, (&call, None), graph, noted)?;
+        let failed = setup::failed(ended);
+        if failed != Some(Abort::Uninterpreted) {
+            return Ok(failed);
+        }
+        // A process that runs no apps' components runs no setup either.
+        let batch = WriteBatch::new().put(mark, group::RAN);
+        let _committed: Outcome = self.write(version, batch, noted)?;
+        Ok(None)
+    }
+
     /// Runs `call` at `version` on the newest values, with the process's
     /// interpreter: its writes apply, with its body if it carries it
     /// (among the keys for a script, beside them for a Wasm component),
@@ -479,6 +545,7 @@ impl<M: Medium> KvStateOn<M> {
             Interpreted::Failed(_) => &Touched::NONE,
         };
         let asks = !asked.is_empty();
+        let sets_up = call.is_setup() && matches!(reply, Interpreted::Replied(_));
         let published = match self.procedures.ran(
             (version, self.clock.now()),
             call,
@@ -491,6 +558,10 @@ impl<M: Medium> KvStateOn<M> {
         if let Some(app) = by_app {
             self.procedures.burned(app, burned);
         }
+        let writes = match by_app.filter(|_| sets_up) {
+            Some(app) => writes.put(group::setup_of(app.as_str()), group::RAN),
+            None => writes,
+        };
         // What it asked for is named by its version, which no later call's
         // may be; what it changed in the graph, it changed at its version.
         if asks || !writes.is_empty() || !touched.is_read_only() {

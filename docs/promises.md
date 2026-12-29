@@ -39,6 +39,11 @@ below are covered so far.
 | Apps built on the same engine, as all JavaScript apps are, share the parts that hold it: they are kept once | Test: [`apps_of_one_engine_share_its_parts_wherever_it_lies`](../crates/storage/src/command/install/parts/tests.rs) |
 | only the parts that the space does not have yet are sent | Test: [`a_body_is_sent_in_the_parts_said_to_be_lacking`](../crates/meta/src/apps/bodies/tests.rs) |
 | Where the version before has another part in the same place, the new one is packed over it | Test: [`a_version_goes_over_the_one_before`](../crates/meta/src/apps/bodies/tests.rs); Test: [`a_part_packs_over_the_one_it_replaces`](../crates/storage/src/command/install/parts/tests.rs) |
+| It runs when a space installs the app for the first time, before the first call. | Test: [`a_setup_runs_once_before_any_call`](../crates/storage/src/command/call/tests/setup.rs) |
+| What differs from one space to another goes in a config, as JSON of up to 64 KiB. | Test: [`one_that_is_too_long_is_refused_and_does_not_decode`](../crates/storage/src/command/install/config.rs) |
+| The setup runs once. A new version does not run it again, nor does the same app when it is uninstalled and installed again, as its data stays. | Test: [`a_setup_runs_once_before_any_call`](../crates/storage/src/command/call/tests/setup.rs) |
+| When it fails, the app is not installed, and nothing that it wrote is kept. | Test: [`an_app_whose_setup_fails_is_not_installed`](../crates/procedures/wasm/src/tests/setup.rs); Test: [`a_setup_that_fails_leaves_nothing`](../crates/storage/src/command/call/tests/setup.rs) |
+| is set up with the config of the app itself. | Test: [`a_stand_in_is_set_up_as_its_app_is`](../crates/meta/src/apps/publications/tests.rs) |
 | only then does the app change. Files that are there already are not sent again. | Test: [`files_go_first_and_then_the_app`](../crates/procedures/deploy/src/tests.rs) |
 | next to a script or a style that replaces one of the last four versions, what changed since that one | Test: [`the_next_version_is_told_by_what_changed`](../crates/procedures/deploy/src/tests.rs) |
 | The files of a version stay while the space keeps it, and for a day more. Then the next deploy removes them. | Test: [`the_files_of_a_version_stay_while_it_is_kept_and_a_day_more`](../crates/procedures/deploy/src/tests.rs) |
