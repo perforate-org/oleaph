@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{Mismatch, Reach, Reply, Request};
+use oleaph_codec::put_bytes;
 use oleaph_meta::{Answer, Ask, Call};
 use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Said, Transport};
 use oleaph_shard::ShardId;
@@ -57,6 +58,9 @@ pub(crate) enum Channel {
     Publish,
     /// The id of a shard its node leads, answered by a copy of it.
     Copy,
+    /// A question about what the apps of a node logged, answered as
+    /// [`Logging`](crate::Logging) does.
+    Logs,
 }
 
 impl Channel {
@@ -68,6 +72,7 @@ impl Channel {
     const PUBLISH: u8 = 6;
     const INTRODUCED: u8 = 7;
     const COPY: u8 = 8;
+    const LOGS: u8 = 9;
 
     const fn tag(self) -> u8 {
         match self {
@@ -79,6 +84,7 @@ impl Channel {
             Self::Publish => Self::PUBLISH,
             Self::Introduced => Self::INTRODUCED,
             Self::Copy => Self::COPY,
+            Self::Logs => Self::LOGS,
         }
     }
 
@@ -94,6 +100,7 @@ impl Channel {
             Self::PUBLISH => Self::Publish,
             Self::INTRODUCED => Self::Introduced,
             Self::COPY => Self::Copy,
+            Self::LOGS => Self::Logs,
             _ => return None,
         };
         Some((channel, rest))
@@ -246,11 +253,36 @@ impl Quic {
     /// or its answer does not decode.
     pub async fn steer(&self, node: NodeId, peer: &Peer, steer: &Steer) -> io::Result<Steered> {
         let asked = steer.encode()?;
-        let mut link = self.connect(node, peer);
-        let reply = timeout(ASK_TIMEOUT, link.exchange(Channel::Steer, &asked))
-            .await
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        let reply = self.asked((node, peer), Channel::Steer, &asked).await?;
         Steered::decode(&reply).map_err(io::Error::other)
+    }
+
+    /// Asks `node`, reached as `peer`, `question` about what its apps logged,
+    /// on a connection of its own: what its [`Logging`](crate::Logging)
+    /// answers. It shows whom it speaks for, if it is
+    /// [introduced](Self::introduced).
+    ///
+    /// # Errors
+    ///
+    /// When the node cannot be reached in time.
+    pub async fn logs(&self, node: NodeId, peer: &Peer, question: &[u8]) -> io::Result<Vec<u8>> {
+        let mut asked = Vec::new();
+        put_bytes(&mut asked, &self.introduction)?;
+        asked.extend_from_slice(question);
+        self.asked((node, peer), Channel::Logs, &asked).await
+    }
+
+    /// What `node`, reached as `peer`, answers `bytes` on `channel`, in time.
+    async fn asked(
+        &self,
+        (node, peer): (NodeId, &Peer),
+        channel: Channel,
+        bytes: &[u8],
+    ) -> io::Result<Vec<u8>> {
+        let mut link = self.connect(node, peer);
+        timeout(ASK_TIMEOUT, link.exchange(channel, bytes))
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
     }
 
     /// Asks `node`, reached as `peer`, for a copy of `shard`, for a backup

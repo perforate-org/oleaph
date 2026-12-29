@@ -25,9 +25,11 @@ use oleaph_codec::Reader;
 
 mod backed;
 mod manifest;
+mod unadmitted;
 
 pub use backed::Backed;
 pub use manifest::{Lacked, Manifest, Unmade};
+pub use unadmitted::Unadmitted;
 
 use crate::command::body::Digest;
 

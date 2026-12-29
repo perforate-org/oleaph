@@ -25,8 +25,8 @@ use oleaph_logs::{Entry, Lines, Outcome, RequestId, Trigger};
 
 use super::body::{Access, Card, Digest};
 use super::install::{
-    Allowance, AppName, Bodies, Config, Edition, Editions, Exceeds, Fuel, Heap, Measure, Shown,
-    Sizes,
+    Allowance, AppName, Bodies, Config, Edition, Editions, Fuel, Heap, Measure, Shown, Sizes,
+    Unadmitted,
 };
 use super::outcall::caller::{Caller, DaemonName};
 use super::outcall::cause::{Cause, Once};
@@ -35,7 +35,7 @@ use super::outcall::daemon::{DaemonCall, Served};
 use super::outcall::inbound::Incoming;
 use super::outcall::journal::{self, Noting};
 use super::outcall::keeping::given_by;
-use super::outcall::log::{self, Logged, Logging};
+use super::outcall::log::{Logged, Logging};
 use super::outcall::message::{Delivery, Took};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
@@ -95,6 +95,9 @@ struct Beyond {
     cause: Option<Cause>,
     /// Who made it.
     caller: Caller,
+    /// The number of the request it is made for, if whoever made it gave it
+    /// one.
+    request: Option<RequestId>,
     /// The request that proves who made it, for a shard that does not take
     /// the word of the node that made the call of it. Shared, as copies of
     /// a call are many and the keys and signatures in it are long.
@@ -315,6 +318,37 @@ impl Call {
         self.beyond
             .as_ref()
             .map_or(Caller::Anonymous, |beyond| beyond.caller.clone())
+    }
+
+    /// The call of an app, made for the request of the number `request`: what
+    /// is kept of the call for people to read names it. A call by digest is as
+    /// it was.
+    #[must_use]
+    pub fn numbered(mut self, request: RequestId) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            self.beyond.get_or_insert_default().request = Some(request);
+        }
+        self
+    }
+
+    /// The number of the request it is made for, if it has one: the
+    /// message's, for a call that delivers one, which is the same however
+    /// often it is delivered.
+    #[must_use]
+    pub fn request(&self) -> Option<RequestId> {
+        let delivered = self.delivery().map(|delivery| delivery.id().request());
+        delivered.or_else(|| self.beyond.as_ref().and_then(|beyond| beyond.request))
+    }
+
+    /// The number of the request it is made for as it runs at `now`, made of
+    /// what it [draws](Call::draws) when it was given none: every replica that
+    /// runs it finds the same.
+    pub(crate) fn number(&self, now: Deadline) -> RequestId {
+        self.request().unwrap_or_else(|| {
+            let drawn = self.draws(now).ok();
+            let hash = drawn.and_then(|drawn| drawn.bytes().first_chunk().copied());
+            RequestId::hashed(hash.unwrap_or_default())
+        })
     }
 
     /// The call, carrying `request`, which its caller signed and which asks
@@ -838,11 +872,12 @@ impl Call {
         let came = self.came((language, running), &mut session);
         let burned = session.burned();
         let (batch, mut asked, mut by_graph, stopped, printed) = session.into_parts();
-        let (outcome, (interpreted, effect)) = came.noted(kept, (digest, now), &printed);
+        let (outcome, (interpreted, effect)) =
+            came.noted(kept, (digest, now, || self.number(now)), &printed);
         let logged = logging.map(|logging| {
             let (trigger, wanted) = self.asked();
             let left = (outcome, printed, burned);
-            logging.ended((trigger, &wanted), left, || self.request(now))
+            logging.ended((trigger, &wanted), left, || self.number(now))
         });
         let (failed, strayed) = declared.into_parts();
         if let Some(error) = failed {
@@ -908,19 +943,6 @@ impl Call {
         (trigger, String::from_utf8_lossy(name).into_owned())
     }
 
-    /// The number of the request the call is made for, as it runs at `now`:
-    /// what every replica that runs it finds alike.
-    fn request(&self, now: Deadline) -> RequestId {
-        let hash = self.delivery().map_or_else(
-            || {
-                let drawn = self.draws(now).ok()?;
-                drawn.bytes().first_chunk().copied()
-            },
-            |delivery| delivery.id().bytes().first_chunk().copied(),
-        );
-        RequestId::hashed(hash.unwrap_or_default())
-    }
-
     /// What the call and the moment `now` that it runs at draw: whoever runs
     /// it again draws the same.
     ///
@@ -938,7 +960,8 @@ impl Call {
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
     /// call of an app `0`, or `1 | version` when it runs one that is not
     /// installed, `count u32 | shared prefix*`, what brought it as
-    /// [`Cause`] puts it, the caller as [`Caller`] puts it and the
+    /// [`Cause`] puts it, the caller as [`Caller`] puts it, `0`, or
+    /// `1 | number` when the request it is made for has one, and the
     /// request that proves them as [`SignedRequest`] puts it, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
@@ -979,6 +1002,7 @@ impl Call {
             }
             Cause::put(self.cause(), out)?;
             self.caller().put(out)?;
+            put_request(self.beyond.as_ref().and_then(|beyond| beyond.request), out);
             SignedRequest::put(self.proof(), out)?;
         }
         match &self.body {
@@ -1037,6 +1061,7 @@ impl Call {
                 shared,
                 cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
+                request: read_request(reader)?,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
             };
             (beyond != Beyond::default()).then(|| Box::new(beyond))
@@ -1082,6 +1107,26 @@ impl Call {
         };
         call.reach = call.reached();
         Ok(call)
+    }
+}
+
+/// Appends the number of a request, for [`read_request`].
+fn put_request(request: Option<RequestId>, out: &mut Vec<u8>) {
+    match request {
+        None => out.push(UNNUMBERED),
+        Some(request) => {
+            out.push(NUMBERED);
+            out.extend_from_slice(&request.bytes());
+        }
+    }
+}
+
+/// Reads what [`put_request`] wrote off the front of `reader`.
+fn read_request(reader: &mut Reader<'_>) -> Result<Option<RequestId>, DecodeError> {
+    match reader.read::<u8>()? {
+        UNNUMBERED => Ok(None),
+        NUMBERED => Ok(Some(RequestId::from_bytes(reader.read()?))),
+        other => Err(DecodeError::Tag(other)),
     }
 }
 
@@ -1157,6 +1202,8 @@ const INSTALLED: u8 = 0;
 const BESIDE: u8 = 1;
 const WITHOUT_BODY: u8 = 0;
 const WITH_BODY: u8 = 1;
+const UNNUMBERED: u8 = 0;
+const NUMBERED: u8 = 1;
 const SCRIPT: u8 = 0;
 const FUNCTION: u8 = 1;
 const WASM: u8 = 2;
@@ -1420,24 +1467,36 @@ enum Came {
 }
 
 impl Came {
+    /// What it is logged as.
+    fn outcome(&self) -> Outcome {
+        match self {
+            Self::Ran(Interpreted::Replied(_)) => Outcome::Done,
+            Self::Visited(_, _, Ok(response)) => Outcome::Answered(response.status()),
+            Self::Ran(Interpreted::Failed(reason)) | Self::Visited(_, _, Err(reason)) => {
+                Outcome::Failed(String::from_utf8_lossy(reason).into_owned())
+            }
+        }
+    }
+
     /// What it is logged as, and what is replied. An answer to an HTTP
     /// request, as the version `digest` gave it at `now` having `printed`, is
-    /// noted in the journal that `kept` has of the app.
+    /// noted in the journal that `kept` has of the app, for the request of
+    /// the number that `request` finds.
     fn noted(
         self,
         kept: &Kept,
-        (digest, now): (Digest, Deadline),
+        (digest, now, request): (Digest, Deadline, impl FnOnce() -> RequestId),
         printed: &Lines,
     ) -> (Outcome, (Interpreted, Effect)) {
+        let outcome = self.outcome();
         let (target, took, mut visited) = match self {
             Self::Ran(interpreted) => {
-                return (log::done(&interpreted), (interpreted, Effect::Applied));
+                return (outcome, (interpreted, Effect::Applied));
             }
             Self::Visited(target, took, visited) => (target, took, visited),
         };
-        let asked = journal::Asked::new(&target, digest, now);
+        let asked = journal::Asked::new(&target, digest, (now, request()));
         kept.note(asked, took, (&mut visited, printed));
-        let outcome = log::answered(&visited);
         let given = visited.map(|response| given_by(response, digest));
         (outcome, replied(given))
     }
@@ -1575,69 +1634,6 @@ pub fn admit(language: Language, body: &[u8], sizes: &Sizes) -> Result<(), Unadm
     interpreter(language)
         .ok_or(Unadmitted::Uninterpreted)?
         .admit(body, sizes)
-}
-
-/// Why a body may not be installed as an app's.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unadmitted {
-    /// It, or a module it holds, is larger than its space lets it be.
-    #[error(transparent)]
-    Exceeds(#[from] Exceeds),
-    /// The process has no interpreter of its language.
-    #[error("the process runs no procedures of the language")]
-    Uninterpreted,
-    /// It is not of its language, or breaks a rule of it, as this says.
-    #[error("{0}")]
-    Unfit(String),
-}
-
-/// The tag of [`Unadmitted::Exceeds`].
-const EXCEEDS: u8 = 0;
-/// The tag of [`Unadmitted::Uninterpreted`].
-const UNINTERPRETED: u8 = 1;
-/// The tag of [`Unadmitted::Unfit`].
-const UNFIT: u8 = 2;
-
-impl Unadmitted {
-    /// Appends `0 | exceeds`, `1`, or `2 | says` with what it says length
-    /// prefixed.
-    ///
-    /// # Errors
-    ///
-    /// When what it says is too long to prefix.
-    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        match self {
-            Self::Exceeds(exceeds) => {
-                out.push(EXCEEDS);
-                exceeds.encode(out);
-            }
-            Self::Uninterpreted => out.push(UNINTERPRETED),
-            Self::Unfit(says) => {
-                out.push(UNFIT);
-                put_bytes(out, says.as_bytes()).map_err(Error::too_large)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Reads what [`Unadmitted::encode`] wrote off the front of `reader`.
-    ///
-    /// # Errors
-    ///
-    /// When it does not decode.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read::<u8>()? {
-            EXCEEDS => Ok(Self::Exceeds(Exceeds::decode(reader)?)),
-            UNINTERPRETED => Ok(Self::Uninterpreted),
-            UNFIT => {
-                let says =
-                    std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
-                Ok(Self::Unfit(says.to_owned()))
-            }
-            other => Err(DecodeError::Tag(other)),
-        }
-    }
 }
 
 /// Why the cards of a body could not be read.

@@ -279,7 +279,7 @@ async fn answer(pages: &Arc<Pages>, shop: &Arc<Shop>, sent: &[(&'static str, &st
     let address = Address::of((GAMES, &visit), &Method::GET, &sent).unwrap();
     let own = async {
         let call = visit.call(&Method::GET, &sent, Vec::new()).unwrap();
-        Answer::visited(shop.call(GAMES, call).await)
+        Answer::visited((None, shop.call(GAMES, call).await))
     };
     let answer = pages.answer(shop, (address, &sent), own);
     timeout(Duration::from_secs(60), answer).await.unwrap()
@@ -894,7 +894,7 @@ async fn a_file_that_is_damaged_is_drawn_again() {
 /// The page that `shop` draws now.
 async fn drawn(shop: &Shop) -> Arc<Page> {
     let call = visit().call(&Method::GET, &headers(&[]), Vec::new());
-    let answer = Answer::visited(shop.call(GAMES, call.unwrap()).await);
+    let answer = Answer::visited((None, shop.call(GAMES, call.unwrap()).await));
     match Drawn::of(answer).packed() {
         Drawn::Page(page) => page,
         other @ (Drawn::Passing(_) | Drawn::Failed(_)) => panic!("{other:?}"),

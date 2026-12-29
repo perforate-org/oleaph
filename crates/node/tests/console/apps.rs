@@ -14,6 +14,9 @@ use super::{
     split_ledger,
 };
 
+#[path = "apps/logs.rs"]
+mod logs;
+
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
 pub(super) const GUEST: &str = concat!(
@@ -786,7 +789,7 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-//= docs/apps.md#watch-an-app
+//= docs/apps.md#see-what-fails
 //# Whoever visits sees a `500`; the reason is the operator's alone.
 #[test]
 fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {

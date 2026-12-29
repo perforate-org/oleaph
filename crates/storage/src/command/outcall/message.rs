@@ -20,6 +20,7 @@
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_logs::RequestId;
 
 use super::{Handing, put_each, read_each};
 use crate::across::Deadline;
@@ -136,6 +137,13 @@ impl MessageId {
     #[must_use]
     pub const fn bytes(&self) -> &[u8; 20] {
         &self.0
+    }
+
+    /// The number of the request that delivers the message, which is the same
+    /// wherever it is made of the id.
+    #[must_use]
+    pub fn request(&self) -> RequestId {
+        RequestId::hashed(self.0.first_chunk().copied().unwrap_or_default())
     }
 }
 

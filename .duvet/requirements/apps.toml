@@ -158,7 +158,51 @@ target = "docs/apps.md#files-from-oleaph-storage"
 quote = "So a page that is open while a new version takes over still finds the scripts it loads later."
 
 [[spec]]
-target = "docs/apps.md#watch-an-app"
+target = "docs/apps.md#read-its-logs"
+quote = "`--follow` goes on with what comes."
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "in a `bft` space on every member: `on n1,n2,n3,n4`"
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "`oleaph logs` asks all of them, as a controller of the space"
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "`--level warn`, `--text declined` and `--where user=5`, for lines in JSON, pick calls."
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "An answer over HTTP tells the number of its request in the header `oleaph-request`"
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "`--request <number>` shows what was logged for it."
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "A node keeps the logs of an app for 7 days"
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "A call that printed nothing and succeeded within a second leaves nothing."
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "The query of a URL is never kept"
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "A call keeps its first and last 128 lines"
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "`oleaph logs` says how many"
+
+[[spec]]
+target = "docs/apps.md#see-what-fails"
 quote = "Whoever visits sees a `500`; the reason is the operator's alone."
 
 [[spec]]

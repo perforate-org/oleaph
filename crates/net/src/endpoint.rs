@@ -12,9 +12,9 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use oleaph_client::{Reach, Reply, Request, Sharing};
-use oleaph_codec::DecodeError;
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_crypto::{NodeSecret, VerifyingKey};
+use oleaph_crypto::{Chain, NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Call, Meta};
 use oleaph_raft::{Backup, Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{ShardId, SpaceId};
@@ -29,8 +29,8 @@ use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::given::{
-    Holding, Judges, Offer, Routing, Running, Scoring, Searching, Telling, Told, Unsearched, ran,
-    shared,
+    Asker, Holding, Judges, Logging, Offer, Routing, Running, Scoring, Searching, Telling, Told,
+    Unsearched, ran, shared,
 };
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
@@ -272,6 +272,7 @@ impl Endpoint {
             routing: Arc::default(),
             running: Arc::default(),
             telling: Arc::default(),
+            logging: Arc::default(),
             #[cfg(feature = "bft")]
             committees: self.committees,
             #[cfg(feature = "bft")]
@@ -347,6 +348,12 @@ impl Server {
     /// answers that it does not say.
     pub fn tell_with(&self, telling: Arc<dyn Telling>) {
         let _taken = self.serving.telling.set(telling);
+    }
+
+    /// Has `logging` answer what is asked about the logs of this node's apps.
+    /// Until it does, and after the first, this node answers nothing.
+    pub fn log_with(&self, logging: Arc<dyn Logging>) {
+        let _taken = self.serving.logging.set(logging);
     }
 
     /// A way to reach the nodes that answers what is asked of `me`, the
@@ -430,6 +437,8 @@ struct Serving {
     running: Arc<OnceLock<Weak<dyn Running>>>,
     /// What says how this node fares, once set.
     telling: Arc<OnceLock<Arc<dyn Telling>>>,
+    /// What finds what the node's apps logged, once set.
+    logging: Arc<OnceLock<Arc<dyn Logging>>>,
     #[cfg(feature = "bft")]
     committees: Replicas,
     /// How it takes guests, if it does.
@@ -680,6 +689,13 @@ async fn stream(
         (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving).await,
         (Some((Channel::Copy, shard)), Caller::Node(_)) => copied(shard, &serving.inbox).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
+        (Some((Channel::Logs, question)), Caller::Node(_)) => {
+            logged(question, |_| Asker::Node, &serving).await
+        }
+        (Some((Channel::Logs, question)), Caller::Client | Caller::Member(_)) => {
+            let client = |word: &[u8]| Asker::Client(Arc::clone(&key), spoken_for(word, &key));
+            logged(question, client, &serving).await
+        }
         (Some((Channel::Meta, call)), Caller::Client | Caller::Member(_)) => {
             controlled(call, &key, &serving.inbox).await
         }
@@ -815,6 +831,34 @@ async fn steered(bytes: &[u8], serving: &Serving) -> Vec<u8> {
         Err(error) => Steered::Failed(format!("the steer does not decode: {error}")),
     };
     steered.encode().unwrap_or_default()
+}
+
+/// What this node answers about what its apps logged to what was `sent`, the
+/// word on whom the asker speaks for and the question: `asking` tells who they
+/// are by that word.
+async fn logged(sent: &[u8], asking: impl FnOnce(&[u8]) -> Asker, serving: &Serving) -> Vec<u8> {
+    let mut reader = Reader::new(sent);
+    match (reader.bytes(), serving.logging.get()) {
+        (Ok(word), Some(logging)) => {
+            let question = reader.rest().to_vec();
+            Arc::clone(logging).answer(asking(word), question).await
+        }
+        (Err(_), _) | (_, None) => Vec::new(),
+    }
+}
+
+/// The chain that `word`, an introduction of the holder of `key`, shows, if it
+/// is one.
+#[cfg(feature = "bft")]
+fn spoken_for(word: &[u8], key: &VerifyingKey) -> Option<Box<Chain>> {
+    let (introduction, _) = guests::introduced(word)?;
+    introduction.of(key).map(Box::new)
+}
+
+/// No chain: this node knows no one who speaks for another.
+#[cfg(not(feature = "bft"))]
+const fn spoken_for(_word: &[u8], _key: &VerifyingKey) -> Option<Box<Chain>> {
+    None
 }
 
 /// Answers the client request `bytes` from this node's replicas, and

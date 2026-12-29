@@ -5,6 +5,7 @@ mod domains;
 pub(crate) mod earlier;
 mod hosted;
 mod names;
+pub(crate) mod numbered;
 
 use std::hash::{Hash as _, Hasher};
 

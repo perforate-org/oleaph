@@ -41,7 +41,7 @@ pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown, Start}
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
 pub use lineup::{Lineup, Listed, Revision};
-pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
+pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unadmitted, Unmade, Unpacked};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
 pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
