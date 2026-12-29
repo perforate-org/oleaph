@@ -206,6 +206,7 @@ impl Client {
         let (stream, far) = tokio::io::duplex(256);
         drop(SimRuntime::spawn(async move {
             let meets = Meets {
+                network: None,
                 databases: server,
                 guard: &guard,
                 running: &server.running,

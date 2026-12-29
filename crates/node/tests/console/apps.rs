@@ -14,6 +14,18 @@ use super::{
     split_ledger,
 };
 
+#[path = "apps/deploying.rs"]
+mod deploying;
+#[path = "apps/migrations.rs"]
+mod migrations;
+#[path = "apps/rollout.rs"]
+mod rollout;
+#[path = "apps/searching.rs"]
+mod searching;
+
+pub(super) use self::deploying::{answers, built};
+use self::migrations::unchanged;
+
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
 pub(super) const GUEST: &str = concat!(
@@ -455,6 +467,8 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         console.ask("history default lost", 1).trim(),
         "ok: lost has no history"
     );
+    let (asked, formats) = installs(&["migrations", "shop"]);
+    assert!(asked && formats.starts_with("writes "), "{formats}");
     let publisher =
         "shop github https://token.actions.githubusercontent.com 12 3 deploy.yml live branch:main";
     let enrols = [
@@ -1004,7 +1018,8 @@ fn a_version_is_tried_beside_the_one_that_runs_then_switched_to_and_back() {
     let dir = tempfile::tempdir().unwrap();
     let (mut console, addr) = at_origins(dir.path());
     let addr = addr.as_str();
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
+    let first = unchanged(dir.path());
+    let (old, new) = (edition_of(&first), edition_of(WEB_GUEST));
     let early = ask_for(
         &mut console,
         &format!("try default site {WEB_GUEST}"),
@@ -1014,7 +1029,7 @@ fn a_version_is_tried_beside_the_one_that_runs_then_switched_to_and_back() {
     assert!(early.contains("keeps no such"), "no app yet: {early}");
     drop(ask_for(
         &mut console,
-        &format!("install default site {GUEST}"),
+        &format!("install default site {first}"),
         1,
         "ok: default's shards install it",
     ));
@@ -1475,16 +1490,17 @@ fn what_an_app_on_a_bft_space_publishes_reaches_the_websockets_of_every_node() {
 }
 
 /// Tries, switches to and goes back from another version of `shop`, an app
-/// of `ledger` that the node of `console` answers for at `addr`, by what
+/// of `ledger` which runs the version `first` and that the node of `console` answers for at `addr`, by what
 /// `apps` changes.
 ///
 /// The versions meet the web in different ways, which a node asks the shards
 /// of now and then, so it answers as before until it asks again.
 fn turned_on_ledger(
     (console, addr): (&mut Console, &str),
+    first: &str,
     apps: impl Fn(&[&str]) -> (bool, String),
 ) {
-    let (old, new) = (edition_of(GUEST), edition_of(WEB_GUEST));
+    let (old, new) = (edition_of(first), edition_of(WEB_GUEST));
     let of = |version: Edition| {
         let done = format!("ok: ledger's shards installed it: version {version} of shop");
         (true, done)
@@ -1538,7 +1554,8 @@ fn a_controller_installs_on_a_bft_space() {
 
     let installed = (true, "ok: ledger's shards installed it".to_owned());
     let install = |app: &str, file: &str| ledger("apps", ours, &["install", app, file]);
-    assert_eq!(install("shop", GUEST), took("shop", GUEST));
+    let first = unchanged(dir.path());
+    assert_eq!(install("shop", &first), took("shop", &first));
     let refused = |command: &str, joins: &std::path::Path, rest: &[&str], says: &str| {
         let (done, why) = ledger(command, joins, rest);
         assert!(!done && why.contains(says), "{rest:?}: {why}");
@@ -1568,7 +1585,9 @@ fn a_controller_installs_on_a_bft_space() {
     });
     assert!(twice, "a second apart");
     drop(http(&addr, "DELETE", "/ledger/web/every", ""));
-    turned_on_ledger((&mut console, &addr), |rest| ledger("apps", ours, rest));
+    turned_on_ledger((&mut console, &addr), &first, |rest| {
+        ledger("apps", ours, rest)
+    });
     refused("apps", ours, &["install", "shop", charter], "no such app");
     let module = dir.path().join("module.wasm");
     std::fs::write(&module, b"\0asm\x01\0\0\0").unwrap();
@@ -1902,86 +1921,5 @@ fn an_app_on_a_bft_space_is_told_who_signed_a_request() {
     assert!(told.contains("\r\n\r\nPrincipal("), "{told}");
     let (counted, _) = http_signed(&addr, ("POST", "/ledger/web/count"), 1);
     assert!(counted.ends_with(b"\r\n\r\n1"), "its handler writes");
-    assert!(console.quit().is_empty(), "nothing more");
-}
-
-/// Searches the notes of `whose` for `query` over HTTP.
-fn find(addr: &str, whose: u64, query: &str) -> String {
-    let target = format!("/default/web/find/{whose}/{query}");
-    let response = http(addr, "GET", &target, "");
-    let (head, body) = response.split_once("\r\n\r\n").unwrap();
-    let status = head.split(' ').nth(1).unwrap();
-    format!("{status} {body}")
-}
-
-#[test]
-fn an_app_searches_what_one_of_its_users_keeps_and_tells_nothing_of_the_others() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut console = Console::start(
-        &[
-            "--id",
-            "1",
-            "--listen",
-            "127.0.0.1:0",
-            "--http",
-            "127.0.0.1:0",
-            "--found",
-        ],
-        dir.path(),
-    );
-    let calling = console.read(1);
-    let addr = calling
-        .strip_prefix("calling apps over HTTP at http://")
-        .unwrap_or_else(|| panic!("calling: {calling:?}"))
-        .to_owned();
-    let addr = addr.as_str();
-    drop(ask_for(
-        &mut console,
-        &format!("install default web {WEB_GUEST}"),
-        1,
-        "ok: default's shards install it",
-    ));
-    let kept = "HTTP/1.1 200 ";
-    drop(http_until(
-        &mut console,
-        (addr, "GET", "/default/web/"),
-        kept,
-    ));
-    let write = |at: &str, text: &str| {
-        let written = http(addr, "POST", &format!("/default/web/notes/{at}"), text);
-        assert!(written.starts_with(kept), "{written}");
-    };
-    write("1/1", "how to brew green tea");
-    write("1/2", "green paint for the garden fence");
-    assert_eq!(
-        find(addr, 1, "tea"),
-        "409 refused: there is no index to search",
-        "the operator did not ask for one"
-    );
-    drop(ask_for(&mut console, "searchable default text", 1, "ok"));
-    let indexed = |node: &mut Console, whose: u64, last: &str| {
-        let mut found = String::new();
-        let round = node.rounds_until("keep index", |_| {
-            found = find(addr, whose, "green%20tea");
-            found.starts_with("200 ") && found.contains(last)
-        });
-        assert!(round, "{whose}: {found}");
-        found
-    };
-    let alone = indexed(&mut console, 1, "fence");
-    assert!(alone.starts_with("200 1 #0 "), "the best is first: {alone}");
-    // Another's notes would make `tea` common, and `green` rare.
-    for note in 0..20 {
-        write(&format!("2/{note}"), "tea after tea after tea");
-    }
-    write("2/20", "nothing but coffee and green tea");
-    drop(indexed(&mut console, 2, "coffee"));
-    assert_eq!(find(addr, 1, "green%20tea"), alone, "as before");
-    assert_eq!(find(addr, 1, "coffee"), "200 ", "another keeps it");
-    let post = http(addr, "POST", "/default/web/find/1/tea", "");
-    assert!(
-        post.ends_with("only a call that only reads may search"),
-        "{post}"
-    );
     assert!(console.quit().is_empty(), "nothing more");
 }
