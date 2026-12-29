@@ -98,6 +98,7 @@ const PLACES: { readonly [page in Page]: { readonly title: string; readonly icon
   link: { title: "Link repository", icon: glyphs.boxes },
   nodes: { title: "Nodes", icon: glyphs.server },
   shards: { title: "Shards", icon: glyphs.columns },
+  github: { title: "GitHub", icon: glyphs.branch },
 };
 
 /** The page that another is reached from, if the sidebar does not have it. */
@@ -146,7 +147,7 @@ function SidebarBody() {
       </View>
       <Scroll class="min-h-0 flex-1">
         <Places title="Space" of={OF_SPACE.filter((to) => has(space(), to))} />
-        <Places title="Cluster" of={["nodes", "shards"]} />
+        <Places title="Cluster" of={["nodes", "shards", "github"]} />
       </Scroll>
       <View class="p-2">
         <Operator />

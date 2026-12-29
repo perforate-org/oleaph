@@ -39,7 +39,7 @@ use std::time::Duration;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Trust;
 use oleaph_shard::Shard;
-use oleaph_storage::Deadline;
+use oleaph_storage::{AppName, Deadline, LogEntry};
 use oleaph_wal::Options;
 
 use super::past::trail::Trail;
@@ -166,6 +166,7 @@ pub struct Settling {
     epoch: Epoch,
     ran: Arc<[Ran]>,
     posted: Vec<Posted>,
+    logged: Vec<(AppName, LogEntry)>,
     kept: Option<Milestone>,
 }
 
@@ -199,6 +200,11 @@ impl Settling {
     #[must_use]
     pub fn posted(&self) -> &[Posted] {
         &self.posted
+    }
+
+    /// What the shard's apps logged there, for the node to keep.
+    pub(crate) fn logged(&self) -> &[(AppName, LogEntry)] {
+        &self.logged
     }
 
     /// All it takes to apply the height again.
