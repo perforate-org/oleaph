@@ -24,6 +24,9 @@
 //! leader of that shard tells the meta shard what came of it, which has the
 //! others let the app take calls, or takes the app out of its records.
 //!
+//! What an app keeps is rewritten, as `rewriting` says, when a version of it
+//! changes the format.
+//!
 //! Each node with a replica that does not lead starts to
 //! compile the new version as soon as it sees it recorded.
 
@@ -37,15 +40,15 @@ use std::time::{Duration, SystemTime};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{
     Came, Day, Enrolled, Entry, History, Installing, Leaving, Meta, Publishers, Registry,
-    SpaceName, Started, module,
+    SpaceName, Started, Unreadable, module,
 };
 use oleaph_net::{Inbox, Quic, Replica};
 use oleaph_raft::Deadline;
 use oleaph_shard::{ShardId, ShardStateOn, SpaceId};
 use oleaph_storage::{
-    Abort, Allowance, AppName, Command, Config, Curb, Destinations, Digest, Edition, Editions,
-    Grants, Install, Lineup, Listed, Medium, Outcome, Readiness, Revision, Searchable, Start,
-    Unadmitted, Writers,
+    Abort, Allowance, AppName, Command, Config, Curb, Destinations, Digest, Editions, Grants,
+    Install, Lineup, Listed, Medium, Outcome, Readiness, Revision, Searchable, Start, Unadmitted,
+    Writers,
 };
 
 use crate::args::archival::moment::Moment;
@@ -80,6 +83,9 @@ pub enum Unrecorded {
          days after that one was closed"
     )]
     Lent(SpaceName),
+    /// The version does not read all of the data that the app has.
+    #[error("{0}: `migrations` tells which there are")]
+    Unreadable(#[from] Unreadable),
     /// A committee keeps the space, and takes versions of its apps from its
     /// controllers alone.
     #[error("{0} is kept by a committee, and has no publishers")]
@@ -87,6 +93,15 @@ pub enum Unrecorded {
     /// The meta shard keeps no history of the space's apps.
     #[error("no history is kept of {0}'s apps: a committee keeps it, or there is no such space")]
     Untold(SpaceName),
+    /// The app runs one version for everybody.
+    #[error("no version of {1} is on its way in {0}")]
+    Still(SpaceName, AppName),
+    /// Another came first, or the version that was on its way is there.
+    #[error("{0} has moved on meanwhile: ask again")]
+    Moved(AppName),
+    /// A committee keeps the space, whose versions go to everybody.
+    #[error("{0} is kept by a committee, and everybody gets a version of its apps at once")]
+    Hurried(SpaceName),
     /// The number drawn for a publisher is another's.
     #[error("the number drawn is another publisher's: try again")]
     Taken,
@@ -115,6 +130,11 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
         Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
         Installing::Lent(_) => Err(Unrecorded::Lent(name)),
+        Installing::Unreadable(_, unreadable) => Err(Unrecorded::Unreadable(unreadable)),
+        Installing::Returning(_, format) => Ok(format!(
+            "ok: {name}'s shards rewrite its data in format {format} first, which that version \
+             reads: `migrations` tells how far they are"
+        )),
         other @ (Installing::Lacking(_) | _) => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
 }
@@ -145,33 +165,6 @@ fn publishers_told(name: &SpaceName, publishers: &Publishers) -> String {
         lines => lines.to_owned(),
     }
 }
-
-/// `done`, which says that `install` was, with the version of the app it
-/// brings or switches to, for whoever asked for it to know.
-#[must_use]
-pub fn naming(install: &Install, done: &str) -> String {
-    let (app, digest) = if let Install::App { app, body } | Install::Trial { app, body } = install {
-        (app, Digest::component(body))
-    } else if let Install::Switch { app, digest } = install {
-        (app, *digest)
-    } else {
-        return done.to_owned();
-    };
-    format!("{done}: version {} of {app}", Edition::of(digest))
-}
-
-/// The versions of an app that `kept` says are, a line each, the one it runs
-/// first: `live`, `before` or `tried`, and the version.
-#[must_use]
-pub fn listed(kept: &Editions) -> String {
-    let line = |stage: &str, digest: Digest| format!("{stage} {}", Edition::of(digest));
-    std::iter::once(line("live", kept.live()))
-        .chain(kept.before().iter().map(|digest| line("before", *digest)))
-        .chain(kept.tried().iter().map(|digest| line("tried", *digest)))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// The changes of the versions of `app` as whoever asked is told.
 ///
 /// There is a line for each, the newest first: when, `live`, `tried` or
@@ -241,6 +234,10 @@ pub async fn install(inbox: &Inbox, ask: &Quic) -> Option<usize> {
             // versions here too.
             drop(wanted(&replica, &registry, ready));
         }
+    }
+    for looked in rewriting::rewrite(inbox, &registry).await {
+        // So it does this, which the meta shard may have forgotten since.
+        let _reported = Meta::new(&meta, ask).looked(looked).await;
     }
     Some(applied)
 }
@@ -530,21 +527,23 @@ impl Shape {
     }
 }
 
-/// Whether the version that `editions` say an app runs is `ready`.
+/// Whether each version that `editions` say an app is to run is `ready`, be it
+/// for some people only.
 ///
 /// One only tried may be no app at all, and holds nothing up: it begins to be
-/// made ready.
+/// made ready. So does each of the others, whether the first is ready or not.
 fn is_ready(editions: &Editions, ready: impl Fn(Digest) -> bool) -> bool {
     let _tried = editions
         .tried()
         .first()
         .is_some_and(|digest| ready(*digest));
-    ready(editions.live())
+    let lacking = editions.running().filter(|digest| !ready(*digest));
+    lacking.count() == 0
 }
 
 /// The apps that `recorded` says, for a shard that has those `installed`,
-/// with each version that is `ready`: an app whose version to run is not is
-/// left alone, for a later round, and so is one that the shard is to set up or
+/// with each version that is `ready`: an app of which a version to run is
+/// not is left alone, for a later round, and so is one that the shard is to set up or
 /// that goes with what it kept, by a change of its own. `None` when that would
 /// change nothing.
 fn lineup(recorded: &Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Option<Lineup> {
@@ -665,5 +664,9 @@ fn differing<'a, V: Clone + Default + PartialEq>(
 }
 
 pub(crate) mod asked;
+pub(crate) mod rewriting;
+pub mod shadow;
 #[cfg(test)]
 mod tests;
+pub(crate) mod versions;
+pub mod widening;

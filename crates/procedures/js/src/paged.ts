@@ -4,9 +4,10 @@
  */
 
 import { type KeyType, t, TypedMap } from "@oleaph/data";
+import type { Standard } from "@oleaph/data/wire";
 import * as db from "./db.ts";
 import { forget, known, remember, trimmed } from "./pages.ts";
-import type { Scope, Standard } from "./scope.ts";
+import type { Scope } from "./scope.ts";
 
 /** What is kept beside pages is remembered as if it were a page before them. */
 const EXTENT = -1;
