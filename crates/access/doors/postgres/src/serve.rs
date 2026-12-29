@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::Shards;
-use oleaph_doors::Door;
+use oleaph_doors::senders::{Act, Senders};
+use oleaph_doors::{Door, Network};
 use oleaph_query::Known;
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
@@ -65,6 +66,7 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
                 Privacy::Open
             };
             let meets = Meets {
+                network: stream.network(),
                 databases: &*databases,
                 guard: &guard,
                 running: &running,
@@ -81,6 +83,8 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
 /// What a client meets that connects.
 #[derive(Debug)]
 struct Meets<'a, D> {
+    /// Where the client comes from.
+    network: Option<Network>,
     databases: &'a D,
     guard: &'a Guard,
     running: &'a Arc<Running>,
@@ -132,7 +136,12 @@ impl<'a, D: Databases> Meets<'a, D> {
         let met = (&mut line, privacy);
         let rights = match self.guard.admit(met, &startup, shards.now()).await? {
             None => return Ok(None),
-            Some(Err(refusal)) => return turned_away(line, refusal).await,
+            Some(Err(refusal)) => {
+                if refusal.is_of_pass() {
+                    Senders::here().count(self.network, Act::Failure);
+                }
+                return turned_away(line, refusal).await;
+            }
             Some(Ok(rights)) => rights,
         };
         let Some(space) = self.databases.space(&startup.database).await else {

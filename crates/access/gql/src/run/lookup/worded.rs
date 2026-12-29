@@ -16,9 +16,9 @@ use crate::plan::expr::{Expr, Order};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::eval::Sight;
+use crate::run::eval::known::Known;
 use crate::run::fault::Fault;
 use crate::run::graph::{Among, Graph, Population, Scoring};
-use crate::run::known::Known;
 use crate::run::{Broken, within_bounds};
 
 /// How many times as many are asked for when more are wanted.

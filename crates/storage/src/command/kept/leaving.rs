@@ -54,7 +54,7 @@ impl Leaving {
         let (outcalls, published) = asked.into_parts();
         let sent = outcalls
             .into_iter()
-            .map(|outcall| Sent::new(app.clone(), outcall));
+            .map(|outcall| Sent::new(app.clone(), outcall).of_person(call.person()));
         let mut left = Self {
             home: Vec::new(),
             ran: call.once(reply),

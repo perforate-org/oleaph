@@ -204,7 +204,9 @@ impl Graphing for Look<'_> {
         held(self.keys, core::iter::once(read.vgp()))?;
         self.reaches()?;
         let at = self.at.get();
-        Ok(self.past.read(self.graph, read, |version| version <= at))
+        Ok(self
+            .past
+            .read(self.graph, read, (at, |version| version <= at)))
     }
 
     fn read_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Abort> {
@@ -212,7 +214,7 @@ impl Graphing for Look<'_> {
         self.reaches()?;
         let at = self.at.get();
         let sees = |version| version <= at;
-        Ok(self.past.read_each(self.graph, reads, sees))
+        Ok(self.past.read_each(self.graph, reads, (at, sees)))
     }
 
     fn list(&mut self, label: Option<NodeLabel>) -> Result<Option<Vec<GlobalVertexId>>, Abort> {
