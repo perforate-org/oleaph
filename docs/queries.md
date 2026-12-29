@@ -216,6 +216,32 @@ REVOKE SELECT ON post FROM PUBLIC;
   numbers, may take its numbers with `nextval`. `setval` is for owners.
 - `GRANT` and `REVOKE`, in either language, can be part of a transaction.
 
+### Why someone sees something, or not
+
+An owner asks in GQL, for a principal or for `PUBLIC`, which is whoever did not sign:
+
+```text
+EXPLAIN ACCESS FOR PRINCIPAL '<principal>' MATCH (o:Purchase {no: 2}) RETURN o
+EXPLAIN ACCESS FOR PUBLIC
+```
+
+The query runs as the owner's. The answer has a row for each node and edge that it returns, alone, in
+a list or in a path, and one for each property of those that the person sees:
+
+| `row` | `element` | `permission` | `property` | `allowed` | `because` |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `o` | `MATCH` | | false | `GRANT MATCH … WHERE x.buyer = MSG_CALLER() TO PUBLIC: x.buyer = MSG_CALLER() is not so, as x.buyer is 'bob'` |
+
+- `because` names each `GRANT` that shows it, or, for what they do not see, what each one lacks. An
+  edge may also be hidden because one of its ends is.
+- `allowed` is what they get if they ask at that moment: the database reads the graph as they would,
+  and once more for each part of a condition.
+- Without a query it tells, for each label, how many nodes or edges there are, how many of them
+  they see, and which grants are about that label. It counts them all, so it takes longer in a
+  large graph. A row without a label is about all of them.
+- What SQL granted is written in SQL. `x` is the element that the row is about.
+- Only owners may ask this, and not inside a transaction. It is about reading, not about changes.
+
 ### Seeing what is granted
 
 PostgreSQL's catalog tells who was granted what on each table, so `\dp` in `psql` and the tools
