@@ -267,7 +267,10 @@ impl<S: Store> Bucket<S> {
         kept: &Editions,
         now: SystemTime,
     ) -> Result<usize, Unrecorded> {
-        let kept = kept.all().map(Edition::of).collect();
+        let kept = kept
+            .roles()
+            .map(|(_, digest)| Edition::of(digest))
+            .collect();
         self.clear(app, &kept, now).await
     }
 

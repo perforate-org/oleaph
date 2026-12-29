@@ -120,6 +120,7 @@ impl Answer {
                 let why = "the app has the name of one for a pull request";
                 Self::why(StatusCode::CONFLICT, why)
             }
+            Installing::Unreadable(_, why) => Self::why(StatusCode::CONFLICT, why),
             Installing::Unknown(_) | Installing::Uninstalled(_) => Self::elsewhere(),
             Installing::Uncontrolled(_) | Installing::Reserved(_) | _ => Self::unknown(),
         }

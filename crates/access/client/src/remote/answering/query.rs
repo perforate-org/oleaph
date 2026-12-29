@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
+use oleaph_meta::Left;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions,
@@ -21,7 +22,7 @@ use oleaph_storage::{
 
 use super::{answering, held_apart, logs, told};
 use crate::remote::procedure::utf8;
-use crate::remote::{FACED, QUERY, READIED, READINESS, Reply};
+use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, Reply};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
@@ -191,7 +192,7 @@ impl Query {
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
         let now = self.now.max(view.moment());
-        let ran = match call.run_beside(now, (&mut view, &mut look), &kept)? {
+        let ran = match kept.run_beside(call, now, (&mut view, &mut look))? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
@@ -259,17 +260,21 @@ pub(crate) async fn face(replica: &impl Replicated, area: Option<&Prefix>, shown
 }
 
 /// The answer of `replica` to which versions of `app`, one of `area` or of its
-/// shard's own, that keeps.
+/// shard's own, that keeps, and what it has left of a change of its data: the
+/// data of an area's app keeps its format.
 pub(crate) async fn editions(
     replica: &impl Replicated,
     area: Option<&Prefix>,
     app: AppName,
 ) -> Reply {
-    let kept = replica.read(|state| kept(state.kv(), area, &app)).await;
-    told(kept.map(|kept| {
+    let kept = replica.read(|state| {
+        let left = area.map_or_else(|| Left::of(state.kv(), &app), |_| Left::Nothing);
+        kept(state.kv(), area, &app).map(|kept| kept.map(|(editions, _)| (editions, left)))
+    });
+    told(kept.await.map(|kept| {
         kept.map(|kept| {
-            kept.map_or(Reply::Refused(Abort::Uninstalled), |(editions, _)| {
-                Reply::Editions(editions)
+            kept.map_or(Reply::Refused(Abort::Uninstalled), |(editions, left)| {
+                Reply::Editions(Box::new(editions), left)
             })
         })
     }))
@@ -279,6 +284,17 @@ pub(crate) async fn editions(
 /// them.
 pub(in crate::remote) fn read_shown(reader: &mut Reader<'_>) -> Result<Shown, DecodeError> {
     utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)
+}
+
+/// Appends the `editions` of an app and what is `left` of its data, tagged.
+pub(in crate::remote) fn put_editions(
+    out: &mut Vec<u8>,
+    editions: &Editions,
+    left: &Left,
+) -> io::Result<()> {
+    out.push(KEPT);
+    editions.encode(out);
+    left.encode(out)
 }
 
 /// Appends the `digest` of an app's body and how it is `faced`, tagged.
@@ -298,12 +314,6 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Face
 pub(in crate::remote) fn put_asked(out: &mut Vec<u8>, digest: Digest) {
     out.push(READINESS);
     digest.encode(out);
-}
-
-/// Appends the versions of an app after `tag`.
-pub(in crate::remote) fn put_editions(out: &mut Vec<u8>, tag: u8, editions: &Editions) {
-    out.push(tag);
-    editions.encode(out);
 }
 
 /// Appends how ready an app's body is, tagged.

@@ -17,8 +17,9 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::Transaction;
 use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_jobs::{Origin, PublisherId};
+use oleaph_rollout::{SHADOW, Tally};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Edition, KvStateOn, Medium};
+use oleaph_storage::{AppName, Edition, KvStateOn, Medium, Share};
 
 use super::controllers::Installer;
 use crate::{Result, Unread};
@@ -39,6 +40,15 @@ pub enum Change {
     /// It was kept, and runs from then on: the app went back to it, or it had
     /// been tried.
     Switched,
+    /// This share of the people get it from then on: some, or everybody at the
+    /// end. Nobody does while it is tried in the shadow.
+    Shared(Share),
+    /// Some people got it, and nobody does from then on.
+    Stopped,
+    /// As many people get it as before, and no more do by themselves.
+    Held,
+    /// It goes on to more people, after it was held.
+    Resumed,
 }
 
 /// Who changed the versions of an app.
@@ -51,6 +61,9 @@ pub enum Author {
     Controller(Principal),
     /// A job of the publisher with this number, which may be one no more.
     Publisher(PublisherId, Origin),
+    /// Nobody: a version on its way took its next step, was held or was
+    /// stopped by itself, when it and the one before had failed so many.
+    Rollout(Tally),
 }
 
 impl Author {
@@ -85,11 +98,29 @@ impl Act {
     }
 }
 
+/// Its text form is when, in seconds since 1970, and the [`Author`]'s.
+impl fmt::Display for Act {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.at, self.by)
+    }
+}
+
+impl FromStr for Act {
+    type Err = BadEntry;
+
+    fn from_str(text: &str) -> std::result::Result<Self, BadEntry> {
+        let (at, by) = text.split_once(' ').ok_or(BadEntry)?;
+        let at = at.parse().map_err(|_| BadEntry)?;
+        Ok(Self::new(by.parse()?, at))
+    }
+}
+
 /// One change of an app's versions.
 ///
-/// Its text form is a line: when, in seconds since 1970, `live`, `tried` or
-/// `switched`, the version, and `operator`, `controller <principal>` or
-/// `publisher <number>` and where the version [came from](Origin).
+/// Its text form is a line: when, in seconds since 1970, `live`, `tried`,
+/// `switched`, `stopped`, `held`, `resumed`, `shadow` or a share such as `5%`, the version,
+/// and `operator`, `controller <principal>`, `publisher <number>` and where
+/// the version [came from](Origin), or `rollout` and a [`Tally`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entry {
     at: u64,
@@ -134,9 +165,13 @@ impl Entry {
 const LIVE: &str = "live";
 const TRIED: &str = "tried";
 const SWITCHED: &str = "switched";
+const STOPPED: &str = "stopped";
+const HELD: &str = "held";
+const RESUMED: &str = "resumed";
 const OPERATOR: &str = "operator";
 const CONTROLLER: &str = "controller";
 const PUBLISHER: &str = "publisher";
+const ROLLOUT: &str = "rollout";
 
 impl fmt::Display for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -144,6 +179,11 @@ impl fmt::Display for Change {
             Self::Live => LIVE,
             Self::Tried => TRIED,
             Self::Switched => SWITCHED,
+            Self::Shared(Share::NOBODY) => SHADOW,
+            Self::Shared(share) => return share.fmt(f),
+            Self::Stopped => STOPPED,
+            Self::Held => HELD,
+            Self::Resumed => RESUMED,
         })
     }
 }
@@ -156,7 +196,11 @@ impl FromStr for Change {
             LIVE => Ok(Self::Live),
             TRIED => Ok(Self::Tried),
             SWITCHED => Ok(Self::Switched),
-            _ => Err(BadEntry),
+            STOPPED => Ok(Self::Stopped),
+            HELD => Ok(Self::Held),
+            RESUMED => Ok(Self::Resumed),
+            SHADOW => Ok(Self::Shared(Share::NOBODY)),
+            share => share.parse().map(Self::Shared).map_err(|_| BadEntry),
         }
     }
 }
@@ -167,6 +211,7 @@ impl fmt::Display for Author {
             Self::Operator => f.write_str(OPERATOR),
             Self::Controller(principal) => write!(f, "{CONTROLLER} {principal}"),
             Self::Publisher(id, origin) => write!(f, "{PUBLISHER} {id} {origin}"),
+            Self::Rollout(tally) => write!(f, "{ROLLOUT} {tally}"),
         }
     }
 }
@@ -178,6 +223,7 @@ impl FromStr for Author {
         let author = || match text.split_once(' ') {
             None => (text == OPERATOR).then_some(Self::Operator),
             Some((CONTROLLER, principal)) => principal.parse().ok().map(Self::Controller),
+            Some((ROLLOUT, tally)) => tally.parse().ok().map(Self::Rollout),
             Some((PUBLISHER, rest)) => {
                 let (id, origin) = rest.split_once(' ')?;
                 Some(Self::Publisher(id.parse().ok()?, origin.parse().ok()?))

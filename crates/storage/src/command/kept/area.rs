@@ -65,7 +65,8 @@ impl Installed {
 
     /// The digest of the body of each version kept.
     pub fn versions(&self) -> impl Iterator<Item = Digest> {
-        self.apps().flat_map(|(_, kept)| kept.all())
+        self.apps()
+            .flat_map(|(_, kept)| kept.roles().map(|(_, digest)| digest))
     }
 
     /// What a call of one may use.
