@@ -620,7 +620,7 @@ pub(super) mod tests {
     use proptest::option;
     use proptest::prelude::*;
 
-    use super::{Comparison, Heading, Kept, Leg, Proviso, Test, Tip, Trail, Unconditional};
+    use super::{Comparison, Heading, Kept, Leg, Named, Proviso, Test, Tip, Trail, Unconditional};
     use crate::catalog::name::Name;
 
     fn names() -> impl Strategy<Value = Name> {
@@ -700,6 +700,39 @@ pub(super) mod tests {
         let trail = |legs, tests| Trail::new(vec![leg(); legs], vec![test(); tests]).is_ok();
         let fit = [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1)].map(|(legs, tests)| trail(legs, tests));
         assert_eq!(fit, [false, false, true, true, false]);
+    }
+
+    #[test]
+    fn every_name_in_a_condition_is_told() {
+        let name = |text| Name::new(text).unwrap();
+        let test = |property| Test::asker(name(property));
+        let told = |when: Proviso| when.named().collect::<Vec<_>>();
+        let leg = Leg {
+            edge: name("e"),
+            heading: Heading::Onward,
+            to: name("n"),
+        };
+        let trail = Trail::new(vec![leg], vec![test("far")]).unwrap();
+        let along = [
+            Named::Property(name("near")),
+            Named::Property(name("far")),
+            Named::EdgeLabel(name("e")),
+            Named::NodeLabel(name("n")),
+        ];
+        let led = Proviso::new(vec![test("near")], Some(trail)).unwrap();
+        assert_eq!(told(led), along);
+
+        let tip = Tip {
+            label: name("n"),
+            tests: vec![test("far")],
+        };
+        let of_edge = [
+            Named::Property(name("near")),
+            Named::Property(name("far")),
+            Named::NodeLabel(name("n")),
+        ];
+        let between = Proviso::between(vec![test("near")], [None, Some(tip)]).unwrap();
+        assert_eq!(told(between), of_edge);
     }
 
     #[test]
