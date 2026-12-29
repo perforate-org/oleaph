@@ -28,6 +28,7 @@ fn passed(expr: &Expr) -> BTreeSet<Slot> {
             places
         }
         Expr::Constant(_)
+        | Expr::Given(_)
         | Expr::Property(..)
         | Expr::Labeled(..)
         | Expr::And(_)
