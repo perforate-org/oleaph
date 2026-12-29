@@ -11,6 +11,7 @@ In a `cft` space the operator installs apps from the console:
 
 ```text
 install default shop shop.wasm    # install, or replace with another version
+config default shop shop.json     # what its setup is told, before the first `install`
 try default shop new.wasm         # keep another version beside the one that runs
 switch default shop 1a2b3c4d5e6f  # run a version that is kept, by the 12 digits `try` and `apps` show
 rollback default shop             # run the version before
@@ -34,6 +35,47 @@ Apps built on the same engine, as all JavaScript apps are, share the parts that 
 kept once, and only the parts that the space does not have yet are sent, packed with Brotli.
 Where the version before has another part in the same place, the new one is packed over it, so that
 a version that changes little is little to send and to keep.
+
+### Set an app up once
+
+An app may have a setup, which writes the data that it starts with. It runs when a space installs
+the app for the first time, before the first call. For an app in JavaScript:
+
+```ts
+import { db, defineData, defineMap, t } from "@oleaph/app";
+
+const settings = defineMap("settings", t.text, t.text);
+
+defineData<{ currency: string }>({
+  setup(config) {
+    db.put(settings, "currency", config.currency);
+  },
+});
+```
+
+In Rust it is [`Procedures::setup`](../crates/procedures/guest/src/kept/setup.rs).
+
+What differs from one space to another goes in a config, as JSON of up to 64 KiB. Say it before the
+app is installed: with `config default shop shop.json` on the console, with
+`oleaph apps … config shop shop.json`, or in the `oleaph.toml` of the project, which `oleaph deploy`
+reads:
+
+```toml
+[deploy.shop.setup]
+currency = "JPY"
+```
+
+- The setup runs once. A new version does not run it again, nor does the same app when it is
+  uninstalled and installed again, as its data stays.
+- When it fails, the app is not installed, and nothing that it wrote is kept. `oleaph deploy` and
+  `oleaph apps` say why, and so does `apps` on the console. Change the app or the config, and install
+  it again.
+- It has the fuel and the memory of one call. It writes the app's own data, and the graph if the app
+  is granted that.
+- The config is no place for a secret: whoever may read the space's records can read it.
+- A CI job sends no config, and does not wait for the setup. Say the config once on the console or
+  with `oleaph apps`, which tells how the setup went too. The app for a
+  [pull request](#show-a-pull-request) is set up with the config of the app itself.
 
 ## Deploy a site
 
@@ -205,6 +247,54 @@ what the publisher may until `publishers <space> remove` ends that.
 What the [history](#see-who-published-what) says of the repository, the branch and the commit is the
 machine's word. It reads them from the checkout that it runs in, or takes them from `--repository
 <name>` and `--branch <name>`.
+
+### Publish from Radicle
+
+A Radicle node that runs the [CI broker](https://radicle-ci.liw.fi/) can publish an app each time its
+repository changes. `oleaph radicle` is an adapter for the broker. It has another adapter do the
+build, and puts what that leaves in place with a [key of its own](#publish-from-a-machine-of-your-own),
+which needs a publisher with the right `live`, and one with `pr` to show patches.
+
+The broker takes a program without arguments, so write one that has them:
+
+```sh
+#!/bin/sh
+exec oleaph radicle shop --key /var/lib/oleaph/key --settings /etc/oleaph/shop.toml \
+  -- radicle-ci-ambient
+```
+
+```yaml
+# The broker's configuration
+adapters:
+  shop:
+    command: /usr/local/bin/publish-shop
+triggers:
+  - adapter: shop
+    filters:
+      - !DefaultBranch
+      - !PatchCreated
+      - !PatchUpdated
+```
+
+`shop.toml` says the same as a repository's [`oleaph.toml`](#let-a-ci-service-publish-an-app), with
+`from` the folder where the build's result is on this machine. It is not read from the repository, as
+anybody can propose a patch to that.
+
+- **Have the build run where it cannot read the key.** It is code that others wrote.
+  `radicle-ci-ambient` runs it in a virtual machine, and its `rsync` action brings the result out.
+- The result has to be replaced by each build, and the broker must not run two at a time.
+- The app gets what the delegates of the repository agree that its default branch is at. Anybody can
+  push a branch of that name to the node: such a push is built if the broker's filters let it, but
+  not deployed.
+- A patch is shown as a [pull request](#show-a-pull-request) is, with a number that the first 13
+  digits of its id make. Whose patches are built is for the broker's filters to say, such as
+  `AnyDelegate`.
+
+| Option | What it says | Unless given |
+| --- | --- | --- |
+| `--branch <name>` | whose commits go to the app | the repository's default branch |
+| `--preview` | they are kept to try until a controller switches to them | they go live |
+| `--storage <dir>` | where the Radicle node keeps its repositories | `$RAD_HOME/storage` or `~/.radicle/storage` |
 
 ### See who published what
 
