@@ -251,6 +251,9 @@ mod tests {
             };
             let written = wording(permit).unwrap();
             assert_eq!(permits(&written), given, "{text}: {written}");
+            // `MATCH` and `TRAVERSE` are read alike, so what is read does not tell.
+            let [says, said] = [&written, text].map(|text| text.split(' ').next());
+            assert_eq!(says, said, "{text}: {written}");
         }
         let sql = Permit::new(Selected::AllNodes, Right::Select(Extent::All));
         assert_eq!(wording(&sql), None);
