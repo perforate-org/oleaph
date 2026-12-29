@@ -19,6 +19,7 @@ path = "src/main.rs"
 blake3.workspace = true
 # The binary's allocator: see `src/main.rs`.
 mimalloc = { version = "0.1", default-features = false }
+base64.workspace = true
 getrandom.workspace = true
 hickory-resolver.workspace = true
 oleaph-bft.workspace = true
@@ -97,7 +98,6 @@ wasm = ["dep:oleaph-wasm"]
 
 [dev-dependencies]
 aws-lc-rs.workspace = true
-base64.workspace = true
 hmac.workspace = true
 http-body-util.workspace = true
 hyper-util.workspace = true

@@ -756,6 +756,24 @@ fn a_grounded_call_holds_as_many_proofs_as_an_outline_has_parts() {
 }
 
 #[test]
+fn a_certified_call_holds_no_other() {
+    let nested = |depth| {
+        let shard = Request::Shard(ShardId::new(3), Call::Certified(Box::new(Call::Begin)));
+        let mut bytes = shard.encode().unwrap();
+        let begin = bytes.pop().unwrap();
+        let certify = *bytes.last().unwrap();
+        bytes.extend(std::iter::repeat_n(certify, depth));
+        bytes.push(begin);
+        bytes
+    };
+    assert!(Request::decode(&nested(0)).is_ok(), "a read");
+    assert!(Request::decode(&nested(1)).is_err(), "not another");
+    // Whoever sends it does not choose how deep a stack reading it takes.
+    let deep = nested(1 << 20);
+    assert!(Request::decode(&deep).is_err(), "however many");
+}
+
+#[test]
 fn requests_have_a_fixed_encoding() {
     assert_eq!(Request::Map.encode().unwrap(), [1], "map");
     let begin = Request::Shard(ShardId::new(3), Call::Begin);

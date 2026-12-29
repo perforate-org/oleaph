@@ -417,16 +417,21 @@ impl oleaph_storage::Modules for FromMeta {
     /// replica of its shard does.
     fn fetch(&self, digest: oleaph_storage::Digest) -> Option<Arc<[u8]>> {
         loop {
-            let recorded = self.0.replica(ShardId::META).and_then(|meta| {
-                meta.read_local(|state| oleaph_meta::module(state.kv(), digest))
-                    .ok()
-                    .flatten()
-            });
-            if let Some(body) = recorded.and_then(oleaph_meta::Module::body) {
-                return Some(body.into());
+            if let Some(body) = self.find(digest) {
+                return Some(body);
             }
             std::thread::sleep(MODULE_WAIT);
         }
+    }
+
+    fn find(&self, digest: oleaph_storage::Digest) -> Option<Arc<[u8]>> {
+        let meta = self.0.replica(ShardId::META)?;
+        let recorded = meta.read_local(|state| oleaph_meta::module(state.kv(), digest));
+        let body = recorded
+            .ok()
+            .flatten()
+            .and_then(oleaph_meta::Module::body)?;
+        Some(body.into())
     }
 }
 
@@ -568,6 +573,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .transpose()?;
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
+    let mut discarding = install::discard::Discarding::default();
     let mut seating = balance::seat::Seating::default();
     let witness = Witness::new(
         (settings.id(), settings.dir(), settings.upkeep().reserve()),
@@ -688,6 +694,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     homes =
                         balance::homes::next((&store, &quic), &witness, settings.upkeep().lost_after()).await;
                     let _seated = seating.next(&store, &quic, settings.id()).await;
+                    let archive = archiving.as_ref().map(archive::Archiving::archive);
+                    discarding.next(&store, archive).await;
                     if homes.pace() == balance::homes::Pace::Moving {
                         checks.hasten(balance::homes::SOON);
                     }
@@ -1230,7 +1238,7 @@ async fn desk(
     let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
     let view = View::new(
-        (settings.id(), me),
+        (settings.id(), me, settings.dir()),
         serving.doors(),
         (witness, quic.clone()),
         client::installing::linking::authorities(vouching)?,
@@ -1318,6 +1326,14 @@ fn told_of_room(charters: &[PathBuf], cramped: Option<impl fmt::Display>) -> Opt
     Some(format!("oleaph: {cramped}\n"))
 }
 
+/// Tells the operator that, if there is anything to tell.
+async fn tell_of_room(charters: &[PathBuf], cramped: Option<impl fmt::Display>) -> io::Result<()> {
+    match told_of_room(charters, cramped) {
+        Some(told) => tokio::io::stderr().write_all(told.as_bytes()).await,
+        None => Ok(()),
+    }
+}
+
 /// A node that opened.
 struct Opened {
     store: Store,
@@ -1375,9 +1391,7 @@ async fn open(
     let allowance = charter::allowance(settings.bft_memory());
     let mut kin = BTreeMap::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
-    if let Some(told) = told_of_room(settings.charters(), endpoint.cramped()) {
-        tokio::io::stderr().write_all(told.as_bytes()).await?;
-    }
+    tell_of_room(settings.charters(), endpoint.cramped()).await?;
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
         let within = (&tidings, &allowance);

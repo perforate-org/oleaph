@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_console::{Folder, Measures, Watched};
+use oleaph_crypto::Principal;
 use oleaph_fetch::Authorities;
 use oleaph_net::Quic;
 use serde::Serialize;
@@ -21,6 +22,7 @@ use tokio::task::JoinSet;
 
 use super::apps::{self, Apps};
 use super::cluster::Cluster;
+use super::github::{Errand, Ran, Sources};
 use super::linking::{Link, Linked, Linker};
 use super::others::{Other, Others};
 use crate::chores::balance::fare::{Fare, Witness, now};
@@ -66,13 +68,13 @@ pub struct View {
 }
 
 impl View {
-    /// That of node `id`, which is reached as `peer` and by `doors`, whose
-    /// replicas `witness` sees, and which asks the others through `quic`
+    /// That of node `id` with the directory `dir`, which is reached as `peer`
+    /// and by `doors`, whose replicas `witness` sees, and which asks the others through `quic`
     /// from now on, on the runtime this is called on. The CI services that
     /// `authorities` vouch for tell it of repositories.
     #[must_use]
     pub fn new(
-        (id, peer): (NodeId, &Peer),
+        (id, peer, dir): (NodeId, &Peer, &Path),
         doors: Doors,
         (witness, quic): (Arc<Witness>, Quic),
         authorities: Authorities,
@@ -83,7 +85,7 @@ impl View {
                 peer: format!("{},{}", peer.addr(), peer.key()),
                 doors,
             },
-            linker: Linker::new(quic.clone(), authorities),
+            linker: Linker::new(quic.clone(), authorities, Sources::at(dir)),
             others: Others::start(Arc::clone(&witness), quic),
             witness,
         }
@@ -118,6 +120,13 @@ impl Watched for View {
 
     async fn link(&self, link: Link) -> Result<Linked, String> {
         self.linker.link(self.witness.meta(), link).await
+    }
+
+    type Errand = Errand;
+    type Ran = Ran;
+
+    async fn github(&self, by: &Principal, errand: Errand) -> Result<Ran, String> {
+        self.linker.github(by, errand).await
     }
 }
 
