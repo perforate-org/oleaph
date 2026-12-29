@@ -221,7 +221,9 @@ mod tests {
                     list.push(((version, vertex), done));
                 }
                 let horizon = version.saturating_sub(behind.saturating_mul(80));
+                let next = kept.next;
                 kept.forget(horizon);
+                prop_assert!(kept.next >= next, "a turn is given once");
                 list.retain(|((by, _), _)| *by > horizon);
 
                 prop_assert_eq!(kept.all().collect::<Vec<_>>(), list.clone());
