@@ -15,7 +15,7 @@ use oleaph_graph::Touched;
 pub use self::trial::{Trials, Tried};
 use super::medium::leading;
 use super::standing::{Fate, Lock, Sought};
-use super::{Depth, Keys, KvStateOn, Medium, Noted, View};
+use super::{Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
@@ -23,10 +23,9 @@ use crate::command::body::Digest;
 use crate::command::call::{Call, Kept, Ran};
 use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Revision, Searchable};
-use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::leaving::stays;
 use crate::command::kept::modules::Modules;
-use crate::command::kept::usage::{Spent, Usage};
+use crate::command::kept::usage::Spent;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
 use crate::command::outcall::message::Delivery;
@@ -35,10 +34,9 @@ use crate::command::script::{Graphing, Holding, Script};
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch, is_ordered};
 use crate::group;
-use crate::group::APPS;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted, Outcome};
-use crate::span::{End, Span, Spans};
+use crate::span::{Span, Spans};
 use crate::version::Version;
 
 /// Where the keys of `holding` between `start` and `end` go on after the
@@ -719,19 +717,4 @@ impl<M: Medium> KvStateOn<M> {
     pub fn awaited(&self, id: OutcallId) -> Option<&Sent> {
         self.procedures.awaited(id)
     }
-}
-
-/// The bytes each app's area holds among `keys`, whose newest version is
-/// `newest`, and those the catalog of objects charges each app: what a
-/// half of a split counts.
-pub(super) fn areas_held<M: Medium>(keys: &M, newest: Version) -> Result<Usage, M::Error> {
-    let mut usage = Usage::EMPTY;
-    for prefix in [APPS, OBJECTS] {
-        let past = End::past_prefix(prefix);
-        for record in keys.range(Bound::Included(prefix), past.bound(), Depth::last(newest)) {
-            let (key, history) = record?;
-            usage.wrote(&key, None, history.value());
-        }
-    }
-    Ok(usage)
 }

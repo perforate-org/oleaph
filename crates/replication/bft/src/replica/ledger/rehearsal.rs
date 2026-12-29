@@ -74,6 +74,7 @@ impl Rehearsing {
             trust: ledger.trust.clone(),
             name: ledger.name.clone(),
             keeping_in: ledger.keeping_in,
+            share: ledger.share.clone(),
             terms: ledger.terms.clone(),
             commands: ledger.commands.clone(),
             directing: ledger.directing.clone(),

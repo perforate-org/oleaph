@@ -2,6 +2,7 @@
 //! on disk.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::ops::Bound;
 
@@ -28,7 +29,12 @@ pub use self::strata::{
 };
 pub use self::versions::{Footprint, Versions};
 use super::Version;
+use crate::command::install::AppName;
+use crate::command::kept::charge::OBJECTS;
+use crate::command::kept::usage::Usage;
 use crate::command::txn::{KeyRange, is_ordered};
+use crate::group::APPS;
+use crate::span::End;
 
 mod checkpoints;
 mod depth;
@@ -165,6 +171,52 @@ pub trait Keys: Sync {
     ///
     /// When it cannot read a key.
     fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error>;
+
+    /// The bytes of its keys, none of their versions newer than `newest`,
+    /// that count against each app. It walks those that may unless the
+    /// medium keeps a tally.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read a key.
+    fn areas(&self, newest: Version) -> Result<Areas, Self::Error> {
+        areas_of_all(self, newest)
+    }
+}
+
+/// The bytes that count against each app, of those that hold any: those of
+/// the keys in its area with their newest values, and those the catalog of
+/// objects charges it.
+pub(in crate::state) type Areas = BTreeMap<AppName, u64>;
+
+/// The app that `key` counts against as it holds `history`, if any, and how
+/// many bytes.
+fn area(key: &[u8], history: &History<'_>) -> Option<(AppName, u64)> {
+    let mut usage = Usage::default();
+    usage.wrote(key, None, history.value());
+    let (app, spent) = usage.iter().next()?;
+    Some((app.clone(), spent.stored()))
+}
+
+/// What the keys of `keys` count against each app, as [`Keys::areas`] says,
+/// found by walking those that may.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+fn areas_of_all<K: Keys + ?Sized>(keys: &K, newest: Version) -> Result<Areas, K::Error> {
+    let mut areas = Areas::new();
+    for prefix in [APPS, OBJECTS] {
+        let past = End::past_prefix(prefix);
+        for record in keys.range(Bound::Included(prefix), past.bound(), Depth::last(newest)) {
+            let (key, history) = record?;
+            if let Some((app, bytes)) = area(&key, &history) {
+                let held = areas.entry(app).or_default();
+                *held = held.saturating_add(bytes);
+            }
+        }
+    }
+    Ok(areas)
 }
 
 /// How many keys in a row that hold nothing a walk passes before it asks for
@@ -327,8 +379,22 @@ pub(super) fn reaching_of_all<K: Keys + ?Sized>(
     bytes: u64,
     newest: Version,
 ) -> Result<Option<Cow<'_, [u8]>>, K::Error> {
-    let mut taken = 0_u64;
-    for record in keys.range(Bound::Unbounded, Bound::Unbounded, Depth::whole(newest)) {
+    reaching_from(keys, (Bound::Unbounded, 0), bytes, newest)
+}
+
+/// The same, where those before `start` come to `before`, less than `bytes`.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+fn reaching_from<'k, K: Keys + ?Sized>(
+    keys: &'k K,
+    (start, before): (Bound<&[u8]>, u64),
+    bytes: u64,
+    newest: Version,
+) -> Result<Option<Cow<'k, [u8]>>, K::Error> {
+    let mut taken = before;
+    for record in keys.range(start, Bound::Unbounded, Depth::whole(newest)) {
         let (key, history) = record?;
         taken = taken.saturating_add(history.footprint(&key).bytes());
         if taken >= bytes {
@@ -534,7 +600,11 @@ pub trait Lanes: Medium + Send {
 
     /// Takes the keys of `lanes` back, all it was last
     /// [parted](Self::part) into.
-    fn unite(&mut self, lanes: Vec<Self>)
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read a key.
+    fn unite(&mut self, lanes: Vec<Self>) -> Result<(), Self::Error>
     where
         Self: Sized;
 }
@@ -712,10 +782,11 @@ impl Lanes for Memory {
         self.0.part(cuts).into_iter().map(Self).collect()
     }
 
-    fn unite(&mut self, lanes: Vec<Self>) {
+    fn unite(&mut self, lanes: Vec<Self>) -> Result<(), Infallible> {
         for lane in lanes {
             self.0.join(lane.0);
         }
+        Ok(())
     }
 }
 

@@ -183,7 +183,7 @@ impl<M: Lanes> KvStateOn<M> {
                 notes: told,
             })
         })?;
-        let _outcomes = self.unite(ran, notes);
+        let _outcomes = self.unite(ran, notes)?;
         Ok(())
     }
 
@@ -240,12 +240,12 @@ impl<M: Lanes> KvStateOn<M> {
         let hands = NonZeroUsize::new(lanes).unwrap_or(NonZeroUsize::MIN);
         let tasks = self.part(&cuts).into_iter().zip(of_lanes).collect();
         let ran = oleaph_hands::split(tasks, hands, |(state, own)| state.run_lane(moment, own))?;
-        let mut outcomes = self.unite(ran, notes);
+        let mut outcomes = self.unite(ran, notes)?;
         if !waiting.is_empty() {
             let whole = self.part(&[]).into_iter();
             let after = whole.map(|state| state.run_lane(moment, waiting.split_off(0)));
             let after = after.collect::<Result<_, _>>()?;
-            outcomes.append(&mut self.unite(after, notes));
+            outcomes.append(&mut self.unite(after, notes)?);
         }
         // Those of each lane are in order.
         outcomes.sort_by_key(|(at, _)| *at);
@@ -302,7 +302,15 @@ impl<M: Lanes> KvStateOn<M> {
 
     /// Takes back the keys of the lanes that `ran`, and gives what became of
     /// their commands.
-    fn unite<N: Notes>(&mut self, ran: Vec<Ran<M, N>>, notes: &mut N) -> Vec<(usize, Outcome)> {
+    ///
+    /// # Errors
+    ///
+    /// When the medium cannot read a key.
+    fn unite<N: Notes>(
+        &mut self,
+        ran: Vec<Ran<M, N>>,
+        notes: &mut N,
+    ) -> Result<Vec<(usize, Outcome)>, M::Error> {
         let mut outcomes = Vec::new();
         let mut keys = Vec::with_capacity(ran.len());
         let mut made = None;
@@ -313,7 +321,7 @@ impl<M: Lanes> KvStateOn<M> {
             notes.join(lane.notes);
             made = made.max(lane.made);
         }
-        self.keys.unite(keys);
+        self.keys.unite(keys)?;
         if let Some(made) = made {
             // Those that waited may all be before what a lane made.
             self.version = self.version.max(made);
@@ -321,7 +329,7 @@ impl<M: Lanes> KvStateOn<M> {
             let forgot = |marked| notes.note(Noted::Moment(marked));
             let _same = self.clock.mark(self.version, horizon, forgot);
         }
-        outcomes
+        Ok(outcomes)
     }
 }
 
