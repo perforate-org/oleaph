@@ -93,7 +93,9 @@ impl Removal {
             // There are fewer partitions than a u32 counts.
             let count = u32::try_from(vgps.len()).unwrap_or(u32::MAX);
             out.extend_from_slice(&count.to_le_bytes());
-            vgps.iter().for_each(|vgp| vgp.encode(out));
+            for vgp in vgps {
+                vgp.encode(out);
+            }
         }
     }
 

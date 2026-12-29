@@ -518,9 +518,10 @@ pub fn tells_words(key: &[u8]) -> bool {
 }
 
 /// Where to look on, from `key`, for the next that [tells of
-/// words](tells_words): `key` itself among those of its partition, or before
-/// the first of its partition or of the next. `None` when there is no other
-/// partition.
+/// words](tells_words).
+///
+/// That is `key` itself among those of its partition, or before the first of
+/// its partition or of the next. `None` when there is no other partition.
 #[must_use]
 pub fn toward_words(key: &[u8]) -> Option<Vec<u8>> {
     let words = |vgp: Vgp| {
@@ -532,23 +533,19 @@ pub fn toward_words(key: &[u8]) -> Option<Vec<u8>> {
         return Some(words(Vgp::FIRST));
     }
     let mut number = [0; 4];
-    let own = key.strip_prefix(&[MARK, PARTITIONS])?;
-    for (to, from) in number.iter_mut().zip(own) {
+    let told = key.strip_prefix(&[MARK, PARTITIONS])?;
+    for (to, from) in number.iter_mut().zip(told) {
         *to = *from;
     }
-    let vgp = Vgp::new(u32::from_be_bytes(number));
-    let begun = words(vgp);
-    let from = if key <= begun.as_slice() {
-        (vgp, begun)
+    let own = Some(Vgp::new(u32::from_be_bytes(number))).filter(|vgp| vgp.is_one())?;
+    let begun = words(own);
+    if key <= begun.as_slice() {
+        Some(begun)
     } else if key.starts_with(&begun) {
-        (vgp, key.to_vec())
+        Some(key.to_vec())
     } else {
-        let next = Vgp::new(vgp.get().checked_add(1)?);
-        (next, words(next))
-    };
-    Some(from)
-        .filter(|(vgp, _)| *vgp <= Vgp::LAST)
-        .map(|(_, from)| from)
+        own.next().map(words)
+    }
 }
 
 /// Whether `key` tells of a space's graph.

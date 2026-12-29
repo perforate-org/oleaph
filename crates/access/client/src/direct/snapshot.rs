@@ -84,9 +84,10 @@ impl Peopled {
         let mut found = None;
         for (span, held) in pieces {
             let first = held.first().map(|(key, _)| key.as_slice());
-            let bare = first.map_or(Some(span.clone()), |first| {
-                Span::new(span.start(), End::Before(first.to_vec()))
-            });
+            let bare = first.map_or_else(
+                || Some(span.clone()),
+                |first| Span::new(span.start(), End::Before(first.to_vec())),
+            );
             self.bare.extend(bare);
             found = found.or_else(|| first.and_then(group::partition));
         }

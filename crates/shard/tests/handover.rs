@@ -307,14 +307,8 @@ fn a_span_and_its_partitions_change_hands() {
     assert!(taker.holds());
     assert_eq!(taker.values().len(), 3_001);
     assert_eq!(taker.follows(here), 1, "the partition came along");
-    assert_eq!(
-        taker.state.graph().held().collect::<Vec<_>>(),
-        [Vgp::new(2)]
-    );
-    assert_eq!(
-        giver.state.graph().held().collect::<Vec<_>>(),
-        [Vgp::new(1)]
-    );
+    let graphs = [&taker, &giver].map(|side| side.state.graph().held().collect::<Vec<_>>());
+    assert_eq!(graphs, [[Vgp::new(2)], [Vgp::new(1)]]);
     let _after = taker.put(key(3, b"later"), "x").unwrap();
     assert!(taker.state.kv().moving().arrival().is_none());
 

@@ -264,19 +264,19 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         touched.extend(spans.iter().map(|span| span.start().to_vec()));
         let left = self.left.lock().clone();
         touched.extend(left.iter().map(|(key, ..)| key.clone()));
-        let key = group::newest_mark();
         let found = self.graph.starts(touched.clone(), doubted.iter().cloned());
         let (mut starts, held) = found.await.map_err(unsent)?;
         let held = doubted.into_iter().zip(held).collect();
         let mut newest = None;
         if indexed.opens(&held) {
-            touched.push(key.clone());
-            let found = self.graph.starts(touched, [key.clone()]).await;
-            let (all, kept) = found.map_err(unsent)?;
+            let known = group::newest_mark();
+            touched.push(known.clone());
+            let again = self.graph.starts(touched, [known.clone()]).await;
+            let (all, kept) = again.map_err(unsent)?;
             let mark = Mark::decode(kept.into_iter().flatten().next().as_deref());
             newest = Some(mark.map_err(Unkept::from)?);
             starts = all;
-            keys.push(key);
+            keys.push(known);
         }
         writes.extend(indexed.writes(&held, newest)?);
         let across = self.begun(starts, (keys, spans, writes), &drawn).await;

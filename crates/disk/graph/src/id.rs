@@ -174,9 +174,9 @@ impl GlobalVertexId {
     /// The vertex as 64 bits.
     #[must_use]
     pub const fn to_bits(self) -> u64 {
-        let [a, b, c, d] = self.vgp.0.to_be_bytes();
-        let [e, f, g, h] = self.node.to_be_bytes();
-        u64::from_be_bytes([a, b, c, d, e, f, g, h])
+        let [v0, v1, v2, v3] = self.vgp.0.to_be_bytes();
+        let [n0, n1, n2, n3] = self.node.to_be_bytes();
+        u64::from_be_bytes([v0, v1, v2, v3, n0, n1, n2, n3])
     }
 
     /// The vertex `bits` names; `None` when a reserved bit is set.
