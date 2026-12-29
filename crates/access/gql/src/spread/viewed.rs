@@ -8,8 +8,9 @@
 mod glimpse;
 mod rules;
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use futures_util::future::{join, try_join, try_join_all};
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
@@ -22,8 +23,9 @@ use oleaph_graph::{
 
 pub(crate) use self::rules::{Held, Judge};
 use crate::catalog::Catalog;
+use crate::catalog::by::By;
 use crate::catalog::index::entry::Stretch;
-use crate::catalog::index::{Index, Indexes};
+use crate::catalog::index::{Carriers, Index, IndexId, Indexes};
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
@@ -38,7 +40,9 @@ use crate::run::Broken;
 use crate::run::facts::changed::is_new;
 use crate::run::facts::{Facts, number};
 use crate::run::fault::Fault;
-use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf, counted};
+use crate::run::graph::{
+    Counted, Distance, Graph, Listing, Page, Paged, Population, RecordOf, Scored, Scoring, counted,
+};
 use crate::spread::apart::Apart;
 
 /// What someone sees of a graph.
@@ -211,6 +215,22 @@ impl<'v> Names<'v> {
         }
     }
 
+    /// The label of the vertices whose texts index `id` has the words of, and the
+    /// property that they are under, if that is seen, and all that the index goes
+    /// by.
+    fn text_of(self, id: IndexId) -> Option<((NodeLabel, PropertyId), &'v By)> {
+        let Self::Seen(view) = self else {
+            return None;
+        };
+        let index = view.catalog.index_of(id)?;
+        let Carriers::Nodes(label) = index.carriers() else {
+            return None;
+        };
+        let whole = view.indexes.as_ref().and_then(|whole| whole.get(id));
+        let by = whole.map_or_else(|| index.by(), Index::by);
+        Some(((label, index.by().alone()?), by))
+    }
+
     /// All the indexes of the graph, where they are to find what is seen by.
     const fn whole(self) -> Option<&'v Indexes> {
         match self {
@@ -218,6 +238,20 @@ impl<'v> Names<'v> {
             Self::Part(_) => None,
         }
     }
+}
+
+/// How it is said to an index of words of which texts it is to tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Telling {
+    /// By what is so of their vertices, where the index has that.
+    Shortest,
+    /// By each of these.
+    Each,
+}
+
+/// No text at all.
+fn nothing() -> Population {
+    Population::Only(Arc::default())
 }
 
 /// How a graph says that it is not all there is.
@@ -806,6 +840,82 @@ impl<'v, G: Graph> Viewed<'v, G> {
         Ok(self.met(is_seen))
     }
 
+    /// The vertices whose texts, those that index `id` has the words of, are
+    /// seen, as `telling` says them.
+    async fn counted(&self, id: IndexId, telling: Telling) -> Result<Population, G::Error> {
+        let Some(((label, text), by)) = self.names.text_of(id) else {
+            return Ok(nothing());
+        };
+        let visible = self.visible;
+        if visible.always_has_nodes(label) && visible.nodes_show(label, text) {
+            return Ok(Population::All);
+        }
+        let told = visible.texts((label, text), by);
+        if let Some(told) = told.filter(|_| telling == Telling::Shortest) {
+            return Ok(Population::Where(told));
+        }
+        let mut listed = self.carrying(label).await?;
+        listed.sort_unstable();
+        self.look(listed.iter().copied().collect()).await?;
+        let shown = |met: &mut Met| {
+            let shows = |node: &Node| visible.node_shows(node, text);
+            listed.retain(|vertex| met.node(*vertex).is_some_and(shows));
+            Ok(listed)
+        };
+        Ok(Population::Only(self.met(shown)?.into()))
+    }
+
+    /// `scorings`, where there are no texts but those that are seen, as `telling`
+    /// says them.
+    async fn counting(
+        &self,
+        scorings: &[Scoring],
+        telling: Telling,
+    ) -> Result<Vec<Scoring>, G::Error> {
+        let mut indexes = BTreeMap::new();
+        for scoring in scorings {
+            if let Entry::Vacant(index) = indexes.entry(scoring.index) {
+                let _counted = index.insert(self.counted(scoring.index, telling).await?);
+            }
+        }
+        let shown = scorings.iter().map(|scoring| Scoring {
+            counted: indexes
+                .get(&scoring.index)
+                .map_or_else(nothing, Population::clone),
+            ..scoring.clone()
+        });
+        Ok(shown.collect())
+    }
+
+    /// Whether the text of every vertex that is told of is seen, where an index
+    /// said by itself which are.
+    async fn are_seen(
+        &self,
+        told: impl Iterator<Item = (&Scoring, &Scored)>,
+    ) -> Result<bool, G::Error> {
+        let by_index = told.filter_map(|(asked, scored)| {
+            let (of, _) = self.names.text_of(asked.index)?;
+            match (&asked.counted, scored) {
+                (Population::Where(_), Scored::Told(scores)) => Some((of, scores)),
+                _ => None,
+            }
+        });
+        let by_index: Vec<_> = by_index.collect();
+        let vertices = by_index.iter().flat_map(|(_, scores)| *scores);
+        self.look(vertices.map(|(vertex, _)| *vertex).collect())
+            .await?;
+        let shows = |met: &Met, (label, text): (NodeLabel, PropertyId), vertex| {
+            let node = met.node(vertex);
+            node.is_some_and(|node| {
+                node.labels().contains(&label) && self.visible.node_shows(node, text)
+            })
+        };
+        Ok(self.met(|met| {
+            let mut by_index = by_index.iter();
+            by_index.all(|(of, scores)| scores.iter().all(|(vertex, _)| shows(met, *of, *vertex)))
+        }))
+    }
+
     /// The vertices with `label` of which one of `rules` may hold, unless only
     /// all with the label are to be had.
     async fn candidates(
@@ -1057,6 +1167,17 @@ impl<G: Graph> Graph for Viewed<'_, G> {
             mark: self.names.unknown(),
             entries: vec![Vec::new(); stretches.len()],
         })
+    }
+
+    async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, G::Error> {
+        let asked = self.counting(scorings, Telling::Shortest).await?;
+        let told = self.graph.scored(&asked).await?;
+        if self.are_seen(asked.iter().zip(&told)).await? {
+            return Ok(told);
+        }
+        // An index may have heard of what this graph does not have yet.
+        let each = self.counting(scorings, Telling::Each).await?;
+        self.graph.scored(&each).await
     }
 
     async fn numbers(

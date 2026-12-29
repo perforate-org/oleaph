@@ -1,5 +1,6 @@
 //! What a query computes of one row, and of a group of them.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
@@ -253,6 +254,12 @@ impl Fold {
 
 /// How the rows go that a key orders.
 pub(crate) type Order = leaph_gql_eval::sort_order::SortKey;
+
+/// Whether what is more comes first in `order`.
+pub(crate) fn is_down(order: Order) -> bool {
+    let [less, more] = [Value::Int64(0), Value::Int64(1)];
+    order.compare(&less, &more) == Ok(Ordering::Greater)
+}
 
 /// What is made of a group of rows.
 #[derive(Debug, Clone, PartialEq)]
