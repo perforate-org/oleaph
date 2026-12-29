@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_doors::Network;
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_shares::{Load, Portion, Store};
+use quinn::{ConnectionError, TransportErrorCode};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// How many shake hands at once: those from one place alone, a third.
@@ -50,11 +52,24 @@ pub(crate) struct Knock {
 
 impl Knock {
     /// Shakes hands with whoever sent `incoming`, unless that takes too
-    /// long.
+    /// long. That the node does not trust its key goes on record.
     pub(crate) async fn shake(self, incoming: quinn::Incoming) -> Option<quinn::Connection> {
+        let network = Network::of(incoming.remote_address().ip());
         let shaken = tokio::time::timeout(LONGEST, incoming.into_future()).await;
-        shaken.ok()?.ok()
+        let shaken = shaken.ok()?;
+        if shaken.as_ref().is_err_and(is_distrusted) {
+            Senders::here().count(network, Act::Failure);
+        }
+        shaken.ok()
     }
+}
+
+/// Whether a handshake came to `error` since the key that the other side
+/// showed is not one to trust, or not its own.
+fn is_distrusted(error: &ConnectionError) -> bool {
+    // How TLS says each (RFC 8446, 6.2): `access_denied` and `decrypt_error`.
+    let said = [49, 51].map(TransportErrorCode::crypto);
+    matches!(error, ConnectionError::TransportError(error) if said.contains(&error.code))
 }
 
 impl Knocks {
@@ -105,7 +120,7 @@ mod tests {
     use tokio::net::UdpSocket;
     use tokio::time::{Instant, timeout};
 
-    use super::{Knocks, UNSHOWN};
+    use super::{Act, ConnectionError, Knocks, Senders, UNSHOWN, is_distrusted};
     use crate::roster::{Roster, Strangers};
     use crate::tls::Identity;
     use crate::{Endpoint, Store};
@@ -215,6 +230,27 @@ mod tests {
             "not one of them"
         );
     }
+
+    //= docs/protection.md#who-asks-too-often
+    //# as a node or client connects over QUIC
+    #[tokio::test]
+    async fn that_a_key_is_not_trusted_goes_on_record() {
+        let node = Node::open();
+        let client = quinn::Endpoint::client(here()).unwrap();
+        // It says it holds the node's own key, or shows none.
+        let failures = || Senders::here().tally(Act::Failure).all();
+        let _comes = client
+            .connect_with(node.trusting.clone(), node.addr(), "oleaph")
+            .unwrap();
+        let knocks = Knocks::default();
+        let (incoming, knock) = knocks.knock(node.incoming().await).expect("few do");
+        assert!(knock.shake(incoming).await.is_none());
+        assert_eq!(failures(), 1);
+        for lost in [ConnectionError::TimedOut, ConnectionError::Reset] {
+            assert!(!is_distrusted(&lost), "it showed no key: {lost}");
+        }
+    }
+
     //= docs/protection.md#handshakes-between-nodes
     //# **A handshake has 10 seconds.**
     #[tokio::test]

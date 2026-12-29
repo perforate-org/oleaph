@@ -23,6 +23,7 @@ use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_net::{
     BftReplica, Birth, Endpoint, Quic, Replicas, Server, Steer, Steered, Store, Taken, Tidings,
     Wall, Wiring,
@@ -503,6 +504,9 @@ async fn hosted() {
         matches!(&read, Reply::Values(_, values) if *values == [Some(b"v".to_vec())]),
         "{read:?}"
     );
+    let tally = |act| Senders::here().tally(act).all();
+    assert_eq!(tally(Act::Request), 4, "one of nobody, and three of hers");
+    assert_eq!(tally(Act::Failure), 0, "nobody lied yet");
     let forger = secret(CLIENT).signing_key(KeyPurpose::Caller);
     for refused in [
         order(&forger),
@@ -513,6 +517,7 @@ async fn hosted() {
         let told = ask(&ann, &nodes, 2, refused.clone()).await;
         assert_eq!(told, unallowed, "{refused:?}");
     }
+    assert_eq!(tally(Act::Failure), 2, "the orders that are not hers");
     let peer = nodes[&2].replica.members().peer(NodeId::new(2)).cloned();
     let peer = peer.unwrap();
     let status = ann.reach(NodeId::new(2), &peer, &Request::Map).await;
