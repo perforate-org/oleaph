@@ -243,6 +243,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_block_is_found_again_by_its_key() {
+        let block = Block(0x0102_0304_0506);
+        assert_eq!(Block::of(block.key().as_ref()), Some(block));
+        assert_eq!(Block::of(&[0; 7]), None, "too short");
+    }
+
     /// How many blocks hold the turns `kept` has.
     fn blocks(kept: &Kept) -> usize {
         let mut blocks: Vec<u64> = (kept.first.0..kept.next.0)
