@@ -473,6 +473,18 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_after_or_before_all_the_keys_leaves_no_stretch_of_none() {
+        let mut tallies = Tallies::default();
+        let _crowded = tallies.shift(&[1], Tally::default(), tally(1, 9));
+        let held = starts(&tallies);
+        tallies.cut((vec![2], tally(1, 9)));
+        assert_eq!(starts(&tallies), held, "no key is after");
+        tallies.cut((vec![1], Tally::default()));
+        assert_eq!(starts(&tallies), [[1]], "no key is before");
+        assert_eq!(tallies.weight(), tally(1, 9).weight);
+    }
+
+    #[test]
     fn a_stretch_that_weighs_too_much_is_to_become_two_unless_of_one_key() {
         let one = tally(0, 100).weight.bytes();
         let mut tallies = Tallies::default().of_at_most(one.saturating_mul(2));
