@@ -139,13 +139,13 @@ fn nothing_tells_of_an_index_of_what_is_never_read() {
     let none = BTreeMap::new();
     for said in [&[ALL, ID][..], &[ID, SAYS]] {
         let allowed = granted(said, None).into_iter().collect();
-        let answer = asked.held().seen(&allowed, Text::gql(HOW_MANY), &none);
+        let answer = asked.held().seen(&allowed, &Text::gql(HOW_MANY), &none);
         let failed = answer.unwrap_err().to_string();
         assert!(failed.contains("has no index of its words"), "{failed}");
     }
     let other = [read_all(edges("to"))];
     let other = other.into_iter().collect();
-    let answer = |text: &str| asked.held().seen(&other, Text::gql(text), &none);
+    let answer = |text: &str| asked.held().seen(&other, &Text::gql(text), &none);
     let hidden = answer(HOW_MANY).unwrap_err().to_string();
     let never = answer(&HOW_MANY.replace(":note", ":never"));
     assert_eq!(hidden, never.unwrap_err().to_string());
@@ -207,7 +207,7 @@ fn an_index_tells_apart_what_a_look_at_the_graph_does() {
             let allowed = permits.iter().cloned().collect();
             let held = asked.held();
             let before = held.best();
-            let answer = held.seen(&allowed, Text::gql(text), &BTreeMap::new());
+            let answer = held.seen(&allowed, &Text::gql(text), &BTreeMap::new());
             let answer = answer.map(|answer| listed(answer.rows()));
             // One that says too much is asked again.
             (answer.map_err(|why| why.to_string()), held.best() - before)

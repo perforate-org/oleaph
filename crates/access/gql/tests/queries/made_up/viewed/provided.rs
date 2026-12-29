@@ -290,7 +290,7 @@ fn what_an_index_finds_but_hides_makes_nothing_fail() {
     let allowed: Allowed = granted(&[OWN, NO], Some("ada")).into_iter().collect();
     let fails = |no: i64| {
         let text = format!("MATCH (o:Order {{no: {no}}}) WHERE 1 / 0 = 1 RETURN o.no");
-        let answer = held.seen(&allowed, Text::gql(text), &BTreeMap::new());
+        let answer = held.seen(&allowed, &Text::gql(text), &BTreeMap::new());
         answer.is_err()
     };
     assert_eq!([2, 3, 9].map(fails), [true, false, false]);
@@ -306,7 +306,7 @@ fn what_an_index_finds_is_not_looked_at_where_all_are_seen() {
         let before = held.fetched();
         let text = format!("MATCH (o:Order {{no: {no}}}) RETURN o.no");
         let _answer = held
-            .seen_apart(&allowed, Text::gql(text), &BTreeMap::new())
+            .seen_apart(&allowed, &Text::gql(text), &BTreeMap::new())
             .unwrap();
         held.fetched() - before
     };
@@ -414,8 +414,8 @@ fn nothing_is_told_where_the_catalog_is_too_old_to_know_what_is_hidden() {
     let allowed: Allowed = granted(&[OWN, NO], Some("ada")).into_iter().collect();
     let count = Text::gql("MATCH (o:Order) RETURN COUNT(*)");
     for told in [
-        held.seen(&allowed, count.clone(), &BTreeMap::new()),
-        held.seen_apart(&allowed, count, &BTreeMap::new()),
+        held.seen(&allowed, &count, &BTreeMap::new()),
+        held.seen_apart(&allowed, &count, &BTreeMap::new()),
     ] {
         let is_unlaid = matches!(told, Err(Failed::Broken(Broken::Fault(Fault::Unlaid))));
         assert!(is_unlaid, "{told:?}");
