@@ -4,9 +4,11 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use oleaph_client::{Hit, Judging, Placed, Search};
-use oleaph_shard::ShardId;
+use oleaph_client::{Fit, Hit, Judging, Placed, Search, Wording};
+use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::Searched;
+
+use crate::Replica;
 
 /// What answers a client's searches on this node: the indexes the node
 /// keeps of the shards it holds replicas of, outside their histories.
@@ -22,6 +24,29 @@ pub trait Searching: Send + Sync + fmt::Debug {
     /// The index this node keeps of `shard`, for the calls of apps to
     /// search in.
     fn index(&self, shard: ShardId) -> Searched;
+}
+
+/// What tells on this node how well texts go with words, by what it read of
+/// them beside its replicas.
+pub trait Scoring: Send + Sync + fmt::Debug {
+    /// The answer to `wording` as of what `replica` applied.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not, which the client hears.
+    fn score(&self, replica: &Replica, wording: &Wording) -> Result<Told, String>;
+}
+
+/// What a node tells of how well texts go with words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "a client hears of each")]
+pub enum Told {
+    /// This.
+    Fits(Vec<Fit>),
+    /// Nothing yet: it still reads the texts of the shard.
+    Unread,
+    /// Nothing: its shard, which is this one now, does not have them all.
+    Elsewhere(Shard),
 }
 
 /// Why a node found nothing for a search.
