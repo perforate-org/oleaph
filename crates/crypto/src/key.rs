@@ -475,18 +475,18 @@ impl VerifyingKey {
             Public::EcdsaSecp256k1(point) => k256::ecdsa::Signature::from_slice(bytes)
                 .is_ok_and(|ecdsa| point.key.verify(message, &ecdsa).is_ok()),
             Public::MlDsa65(key) => {
-                remembered(self.algorithm(), key.as_bytes(), message, bytes, || {
+                remembered(self.algorithm(), &key.name(), message, bytes, || {
                     key.verify(message, bytes)
                 })
             }
             Public::MlDsa65Ed25519(key) => {
-                remembered(self.algorithm(), key.as_bytes(), message, bytes, || {
+                remembered(self.algorithm(), &key.name(), message, bytes, || {
                     key.verify(message, bytes)
                 })
             }
             Public::SlhDsaSha2_128f(key) => key.verify(message, bytes),
             Public::MlDsa87(key) => {
-                remembered(self.algorithm(), key.as_bytes(), message, bytes, || {
+                remembered(self.algorithm(), &key.name(), message, bytes, || {
                     key.verify(message, bytes)
                 })
             }
