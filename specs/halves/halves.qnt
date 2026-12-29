@@ -674,5 +674,5 @@ module small {
 
 /// Small enough for the model checker: one graph, which splits once.
 module tiny {
-  import halves(Room = 2, First = 1, Most = 3, Added = 3, Linked = 2).*
+  import halves(Room = 2, First = 1, Most = 3, Added = 2, Linked = 1).*
 }
