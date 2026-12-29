@@ -10,11 +10,12 @@ use oleaph_field::FieldError;
 use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
 use oleaph_tree::{
-    Change, Checkpointed, Removed, Stored as Kept, Tally, Tree, TreeError, Value, Values,
+    Change, Checkpointed, Life, Removed, Stored as Kept, Tally, Tree, TreeError, Value, Values,
 };
 
 use super::sweeping::sweep_in_batches;
 use super::{Checkpoints, Depth, History, Keeping, Keys, Laid, Medium, Record, Swept, split};
+use crate::command::txn::is_ordered;
 use crate::state::medium::versions::{Front, Stored};
 use crate::state::{Footprint, Version, Versions};
 
@@ -55,7 +56,7 @@ impl Paged {
 
     /// Keeps `versions` as the versions of `key`.
     fn put(&mut self, key: &[u8], versions: &Versions) -> Result<(), PagedError> {
-        let _stored = self.tree.insert(key, &encode(versions)?)?;
+        let _stored = self.tree.update(key, |_| whole(versions))?;
         Ok(())
     }
 
@@ -67,7 +68,7 @@ impl Paged {
         versions: Option<&Versions>,
     ) -> Result<Shift, PagedError> {
         Ok(match versions {
-            Some(versions) => match self.tree.insert(key, &encode(versions)?)? {
+            Some(versions) => match self.tree.update(key, |_| whole(versions))? {
                 Kept::Added => Shift::Came,
                 Kept::Replaced | _ => Shift::Stayed,
             },
@@ -130,6 +131,20 @@ pub(super) fn decode(bytes: &[u8], newest: Version) -> Result<Versions, PagedErr
     Ok(versions)
 }
 
+/// `versions` in place of all a tree keeps for a key.
+fn whole(versions: &Versions) -> Result<Change, PagedError> {
+    Ok(Change::whole(encode(versions)?).being(life(versions.value())))
+}
+
+/// Whether a key whose last version wrote `last` holds something: a tree
+/// then counts it as live.
+const fn life(last: Option<&[u8]>) -> Life {
+    match last {
+        Some(_) => Life::Live,
+        None => Life::Dead,
+    }
+}
+
 /// What puts `version`, which wrote `wrote`, over the versions a tree keeps as
 /// `value`, if it keeps any, and the horizon they are due at then, if it is
 /// another than before. `told` hears the newest value before.
@@ -142,20 +157,23 @@ fn laid_over(
         told(None);
         let mut versions = Versions::default();
         versions.write(version, wrote.map(Box::from));
-        return Ok((Change::whole(encode(&versions)?), versions.due()));
+        return Ok((whole(&versions)?, versions.due()));
     };
     let front = Front::read(front_of(value)?).map_err(PagedError::Damaged)?;
     told(front.value());
     if front.newest() < version {
         let (first, put) = front.under(version, wrote).map_err(PagedError::Encode)?;
-        return Ok((Change::front(first, put), front.due_under(version)));
+        return Ok((
+            Change::front(first, put).being(life(wrote)),
+            front.due_under(version),
+        ));
     }
     // A batch that writes a key twice keeps the last write alone.
     let mut versions = all_of(value, version)?;
     let before = versions.due();
     versions.write(version, wrote.map(Box::from));
     let due = versions.due().filter(|after| before != Some(*after));
-    Ok((Change::whole(encode(&versions)?), due))
+    Ok((whole(&versions)?, due))
 }
 
 /// The versions this program wrote as `bytes`, none newer than `newest`, to read as far as they
@@ -209,6 +227,21 @@ impl Keys for Paged {
 
     fn count(&self) -> u64 {
         self.tree.len()
+    }
+
+    /// Found down two paths of its tree at most: what it holds of a key is
+    /// no newer than `newest`, so the live keys are those to look among.
+    fn first_holding(
+        &self,
+        order: Order,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        _: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        if !is_ordered(start, end) {
+            return Ok(None);
+        }
+        let mut live = self.tree.walk(order, start, end).live().values();
+        Ok(live.next().transpose()?.map(|(key, _)| Cow::Owned(key)))
     }
 
     fn keeping(&self) -> Keeping {
@@ -292,7 +325,7 @@ impl Medium for Paged {
                 None => Versions::default(),
             };
             change(&mut versions);
-            encode(&versions).map(Change::whole)
+            whole(&versions)
         })?;
         Ok(())
     }
@@ -403,7 +436,7 @@ impl<'a> PagedRange<'a> {
         entries: impl FnOnce() -> oleaph_tree::Range<'a>,
     ) -> Self {
         Self {
-            entries: crate::command::txn::is_ordered(start, end).then(|| entries().values()),
+            entries: is_ordered(start, end).then(|| entries().values()),
             depth,
         }
     }
