@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use oleaph_aside::aside;
 use oleaph_cft::{
     ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Left, Node, NotLeader, Outcome,
-    Pace, Part, Patience, Record, Standing, Start, Status, Syncs, Term, Ticket, Time, Trail,
-    Trailed,
+    Pace, Part, Patience, Payload, Record, Standing, Start, Status, Syncs, Term, Ticket, Time,
+    Trail, Trailed,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
@@ -162,7 +162,16 @@ impl<C: Config> Replica<C> {
         }
         ground.home().enter()?;
         let machine = ShardMachine::open(ground.clone(), shard)?;
-        for (peer_id, peer) in machine.peers() {
+        // It applies the end of its log only once it hears that others hold
+        // it too, whom it has to reach for that, and who may start again as
+        // it does: it reads there who they are.
+        let logged = journal.1.entries.iter().filter_map(|entry| {
+            let Payload::Command(order) = entry.payload() else {
+                return None;
+            };
+            Order::met(order)
+        });
+        for (peer_id, peer) in machine.peers().into_iter().chain(logged) {
             directory.learn(peer_id, &peer);
         }
         let (opened, planted) = founded(journal, &machine)?;

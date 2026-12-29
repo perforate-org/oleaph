@@ -90,6 +90,10 @@ const INDEXED: [u8; 3] = [MARK, 0xFF, b'X'];
 /// What the keys of every app's area begin with.
 pub(crate) const APPS: &[u8] = b"app/";
 
+/// What ends the key that says that an app's setup ran, in place of the `/`
+/// that ends its area: the byte before that, which no app's name holds.
+const SET_UP: u8 = b'.';
+
 /// The first byte of a key of an app's area that belongs to a plot,
 /// after the area.
 pub const PLOT: u8 = 0xFF;
@@ -448,9 +452,33 @@ pub fn start(key: &[u8]) -> Option<&[u8]> {
 /// Where the slot or the plot of `key` begins, the place before which a
 /// shard may split so that the slot or the plot stays whole; `None` for a
 /// key that belongs to neither.
+///
+/// So does the first key an app's area may hold, which stays with the one
+/// before it that says that the app's setup ran.
 #[must_use]
 pub fn whole(key: &[u8]) -> Option<&[u8]> {
-    start(key).or_else(|| plotted(key))
+    start(key).or_else(|| plotted(key)).or_else(|| {
+        key.strip_suffix(b"/")
+            .filter(|_| area_end(key) == Some(key.len()))
+    })
+}
+
+/// What the [key of a setup](setup_of) holds: that it is there says that the
+/// setup ran.
+pub(crate) const RAN: &[u8] = b"1";
+
+/// The key that says that the setup of `app` ran: right before the app's
+/// area, where no app's keys are, so that it goes to another shard with the
+/// first of them.
+#[must_use]
+pub fn setup_of(app: &str) -> Vec<u8> {
+    [APPS, app.as_bytes(), &[SET_UP]].concat()
+}
+
+/// Whether `key` says that the setup of an app ran: no one but the shard
+/// writes it.
+pub(crate) fn is_set_up(key: &[u8]) -> bool {
+    key.starts_with(APPS) && key.ends_with(&[SET_UP]) && area_end(key).is_none()
 }
 
 /// The prefix of the plot of `key` in an app's area, through its end.
@@ -634,6 +662,8 @@ mod tests {
         assert_eq!(whole(&name), start(&name), "a slot's");
         assert_eq!(whole(b"app/shop/plain"), None, "not in a plot");
         assert_eq!(whole(b"app/shop"), None, "no area");
+        assert_eq!(whole(b"app/shop/"), Some(&b"app/shop"[..]), "its first");
+        assert_eq!(whole(b"app/shop/a/"), None, "one of its own");
         assert_eq!(whole(b"apps/shop/\xFFa\x00\x01"), None, "no app's area");
         assert_eq!(whole(b"app/shop/\xFFa\x00"), None, "a plot never ended");
         assert_eq!(

@@ -253,3 +253,23 @@ quote = "For any other the handler gets `refused`."
 [[spec]]
 target = "docs/apps.md#ask-a-daemon"
 quote = "It gets `unknown` when no machine that runs the daemon reported back, up to an hour after the time was over"
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "It runs when a space installs the app for the first time, before the first call."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "What differs from one space to another goes in a config, as JSON of up to 64 KiB."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "The setup runs once. A new version does not run it again, nor does the same app when it is uninstalled and installed again, as its data stays."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "When it fails, the app is not installed, and nothing that it wrote is kept."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "is set up with the config of the app itself."

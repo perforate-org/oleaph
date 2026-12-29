@@ -39,20 +39,18 @@ fn an_app_goes_with_the_last_of_its_keys_and_its_neighbours_stay() {
         let _installed = apply(&mut state, Command::Install(install));
     }
     let erase = || Command::Install(Install::Erasure(app.clone()));
+    // The mark of the other app that was set up.
+    let kept = others.len().strict_add(1);
 
     let _some = apply(&mut state, erase());
-    assert_eq!(
-        state.len().sure(),
-        others.len().strict_add(1),
-        "one is left"
-    );
+    assert_eq!(state.len().sure(), kept.strict_add(1), "one is left");
     assert!(runs(&state, &app), "so the app is too");
     let _rest = apply(&mut state, erase());
-    assert_eq!(state.len().sure(), others.len(), "none of its own is left");
+    assert_eq!(state.len().sure(), kept, "none of its own is left");
     assert!(!runs(&state, &app), "nor is it");
     assert!(runs(&state, &"shop-pr-12".parse().unwrap()), "another");
     let _none = apply(&mut state, erase());
-    assert_eq!(state.len().sure(), others.len(), "it can be said again");
+    assert_eq!(state.len().sure(), kept, "it can be said again");
 }
 
 #[test]

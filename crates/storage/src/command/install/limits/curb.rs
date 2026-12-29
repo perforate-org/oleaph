@@ -68,7 +68,7 @@ const EXHAUSTED: u8 = 2;
 
 impl Curb {
     /// Appends its tag.
-    pub(super) fn encode(self, out: &mut Vec<u8>) {
+    pub(in crate::command::install) fn encode(self, out: &mut Vec<u8>) {
         out.push(match self {
             Self::Free => FREE,
             Self::Full => FULL,
@@ -77,7 +77,9 @@ impl Curb {
     }
 
     /// Reads what [`Curb::encode`] wrote off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::command::install) fn decode(
+        reader: &mut Reader<'_>,
+    ) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             FREE => Ok(Self::Free),
             FULL => Ok(Self::Full),

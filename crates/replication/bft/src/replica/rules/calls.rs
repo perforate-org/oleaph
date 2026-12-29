@@ -59,12 +59,16 @@ impl Burned {
         self.0 >= HEIGHT_FUEL >> 1
     }
 
-    /// Whether `command` has to wait for another height: it runs an app, and
-    /// those before it burned all this one may.
+    /// Whether `command` has to wait for another height: it runs an app, as
+    /// one that installs an app with a setup does, and those before it burned
+    /// all this one may.
     pub(super) const fn holds_back(self, command: &Command) -> bool {
         let runs = matches!(
             command,
-            Command::Call(_) | Command::Ahead(_) | Command::Mailed(_)
+            Command::Call(_)
+                | Command::Ahead(_)
+                | Command::Mailed(_)
+                | Command::Install(Install::App { .. })
         );
         runs && self.0 >= HEIGHT_FUEL
     }
