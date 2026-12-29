@@ -10,10 +10,10 @@ use leaph_gql_eval::postgres::{SessionZone, eval_postgres_function};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
-use super::facts::changed::is_new;
-use super::fault::Fault;
 use crate::plan::expr::Function;
 use crate::row::element::Element;
+use crate::run::facts::changed::is_new;
+use crate::run::fault::Fault;
 
 /// An operand of a kind that the function does not take.
 const INVALID: Fault = Fault::Value(ExprEvaluationError::InvalidValue);
@@ -23,7 +23,7 @@ const INVALID: Fault = Fault::Value(ExprEvaluationError::InvalidValue);
     clippy::wildcard_enum_match_arm,
     reason = "the functions not named here take one operand or two"
 )]
-pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, Fault> {
+pub(in crate::run) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, Fault> {
     match function {
         Function::List => return Ok(Value::List(arguments)),
         // The id of a new vertex is something, if not known yet.
@@ -55,7 +55,7 @@ pub(super) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, 
     clippy::wildcard_enum_match_arm,
     reason = "the functions not named here do not go by clocks"
 )]
-pub(super) fn local(
+pub(in crate::run) fn local(
     zone: &SessionZone,
     function: Function,
     arguments: Vec<Value>,
@@ -74,7 +74,7 @@ pub(super) fn local(
 
 /// Refuses `values` if one is the id of a new vertex: nothing can be told by
 /// it before the query is over.
-pub(super) fn known(values: &[Value]) -> Result<(), Fault> {
+pub(in crate::run) fn known(values: &[Value]) -> Result<(), Fault> {
     let is_known = |value| !matches!(Element::of(value), Some(Element::Id(_)));
     let are_known = values.iter().all(is_known);
     are_known.then_some(()).ok_or(Fault::NoId)
@@ -220,7 +220,7 @@ pub(crate) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
 }
 
 /// `value` as `target`.
-pub(super) fn cast(value: Value, target: &ValueType) -> Result<Value, Fault> {
+pub(in crate::run) fn cast(value: Value, target: &ValueType) -> Result<Value, Fault> {
     Ok(eval_cast_expr(value, target)?)
 }
 
@@ -288,7 +288,7 @@ fn is_in(values: Vec<Value>) -> Result<Value, Fault> {
 /// Whether as many of `each` hold as `quantifier` wants, which may be unknown
 /// where one of them is. Those after the one that settles it are not looked
 /// at.
-pub(super) fn so_many(
+pub(in crate::run) fn so_many(
     quantifier: ListQuantifier,
     each: impl Iterator<Item = Result<Option<bool>, Fault>>,
 ) -> Result<Value, Fault> {

@@ -24,7 +24,8 @@ pub(crate) enum Held {
 }
 
 impl Held {
-    const NOTHING: Self = Self::Value(Value::Null);
+    /// What a place holds where nothing is yet.
+    pub(crate) const NOTHING: Self = Self::Value(Value::Null);
 
     /// The value it is.
     pub(crate) fn value(&self) -> Cow<'_, Value> {
@@ -79,6 +80,25 @@ impl From<Value> for Held {
 /// nothing yet.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Row(Vec<Held>);
+
+impl From<Held> for Value {
+    fn from(held: Held) -> Self {
+        match held {
+            Held::Element(element) => element.into_value(),
+            Held::Value(value) => value,
+        }
+    }
+}
+
+/// What each of its places holds, in order.
+impl IntoIterator for Row {
+    type Item = Held;
+    type IntoIter = std::vec::IntoIter<Held>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
 
 impl Row {
     /// A row of `values` and nothing else.
