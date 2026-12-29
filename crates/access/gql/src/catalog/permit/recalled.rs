@@ -30,7 +30,8 @@ enum Now {
 
 impl Recall {
     /// The label of what is selected by `of` is called `now`.
-    pub(crate) const fn label(of: Selected, now: Name) -> Self {
+    #[must_use]
+    pub const fn label(of: Selected, now: Name) -> Self {
         let now = Now::Label(now);
         Self { of, now }
     }

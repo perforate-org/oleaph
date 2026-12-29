@@ -1,9 +1,7 @@
 //! What the rows of a table are declared to meet.
 
 use leaph_sql::Lowered;
-use leaph_sql::schema::{
-    Constraint, Formula, IndexKey, Rule, SchemaChange, TableChange as Altered,
-};
+use leaph_sql::schema::{Constraint, Formula, Rule, SchemaChange, TableChange as Altered};
 use oleaph_data::PropertyId;
 
 use super::free;
@@ -167,8 +165,7 @@ fn is_computed_of(
 /// `clause` of the table of `rows`, as it is written, by what `catalog` has now.
 pub(super) fn again(catalog: &Catalog, rows: Rows, before: &Clause) -> Option<Clause> {
     let table = catalog.called(rows);
-    let formula = checked(&table, before.written(), catalog);
-    let formula = formula.or_else(|| indexed(&table, before.written(), catalog))?;
+    let formula = checked(&table, before.written(), catalog)?;
     clause(&formula, catalog).ok()
 }
 
@@ -188,24 +185,8 @@ fn quoted(name: &Name) -> String {
     format!("\"{}\"", name.as_str().replace('"', "\"\""))
 }
 
-/// What is `written` so of a row of the table called `table` in `catalog`,
-/// whatever it comes to.
-fn indexed(table: &Name, written: &str, catalog: &Catalog) -> Option<Formula> {
-    let sql = format!("CREATE INDEX ON {} (({written}\n))", quoted(table));
-    let SchemaChange::CreateIndex(create) = change(&sql, catalog)? else {
-        return None;
-    };
-    let [column] = create.columns() else {
-        return None;
-    };
-    if let IndexKey::Computed(formula) = column.key() {
-        Some(formula.clone())
-    } else {
-        None
-    }
-}
-
-/// The condition that is `written` so of the table called `table` in `catalog`.
+/// What is `written` so, a condition or anything else, of a row of the table called
+/// `table` in `catalog`.
 fn checked(table: &Name, written: &str, catalog: &Catalog) -> Option<Formula> {
     let sql = format!("ALTER TABLE {} ADD CHECK ({written}\n)", quoted(table));
     let SchemaChange::AlterTable(alter) = change(&sql, catalog)? else {

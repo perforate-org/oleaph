@@ -217,7 +217,8 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_crypto::Principal;
     use oleaph_gql::{
-        Allowed, Extent, Granting, Name, Permit, Proviso, Right, Selected, Test, Value, Whom,
+        Allowed, Extent, Granting, Name, Permit, Proviso, Recall, Right, Selected, Test, Value,
+        Whom,
     };
 
     use super::{Grants, Mistaken};
@@ -276,6 +277,19 @@ mod tests {
         let each: Vec<_> = grants.each().unwrap().collect();
         let (everyone, own) = (allowed(vec![see()]), allowed(vec![read()]));
         assert_eq!(each, [(None, &everyone), (Some(&someone(1)), &own)]);
+    }
+
+    #[test]
+    fn whoever_is_left_with_nothing_by_another_name_is_not_told_of() {
+        let name = |text| Name::new(text).unwrap();
+        let of = |label| Permit::new(Selected::Nodes(name(label)), Right::See);
+        let grants = after(&[
+            grant(whom(1), vec![of("a")]),
+            // Of what was called so before.
+            grant(whom(2), vec![of("b")]),
+        ]);
+        let recalled = grants.recalled(&Recall::label(Selected::Nodes(name("a")), name("b")));
+        assert_eq!(recalled, after(&[grant(whom(1), vec![of("b")])]));
     }
 
     #[test]
