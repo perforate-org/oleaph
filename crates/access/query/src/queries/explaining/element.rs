@@ -289,3 +289,41 @@ fn walk(value: &Value, (row, place): (u64, String), all: &mut Vec<Placed>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_gql::Value;
+
+    use super::{Element, Kind};
+
+    fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
+        Value::Record(fields.map(|(name, value)| (name.to_owned(), value)).into())
+    }
+
+    #[test]
+    fn what_only_looks_like_an_element_is_none() {
+        let kind = |value: &Value| Element::of(value).map(|element| element.kind());
+        let text = |text: &str| Value::Text(text.to_owned());
+        let labels = || Value::List(vec![text("Post")]);
+        let nothing = || Value::Record(Vec::new());
+        let node = |id: &str| {
+            record([
+                (id, Value::Uint64(1)),
+                ("labels", labels()),
+                ("properties", nothing()),
+            ])
+        };
+        assert_eq!(kind(&node("id")), Some(Kind::Node));
+        assert_eq!(kind(&node("likes")), None);
+        let edge = |label: &str| {
+            record([
+                (label, text("KNOWS")),
+                ("from", Value::Uint64(1)),
+                ("to", Value::Uint64(2)),
+                ("properties", nothing()),
+            ])
+        };
+        assert_eq!(kind(&edge("label")), Some(Kind::Edge));
+        assert_eq!(kind(&edge("name")), None);
+    }
+}
