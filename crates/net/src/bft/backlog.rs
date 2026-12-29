@@ -125,6 +125,7 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
+    use super::super::share::Share;
     use super::*;
 
     const fn at(millis: u64) -> Duration {
@@ -172,6 +173,18 @@ mod tests {
         assert_eq!(queue.leave(&[at(0)], at(200)), Standing::Abreast);
         assert_eq!(queue.leave(&[at(0)], at(300)), Standing::Behind);
         assert_eq!(queue.leave(&[at(0)], at(400)), Standing::Abreast);
+    }
+
+    #[tokio::test]
+    async fn a_backlog_says_of_each_message_that_it_comes() {
+        let (comes, came) = std::sync::mpsc::channel();
+        let backlog = Backlog::open(move || comes.send(()).unwrap(), drop);
+        assert_eq!(came.try_iter().count(), 0);
+        let share = Share::default();
+        let stay = backlog.enter(share.room(1).await.unwrap());
+        assert_eq!(came.try_iter().count(), 1);
+        backlog.leave([stay]);
+        assert_eq!(came.try_iter().count(), 0);
     }
 
     #[test]

@@ -92,17 +92,12 @@ impl Overdue {
             let _noted = self.lacks.remove(&Lack::Named(*block));
         }
     }
-
-    /// Forgets all it lacks.
-    pub(in crate::dag) fn clear(&mut self) {
-        self.lacks.clear();
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Lack, Overdue};
-    use crate::dag::{NodeId, Round};
+    use crate::dag::{BlockId, NodeId, Round};
 
     #[test]
     fn what_a_member_lacks_is_due_once_it_took_in_all_that_had_come() {
@@ -130,8 +125,10 @@ mod tests {
         arrivals.take(2);
         assert_eq!(overdue.due(), [(Lack::Any, None)]);
 
-        overdue.note(of(3), holder);
-        overdue.clear();
+        // One that it finds meanwhile it lacks no more.
+        let block = BlockId::new([7; 32]);
+        overdue.note(Lack::Named(block), holder);
+        overdue.found(&[block]);
         arrivals.take(2);
         assert_eq!(overdue.due(), []);
     }

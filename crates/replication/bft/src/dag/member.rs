@@ -1427,10 +1427,6 @@ impl Member {
     /// Asks for what it lacks, once that is not among what came to its node
     /// and waits to be taken in ([`Overdue`]).
     fn chase(&mut self, done: &mut Done) {
-        if self.closing.is_some() || self.awaits() {
-            self.overdue.clear();
-            return;
-        }
         let mut asked: BTreeMap<Option<NodeId>, BTreeSet<BlockId>> = BTreeMap::new();
         for (lack, holder) in self.overdue.due() {
             match lack {
