@@ -78,6 +78,14 @@ impl Fault {
         }
     }
 
+    /// Whether what the request showed to prove whose it is did not hold.
+    pub(crate) const fn is_of_proof(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidAccessKeyId | Self::SignatureDoesNotMatch | Self::RequestTimeTooSkewed
+        )
+    }
+
     /// What the fault says, for people.
     pub(crate) fn message(&self) -> String {
         match self {
