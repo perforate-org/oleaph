@@ -20,6 +20,7 @@ tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
 rustix = { version = "1.1", features = ["process"] }
 
 [dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util"] }
 
 [lints]
