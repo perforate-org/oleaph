@@ -5,7 +5,8 @@
 //! stands/<space u32 BE><app>   until when the stand-in of this name lasts, u64
 //! ```
 //!
-//! That of the app `shop` for the pull request 12 is `shop-pr-12`. It is
+//! That of the app `shop` for the pull request 12 is `shop-pr-12`, and its setup
+//! is told what that of `shop` is. It is
 //! recorded as any app is, and here too, so that the shards know to erase what
 //! it kept once it is uninstalled or has lasted as long as this says.
 //!
@@ -57,6 +58,13 @@ pub fn stands_for(name: &AppName, app: &AppName) -> bool {
     number.and_then(|number| stand_in(app, number)).as_ref() == Some(name)
 }
 
+/// The app that `name` stands in for, unless it is one in its own right.
+fn stood_for(name: &AppName) -> Option<AppName> {
+    let (app, _) = name.as_str().rsplit_once("-pr-")?;
+    let app = app.parse().ok()?;
+    stands_for(name, &app).then_some(app)
+}
+
 /// Whether a stand-in may be put.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Room {
@@ -104,7 +112,8 @@ pub(crate) enum Tenure {
     Lent,
 }
 
-/// Records that `name` of `space` is there for what `tenure` says, as of `now`:
+/// Records that `name` of `space` is there for what `tenure` says, as of `now`,
+/// and that a stand-in's setup is told what its app's is:
 /// whether it may be, which one in its own right may not whose name a stand-in
 /// had lately.
 pub(crate) fn hold(
@@ -115,6 +124,9 @@ pub(crate) fn hold(
 ) -> Result<bool> {
     let key = key(space, name);
     if tenure == Tenure::Lent {
+        if let Some(app) = stood_for(name) {
+            super::starting::lend(txn, space, (&app, name))?;
+        }
         txn.put(key, now.saturating_add(LASTS).to_le_bytes());
         return Ok(true);
     }
