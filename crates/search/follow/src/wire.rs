@@ -27,7 +27,7 @@ use tokio_rustls::TlsConnector;
 
 use self::address::{Address, Privacy};
 use self::log::{Lsn, Sent, acknowledgement};
-use crate::trouble::Trouble;
+use crate::trouble::{IN_USE, Trouble};
 
 /// How long the database may take to let one in.
 const ENTRY: Duration = Duration::from_secs(20);
@@ -400,6 +400,9 @@ fn refused(mut fields: ErrorFields<'_>) -> Trouble {
             b'M' => message = value,
             _ => {}
         }
+    }
+    if code == IN_USE {
+        return Trouble::Held(message);
     }
     Trouble::Refused { code, message }
 }

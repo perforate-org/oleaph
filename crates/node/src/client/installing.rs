@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use oleaph_client::{Client, Controller, Shards as _};
 use oleaph_crypto::KeyPurpose;
@@ -14,12 +14,12 @@ use oleaph_jobs::{Machine, Right, Work};
 use oleaph_join::resolve;
 use oleaph_join::secret::SecretFile;
 use oleaph_link::Roll;
-use oleaph_meta::{Assurance, Enrolling, Outside, Publishers, SpaceName, stand_in};
+use oleaph_meta::{Assurance, Enrolling, Outside, Progress, Publishers, SpaceName, stand_in};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
 use oleaph_publish::Pass;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, AppName, Debut, Digest, Edition, Editions, Install};
+use oleaph_storage::{Abort, AppName, Config, Debut, Digest, Edition, Editions, Install};
 
 use crate::NodeError;
 use crate::args::installation::{Inquiry, Untold};
@@ -39,6 +39,12 @@ pub mod radicle;
 
 /// The settings of a project, in the folder that a command is run in.
 pub(crate) const SETTINGS: &str = "oleaph.toml";
+
+/// How long an app is waited for that is installed for the first time: the
+/// node that sets it up looks for it every [`KEPT_EVERY`], and compiles it.
+const BEGINS_WITHIN: Duration = Duration::from_secs(60);
+/// How often it is asked for meanwhile.
+const ASKED_EVERY: Duration = Duration::from_millis(500);
 
 /// A space whose cluster a controller joined.
 #[derive(Debug)]
@@ -71,17 +77,52 @@ impl<'a> Joined<'a> {
             crate::weigh_app(body)?;
         }
         let named = naming(&install, "");
+        let begun = if let Install::App { app, .. } = &install {
+            Some(app.clone())
+        } else {
+            None
+        };
         if self.client.assurance(self.id) == Some(Assurance::Cft) {
             let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
             let recorded = Outside::new(&nodes, &ask)
                 .install(self.name.clone(), install)
                 .await?;
-            return Ok(format!("{}{named}", told(self.name, recorded)?));
+            let told = format!("{}{named}", told(self.name, recorded)?);
+            if let Some(app) = begun {
+                self.begun(&app).await?;
+            }
+            return Ok(told);
         }
         Controller::new(&self.client)
             .install(self.id, &install)
             .await?;
         Ok(format!("ok: {}'s shards installed it{named}", self.name))
+    }
+
+    /// Waits until `app`, which a CFT space was just told to install, is set
+    /// up, if it is there for the first time.
+    async fn begun(&self, app: &AppName) -> Result<(), NodeError> {
+        let progress = tokio::time::timeout(BEGINS_WITHIN, self.settled(app))
+            .await
+            .map_err(|_late| Untold::Unbegun(app.clone()))??;
+        // Another controller may have removed it since: that is no failure.
+        if let Progress::Failed(reason) = progress {
+            return Err(Untold::Unstarted(app.clone(), reason).into());
+        }
+        Ok(())
+    }
+
+    /// How far `app` of a CFT space came once it is no longer being set up.
+    async fn settled(&self, app: &AppName) -> Result<Progress, NodeError> {
+        let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+        let meta = Outside::new(&nodes, &ask);
+        loop {
+            let progress = meta.progress(self.name.clone(), app.clone()).await?;
+            if progress != Progress::Starting {
+                return Ok(progress);
+            }
+            tokio::time::sleep(ASKED_EVERY).await;
+        }
     }
 
     /// Tells which versions `app` was given, when, and by whom.
@@ -193,6 +234,7 @@ where
         joined: &joined,
         before,
         bucket,
+        setup: deployment.setup(),
     };
     let deployed = oleaph_deploy::deploy(&built, &to, (app, debut)).await?;
     Ok(said(&deployed, (app, debut), joined.name))
@@ -285,6 +327,8 @@ struct Here<'a> {
     before: Option<Editions>,
     /// Where the files go, if there are any.
     bucket: Option<Bucket<Keys<'a, Client<Quic, Wall>>>>,
+    /// What the setup of the app is told.
+    setup: &'a Config,
 }
 
 impl<'a> Here<'a> {
@@ -325,6 +369,13 @@ impl Destination for Here<'_> {
 
     async fn place(&self, version: Version<'_>) -> Result<Editions, NodeError> {
         let digest = Digest::component(&version.body);
+        if self.before.is_none() && *self.setup != Config::default() {
+            let telling = Install::Config {
+                app: version.app.clone(),
+                config: self.setup.clone(),
+            };
+            let _said = self.joined.install(telling).await?;
+        }
         let (app, body) = (version.app.clone(), version.body);
         let install = match version.debut {
             Debut::Live => Install::App { app, body },
