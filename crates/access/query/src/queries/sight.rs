@@ -45,7 +45,8 @@ impl<'g> Sight<'g> {
         Self::new(asking.sees(grants), catalog)
     }
 
-    fn new(allowed: Option<Cow<'g, Allowed>>, catalog: Arc<Catalog>) -> Self {
+    /// What `allowed` lets see, or all, by the names in `catalog`.
+    pub(super) fn new(allowed: Option<Cow<'g, Allowed>>, catalog: Arc<Catalog>) -> Self {
         match allowed {
             None => Self::Whole(catalog),
             Some(allowed) => {

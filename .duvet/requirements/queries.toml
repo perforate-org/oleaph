@@ -122,6 +122,18 @@ target = "docs/queries.md#granting-in-sql"
 quote = "`GRANT` and `REVOKE`, in either language, can be part of a transaction."
 
 [[spec]]
+target = "docs/queries.md#why-someone-sees-something-or-not"
+quote = "`because` names each `GRANT` that shows it, or, for what they do not see, what each one lacks"
+
+[[spec]]
+target = "docs/queries.md#why-someone-sees-something-or-not"
+quote = "`allowed` is what they get if they ask at that moment"
+
+[[spec]]
+target = "docs/queries.md#why-someone-sees-something-or-not"
+quote = "Without a query it tells, for each label, how many nodes or edges there are, how many of them they see, and which grants are about that label"
+
+[[spec]]
 target = "docs/queries.md#seeing-what-is-granted"
 quote = "A sequence is listed only to those who see the column that it belongs to, and `has_sequence_privilege(…, 'USAGE')` says whether they may take its numbers."
 

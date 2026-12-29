@@ -209,3 +209,28 @@ export interface Linked {
 export type Linking =
   | { readonly state: "linked"; readonly linked: Linked }
   | { readonly state: "refused"; readonly why: string };
+
+/** A repository at GitHub that the node's app was given to read. */
+export interface Picked {
+  readonly url: string;
+  readonly visibility: "public" | "private" | "internal";
+}
+
+/** The node's GitHub App and what it reads: `oleaph_node::shown::github`. */
+export interface GitHub {
+  /** Nothing while the node has none. */
+  readonly app: {
+    readonly name: string;
+    /** The page to pick its repositories at. */
+    readonly picking: string;
+  } | null;
+  readonly repositories: readonly Picked[];
+}
+
+/** What the host answers when it is asked for the node's GitHub App. */
+export type Sources =
+  | ({ readonly state: "told" } & GitHub)
+  /** The node did not take the one that GitHub just made. */
+  | { readonly state: "refused"; readonly why: string }
+  /** The node may have one, but did not say what it reads. */
+  | { readonly state: "failed"; readonly why: string };

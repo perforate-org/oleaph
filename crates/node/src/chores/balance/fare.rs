@@ -177,6 +177,11 @@ struct Room {
     total: u64,
 }
 
+/// How many bytes the disk that `dir` is on has, if this is Unix.
+pub(crate) fn size_of_disk(dir: &Path) -> Option<u64> {
+    room(dir).map(|room| room.total)
+}
+
 /// The room of the disk that `dir` is on, if this is Unix.
 #[cfg_attr(
     not(unix),
@@ -423,7 +428,14 @@ mod tests {
     use oleaph_consensus::{NodeId, Role};
     use oleaph_shard::ShardId;
 
-    use super::{Fare, Led, serves};
+    use super::{Fare, Led, serves, size_of_disk};
+
+    #[test]
+    fn a_unix_tells_how_large_the_disk_of_a_directory_is() {
+        let size = size_of_disk(&std::env::temp_dir());
+        assert_eq!(size.is_some(), cfg!(unix));
+        assert!(size.is_none_or(|bytes| bytes > 1 << 20), "{size:?}");
+    }
 
     #[test]
     fn only_the_leader_of_a_shard_of_data_serves_it() {
