@@ -2,6 +2,7 @@
 
 mod by_label;
 pub(crate) mod condition;
+pub(crate) mod criterion;
 pub(crate) mod rule;
 pub(crate) mod visible;
 pub(crate) mod writable;

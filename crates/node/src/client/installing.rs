@@ -36,6 +36,7 @@ use checkout::Untraced;
 
 pub mod checkout;
 mod committee;
+pub mod following;
 pub mod linking;
 pub mod radicle;
 

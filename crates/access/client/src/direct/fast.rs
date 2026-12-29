@@ -182,6 +182,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Locked(_)
         | Reply::Unsettled(_)
         | Reply::Found(..)
+        | Reply::Worded(_)
         | Reply::Judged(_)
         | Reply::Routed(_)
         | Reply::Procedures(_)
