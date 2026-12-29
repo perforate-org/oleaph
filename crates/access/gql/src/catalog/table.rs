@@ -18,7 +18,7 @@ pub(crate) mod rows;
 pub(crate) mod rules;
 pub(crate) mod sequence;
 pub(crate) mod source;
-pub(crate) mod told;
+pub(crate) mod undeclared;
 pub(crate) mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,10 +35,12 @@ use self::condition::Condition;
 use self::enumeration::{Enumerated, Enumerations};
 use self::key::{Key, Rank};
 use self::kind::Kind;
-use self::preset::{Filling, Giving, Mint, Preset};
+use self::preset::{Filling, Giving, Mint, Occasion, Preset};
 use self::reference::Reference;
+use self::rows::Owner;
 pub use self::rows::Rows;
-use self::sequence::{Owner, Separate, Sequence, Sequences};
+use self::sequence::{Separate, Sequence, Sequences};
+pub use self::undeclared::Undeclared;
 use super::by::By;
 use super::fixed::Fixed;
 use super::index::End;
@@ -247,7 +249,7 @@ impl Column {
     /// What a row that says nothing of it computes for it, unless that is
     /// [made](Self::mint) for the row.
     pub(crate) fn preset(&self) -> Option<&Expr> {
-        if let Some(Preset::Source(preset)) = &self.preset {
+        if let Some(Preset::Source(preset, _)) = &self.preset {
             Some(preset)
         } else {
             None
@@ -260,7 +262,7 @@ impl Column {
             Some(Preset::Uuid(uuids)) => Some(Mint::Uuid(uuids)),
             Some(Preset::Next(sequence)) => Some(Mint::Number(sequence)),
             Some(Preset::Number { .. }) => self.sequence(rows).map(Mint::Number),
-            Some(Preset::Source(_)) | None => None,
+            Some(Preset::Source(..)) | None => None,
         }
     }
 
@@ -341,13 +343,14 @@ impl Column {
 }
 
 /// How far a table has come.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Stage {
     /// Whoever writes keeps to it, and what was there before is still to be
     /// looked through.
     Declared,
-    /// As [`Self::Declared`], for this column alone.
-    Widened(PropertyId),
+    /// As [`Self::Declared`], for this column alone. The rows that were there
+    /// get what it has by default on that occasion.
+    Widened(PropertyId, Occasion),
     /// As [`Self::Declared`], for what this column says now that it did not
     /// say before.
     Altered(PropertyId),
@@ -470,9 +473,19 @@ impl Table {
         }
     }
 
+    /// The mark from which on a graph is as it says.
+    pub(crate) const fn sure(&self) -> Mark {
+        self.sure
+    }
+
+    /// Whether a query may go by all that it says of its rows.
+    pub(crate) fn tells_all(&self) -> bool {
+        self.telling == Telling::All
+    }
+
     /// The label that the vertex at `end` of each of its edges carries, if it
     /// is one for all.
-    fn label_at(&self, end: End) -> Option<NodeLabel> {
+    pub(crate) fn label_at(&self, end: End) -> Option<NodeLabel> {
         if self.telling == Telling::Some {
             return None;
         }
@@ -541,7 +554,7 @@ impl Table {
     const fn is_standing(&self) -> bool {
         matches!(
             self.stage,
-            Stage::Settled | Stage::Widened(_) | Stage::Referring | Stage::Requiring
+            Stage::Settled | Stage::Widened(..) | Stage::Referring | Stage::Requiring
         )
     }
 
@@ -579,7 +592,27 @@ impl Table {
     /// Whether what it is at may still come to nothing, and leave what
     /// was there before as it was: all of it, or `property` alone.
     pub(crate) fn is_new(&self, property: PropertyId) -> bool {
-        self.stage == Stage::Declared || self.stage == Stage::Widened(property)
+        self.stage == Stage::Declared || self.is_widened(property)
+    }
+
+    /// Whether the column for `property` is only coming.
+    fn is_widened(&self, property: PropertyId) -> bool {
+        matches!(self.stage, Stage::Widened(widened, _) if widened == property)
+    }
+
+    /// The occasion on which a column was added that is only coming, for the rows
+    /// that were there before it. That of those that were there before their
+    /// table, nobody knows.
+    pub(crate) const fn widened_at(&self) -> Option<&Occasion> {
+        match &self.stage {
+            Stage::Widened(_, at) => Some(at),
+            Stage::Declared
+            | Stage::Altered(_)
+            | Stage::Referring
+            | Stage::Requiring
+            | Stage::Settled
+            | Stage::Leaving => None,
+        }
     }
 
     /// The columns that rows may lack only since they were there before those
@@ -622,11 +655,12 @@ impl Table {
     }
 
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        match self.stage {
+        match &self.stage {
             Stage::Declared => out.push(0),
-            Stage::Widened(property) => {
+            Stage::Widened(property, at) => {
                 out.push(1);
                 out.extend_from_slice(&property.get().to_le_bytes());
+                at.encode(out)?;
             }
             Stage::Settled => out.push(2),
             Stage::Leaving => out.push(3),
@@ -673,7 +707,10 @@ impl Table {
     fn decode(reader: &mut Reader<'_>, types: &Enumerations) -> Result<Self, DecodeError> {
         let stage = match reader.read::<u8>()? {
             0 => Stage::Declared,
-            1 => Stage::Widened(PropertyId::new(reader.read()?)),
+            1 => {
+                let property = PropertyId::new(reader.read()?);
+                Stage::Widened(property, Occasion::decode(reader)?)
+            }
             2 => Stage::Settled,
             3 => Stage::Leaving,
             4 => Stage::Referring,
@@ -741,7 +778,9 @@ impl Table {
         let last = self.conditions.len().saturating_sub(1);
         let is_so = move |(place, condition): &(usize, &Condition)| match self.stage {
             Stage::Declared => true,
-            Stage::Widened(property) | Stage::Altered(property) => condition.says().has(property),
+            Stage::Widened(property, _) | Stage::Altered(property) => {
+                condition.says().has(property)
+            }
             Stage::Requiring => *place == last,
             Stage::Settled | Stage::Leaving | Stage::Referring => false,
         };
@@ -754,7 +793,7 @@ impl Table {
         let last = self.references.len().saturating_sub(1);
         let is_so = move |(place, reference): &(usize, &Reference)| match self.stage {
             Stage::Declared => true,
-            Stage::Widened(property) => reference.by().has(property),
+            Stage::Widened(property, _) => reference.by().has(property),
             Stage::Referring => *place == last,
             Stage::Settled | Stage::Leaving | Stage::Altered(_) | Stage::Requiring => false,
         };
@@ -789,119 +828,6 @@ impl Table {
     }
 }
 
-/// Why the tables do not change. They are as they were.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Undeclared {
-    /// The label is declared.
-    #[error("there is a table called {0}")]
-    Exists(Name),
-    /// It is not.
-    #[error("there is no table called {0}")]
-    Missing(Name),
-    /// The table has that column.
-    #[error("the table has a column called {0}")]
-    ColumnExists(Name),
-    /// It has none of that name.
-    #[error("the table has no column called {0}")]
-    NoColumn(Name),
-    /// It has a key or an index of that name.
-    #[error("the table has a constraint called {0}")]
-    KeyExists(Name),
-    /// It has no key of that name.
-    #[error("the table has no constraint called {0}")]
-    NoKey(Name),
-    /// Rows of a table name some of it by the reference of this name, which needs
-    /// what is to go.
-    #[error("the constraint {1} needs that")]
-    Referred(Rows, Name),
-    /// What rows are to name others by has no key of theirs to be held against.
-    #[error("the constraint {0} is not to a key of a table that there is")]
-    Unreferred(Name),
-    /// It has one already that says which row is meant.
-    #[error("the table {0} has a primary key")]
-    Keyed(Name),
-    /// A row may have nothing in a column of what is to say which row is meant.
-    #[error("a primary key is of columns that are NOT NULL, which the table {0} has others among")]
-    Nullable(Name),
-    /// There is no index that sees to what a key says.
-    #[error("no index has the rows of the table {0} by that key")]
-    Unkept(Name),
-    /// The index sees to it that two rows of the table do not have the same.
-    #[error("the table {0} needs that index")]
-    Kept(Name),
-    /// Someone declares or drops something of it, or began to.
-    #[error("the table {0} is still being changed: try again, or drop what was begun")]
-    Busy(Name),
-    /// Edges are to go from or to its rows.
-    #[error("the edges of the table {0} go between rows of this one")]
-    Needed(Name),
-    /// Something carries the label of a table that was to go.
-    #[error("the table {0} is not empty")]
-    Occupied(Name),
-    /// How the edges of the table have their properties with them stays as it
-    /// is from the first on.
-    #[error("the edges of the table {0} have other columns stored inline already")]
-    Laid(Name),
-    /// The columns that are to be with the edges do not go there.
-    #[error("{0}")]
-    Unlaid(#[from] Unlaid),
-    /// There is a sequence of that name.
-    #[error("there is a sequence called {0}")]
-    SequenceExists(Name),
-    /// There is none.
-    #[error("there is no sequence called {0}")]
-    NoSequence(Name),
-    /// A column has the next number of the sequence as its default.
-    #[error("the default of a column needs the sequence {0}")]
-    Numbering(Name),
-    /// There is no index of that name.
-    #[error("there is no index called {0}")]
-    NoIndex(Name),
-    /// There is a view of that name.
-    #[error("there is a view called {0}")]
-    ViewExists(Name),
-    /// There is none.
-    #[error("there is no view called {0}")]
-    NoView(Name),
-    /// That view reads what is to go or to be of another type.
-    #[error("the view {0} needs that")]
-    Viewed(Name),
-    /// The view that is to take the place of one lacks some of its columns, or has
-    /// them in other places, by other names or of other types.
-    #[error("the view {0} is to keep the columns that it has, and may have more after them")]
-    Reshaped(Name),
-    /// The view is to read itself.
-    #[error("the view {0} would read itself")]
-    Endless(Name),
-    /// What a comment is to be on is gone.
-    #[error("what the comment is on is not there any more")]
-    Unsaid,
-    /// The sequence that a column is to have numbers of is gone, or the column
-    /// that is to own one.
-    #[error("a sequence or the column that it goes with is not there any more")]
-    Unnumbered,
-    /// There is an enumerated type of that name.
-    #[error("there is a type called {0}")]
-    TypeExists(Name),
-    /// There is none.
-    #[error("there is no type called {0}")]
-    NoType(Name),
-    /// Values of a column are of the enumerated type.
-    #[error("a column of the table {0} needs the type {2}")]
-    Typed(Name, Owner, Name),
-    /// The type has that label.
-    #[error("the type has the label \"{0}\"")]
-    LabelExists(Box<str>),
-    /// It has none like that.
-    #[error("the type has no label \"{0}\"")]
-    NoLabel(Box<str>),
-    /// The program that numbers the label itself puts it on vertices and
-    /// edges without a word to any table.
-    #[error("the label {0} is one that a program numbered: no table can be made of it")]
-    Foreign(u16),
-}
-
 /// What is declared of a new column, or of several.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "it says all that there is")]
@@ -921,7 +847,7 @@ pub(super) enum Step<'a> {
     Declare(&'a Table),
     /// It is to have this column as well, which goes by the name, and what is
     /// declared of it.
-    Widen(&'a Column, &'a More, &'a Name),
+    Widen((&'a Column, &'a Occasion), &'a More, &'a Name),
     /// It is to be without the column for this property, which goes by the
     /// name.
     Narrow(PropertyId, &'a Name),
@@ -973,6 +899,11 @@ impl Tables {
     /// That of them which is called `name`.
     pub(super) fn separate_named(&self, name: &Name) -> Option<(&Name, &Separate)> {
         self.sequences.named(name)
+    }
+
+    /// The rows that `sequences` number.
+    pub(super) fn numbered_by(&self, sequences: &BTreeSet<Sequence>) -> BTreeSet<Rows> {
+        self.sequences.rows_of(sequences)
     }
 
     /// The sequence that goes with the column for `property` of the table of
@@ -1105,17 +1036,6 @@ impl Tables {
         needed.map_or(Ok(()), |(name, _)| Err(Undeclared::Numbering(name.clone())))
     }
 
-    /// The sequences, without those that go with `property` of the table of
-    /// `rows`, or with all of that without one.
-    fn sequences_without(&self, rows: Rows, property: Option<PropertyId>) -> Sequences {
-        let mut going = self.sequences.going_with(rows, property);
-        going
-            .try_fold(self.sequences.clone(), |left, (name, _)| {
-                Some(left.without(name))
-            })
-            .unwrap_or_default()
-    }
-
     /// Nothing, if each of `columns` that has numbers of a sequence has them of
     /// one that is there.
     fn has_sequences<'c>(
@@ -1233,12 +1153,12 @@ impl Tables {
         }
     }
 
-    /// These with `column` and `more` of it in the table of `rows` as well: they
-    /// alone, when it was added so before and never settled.
+    /// These with `column` and `more` of it in the table of `rows` as well, where
+    /// the rows that there are get its default as it is `at` that occasion: they alone, when it was added so before and never settled.
     fn widen(
         &self,
         rows: Rows,
-        (column, more): (&Column, &More),
+        ((column, at), more): ((&Column, &Occasion), &More),
         (table, name, since): (&Name, &Name, Mark),
     ) -> Result<Self, Undeclared> {
         let held = self.held.get(&rows);
@@ -1254,7 +1174,7 @@ impl Tables {
         } = more;
         let is_kept = |key| held.keys.contains(key);
         let is_referring = |reference| held.references.contains(reference);
-        if held.stage == Stage::Widened(property)
+        if held.is_widened(property)
             && there == Some(&begun(held.since))
             && keys.iter().all(is_kept)
             && references.iter().all(is_referring)
@@ -1281,7 +1201,7 @@ impl Tables {
         wider.references.extend_from_slice(references);
         wider.conditions.extend_from_slice(conditions);
         wider.columns.push(begun(since));
-        wider.stage = Stage::Widened(property);
+        wider.stage = Stage::Widened(property, at.clone());
         wider.since = since;
         Ok(self.having(rows, wider))
     }
@@ -1313,9 +1233,9 @@ impl Tables {
         narrower.since = since;
         narrower.stage = match held.stage {
             Stage::Settled => Stage::Settled,
-            Stage::Widened(widened) if widened == property => Stage::Settled,
+            Stage::Widened(widened, _) if widened == property => Stage::Settled,
             Stage::Declared
-            | Stage::Widened(_)
+            | Stage::Widened(..)
             | Stage::Altered(_)
             | Stage::Referring
             | Stage::Requiring
@@ -1323,7 +1243,7 @@ impl Tables {
                 return Err(Undeclared::Busy(table.clone()));
             }
         };
-        let sequences = self.sequences_without(rows, Some(property));
+        let sequences = self.sequences.without_those_of(rows, Some(property));
         Ok(Self {
             sequences,
             ..self.having(rows, narrower)
@@ -1470,7 +1390,7 @@ impl Tables {
         match table.stage {
             Stage::Leaving => return Ok(self.clone()),
             Stage::Declared
-            | Stage::Widened(_)
+            | Stage::Widened(..)
             | Stage::Altered(_)
             | Stage::Referring
             | Stage::Requiring => {
@@ -1515,7 +1435,7 @@ impl Tables {
     fn without(&self, rows: Rows, (name, since): (&Name, Mark)) -> Result<Self, Undeclared> {
         match self.since(rows, (name, since))?.stage {
             Stage::Declared | Stage::Leaving => {}
-            Stage::Widened(_)
+            Stage::Widened(..)
             | Stage::Altered(_)
             | Stage::Referring
             | Stage::Requiring
@@ -1527,7 +1447,7 @@ impl Tables {
         let _table = fewer.held.remove(&rows);
         // Nobody gives a sequence to a table that never came to hold or is on
         // its way out, nor counts by one of that.
-        fewer.sequences = self.sequences_without(rows, None);
+        fewer.sequences = self.sequences.without_those_of(rows, None);
         Ok(fewer)
     }
 
@@ -1708,6 +1628,14 @@ impl Tables {
             ..Self::default()
         }
         .naming(std::iter::empty(), self)
+    }
+
+    /// These, with those of `sequences` that are there by themselves in `other`.
+    pub(super) fn with_sequences(self, sequences: &BTreeSet<Sequence>, other: &Self) -> Self {
+        Self {
+            sequences: other.sequences.only(sequences),
+            ..self
+        }
     }
 
     /// These, but for what no query that only reads goes by.

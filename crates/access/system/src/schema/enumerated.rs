@@ -4,8 +4,9 @@ use leaph_gql::ast::{Enumeration, ValueType};
 use leaph_gql::type_check::Type;
 use oleaph_gql::{Enumerated as Declared, Name, Value};
 
-use super::Home;
 use crate::cell::Cell as _;
+use crate::home::Home;
+use crate::home::Searched;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::said::quoted;
@@ -14,6 +15,8 @@ use crate::said::quoted;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Enumerated {
     name: String,
+    /// The same as a statement has it.
+    spoken: String,
     /// What it is known by, and what the type of its arrays is.
     ids: (Oid, Oid),
     labels: Vec<String>,
@@ -32,11 +35,13 @@ pub(crate) struct Labels {
 
 impl Enumerated {
     /// The one that is called `name`, as `declared`; `None` when there have been
-    /// too many changes to tell it from others.
-    pub(super) fn new((name, declared): (&Name, &Declared)) -> Option<Self> {
+    /// too many changes to tell it from others. Names are looked for where
+    /// `searched` says.
+    pub(super) fn new((name, declared): (&Name, &Declared), searched: &Searched) -> Option<Self> {
         let since = declared.since();
         Some(Self {
             name: name.as_str().to_owned(),
+            spoken: searched.spoken(Labels::home(), &quoted(name.as_str())),
             ids: (Oid::since(since)?, Oid::arrays(since)?),
             labels: declared.says().labels().to_vec(),
         })
@@ -54,7 +59,7 @@ impl Enumerated {
 
     /// What a value is of, and what an array of those is of.
     pub(crate) fn each(&self) -> [Labels; 2] {
-        let spoken = quoted(&self.name);
+        let spoken = &self.spoken;
         let one = Labels {
             id: self.ids.0,
             name: self.name.clone(),

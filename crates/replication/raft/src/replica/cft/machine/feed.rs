@@ -129,7 +129,9 @@ impl Feed {
             return;
         };
         match noted {
-            Noted::Key(key, _) if self.of.is_of(key) => drop(changed.keys.insert(key.to_vec())),
+            Noted::Key(key, _) | Noted::Wrote(key) if self.of.is_of(key) => {
+                let _new = changed.keys.insert(key.to_vec());
+            }
             Noted::Handed(span) => changed.handed.insert(span),
             Noted::Key(..) | _ => {}
         }

@@ -619,7 +619,7 @@ mod tests {
     }
 
     //= docs/search.md#search
-    //# Properties of the graph's nodes and edges are not searched.
+    //# Properties of the graph's nodes and edges are not searched here.
     #[test]
     fn what_tells_of_the_graph_is_not_indexed() {
         let record = [&group::beside(Vgp::FIRST)[..], b"R\0\0\0\x01"].concat();

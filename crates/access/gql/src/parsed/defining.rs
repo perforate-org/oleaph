@@ -9,8 +9,6 @@ mod sequences;
 pub(crate) mod types;
 mod views;
 
-use std::collections::BTreeMap;
-
 use leaph_sql::schema::{
     AlterTable, ColumnChange, Dependents as Needing, Dropped, Mode, OnDelete, OnExisting,
     OnMissing, Rule, SchemaChange, Shape, Table as Declared, TableChange as Altered,
@@ -32,11 +30,12 @@ use crate::catalog::table::comment::Subject;
 use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
-use crate::catalog::table::sequence::{Owner, Separate, Sequence};
+use crate::catalog::table::rows::Owner;
+use crate::catalog::table::sequence::{Separate, Sequence};
 use crate::catalog::table::view::{Instead, Virtual};
 use crate::catalog::table::{Column, More, Openness, Orphan, Rows, Storage, Table, Undeclared};
 use crate::catalog::{Catalog, Named};
-use crate::plan::lower::{self, Refused};
+use crate::plan::lower::Refused;
 
 /// A statement that parsed, which declares something.
 #[derive(Debug)]
@@ -442,17 +441,12 @@ fn altered(
     let Some((rows, table)) = held.and_then(|rows| Some((rows, catalog.table(rows)?))) else {
         return Ok(TableChange::Astray(
             Undeclared::Missing(of),
-            Otherwise::Fails,
+            missing(alter.missing()),
         ));
     };
     match change {
         Altered::AddColumn(add) => {
             let column = column::declared(add.column(), catalog)?;
-            // The rows that there are would each get their own.
-            let is_timeless = |preset| lower::preset(preset, catalog, &BTreeMap::new()).is_ok();
-            if !column.preset().is_none_or(is_timeless) {
-                return Err(refused("a new column whose default is the time").into());
-            }
             is_placed(rows, &column)?;
             let columns = std::slice::from_ref(&column);
             let keys = Keys::new(catalog, rows, (columns, table.keys())).all(add.constraints())?;

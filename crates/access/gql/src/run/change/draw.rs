@@ -9,7 +9,7 @@ use crate::plan::change::Drawing;
 use crate::plan::expr::Expr;
 use crate::row::Row;
 use crate::run::eval::known::Known;
-use crate::run::graph::{Counted, Graph};
+use crate::run::graph::{Counted, Graph, Heeded, Notice};
 use crate::run::{Broken, Fault};
 
 /// One value of `drawing` for each of `rows`.
@@ -21,11 +21,15 @@ pub(in crate::run) async fn drawn<G: Graph>(
     if let Drawing::Set(sequence, exprs) = drawing {
         return set(known, *sequence, exprs, rows).await;
     }
+    if let Drawing::Notice(exprs) = drawing {
+        return notify(known, exprs, rows).await;
+    }
     let (graph, _) = known.parts();
     match drawing {
         Drawing::Uuid(uuids) => minted(graph, Mint::Uuid(*uuids), rows.len()).await,
         Drawing::Next(sequence) => minted(graph, Mint::Number(*sequence), rows.len()).await,
-        Drawing::Fraction | Drawing::Set(..) => {
+        Drawing::Last(sequence) => last(graph, *sequence, rows.len()).await,
+        Drawing::Fraction | Drawing::Set(..) | Drawing::Notice(_) => {
             let made = random(graph, Uuids::Random, rows.len())?.into_iter();
             Ok(made.map(|uuid| Value::Float64(fraction(uuid))).collect())
         }
@@ -57,6 +61,30 @@ pub(super) async fn minted<G: Graph>(
         Counted::Spent => Err(Fault::Spent(sequence).into()),
         Counted::Gone => Err(Fault::Unlaid.into()),
     }
+}
+
+/// `count` times the last number that `sequence` gave, as `graph` has it.
+async fn last<G: Graph>(
+    graph: &G,
+    sequence: Sequence,
+    count: usize,
+) -> Result<Vec<Value>, Broken<G::Error>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let kept = graph.reached(sequence).await.map_err(Broken::Unread)?;
+    let kept = match kept {
+        Some(kept) => kept,
+        None if sequence.is_kept() => return Err(Fault::Unlaid.into()),
+        None => 0,
+    };
+    // As it is kept before the first one.
+    let number = if kept == 0 {
+        None
+    } else {
+        sequence.given(kept, 1).pop()
+    };
+    Ok(vec![number.map_or(Value::Null, Value::Int64); count])
 }
 
 /// `count` new ones of `uuids`, by what `graph` has that is random.
@@ -103,6 +131,38 @@ async fn set<G: Graph>(
     let values = all.into_iter();
     let values = values.map(|set| set.map_or(Value::Null, |(one, _)| Value::Int64(one)));
     Ok(values.collect())
+}
+
+/// Has those told who listen, by what `exprs` come to for each of `rows`: an
+/// empty text for each.
+async fn notify<G: Graph>(
+    known: &mut Known<'_, G>,
+    exprs: &[Expr; 2],
+    rows: &[Row],
+) -> Result<Vec<Value>, Broken<G::Error>> {
+    let [channel, payload] = exprs;
+    let notices = known.settle(|sight| {
+        let of = |row: &Row| {
+            let [channel, payload] = [sight.eval(channel, row)?, sight.eval(payload, row)?];
+            Notice::new(said(channel), said(payload)).map_err(Fault::Untellable)
+        };
+        rows.iter().map(of).collect::<Result<Vec<_>, Fault>>()
+    });
+    let notices = notices.await?;
+    let (graph, _) = known.parts();
+    match graph.notify(notices) {
+        Heeded::Whoever => Ok(vec![Value::Text(String::new()); rows.len()]),
+        Heeded::Nobody => Err(Broken::Unheard),
+    }
+}
+
+/// What `value` says as a text: nothing, if it is NULL.
+fn said(value: Value) -> String {
+    if let Value::Text(text) = value {
+        text
+    } else {
+        String::new()
+    }
 }
 
 /// A number from 0 up to 1, without 1, by the random bits of `uuid`.

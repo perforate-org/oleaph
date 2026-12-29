@@ -14,12 +14,12 @@ use std::collections::BTreeSet;
 use lara_graph::NodeLabel;
 use leaph_gql::ast::AggregateFunc;
 
-use super::early::{mentions, reads};
-use super::expr::{Expr, Fold};
-use super::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 use crate::catalog::Catalog;
 use crate::catalog::index::End;
-use crate::catalog::table::told::Said;
+use crate::plan::early::{mentions, reads};
+use crate::plan::expr::{Expr, Fold};
+use crate::plan::told::Said;
+use crate::plan::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 
 /// `steps`, with a [`Step::Alike`] before each that makes many rows of one
 /// where rows may be alike by then, if what looks at all of them in the end
