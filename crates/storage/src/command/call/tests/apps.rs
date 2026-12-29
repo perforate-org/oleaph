@@ -218,9 +218,9 @@ fn a_caller_that_is_no_principal_does_not_decode() {
 fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     let mut out = vec![1];
     shop().encode(&mut out).unwrap();
-    // No keys, no arguments, the version it runs, no shared prefixes, no delivery, no caller,
+    // No keys, no arguments, no area, the version it runs, no shared prefixes, no delivery, no caller,
     // no proof, no body, a script, which may write.
-    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&[0; 20]);
     assert_eq!(
         Call::decode(&mut Reader::new(&out)),
         Err(oleaph_codec::DecodeError::Invalid)

@@ -90,6 +90,11 @@ const INDEXED: [u8; 3] = [MARK, 0xFF, b'X'];
 /// What the keys of every app's area begin with.
 pub(crate) const APPS: &[u8] = b"app/";
 
+/// The key of the apps installed in an area of a shard
+/// ([`Prefix`](crate::Prefix)), as the area knows it: before the areas of all
+/// of them.
+pub(crate) const INSTALLED: &[u8] = b"app.";
+
 /// What ends the key that says that an app's setup ran, in place of the `/`
 /// that ends its area: the byte before that, which no app's name holds.
 const SET_UP: u8 = b'.';

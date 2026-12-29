@@ -40,6 +40,7 @@ use super::outcall::{Method, Outcalled, Response, Sent};
 use super::script::asked::Asked;
 use super::script::graphing::{Graphing, Graphless};
 use super::script::library::Library;
+use super::script::prefix::Prefix;
 use super::script::{Entries, Holding, Session, Unread};
 use super::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::across::Deadline;
@@ -83,6 +84,8 @@ pub struct Call {
 /// What a call of an app declares besides its keys in the app's area.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Beyond {
+    /// The area of the shard its app is of, if it is not the shard's own.
+    within: Option<Prefix>,
     /// The version of the app it runs, if not the one installed: it only
     /// reads then.
     edition: Option<Edition>,
@@ -288,6 +291,28 @@ impl Call {
     #[must_use]
     pub(crate) fn opened(self, prefixes: Vec<Vec<u8>>) -> Self {
         self.with_shared(prefixes)
+    }
+
+    /// The call, of an app of `area` instead of one of the shard's own: the keys
+    /// it declares are the area's. A call by digest is as it was.
+    #[must_use]
+    pub(crate) fn within(mut self, area: Prefix) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            let beyond = self.beyond.get_or_insert_default();
+            for shared in &mut beyond.shared {
+                *shared = area.key(shared);
+            }
+            beyond.within = Some(area);
+            self.reach = self.reached();
+        }
+        self
+    }
+
+    /// The area of the shard that the app it calls is of; `None` for one of
+    /// the shard's own.
+    #[must_use]
+    pub fn place(&self) -> Option<&Prefix> {
+        self.beyond.as_ref()?.within.as_ref()
     }
 
     /// Whether it calls an app's HTTP handler.
@@ -591,8 +616,8 @@ impl Call {
     /// the app's area, whatever keys outside it each shard opens to them.
     #[must_use]
     pub fn home(&self) -> Vec<u8> {
-        if let (true, Some(app)) = (self.is_web() || self.is_setup(), self.app_name()) {
-            app.area()
+        if let (true, Some(area)) = (self.is_web() || self.is_setup(), self.area()) {
+            area
         } else if self.is_beside() {
             self.reach
                 .as_ref()
@@ -659,7 +684,11 @@ impl Call {
     /// for a call by digest, which names keys as they are.
     #[must_use]
     pub fn area(&self) -> Option<Vec<u8>> {
-        self.app_name().map(AppName::area)
+        let area = self.app_name()?.area();
+        Some(match self.place() {
+            Some(place) => place.key(&area),
+            None => area,
+        })
     }
 
     /// The keys it may touch: those of each name or prefix it declares.
@@ -674,8 +703,10 @@ impl Call {
     #[must_use]
     pub fn declares(&self, key: &[u8]) -> bool {
         let own = match self.app_name() {
-            Some(app) => app
-                .within(key)
+            Some(app) => self
+                .place()
+                .map_or(Some(key), |place| place.strip(key))
+                .and_then(|key| app.within(key))
                 .is_some_and(|rest| self.keys.is_empty() || begins(&self.keys, rest)),
             None if self.is_beside() => begins(&self.keys, key),
             None => {
@@ -899,7 +930,7 @@ impl Call {
 
     /// Appends `0 | digest`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
-    /// call of an app `0`, or `1 | version` when it runs one that is not
+    /// call of an app `0`, or `1 | prefix` when it is one of an area, `0`, or `1 | version` when it runs one that is not
     /// installed, `count u32 | shared prefix*`, what brought it as
     /// [`Cause`] puts it, the caller as [`Caller`] puts it and the
     /// request that proves them as [`SignedRequest`] puts it, then `0`,
@@ -927,6 +958,7 @@ impl Call {
             }
         }
         if matches!(self.target, Target::App(_)) {
+            Prefix::put(self.place(), out)?;
             match self.edition() {
                 None => out.push(INSTALLED),
                 Some(edition) => {
@@ -986,6 +1018,7 @@ impl Call {
         }
         let [keys, args] = lists;
         let beyond = if matches!(target, Target::App(_)) {
+            let within = Prefix::read(reader)?;
             let edition = match reader.read::<u8>()? {
                 INSTALLED => None,
                 BESIDE => Some(Edition::decode(reader)?),
@@ -996,6 +1029,7 @@ impl Call {
                 shared.push(reader.bytes()?.to_vec());
             }
             let beyond = Beyond {
+                within,
                 edition,
                 shared,
                 cause: Cause::read(reader)?,

@@ -5,12 +5,20 @@
 //! [`Prefix`] puts it on what they ask of the shard, and takes it off what
 //! the shard answers, so that the area looks like a shard of its own.
 
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
 use crate::command::Command;
 use crate::command::script::{Edit, Member, Members, Op, Scored, Scores, Script, Watch};
 use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
+use crate::error::{Error, Result};
 use crate::lifetime::Parcel;
 use crate::outcome::{Abort, Failure, Outcome, Stale};
 use crate::span::{End, Span};
+
+/// The tag of no area.
+const NOWHERE: u8 = 0;
+/// The tag of an area.
+const SOMEWHERE: u8 = 1;
 
 /// What every key of a key space starts with in the shard that holds it.
 ///
@@ -24,7 +32,7 @@ use crate::span::{End, Span};
 /// let whole = shop.span(&Span::FULL).unwrap();
 /// assert!(whole.contains(b"shop/apple") && !whole.contains(b"shop0"));
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Prefix(Vec<u8>);
 
 impl Prefix {
@@ -46,6 +54,27 @@ impl Prefix {
         key.strip_prefix(self.0.as_slice())
     }
 
+    /// Appends `0` for no area, or `1 | prefix` for `area`, length prefixed.
+    pub(crate) fn put(area: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
+        match area {
+            None => out.push(NOWHERE),
+            Some(area) => {
+                out.push(SOMEWHERE);
+                put_bytes(out, &area.0).map_err(Error::too_large)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Prefix::put`] wrote off the front of `reader`.
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
+        match reader.read::<u8>()? {
+            NOWHERE => Ok(None),
+            SOMEWHERE => Ok(Some(Self::new(reader.bytes()?))),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+
     /// The keys of the shard that hold the area's in `span`. There is
     /// always such a span: the prefix keeps the order of the keys.
     #[must_use]
@@ -58,9 +87,9 @@ impl Prefix {
     }
 
     /// What has the shard do in the area what `command` does to the
-    /// area's keys; `None` for one that does more than read and write
-    /// keys: a call of an app, a change to the graph, a part of a
-    /// transaction across shards.
+    /// area's keys or its apps; `None` for one that does more: a change
+    /// to the graph, a part of a transaction across shards, a call that names
+    /// what it runs by its digest.
     ///
     /// A [transaction whole](crate::Whole) goes as a [`Command::Txn`]: the
     /// shard keeps no decision of it, which would be of no key space.
@@ -70,6 +99,12 @@ impl Prefix {
             Command::Kv(batch) => Some(Command::Kv(self.batch(batch))),
             Command::Txn(transaction) => Some(Command::Txn(self.transaction(transaction)?)),
             Command::Script(script) => Some(Command::Script(self.script(&script))),
+            Command::Call(call) if call.app_name().is_some() && call.place().is_none() => {
+                Some(Command::Call(call.within(self.clone())))
+            }
+            Command::Install(install) if install.place().is_none() => {
+                Some(Command::Install(install.within(self.clone())))
+            }
             Command::Prepare(_)
             | Command::Whole(_)
             | Command::Ahead(_)

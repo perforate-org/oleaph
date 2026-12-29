@@ -102,7 +102,7 @@ impl<'ledger> Credence<'ledger> {
 
 /// How the app `call` runs in `kv` meets the web.
 fn met(kv: &FieldedState, call: &Call) -> Face {
-    let kept = kv.resolve(call).ok();
+    let kept = kv.resolve(call).ok().and_then(Result::ok);
     match kept.as_ref().and_then(Kept::running) {
         Some(body) => face(Language::Wasm, body),
         // A call that cannot run is taken for what it says it is: it comes

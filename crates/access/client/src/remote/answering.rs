@@ -315,7 +315,7 @@ pub(super) fn unwritten_call<M: Medium>(
     if kv.is_locked() && call.access() == Access::Write {
         return Ok(None);
     }
-    let kept = match kv.resolve(call) {
+    let kept = match kv.resolve(call)? {
         Ok(resolved) => answering(state, index, resolved, call),
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };

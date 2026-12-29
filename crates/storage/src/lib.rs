@@ -67,6 +67,7 @@ pub use command::install::{
     Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Manifest, Measure, Packed, ReadFuel,
     Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
 };
+pub use command::kept::area::Installed;
 pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;
