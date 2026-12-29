@@ -765,6 +765,9 @@ mod tests {
         assert!(past.is_over_by(0), "nothing was done at all");
         let link = EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(0), vertex(1)));
         past.note_edge(3, &link, &Effect::from(Applied::Linked));
-        assert_eq!([2, 3, 4].map(|until| past.is_over_by(until)), [false, true, true]);
+        assert_eq!(
+            [2, 3, 4].map(|until| past.is_over_by(until)),
+            [false, true, true]
+        );
     }
 }

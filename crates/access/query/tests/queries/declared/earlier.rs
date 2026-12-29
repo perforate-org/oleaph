@@ -38,7 +38,9 @@ fn a_table_says_nothing_of_the_moments_before_it() {
             ("count(DISTINCT b.no)", 1, 1),
             ("sum(b.no)", 6, 4),
         ] {
-            let text = format!("MATCH (:person)-[:knows]->(b:person) RETURN {returned}");
+            // From who is named on, so that the dog is met on the way.
+            let hop = "(a:person)-[:knows]->(b:person)";
+            let text = format!("MATCH {hop} WHERE a.no = 1 RETURN {returned}");
             let (given, query) = (BTreeMap::new(), || Text::gql(text.clone()));
             let earlier = queries.read_at((HERE, then), query(), &given).await;
             let now = queries.read(HERE, query(), &given).await;

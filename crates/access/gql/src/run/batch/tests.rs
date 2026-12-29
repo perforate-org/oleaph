@@ -324,6 +324,21 @@ fn what_is_of_a_vertex_is_read_once_for_all_its_rows() {
 }
 
 #[test]
+fn who_leads_to_many_places_is_worth_a_look_at_as_many_that_lead_back() {
+    // The first knows one, who knows all others, who know the first.
+    let others = 2..40;
+    let known = others.flat_map(|other| [(1, other), (other, 0)]);
+    let known: Vec<_> = iter::once((0, 1)).chain(known).collect();
+    let numbers: Vec<_> = (0..40).collect();
+    let small = Small::of(&numbers, &known);
+    let ways = "(a:P)-[:K]->(b) MATCH (b)-[:K]->(c) MATCH (c)-[:K]->(a)";
+    let text = format!("MATCH {ways} WHERE a.x = 0 RETURN b");
+    assert_eq!(small.rows(&text, &Effort::ANY).unwrap(), 38);
+    // Three of them for who leads back, none for each place after.
+    assert_eq!(small.told().neighbors, [1; 12]);
+}
+
+#[test]
 fn rows_of_which_a_vertex_is_read_are_one_for_each() {
     let vertices = |of: &[u32]| {
         let each = of
