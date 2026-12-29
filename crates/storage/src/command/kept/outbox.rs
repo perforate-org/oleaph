@@ -1,7 +1,7 @@
 //! What the apps of a shard sent, until each was told what came of it.
 //!
 //! Mails to daemons are numbered as they are put here (`specs/mailbox`): 1,
-//! 2, 3 and so on for each daemon, in a [`Line`] that begins with the first
+//! 2, 3 and so on for each daemon, in a [`Line`](crate::Line) that begins with the first
 //! of them. A half that splits off takes the mails of its keys along, with
 //! the numbers they have, and begins a line of its own with the next.
 
@@ -14,7 +14,7 @@ use oleaph_cow::Sharing;
 use crate::across::Deadline;
 use crate::command::call::Call;
 use crate::command::install::DaemonName;
-use crate::command::outcall::mail::{Line, MailId, Posted};
+use crate::command::outcall::mail::MailId;
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::Abort;
 use crate::span::Span;
@@ -114,22 +114,14 @@ impl Outbox {
     ) {
         for (index, (home, sent)) in (0_u32..).zip(asked) {
             let id = (at, index);
+            let daemons = &mut self.daemons;
             let sent = sent.stamped(&home, id, now);
-            let new = || Line::from(&home, id, now);
-            let sent =
-                sent.numbered(|mail| Posted::new(self.next(mail.daemon(), new), mail.until(now)));
+            let sent = sent.numbered((&home, id, now), |daemon| {
+                daemons.entry(daemon.clone()).or_default()
+            });
             self.load = self.load.with(Load::of(sent.outcall()));
             let _new = self.awaited.insert(&OutcallId::new(at, index), sent);
         }
-    }
-
-    /// Numbers the next mail to `daemon`, in the line `new` if it is the
-    /// first.
-    fn next(&mut self, daemon: &DaemonName, new: impl FnOnce() -> Line) -> MailId {
-        let last = self.daemons.entry(daemon.clone()).or_default();
-        let next = last.map_or_else(|| MailId::new(new(), 1), MailId::next);
-        *last = Some(next);
-        next
     }
 
     /// Awaits no answer to `id` any more.
@@ -157,13 +149,13 @@ impl Outbox {
     /// Whether the first key of the handler of any is in `span`.
     pub(crate) fn is_from(&self, span: &Span) -> bool {
         let mut awaited = self.awaited.iter();
-        awaited.any(|(_, sent)| span.contains(&Call::awaited_at(sent)))
+        awaited.any(|(_, sent)| span.contains(&Call::handling(sent).home()))
     }
 
     /// What the half of a split from `at` on keeps, which this one then does
     /// not: the outcalls whose handlers' first keys lie there.
     pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
-        let leaves = |_, sent: &Sent| Call::awaited_at(sent).as_slice() >= at;
+        let leaves = |_, sent: &Sent| Call::handling(sent).home().as_slice() >= at;
         let moved: Sharing<_, _> = self.awaited.take(leaves).into_iter().collect();
         let load = load(&moved);
         self.load = self.load.without(load);

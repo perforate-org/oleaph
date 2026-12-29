@@ -37,7 +37,7 @@ impl Line {
     /// The line whose first mail is the `index`th outcall of the call whose
     /// first key is `home`, applied at `at` on the shard's clock `now`: no
     /// other call has the same.
-    pub(crate) fn from(home: &[u8], (at, index): (Version, u32), now: Deadline) -> Self {
+    fn from(home: &[u8], (at, index): (Version, u32), now: Deadline) -> Self {
         let mut named = at.get().to_le_bytes().to_vec();
         named.extend_from_slice(&index.to_le_bytes());
         named.extend_from_slice(&now.nanos().to_le_bytes());
@@ -45,12 +45,6 @@ impl Line {
         let hash = blake3::derive_key(LINE, &named);
         let half = hash.first_chunk().copied();
         Self(half.unwrap_or_default())
-    }
-
-    /// The line of these bytes.
-    #[must_use]
-    pub const fn new(bytes: [u8; 16]) -> Self {
-        Self(bytes)
     }
 
     /// Its bytes.
@@ -68,9 +62,11 @@ pub struct MailId {
 }
 
 impl MailId {
+    /// How many bytes it takes.
+    pub const LEN: usize = 24;
+
     /// The mail that has `number` in `line`, whose first has 1.
-    #[must_use]
-    pub const fn new(line: Line, number: u64) -> Self {
+    pub(crate) const fn new(line: Line, number: u64) -> Self {
         Self { line, number }
     }
 
@@ -87,7 +83,7 @@ impl MailId {
     }
 
     /// The mail after it in its line.
-    pub(crate) const fn next(self) -> Self {
+    const fn next(self) -> Self {
         Self::new(self.line, self.number.saturating_add(1))
     }
 
@@ -100,6 +96,27 @@ impl MailId {
     /// Reads what [`MailId::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self::new(Line(reader.read()?), reader.read()?))
+    }
+}
+
+/// Its bytes, in whose order the mails of a line are.
+impl From<MailId> for [u8; MailId::LEN] {
+    fn from(id: MailId) -> Self {
+        let mut bytes = [0; MailId::LEN];
+        let (line, number) = bytes.split_at_mut(16);
+        line.copy_from_slice(&id.line.0);
+        number.copy_from_slice(&id.number.to_be_bytes());
+        bytes
+    }
+}
+
+impl From<[u8; Self::LEN]> for MailId {
+    fn from(bytes: [u8; Self::LEN]) -> Self {
+        let (mut line, mut number) = ([0; 16], [0; 8]);
+        let (front, back) = bytes.split_at(16);
+        line.copy_from_slice(front);
+        number.copy_from_slice(back);
+        Self::new(Line(line), u64::from_be_bytes(number))
     }
 }
 
@@ -122,7 +139,7 @@ pub struct Posted {
 
 impl Posted {
     /// The mail `id`, which waits `until` then.
-    pub(crate) const fn new(id: MailId, until: Deadline) -> Self {
+    pub(super) const fn new(id: MailId, until: Deadline) -> Self {
         Self { id, until }
     }
 
@@ -224,16 +241,27 @@ impl Mail {
         }
     }
 
-    /// Until when it waits if a shard takes it in `now`.
-    pub(crate) fn until(&self, now: Deadline) -> Deadline {
-        match self.stage {
+    /// It as a shard keeps it from `now` on: numbered after the `last` one
+    /// to its daemon, which it is from then on. The first begins a
+    /// [`Line`], named by the call that asked for it.
+    pub(super) fn numbered<'l>(
+        self,
+        (home, at, now): (&[u8], (Version, u32), Deadline),
+        last: impl FnOnce(&DaemonName) -> &'l mut Option<MailId>,
+    ) -> Self {
+        let last = last(&self.daemon);
+        let first = || MailId::new(Line::from(home, at, now), 1);
+        let id = last.map_or_else(first, MailId::next);
+        *last = Some(id);
+        let until = match self.stage {
             Stage::Written(life) => now.after(life),
             Stage::Posted(posted) => posted.until,
-        }
+        };
+        self.with(Posted::new(id, until))
     }
 
     /// It kept as `posted` says.
-    pub(crate) fn with(self, posted: Posted) -> Self {
+    pub(super) fn with(self, posted: Posted) -> Self {
         Self {
             stage: Stage::Posted(posted),
             ..self
@@ -288,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_mail_is_shown_by_its_line_and_its_number() {
-        let line = Line::new(std::array::from_fn(|at| if at == 0 { 0xa } else { 0xff }));
+        let line = Line(std::array::from_fn(|at| if at == 0 { 0xa } else { 0xff }));
         let shown = MailId::new(line, 12).to_string();
         assert_eq!(shown, format!("0a{}.12", "ff".repeat(15)));
     }

@@ -245,7 +245,7 @@ mod tests {
         };
         let store = Store::new(&engine, host());
         assert_eq!(twice(store, &linkers.procedures, &app), b"1 a\n2 b");
-        let visited = Store::new(&engine, Visitor::new(host(), &[], Printed::default()));
+        let visited = Store::new(&engine, Visitor::new(host(), &[], &Printed::default()));
         assert_eq!(twice(visited, &linkers.visitors, &app), b"1 a\n2 b");
     }
 
