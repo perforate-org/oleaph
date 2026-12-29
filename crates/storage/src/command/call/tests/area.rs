@@ -309,6 +309,8 @@ fn a_timer_of_an_area_is_a_key_of_it_until_it_fires() {
     assert_eq!(timer.due(), Deadline::ZERO);
     let key = [b"a/app.timers/".as_slice(), &[0; 15], &[2], &[0; 4]].concat();
     assert_eq!(timer.key(), key);
+    assert!(Timer::is_under(area.strip(&key).unwrap()));
+    assert!(!Timer::is_under(b"app.took/x") && !Timer::is_under(b"n"));
     let value = state.get(&key).unwrap().unwrap().into_owned();
     assert_eq!(timer.length(), value.len());
     assert_eq!(state.outbox().count(), 0, "the shard keeps none itself");
