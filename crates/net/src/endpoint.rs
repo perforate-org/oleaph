@@ -1,5 +1,8 @@
 //! The server side, and the endpoint both sides share.
 
+mod knocks;
+pub(crate) mod socket;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
@@ -20,19 +23,21 @@ use tokio::task::JoinSet;
 
 use crate::Inbox;
 #[cfg(feature = "bft")]
-use crate::bft::guests::{self, Guests, Knock};
+use crate::bft::guests::{self, Guests};
 #[cfg(feature = "bft")]
 use crate::bft::{Replicas, Share};
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::given::{
-    Holding, Judges, Offer, Routing, Running, Searching, Telling, Unsearched, ran, shared,
+    Holding, Judges, Offer, Routing, Running, Scoring, Searching, Telling, Told, Unsearched, ran,
+    shared,
 };
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
-use crate::socket::{self, Cramped};
 use crate::steer::{Founding, Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
+use knocks::{Knock, Knocks};
+use socket::Cramped;
 
 /// Why an endpoint could not start.
 #[derive(Debug, thiserror::Error)]
@@ -261,6 +266,7 @@ impl Endpoint {
             quic,
             hearing: Arc::default(),
             searching: Arc::default(),
+            scoring: Arc::default(),
             holding: Arc::default(),
             judges: Arc::default(),
             routing: Arc::default(),
@@ -295,6 +301,12 @@ impl Server {
     /// published on a channel reaches those who listen then, if any.
     pub fn hear_with(&self, hearing: Arc<dyn Hearing>) {
         let _taken = self.serving.hearing.set(hearing);
+    }
+
+    /// Has `scoring` tell clients how well texts go with words. Until it does,
+    /// and after the first, no text is read here.
+    pub fn score_with(&self, scoring: Arc<dyn Scoring>) {
+        let _taken = self.serving.scoring.set(scoring);
     }
 
     /// Has `searching` answer the searches clients ask of this node.
@@ -405,6 +417,8 @@ struct Serving {
     hearing: Arc<OnceLock<Arc<dyn Hearing>>>,
     /// What answers searches, once set.
     searching: Arc<OnceLock<Arc<dyn Searching>>>,
+    /// What tells how well texts go with words, once set.
+    scoring: Arc<OnceLock<Arc<dyn Scoring>>>,
     /// What keeps chunks, once set.
     holding: Arc<OnceLock<Arc<dyn Holding>>>,
     /// What orders the passages of judged searches, once set.
@@ -423,28 +437,13 @@ struct Serving {
     guests: Option<Arc<Guests>>,
 }
 
-impl Serving {
-    /// Lets whoever sent `incoming` shake hands, unless as many strangers do
-    /// as a node that takes guests lets.
-    #[cfg(feature = "bft")]
-    fn knock(&self, incoming: quinn::Incoming) -> Option<(quinn::Incoming, Option<Knock>)> {
-        let Some(guests) = &self.guests else {
-            return Some((incoming, None));
-        };
-        let (incoming, knock) = guests.knock(incoming)?;
-        Some((incoming, Some(knock)))
-    }
-}
-
 /// Accepts connections until the endpoint closes.
 async fn accept(endpoint: quinn::Endpoint, roster: Arc<Roster>, serving: Serving) {
+    let knocks = Knocks::default();
     while let Some(incoming) = endpoint.accept().await {
-        #[cfg(feature = "bft")]
-        let Some(incoming) = serving.knock(incoming) else {
+        let Some(incoming) = knocks.knock(incoming) else {
             continue;
         };
-        #[cfg(not(feature = "bft"))]
-        let incoming = (incoming, ());
         drop(tokio::spawn(connection(
             incoming,
             Arc::clone(&roster),
@@ -456,14 +455,12 @@ async fn accept(endpoint: quinn::Endpoint, roster: Arc<Roster>, serving: Serving
 /// Serves one connection: one request per bidirectional stream, each in
 /// its own task, and the messages posted on each unidirectional stream,
 /// in order.
-async fn connection<Knock>(
+async fn connection(
     (incoming, knock): (quinn::Incoming, Knock),
     roster: Arc<Roster>,
     serving: Serving,
 ) {
-    let shaken = incoming.await;
-    drop(knock);
-    let Ok(connection) = shaken else {
+    let Some(connection) = knock.shake(incoming).await else {
         return;
     };
     let Some(key) = peer_key(&connection).map(Arc::new) else {
@@ -472,7 +469,12 @@ async fn connection<Knock>(
     };
     #[cfg(feature = "bft")]
     let guest = match (&serving.guests, roster.identify(&key)) {
-        (Some(guests), Some(Caller::Guest)) => guests.seat(&connection, Arc::clone(&key)),
+        (Some(guests), Some(Caller::Guest)) => {
+            let Some(guest) = guests.seat(&connection, Arc::clone(&key)) else {
+                return cut_off(&connection);
+            };
+            Some(guest)
+        }
         (Some(_), Some(Caller::Node(_) | Caller::Member(_) | Caller::Client)) => {
             connection.set_receive_window(WINDOW);
             None
@@ -494,8 +496,7 @@ async fn connection<Knock>(
         };
         #[cfg(feature = "bft")]
         if caller == Caller::Guest {
-            // One without a seat came when there was none left, or was not a
-            // guest before.
+            // One without a seat was not a guest before.
             let Some(guest) = &guest else {
                 return cut_off(&connection);
             };
@@ -840,6 +841,9 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
         Request::Shard(shard, oleaph_client::Call::Search(search)) => {
             searched(shard, search, serving).await
         }
+        Request::Shard(shard, oleaph_client::Call::Words(wording)) => {
+            worded(shard, wording, serving).await
+        }
         Request::Shard(shard, oleaph_client::Call::Share(sharing)) => match space(shard, serving) {
             Some(space) => kept(space, serving, sharing).await,
             None => Reply::NoReplica,
@@ -911,6 +915,28 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
         Ok(Err(Unsearched::Failed(why))) => Reply::Failed(why),
         Err(error) => Reply::Failed(format!("the search failed: {error}")),
     }
+}
+
+/// The answer to [`oleaph_client::Call::Words`] on `shard`, which this node
+/// leads, off the runtime's threads: it may read many texts.
+async fn worded(shard: ShardId, wording: oleaph_client::Wording, serving: &Serving) -> Reply {
+    let (Some(replica), Some(scoring)) =
+        (serving.inbox.replica(shard), serving.scoring.get().cloned())
+    else {
+        return Reply::NoReplica;
+    };
+    // It leads, and has applied every write that ended before.
+    if let Err(error) = replica.read(|_| ()).await {
+        return error.into();
+    }
+    let score = move || match scoring.score(&replica, &wording) {
+        Ok(Told::Fits(fits)) => Reply::Worded(Some(fits)),
+        Ok(Told::Unread) => Reply::Worded(None),
+        Ok(Told::Elsewhere(held)) => Reply::Misrouted(held),
+        Err(why) => Reply::Failed(why),
+    };
+    let scored = tokio::task::spawn_blocking(score).await;
+    scored.unwrap_or_else(|error| Reply::Failed(format!("the texts were not read: {error}")))
 }
 
 /// The answer to [`oleaph_client::Request::Share`] of `sharing`, about a chunk

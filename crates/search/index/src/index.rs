@@ -24,12 +24,14 @@ use crate::found::{Found, Hit};
 use crate::passage::{CUTTING, passages};
 use crate::query::Query;
 use crate::reader::Reader;
-use crate::text::contents_of;
+use crate::text::Document;
 
 pub use dense::Encoder;
 pub use error::IndexError;
 use folder::Folder;
 use part::{Cut, Part};
+use snapshot::fits::fits;
+pub use snapshot::fits::{Among, Counting};
 use snapshot::{Scope, Snapshot};
 
 /// The most documents [`Index::settle`] takes in before searches see them.
@@ -40,7 +42,7 @@ const EMBEDDED_AT_ONCE: usize = 256;
 
 /// Changed documents by key: each with its value now, or `None` where it was
 /// deleted.
-type Changes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+type Changes = BTreeMap<Vec<u8>, Option<Document>>;
 
 /// A replica's search index over the documents of a key range.
 ///
@@ -174,16 +176,18 @@ impl Index {
     ///
     /// A lexical segment could not be written or read. The index is then as
     /// it was.
-    pub fn apply(
+    pub fn apply<D: Into<Document>>(
         &self,
         at: Version,
-        changes: impl IntoIterator<Item = (Vec<u8>, Option<Vec<u8>>)>,
+        changes: impl IntoIterator<Item = (Vec<u8>, Option<D>)>,
     ) -> Result<Applied, IndexError> {
         let _applying = held(&self.applying);
         if at <= self.watermark() {
             return Ok(Applied::Already);
         }
-        self.take(at, &changes.into_iter().collect())?;
+        let changes = changes.into_iter();
+        let changes = changes.map(|(key, document)| (key, document.map(Into::into)));
+        self.take(at, &changes.collect())?;
         Ok(Applied::Indexed)
     }
 
@@ -199,13 +203,15 @@ impl Index {
     ///
     /// As [`Index::apply`]. The index then holds some of the documents, and
     /// settling again goes on from there.
-    pub fn settle(
+    pub fn settle<D: Into<Document>>(
         &self,
         at: Version,
-        documents: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>,
+        documents: impl IntoIterator<Item = (Vec<u8>, D)>,
     ) -> Result<(), IndexError> {
         let _applying = held(&self.applying);
-        let documents: BTreeMap<Vec<u8>, Vec<u8>> = documents.into_iter().collect();
+        let documents = documents.into_iter();
+        let documents = documents.map(|(key, document)| (key, document.into()));
+        let documents: BTreeMap<Vec<u8>, Document> = documents.collect();
         let gone: Changes = self
             .snapshot()
             .documents()?
@@ -223,17 +229,13 @@ impl Index {
     }
 
     /// Those of `documents` whose value is not the one indexed.
-    fn unlike(&self, documents: BTreeMap<Vec<u8>, Vec<u8>>) -> Result<Changes, IndexError> {
+    fn unlike(&self, documents: BTreeMap<Vec<u8>, Document>) -> Result<Changes, IndexError> {
         let keys: BTreeSet<&[u8]> = documents.keys().map(Vec::as_slice).collect();
         let held: BTreeSet<Vec<u8>> = self
             .snapshot()
             .values_at(&keys)?
             .into_iter()
-            .filter(|(key, value)| {
-                documents
-                    .get(*key)
-                    .is_some_and(|now| blake3::hash(now) == *value)
-            })
+            .filter(|(key, value)| documents.get(*key).is_some_and(|now| now.hash() == *value))
             .map(|(key, _)| key.to_vec())
             .collect();
         Ok(documents
@@ -409,6 +411,28 @@ impl Index {
         together.find(&first.encoder, query, reader)
     }
 
+    /// How well each document `among` goes with `words`, the best first, by the
+    /// score that BM25 has for it among all: greater than zero for those that
+    /// have any of the words, and the others are left out.
+    ///
+    /// The words stand for themselves and their other forms: unlike
+    /// [`Index::search`], this takes none for mistyped or not all typed yet.
+    ///
+    /// It is as if there were no documents but those `counted`: no other is told
+    /// of, or has to do with a score.
+    ///
+    /// # Errors
+    ///
+    /// A lexical segment reads back damaged.
+    pub fn fits(
+        &self,
+        words: &str,
+        among: Among<'_>,
+        counted: Counting<'_>,
+    ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
+        fits(&self.snapshot(), words, among, counted)
+    }
+
     /// The `k` passages that best match `query`, as [`Index::search`] ranks
     /// them, among those of the documents whose keys lie in `span`, as if the
     /// index held no others: whatever they are, they change neither what is
@@ -454,9 +478,9 @@ impl Index {
             let Some(value) = value else {
                 continue;
             };
-            if let Some(contents) = contents_of(value) {
+            if let Some(contents) = value.contents() {
                 let texts = (contents.title().to_owned(), passages(contents.text()));
-                cut.add(key, &(blake3::hash(value), contents.into_facts()), texts);
+                cut.add(key, &(value.hash(), contents.into_facts()), texts);
             }
         }
         cut.embed(&self.snapshot().cut_at(keys)?.embeddings());
@@ -652,7 +676,9 @@ mod tests {
         index.settle(Version::new(5), first).unwrap();
         assert_eq!(index.watermark(), Version::new(5));
         let now = [put("a", "ship"), put("b", "signal"), put("d", "opened")];
-        let unlike = index.unlike(now.clone().into()).unwrap();
+        let unlike = index
+            .unlike(now.clone().map(|(key, value)| (key, value.into())).into())
+            .unwrap();
         assert_eq!(
             unlike.keys().collect::<Vec<_>>(),
             [b"b", b"d"],
@@ -679,7 +705,7 @@ mod tests {
             path.exists()
         };
         assert!(!written(true), "nothing changed");
-        index.settle(Version::new(2), []).unwrap();
+        index.settle::<Vec<u8>>(Version::new(2), []).unwrap();
         assert!(written(false), "a document is gone");
     }
 
@@ -690,7 +716,7 @@ mod tests {
         index.settle(Version::new(1), [put("a", "ship")]).unwrap();
         index.save().unwrap();
         let saved = Arc::downgrade(&index.snapshot());
-        index.settle(Version::new(2), []).unwrap();
+        index.settle::<Vec<u8>>(Version::new(2), []).unwrap();
         assert!(saved.upgrade().is_none(), "its parts are let go");
     }
 }

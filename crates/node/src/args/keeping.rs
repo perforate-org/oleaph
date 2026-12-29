@@ -313,7 +313,8 @@ fn lasting(minutes: NonZeroU32) -> Duration {
     Duration::from_secs(u64::from(minutes.get()).saturating_mul(60))
 }
 
-fn every(minutes: NonZeroU32) -> Pace {
+/// Rounds that start `minutes` after each other.
+pub(super) fn every(minutes: NonZeroU32) -> Pace {
     Pace::Every(lasting(minutes))
 }
 

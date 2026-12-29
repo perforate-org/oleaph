@@ -15,7 +15,7 @@ use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::types::LabelExpr;
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_gql_planner::plan::AggregateSpec;
+use leaph_gql_planner::plan::{AggregateSpec, TextMatch};
 use oleaph_data::PropertyId;
 
 use super::Refused;
@@ -27,7 +27,7 @@ use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
 use crate::plan::given::{NOW, USER, ZONE};
-use crate::plan::{Repeats, Slot};
+use crate::plan::{Repeats, Score, Slot};
 
 /// The parts of an aggregate, whether the planner found it or it stands
 /// in an expression.
@@ -342,11 +342,46 @@ impl<'q> Terms<'q> {
             | ExprKind::InList { .. }
             | ExprKind::StringPredicate { .. }
             | ExprKind::IsDirected { .. } => self.test(&expr.kind, scope),
-            kind => match called(kind) {
-                Some((function, arguments)) => self.apply(function, arguments, scope),
-                None => self.leaf(kind, scope),
+            kind => match (called(kind), kind) {
+                (Some((function, arguments)), _) => self.apply(function, arguments, scope),
+                (None, ExprKind::FunctionCall { name, args, .. })
+                    if TextMatch::of_function(name) == Some(TextMatch::Terms) =>
+                {
+                    self.score(args, scope)
+                }
+                (None, _) => self.leaf(kind, scope),
             },
         }
+    }
+
+    /// How well a text goes with some words, `arguments` being the two.
+    fn score(&mut self, arguments: &[ast::Expr], scope: &mut Scope) -> Result<Expr, Refused> {
+        let [text, words] = arguments else {
+            return Err(Refused::unsupported("TEXT_SCORE of other than two values"));
+        };
+        let mut text = text;
+        while let ExprKind::Paren(inner) = &text.kind {
+            text = inner;
+        }
+        let ExprKind::PropertyAccess { expr: of, property } = &text.kind else {
+            return Err(Refused::unsupported("TEXT_SCORE of what is no property"));
+        };
+        let of = self.expr(of, scope)?;
+        let words = self.expr(words, scope)?;
+        let known = self.known_property(property).into_iter();
+        let indexes = known.flat_map(|known| self.catalog.worded(known));
+        let indexes: Arc<[_]> = indexes.collect();
+        if indexes.is_empty() {
+            let without = "TEXT_SCORE of a property that has no index of its words";
+            return Err(Refused::unsupported(without));
+        }
+        let slot = scope.scored(|slot| Score {
+            slot,
+            of: of.clone(),
+            words: words.clone(),
+            indexes: Arc::clone(&indexes),
+        });
+        Ok(Expr::Bound(slot))
     }
 
     /// `kind`, which has no expression within.
@@ -418,6 +453,7 @@ impl<'q> Terms<'q> {
         let mut within = scope.within();
         let slot = within.bind(variable);
         let holds = self.expr(holds, &mut within)?;
+        within.owes_none("a test of each entry of a list")?;
         Ok(Expr::Each(quantifier, slot, Box::new([list, holds])))
     }
 
@@ -503,6 +539,7 @@ impl<'q> Terms<'q> {
         let mut within = scope.within();
         let slot = within.bind(&binding.variable);
         let body = self.let_in(rest, of, &mut within)?;
+        within.owes_none("LET")?;
         Ok(Expr::Let(slot, Box::new([value, body])))
     }
 
@@ -586,7 +623,7 @@ impl<'q> Terms<'q> {
     }
 
     /// What is made of rows of `scope` by the aggregate `expr`.
-    pub(super) fn folded(&mut self, expr: &ast::Expr, scope: &Scope) -> Result<Fold, Refused> {
+    pub(super) fn folded(&mut self, expr: &ast::Expr, scope: &mut Scope) -> Result<Fold, Refused> {
         let ExprKind::Aggregate {
             func,
             expr: value,
@@ -607,7 +644,10 @@ impl<'q> Terms<'q> {
             order: order_by.as_ref(),
         };
         // An aggregate of an aggregate stands for no group.
-        self.fold(&aggregate, &mut scope.within())
+        let mut within = scope.folding();
+        let fold = self.fold(&aggregate, &mut within)?;
+        scope.leave(within);
+        Ok(fold)
     }
 }
 
@@ -658,14 +698,22 @@ pub(crate) fn unseen_presets(
 }
 
 /// What `preset`, the default of a column, is for any row, by the names in
-/// `catalog`. It may ask what of `parameters` is not the query's.
+/// `catalog`. It may ask what of `parameters` is not the query's, and who asks is
+/// nobody if they do not say.
 pub(crate) fn preset(
     preset: &ast::Expr,
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Expr, Refused> {
-    let mut terms = Terms::new(catalog, parameters)?;
-    terms.expr(preset, &mut Scope::default())
+    let by = |given| Terms::new(catalog, given)?.expr(preset, &mut Scope::default());
+    match by(parameters) {
+        Err(Refused::Parameter(name)) if name == USER => {
+            let mut by_nobody = parameters.clone();
+            let _none = by_nobody.insert(name, Value::Null);
+            by(&by_nobody)
+        }
+        lowered => lowered,
+    }
 }
 
 /// What `clause` says of a row that has the value of each of its columns in
