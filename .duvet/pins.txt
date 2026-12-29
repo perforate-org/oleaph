@@ -151,6 +151,9 @@ e220fef355d2a80a crates/access/query/tests/queries/edits.rs what_queries_at_once
 48e1b18cc25a6793 crates/access/query/tests/queries/granted.rs one_is_answered_as_if_there_were_what_they_may_see
 8e58a295cf70e1f8 crates/access/query/tests/queries/granted.rs the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers
 b97811c68947f794 crates/access/query/tests/queries/granted.rs the_system_tells_of_the_tables_that_one_may_see
+44862fc455f36f97 crates/access/query/tests/queries/granted/explained.rs an_owner_is_told_why_a_node_is_hidden
+4da7aec65edcf7ba crates/access/query/tests/queries/granted/explained.rs what_is_told_is_what_they_see
+e736615c82d169d3 crates/access/query/tests/queries/granted/explained.rs without_a_query_it_is_about_each_label
 eeac0941b85beba7 crates/access/query/tests/queries/granted/tabled.rs a_transaction_grants_with_all_else_that_it_does
 8712029fd44d3225 crates/access/query/tests/queries/granted/tabled.rs what_is_revoked_is_all_that_it_covers
 8ba59b3d26f8eeb4 crates/access/query/tests/queries/granted/written.rs what_is_signed_is_done_once
