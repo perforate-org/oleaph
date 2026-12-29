@@ -1,6 +1,7 @@
 //! What a read sees of a shard's state, now and as of a moment.
 
-use oleaph_graph::{Finding, GlobalVertexId, GraphRead, Partitions, Past, Roster};
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use oleaph_graph::{Fans, Finding, GlobalVertexId, GraphRead, Partitions, Past, Refusal, Roster};
 use oleaph_storage::{Deadline, Footprint, Keys, KvStateOn, Medium, Unsettled, Version, View};
 
 use crate::shard::Shard;
@@ -172,7 +173,7 @@ impl<'s, M> Reading<'s, M> {
     {
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.read(self.graph, read, sees))
+        Ok(self.past.read(self.graph, read, (view.at().get(), sees)))
     }
 
     /// Runs each of `reads` in the graph as of `moment`, as
@@ -191,7 +192,74 @@ impl<'s, M> Reading<'s, M> {
     {
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.read_each(self.graph, reads, sees))
+        Ok(self
+            .past
+            .read_each(self.graph, reads, (view.at().get(), sees)))
+    }
+
+    /// Where the edges of `label` lead in `direction` from each of `vertices`
+    /// in the graph as of `moment`, in one list.
+    ///
+    /// # Errors
+    ///
+    /// The outer error as [`Self::graph_as_of`]'s; the inner one says why one
+    /// of them is not read.
+    pub fn fans_as_of(
+        self,
+        moment: Deadline,
+        vertices: &[GlobalVertexId],
+        (label, direction): (EdgeLabel, Direction),
+    ) -> Result<Result<Fans, Refusal>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let seen = (view.at().get(), |version| view.sees(Version::new(version)));
+        Ok(self
+            .past
+            .fans(self.graph, vertices, (label, direction), seen))
+    }
+
+    /// How many edges of `label` went in `direction` from each of `vertices` as
+    /// of `moment`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::graph_as_of`].
+    pub fn degrees_as_of(
+        self,
+        moment: Deadline,
+        vertices: &[GlobalVertexId],
+        (label, direction): (EdgeLabel, Direction),
+    ) -> Result<Result<Vec<u32>, Refusal>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let seen = (view.at().get(), |version| view.sees(Version::new(version)));
+        Ok(self
+            .past
+            .degrees(self.graph, vertices, (label, direction), seen))
+    }
+
+    /// Whether each of `vertices` was there and carried `label` as of
+    /// `moment`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::graph_as_of`]'s outer error.
+    pub fn carry_as_of(
+        self,
+        moment: Deadline,
+        vertices: &[GlobalVertexId],
+        label: NodeLabel,
+    ) -> Result<Vec<bool>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let seen = (view.at().get(), |version| view.sees(Version::new(version)));
+        Ok(self.past.carry(self.graph, vertices, label, seen))
     }
 
     /// The vertices `roster` finds in the graph as of `moment`, as
