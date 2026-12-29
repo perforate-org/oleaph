@@ -4,34 +4,37 @@
 use std::borrow::Cow;
 use std::io::{self, Write};
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_tree::Tally;
 #[cfg(not(feature = "verify"))]
 use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
-#[cfg(feature = "verify")]
-use vstd::view::View as _;
 
+pub(in crate::state) use self::rows::Before;
+use self::rows::Rows;
+pub(in crate::state) use self::stored::Stored;
 use crate::version::Version;
+
+mod patch;
+mod rows;
+mod stored;
 
 verus! {
 
 /// A version and what it wrote: a value, or none for a removal.
-pub(super) type Entry = (Version, Option<Box<[u8]>>);
+pub(in crate::state) type Entry = (Version, Option<Box<[u8]>>);
 
 /// The versions of one key's value that are still readable, oldest
 /// first, each a value or a removal, each newer than the one before.
 ///
-/// It encodes as the count of versions, `u32`, then each version, `u64`,
-/// with tag `1` and a length prefixed value, or tag `0` for a removal.
+/// The newest value is at hand; an older one may be put together from what
+/// each write after it changed.
 ///
 /// Verus proves the reads and forgetting for histories of every length
 /// (`verus/README.md`).
-/// Next to them it keeps the bytes they encode to, as [`Footprint`] counts
-/// them: a key written often keeps thousands, weighed on every write.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Versions(Vec<Entry>, u64);
+pub struct Versions(Rows);
 
 /// The entries of `history` at or before version `at`, in proofs: a read
 /// at `at` sees the last of them.
@@ -48,24 +51,25 @@ pub open spec fn seen(history: Seq<Entry>, at: int) -> int
 impl Versions {
     /// The entries, in proofs.
     pub closed spec fn entries(self) -> Seq<Entry> {
-        self.0@
+        self.0.entries()
     }
 
     /// Each version is newer than the one before: what `decode` checks
     /// and `write` and `forget` keep.
     pub closed spec fn ordered(self) -> bool {
         forall|i: int, j: int|
-            0 <= i < j < self.0.len() ==> #[trigger] self.0[i].0.raw() < #[trigger] self.0[j].0.raw()
+            0 <= i < j < self.entries().len()
+                ==> #[trigger] self.entries()[i].0.raw() < #[trigger] self.entries()[j].0.raw()
     }
 
     /// The entry a read at `at` sees, in proofs: the last one written at or
     /// before it.
     pub closed spec fn visible(self, at: int) -> Option<Entry> {
-        let k = seen(self.0@, at);
+        let k = seen(self.entries(), at);
         if k == 0 {
             None
         } else {
-            Some(self.0@[k - 1])
+            Some(self.entries()[k - 1])
         }
     }
 
@@ -74,29 +78,28 @@ impl Versions {
     #[expect(
         clippy::arithmetic_side_effects,
         clippy::integer_division,
-        clippy::indexing_slicing,
         reason = "Verus proves every index in bounds and every step without overflow"
     )]
     fn written(&self, at: Version) -> (count: usize)
         requires
             self.ordered(),
         ensures
-            count <= self.0.len(),
-            forall|i: int| 0 <= i < count ==> #[trigger] self.0@[i].0.raw() <= at.raw(),
-            forall|i: int| count <= i < self.0.len() ==> #[trigger] self.0@[i].0.raw() > at.raw(),
+            count <= self.entries().len(),
+            forall|i: int| 0 <= i < count ==> #[trigger] self.entries()[i].0.raw() <= at.raw(),
+            forall|i: int| count <= i < self.entries().len() ==> #[trigger] self.entries()[i].0.raw() > at.raw(),
     {
         let (mut low, mut high) = (0_usize, self.0.len());
         while low < high
             invariant
-                low <= high <= self.0.len(),
-                forall|i: int| 0 <= i < low ==> #[trigger] self.0@[i].0.raw() <= at.raw(),
-                forall|i: int| high <= i < self.0.len() ==> #[trigger] self.0@[i].0.raw() > at.raw(),
+                low <= high <= self.entries().len(),
+                forall|i: int| 0 <= i < low ==> #[trigger] self.entries()[i].0.raw() <= at.raw(),
+                forall|i: int| high <= i < self.entries().len() ==> #[trigger] self.entries()[i].0.raw() > at.raw(),
                 forall|i: int, j: int|
-                    0 <= i < j < self.0.len() ==> #[trigger] self.0[i].0.raw() < #[trigger] self.0[j].0.raw(),
+                    0 <= i < j < self.entries().len() ==> #[trigger] self.entries()[i].0.raw() < #[trigger] self.entries()[j].0.raw(),
             decreases high - low,
         {
             let middle = low + (high - low) / 2;
-            if self.0[middle].0.get() <= at.get() {
+            if self.0.version(middle).get() <= at.get() {
                 low = middle + 1;
             } else {
                 high = middle;
@@ -105,39 +108,49 @@ impl Versions {
         low
     }
 
-    /// The entry a read at `at` sees: the last one written at or before it.
+    /// Which entry a read at `at` sees: the last one written at or before
+    /// it.
     #[expect(
         clippy::arithmetic_side_effects,
-        clippy::indexing_slicing,
-        reason = "Verus proves the index in bounds"
+        reason = "Verus proves it cannot underflow"
     )]
-    fn entry(&self, at: Version) -> (entry: Option<&Entry>)
+    fn sees(&self, at: Version) -> (index: Option<usize>)
         requires
             self.ordered(),
         ensures
-            entry matches Some(e) ==> self.visible(at.raw()) == Some(*e),
-            entry is None ==> self.visible(at.raw()) is None,
+            index matches Some(i) ==> i < self.entries().len() && self.visible(at.raw()) == Some(
+                self.entries()[i as int],
+            ),
+            index is None ==> self.visible(at.raw()) is None,
     {
         let count = self.written(at);
-        proof { seen_is_counted(self.0@, at.raw(), count as int); }
+        proof { seen_is_counted(self.entries(), at.raw(), count as int); }
         if count == 0 {
             None
         } else {
-            Some(&self.0[count - 1])
+            Some(count - 1)
         }
     }
 
     /// The value at version `at`: the one written last at or before it.
+    #[verifier::external]
     #[must_use]
-    #[verifier::external_body]
-    pub fn at(&self, at: Version) -> Option<&[u8]> {
-        self.entry(at).and_then(|(_, value)| value.as_deref())
+    pub fn at(&self, at: Version) -> Option<Cow<'_, [u8]>> {
+        self.0.value(self.sees(at)?)
+    }
+
+    /// The value the version that wrote the key last wrote: `None` when it
+    /// removed it.
+    #[must_use]
+    #[verifier::external]
+    pub fn value(&self) -> Option<&[u8]> {
+        self.0.last()?.1
     }
 
     /// The version that wrote the key last.
     #[expect(
-        clippy::option_if_let_else,
-        reason = "Verus has no specification of `map_or`"
+        clippy::arithmetic_side_effects,
+        reason = "Verus proves it cannot underflow"
     )]
     #[must_use]
     pub fn newest(&self) -> (newest: Version)
@@ -145,9 +158,11 @@ impl Versions {
             self.entries().len() == 0 ==> newest.raw() == 0,
             self.entries().len() > 0 ==> newest == self.entries().last().0,
     {
-        match self.0.last() {
-            Some(last) => last.0,
-            None => Version::new(0),
+        let count = self.0.len();
+        if count == 0 {
+            Version::new(0)
+        } else {
+            self.0.version(count - 1)
         }
     }
 
@@ -158,35 +173,30 @@ impl Versions {
         self.0.len()
     }
 
-    /// The entries written at or before `at`, oldest first.
+    /// The versions written at or before `at`.
     #[verifier::external]
-    pub(super) fn until(&self, at: Version) -> &[Entry] {
-        let count = self.written(at);
-        self.0.get(..count).unwrap_or_default()
+    pub(in crate::state) fn until(&self, at: Version) -> Before<'_> {
+        self.0.before(self.written(at))
     }
 
-    /// The entries [`Versions::forget`] drops at `horizon`, oldest first.
+    /// The versions [`Versions::forget`] drops at `horizon`.
     #[verifier::external]
-    pub(super) fn behind(&self, horizon: Version) -> &[Entry] {
-        let seen = self.until(horizon).split_last();
-        seen.map_or(&[], |(_, dropped)| dropped)
+    pub(in crate::state) fn behind(&self, horizon: Version) -> Before<'_> {
+        self.0.before(self.written(horizon).saturating_sub(1))
     }
 
     /// The only version and its value, if it is one.
     #[verifier::external]
-    pub(super) fn lone(&self) -> Option<(Version, &[u8])> {
-        match self.0.as_slice() {
-            [(version, Some(value))] => Some((*version, value)),
-            _ => None,
-        }
+    pub(in crate::state) fn lone(&self) -> Option<(Version, &[u8])> {
+        let (version, value) = self.0.last().filter(|_| self.count() == 1)?;
+        Some((version, value?))
     }
 
     /// Whether the key was written at `version`.
     #[verifier::external]
-    pub(super) fn wrote_at(&self, version: Version) -> bool {
-        self.0
-            .binary_search_by_key(&version, |&(written, _)| written)
-            .is_ok()
+    pub(in crate::state) fn wrote_at(&self, version: Version) -> bool {
+        self.sees(version)
+            .is_some_and(|index| self.0.version(index) == version)
     }
 
     /// The versions as they were at `at`: those written at or before it,
@@ -198,24 +208,16 @@ impl Versions {
         if self.newest() <= at {
             return Some(Cow::Borrowed(self));
         }
-        let written = self.0.iter().take_while(|(version, _)| *version <= at);
-        let kept: Vec<_> = written.cloned().collect();
-        (!kept.is_empty()).then_some(Cow::Owned(Self::holding(kept)))
-    }
-
-    /// The history of `entries`, oldest first, each newer than the one
-    /// before.
-    #[verifier::external]
-    pub(super) fn holding(mut entries: Vec<Entry>) -> Self {
-        entries.shrink_to_fit();
-        let load = Footprint::of_versions(&entries);
-        Self(entries, load)
+        let written = self.written(at);
+        (written > 0).then(|| Cow::Owned(Self(self.0.first(written))))
     }
 
     /// The history of a key written once, at `version`, with `value`.
     #[verifier::external]
-    pub(super) fn once(version: Version, value: &[u8]) -> Self {
-        Self::holding(vec![(version, Some(value.into()))])
+    pub(in crate::state) fn once(version: Version, value: &[u8]) -> Self {
+        let mut versions = Self::default();
+        versions.write(version, Some(value.into()));
+        versions
     }
 
     /// Records `value` at `version`, the newest. A batch that writes a
@@ -223,10 +225,9 @@ impl Versions {
     /// what it saw before.
     #[expect(
         clippy::arithmetic_side_effects,
-        clippy::indexing_slicing,
-        reason = "Verus proves the index in bounds"
+        reason = "Verus proves it cannot underflow"
     )]
-    pub(super) fn write(&mut self, version: Version, value: Option<Box<[u8]>>)
+    pub(in crate::state) fn write(&mut self, version: Version, value: Option<Box<[u8]>>)
         requires
             old(self).ordered(),
             old(self).entries().len() > 0 ==> old(self).entries().last().0.raw() <= version.raw(),
@@ -236,13 +237,12 @@ impl Versions {
             final(self).entries().last() == (version, value),
             forall|at: int| at < version.raw() ==> #[trigger] final(self).visible(at) == old(self).visible(at),
     {
-        let ghost before = self.0@;
+        let ghost before = self.entries();
         let len = self.0.len();
-        if len > 0 && self.0[len - 1].0.get() == version.get() {
-            let rewritten = self.0.pop();
-            lighten(&mut self.1, rewritten.as_ref());
+        if len > 0 && self.0.version(len - 1).get() == version.get() {
+            self.0.pop();
         }
-        let ghost after = self.0@.push((version, value));
+        let ghost after = self.entries().push((version, value));
         proof {
             assert forall|at: int| at < version.raw() implies #[trigger] seen(after, at) == seen(before, at)
                 && 0 <= seen(before, at) && (seen(before, at) > 0 ==> after[seen(before, at) - 1] == before[seen(before, at) - 1]) by {
@@ -259,7 +259,7 @@ impl Versions {
                 seen_is_counted(after, at, k);
             }
         }
-        append(&mut self.0, (version, value), &mut self.1);
+        self.0.push((version, value));
     }
 
     /// Drops the versions no read at `horizon` or later can see: all but
@@ -271,7 +271,7 @@ impl Versions {
         clippy::arithmetic_side_effects,
         reason = "Verus proves it cannot underflow"
     )]
-    pub(super) fn forget(&mut self, horizon: Version) -> (forgot: Forgot)
+    pub(in crate::state) fn forget(&mut self, horizon: Version) -> (forgot: Forgot)
         requires
             old(self).ordered(),
         ensures
@@ -284,12 +284,12 @@ impl Versions {
             forgot is Nothing <==> final(self).entries().len() == old(self).entries().len(),
             forgot is Nothing ==> final(self).entries() == old(self).entries(),
     {
-        let ghost before = self.0@;
+        let ghost before = self.entries();
         let kept = self.written(horizon);
         let dropped = if kept == 0 { 0 } else { kept - 1 };
-        drop_front(&mut self.0, dropped, &mut self.1);
+        self.0.drop_front(dropped);
         proof {
-            let after = self.0@;
+            let after = self.entries();
             assert forall|at: int| at >= horizon.raw() implies #[trigger] self.visible(at) == old(self).visible(at) by {
                 seen_partitions(before, at);
                 let k = seen(before, at);
@@ -323,22 +323,18 @@ impl Versions {
     /// forgotten, or where a lone removal was, behind which the key goes.
     /// `None` when no horizon changes them: a lone value.
     #[verifier::external_body]
-    pub(super) fn due(&self) -> Option<Version> {
-        match self.0.as_slice() {
-            [(_, _), (second, _), ..] => Some(*second),
-            [(removed, None)] => Some(*removed),
-            [] | [(_, Some(_))] => None,
+    pub(in crate::state) fn due(&self) -> Option<Version> {
+        match self.0.len() {
+            0 => None,
+            1 => self.0.removed(0).then(|| self.0.version(0)),
+            _ => Some(self.0.version(1)),
         }
     }
 
     /// Whether every readable version sees the key removed, so the key can
     /// go. A transaction that read it at a readable version cannot
     /// conflict with the removal either: the removal is not after it.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "Verus proves the index in bounds"
-    )]
-    pub(super) fn is_gone(&self, horizon: Version) -> (gone: bool)
+    pub(in crate::state) fn is_gone(&self, horizon: Version) -> (gone: bool)
         requires
             self.ordered(),
         ensures
@@ -349,19 +345,18 @@ impl Versions {
         if self.0.len() != 1 {
             return false;
         }
-        let (version, value) = &self.0[0];
-        let gone = value.is_none() && version.get() <= horizon.get();
+        let gone = self.0.removed(0) && self.0.version(0).get() <= horizon.get();
         proof {
             if gone {
                 assert forall|at: int| at >= horizon.raw() implies #[trigger] self.visible(at) matches Some((_, None)) by {
-                    seen_is_counted(self.0@, at, 1);
+                    seen_is_counted(self.entries(), at, 1);
                 }
             }
         }
         gone
     }
 
-    /// Writes the versions.
+    /// Writes the versions, the newest first.
     ///
     /// # Errors
     ///
@@ -369,19 +364,7 @@ impl Versions {
     /// long, for its prefix.
     #[verifier::external]
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        let count = u32::try_from(self.0.len()).map_err(io::Error::other)?;
-        out.write_all(&count.to_le_bytes())?;
-        for (version, value) in &self.0 {
-            out.write_all(&version.get().to_le_bytes())?;
-            match value {
-                Some(value) => {
-                    out.write_all(&[1])?;
-                    put_bytes(out, value)?;
-                }
-                None => out.write_all(&[0])?,
-            }
-        }
-        Ok(())
+        self.0.encode(out)
     }
 
     /// Reads versions [`Versions::encode`] wrote, none newer than
@@ -393,55 +376,16 @@ impl Versions {
     /// none, out of order or newer than `newest`.
     #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
-        let versions = Self::read(reader, |version, value| (version, value.map(Box::from)))?;
-        if versions.last().is_some_and(|(last, _): &Entry| *last > newest) {
+        let versions = Self(Rows::decode(reader)?);
+        if versions.newest() > newest {
             return Err(DecodeError::Invalid);
         }
-        Ok(Self::holding(versions))
-    }
-
-    /// Reads the versions [`Versions::encode`] wrote, oldest first, each as
-    /// `row` makes it of the version and what it wrote.
-    ///
-    /// # Errors
-    ///
-    /// When the input ends early, a tag is unknown, or the versions are none
-    /// or out of order.
-    #[verifier::external]
-    pub(super) fn read<'a, T>(
-        reader: &mut Reader<'a>,
-        row: impl Fn(Version, Option<&'a [u8]>) -> T,
-    ) -> Result<Vec<T>, DecodeError> {
-        let mut rows = Vec::new();
-        let mut last = None;
-        for _ in 0..reader.read::<u32>()? {
-            let version = Version::new(reader.read()?);
-            let value = match reader.read::<u8>()? {
-                0 => None,
-                1 => Some(reader.bytes()?),
-                other => return Err(DecodeError::Tag(other)),
-            };
-            if last.is_some_and(|last| last >= version) {
-                return Err(DecodeError::Invalid);
-            }
-            last = Some(version);
-            rows.push(row(version, value));
-        }
-        if rows.is_empty() {
-            return Err(DecodeError::Invalid);
-        }
-        Ok(rows)
+        Ok(versions)
     }
 }
 
 /// A version of a key and what it wrote: a value, or none for a removal.
-pub(super) type Row<'a> = (Version, Option<&'a [u8]>);
-
-/// `entry` as a row.
-#[verifier::external]
-pub(super) fn row((version, value): &Entry) -> Row<'_> {
-    (*version, value.as_deref())
-}
+pub(in crate::state) type Row<'a> = (Version, Option<Cow<'a, [u8]>>);
 
 /// `seen` counts the entries at or before `at` when they come first.
 proof fn seen_is_counted(history: Seq<Entry>, at: int, count: int)
@@ -499,52 +443,9 @@ proof fn seen_partitions(history: Seq<Entry>, at: int)
     }
 }
 
-/// Puts `entry` last, and adds what it encodes to to `load`. The first two
-/// get room for themselves alone: most keys hold one version, or two for a
-/// while, and `Vec::push` makes room for four. Trusted: Verus has no
-/// specification of `Vec::reserve_exact`.
-#[verifier::external_body]
-fn append(entries: &mut Vec<Entry>, entry: Entry, load: &mut u64)
-    ensures
-        final(entries)@ == old(entries)@.push(entry),
-{
-    *load = load.saturating_add(Footprint::of_version(entry.1.as_deref()));
-    if entries.len() < 2 {
-        entries.reserve_exact(1);
-    }
-    entries.push(entry);
-}
-
-/// Drops the first `count` entries of `entries`, keeping the rest in
-/// order, and takes what they encode to off `load`. The last two keep no
-/// room beside them, as [`append`] made none. Trusted: it is `Vec::drain`,
-/// which Verus has no specification of.
-#[verifier::external_body]
-fn drop_front(entries: &mut Vec<Entry>, count: usize, load: &mut u64)
-    requires
-        count <= old(entries).len(),
-    ensures
-        final(entries)@ == old(entries)@.subrange(count as int, old(entries).len() as int),
-{
-    let dropped = Footprint::of_versions(entries.drain(..count).as_slice());
-    *load = load.saturating_sub(dropped);
-    if entries.len() < 3 {
-        entries.shrink_to_fit();
-    }
-}
-
-/// Takes what the version `entry` encodes to off `load`, if there is one.
-/// Trusted: the load is outside what Verus proves of a history.
-#[verifier::external_body]
-fn lighten(load: &mut u64, entry: Option<&Entry>) {
-    if let Some((_, value)) = entry {
-        *load = load.saturating_sub(Footprint::of_version(value.as_deref()));
-    }
-}
-
 /// Whether forgetting dropped any version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Forgot {
+pub(in crate::state) enum Forgot {
     Nothing,
     Some,
 }
@@ -557,7 +458,7 @@ pub(super) enum Forgot {
 /// keeps, removals included. The snapshot of a shard is about this large,
 /// and so is the shard in memory.
 ///
-/// [`KvState::encode`]: super::KvState::encode
+/// [`KvState::encode`]: crate::state::KvState::encode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Footprint(u64);
 
@@ -583,16 +484,22 @@ impl Footprint {
     ///
     /// The history keeps what its versions take as they change, so this
     /// does not walk them: a key written often keeps thousands.
-    pub(super) fn of(key: &[u8], history: &Versions) -> Self {
+    pub(in crate::state) fn of(key: &[u8], history: &Versions) -> Self {
         Self(
             prefixed(key.len())
-                .saturating_add(history.1)
+                .saturating_add(history.0.load())
                 .saturating_add(COUNT),
         )
     }
 
+    /// The footprint of one key whose versions are `encoded`.
+    fn of_encoded(key: &[u8], encoded: &[u8]) -> Self {
+        let encoded = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
+        Self(prefixed(key.len()).saturating_add(encoded))
+    }
+
     /// The footprint of one key written once, with `value`.
-    pub(super) fn of_lone(key: &[u8], value: &[u8]) -> Self {
+    pub(in crate::state) fn of_lone(key: &[u8], value: &[u8]) -> Self {
         Self(
             prefixed(key.len())
                 .saturating_add(Self::of_version(Some(value)))
@@ -600,30 +507,22 @@ impl Footprint {
         )
     }
 
-    /// The bytes of one version holding `value`, or a removal: the
-    /// version, its tag and the length prefixed value.
-    pub(super) fn of_version(value: Option<&[u8]>) -> u64 {
+    /// The bytes of one version kept as `value`, or a removal: the
+    /// version, its tag and the length prefixed bytes.
+    pub(in crate::state) fn of_version(value: Option<&[u8]>) -> u64 {
         let value = value.map_or(0, |value| prefixed(value.len()));
         VERSION.saturating_add(TAG).saturating_add(value)
     }
 
-    /// The bytes of `versions`, as [`Footprint::of_version`] counts each.
-    pub(super) fn of_versions<'a>(versions: impl IntoIterator<Item = &'a Entry>) -> u64 {
-        versions
-            .into_iter()
-            .map(|(_, value)| Self::of_version(value.as_deref()))
-            .fold(0, u64::saturating_add)
-    }
-
     /// The footprint of one key and its value as a parcel holds them: the
     /// length prefixed key and the length prefixed value.
-    pub(super) fn of_entry(key: &[u8], value: &[u8]) -> Self {
+    pub(in crate::state) fn of_entry(key: &[u8], value: &[u8]) -> Self {
         Self(prefixed(key.len()).saturating_add(prefixed(value.len())))
     }
 
     /// The footprint of keys whose bytes and encoded versions `tally`
     /// counts: each key adds its length prefix.
-    pub(super) const fn of_tally(tally: Tally) -> Self {
+    pub(in crate::state) const fn of_tally(tally: Tally) -> Self {
         Self(
             tally
                 .bytes()
@@ -637,7 +536,7 @@ impl Footprint {
         Self(self.0.saturating_add(other.0))
     }
 
-    pub(super) const fn saturating_sub(self, other: Self) -> Self {
+    pub(in crate::state) const fn saturating_sub(self, other: Self) -> Self {
         Self(self.0.saturating_sub(other.0))
     }
 }
@@ -659,10 +558,9 @@ mod tests {
     use crate::Sure;
     use std::borrow::Cow;
 
-    use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Footprint, Forgot, Versions};
+    use super::Footprint;
     use crate::command::Command;
     use crate::command::txn::WriteBatch;
     use crate::group;
@@ -692,29 +590,6 @@ mod tests {
         let state = written(&[(1, Some(3)), (1, None), (1, Some(2))]);
         let versions = state.versions(&[1]).sure().unwrap();
         assert_eq!(versions.count(), 3);
-    }
-
-    #[test]
-    fn one_or_two_versions_take_no_room_beside_them() {
-        let write = |history: &mut Versions, version| {
-            history.write(Version::new(version), Some([7].into()));
-        };
-        let room = |history: &Versions| (history.count(), history.0.capacity());
-        let mut history = Versions::default();
-        write(&mut history, 1);
-        assert_eq!(room(&history), (1, 1), "written once");
-        write(&mut history, 2);
-        assert_eq!(room(&history), (2, 2), "and again");
-        write(&mut history, 3);
-        assert!(history.0.capacity() > 3, "one written often grows by more");
-        let mut encoded = Vec::new();
-        history.encode(&mut encoded).unwrap();
-        let read = Versions::decode(&mut Reader::new(&encoded), Version::new(3)).unwrap();
-        assert_eq!(room(&read), (3, 3), "read back");
-        assert_eq!(history.forget(Version::new(2)), Forgot::Some);
-        assert_eq!(room(&history), (2, 2), "all but two forgotten");
-        assert_eq!(history.forget(Version::new(3)), Forgot::Some);
-        assert_eq!(room(&history), (1, 1), "all but one");
     }
 
     #[test]
@@ -889,32 +764,6 @@ mod tests {
             if let Some(before) = before.filter(|key| Some(key) != state.keys().map(Sure::sure).next().as_ref()) {
                 prop_assert!(left(&before).saturating_mul(2) < total);
             }
-        }
-    }
-
-    proptest! {
-        /// A history's load is what its versions encode to, however it was
-        /// written and forgotten.
-        #[test]
-        fn a_history_keeps_what_its_versions_take(
-            steps in proptest::collection::vec(
-                (0_u64..3, proptest::option::of(proptest::collection::vec(any::<u8>(), 0..40)), 0_u64..4),
-                1..60,
-            ),
-        ) {
-            let mut history = Versions::default();
-            let mut version = 1_u64;
-            for (gap, value, behind) in steps {
-                version = version.saturating_add(gap);
-                history.write(Version::new(version), value.map(Vec::into_boxed_slice));
-                let _forgot = history.forget(Version::new(version.saturating_sub(behind)));
-                prop_assert_eq!(history.1, Footprint::of_versions(&history.0));
-            }
-            let mut encoded = Vec::new();
-            history.encode(&mut encoded).unwrap();
-            let encoded = u64::try_from(encoded.len()).unwrap();
-            prop_assert_eq!(history.1.checked_add(4), Some(encoded), "the count, then the versions");
-            prop_assert_eq!(Footprint::of(b"", &history).bytes().checked_sub(history.1), Some(8));
         }
     }
 }
