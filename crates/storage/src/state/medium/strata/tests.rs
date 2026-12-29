@@ -213,6 +213,11 @@ proptest! {
                 let expected: Vec<Entry<'_>> = memory.view(newest).unwrap().range(start, end).map(crate::state::Sure::sure).collect();
                 let read: Vec<Entry<'_>> = moving.state.view(newest).unwrap().range(start, end).map(Result::unwrap).collect();
                 prop_assert_eq!(&read, &expected, "range {:?}..{:?} at {}", start, end, newest);
+                for order in [Order::Ascending, Order::Descending] {
+                    let mut keys = expected.iter().map(|(key, _)| key);
+                    let first = moving.state.keys.first_holding(order, (start, end), newest).unwrap();
+                    prop_assert_eq!(first.as_deref(), order.take(&mut keys).map(AsRef::as_ref), "first {:?}", order);
+                }
                 let Some(span) = Span::between(start, end) else {
                     continue;
                 };

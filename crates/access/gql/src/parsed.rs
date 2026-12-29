@@ -1,7 +1,7 @@
 //! A query as its text says it, before its names mean anything.
 
 pub(crate) mod defining;
-pub(crate) mod granting;
+pub(crate) mod explaining;
 pub(crate) mod indexing;
 mod kept;
 pub(crate) mod permitting;
@@ -28,6 +28,7 @@ use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan};
 use leaph_sql::{Effect, Lock, Recall, Set, Source, SqlError, Verb};
 
 use self::defining::Defining;
+use self::explaining::Explaining;
 use self::indexing::IndexChange;
 use self::kept::Kept;
 use self::permitting::Permitting;
@@ -77,6 +78,10 @@ pub enum Unfit {
     /// is for one who may write to say, as of an [index](Self::Indexing).
     #[error("a text that grants or revokes goes by itself, from one who may write")]
     Granting(Permitting),
+    /// It is no query of its own: it asks what someone else sees, which is for one
+    /// who may write to ask, as [who sees what](Self::Granting) is to say.
+    #[error("a text that explains access goes by itself, from one who may write")]
+    Explaining(Explaining),
 }
 
 /// What is refused where a transaction is declared `READ ONLY`.
@@ -412,10 +417,13 @@ impl Body {
 
     /// `text`, which is GQL.
     fn gql(text: &str) -> Result<Self, Unfit> {
-        let program = parser::parse(text).map_err(|error| match indexing::changes(text) {
-            Some(Ok(changes)) => Unfit::Indexing(changes),
-            Some(Err(unfit)) => unfit,
-            None => error.into(),
+        let program = parser::parse(text).map_err(|error| {
+            let changes = indexing::changes(text).map(|changes| changes.map(Unfit::Indexing));
+            let other = changes.or_else(|| {
+                let explaining = explaining::explaining(text);
+                explaining.map(|explaining| explaining.map(Unfit::Explaining))
+            });
+            other.map_or_else(|| error.into(), |unfit| unfit.unwrap_or_else(|unfit| unfit))
         })?;
         validate::validate(&program)?;
         let refuse = |what: &str| Refused::Unsupported(what.to_owned());
@@ -445,7 +453,7 @@ impl Body {
         if is_set_after_next(&block) {
             return Err(refuse("a set operation after NEXT").into());
         }
-        let granting = granting::granting(&block).transpose()?;
+        let granting = permitting::granting::granting(&block).transpose()?;
         if is_read_only && granting.is_some() {
             return Err(refuse(READ_ONLY).into());
         }

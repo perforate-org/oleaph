@@ -240,7 +240,7 @@ mod tests {
         let mut kept = Kept::default();
         let mut lens = Vec::new();
         let [young, more, grown] = SIZES;
-        for at in 0..9 * grown + more + 3 * young {
+        for at in 0..9 * grown + 2 * more + 3 * young {
             let node = u32::try_from(at * 7 % 100_000).unwrap();
             let vertex = GlobalVertexId::new(Vgp::new(3), NodeId::new(node));
             let step = Side::new(EdgeLabel::new(1), Direction::Outgoing, vertex);
@@ -249,7 +249,7 @@ mod tests {
             assert!(lens.len() < 9 + 2 * FAN, "{lens:?}");
         }
         assert_eq!(lens[..9], [grown; 9], "those grow no more");
-        assert_eq!(lens[9..], [more, young, young, young]);
+        assert_eq!(lens[9..], [more, more, young, young, young]);
         let held: usize = lens.iter().sum();
         let bytes = kept.size.div_euclid(held);
         assert!((6..12).contains(&bytes), "{bytes} for each");

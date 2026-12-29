@@ -12,7 +12,7 @@ use oleaph_storage::{
     Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, WriteBatch,
 };
 
-use super::herald::testing::{Heard, install, say};
+use super::herald::testing::{Heard, install, logged, say};
 use super::{Following, Ground, Held, Heralds, Looked, Nursery, ShardImage, ShardMachine};
 use crate::layout::{Layout, Seed};
 use crate::proposal::Proposal;
@@ -761,6 +761,9 @@ fn a_machine_passes_on_only_what_the_last_command_published_if_its_own() {
     );
     machine.proposed_here();
     assert_eq!(heard.so_far(), ["own"], "nor what came before a fast write");
+    // What is logged goes with it.
+    assert_eq!(logged("own"), [SHARD.get()], "once");
+    assert_eq!(logged("another's"), [0; 0]);
 }
 
 /// A machine's image taken by its replica, for its disk alone.

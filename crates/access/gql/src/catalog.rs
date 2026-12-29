@@ -25,6 +25,7 @@ use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
 use self::by::By;
 use self::columns::Cell;
 use self::index::entry::{Place, Seen, Stretch, Unordered};
+use self::index::fence::Fences;
 use self::index::readable::Readable;
 use self::index::{
     Building, Carriers, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
@@ -237,8 +238,8 @@ impl Catalog {
         self.indexes.get(id)
     }
 
-    /// The one of which `stretch` is, if there is one.
-    pub(crate) fn index_at(&self, stretch: &Stretch) -> Option<&Index> {
+    /// The one of which `stretch` is, if there is one, and its number.
+    pub(crate) fn index_at(&self, stretch: &Stretch) -> Option<(IndexId, &Index)> {
         self.indexes.of(stretch)
     }
 
@@ -1505,12 +1506,22 @@ impl Catalog {
         })
     }
 
-    /// What it says of `names` and of the tables they name, those that edges
-    /// go between among them, whose keys are what `src` and `dst` read; of
-    /// `sequences`, with the tables that they number; and
-    /// nothing of the others. It has all views that a statement reads which says
-    /// `sources`, and the enumerated types that these name, or that this does as it
-    /// says `types`.
+    /// This, which is what whoever sees what is `visible` has of `whole`, with the
+    /// indexes that only they have, and of what these are made.
+    pub(crate) fn fenced(self, whole: &Self, visible: &Visible) -> (Self, Fences) {
+        let (indexes, fences) = self
+            .indexes
+            .as_ref()
+            .clone()
+            .fenced(&whole.indexes, visible);
+        let indexes = Arc::new(indexes);
+        (Self { indexes, ..self }, fences)
+    }
+
+    /// What it says of `names`, of the tables they name, with those that edges
+    /// go between, whose keys are what `src` and `dst` read, and of `sequences`,
+    /// with the tables that they number. It has all views that a statement reads
+    /// which says `sources`, and the enumerated types that these name, or `types`.
     pub(crate) fn only_tables(
         &self,
         names: &BTreeSet<Name>,
@@ -1672,10 +1683,8 @@ mod tests {
                 let mut catalog = Catalog::default();
                 let mut known = Vec::<(Named, u16)>::new();
                 for (named, chosen) in steps {
-                    let changed = chosen.map_or_else(
-    || catalog.learn([&named]),
-    |chosen| catalog.call(chosen, &named),
-    );
+                    let changed = chosen
+                        .map_or_else(|| catalog.learn([&named]), |chosen| catalog.call(chosen, &named));
                     let before = number(&catalog, &named);
                     match changed {
                         Ok(next) => {

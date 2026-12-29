@@ -20,7 +20,7 @@ use crate::TreeError;
 use crate::tally::{Count, Tally};
 
 /// The head page: `len u32 | framed`, where the framed body is
-/// `root u64 | free u64 | next u64 | count u64 | bytes u64 | dropped u64`.
+/// `root u64 | free u64 | next u64 | tally | dropped u64`.
 const HEAD: Format = Format::new(*b"OLTR", 1);
 
 /// The page the head lives on.
@@ -417,17 +417,11 @@ impl Space {
         let head = self.head;
         let bytes = HEAD
             .write(Vec::new(), |out| {
-                for part in [
-                    head.root.get(),
-                    head.free,
-                    head.next,
-                    head.tally.count(),
-                    head.tally.bytes(),
-                    head.dropped,
-                ] {
+                for part in [head.root.get(), head.free, head.next] {
                     out.write_all(&part.to_le_bytes())?;
                 }
-                Ok(())
+                out.write_all(&head.tally.to_bytes())?;
+                out.write_all(&head.dropped.to_le_bytes())
             })
             .map_err(PagesError::Io)?;
         let mut framed = Vec::new();
@@ -459,7 +453,7 @@ fn decode_head(page: &Bytes) -> Result<Head, DecodeError> {
         root: PageId::new(reader.read()?),
         free: reader.read()?,
         next: reader.read()?,
-        tally: Tally::new(reader.read()?, reader.read()?),
+        tally: Tally::read(&mut reader)?,
         dropped: reader.read()?,
     };
     reader.finish()?;
@@ -529,7 +523,7 @@ mod tests {
         let mut pages = Pages::open(dir).unwrap();
         let framed = HEAD
             .write(Vec::new(), |out| {
-                for part in [root, free, next, 0, 0, 0] {
+                for part in [root, free, next, 0, 0, 0, 0] {
                     out.write_all(&part.to_le_bytes())?;
                 }
                 Ok(())

@@ -9,16 +9,18 @@ use super::{Leaf, Node};
 /// Which of `keys` at `within`, which ascend, is the first at or past `low`:
 /// the end of `within`, if none is.
 fn first_at(keys: &Packed, within: &Range<usize>, low: &[u8]) -> usize {
-    let (mut from, mut to) = (within.start, within.end);
-    while from < to {
-        let middle = from.midpoint(to);
+    let mut left = within.clone();
+    loop {
+        if left.is_empty() {
+            return left.start;
+        }
+        let middle = left.start.midpoint(left.end);
         if keys.get(middle).is_some_and(|key| key < low) {
-            from = middle.saturating_add(1);
+            left.start = middle.saturating_add(1);
         } else {
-            to = middle;
+            left.end = middle;
         }
     }
-    from
 }
 
 /// Has `see` see the value of each of `keys` at `within`, which ascend and are

@@ -29,6 +29,14 @@ impl Order {
         }
     }
 
+    /// The next of `items`, which are in key order, that a walk comes to.
+    pub fn take<T>(self, items: &mut impl DoubleEndedIterator<Item = T>) -> Option<T> {
+        match self {
+            Self::Ascending => items.next(),
+            Self::Descending => items.next_back(),
+        }
+    }
+
     /// Whether a walk that ends at `bound` has passed it at `key`.
     #[must_use]
     pub fn is_past(self, key: &[u8], bound: Bound<&[u8]>) -> bool {
@@ -135,6 +143,14 @@ mod tests {
         // One more than there are, so that a walk that never ends is seen as one.
         let steps = std::iter::from_fn(|| cursor.next(len));
         steps.take(len.saturating_add(1)).collect()
+    }
+
+    #[test]
+    fn a_walk_takes_from_the_end_it_starts_at() {
+        let mut items = [1, 2, 3].into_iter();
+        assert_eq!(Descending.take(&mut items), Some(3));
+        assert_eq!(Ascending.take(&mut items), Some(1));
+        assert_eq!(items.as_slice(), [2]);
     }
 
     #[test]
