@@ -62,6 +62,8 @@ use oleaph_bft::{
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
+use oleaph_meta::tenants::Naming;
+#[cfg(feature = "bft")]
 use oleaph_storage::{DaemonName, Dispatch, MessageId, OutcallId, Window};
 
 #[cfg(feature = "bft")]
@@ -158,7 +160,7 @@ pub struct Client<R, T> {
     global: Option<ShardId>,
     /// The directory of the spaces that share shards, if any.
     #[cfg(feature = "bft")]
-    directory: Option<ShardId>,
+    directory: Option<(ShardId, Naming)>,
 }
 
 /// What a client knows of the cluster.
@@ -610,18 +612,15 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 
     /// The client, finding by name the spaces that share shards in
-    /// `directory`, which stands as `standing` says: as its charter has it,
-    /// or further on. It reads and writes those on the shards it is told of
-    /// by [`Client::sharing`].
-    ///
-    /// Anyone may open a space there under a name none goes by there. A
-    /// name the client was given a charter of, or finds in the global meta
-    /// shard, is what those say; the directory goes before a region meta.
+    /// `directory`, which calls them and stands as its charter says, or stands
+    /// further on. A name the client was given a charter of, or finds in the
+    /// global meta shard, is what those say; the directory goes before a region
+    /// meta.
     #[cfg(feature = "bft")]
     #[must_use]
-    pub fn listing(mut self, directory: ShardId, standing: Standing) -> Self {
+    pub fn listing(mut self, directory: (ShardId, Naming), standing: Standing) -> Self {
         self.directory = Some(directory);
-        self.sharing(directory, standing)
+        self.sharing(directory.0, standing)
     }
 
     /// The client, believing the committee of `shard`, which many spaces

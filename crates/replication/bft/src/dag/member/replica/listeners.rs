@@ -11,6 +11,7 @@ use futures_channel::oneshot;
 use parking_lot::Mutex;
 
 use super::intake::Waiter;
+use crate::dag::Given;
 use crate::dag::member::apart::Audience;
 use crate::dag::member::{Holding, Ran};
 use crate::order::IngressId;
@@ -81,6 +82,16 @@ impl Listeners {
     pub(super) fn wait(&self, command: Vec<u8>, waiter: Waiter) {
         if let Some(each) = self.each.lock().as_mut() {
             each.waiting.entry(command).or_default().push(waiter);
+        }
+    }
+
+    /// Whoever waits for one of the commands `late` hears no more: this
+    /// member puts them in no block.
+    pub(super) fn forget(&self, late: &[Given]) {
+        if let Some(each) = self.each.lock().as_mut() {
+            for given in late {
+                drop(each.waiting.remove(&given.bytes()));
+            }
         }
     }
 
