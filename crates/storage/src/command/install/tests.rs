@@ -4,8 +4,8 @@ use proptest::prelude::*;
 
 use super::{
     AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant,
-    Grants, Heap, Install, Limits, Manifest, Packed, ReadFuel, Searchable, Sizes, Writers,
-    is_label,
+    Grants, Heap, Install, Limits, Lineup, Listed, Manifest, Packed, ReadFuel, Revision,
+    Searchable, Sizes, Start, Writers, is_label,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -15,6 +15,20 @@ fn names() -> impl Strategy<Value = AppName> {
 fn manifests() -> impl Strategy<Value = Manifest> {
     let parts = prop::collection::vec(any::<[u8; 20]>().prop_map(Digest::new), 0..4);
     (any::<[u8; 20]>(), parts).prop_map(|(body, parts)| Manifest::new(Digest::new(body), parts))
+}
+
+fn listed() -> impl Strategy<Value = Listed> {
+    prop::collection::vec(any::<[u8; 20]>(), 0..6).prop_map(|digests| {
+        let mut digests = digests.into_iter().map(Digest::new);
+        let Some(live) = digests.next() else {
+            return Listed::Awaited;
+        };
+        let mut editions = Editions::new(live);
+        for (digest, debut) in digests.zip([Debut::Live, Debut::Trial].into_iter().cycle()) {
+            editions.take(digest, debut);
+        }
+        Listed::Recorded(editions)
+    })
 }
 
 fn installs() -> impl Strategy<Value = Install> {
@@ -93,14 +107,20 @@ fn installs() -> impl Strategy<Value = Install> {
             }
         }),
         manifests().prop_map(Install::Preparation),
-        (names(), prop::collection::vec(any::<[u8; 20]>(), 1..6)).prop_map(|(app, digests)| {
-            let mut digests = digests.into_iter().map(Digest::new);
-            let mut editions = Editions::new(digests.next().unwrap());
-            for (digest, debut) in digests.zip([Debut::Live, Debut::Trial].into_iter().cycle()) {
-                editions.take(digest, debut);
+        (
+            any::<u64>(),
+            prop::collection::btree_map(names(), listed(), 0..4)
+        )
+            .prop_map(|(changes, apps)| {
+                Install::Versions(Lineup::new(Revision::new(changes), apps))
+            }),
+        (any::<u64>(), names(), any::<[u8; 20]>(), any::<u64>()).prop_map(
+            |(changes, app, digest, number)| Install::Setup {
+                revision: Revision::new(changes),
+                app,
+                editions: Editions::new(Digest::new(digest)).at(Start::Starting(number)),
             }
-            Install::Versions { app, editions }
-        }),
+        ),
         (names(), prop::collection::vec(any::<u8>(), 0..32))
             .prop_map(|(app, body)| Install::Trial { app, body }),
         (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Switch {

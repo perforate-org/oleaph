@@ -27,10 +27,10 @@ mod destinations;
 mod editions;
 mod grants;
 mod limits;
+mod lineup;
 mod parts;
 mod searchable;
 mod settings;
-mod sizes;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
@@ -41,10 +41,12 @@ pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Debut, Edition, Editions, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
-pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
+pub use lineup::{Lineup, Listed, Revision};
+pub use parts::{
+    Backed, BadPart, BadSizes, Exceeds, Lacked, Manifest, Measure, Packed, Sizes, Unmade, Unpacked,
+};
 pub use searchable::{BadSearchable, Searchable};
 pub(crate) use settings::Settings;
-pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
@@ -492,16 +494,26 @@ pub enum Install {
         /// How often its live version has changed.
         turn: u64,
     },
-    /// The app has, from now on, these versions, which every replica's
-    /// process finds for itself where it fetches the bodies it lacks
-    /// ([`fetch_modules_with`](crate::fetch_modules_with)): the log carries
-    /// no body. It is for a crash fault tolerant shard, proposed once the
+    /// The apps are, from now on, these, with these versions, whose bodies
+    /// every replica's process finds for itself where it fetches those it
+    /// lacks ([`fetch_modules_with`](crate::fetch_modules_with)): the log
+    /// carries none. A shard at that [`Revision`] or a later one takes no
+    /// notice. It is for a crash fault tolerant shard, proposed once the
     /// meta shard records the bodies; a Byzantine fault tolerant one, whose
     /// members trust no such record, takes it from no one.
-    Versions {
+    Versions(Lineup),
+    /// The app is, from now on, of these versions, and is set up first if they
+    /// say that it [starts](Start::Starting) and the shard holds its first
+    /// key. It is for the shards that take [`Install::Versions`], which run no
+    /// setup, and like it carries no body. A shard at a later [`Revision`]
+    /// refuses it, as the body may be gone, and one at an earlier revision
+    /// stays there, as it may run other versions that were replaced since.
+    Setup {
+        /// The revision of the records that say so.
+        revision: Revision,
         /// Its name.
         app: AppName,
-        /// The versions.
+        /// Its versions.
         editions: Editions,
     },
     /// The app, which is installed, keeps this Wasm component beside the
@@ -565,38 +577,56 @@ const SWITCH: u8 = 18;
 const ERASURE: u8 = 19;
 /// The tag of [`Install::Config`].
 const CONFIG: u8 = 20;
+/// The tag of [`Install::Setup`].
+const SETUP: u8 = 21;
 /// The tag of [`Install::Enrolment`].
-const ENROLMENT: u8 = 21;
+const ENROLMENT: u8 = 22;
 /// The tag of [`Install::Dismissal`].
-const DISMISSAL: u8 = 22;
+const DISMISSAL: u8 = 23;
 /// The tag of [`Install::Approval`].
-const APPROVAL: u8 = 23;
+const APPROVAL: u8 = 24;
 
-/// Appends `tag | name`, of what `app` is changed by.
-fn named(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
+/// Appends `tag | name` for a change of `app`.
+fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
     out.push(tag);
     app.encode(out)
 }
 
 /// Appends `tag | name | body` for a version of `app` with its `body`.
 fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Result<()> {
-    named(out, tag, app)?;
+    put_app(out, tag, app)?;
     put_bytes(out, body).map_err(Error::too_large)
 }
 
-/// Appends `publisher | bucket | line`, the last two length prefixed: no bucket
-/// is one without a name.
-fn put_publisher(
+/// Appends `tag | name | publisher | bucket | line` for a publisher of `app`,
+/// the last two length prefixed: no bucket is one without a name.
+fn put_enrolment(
     out: &mut Vec<u8>,
-    publisher: &[u8; 16],
+    (app, publisher): (&AppName, &[u8; 16]),
     bucket: Option<&BucketName>,
     line: &str,
 ) -> Result<()> {
+    put_app(out, ENROLMENT, app)?;
     out.extend_from_slice(publisher);
     let bucket = bucket.map_or(&[][..], BucketName::as_bytes);
     let mut texts = [bucket, line.as_bytes()].into_iter();
     let put = texts.try_for_each(|text| put_bytes(out, text));
     put.map_err(Error::too_large)
+}
+
+/// Appends `tag | name | digest` for a version of `app` to switch to.
+fn put_switch(out: &mut Vec<u8>, tag: u8, (app, digest): (&AppName, &Digest)) -> Result<()> {
+    put_app(out, tag, app)?;
+    digest.encode(out);
+    Ok(())
+}
+
+/// Appends `tag | name | digest | turn u64` for a version of `app` to switch to
+/// after so many changes.
+fn put_approval(out: &mut Vec<u8>, version: (&AppName, &Digest), turn: u64) -> Result<()> {
+    put_switch(out, APPROVAL, version)?;
+    out.extend_from_slice(&turn.to_le_bytes());
+    Ok(())
 }
 
 /// Reads a length-prefixed text off the front of `reader`.
@@ -616,13 +646,14 @@ impl Install {
     /// `11 | name | debut u8 | manifest` for a body put together,
     /// `12 | manifest` for one to make ready, `13 | MiB u16`
     /// for how much memory a call may hold, `14 | bodies` for how large the
-    /// bodies of requests and responses may be, `15 | name | versions` for
-    /// an app whose bodies the log does not carry, `16 | fuel u64` for how
+    /// bodies of requests and responses may be, `15 | lineup` for
+    /// every app of the space, whose bodies the log does not carry, `16 | fuel u64` for how
     /// much a call that only reads may run, `17 | name | body` for a version
     /// to try, `18 | name | digest` for one to switch to, `19 | name` for one
-    /// that goes with all its keys, `20 | name | config` for what a setup is
-    /// told, `21 | name | number | line` for a publisher, `22 | number` for one
-    /// that is none any more, or `23 | name | digest | turn u64` for a version
+    /// that goes with all its keys, `20 | name | config` for what a setup
+    /// is told, `21 | revision u64 | name | versions` for an app to set up,
+    /// `22 | name | number | line` for a publisher, `23 | number` for one
+    /// that is none any more, or `24 | name | digest | turn u64` for a version
     /// to switch to after so many changes, the name, the body, the config and
     /// the line length prefixed.
     ///
@@ -632,8 +663,8 @@ impl Install {
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         match self {
             Self::App { app, body } => put_body(out, APP, (app, body))?,
-            Self::Removal(app) => named(out, REMOVAL, app)?,
-            Self::Erasure(app) => named(out, ERASURE, app)?,
+            Self::Removal(app) => put_app(out, REMOVAL, app)?,
+            Self::Erasure(app) => put_app(out, ERASURE, app)?,
             Self::Writers(writers) => {
                 out.push(WRITERS);
                 writers.encode(out);
@@ -663,19 +694,19 @@ impl Install {
                 searchable.encode(out);
             }
             Self::Grants { app, grants } => {
-                named(out, GRANTS, app)?;
+                put_app(out, GRANTS, app)?;
                 grants.encode(out)?;
             }
             Self::Config { app, config } => {
-                named(out, CONFIG, app)?;
+                put_app(out, CONFIG, app)?;
                 config.encode(out)?;
             }
             Self::Curb { app, curb } => {
-                named(out, CURB, app)?;
+                put_app(out, CURB, app)?;
                 curb.encode(out);
             }
             Self::Limits { app, limits } => {
-                named(out, LIMITS, app)?;
+                put_app(out, LIMITS, app)?;
                 limits.encode(out);
             }
             Self::Sizes(sizes) => {
@@ -691,7 +722,7 @@ impl Install {
                 debut,
                 manifest,
             } => {
-                named(out, ASSEMBLY, app)?;
+                put_app(out, ASSEMBLY, app)?;
                 debut.encode(out);
                 manifest.encode(out)?;
             }
@@ -699,33 +730,33 @@ impl Install {
                 out.push(PREPARATION);
                 manifest.encode(out)?;
             }
-            Self::Versions { app, editions } => {
-                named(out, VERSIONS, app)?;
+            Self::Versions(lineup) => {
+                out.push(VERSIONS);
+                lineup.encode(out)?;
+            }
+            Self::Setup {
+                revision,
+                app,
+                editions,
+            } => {
+                out.push(SETUP);
+                revision.encode(out);
+                app.encode(out)?;
                 editions.encode(out);
             }
             Self::Trial { app, body } => put_body(out, TRIAL, (app, body))?,
-            Self::Switch { app, digest } => {
-                named(out, SWITCH, app)?;
-                digest.encode(out);
-            }
+            Self::Switch { app, digest } => put_switch(out, SWITCH, (app, digest))?,
             Self::Enrolment {
                 app,
                 publisher,
                 bucket,
                 line,
-            } => {
-                named(out, ENROLMENT, app)?;
-                put_publisher(out, publisher, bucket.as_ref(), line)?;
-            }
+            } => put_enrolment(out, (app, publisher), bucket.as_ref(), line)?,
             Self::Dismissal(publisher) => {
                 out.push(DISMISSAL);
                 out.extend_from_slice(publisher);
             }
-            Self::Approval { app, digest, turn } => {
-                named(out, APPROVAL, app)?;
-                digest.encode(out);
-                out.extend_from_slice(&turn.to_le_bytes());
-            }
+            Self::Approval { app, digest, turn } => put_approval(out, (app, digest), *turn)?,
         }
         Ok(())
     }
@@ -774,7 +805,9 @@ impl Install {
                 manifest: Manifest::decode(reader)?,
             }),
             PREPARATION => Ok(Self::Preparation(Manifest::decode(reader)?)),
-            VERSIONS => Ok(Self::Versions {
+            VERSIONS => Ok(Self::Versions(Lineup::decode(reader)?)),
+            SETUP => Ok(Self::Setup {
+                revision: Revision::decode(reader)?,
                 app: AppName::decode(reader)?,
                 editions: Editions::decode(reader)?,
             }),
