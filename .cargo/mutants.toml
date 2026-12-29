@@ -366,6 +366,11 @@ exclude_re = [
     "edit\\.rs.*replace <impl Graph for Beside<.*>>::(vertices|paged)",
     # Without keepers there is no layout: `Arc::default()` is the same one.
     "replace Shards::layouts -> Arc<Layouts> with Arc::new\\(Default::default\\(\\)\\)",
+    # A value whose pages are read without coming nearer its end, or put
+    # together again though it has all that a node takes, is read forever: a
+    # timeout, not a failure.
+    "replace Chain::step -> Result<\\(\\), TreeError> with Ok",
+    "replace >= with < in Payload::splice",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

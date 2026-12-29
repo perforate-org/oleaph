@@ -9,11 +9,13 @@ use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_field::FieldError;
 use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
-use oleaph_tree::{Checkpointed, Removed, Stored as Kept, Tally, Tree, TreeError};
+use oleaph_tree::{
+    Change, Checkpointed, Removed, Stored as Kept, Tally, Tree, TreeError, Value, Values,
+};
 
 use super::sweeping::sweep_in_batches;
-use super::{Checkpoints, History, Keeping, Keys, Medium, Record, Swept, split};
-use crate::state::medium::versions::Stored;
+use super::{Checkpoints, Depth, History, Keeping, Keys, Laid, Medium, Record, Swept, split};
+use crate::state::medium::versions::{Front, Stored};
 use crate::state::{Footprint, Version, Versions};
 
 /// Keys kept in pages: each key's [`Versions`] as
@@ -128,6 +130,34 @@ pub(super) fn decode(bytes: &[u8], newest: Version) -> Result<Versions, PagedErr
     Ok(versions)
 }
 
+/// What puts `version`, which wrote `wrote`, over the versions a tree keeps as
+/// `value`, if it keeps any, and the horizon they are due at then, if it is
+/// another than before. `told` hears the newest value before.
+fn laid_over(
+    value: Option<&mut Value<'_>>,
+    (version, wrote): (Version, Option<&[u8]>),
+    told: impl FnOnce(Option<&[u8]>),
+) -> Result<(Change, Option<Version>), PagedError> {
+    let Some(value) = value else {
+        told(None);
+        let mut versions = Versions::default();
+        versions.write(version, wrote.map(Box::from));
+        return Ok((Change::whole(encode(&versions)?), versions.due()));
+    };
+    let front = Front::read(front_of(value)?).map_err(PagedError::Damaged)?;
+    told(front.value());
+    if front.newest() < version {
+        let (first, put) = front.under(version, wrote).map_err(PagedError::Encode)?;
+        return Ok((Change::front(first, put), front.due_under(version)));
+    }
+    // A batch that writes a key twice keeps the last write alone.
+    let mut versions = all_of(value, version)?;
+    let before = versions.due();
+    versions.write(version, wrote.map(Box::from));
+    let due = versions.due().filter(|after| before != Some(*after));
+    Ok((Change::whole(encode(&versions)?), due))
+}
+
 /// The versions this program wrote as `bytes`, none newer than `newest`, to read as far as they
 /// are asked for.
 pub(super) fn read(bytes: Vec<u8>, newest: Version) -> Result<History<'static>, PagedError> {
@@ -135,30 +165,46 @@ pub(super) fn read(bytes: Vec<u8>, newest: Version) -> Result<History<'static>, 
     Ok(History::from(stored))
 }
 
-/// The versions a tree keeps as `bytes`, if it keeps any, none newer than
-/// `newest`.
-fn versions_in(
-    bytes: Option<Vec<u8>>,
-    newest: Version,
-) -> Result<Option<History<'static>>, PagedError> {
-    bytes.map(|bytes| read(bytes, newest)).transpose()
+/// The versions a tree keeps as `value`, as far back as `depth` goes: the
+/// last one alone when no more is needed, without the pages that hold the
+/// others being read.
+fn read_back(mut value: Value<'_>, depth: Depth) -> Result<History<'static>, PagedError> {
+    let front = front_of(&mut value)?;
+    let last = Stored::last(front, depth.newest()).map_err(PagedError::Damaged)?;
+    if depth.needs_only(last.newest()) {
+        return Ok(History::from(last));
+    }
+    read(value.into_bytes()?, depth.newest())
+}
+
+/// The bytes at the front of `value` that hold the last version.
+fn front_of<'v>(value: &'v mut Value<'_>) -> Result<&'v [u8], PagedError> {
+    let len = Front::len(value.front(Front::HEAD)?).map_err(PagedError::Damaged)?;
+    Ok(value.front(len)?)
+}
+
+/// All the versions a tree keeps as `value`, none newer than `newest`.
+fn all_of(value: &mut Value<'_>, newest: Version) -> Result<Versions, PagedError> {
+    let bytes = value.front(value.len())?.to_vec();
+    Ok(read(bytes, newest)?.into_owned())
 }
 
 impl Keys for Paged {
     type Error = PagedError;
     type Range<'a> = PagedRange<'a>;
 
-    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
-        versions_in(self.tree.get(key)?, newest)
+    fn versions(&self, key: &[u8], depth: Depth) -> Result<Option<History<'_>>, PagedError> {
+        let value = self.tree.value(key)?;
+        value.map(|value| read_back(value, depth)).transpose()
     }
 
     fn walk<'a>(
         &'a self,
         order: Order,
         (start, end): (Bound<&[u8]>, Bound<&[u8]>),
-        newest: Version,
+        depth: Depth,
     ) -> PagedRange<'a> {
-        PagedRange::new(start, end, newest, || self.tree.walk(order, start, end))
+        PagedRange::new(start, end, depth, || self.tree.walk(order, start, end))
     }
 
     fn count(&self) -> u64 {
@@ -206,17 +252,18 @@ impl Keys for PagedCheckpoint {
     type Error = PagedError;
     type Range<'a> = PagedRange<'a>;
 
-    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
-        versions_in(self.tree.get(key)?, newest)
+    fn versions(&self, key: &[u8], depth: Depth) -> Result<Option<History<'_>>, PagedError> {
+        let value = self.tree.value(key)?;
+        value.map(|value| read_back(value, depth)).transpose()
     }
 
     fn walk<'a>(
         &'a self,
         order: Order,
         (start, end): (Bound<&[u8]>, Bound<&[u8]>),
-        newest: Version,
+        depth: Depth,
     ) -> PagedRange<'a> {
-        PagedRange::new(start, end, newest, || self.tree.walk(order, start, end))
+        PagedRange::new(start, end, depth, || self.tree.walk(order, start, end))
     }
 
     fn count(&self) -> u64 {
@@ -239,15 +286,30 @@ impl Medium for Paged {
         newest: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), PagedError> {
-        let _stored = self.tree.update(key, |bytes| {
-            let mut versions = match bytes {
-                Some(bytes) => read(bytes.to_vec(), newest)?.into_owned(),
+        let _stored = self.tree.update(key, |value| {
+            let mut versions = match value {
+                Some(value) => all_of(value, newest)?,
                 None => Versions::default(),
             };
             change(&mut versions);
-            encode(&versions)
+            encode(&versions).map(Change::whole)
         })?;
         Ok(())
+    }
+
+    fn overlay(
+        &mut self,
+        key: &[u8],
+        (version, wrote): (Version, Option<&[u8]>),
+        told: impl FnOnce(Option<&[u8]>),
+    ) -> Result<Laid, PagedError> {
+        let mut due = None;
+        let _stored = self.tree.update(key, |value| {
+            let (change, at) = laid_over(value, (version, wrote), told)?;
+            due = at;
+            Ok::<_, PagedError>(change)
+        })?;
+        Ok(Laid::Over(due))
     }
 
     fn sweep(
@@ -269,7 +331,7 @@ impl Medium for Paged {
         sweep: impl FnOnce(&[u8], &mut Versions) -> (Swept, R),
     ) -> Result<Option<R>, PagedError> {
         let Some(versions) = self
-            .versions(key, newest)?
+            .versions(key, Depth::whole(newest))?
             .map(History::into_versions)
             .filter(|versions| due(versions))
         else {
@@ -326,23 +388,23 @@ const fn weigh(tally: Tally) -> u64 {
 #[derive(Debug)]
 pub struct PagedRange<'a> {
     /// `None` for an empty or reversed range.
-    entries: Option<oleaph_tree::Range<'a>>,
-    newest: Version,
+    entries: Option<Values<'a>>,
+    depth: Depth,
 }
 
 impl<'a> PagedRange<'a> {
-    /// The entries `entries` reads between `start` and `end`, none of
-    /// their versions newer than `newest`: none for an empty or reversed
+    /// The entries `entries` reads between `start` and `end`, with their
+    /// versions as far back as `depth` goes: none for an empty or reversed
     /// range.
     fn new(
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
-        newest: Version,
+        depth: Depth,
         entries: impl FnOnce() -> oleaph_tree::Range<'a>,
     ) -> Self {
         Self {
-            entries: crate::command::txn::is_ordered(start, end).then(entries),
-            newest,
+            entries: crate::command::txn::is_ordered(start, end).then(|| entries().values()),
+            depth,
         }
     }
 }
@@ -355,7 +417,35 @@ impl<'a> Iterator for PagedRange<'a> {
         Some(
             entry
                 .map_err(PagedError::from)
-                .and_then(|(key, bytes)| Ok((Cow::Owned(key), read(bytes, self.newest)?))),
+                .and_then(|(key, value)| Ok((Cow::Owned(key), read_back(value, self.depth)?))),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Front, Keys as _, Medium as _, Paged, encode, laid_over};
+    use crate::state::{Depth, Version, Versions};
+
+    #[test]
+    fn a_later_write_leaves_the_versions_before_it_where_they_lie() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pages = Paged::open(dir.path()).unwrap();
+        let [first, later] = [1, 2].map(Version::new);
+        let mut before = Versions::default();
+        before.write(first, Some(Box::from([1; 100])));
+        pages.put(b"key", &before).unwrap();
+
+        let row = (later, Some([2; 100].as_slice()));
+        let bytes = encode(&before).unwrap();
+        let (count, put) = Front::read(&bytes).unwrap().under(row.0, row.1).unwrap();
+        let mut value = pages.tree.value(b"key").unwrap().unwrap();
+        let (change, due) = laid_over(Some(&mut value), row, |_| {}).unwrap();
+        assert_eq!(change, Change::front(count, put), "the front alone goes");
+        assert_eq!(due, Some(later), "the first is due from then on");
+
+        let _laid = pages.overlay(b"key", row, |_| {}).unwrap();
+        let last = pages.versions(b"key", Depth::last(later)).unwrap();
+        assert_eq!(last.unwrap().value(), row.1, "it is the last one");
     }
 }
