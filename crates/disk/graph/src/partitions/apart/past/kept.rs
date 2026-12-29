@@ -250,6 +250,14 @@ mod tests {
         assert_eq!(Block::of(&[0; 7]), None, "too short");
     }
 
+    #[test]
+    fn a_thing_done_weighs_as_much_packed_as_apart() {
+        let packed = Packed::default();
+        let parts = packed.pack().unwrap();
+        assert_eq!(packed.weight(b"key"), Weight::new(1, 0));
+        assert_eq!(Packed::weight_of(parts, b"key"), Weight::new(1, 0));
+    }
+
     /// How many blocks hold the turns `kept` has.
     fn blocks(kept: &Kept) -> usize {
         let mut blocks: Vec<u64> = (kept.first.0..kept.next.0)
