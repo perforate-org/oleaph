@@ -10,6 +10,7 @@ use hyper::client::conn::http1::handshake;
 use hyper::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
+use oleaph_doors::senders::{Act, Senders};
 use oleaph_shard::SpaceId;
 use oleaph_support_pages::{Page, Works};
 use sha2::{Digest as _, Sha256};
@@ -368,6 +369,21 @@ fn a_month_or_a_day_no_calendar_has_is_no_date() {
                 .cloned()
         });
         assert_eq!(check, Err(Fault::AccessDenied), "{day}");
+    }
+}
+
+//= docs/protection.md#who-asks-too-often
+//# and so is a key, a token or a password that does not hold
+#[test]
+fn a_fault_of_who_asks_is_told_from_one_of_what_it_asks() {
+    for (fault, is_of_proof) in [
+        (Fault::InvalidAccessKeyId, true),
+        (Fault::SignatureDoesNotMatch, true),
+        (Fault::RequestTimeTooSkewed, true),
+        (Fault::AccessDenied, false),
+        (Fault::ContentMismatch, false),
+    ] {
+        assert_eq!(fault.is_of_proof(), is_of_proof, "{fault:?}");
     }
 }
 
@@ -999,11 +1015,14 @@ async fn an_entry_point_answers_requests_its_keys_signed() {
     .await;
     assert!(listed.says("<Key>a.txt</Key>"), "{}", listed.text);
 
+    let failures = || Senders::here().tally(Act::Failure).all();
+    let before = failures();
     let forged = sent(
         address,
         signed((Method::GET, "/notes/a.txt"), "not the secret", b""),
     )
     .await;
+    assert!(failures() > before, "it goes on record");
     assert_eq!(forged.status, StatusCode::FORBIDDEN);
     assert!(
         forged.says("<Code>SignatureDoesNotMatch</Code>"),

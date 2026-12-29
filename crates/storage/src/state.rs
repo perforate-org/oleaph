@@ -10,6 +10,7 @@ use std::path::Path;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_field::{Bounds, Fields};
 use oleaph_graph::{Change, EdgeIntents};
+use oleaph_logs::Entry as LogEntry;
 use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
@@ -106,6 +107,10 @@ pub enum Noted<'key> {
     Published(&'key AppName, &'key Published),
     /// The fuel a call burned as it ran, whatever came of it.
     Burned(u64),
+    /// What a call of this app leaves to be logged, once it came to something:
+    /// it changed nothing. A replica that applies the call again tells it
+    /// again.
+    Logged(&'key AppName, &'key LogEntry),
 }
 
 /// The key-value state, versioned: each key keeps the values it had at
@@ -233,7 +238,8 @@ impl KvStateOn<Fielded> {
 impl KvStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys if they are in memory
     /// alone ([`AnyMedium::share`]): `None` for keys in pages. The copy
-    /// holds no version for a reader.
+    /// holds no version for a reader, and knows as this does which keys have
+    /// versions to forget: it need not look at all of them.
     #[must_use]
     pub fn share(&self) -> Option<Self> {
         Some(Self {
@@ -245,7 +251,7 @@ impl KvStateOn<AnyMedium> {
             procedures: self.procedures.clone(),
             transit: self.transit.clone(),
             held: None,
-            due: Due::Unknown,
+            due: self.due.clone(),
         })
     }
 }

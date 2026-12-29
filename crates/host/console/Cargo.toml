@@ -28,6 +28,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
 
 [dev-dependencies]
+oleaph-doors.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util"] }
 

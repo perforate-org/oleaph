@@ -43,6 +43,7 @@ pub use catalog::permit::condition::{
 pub use catalog::permit::criterion::Criterion;
 pub use catalog::permit::rule::Fact;
 pub use catalog::permit::writable::Act;
+pub use catalog::permit::written::{Requirement, wording};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
 pub use catalog::table::alteration::Alteration;
@@ -67,8 +68,9 @@ pub use leaph_sql::Verb;
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use parsed::defining::types::Relabelling;
 pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};
-pub use parsed::granting::{Granting, Whom};
+pub use parsed::explaining::Explaining;
 pub use parsed::indexing::{Dependents, IndexChange, Labeled, Otherwise, Wanted};
+pub use parsed::permitting::granting::{Granting, Whom};
 pub use parsed::permitting::{Permission, Permitting};
 pub use parsed::shape::{Asks, Shape};
 pub use parsed::text::{Text, numbered};

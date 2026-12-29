@@ -243,8 +243,13 @@ impl Shelf {
         Self(edge_index_prefix(node_of(vertex), id.get()))
     }
 
+    /// What `key` has beyond what all of these begin with, if it is one.
+    pub(super) fn rest<'k>(&self, key: &'k [u8]) -> Option<&'k [u8]> {
+        key.strip_prefix(self.0.as_slice())
+    }
+
     /// The key of `value`.
-    fn key(&self, value: &[u8]) -> Vec<u8> {
+    pub(super) fn key(&self, value: &[u8]) -> Vec<u8> {
         [self.0.as_slice(), value].concat()
     }
 
@@ -562,6 +567,21 @@ pub(super) fn stretches(id: IndexId, layout: Layout, partitions: &[Vgp]) -> Vec<
     }
 }
 
+/// Whether all of `stretch` lies among the entries of index `id` with such a
+/// `layout`.
+pub(super) fn has(id: IndexId, layout: Layout, stretch: &Stretch) -> bool {
+    let beside = |of: fn(u32, u32) -> Vec<u8>| {
+        let partition = partition_beside(&stretch.start)?;
+        beginning(&of(partition, id.get()))
+    };
+    let whole = match layout {
+        Layout::Whole(_) => Shelf::whole(id).all(),
+        Layout::At(_) => beside(edge_index_partition),
+        Layout::Words => beside(Worded::of_partition),
+    };
+    whole.is_some_and(|whole| whole.and(stretch.clone()) == *stretch)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cmp::Ordering;
@@ -576,7 +596,7 @@ mod tests {
 
     use super::{
         End, IndexId, LONGEST, Layout, MOST_BESIDE, Numbered, Place, Seen, Sharing, Shelf, Sought,
-        Stretch, Unordered, Upkeep, Worded, WordedAs, after, against, node_of,
+        Stretch, Unordered, Upkeep, Worded, WordedAs, after, against, has, node_of, stretches,
         value_to_index_key_bytes,
     };
     use crate::catalog::by::By;
@@ -639,6 +659,29 @@ mod tests {
             (&first, &of(4).1),
         ] {
             assert_eq!(beside(start, end), None, "{start:?} {end:?}");
+        }
+    }
+
+    #[test]
+    fn an_index_has_the_stretches_that_are_its_own() {
+        let [one, other] = [3, 4].map(IndexId::new);
+        for layout in [
+            Layout::Whole(Sharing::Many),
+            Layout::At(End::From),
+            Layout::Words,
+        ] {
+            let all = stretches(one, layout);
+            let (_, first) = all.first().unwrap();
+            let (_, last) = all.last().unwrap();
+            for stretch in [first, last] {
+                assert!(has(one, layout, stretch), "{layout:?}");
+                assert!(!has(other, layout, stretch), "{layout:?}");
+                let further = Stretch {
+                    end: [&stretch.end[..], b"\0"].concat(),
+                    ..stretch.clone()
+                };
+                assert!(!has(one, layout, &further), "{layout:?}");
+            }
         }
     }
 

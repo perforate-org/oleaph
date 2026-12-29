@@ -138,8 +138,12 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
   sign. `AND` joins conditions, and a node may have one `EXISTS` that follows one or two edges.
   Something is seen if any one permission shows it.
 - A condition looks at the whole graph, whether or not the person may see it. A missing value, or
-  one that cannot be compared, does not meet it. A condition with `=` is faster with an index on
-  that property.
+  one that cannot be compared, does not meet it.
+- An index that begins with the properties of a condition, all of them compared with `=`, finds
+  what else comes after them among only what that person sees: with `CREATE INDEX ON purchase
+  (buyer, no)`, someone who sees their own purchases finds one by its `no` without a look at those
+  of others. Where several conditions show nodes of a label, each needs such an index. Without one,
+  a search looks at all that the person sees, so that its time does not tell what is hidden.
 - Permissions go to `PUBLIC` or to a principal: whoever signed the HTTP request, or the pass of a
   PostgreSQL connection. They add up. `REVOKE` in GQL takes back exactly what was granted, and fails
   if there is no such grant; [in SQL](#granting-in-sql) it takes back all that it covers.
@@ -152,8 +156,8 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
   the space granted the app.
 
 Permissions do not limit the TypeScript and Python clients and `--postgres-writer`, which own the
-space: they alone declare tables and indexes and grant. How long an answer takes may also hint
-that something is hidden.
+space: they alone declare tables and indexes and grant. How long an answer takes may still hint
+that something is hidden, as where a key that must be unique is looked for.
 
 ### Changing the graph
 
@@ -211,6 +215,32 @@ REVOKE SELECT ON post FROM PUBLIC;
 - There is no `ON SEQUENCE`: whoever may insert into a table, or update the column that a sequence
   numbers, may take its numbers with `nextval`. `setval` is for owners.
 - `GRANT` and `REVOKE`, in either language, can be part of a transaction.
+
+### Why someone sees something, or not
+
+An owner asks in GQL, for a principal or for `PUBLIC`, which is whoever did not sign:
+
+```text
+EXPLAIN ACCESS FOR PRINCIPAL '<principal>' MATCH (o:Purchase {no: 2}) RETURN o
+EXPLAIN ACCESS FOR PUBLIC
+```
+
+The query runs as the owner's. The answer has a row for each node and edge that it returns, alone, in
+a list or in a path, and one for each property of those that the person sees:
+
+| `row` | `element` | `permission` | `property` | `allowed` | `because` |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `o` | `MATCH` | | false | `GRANT MATCH … WHERE x.buyer = MSG_CALLER() TO PUBLIC: x.buyer = MSG_CALLER() is not so, as x.buyer is 'bob'` |
+
+- `because` names each `GRANT` that shows it, or, for what they do not see, what each one lacks. An
+  edge may also be hidden because one of its ends is.
+- `allowed` is what they get if they ask at that moment: the database reads the graph as they would,
+  and once more for each part of a condition.
+- Without a query it tells, for each label, how many nodes or edges there are, how many of them
+  they see, and which grants are about that label. It counts them all, so it takes longer in a
+  large graph. A row without a label is about all of them.
+- What SQL granted is written in SQL. `x` is the element that the row is about.
+- Only owners may ask this, and not inside a transaction. It is about reading, not about changes.
 
 ### Seeing what is granted
 

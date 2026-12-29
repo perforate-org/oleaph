@@ -20,6 +20,7 @@ pub struct Status {
     last: Position,
     durable: Index,
     snapshotted: Index,
+    shed: Index,
     applied: Index,
     members: Members,
     changed: Index,
@@ -40,6 +41,7 @@ impl Status {
             last: core.last(),
             durable: core.durable(),
             snapshotted: core.snapshotted(),
+            shed: core.base().last().index(),
             applied,
             members: core.members().clone(),
             changed: core.changed(),
@@ -96,6 +98,13 @@ impl Status {
     #[must_use]
     pub const fn snapshotted(&self) -> Index {
         self.snapshotted
+    }
+
+    /// The index of the last entry it let go from memory, as every
+    /// member's disk holds it or its snapshot does.
+    #[must_use]
+    pub const fn shed(&self) -> Index {
+        self.shed
     }
 
     /// How far its machine applied the log.
