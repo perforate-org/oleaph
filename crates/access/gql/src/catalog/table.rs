@@ -35,7 +35,7 @@ use self::condition::Condition;
 use self::enumeration::{Enumerated, Enumerations};
 use self::key::{Key, Rank};
 use self::kind::Kind;
-use self::preset::{Filling, Giving, Mint, Preset};
+use self::preset::{Filling, Giving, Mint, Occasion, Preset};
 use self::reference::Reference;
 pub use self::rows::Rows;
 use self::sequence::{Owner, Separate, Sequence, Sequences};
@@ -235,7 +235,7 @@ impl Column {
     /// What a row that says nothing of it computes for it, unless that is
     /// [made](Self::mint) for the row.
     pub(crate) fn preset(&self) -> Option<&Expr> {
-        if let Some(Preset::Source(preset)) = &self.preset {
+        if let Some(Preset::Source(preset, _)) = &self.preset {
             Some(preset)
         } else {
             None
@@ -248,7 +248,7 @@ impl Column {
             Some(Preset::Uuid(uuids)) => Some(Mint::Uuid(uuids)),
             Some(Preset::Next(sequence)) => Some(Mint::Number(sequence)),
             Some(Preset::Number { .. }) => self.sequence(rows).map(Mint::Number),
-            Some(Preset::Source(_)) | None => None,
+            Some(Preset::Source(..)) | None => None,
         }
     }
 
@@ -329,13 +329,14 @@ impl Column {
 }
 
 /// How far a table has come.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Stage {
     /// Whoever writes keeps to it, and what was there before is still to be
     /// looked through.
     Declared,
-    /// As [`Self::Declared`], for this column alone.
-    Widened(PropertyId),
+    /// As [`Self::Declared`], for this column alone. The rows that were there
+    /// get what it has by default on that occasion.
+    Widened(PropertyId, Occasion),
     /// As [`Self::Declared`], for what this column says now that it did not
     /// say before.
     Altered(PropertyId),
@@ -492,7 +493,7 @@ impl Table {
     const fn is_standing(&self) -> bool {
         matches!(
             self.stage,
-            Stage::Settled | Stage::Widened(_) | Stage::Referring | Stage::Requiring
+            Stage::Settled | Stage::Widened(..) | Stage::Referring | Stage::Requiring
         )
     }
 
@@ -530,7 +531,27 @@ impl Table {
     /// Whether what it is at may still come to nothing, and leave what
     /// was there before as it was: all of it, or `property` alone.
     pub(crate) fn is_new(&self, property: PropertyId) -> bool {
-        self.stage == Stage::Declared || self.stage == Stage::Widened(property)
+        self.stage == Stage::Declared || self.is_widened(property)
+    }
+
+    /// Whether the column for `property` is only coming.
+    fn is_widened(&self, property: PropertyId) -> bool {
+        matches!(self.stage, Stage::Widened(widened, _) if widened == property)
+    }
+
+    /// The occasion on which a column was added that is only coming, for the rows
+    /// that were there before it. That of those that were there before their
+    /// table, nobody knows.
+    pub(crate) const fn widened_at(&self) -> Option<&Occasion> {
+        match &self.stage {
+            Stage::Widened(_, at) => Some(at),
+            Stage::Declared
+            | Stage::Altered(_)
+            | Stage::Referring
+            | Stage::Requiring
+            | Stage::Settled
+            | Stage::Leaving => None,
+        }
     }
 
     /// The columns that rows may lack only since they were there before those
@@ -573,11 +594,12 @@ impl Table {
     }
 
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        match self.stage {
+        match &self.stage {
             Stage::Declared => out.push(0),
-            Stage::Widened(property) => {
+            Stage::Widened(property, at) => {
                 out.push(1);
                 out.extend_from_slice(&property.get().to_le_bytes());
+                at.encode(out)?;
             }
             Stage::Settled => out.push(2),
             Stage::Leaving => out.push(3),
@@ -619,7 +641,10 @@ impl Table {
     fn decode(reader: &mut Reader<'_>, types: &Enumerations) -> Result<Self, DecodeError> {
         let stage = match reader.read::<u8>()? {
             0 => Stage::Declared,
-            1 => Stage::Widened(PropertyId::new(reader.read()?)),
+            1 => {
+                let property = PropertyId::new(reader.read()?);
+                Stage::Widened(property, Occasion::decode(reader)?)
+            }
             2 => Stage::Settled,
             3 => Stage::Leaving,
             4 => Stage::Referring,
@@ -683,7 +708,9 @@ impl Table {
         let last = self.conditions.len().saturating_sub(1);
         let is_so = move |(place, condition): &(usize, &Condition)| match self.stage {
             Stage::Declared => true,
-            Stage::Widened(property) | Stage::Altered(property) => condition.says().has(property),
+            Stage::Widened(property, _) | Stage::Altered(property) => {
+                condition.says().has(property)
+            }
             Stage::Requiring => *place == last,
             Stage::Settled | Stage::Leaving | Stage::Referring => false,
         };
@@ -696,7 +723,7 @@ impl Table {
         let last = self.references.len().saturating_sub(1);
         let is_so = move |(place, reference): &(usize, &Reference)| match self.stage {
             Stage::Declared => true,
-            Stage::Widened(property) => reference.by().has(property),
+            Stage::Widened(property, _) => reference.by().has(property),
             Stage::Referring => *place == last,
             Stage::Settled | Stage::Leaving | Stage::Altered(_) | Stage::Requiring => false,
         };
@@ -863,7 +890,7 @@ pub(super) enum Step<'a> {
     Declare(&'a Table),
     /// It is to have this column as well, which goes by the name, and what is
     /// declared of it.
-    Widen(&'a Column, &'a More, &'a Name),
+    Widen((&'a Column, &'a Occasion), &'a More, &'a Name),
     /// It is to be without the column for this property, which goes by the
     /// name.
     Narrow(PropertyId, &'a Name),
@@ -1175,12 +1202,12 @@ impl Tables {
         }
     }
 
-    /// These with `column` and `more` of it in the table of `rows` as well: they
-    /// alone, when it was added so before and never settled.
+    /// These with `column` and `more` of it in the table of `rows` as well, where
+    /// the rows that there are get its default as it is `at` that occasion: they alone, when it was added so before and never settled.
     fn widen(
         &self,
         rows: Rows,
-        (column, more): (&Column, &More),
+        ((column, at), more): ((&Column, &Occasion), &More),
         (table, name, since): (&Name, &Name, Mark),
     ) -> Result<Self, Undeclared> {
         let held = self.held.get(&rows);
@@ -1196,7 +1223,7 @@ impl Tables {
         } = more;
         let is_kept = |key| held.keys.contains(key);
         let is_referring = |reference| held.references.contains(reference);
-        if held.stage == Stage::Widened(property)
+        if held.is_widened(property)
             && there == Some(&begun(held.since))
             && keys.iter().all(is_kept)
             && references.iter().all(is_referring)
@@ -1223,7 +1250,7 @@ impl Tables {
         wider.references.extend_from_slice(references);
         wider.conditions.extend_from_slice(conditions);
         wider.columns.push(begun(since));
-        wider.stage = Stage::Widened(property);
+        wider.stage = Stage::Widened(property, at.clone());
         wider.since = since;
         Ok(self.having(rows, wider))
     }
@@ -1255,9 +1282,9 @@ impl Tables {
         narrower.since = since;
         narrower.stage = match held.stage {
             Stage::Settled => Stage::Settled,
-            Stage::Widened(widened) if widened == property => Stage::Settled,
+            Stage::Widened(widened, _) if widened == property => Stage::Settled,
             Stage::Declared
-            | Stage::Widened(_)
+            | Stage::Widened(..)
             | Stage::Altered(_)
             | Stage::Referring
             | Stage::Requiring
@@ -1412,7 +1439,7 @@ impl Tables {
         match table.stage {
             Stage::Leaving => return Ok(self.clone()),
             Stage::Declared
-            | Stage::Widened(_)
+            | Stage::Widened(..)
             | Stage::Altered(_)
             | Stage::Referring
             | Stage::Requiring => {
@@ -1449,7 +1476,7 @@ impl Tables {
     fn without(&self, rows: Rows, (name, since): (&Name, Mark)) -> Result<Self, Undeclared> {
         match self.since(rows, (name, since))?.stage {
             Stage::Declared | Stage::Leaving => {}
-            Stage::Widened(_)
+            Stage::Widened(..)
             | Stage::Altered(_)
             | Stage::Referring
             | Stage::Requiring

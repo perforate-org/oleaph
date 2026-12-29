@@ -4,6 +4,7 @@ use oleaph_gql::{Action, Actions, Checked, Value};
 
 use super::column::Column;
 use crate::cell::{Cell as _, NO, YES};
+use crate::home::{Home, Searched};
 use crate::object::Oid;
 use crate::said::{Naming, quoted};
 
@@ -126,8 +127,9 @@ impl Constraint {
     }
 
     /// What a statement says that declares it, with no more brackets than it
-    /// needs where `naming` is short.
-    pub(crate) fn definition(&self, naming: Naming) -> String {
+    /// needs where `naming` is short, and names are looked for where `searched`
+    /// says.
+    pub(crate) fn definition(&self, naming: Naming, searched: &Searched) -> String {
         let columns = listed(&self.columns);
         match &self.rule {
             Rule::Primary => format!("PRIMARY KEY ({columns})"),
@@ -143,7 +145,8 @@ impl Constraint {
                 checked,
                 ..
             } => {
-                let (table, key) = (quoted(&to.1), listed(key));
+                let table = searched.spoken(Home::Public, &quoted(&to.1));
+                let key = listed(key);
                 let mut said = format!("FOREIGN KEY ({columns}) REFERENCES {table}({key})");
                 let does = [("UPDATE", actions.on_update), ("DELETE", actions.on_delete)];
                 let does = does
@@ -185,7 +188,7 @@ impl Constraint {
         [
             ("oid", self.id.cell()),
             ("conname", self.name.as_str().cell()),
-            ("connamespace", super::Home::Public.oid().cell()),
+            ("connamespace", Home::Public.oid().cell()),
             ("contype", self.rule.called().0.cell()),
             ("condeferrable", deferrable.cell()),
             ("condeferred", deferred.cell()),
@@ -214,7 +217,7 @@ impl Constraint {
     fn called(&self, database: &str) -> [(&'static str, Value); 3] {
         [
             ("constraint_catalog", database.cell()),
-            ("constraint_schema", super::Home::Public.name().cell()),
+            ("constraint_schema", Home::Public.name().cell()),
             ("constraint_name", self.name.as_str().cell()),
         ]
     }
@@ -223,7 +226,7 @@ impl Constraint {
     fn place(&self, database: &str) -> impl Iterator<Item = (&'static str, Value)> + use<> {
         self.called(database).into_iter().chain([
             ("table_catalog", database.cell()),
-            ("table_schema", super::Home::Public.name().cell()),
+            ("table_schema", Home::Public.name().cell()),
             ("table_name", self.of.1.as_str().cell()),
         ])
     }
@@ -294,7 +297,7 @@ impl Constraint {
             schema,
             name,
             ("table_catalog", database.cell()),
-            ("table_schema", super::Home::Public.name().cell()),
+            ("table_schema", Home::Public.name().cell()),
             ("table_name", table.as_str().cell()),
         ];
         (table, columns)
@@ -332,10 +335,7 @@ impl Constraint {
             schema,
             name,
             ("unique_constraint_catalog", database.cell()),
-            (
-                "unique_constraint_schema",
-                super::Home::Public.name().cell(),
-            ),
+            ("unique_constraint_schema", Home::Public.name().cell()),
             ("unique_constraint_name", by.name.as_str().cell()),
             ("match_option", "NONE".cell()),
             ("update_rule", done(actions.on_update).1.cell()),
@@ -347,9 +347,40 @@ impl Constraint {
 /// `condition` within the brackets that `PostgreSQL` has around one, on a line
 /// of its own where it may end in a comment.
 fn within(condition: &str) -> String {
-    let condition = condition.trim();
+    let condition = bare(condition.trim());
     let end = if condition.contains("--") { "\n" } else { "" };
     format!("({condition}{end})")
+}
+
+/// `condition` without the brackets that are around all of it, unless there is
+/// something in it that brackets are hard to tell in.
+fn bare(condition: &str) -> &str {
+    let inner = condition.strip_prefix('(');
+    let Some(inner) = inner.and_then(|inner| inner.strip_suffix(')')) else {
+        return condition;
+    };
+    if ["--", "/*", "\\", "$"]
+        .iter()
+        .any(|hard| inner.contains(hard))
+    {
+        return condition;
+    }
+    let mut open = 0_usize;
+    let mut quote = None;
+    for letter in inner.chars() {
+        match (quote, letter) {
+            (Some(own), _) => quote = (own != letter).then_some(own),
+            (None, '\'' | '"') => quote = Some(letter),
+            (None, '(') => open = open.saturating_add(1),
+            (None, ')') => match open.checked_sub(1) {
+                Some(less) => open = less,
+                // The first was closed before the last.
+                None => return condition,
+            },
+            (None, _) => {}
+        }
+    }
+    bare(inner.trim())
 }
 
 /// The names of `columns`, as a statement lists them.
@@ -361,4 +392,24 @@ fn listed(columns: &[Column]) -> String {
 /// The numbers of `columns` in their table.
 fn numbers(columns: &[Column]) -> Vec<i16> {
     columns.iter().map(Column::number).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::within;
+
+    #[test]
+    fn a_condition_is_in_brackets_once() {
+        for (written, shown) in [
+            ("a > 0", "(a > 0)"),
+            (" ( (a > 0) ) ", "(a > 0)"),
+            ("(a > 0) AND (b > 0)", "((a > 0) AND (b > 0))"),
+            ("(a <> 'x)')", "(a <> 'x)')"),
+            ("(a <> '(' AND \"b)\" > 0)", "(a <> '(' AND \"b)\" > 0)"),
+            ("(a <> ')') OR (b <> '(')", "((a <> ')') OR (b <> '('))"),
+            ("(a > 0) -- is it?", "((a > 0) -- is it?\n)"),
+        ] {
+            assert_eq!(within(written), shown, "{written}");
+        }
+    }
 }

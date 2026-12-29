@@ -13,13 +13,15 @@ use oleaph_gql::{Catalog, Lore, Missed, Sheet, Untold, Value};
 use self::may::may;
 use self::named::{Asked, typed};
 use crate::cell::Cell as _;
+use crate::home::Home;
 use crate::object::Oid;
-use crate::roles::{Roles, Standing};
 use crate::rows::{self, UTF8};
 use crate::said::{Naming, quoted};
+use crate::schema::Schema;
+use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::{Relation, Shape};
+use crate::schema::roles::{Roles, Standing};
 use crate::schema::sequence::Sequence;
-use crate::schema::{Home, Schema};
 use crate::session::Session;
 
 /// What the tables of the system tell to one who asks.
@@ -51,14 +53,11 @@ fn object(value: &Value) -> Result<Oid, Untold> {
     Ok(Oid::new(number))
 }
 
-/// `relation` as a statement needs it, with its schema where names are not
-/// looked for.
-fn spoken(relation: &Relation) -> String {
-    let name = quoted(relation.name());
-    match relation.home() {
-        Home::Public | Home::System => name,
-        home @ (Home::Information | Home::Toast) => format!("{}.{name}", home.name()),
-    }
+/// `relation` of `schema` as a statement needs it, with its schema where names
+/// are not looked for.
+fn spoken(relation: &Relation, schema: &Schema) -> String {
+    let searched = schema.searched();
+    searched.spoken(relation.home(), &quoted(relation.name()))
 }
 
 /// `bytes` in the largest unit that leaves some of it, as `PostgreSQL` says
@@ -98,10 +97,11 @@ impl Told {
         standing: &Standing,
     ) -> Self {
         let roles = Roles::of(standing, parameters);
+        let session = Session::of(parameters);
         Self {
-            schema: Schema::of(catalog, standing, &roles),
+            schema: Schema::of(catalog, session.searched(), (standing, &roles)),
             roles,
-            session: Session::of(parameters),
+            session,
         }
     }
 
@@ -177,9 +177,21 @@ impl Told {
 
     /// Whether what is known by `id` needs no schema with its name.
     fn is_visible(&self, id: Oid) -> bool {
+        let searched = self.schema.searched();
+        let mut types = self.schema.enumerated().iter().flat_map(Enumerated::each);
+        if types.any(|labels| labels.oid() == id) {
+            return searched.has(Labels::home());
+        }
         let relation = self.schema.relation(id);
         // What else there is, is all in `pg_catalog`.
-        relation.is_none_or(|relation| matches!(relation.home(), Home::Public | Home::System))
+        relation.is_none_or(|relation| searched.has(relation.home()))
+    }
+
+    /// The name of the role that `id` is of.
+    fn role(&self, id: &Value) -> Result<String, Untold> {
+        let id = object(id)?;
+        let name = self.roles.known(id);
+        Ok(name.map_or_else(|| format!("unknown (OID={})", id.get()), str::to_owned))
     }
 
     /// What `name` is set to.
@@ -208,8 +220,8 @@ impl Told {
                 let id = object(id)?;
                 let mut constraints = self.schema.constraints().iter();
                 let found = constraints.find(|constraint| constraint.id() == id);
-                let naming = naming(others);
-                let said = found.map(|constraint| constraint.definition(naming));
+                let (naming, searched) = (naming(others), self.schema.searched());
+                let said = found.map(|constraint| constraint.definition(naming, searched));
                 Ok(said.cell())
             }
             (CatalogFunction::IndexDefinition, [id]) => {
@@ -241,11 +253,12 @@ impl Told {
     /// What `function` says of anything else.
     fn other(&self, function: CatalogFunction, arguments: &[Value]) -> Result<Value, Untold> {
         match (function, arguments) {
-            (CatalogFunction::RoleName, [id]) => {
-                let id = object(id)?;
-                let name = self.roles.known(id);
-                let unknown = || format!("unknown (OID={})", id.get());
-                Ok(name.map_or_else(unknown, str::to_owned).cell())
+            (CatalogFunction::RoleName, [id]) => Ok(self.role(id)?.cell()),
+            (CatalogFunction::DefaultPrivileges, [Value::Text(kind), owner]) => {
+                if *owner == Value::Null {
+                    return Ok(Value::Null);
+                }
+                first_privileges(kind, &self.role(owner)?).ok_or(INVALID)
             }
             (CatalogFunction::IsVisible, [id]) => Ok(self.is_visible(object(id)?).cell()),
             (CatalogFunction::HasPrivilege, _) => {
@@ -277,6 +290,30 @@ impl Told {
             _ => self.defined(function, arguments),
         }
     }
+}
+
+/// What may be done with an object of `kind` that belongs to `owner` before
+/// anyone says so, if there are such: by all, and by its owner.
+fn first_privileges(kind: &str, owner: &str) -> Option<Value> {
+    let (all, own) = match kind {
+        "c" => ("", ""),
+        "r" => ("", "arwdDxt"),
+        "s" => ("", "rwU"),
+        "d" => ("Tc", "CTc"),
+        "f" => ("X", "X"),
+        "l" | "T" => ("U", "U"),
+        "L" => ("", "rw"),
+        "n" => ("", "UC"),
+        "t" => ("", "C"),
+        "F" | "S" => ("", "U"),
+        "p" => ("", "sA"),
+        _ => return None,
+    };
+    let owner = quoted(owner);
+    let granted = [("", all), (&*owner, own)].into_iter();
+    let granted = granted.filter(|(_, may)| !may.is_empty());
+    let granted = granted.map(|(who, may)| Value::Text(format!("{who}={may}/{owner}")));
+    Some(Value::List(granted.collect()))
 }
 
 /// How a definition is worded, of which `pretty` says whether it is for people.

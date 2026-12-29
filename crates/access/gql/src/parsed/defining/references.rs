@@ -165,7 +165,7 @@ impl<'c> Referring<'c> {
     fn is_known(&self, column: &Column) -> Result<(), Unmade> {
         let is_known = match column.filling() {
             None => true,
-            Some(Filling::Written(preset)) => {
+            Some(Filling::Written(preset, _)) => {
                 lower::preset(preset, self.catalog, &BTreeMap::new()).is_ok()
             }
             Some(Filling::Number(_) | Filling::Next(_) | Filling::Uuid(_)) => false,
