@@ -21,7 +21,7 @@ pub use self::range::FieldedRange;
 use self::stock::digests;
 pub use self::stock::{StateLeaves, Stock};
 use self::tallies::{Crowded, Cutting, Tallies, Tally};
-use super::paged::decode;
+use super::paged::read;
 use super::sweeping::sweep_in_batches;
 use super::{
     Areas, History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept,
@@ -104,9 +104,13 @@ impl Kept {
     }
 
     /// The versions of `key` in the fields, if they hold it.
-    fn versions(&self, key: &[u8], newest: Version) -> Result<Option<Versions>, PagedError> {
+    fn versions(
+        &self,
+        key: &[u8],
+        newest: Version,
+    ) -> Result<Option<History<'static>>, PagedError> {
         let content = self.fields.get(&label(key))?;
-        content.map(|bytes| decode(&bytes, newest)).transpose()
+        content.map(|bytes| read(bytes, newest)).transpose()
     }
 
     /// What each lane goes by of it, parted before each of `cuts`.
@@ -512,7 +516,7 @@ impl Keys for Fielded {
     fn versions(&self, key: &[u8], newest: Version) -> Result<Option<History<'_>>, PagedError> {
         match (self.changed.0.get(key), self.gathered()) {
             (Some(changed), _) => Ok(Some(History::from(changed)).filter(|kept| kept.count() > 0)),
-            (None, Some(kept)) => Ok(kept.versions(key, newest)?.map(History::from)),
+            (None, Some(kept)) => Ok(kept.versions(key, newest)?),
             (None, None) => Ok(None),
         }
     }
@@ -628,7 +632,7 @@ impl Medium for Fielded {
         kept.layers.write(key);
         let held = match self.changed.0.get(key) {
             Some(_) => None,
-            None => kept.versions(key, newest)?,
+            None => kept.versions(key, newest)?.map(History::into_owned),
         };
         let (mut was, mut now) = (Tally::default(), Tally::default());
         self.changed.0.update(key, |versions| {

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use super::leaf::{Forgotten, KeyLeaf, Older, Past};
 use super::{History, Version};
-use crate::state::versions::Row;
+use crate::state::medium::versions::{Before, Row};
 
 /// A key as a state held it when an earlier version was its newest, put
 /// together from what it holds now and the digests of what it forgot since:
@@ -38,7 +38,7 @@ impl<'a> Earlier<'a> {
             (newest, gone.as_slice(), rows)
         } else {
             let (newest, rest) = gone.split_last()?;
-            (newest.row()?, rest, [].as_slice())
+            (newest.row()?, rest, Before::default())
         };
         let older = Older::then(older, forgotten, rows);
         Some(Self {
@@ -52,7 +52,7 @@ impl<'a> Earlier<'a> {
     /// The leaf the key had.
     #[must_use]
     pub fn leaf(&self) -> KeyLeaf<'_> {
-        KeyLeaf::over(self.newest, &self.older)
+        KeyLeaf::over(self.newest.clone(), &self.older)
     }
 
     /// What the proof of a read at `at` shows beside the leaf, which [looks
@@ -84,7 +84,7 @@ mod tests {
 
     use super::super::{Forgotten, Older};
     use super::Earlier;
-    use crate::state::versions::Entry;
+    use crate::state::medium::versions::Before;
     use crate::state::{History, Versions};
     use crate::version::Version;
 
@@ -103,9 +103,9 @@ mod tests {
     type Stood = (Option<Versions>, Vec<Forgotten>);
 
     /// What is forgotten of `rows`.
-    fn named(rows: &[Entry]) -> impl Iterator<Item = Forgotten> {
-        rows.iter()
-            .map(|(version, value)| Forgotten::of(*version, value.as_deref()))
+    fn named(rows: Before<'_>) -> impl Iterator<Item = Forgotten> {
+        let rows = rows.after(None).into_iter();
+        rows.map(|(version, value)| Forgotten::of(version, value.as_deref()))
     }
 
     /// `versions` after a state forgot what is behind `horizon`.
@@ -168,9 +168,9 @@ mod tests {
                     for at in (0..=then.get()).map(Version::new) {
                         let past = leaf.looks_back(at).then(|| earlier.past(at));
                         match past {
-                            None => prop_assert_eq!(leaf.at(at, None), Ok(was.at(at))),
+                            None => prop_assert!(leaf.at(at, None) == Ok(was.at(at).as_deref())),
                             Some(Some(past)) => {
-                                prop_assert_eq!(leaf.at(at, Some(&past)), Ok(was.at(at)));
+                                prop_assert!(leaf.at(at, Some(&past)) == Ok(was.at(at).as_deref()));
                             }
                             Some(None) => prop_assert!(!holds(at) && was.at(at).is_some()),
                         }
