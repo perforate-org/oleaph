@@ -1,18 +1,22 @@
+use std::collections::BTreeMap;
+
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cohort::{Cohort, Share};
 use oleaph_graph::EdgeIntents;
 use proptest::prelude::*;
 
 use super::Procedures;
 use super::bucket::BucketName;
-use super::leaving::Leaving;
 use super::modules::Held;
+use super::running::leaving::Leaving;
+use super::shadow::Shadowing;
 use super::usage::Usage;
 use crate::across::Deadline;
-use crate::command::body::Digest;
+use crate::command::body::{Digest, Writing};
 use crate::command::call::Call;
 use crate::command::install::{
-    Allowance, AppName, Bodies, Config, Curb, Editions, Fuel, Heap, Install, Lineup, Listed,
-    ReadFuel, Revision, Searchable, Start,
+    Allowance, AppName, Bodies, Candidate, Config, Curb, Editions, Fuel, Heap, Install, Lineup,
+    Listed, ReadFuel, Revision, Searchable, Start,
 };
 use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::{Delivery, MessageId, Took};
@@ -123,6 +127,32 @@ fn running(procedures: &Procedures) -> Vec<(&str, Digest)> {
         .apps()
         .map(|(app, editions)| (app.as_str(), editions.live()))
         .collect()
+}
+
+#[test]
+fn an_app_of_a_later_record_stays_when_an_earlier_one_comes() {
+    let of = |body: &[u8]| Editions::new(Digest::component(body));
+    let shop: AppName = "shop".parse().unwrap();
+    let cart: AppName = "cart".parse().unwrap();
+    let newer = of(b"two").writes(Writing::FIRST.stamped());
+    let mut procedures = Procedures::default();
+    let part = BTreeMap::from([
+        (cart.clone(), Listed::Awaited),
+        (shop.clone(), Listed::Recorded(newer.clone())),
+    ]);
+    procedures.install(Install::Versions(Lineup::new(Revision::new(2), part)));
+    assert_eq!(procedures.revision(), Revision::new(0), "cart is behind");
+    let late = Install::Setup {
+        revision: Revision::new(1),
+        app: shop.clone(),
+        editions: of(b"one"),
+    };
+    assert!(!procedures.meets(&late));
+    let before = [cart, shop.clone()].map(|app| (app, Listed::Recorded(of(b"one"))));
+    let before = Lineup::new(Revision::new(1), before.into());
+    procedures.install(Install::Versions(before));
+    let kept = procedures.apps().find(|(app, _)| **app == shop);
+    assert_eq!(kept.map(|(_, editions)| editions), Some(&newer));
 }
 
 #[test]
@@ -323,6 +353,19 @@ fn messages_taken_split_with_the_keys_of_their_calls() {
 }
 
 #[test]
+fn what_is_to_be_tried_stays_where_it_was_answered() {
+    let mut low = Procedures::default();
+    let two = Candidate::new(Digest::component(b"two"), Cohort::new(3, Share::NOBODY));
+    let shop: AppName = "shop".parse().unwrap();
+    let call = Call::app(shop.clone(), Vec::new(), Vec::new(), Vec::new());
+    let asked = Shadowing::new(two, &call, Deadline::from_millis(5_000));
+    low.shadows.offer(&shop, asked);
+    let high = low.split_off(b"m", Usage::EMPTY);
+    assert!(high.shadowing().is_none(), "it has other keys");
+    assert!(low.shadowing().is_some());
+}
+
+#[test]
 fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
     let mut procedures = Procedures::default();
     let asked = |prefix: &[u8]| {
@@ -434,11 +477,11 @@ fn grants_decode_once_each_in_order_and_never_empty() {
     };
     let granted = entry(granting("read:users/"));
     // The grants, then no messages taken, no daemon heard of, nothing spent,
-    // none curbed and none configured.
-    let head = out.len() - 4 - granted.len() - 20;
+    // none curbed, none configured and none rewritten.
+    let head = out.len() - 4 - granted.len() - 24;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 20]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 24]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(Install::Grants {
@@ -527,11 +570,11 @@ fn curbs_decode_once_each_in_order_and_never_free() {
         entry
     };
     let full = entry(curbing("shop", Curb::Full));
-    // The curbs, then no app configured.
-    let head = out.len() - 4 - full.len() - 4;
+    // The curbs, then no app configured and none rewritten.
+    let head = out.len() - 4 - full.len() - 8;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 4]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 8]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(curbing("cart", Curb::Exhausted));
@@ -585,17 +628,25 @@ fn an_app_writes_no_entry_that_charges_another() {
     };
     let digest = Digest::component(&body);
     assert_eq!(
-        procedures.written_by(&shop, digest, (&entry("shop"), &EdgeIntents::default())),
+        procedures.written_by(
+            &shop,
+            digest.into(),
+            (&entry("shop"), &EdgeIntents::default())
+        ),
         Ok(())
     );
     assert_eq!(
-        procedures.written_by(&shop, digest, (&entry("cart"), &EdgeIntents::default())),
+        procedures.written_by(
+            &shop,
+            digest.into(),
+            (&entry("cart"), &EdgeIntents::default())
+        ),
         Err(Abort::Ungranted),
         "another app's charge"
     );
     let deleted = WriteBatch::new().delete(b"objects/b/k/a".to_vec());
     assert_eq!(
-        procedures.written_by(&shop, digest, (&deleted, &EdgeIntents::default())),
+        procedures.written_by(&shop, digest.into(), (&deleted, &EdgeIntents::default())),
         Ok(())
     );
 }
@@ -613,7 +664,7 @@ fn an_app_that_is_not_set_up_writes_nothing() {
             editions: Editions::new(digest).at(start),
         });
         let batch = WriteBatch::new().put(shop.area(), "v");
-        procedures.written_by(&shop, digest, (&batch, &EdgeIntents::default()))
+        procedures.written_by(&shop, digest.into(), (&batch, &EdgeIntents::default()))
     };
     assert_eq!(written(Start::Starting(1)), Err(Abort::Starting));
     assert_eq!(written(Start::Running), Ok(()));
@@ -636,7 +687,7 @@ fn an_app_writes_beside_the_graph_as_far_as_it_writes_the_graph() {
             grants: grants.parse().unwrap(),
         });
         let batch = WriteBatch::new().put(key, "v");
-        procedures.written_by(&shop, digest, (&batch, &EdgeIntents::default()))
+        procedures.written_by(&shop, digest.into(), (&batch, &EdgeIntents::default()))
     };
     assert_eq!(writes("write-graph", crate::group::catalog()), Ok(()));
     for (grants, key) in [
@@ -708,10 +759,11 @@ fn configs_decode_once_each_in_order_and_never_empty() {
         entry
     };
     let shop = entry(telling("shop", b"{}"));
-    let head = out.len() - 4 - shop.len();
+    // The configs, then no app rewritten.
+    let head = out.len() - 4 - shop.len() - 4;
     let read = |entries: &[&[u8]]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        let bytes = [&out[..head], &count, &entries.concat()].concat();
+        let bytes = [&out[..head], &count, &entries.concat(), &[0; 4]].concat();
         Procedures::decode(&mut Reader::new(&bytes))
     };
     let cart = entry(telling("cart", b"1"));

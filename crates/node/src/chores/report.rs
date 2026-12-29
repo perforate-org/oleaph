@@ -9,28 +9,35 @@
 //! A beat also reports what the apps of each such shard spent there, when
 //! that changed since the node last reported it, and which image each
 //! replica here has on the disk, whoever leads its shard: the meta shard
-//! learns by them which old versions of apps no replica runs again.
+//! learns by them which old versions of apps no replica runs again. So it does
+//! what each replica here [saw](Sighting) of the versions of apps that are on
+//! their way: the meta shard stops one that fails too many as it is told.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use oleaph_consensus::{Duty, NodeId, Replicated as _};
-use oleaph_meta::{Announcement, Day, ImageReport, Meta, MetaError, Placement, Spending};
+use oleaph_meta::{Announcement, Day, ImageReport, Meta, MetaError, Placement, Sighting, Spending};
 use oleaph_net::{Quic, Replica, Store};
 use oleaph_shard::ShardId;
-use oleaph_storage::Revision;
+use oleaph_storage::{AppName, Editions, Revision};
 
 /// How often a node reports the shards whose chores are its own.
 pub const EVERY: Duration = Duration::from_secs(2);
 
-/// What a node has yet to tell the meta shard: what it announces of
-/// itself, and what it last told of the apps' spending on each shard and
-/// of its images.
+/// What the replica of a shard here saw of an app, for each.
+type Seen = BTreeMap<(ShardId, AppName), Sighting>;
+
+/// What a node has yet to tell the meta shard, and what it told it.
+///
+/// That is what it announces of itself, what it last told of the apps' spending on each shard and of its
+/// images, and what its replica of each last saw of each version on its way.
 #[derive(Debug, Default)]
 pub struct Beats {
     unannounced: VecDeque<Announcement>,
     spent: Told<Spending>,
     images: Told<ImageReport>,
+    saw: Seen,
 }
 
 /// What a node last told the meta shard of each shard.
@@ -70,7 +77,16 @@ impl Beats {
             unannounced,
             spent: Told::nothing(),
             images: Told::nothing(),
+            saw: BTreeMap::new(),
         }
+    }
+
+    /// What of `saw` the node did not tell last, which is to be told.
+    fn news(&self, saw: &Seen) -> Vec<Sighting> {
+        let news = saw
+            .iter()
+            .filter(|(of, now)| self.saw.get(of) != Some(*now));
+        news.map(|(_, now)| now.clone()).collect()
     }
 }
 
@@ -79,7 +95,8 @@ impl Beats {
 /// That is every shard but the meta shard whose chores are the [`Duty`] of
 /// a replica of `store`, with what its apps spent there if that changed,
 /// then the image each replica has on the disk if that changed, and what the
-/// node announces of itself.
+/// replica saw of the versions on their way if that did, and what the node
+/// announces of itself.
 ///
 /// The last are what the meta shard does not record yet, each taken off
 /// `beats` once recorded. Reports go through the store's replica of the
@@ -114,6 +131,7 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
         }
     }
     let node = store.id();
+    let mut saw = Seen::new();
     for replica in store.replicas() {
         let shard = replica.shard_id();
         if let Some(image) = image(node, &replica)
@@ -122,12 +140,35 @@ pub async fn heartbeat(store: &Store, ask: &Quic, beats: &mut Beats) -> Result<(
             let _recorded = meta.announce(Announcement::Image(image.clone())).await?;
             beats.images.hold(shard, image);
         }
+        // One that holds no state yet saw nothing.
+        if shard != ShardId::META && replica.is_initialized() {
+            saw.extend(sightings(&replica));
+        }
     }
+    for sighting in beats.news(&saw) {
+        let _recorded = meta.sight(sighting).await?;
+    }
+    beats.saw = saw;
     while let Some(announcement) = beats.unannounced.front().cloned() {
         let _recorded = meta.announce(announcement).await?;
         let _announced = beats.unannounced.pop_front();
     }
     Ok(())
+}
+
+/// What `replica` saw of each version of an app that its shard gives to some
+/// people.
+fn sightings(replica: &Replica) -> Seen {
+    replica.read_local(|state| {
+        let (space, kv) = (state.shard().space(), state.kv());
+        let saw = |(app, editions): (&AppName, &Editions)| {
+            let candidate = editions.candidate()?;
+            let (shard, told) = (replica.shard_id(), kv.told(app));
+            let sighting = Sighting::new(shard, (space, app.clone()), &candidate, &told);
+            Some(((shard, app.clone()), sighting))
+        };
+        kv.apps().filter_map(saw).collect()
+    })
 }
 
 /// What `node` tells of the image of `replica`, once the shard's apps ever
@@ -158,7 +199,10 @@ pub enum Unreported {
 
 #[cfg(test)]
 mod tests {
-    use super::{Revision, ShardId, Told, image};
+    use oleaph_shard::SpaceId;
+    use oleaph_storage::{Candidate, Cohort, Digest, Share};
+
+    use super::*;
     use crate::chores::install::discard::tests::{founded, leading};
 
     #[test]
@@ -180,5 +224,26 @@ mod tests {
         let footing = first.footing().unwrap();
         assert_eq!(footing.revision(), Revision::default());
         assert!(image(store.id(), &first).is_none());
+    }
+
+    #[test]
+    fn what_a_replica_saw_is_told_once() {
+        let of = |app: &str| (ShardId::FIRST, app.parse::<AppName>().unwrap());
+        let sees = |name, turn| {
+            let cohort = Cohort::new(turn, Share::EVERYBODY);
+            let candidate = Candidate::new(Digest::component(b"new"), cohort);
+            let (shard, app) = of(name);
+            let app = (SpaceId::DEFAULT, app);
+            Sighting::new(shard, app, &candidate, &oleaph_storage::Told::default())
+        };
+        let mut beats = Beats::default();
+        let first = Seen::from([(of("shop"), sees("shop", 1))]);
+        assert_eq!(beats.news(&first), [sees("shop", 1)]);
+        beats.saw = first.clone();
+        assert_eq!(beats.news(&first), [], "it told that");
+        let next = Seen::from([(of("shop"), sees("shop", 1)), (of("wiki"), sees("wiki", 1))]);
+        assert_eq!(beats.news(&next), [sees("wiki", 1)], "one more app");
+        let turned = Seen::from([(of("shop"), sees("shop", 2))]);
+        assert_eq!(beats.news(&turned), [sees("shop", 2)], "another turn");
     }
 }
