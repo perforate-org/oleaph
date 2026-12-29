@@ -98,9 +98,10 @@ impl Tells {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Deadline, End, Limit, Order, Span, Version, Window};
+    use oleaph_storage::{Access, Deadline, End, Limit, Order, Prefix, Span, Version, Window};
 
     use super::{Call, Tells};
+    use crate::remote::Query;
 
     const AT: Version = Version::ZERO;
 
@@ -128,6 +129,16 @@ mod tests {
         let whole = Window::from(Span::FULL);
         let listed = Call::Listed(vec![window, whole], Deadline::from_millis(0));
         assert_eq!(Tells::of(&listed), Tells::Of(vec![span, Span::FULL]));
+    }
+
+    #[test]
+    fn only_an_app_of_a_space_is_asked_by_a_guest() {
+        let call = crate::fixture::call("get", &["a"]).with_access(Access::Read);
+        let own = Query::new(AT, Deadline::ZERO, call).unwrap();
+        let housed = own.clone().within(&Prefix::new(b"a")).unwrap();
+        assert_eq!(Tells::of(&Call::Query(Box::new(own))), Tells::Any);
+        let housed = Call::Query(Box::new(housed));
+        assert_eq!(Tells::of(&housed), Tells::Of(Vec::new()));
     }
 
     #[test]
