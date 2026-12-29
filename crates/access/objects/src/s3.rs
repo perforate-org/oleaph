@@ -42,7 +42,7 @@ use std::time::SystemTime;
 use http_body_util::BodyExt as _;
 use hyper::body::{Body, Bytes};
 use hyper::{Request, StatusCode};
-use oleaph_edge::{Arriving, Entrance};
+use oleaph_edge::{Arriving, Asker, Entrance};
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
@@ -113,7 +113,12 @@ async fn answer<G: Gate>(gate: &G, request: Request<Arriving>) -> Reply {
     let (parts, body) = request.into_parts();
     match respond(gate, &parts, body).await {
         Ok(reply) => reply,
-        Err(fault) => reply::fault(&fault),
+        Err(fault) => {
+            if fault.is_of_proof() {
+                Asker::of(&parts.extensions).failed();
+            }
+            reply::fault(&fault)
+        }
     }
 }
 
