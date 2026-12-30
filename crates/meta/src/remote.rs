@@ -100,7 +100,6 @@ use crate::apps::controllers::{Controllers, Controlling, Installer};
 use crate::apps::data::Migration;
 use crate::apps::data::looked::Looked;
 use crate::apps::data::starting::{Progress, Started};
-use crate::apps::history::History;
 use crate::apps::publications::{Publication, Published, Standing, seconds};
 use crate::apps::publishers::{Enrolled, Enrolling};
 use crate::apps::rollouts::seen::Sighting;
@@ -118,6 +117,7 @@ use crate::space::SpaceName;
 use crate::space::durability::Durability;
 use crate::space::signing::{self, Protecting};
 use crate::{MetaError, Result};
+use oleaph_changes::History;
 
 const ALLOCATE: u8 = 1;
 const REPORT: u8 = 2;

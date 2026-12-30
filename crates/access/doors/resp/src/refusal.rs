@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 
+use oleaph_client::Error;
+use oleaph_statements::Ended;
 use oleaph_storage::{Abort, Failure};
 
 use crate::frame::Malformed;
@@ -198,14 +200,14 @@ pub enum Refusal {
     Scripted(String),
     /// The cluster failed the command.
     #[error("ERR {0}")]
-    Store(oleaph_client::Error),
+    Store(Error),
 }
 
-impl From<oleaph_client::Error> for Refusal {
+impl From<Error> for Refusal {
     /// The refusal Redis gives where a script could not run on what its
     /// key held; otherwise that the cluster failed.
-    fn from(error: oleaph_client::Error) -> Self {
-        let oleaph_client::Error::Refused(Abort::Failed(failure)) = &error else {
+    fn from(error: Error) -> Self {
+        let Error::Refused(Abort::Failed(failure)) = &error else {
             return Self::Store(error);
         };
         match failure {
@@ -219,6 +221,34 @@ impl From<oleaph_client::Error> for Refusal {
 }
 
 impl Refusal {
+    /// How a command that it refuses ended, for the node's logs, which tell
+    /// nothing of the keys and values that a client gave.
+    pub(crate) fn ended(&self) -> Ended {
+        // The client got the command wrong, or goes on to do what this tells
+        // it to.
+        if matches!(
+            self,
+            Self::Unknown { .. }
+                | Self::Arity(_)
+                | Self::Syntax
+                | Self::Malformed(_)
+                | Self::Moved { .. }
+                | Self::NoScript
+        ) {
+            return Ended::Refused;
+        }
+        Ended::Failed(if let Self::Scripted(error) = self {
+            let code = error.split(' ').next().unwrap_or_default();
+            let is_code = !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_uppercase());
+            let code = if is_code { code } else { "ERR" };
+            format!("{code} a script failed").into()
+        } else if matches!(self, Self::Store(Error::Refused(_) | Error::Failed(_))) {
+            "ERR the shard refused it, or failed".into()
+        } else {
+            self.to_string().into()
+        })
+    }
+
     /// That no command is named `name`, given `args`.
     #[must_use]
     pub fn unknown(name: &[u8], args: &[Vec<u8>]) -> Self {
@@ -235,13 +265,14 @@ impl Refusal {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_client::Error;
+    use oleaph_statements::Ended;
+    use oleaph_storage::{Abort, Failure};
+
     use super::Refusal;
 
     #[test]
     fn failed_scripts_are_refused_in_redis_words() {
-        use oleaph_client::Error;
-        use oleaph_storage::{Abort, Failure};
-
         let failed = |failure| Refusal::from(Error::Refused(Abort::Failed(failure)));
         assert_eq!(
             failed(Failure::NotInteger(b"k".to_vec())),
@@ -278,5 +309,34 @@ mod tests {
             "ERR unknown command 'FOO', with args beginning with: 'a' 'b' ",
             "as Redis words it"
         );
+    }
+
+    //= docs/queries.md#see-each-one-that-is-slow-or-fails
+    //# It holds no value
+    #[test]
+    fn a_log_tells_why_without_what_the_client_gave() {
+        let failed = |why: &'static str| Ended::Failed(why.into());
+        let scripted = |error: &str| Refusal::Scripted(error.to_owned());
+        for (refusal, ended) in [
+            (Refusal::unknown(b"FOO", &[]), Ended::Refused),
+            (Refusal::NoScript, Ended::Refused),
+            (
+                Refusal::Overflow,
+                failed("ERR increment or decrement would overflow"),
+            ),
+            (
+                Error::Contended.into(),
+                failed("ERR other writes came first"),
+            ),
+            (
+                Error::Failed("the key k".to_owned()).into(),
+                failed("ERR the shard refused it, or failed"),
+            ),
+            (scripted("OOPS the key k"), failed("OOPS a script failed")),
+            (scripted("no k"), failed("ERR a script failed")),
+            (scripted(""), failed("ERR a script failed")),
+        ] {
+            assert_eq!(refusal.ended(), ended, "{refusal}");
+        }
     }
 }

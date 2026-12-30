@@ -46,6 +46,7 @@ use std::io;
 use std::ops::Bound;
 use std::str::FromStr;
 
+use oleaph_changes::Change;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_data::Format;
@@ -59,7 +60,7 @@ use oleaph_storage::{
 use self::data::stand_ins::{Leaving, STANDS, STANDS_END};
 use self::data::starting::{CONFIGS, CONFIGS_END, FAILED, FAILED_END};
 use self::data::{DATA, DATA_END, Data, Misfit, stand_ins, starting};
-use self::history::{Act, Change};
+use self::history::Act;
 use self::spending::{
     SPENT, SPENT_END, WINDOWS, WINDOWS_END, Window, spent_by, spent_of, window_key,
 };

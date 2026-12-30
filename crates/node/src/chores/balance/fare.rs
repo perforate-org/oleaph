@@ -15,7 +15,7 @@ use oleaph_consensus::{Members, NodeId, Peer, Replicated as _, Role};
 use oleaph_console::{Measure, Measures};
 use oleaph_meta::Registry;
 use oleaph_net::{BftReplica, Inbox, Replica, Replicas, Telling};
-use oleaph_shard::{Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::Deadline;
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +86,14 @@ impl Witness {
     pub(crate) fn registry(&self) -> Option<Registry> {
         let meta = self.meta()?;
         meta.read_local(|state| Registry::read(state.kv())).ok()
+    }
+
+    /// The node's replicas of the shards of `space`, if it is Byzantine fault
+    /// tolerant.
+    pub(crate) fn of_space(&self, space: SpaceId) -> Vec<Arc<BftReplica>> {
+        let held = self.committees.all().into_values();
+        held.filter(|replica| replica.shard().space() == space)
+            .collect()
     }
 
     /// The node's replica of the meta shard, if it holds one.

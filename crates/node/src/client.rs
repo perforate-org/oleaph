@@ -54,6 +54,7 @@ use oleaph_query::{Known, Queries};
 use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, OneSpace, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
+use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face, Person,
@@ -287,14 +288,15 @@ impl Inside {
     /// through `client`, as one Redis server, or as a node of a Redis
     /// Cluster when `clustering` says how to see it, with what they
     /// publish spread as `publishing` says. Besides the default space,
-    /// database 0, they reach each `numbered` one by its number.
+    /// database 0, they reach each `numbered` one by its number. What they
+    /// ask is counted in `statements`.
     ///
     /// # Errors
     ///
     /// When the listener has no address.
     pub fn start(
         listener: TcpListener,
-        client: Client<Near, Wall>,
+        client: (Client<Near, Wall>, Arc<Statements>),
         clustering: Option<Clustering>,
         numbered: Numbered,
         publishing: Publishing,
@@ -461,6 +463,8 @@ pub struct Serving {
     intake: Intake<Records, oleaph_publish::Web>,
     /// Where it counts how it answers the requests for the apps' pages.
     views: Arc<Views>,
+    /// Where it counts what statements it is asked.
+    statements: Arc<Statements>,
 }
 
 impl Serving {
@@ -479,7 +483,7 @@ impl Serving {
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, SpaceName)>,
         (records, services): (Records, oleaph_publish::Web),
-        views: Arc<Views>,
+        (views, statements): (Arc<Views>, Arc<Statements>),
     ) -> std::io::Result<Self> {
         Ok(Self {
             trust,
@@ -488,6 +492,7 @@ impl Serving {
             open,
             intake: Intake::new(records, services),
             views,
+            statements,
         })
     }
 }
@@ -517,9 +522,14 @@ pub(crate) struct Runs {
 }
 
 impl Runs {
-    /// Runs those sent to `server` as `client`, for as long as it is kept.
-    pub(crate) fn on(server: &oleaph_net::Server, client: Client<Near, Wall>) -> Arc<Self> {
-        let known = Arc::new(Known::nothing());
+    /// Runs those sent to `server` as `client`, for as long as it is kept, and
+    /// counts them in `statements`.
+    pub(crate) fn on(
+        server: &oleaph_net::Server,
+        client: Client<Near, Wall>,
+        statements: Arc<Statements>,
+    ) -> Arc<Self> {
+        let known = Arc::new(Known::counting(statements));
         let runs = Arc::new(Self { client, known });
         server.run_with(Arc::<Self>::downgrade(&runs));
         runs
@@ -539,10 +549,11 @@ impl Running for Runs {
 impl Apps {
     /// The apps `client` reaches, served as `serving` says.
     fn new(client: Arc<Client<Near, Wall>>, serving: Serving) -> Self {
+        let known = Arc::new(Known::counting(Arc::clone(&serving.statements)));
         Self {
             client,
             serving,
-            known: Arc::new(Known::nothing()),
+            known,
             faces: Mutex::new(BTreeMap::new()),
             told: Lately::default(),
             first: Lately::default(),
@@ -885,12 +896,12 @@ impl Drop for Inside {
 
 /// Serves the default space to Redis clients of `listener` as
 /// database 0, and each `numbered` one as its number, through `client`,
-/// once the cluster names them, as a node of a Redis Cluster when
+/// once the cluster names them, counted in `statements`, as a node of a Redis Cluster when
 /// `clustering` says how to see it, with what they publish spread as
 /// `publishing` says.
 async fn inside(
     listener: TcpListener,
-    client: Client<Near, Wall>,
+    (client, statements): (Client<Near, Wall>, Arc<Statements>),
     clustering: Option<Clustering>,
     numbered: Numbered,
     publishing: Publishing,
@@ -909,13 +920,17 @@ async fn inside(
     let topology = clustering
         .as_ref()
         .map(|clustering| Arc::new(Topology::new(clustering.look(&client, space))));
-    let keys = OneSpace::new(Arc::clone(&client), space);
+    let of = |id| {
+        let keys = OneSpace::new(Arc::clone(&client), id);
+        keys.counted(Arc::clone(&statements))
+    };
+    let keys = of(space);
     let mut databases = Databases::new(match &topology {
         Some(topology) => keys.clustered(Arc::clone(topology)),
         None => keys,
     });
     for ((number, _), id) in numbered.iter().zip(found) {
-        databases = databases.numbered(number, OneSpace::new(Arc::clone(&client), id));
+        databases = databases.numbered(number, of(id));
     }
     let mut looks = tokio::time::interval(LOOK_EVERY);
     let look = async move {

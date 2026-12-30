@@ -27,44 +27,10 @@ use crate::Result;
 pub(in crate::apps) const STANDS: &[u8] = b"stands/";
 /// The first key after every stand-in's.
 pub(in crate::apps) const STANDS_END: &[u8] = b"stands0";
-/// How many seconds a stand-in lasts after its last version was put.
-const LASTS: u64 = 14 * 24 * 60 * 60;
 /// For how many seconds shards erase what a stand-in kept that is no more.
 const ERASING: u64 = 24 * 60 * 60;
 /// For how many its name is not given to an app in its own right.
 const TAKEN: u64 = 2 * ERASING;
-/// The most stand-ins that an app has at once.
-const MOST: usize = 10;
-
-/// What the name of the stand-in of `app` begins with, before the number of
-/// the pull request.
-fn prefix(app: &AppName) -> String {
-    format!("{}-pr-", app.as_str())
-}
-
-/// The app that stands in for `app` for the pull request `number`, if its name
-/// is not too long for one.
-#[must_use]
-pub fn stand_in(app: &AppName, number: u64) -> Option<AppName> {
-    format!("{}{number}", prefix(app)).parse().ok()
-}
-
-/// Whether `name` is that of an app which stands in for `app`, unless it is one
-/// in its own right.
-#[must_use]
-pub fn stands_for(name: &AppName, app: &AppName) -> bool {
-    let number = name.as_str().strip_prefix(&prefix(app));
-    let number = number.and_then(|number| number.parse().ok());
-    number.and_then(|number| stand_in(app, number)).as_ref() == Some(name)
-}
-
-/// The app that `name` stands in for, unless it is one in its own right.
-fn stood_for(name: &AppName) -> Option<AppName> {
-    let (app, _) = name.as_str().rsplit_once("-pr-")?;
-    let app = app.parse().ok()?;
-    stands_for(name, &app).then_some(app)
-}
-
 /// Whether a stand-in may be put.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Room {
@@ -89,14 +55,14 @@ pub(crate) fn room(
     for (other, until) in all(txn, space)? {
         if other == *name {
             stands = true;
-        } else if until > now && stands_for(&other, app) {
+        } else if until > now && other.stands_for(app) {
             others = others.saturating_add(1);
         }
     }
     let installed = txn.get(&crate::apps::app_key(space, name))?.is_some();
     Ok(if installed && !stands {
         Room::Taken
-    } else if others >= MOST {
+    } else if others >= AppName::STAND_INS {
         Room::Full
     } else {
         Room::Free
@@ -124,10 +90,13 @@ pub(crate) fn hold(
 ) -> Result<bool> {
     let key = key(space, name);
     if tenure == Tenure::Lent {
-        if let Some(app) = stood_for(name) {
+        if let Some(app) = name.stood_for() {
             super::starting::lend(txn, space, (&app, name))?;
         }
-        txn.put(key, now.saturating_add(LASTS).to_le_bytes());
+        txn.put(
+            key,
+            now.saturating_add(AppName::STANDS.as_secs()).to_le_bytes(),
+        );
         return Ok(true);
     }
     let Some(until) = txn.get(&key)? else {

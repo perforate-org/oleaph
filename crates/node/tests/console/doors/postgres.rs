@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -75,7 +75,12 @@ fn connected(addr: &str) -> TcpStream {
 /// A node in `dir` that answers the clients of `PostgreSQL` with `options`,
 /// and where.
 fn answering(dir: &Path, options: &[&str]) -> (Console, String) {
-    let mut args = vec!["--id", "1", "--listen", "127.0.0.1:0"];
+    answering_at("127.0.0.1:0", dir, options)
+}
+
+/// The same, where other nodes reach it at `listen`.
+fn answering_at(listen: &str, dir: &Path, options: &[&str]) -> (Console, String) {
+    let mut args = vec!["--id", "1", "--listen", listen];
     args.extend(["--postgres", "127.0.0.1:0", "--found"]);
     args.extend(options);
     let console = Console::start(&args, dir);
@@ -109,7 +114,11 @@ fn until(console: &mut Console, sign: &str, asks: impl Fn() -> String) {
 #[test]
 fn a_node_answers_the_clients_of_postgresql_itself() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut console, addr) = answering(dir.path(), &["--postgres-anyone"]);
+    // It asks itself what it counted where it was told to listen first.
+    let listen = UdpSocket::bind("127.0.0.1:0").and_then(|socket| socket.local_addr());
+    let listen = listen.unwrap().to_string();
+    let start = || answering_at(&listen, dir.path(), &["--postgres-anyone"]);
+    let (mut console, addr) = start();
     let asked = |database, sql| {
         let (user, pass) = ("me", None);
         Asks {
@@ -129,7 +138,40 @@ fn a_node_answers_the_clients_of_postgresql_itself() {
     assert!(found.contains("Rex"), "{found}");
     let lost = asked("other", "SELECT 1");
     assert!(lost.contains("3D000"), "{lost}");
+    let wrong = asked("default", "SELECT nosuch FROM pet");
+    assert!(wrong.contains("42703"), "{wrong}");
+
+    // What it was asked is there at once, and after it starts again.
+    let counted = |node: &mut Console| {
+        let table = node.ask("statements default --by count", 5);
+        let line = |statement: &str| {
+            let line = table.lines().find(|line| line.ends_with(statement));
+            let line = line.unwrap_or_else(|| panic!("{statement}: {table}"));
+            let cells = line.split_whitespace().take(3);
+            cells.map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(line("INSERT INTO pet VALUES (?)")[..2], ["1", "0"]);
+        assert_eq!(line("SELECT name FROM pet"), ["1", "0", "1"]);
+        assert_eq!(line("SELECT nosuch FROM pet"), ["1", "1", "0"]);
+        assert!(!table.contains("Rex"), "no values: {table}");
+    };
+    counted(&mut console);
+    // One that failed is told by itself, with why.
+    let failed = console.ask("logs default @database --text nosuch", 2);
+    assert!(
+        failed.contains(" sql SELECT nosuch FROM pet failed request "),
+        "{failed}"
+    );
+    assert!(
+        failed.contains("    failed 42703 undefined_column"),
+        "{failed}"
+    );
     drop(console.quit());
+    let (mut again, _) = start();
+    assert!(again.rounds_until("beat", |node| {
+        node.ask("statements default --most 0", 1) == "ok: the space was asked nothing like that"
+    }));
+    counted(&mut again);
 }
 
 #[test]

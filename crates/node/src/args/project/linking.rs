@@ -19,7 +19,7 @@ pub struct Linking {
     node: Origin,
     repository: Option<Repository>,
     branch: Option<Branch>,
-    publishing: Publishing,
+    publishing: Option<Publishing>,
     bucket: Option<BucketName>,
     build: Option<String>,
     authority: Option<PathBuf>,
@@ -36,7 +36,7 @@ impl Linking {
         let mut joins = Joins::default();
         let (mut node, mut repository, mut branch) = (None, None, None);
         let (mut bucket, mut build, mut authority) = (None, None, None);
-        let mut publishing = Publishing::Live;
+        let mut publishing = None;
         while let Some(arg) = args.next() {
             if joins.take(&arg, &mut args)? == Taken::Taken {
                 continue;
@@ -56,7 +56,8 @@ impl Linking {
                     let name = value("--bucket")?;
                     bucket = Some(read("--bucket", &name, |name| name.parse().ok())?);
                 }
-                "--candidate" => publishing = Publishing::Candidate,
+                "--candidate" => publishing = Some(Publishing::Candidate),
+                "--live" => publishing = Some(Publishing::Live),
                 "--build" => build = Some(value("--build")?),
                 "--ca" => authority = Some(PathBuf::from(value("--ca")?)),
                 _ => return Err(UsageError::Option(arg)),
@@ -86,16 +87,21 @@ impl Linking {
     }
 
     /// What is asked for, of the repository that `origin` tells unless another
-    /// is named.
+    /// is named. The versions of the branch come to what is `usual` in the
+    /// space, unless something else is asked for.
     ///
     /// # Errors
     ///
     /// Those of `origin`.
-    pub fn wish<E>(&self, origin: impl FnOnce() -> Result<Repository, E>) -> Result<Wish, E> {
+    pub fn wish<E>(
+        &self,
+        origin: impl FnOnce() -> Result<Repository, E>,
+        usual: Publishing,
+    ) -> Result<Wish, E> {
         let repository = self.repository.clone().map_or_else(origin, Ok)?;
         let mut wish = Wish::new(self.app.clone(), repository);
         wish.branch.clone_from(&self.branch);
-        wish.publishing = self.publishing;
+        wish.publishing = self.publishing.unwrap_or(usual);
         wish.bucket.clone_from(&self.bucket);
         if let Some(build) = &self.build {
             wish.build.clone_from(build);

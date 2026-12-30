@@ -4,6 +4,7 @@ use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 
+use oleaph_changes::History;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::{Left, Registry};
@@ -899,6 +900,14 @@ proptest! {
         prop_assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
     }
 
+    // Too few of the calls and replies above are of these, too.
+    #[test]
+    fn what_is_asked_for_jobs_and_told_roundtrips(call in publishing(), told in noted()) {
+        let request = Request::Shard(ShardId::new(2), call);
+        prop_assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
+        prop_assert_eq!(Reply::decode(&told.encode().unwrap()), Ok(told));
+    }
+
     #[test]
     fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
         drop(Request::decode(&bytes));
@@ -949,12 +958,19 @@ fn rolled() -> impl Strategy<Value = Reply> {
     any::<Option<u64>>().prop_map(move |turn| Reply::Rollout(rollout(turn)))
 }
 
+/// A change of an app's versions.
+fn history() -> History {
+    let by = "0 live 000000000000 operator".parse();
+    History::new(vec![by.unwrap()])
+}
+
 /// Asks for the jobs that put versions of apps.
 fn publishing() -> impl Strategy<Value = Call> {
     let ids = || any::<[u8; 16]>().prop_map(oleaph_jobs::PublisherId::new);
     prop_oneof![
         proptest::option::of(ids()).prop_map(Publishing::Publishers),
         Just(Publishing::Turn(crate::fixture::shop())),
+        Just(Publishing::History(crate::fixture::shop())),
         any::<[u8; 32]>().prop_map(Publishing::Lacking),
         bytes().prop_map(Publishing::Delivery),
     ]
@@ -977,6 +993,7 @@ fn noted() -> impl Strategy<Value = Reply> {
     prop_oneof![
         proptest::collection::vec(standing, 0..3).prop_map(Noted::Publishers),
         any::<u64>().prop_map(Noted::Turn),
+        Just(Noted::History(history())),
         proptest::option::of(lacked).prop_map(Noted::Lacking),
         Just(Noted::Taken),
         ".{0,16}".prop_map(Noted::Refused),

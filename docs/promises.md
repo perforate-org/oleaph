@@ -52,7 +52,8 @@ below are covered so far.
 | What differs from one space to another goes in a config, as JSON of up to 64 KiB. | Test: [`one_that_is_too_long_is_refused_and_does_not_decode`](../crates/storage/src/command/install/config.rs) |
 | The setup runs once. A new version does not run it again, nor does the same app when it is uninstalled and installed again, as its data stays. | Test: [`a_setup_runs_once_before_any_call`](../crates/storage/src/command/kept/running/tests/setup.rs) |
 | When it fails, the app is not installed, and nothing that it wrote is kept. | Test: [`an_app_whose_setup_fails_is_not_installed`](../crates/procedures/wasm/src/tests/setup.rs); Test: [`a_setup_that_fails_leaves_nothing`](../crates/storage/src/command/kept/running/tests/setup.rs) |
-| is set up with the config of the app itself. | Test: [`a_stand_in_is_set_up_as_its_app_is`](../crates/meta/src/apps/publications/tests.rs) |
+| is set up with the config of the app itself. | Test: [`a_stand_in_is_set_up_as_its_app_is`](../crates/meta/src/apps/publications/tests.rs); Test: [`it_is_set_up_with_the_config_of_the_app_itself`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/stand_ins.rs) |
+| In a `bft` space its job says why that failed, if it did. | Test: [`a_machine_puts_an_app_on_a_bft_space_whose_controller_approves`](../crates/node/tests/console/apps/deploying.rs) |
 | While the version before may still run on a shard, the new one writes with `down`, so that both can read all that is there. | Test: [`the_format_waits_for_every_shard`](../crates/meta/src/apps/data/tests.rs) |
 | A call that reads one of them before that gets it from `up`. | Test: [`an_app_reads_the_format_from_before_and_writes_its_newest`](../crates/procedures/wasm/tests/js.rs) |
 | runs once for the space, on the shard that holds the app's first key | Test: [`a_change_does_nothing_where_the_first_key_of_the_app_is_not`](../crates/storage/src/command/kept/running/tests/rewriting.rs) |
@@ -80,16 +81,19 @@ below are covered so far.
 | with a number that the first 13 digits of its id make | Test: [`a_patch_has_a_number_of_its_own`](../crates/node/src/client/installing/radicle.rs) |
 | it is its principal in place of the service, and what it says of the repository, the branch and the commit | Test: [`a_machine_puts_an_app_with_a_key_of_its_own`](../crates/node/tests/console/apps/deploying.rs) |
 | The last 100 are kept, until the app is uninstalled. | Test: [`the_newest_changes_of_an_app_stay`](../crates/meta/src/apps/history/tests.rs) |
+| The shards of a `bft` space keep the last 32 themselves. | Test: [`the_newest_changes_are_told_until_the_app_goes`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/chronicle.rs) |
 | No file is written over, and a publisher that is there already is not added again. | Test: [`what_a_project_has_is_not_written_over`](../crates/node/src/client/installing/linking.rs); Test: [`a_linked_repository_deploys_with_no_more_said`](../crates/node/tests/console/doors/jobs.rs) |
 | The app is removed 14 days after its last version if no job closes it. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |
 | An app has at most 10 of these at a time. | Test: [`an_app_has_so_many_stand_ins_at_once_and_each_for_so_long`](../crates/meta/src/apps/publications/tests.rs) |
 | An app of your own gets such a name two days after the app for the pull request went, at the earliest. | Test: [`an_app_in_its_own_right_never_goes_with_a_pull_request`](../crates/meta/src/apps/publications/tests.rs) |
+| In a `bft` space it gets it as soon as all that one kept is erased. | Test: [`none_comes_back_before_all_that_it_kept_went`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/stand_ins.rs) |
 | good for one version and its files | Model: [`once`](../specs/publish/publish.qnt); Test: [`a_job_puts_its_version_once`](../crates/meta/src/apps/publications/tests.rs) |
 | A job is refused when the live version changed after the job looked, so a slow job does not undo a newer one or a rollback. | Model: [`meant`](../specs/publish/publish.qnt); Test: [`a_job_that_knew_of_fewer_changes_changes_nothing`](../crates/meta/src/apps/publications/tests.rs) |
 | The node keeps a file only if it is what its name says | Test: [`the_entrance_takes_no_file_that_is_not_what_it_says`](../crates/host/publish/src/tests/files.rs) |
 | reads the service's keys from the service | Test: [`a_key_counts_once_a_quorum_saw_it_lately`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs) |
 | its version waits until a controller makes it live, which signs for exactly that version. | Test: [`a_job_puts_a_candidate_that_a_controller_makes_live`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs) |
 | A quantum computer could forge the signature of such a service, so `live` is for | Test: [`a_shard_registers_only_whom_it_can_take_at_their_word`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs) |
+| Pull requests are shown as in a `cft` space. | Test: [`a_committee_shows_the_merge_requests_of_a_linked_repository`](../crates/node/tests/console/doors/jobs.rs) |
 | lack `down` cannot, and is refused here. | Test: [`some_people_get_first_what_writes_the_format_of_the_others`](../crates/meta/src/apps/data/tests.rs) |
 | The data goes on to the new format once everybody has the new version. | Test: [`a_change_waits_for_the_version_that_some_people_get`](../crates/meta/src/apps/data/tests.rs) |
 | Once requests of 3 people do, the new version is taken back. | Test: [`one_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it`](../crates/meta/src/apps/rollouts/tests.rs); Test: [`three_in_the_shadow_stop_one`](../crates/procedures/rollout/src/evidence.rs) |
@@ -479,6 +483,14 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | A value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |
+| Statements that differ in values alone are one, with a `?` for each value. | Test: [`statements_that_differ_in_values_alone_are_the_same`](../crates/disk/statements/src/shape.rs) |
+| Those of a pipeline share its time evenly | Test: [`commands_are_counted_by_name_with_an_even_share_of_the_time`](../crates/access/doors/resp/src/serve/tests.rs) |
+| Each node tells 5,000 statements apart in an hour, and counts all others as `(others)`. | Test: [`those_past_the_room_are_counted_together_until_the_hour_ends`](../crates/disk/statements/src/statements.rs) |
+| SQL and GQL are slow from 100 ms on, and a Redis command from 10 ms on. | Test: [`a_slow_one_is_noted_without_its_values`](../crates/disk/statements/src/remarks.rs) |
+| Those of the same statement for the same reason that follow within a minute show as one, with their number and the time of the longest. | Test: [`those_that_fail_alike_are_noted_together`](../crates/disk/statements/src/remarks.rs) |
+| It holds no value | Test: [`a_log_tells_why_without_what_the_client_gave`](../crates/access/doors/resp/src/refusal.rs) |
+| A statement that is misspelt is not shown here. | Test: [`what_is_slow_or_fails_is_in_the_logs_of_the_database`](../crates/disk/statements/src/statements.rs) |
 | What someone may not see is answered as if it did not exist | Test: [`what_is_hidden_is_as_if_it_were_gone`](../crates/access/gql/tests/queries/made_up/viewed.rs); Test: [`one_is_answered_as_if_there_were_what_they_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | A node is seen by anyone who may see one of its labels, and shows only those labels. | Test: [`a_vertex_shows_only_the_labels_that_are_seen`](../crates/access/gql/tests/queries/made_up/viewed.rs) |
 | An edge is seen when its label and both of its ends are. | Test: [`an_edge_is_seen_with_both_of_its_ends`](../crates/access/gql/tests/queries/made_up/viewed.rs) |
