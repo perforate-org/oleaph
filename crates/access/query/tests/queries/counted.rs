@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use futures_util::future::join_all;
 use oleaph_client::Snapshot;
 use oleaph_gql::Parsed;
 use oleaph_logs::{Entry as LogEntry, Limits, Logs, Owner, Query, RequestId};
-use oleaph_query::{Known, Queries, Text, Transaction};
+use oleaph_query::{Known, Queries, State, Text, Transaction};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_statements::{Noted, Statements};
 use openraft_rt_sim::SimRuntime;
@@ -137,6 +138,42 @@ fn an_edge_that_leads_to_a_vertex_counts_as_read() {
         let liked = Text::gql("MATCH (a:Person)-[:LIKES]->(b) RETURN b.age AS age");
         let _answer = queries.ask(HERE, liked, &none).await.unwrap();
         assert_eq!(noting.last(), "5 rows without an index");
+    });
+}
+
+#[test]
+fn how_long_a_change_waited_for_others_is_told_if_it_ran_again() {
+    SimRuntime::with_seed(98).block_on(async {
+        let cluster = cluster(98).await;
+        let noting = Noting::new();
+        let queries = Queries::knowing(&cluster, noting.known());
+        let none = BTreeMap::new();
+        let ask = |text| queries.gql(HERE, text, &none);
+        let waited = || !noting.newest().effort().unwrap().waited().is_zero();
+        let _made = ask("INSERT (:Count {n: 0})").await.unwrap();
+        let up = "MATCH (c:Count) SET c.n = c.n + 1";
+        let _alone = ask(up).await.unwrap();
+        assert!(!waited(), "nobody else changed it");
+        for ended in join_all([ask(up), ask(up)]).await {
+            let _changed = ended.unwrap();
+        }
+        assert!(waited(), "the last ran once more, after the other");
+    });
+}
+
+#[test]
+fn what_waits_for_locks_is_counted_only_if_it_gets_none() {
+    SimRuntime::with_seed(99).block_on(async {
+        let cluster = cluster(99).await;
+        let noting = Noting::new();
+        let queries = Queries::knowing(&cluster, noting.known());
+        let text = Text::sql("SELECT pg_advisory_lock(1)");
+        queries.locking(HERE, &text).done();
+        assert_eq!(counted(&noting.statements), BTreeMap::new());
+        queries.locking(HERE, &text).failed(State::Deadlock);
+        drop(queries.locking(HERE, &text));
+        let counts: Vec<_> = counted(&noting.statements).into_values().collect();
+        assert_eq!(counts, [(2, 2)], "one that is dropped was given up");
     });
 }
 
