@@ -18,6 +18,7 @@ use crate::command::Command;
 use crate::command::app::AppName;
 use crate::command::install::Install;
 use crate::command::kept::Procedures;
+use crate::command::kept::usage::Usage;
 use crate::command::script::Graphing;
 use crate::command::script::asked::Published;
 use crate::command::script::graphing::Graphless;
@@ -207,6 +208,10 @@ impl<M: Housing> Housing for KvStateOn<M> {
 impl<M: Gathers> Gathers for KvStateOn<M> {
     fn changed(&self) -> Footprint {
         self.keys.changed()
+    }
+
+    fn waiting(&self) -> usize {
+        self.keys.waiting()
     }
 
     fn gathering(&self) -> Option<Gathering> {
@@ -1018,7 +1023,7 @@ impl<M: Keys> KvStateOn<M> {
         // The held version's keys are no longer all here.
         self.held = None;
         let keys = self.keys.split_off(at, into, self.version)?;
-        let moved = holding::areas_held(&keys, self.version)?;
+        let moved: Usage = keys.areas(self.version)?.into_iter().collect();
         Ok(Self {
             keys,
             version: self.version,
