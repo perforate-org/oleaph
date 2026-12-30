@@ -10,7 +10,7 @@
 
 use oleaph_codec::{Reader, put_bytes};
 
-use crate::command::install::AppName;
+use crate::command::app::AppName;
 
 /// Where the values that may charge an app lie: the catalog of Oleaph
 /// Storage.
