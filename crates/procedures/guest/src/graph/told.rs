@@ -8,17 +8,17 @@ use crate::error::{Error, Refusal};
 
 /// The integer the host knows `node` as: its key's bytes, from the highest.
 pub(super) const fn bits(node: NodeId) -> u64 {
-    let [high, low] = node.partition().to_be_bytes();
-    let [a, b, c, d] = node.index().to_be_bytes();
-    u64::from_be_bytes([0, 0, high, low, a, b, c, d])
+    let [p0, p1, p2, p3] = node.partition().to_be_bytes();
+    let [n0, n1, n2, n3] = node.index().to_be_bytes();
+    u64::from_be_bytes([p0, p1, p2, p3, n0, n1, n2, n3])
 }
 
 /// The node the host knows as `bits`.
 pub(super) const fn node(bits: u64) -> NodeId {
-    let [_, _, high, low, a, b, c, d] = bits.to_be_bytes();
+    let [p0, p1, p2, p3, n0, n1, n2, n3] = bits.to_be_bytes();
     NodeId::new(
-        u16::from_be_bytes([high, low]),
-        u32::from_be_bytes([a, b, c, d]),
+        u32::from_be_bytes([p0, p1, p2, p3]),
+        u32::from_be_bytes([n0, n1, n2, n3]),
     )
 }
 
@@ -82,8 +82,8 @@ mod tests {
 
     #[test]
     fn a_node_is_its_keys_integer() {
-        let a = NodeId::new(0x0102, 0x0304_0506);
-        assert_eq!(bits(a), 0x0000_0102_0304_0506);
+        let a = NodeId::new(0x000a_0102, 0x0304_0506);
+        assert_eq!(bits(a), 0x000a_0102_0304_0506);
         assert_eq!(node(bits(a)), a);
         let mut key = Vec::new();
         a.put(&mut key);

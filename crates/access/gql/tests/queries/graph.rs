@@ -33,7 +33,7 @@ use oleaph_graph::{
 pub(crate) use self::gathered::Gathered;
 
 /// The partitions of the nodes, one after another.
-const PARTITIONS: [u16; 4] = [1, 9, 2, 10];
+const PARTITIONS: [u32; 4] = [1, 9, 2, 10];
 
 /// How many fragments no query of these tests comes near to sending.
 const MOST_TRIPS: usize = 100_000;
@@ -318,7 +318,7 @@ impl Held {
             let _before = self
                 .sides
                 .fetch_add(usize::from(is_side), Ordering::Relaxed);
-            assert_ne!(read.vgp(), Vgp::new(u16::MAX), "a node with no place yet");
+            assert_ne!(read.vgp(), Vgp::NOWHERE, "a node with no place yet");
             if let (GraphRead::Between(_), Some(refusal)) = (&read, self.refusal) {
                 return Err(refusal);
             }
@@ -791,12 +791,12 @@ fn named(answered: Answered) -> Result<Answer, Failed> {
 /// The partitions of a [`Held`] on one of two shards.
 struct Half<'h> {
     held: &'h Held,
-    shard: u16,
+    shard: u32,
 }
 
 /// The shard that holds `vgp`: any two nodes in a row are on two.
-fn shard(vgp: Vgp) -> u16 {
-    u16::from(vgp.get() >= 8)
+fn shard(vgp: Vgp) -> u32 {
+    u32::from(vgp.get() >= 8)
 }
 
 impl Half<'_> {

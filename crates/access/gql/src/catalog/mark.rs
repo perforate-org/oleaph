@@ -13,9 +13,9 @@ impl Mark {
     /// That of a catalog which never said anything of what is marked.
     pub(crate) const NONE: Self = Self(0);
 
-    /// The partition whose mark a query reads for that of all: the last, the
-    /// nearest to where the entries of indexes are.
-    pub const READ: Vgp = Vgp::new(Vgp::COUNT - 1);
+    /// Where the mark is that a query reads for that of all: past every
+    /// partition, next to where the entries of indexes are.
+    pub const READ: Vgp = Vgp::PAST;
 
     /// The key of the mark that a query reads.
     #[must_use]
@@ -74,7 +74,7 @@ mod tests {
     fn the_mark_of_a_partition_is_beside_its_vertices() {
         let keys = [0, 7].map(|partition| Mark::key(Vgp::new(partition)));
         assert_eq!(keys, [0, 7].map(index_mark_key));
-        assert_eq!(Mark::read_key(), index_mark_key(16_383));
+        assert_eq!(Mark::read_key(), index_mark_key(Vgp::COUNT));
     }
 
     #[test]

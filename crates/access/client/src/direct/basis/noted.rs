@@ -82,6 +82,13 @@ impl Noted {
         Ok(())
     }
 
+    /// Notes that nothing was in each of `spans`, all of which one shard holds.
+    pub(super) fn bare(&mut self, spans: Vec<Span>) -> Result<(), Error> {
+        self.count(spans.len())?;
+        self.spans.extend(spans);
+        Ok(())
+    }
+
     /// Notes that each roster of `pages` found its vertices.
     pub(super) fn lists(&mut self, pages: &[(Roster, Vec<GlobalVertexId>)]) -> Result<(), Error> {
         for (roster, page) in pages {
@@ -162,5 +169,7 @@ mod tests {
         let span = Span::new("a", End::Unbounded).unwrap();
         let entries = Entries::new([].into(), vec![vec![(span, Vec::new())]]);
         assert_eq!(noted.entries(&entries), Err(Error::Overread));
+        let bare = Span::new("a", End::Unbounded).unwrap();
+        assert_eq!(noted.bare(vec![bare]), Err(Error::Overread));
     }
 }

@@ -187,8 +187,9 @@ against its name before anything is sent, and links are not followed.
 
 ## Let a CI service publish an app
 
-In a `cft` space, the operator or a controller says which jobs of GitHub Actions or GitLab CI may
-put versions of an app. The jobs need no key: the service signs a token that says which job it is.
+The operator or a controller says which jobs of GitHub Actions or GitLab CI may put versions of an
+app; in a `bft` space, a controller with `oleaph apps`. The jobs need no key: the service signs a
+token that says which job it is.
 
 ```text
 publishers default                    # who may, a line each: the number, the app and the publisher
@@ -502,8 +503,21 @@ version changed after the job looked, so a slow job does not undo a newer one or
 node keeps a file only if it is what its name says, so a job that may not change the live version
 cannot change its files either. `crates/host/publish` describes the requests and the answers.
 
-This works for the apps of `cft` spaces. In a `bft` space the controllers sign each version
-themselves.
+In a `bft` space no node is trusted with this. Every member of the committee checks the token and
+the version itself, and reads the service's keys from the service, so start each member with the
+same `--http-publish-ca` if it needs one. A job of GitHub or GitLab has the right `candidate` there:
+its version waits until a controller makes it live, which signs for exactly that version. The first
+version of the app, which has none to run meanwhile, is the controller's to install.
+
+```sh
+oleaph apps --dir me --charter ledger.charter --space ledger switch shop 1a2b3c4d5e6f
+```
+
+A quantum computer could forge the signature of such a service, so `live` is for
+[machines of your own](#publish-from-a-machine-of-your-own), unless the charter says
+`callers classical`.
+
+Versions for pull requests, the `history` of an app and `oleaph link` are for `cft` spaces only.
 
 ## Give a new version to some people first
 
@@ -595,7 +609,8 @@ the old version can read.
 ### In a `bft` space
 
 A controller signs the plan once, and the committees do the rest: no node and no operator can move a
-version on or back alone.
+version on or back alone. A CI job or a machine's key signs none, so `oleaph deploy` refuses a plan
+there. Bring the version with `--preview`, and start it with `begin`.
 
 - Each member judges by the people whom it answered itself, and by the requests that it tried in the
   shadow. A shard takes a step, or goes back, once `f + 1` of its members say so.
@@ -642,6 +657,7 @@ before reads the data as it is, so keep it in a format that it knows.
 | `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
 | `writers <name> apps` | who writes the space: its apps alone, or `anyone` | `anyone` | |
 | `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
+| `daemons <daemon>=<principal>…` | which daemons of other spaces may call its apps; only in a `bft` space, with `oleaph apps` | none | 64 |
 
 A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or
 writes, and 100 for each key it comes to when it lists a range. One that burns more than it has
@@ -787,7 +803,8 @@ nobody. [`@oleaph/signer`](../crates/access/http/js/README.md) signs requests an
 messages in a web page.
 
 A daemon of the same space needs no signature: the app sees the daemon's name. See
-[Calling an app](daemons.md#calling-an-app).
+[Calling an app](daemons.md#calling-an-app). In a `bft` space, a controller names the
+[daemons that it lets in](daemons.md#apps-of-a-bft-space), and the principal each signs as.
 
 In a `bft` space the signed request itself goes to the committee. Every member checks the
 signature and derives the call from the request, so the node in between can change neither the

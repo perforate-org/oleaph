@@ -25,6 +25,14 @@
 //! A slot holds keys of its own too, which belong to no name
 //! ([`reserved`]): they sort before its names, and move with it.
 //!
+//! The keys beside a partition of the space's graph lie past those of all
+//! slots, and say where the partition itself is ([`beside`]): a shard holds
+//! it whole, with all the keys beside it.
+//!
+//! ```text
+//! MARK | 0xFE | partition, 4 bytes | rest
+//! ```
+//!
 //! An app's area holds plots, which no shard splits either:
 //!
 //! ```text
@@ -47,7 +55,8 @@
 //! assert_eq!(group::start(b"plain"), None);
 //! ```
 
-use std::ops::RangeInclusive;
+use std::cmp::Ordering;
+use std::ops::{Range, RangeInclusive};
 
 use lara_graph::NodeLabel;
 use oleaph_graph::{Roster, Vgp};
@@ -65,6 +74,9 @@ const CATALOG: &[u8] = b"catalog";
 /// tells it from others: the slot is that of both.
 const NUMBERS: &[u8] = b"numbers";
 
+/// As [`CATALOG`], of how far its tables and indexes are.
+const NEWEST: &[u8] = b"catalog/mark";
+
 /// As [`CATALOG`], of who sees what of the graph.
 const GRANTS: &[u8] = b"grants";
 
@@ -78,16 +90,19 @@ const DONE: &[u8] = b"done";
 const LOCKS: &[u8] = b"lock";
 const HOLDERS: &[u8] = b"holder";
 
-/// What the keys that a partition's slot keeps beside the graph begin with
-/// past it, as `oleaph-data` lays them out: the records of nodes and of
-/// edges, the mark of the indexes, the entries of those of each node's
-/// edges, and which nodes they have the words of.
+/// Follows [`MARK`] in the keys beside a partition, past every slot.
+const PARTITIONS: u8 = 0xFE;
+
+/// What those of them that queries keep begin with past the partition, as
+/// `oleaph-data` lays them out: the records of nodes and of edges, the mark of
+/// the indexes, the entries of those of each node's edges, and which nodes
+/// they have the words of.
 const BESIDE: [u8; 5] = [b'R', b'E', b'I', b'X', WORDED];
 
 /// What tells that a node has a text whose words an index has.
 const WORDED: u8 = b'W';
 
-/// What the entries of indexes begin with, past the last slot.
+/// What the entries of indexes begin with, past the last partition.
 const INDEXED: [u8; 3] = [MARK, 0xFF, b'X'];
 
 /// What the keys of every app's area begin with.
@@ -105,9 +120,13 @@ pub(crate) const MADE_OF: &[u8] = b"app.parts";
 /// ([`Receipts`](crate::command::kept::Receipts)).
 pub(crate) const TAKEN: &[u8] = b"app.took/";
 
+/// What the keys of the timers that those apps set begin with
+/// ([`Timers`](crate::command::kept::Timers)).
+pub(crate) const TIMERS: &[u8] = b"app.timers/";
+
 /// Whether the shard alone writes `key`, one of an area, of its apps as a whole.
 pub(crate) fn is_of_all_apps(key: &[u8]) -> bool {
-    [INSTALLED, MADE_OF].contains(&key) || key.starts_with(TAKEN)
+    [INSTALLED, MADE_OF].contains(&key) || key.starts_with(TAKEN) || key.starts_with(TIMERS)
 }
 
 /// What ends the key that says that an app's setup ran, in place of the `/`
@@ -120,6 +139,9 @@ pub const PLOT: u8 = 0xFF;
 
 /// The bytes of the mark and the slot, before the name.
 const SLOTTED: usize = 3;
+
+/// The bytes of the marks and the partition, before what lies beside it.
+const PARTITIONED: usize = 6;
 
 /// Starts an escape or the end of the name.
 const ZERO: u8 = 0x00;
@@ -140,8 +162,8 @@ const OWN: u8 = 0x00;
 pub struct Slot(u16);
 
 impl Slot {
-    /// How many slots there are: one for each graph partition.
-    pub const COUNT: u16 = Vgp::COUNT;
+    /// How many slots there are.
+    pub const COUNT: u16 = 16_384;
 
     /// The first slot.
     pub const FIRST: Self = Self(0);
@@ -181,32 +203,58 @@ impl Slot {
     }
 }
 
-/// Whether a shard of `held` holds graph partition `vgp`: the slot of
-/// the same number, if the slot's keys begin in the span.
+/// Where the keys beside graph partition `vgp` begin, which tells what shard
+/// holds it, and where one may split.
+#[must_use]
+pub const fn beside(vgp: Vgp) -> [u8; 6] {
+    let [a, b, c, d] = vgp.get().to_be_bytes();
+    [MARK, PARTITIONS, a, b, c, d]
+}
+
+/// The partition that `key` lies beside, if it lies beside one.
+#[must_use]
+pub fn partition(key: &[u8]) -> Option<Vgp> {
+    let [MARK, PARTITIONS, a, b, c, d, ..] = key else {
+        return None;
+    };
+    let vgp = Vgp::new(u32::from_be_bytes([*a, *b, *c, *d]));
+    (vgp <= Vgp::PAST).then_some(vgp)
+}
+
+/// Whether a shard of `held` holds graph partition `vgp`, as it holds the
+/// keys beside it.
 #[must_use]
 pub fn holds_partition(held: &Spans, vgp: Vgp) -> bool {
-    Slot::new(vgp.get()).is_some_and(|slot| held.contains(&slot.start()))
+    vgp.is_one() && held.contains(&beside(vgp))
 }
 
 /// Whether a shard of `held` holds every graph partition from one to
-/// another, as [`holds_partition`] says of one: the slots of the same
-/// numbers, in one span.
+/// another, as [`holds_partition`] says of one, in one span.
 #[must_use]
 pub fn holds_partitions(held: &Spans, vgps: &RangeInclusive<Vgp>) -> bool {
-    let [first, last] = [vgps.start(), vgps.end()].map(|vgp| Slot::new(vgp.get()));
-    let holds = |(from, to): (Slot, Slot)| {
-        let mut spans = held.iter();
-        spans.any(|span| span.contains(&from.start()) && span.contains(&to.start()))
-    };
-    first.zip(last).is_some_and(holds)
+    let ends = [vgps.start(), vgps.end()];
+    ends.iter().all(|vgp| vgp.is_one())
+        && held
+            .iter()
+            .any(|span| ends.iter().all(|vgp| span.contains(&beside(**vgp))))
 }
 
-/// Whether the slot of any graph partition from one to another begins in
-/// `span`.
+/// The graph partitions that a shard of `span` holds, the first to the last;
+/// `None` when it holds none.
+#[must_use]
+pub fn partitions(span: &Span) -> Option<RangeInclusive<Vgp>> {
+    let at = |number| beside(Vgp::new(number));
+    let run = run_where(
+        Vgp::COUNT,
+        |number| span.start() <= at(number).as_slice(),
+        |number| span.contains(&at(number)),
+    );
+    run.map(|(first, last)| Vgp::new(first)..=Vgp::new(last))
+}
+
+/// Whether a shard of `span` holds any graph partition from one to another.
 pub(crate) fn meets(span: &Span, vgps: &RangeInclusive<Vgp>) -> bool {
-    Slots::of(span).is_some_and(|slots| {
-        slots.first().get() <= vgps.end().get() && vgps.start().get() <= slots.last().get()
-    })
+    partitions(span).is_some_and(|held| held.start() <= vgps.end() && vgps.start() <= held.end())
 }
 
 /// Whether a shard of `held` holds every graph partition that `part` changes
@@ -229,13 +277,17 @@ impl Slots {
     /// `None` when none does.
     #[must_use]
     pub fn of(span: &Span) -> Option<Self> {
-        let first = first_where(|slot| span.start() <= slot.start().as_slice())?;
-        let after = first_where(|slot| slot >= first && !span.contains(&slot.start()));
-        let last = match after {
-            Some(after) => Slot::new(after.get().checked_sub(1)?)?,
-            None => Slot::LAST,
-        };
-        (first <= last).then_some(Self { first, last })
+        let at = |number| Slot::new(u16::try_from(number).ok()?);
+        let start = |number| at(number).map(Slot::start);
+        let (first, last) = run_where(
+            u32::from(Slot::COUNT),
+            |number| start(number).is_some_and(|start| span.start() <= start.as_slice()),
+            |number| start(number).is_some_and(|start| span.contains(&start)),
+        )?;
+        Some(Self {
+            first: at(first)?,
+            last: at(last)?,
+        })
     }
 
     /// The first.
@@ -257,21 +309,35 @@ impl Slots {
     }
 }
 
-/// The first slot `holds` holds for, where it holds for every slot after
-/// the first it holds for; `None` when it holds for none.
-fn first_where(holds: impl Fn(Slot) -> bool) -> Option<Slot> {
-    // Every slot before `failing` fails; each bit, from the highest,
-    // moves it on by that much where the slot before it fails too.
-    let mut failing = 0_u16;
-    for bit in (0..Slot::COUNT.trailing_zeros()).rev() {
-        let probe = failing.saturating_add(1 << bit);
-        if !holds(Slot(probe.saturating_sub(1))) {
-            failing = probe;
+/// The first and the last of the numbers below `count` that lie in a span,
+/// those from some one on being past its start, as `begun` says, and those of
+/// them up to another `within` it; `None` when none does.
+fn run_where(
+    count: u32,
+    begun: impl Fn(u32) -> bool,
+    within: impl Fn(u32) -> bool,
+) -> Option<(u32, u32)> {
+    let first = first_where(0..count, begun);
+    let past = first_where(first..count, |number| !within(number));
+    let last = past.checked_sub(1)?;
+    (first <= last).then_some((first, last))
+}
+
+/// The first of `numbers` that `holds` holds for, where it holds for every
+/// one after it as well, or their end.
+fn first_where(numbers: Range<u32>, holds: impl Fn(u32) -> bool) -> u32 {
+    let mut left = numbers;
+    loop {
+        if left.is_empty() {
+            return left.start;
+        }
+        let middle = left.start.midpoint(left.end);
+        if holds(middle) {
+            left.end = middle;
+        } else {
+            left.start = middle.saturating_add(1);
         }
     }
-    // The bits add up to the last slot, which may fail as well.
-    let first = Slot::new(failing)?;
-    holds(first).then_some(first)
 }
 
 impl std::fmt::Display for Slot {
@@ -345,9 +411,19 @@ fn escape(out: &mut Vec<u8>, name: &[u8]) {
 /// The first key after every key of `name`.
 #[must_use]
 pub fn end(name: &[u8]) -> Vec<u8> {
-    let mut out = prefix(name);
-    if let Some(last) = out.last_mut() {
-        *last = ENDED.saturating_add(1);
+    past(&prefix(name))
+}
+
+/// The first key after every key that begins with `begun`; empty when there
+/// is none.
+#[must_use]
+pub fn past(begun: &[u8]) -> Vec<u8> {
+    let mut out = begun.to_vec();
+    while let Some(last) = out.pop() {
+        if let Some(next) = last.checked_add(1) {
+            out.push(next);
+            break;
+        }
     }
     out
 }
@@ -374,8 +450,7 @@ pub fn reserved(slot: Slot, rest: &[u8]) -> Vec<u8> {
 /// one: the first page of them.
 #[must_use]
 pub const fn roster(label: Option<NodeLabel>) -> Roster {
-    let all = Vgp::new(Slot::FIRST.0)..=Vgp::new(Slot::LAST.0);
-    Roster::new(label, all, Roster::MOST)
+    Roster::new(label, Vgp::FIRST..=Vgp::LAST, Roster::MOST)
 }
 
 /// The key a space keeps the names of its graph's labels and properties
@@ -383,6 +458,16 @@ pub const fn roster(label: Option<NodeLabel>) -> Roster {
 #[must_use]
 pub fn catalog() -> Vec<u8> {
     reserved(Slot::of(CATALOG), CATALOG)
+}
+
+/// The key a space keeps the mark of the newest [`catalog`] under.
+///
+/// It changes with the tables and the indexes alone, not as names are learnt:
+/// whoever goes by these has to hear of nothing else. It lies where the
+/// catalog does, so that one write changes both.
+#[must_use]
+pub fn newest_mark() -> Vec<u8> {
+    reserved(Slot::of(CATALOG), NEWEST)
 }
 
 /// The key a space keeps under who sees what of its graph. It does not
@@ -438,44 +523,49 @@ fn is_numbers(key: &[u8]) -> bool {
 /// Whether `key` is one that a space keeps beside its graph.
 ///
 /// That is the record of a node or an edge, the mark of a partition's indexes,
-/// the names of the labels and the properties, how many numbers were given to
+/// the names of the labels and the properties and their mark, how many numbers were given to
 /// rows, or an entry of an index.
 #[must_use]
 pub fn is_beside_graph(key: &[u8]) -> bool {
-    let is_own = matches!(key, [MARK, _, _, ZERO, OWN, kind, ..] if BESIDE.contains(kind));
-    (is_own && slotted(key).is_some())
+    let kind = key.get(PARTITIONED);
+    (partition(key).is_some() && kind.is_some_and(|kind| BESIDE.contains(kind)))
         || key.starts_with(&INDEXED)
         || key == catalog()
+        || key == newest_mark()
         || is_numbers(key)
 }
 
 /// Whether `key` tells that a node has a text whose words an index has.
 #[must_use]
-pub const fn tells_words(key: &[u8]) -> bool {
-    matches!(key, [MARK, _, _, ZERO, OWN, WORDED, ..])
+pub fn tells_words(key: &[u8]) -> bool {
+    partition(key).is_some() && key.get(PARTITIONED) == Some(&WORDED)
 }
 
 /// Where to look on, from `key`, for the next that [tells of
-/// words](tells_words): `key` itself among those of its slot, or before the
-/// first of its slot or of the next. `None` when there is no other slot.
+/// words](tells_words).
+///
+/// That is `key` itself among those of its partition, or before the first of
+/// its partition or of the next. `None` when there is no other partition.
 #[must_use]
 pub fn toward_words(key: &[u8]) -> Option<Vec<u8>> {
-    let words = |slot| reserved(slot, &[WORDED]);
-    let [MARK, own @ ..] = key else {
-        return Some(words(Slot::FIRST));
+    let words = |vgp: Vgp| {
+        let mut begun = beside(vgp).to_vec();
+        begun.push(WORDED);
+        begun
     };
-    let mut number = [0; 2];
-    for (to, from) in number.iter_mut().zip(own) {
+    let Some(told) = key.strip_prefix(&[MARK, PARTITIONS]) else {
+        return Some(words(Vgp::FIRST)).filter(|first| key.cmp(first).is_lt());
+    };
+    let mut number = [0; 4];
+    for (to, from) in number.iter_mut().zip(told) {
         *to = *from;
     }
-    let slot = Slot::new(u16::from_be_bytes(number))?;
-    let begun = words(slot);
-    if key <= begun.as_slice() {
-        Some(begun)
-    } else if key.starts_with(&begun) {
-        Some(key.to_vec())
-    } else {
-        Slot::new(slot.get().checked_add(1)?).map(words)
+    let own = Some(Vgp::new(u32::from_be_bytes(number))).filter(|vgp| vgp.is_one())?;
+    let begun = words(own);
+    match key.cmp(begun.as_slice()) {
+        Ordering::Less => Some(begun),
+        Ordering::Equal | Ordering::Greater if key.starts_with(&begun) => Some(key.to_vec()),
+        Ordering::Equal | Ordering::Greater => own.next().map(words),
     }
 }
 
@@ -499,18 +589,23 @@ pub fn start(key: &[u8]) -> Option<&[u8]> {
     key.get(..SLOTTED)
 }
 
-/// Where the slot or the plot of `key` begins, the place before which a
-/// shard may split so that the slot or the plot stays whole; `None` for a
-/// key that belongs to neither.
+/// Where the slot, the graph partition or the plot of `key` begins, the place
+/// before which a shard may split so that it stays whole; `None` for a key
+/// that belongs to none of them.
 ///
 /// So does the first key an app's area may hold, which stays with the one
 /// before it that says that the app's setup ran.
 #[must_use]
 pub fn whole(key: &[u8]) -> Option<&[u8]> {
-    start(key).or_else(|| plotted(key)).or_else(|| {
+    let beside = || partition(key).and_then(|_vgp| key.get(..PARTITIONED));
+    let area = || {
         key.strip_suffix(b"/")
             .filter(|_| area_end(key) == Some(key.len()))
-    })
+    };
+    start(key)
+        .or_else(beside)
+        .or_else(|| plotted(key))
+        .or_else(area)
 }
 
 /// The key that says that the setup of `app` ran.
@@ -641,8 +736,8 @@ mod tests {
     }
 
     #[test]
-    fn a_span_meets_the_partitions_whose_slots_begin_in_it() {
-        let at = |slot: u16| Slot::new(slot).unwrap().start();
+    fn a_span_meets_the_partitions_whose_keys_begin_in_it() {
+        let at = |vgp| super::beside(super::Vgp::new(vgp));
         let span = Span::new(at(10), End::Before(at(20).into())).unwrap();
         let vgps = |first, last| super::Vgp::new(first)..=super::Vgp::new(last);
         for (first, last) in [(10, 10), (19, 19), (3, 10), (19, 30), (3, 30), (12, 13)] {
@@ -655,7 +750,7 @@ mod tests {
             );
         }
         let none = Span::new("a", End::Before("b".into())).unwrap();
-        assert!(!super::meets(&none, &vgps(0, 30)), "no slot begins there");
+        assert!(!super::meets(&none, &vgps(0, 30)), "none begins there");
     }
 
     #[test]
@@ -674,20 +769,24 @@ mod tests {
 
     #[test]
     fn only_records_marks_names_and_indexes_lie_beside_the_graph() {
-        let own = |rest: &[u8]| super::reserved(Slot::new(7).unwrap(), rest);
+        let own = |rest: &[u8]| [&super::beside(super::Vgp::new(7)), rest].concat();
         for rest in [b"R\0".as_slice(), b"E\0", b"I", b"X\0", b"W\0"] {
             assert!(super::is_beside_graph(&own(rest)), "{rest:?}");
             assert!(super::tells_of_graph(&own(rest)), "{rest:?}");
         }
         assert!(super::is_beside_graph(&super::catalog()));
+        let mark = super::newest_mark();
+        assert_eq!(slot(&mark), slot(&super::catalog()), "one write is of both");
+        assert!(mark != super::catalog() && mark.first() == Some(&MARK));
         let numbers = super::numbers(b"s");
         assert!(super::is_beside_graph(&numbers));
         assert!(super::is_beside_graph(&[MARK, 0xFF, b'X', 1]));
-        let past = [MARK, 0xFE, 0xFF, 0, 0, b'R'];
+        let past = [MARK, 0xFE, 0xFF, 0, 0, 0, b'R'];
         for key in [
             own(b"Y"),
             own(b""),
             own(b"catalog"),
+            super::reserved(Slot::new(7).unwrap(), b"R\0"),
             super::grants(),
             key(b"R", b"R"),
             [&super::catalog()[..], b"s"].concat(),
@@ -912,29 +1011,28 @@ mod tests {
     }
 
     #[test]
-    fn what_tells_of_words_is_looked_for_slot_by_slot() {
-        let words = |slot: u16, rest: &[u8]| {
-            let [high, low] = slot.to_be_bytes();
-            [&[MARK, high, low, 0, 0, b'W'], rest].concat()
-        };
+    fn what_tells_of_words_is_looked_for_partition_by_partition() {
+        let beside = |vgp: u32, rest: &[u8]| [&super::beside(super::Vgp::new(vgp)), rest].concat();
+        let words = |vgp: u32, rest: &[u8]| beside(vgp, &[b"W", rest].concat());
         let toward = |key: &[u8]| super::toward_words(key);
         assert_eq!(toward(b""), Some(words(0, b"")));
         assert_eq!(toward(b"z"), Some(words(0, b"")));
         assert_eq!(toward(&[MARK]), Some(words(0, b"")));
-        assert_eq!(toward(&[MARK, 1]), Some(words(0x100, b"")));
-        assert_eq!(toward(&[MARK, 0, 3, 0, 0, b'R', 9]), Some(words(3, b"")));
+        assert_eq!(toward(&Slot::LAST.start()), Some(words(0, b"")));
+        assert_eq!(toward(&[MARK, 0xFE]), Some(words(0, b"")));
+        assert_eq!(toward(&[MARK, 0xFE, 0, 1]), Some(words(0x1_0000, b"")));
+        assert_eq!(toward(&beside(3, b"R\x09")), Some(words(3, b"")));
         for among in [words(3, b""), words(3, b"\x01"), words(3, &[0xFF; 9])] {
             assert!(super::tells_words(&among), "{among:?}");
             assert_eq!(toward(&among), Some(among));
         }
-        let past = [MARK, 0, 3, 0, 0, b'X'];
+        let past = beside(3, b"X");
         assert!(!super::tells_words(&past));
+        assert!(!super::tells_words(&[MARK, 0, 3, 0, 0, b'R', b'W']));
         assert_eq!(toward(&past), Some(words(4, b"")));
-        assert_eq!(toward(&[MARK, 0, 3, b'a']), Some(words(4, b"")));
-        let last = words(Slot::LAST.get(), b"a");
-        assert_eq!(toward(&last), Some(last.clone()));
-        let [high, low] = Slot::LAST.get().to_be_bytes();
-        assert_eq!(toward(&[MARK, high, low, 0, 0, b'X']), None);
-        assert_eq!(toward(&[MARK, 0xFF, b'X']), None, "past every slot");
+        let last = super::Vgp::LAST.get();
+        assert_eq!(toward(&words(last, b"a")), Some(words(last, b"a")));
+        assert_eq!(toward(&beside(last, b"X")), None);
+        assert_eq!(toward(&[MARK, 0xFF, b'X']), None, "past every partition");
     }
 }

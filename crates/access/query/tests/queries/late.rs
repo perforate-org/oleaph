@@ -86,6 +86,10 @@ impl Shards for Slow<'_> {
         self.cluster.locate(space, key)
     }
 
+    fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
+        self.cluster.located(space, key)
+    }
+
     fn assurance(&self, space: SpaceId) -> Option<Assurance> {
         self.cluster.assurance(space)
     }
