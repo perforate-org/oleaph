@@ -11,6 +11,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_pages::{PAGE, PageId};
@@ -216,6 +217,12 @@ impl Branch {
             || (index == self.cells.len()).then_some(self.last),
             |cell| Some(Child::new(cell.child, cell.tally)),
         )
+    }
+
+    /// The tally of the children before the one at `index`.
+    fn before(&self, index: usize) -> Tally {
+        let before = self.cells.iter().take(index);
+        before.map(|cell| cell.tally).fold(Tally::ZERO, Tally::plus)
     }
 
     /// Splits the child at `index` into `left`, which keeps its page,
@@ -580,6 +587,64 @@ pub(crate) fn reaching(
         return found
             .map(|entry| entry.key.load(space).map(Cow::into_owned))
             .transpose();
+    }
+    Err(TreeError::damaged(id)(DecodeError::Invalid))
+}
+
+/// The tally of the entries between `from` and `to`, `whole` being that of
+/// all: nothing's when they are reversed. It goes down two ways at most, by the tallies of the
+/// branches.
+pub(crate) fn tally_between(
+    space: &(impl Source + ?Sized),
+    whole: Tally,
+    (from, to): (Bound<&[u8]>, Bound<&[u8]>),
+) -> Result<Tally, TreeError> {
+    // Those before an end leave the key it excludes out; those before a
+    // start leave the key it includes out.
+    let upto = match to {
+        Bound::Unbounded => whole,
+        Bound::Included(key) => tally_before(space, key, Tie::Counted)?,
+        Bound::Excluded(key) => tally_before(space, key, Tie::Left)?,
+    };
+    let before = match from {
+        Bound::Unbounded => Tally::ZERO,
+        Bound::Included(key) => tally_before(space, key, Tie::Left)?,
+        Bound::Excluded(key) => tally_before(space, key, Tie::Counted)?,
+    };
+    Ok(upto.minus(before))
+}
+
+/// Whether the entry of a key itself is counted with those before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tie {
+    Counted,
+    Left,
+}
+
+/// The tally of the entries before `key`, and with [`Tie::Counted`] its
+/// own.
+fn tally_before(space: &(impl Source + ?Sized), key: &[u8], tie: Tie) -> Result<Tally, TreeError> {
+    let mut id = space.top();
+    let mut before = Tally::ZERO;
+    for _ in 0..=DEPTH {
+        match Node::load(space, id)? {
+            Node::Branch(branch) => {
+                let slot = branch.slot(space, key)?;
+                before = before.plus(branch.before(slot));
+                id = branch
+                    .child(slot)
+                    .map(Child::id)
+                    .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
+            }
+            Node::Leaf(entries) => {
+                let upto = match (find(space, &entries, key)?, tie) {
+                    (Ok(index), Tie::Counted) => index.saturating_add(1),
+                    (Ok(index), Tie::Left) | (Err(index), _) => index,
+                };
+                let counted = entries.iter().take(upto).map(Entry::tally);
+                return Ok(counted.fold(before, Tally::plus));
+            }
+        }
     }
     Err(TreeError::damaged(id)(DecodeError::Invalid))
 }

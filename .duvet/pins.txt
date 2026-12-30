@@ -223,6 +223,7 @@ b69306e647e2df83 crates/disk/logs/src/writer.rs what_was_not_kept_is_counted
 de35617afd20d22d crates/host/acme/src/tests.rs a_name_gets_a_certificate_as_the_first_client_asks_for_it
 72b74232b6f292e9 crates/host/acme/src/tests.rs servers_that_share_the_records_have_one_certificate_made
 4eb84918c8db791c crates/host/acme/src/turn.rs each_refusal_makes_the_next_turn_wait_longer
+15a12886215fbd53 crates/host/allowance/src/lib.rs the_one_that_holds_the_most_lets_some_go
 d774fb61e1e24405 crates/host/coding/src/taking.rs what_another_site_may_have_a_user_ask_goes_as_it_is
 f958f4d58d33e120 crates/host/coding/src/taking.rs what_is_to_go_as_it_is_does
 1f8a790fa07a1d0b crates/host/console/src/history.rs a_day_is_kept_and_no_more
@@ -384,6 +385,7 @@ d61ccc0840e9a4db crates/node/src/client/watch/said.rs a_call_that_ran_on_several
 c31062542de4418f crates/node/src/console/senders.rs those_who_do_too_much_are_listed
 ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forgotten
 70e9652d61ba346f crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
+98e10e15920b986a crates/node/src/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
 6b7ce714bd43b2ae crates/node/tests/console.rs a_charter_makes_a_bft_space_clients_are_routed_to
 1bfce36c13ab402d crates/node/tests/console.rs a_trusted_client_runs_a_transaction_across_shards
 299e56c6d341044d crates/node/tests/console.rs key_prints_the_same_key_every_time
@@ -424,7 +426,7 @@ abb3a56bbb57b394 crates/node/tests/console/objects/pieces.rs the_members_of_a_co
 5b2e34cfe4cd9dba crates/node/tests/console/search.rs a_node_answers_searches_over_http
 3d9feff351bd57fa crates/node/tests/console/search.rs a_node_with_a_reranker_reads_what_a_reranked_search_found
 33b47915d4d8865b crates/node/tests/console/tenants.rs a_guest_reads_and_writes_what_is_its_own_alone
-5421a25da3f0b97d crates/node/tests/console/tenants.rs a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased
+0e22f8d2362803d0 crates/node/tests/console/tenants.rs a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased
 5c6c5ccdb7f4c333 crates/node/tests/console/tenants.rs a_node_erases_a_space_that_nobody_pays_for_by_itself
 2236767d9c5a2416 crates/node/tests/console/tenants.rs a_node_founds_a_shard_for_a_space_and_brings_it_there
 582e20e7b4776fea crates/node/tests/console/tenants.rs a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty
@@ -496,10 +498,12 @@ d419f6d60c0a768c crates/procedures/wasm/tests/js.rs a_volume_is_read_and_written
 afc161899df4e597 crates/replication/bft/src/dag/member/replica/tests.rs a_replica_that_hears_late_is_behind_until_it_hears_in_time
 001aa5a0f26ece27 crates/replication/bft/src/dag/member/replica/tests/crowded.rs a_command_that_expired_as_it_waited_goes_with_no_block
 e06ce503da1a8e03 crates/replication/bft/src/dag/member/replica/tests/crowded.rs a_replica_takes_no_more_in_than_it_has_room_for
+6ca2befe5906a7b1 crates/replication/bft/src/dag/member/tests.rs members_whose_nodes_allow_them_less_memory_go_on_as_the_others
 f5ae09eda9ea6146 crates/replication/bft/src/dag/member/tests/change.rs a_change_that_a_member_far_away_must_consent_to_completes
 1737cbf20e5ce1a6 crates/replication/bft/src/dag/member/tests/settle.rs a_member_takes_the_blocks_it_was_sent_once_its_committee_says_it_stayed
 d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_that_lags_takes_no_block_once_its_committee_went_on
 14078837ec1a281a crates/replication/bft/src/replica/ledger/tests.rs only_a_writer_writes_and_a_forgery_leaves_no_trace
+6e4fd284712718ab crates/replication/bft/src/replica/ledger/tests/filed.rs no_one_can_tell_where_a_ledger_keeps_its_keys
 6d95a074e5dc7aeb crates/replication/bft/src/replica/ledger/tests/replays.rs what_is_signed_for_one_cluster_applies_in_no_other
 6237f40aa30786e1 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_is_told_what_one_more_than_the_faults_say_alike
 bc1a629925fdbc66 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_waits_for_the_silent_only_so_long
