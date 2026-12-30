@@ -1,9 +1,9 @@
 //! What an index goes by.
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_data::{PropertyId, Record};
+use oleaph_data::PropertyId;
 
-/// The most properties that an index goes by.
+/// The most that an index goes by.
 const MOST: usize = 32;
 
 /// Which way round someone wants to read the values under a property.
@@ -26,67 +26,94 @@ pub enum Nulls {
     Last,
 }
 
-/// A property that an index goes by, and how it was declared that its values
-/// are to be read. Entries lie the least first whatever that says, and may be
-/// read from either end.
+/// Something that an index goes by, a property if nothing says otherwise.
+///
+/// It says how it was declared that its values are to be read. Entries lie the
+/// least first whatever that says, and may be read from either end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "that is all SQL says of one")]
-pub struct Sorted {
-    /// The property.
-    pub property: PropertyId,
+pub struct Sorted<P = PropertyId> {
+    /// What it goes by.
+    pub part: P,
     /// Which way round.
     pub direction: Direction,
     /// Where the others come.
     pub nulls: Nulls,
 }
 
-impl From<PropertyId> for Sorted {
-    fn from(property: PropertyId) -> Self {
+impl<P> From<P> for Sorted<P> {
+    fn from(part: P) -> Self {
         Self {
-            property,
+            part,
             direction: Direction::Ascending,
             nulls: Nulls::Last,
         }
     }
 }
 
-/// The properties that an index goes by: what is alike under the first lies in
-/// the order of the second, and so on. There is one at least, and none twice.
+/// The properties that an index goes by, or whatever else it does: what is alike
+/// under the first lies in the order of the second, and so on. There is one at
+/// least, and none twice.
 ///
-/// An index of words may keep what is under some others besides: it does not
-/// go by these, but tells some of what it finds from the rest by them.
+/// An index of words may keep what is under some properties besides: it does
+/// not go by these, but tells some of what it finds from the rest by them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct By {
-    sorted: Vec<Sorted>,
+pub struct By<P = PropertyId> {
+    sorted: Vec<Sorted<P>>,
     /// The others, in ascending order.
     beside: Vec<PropertyId>,
 }
 
+/// What an index may go by, as a catalog keeps it.
+pub trait Parted: PartialEq + Sized {
+    /// Whether it is what is kept under `property`.
+    fn is(&self, property: PropertyId) -> bool;
+    /// Appends it.
+    fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()>;
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError>;
+}
+
+impl Parted for PropertyId {
+    fn is(&self, property: PropertyId) -> bool {
+        *self == property
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        out.extend_from_slice(&self.get().to_le_bytes());
+        Ok(())
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        reader.read().map(Self::new)
+    }
+}
+
 /// Why no index goes by some properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("an index goes by 1 to {MOST} properties, none of them twice")]
+#[error("an index goes by 1 to {MOST} columns, none of them twice")]
 #[non_exhaustive]
 pub struct Unsorted;
 
-impl From<PropertyId> for By {
-    fn from(property: PropertyId) -> Self {
+impl<P> From<P> for By<P> {
+    fn from(part: P) -> Self {
         Self {
-            sorted: vec![property.into()],
+            sorted: vec![part.into()],
             beside: Vec::new(),
         }
     }
 }
 
-impl By {
+impl<P: PartialEq> By<P> {
     /// All of `sorted`, in turn.
     ///
     /// # Errors
     ///
     /// [`Unsorted`].
-    pub fn new(sorted: impl IntoIterator<Item = Sorted>) -> Result<Self, Unsorted> {
+    pub fn new(sorted: impl IntoIterator<Item = Sorted<P>>) -> Result<Self, Unsorted> {
         let mut by = Vec::new();
         for one in sorted {
-            if by.len() >= MOST || by.iter().any(|by: &Sorted| by.property == one.property) {
+            if by.len() >= MOST || by.iter().any(|by: &Sorted<P>| by.part == one.part) {
                 return Err(Unsorted);
             }
             by.push(one);
@@ -99,24 +126,43 @@ impl By {
         }
     }
 
-    /// It, of an index that keeps what is under `beside` as well.
-    ///
-    /// # Errors
-    ///
-    /// [`Unsorted`].
-    pub fn keeping(self, beside: impl IntoIterator<Item = PropertyId>) -> Result<Self, Unsorted> {
-        let mut all = self.beside.clone();
-        for property in beside {
-            let is_there = self.has(property) || all.contains(&property);
-            if is_there || self.sorted.len().saturating_add(all.len()) >= MOST {
-                return Err(Unsorted);
-            }
-            all.push(property);
+    /// Each, in turn.
+    #[must_use]
+    pub fn sorted(&self) -> &[Sorted<P>] {
+        &self.sorted
+    }
+
+    /// What it goes by, in turn.
+    pub fn parts(&self) -> impl Iterator<Item = &P> {
+        self.sorted.iter().map(|sorted| &sorted.part)
+    }
+
+    /// It by what `under` makes of each of `by`, which is never the same of two.
+    pub(super) fn over<Q>(by: &By<Q>, under: impl Fn(&Q) -> P) -> Self {
+        let sorted = by.sorted.iter().map(|sorted| Sorted {
+            part: under(&sorted.part),
+            direction: sorted.direction,
+            nulls: sorted.nulls,
+        });
+        Self {
+            sorted: sorted.collect(),
+            beside: by.beside.clone(),
         }
-        all.sort_unstable();
-        Ok(Self {
-            beside: all,
-            ..self
+    }
+
+    /// It by what `under` makes of each, which is never the same of two; `None`
+    /// where it makes nothing of one.
+    pub(super) fn by<Q>(&self, under: impl Fn(&P) -> Option<Q>) -> Option<By<Q>> {
+        let sorted = self.sorted.iter().map(|sorted| {
+            Some(Sorted {
+                part: under(&sorted.part)?,
+                direction: sorted.direction,
+                nulls: sorted.nulls,
+            })
+        });
+        Some(By {
+            sorted: sorted.collect::<Option<_>>()?,
+            beside: self.beside.clone(),
         })
     }
 
@@ -132,22 +178,39 @@ impl By {
         self
     }
 
-    /// Each, in turn.
+    /// Whether `other` goes by the same in the same order, however they are to
+    /// be read.
     #[must_use]
-    pub fn sorted(&self) -> &[Sorted] {
-        &self.sorted
+    pub fn is_as(&self, other: &Self) -> bool {
+        self.parts().eq(other.parts())
     }
 
-    /// The property of each, in turn.
+    /// Whether it goes by the same as `other`, in whichever order.
+    #[must_use]
+    pub fn has_all_of(&self, other: &Self) -> bool {
+        self.sorted.len() == other.sorted.len() && self.leads(other)
+    }
+
+    /// Whether what has the same under all of `others` lies together by it: it
+    /// begins with them, in some order.
+    pub(crate) fn leads(&self, others: &Self) -> bool {
+        let mut first = self.parts().take(others.sorted.len());
+        self.sorted.len() >= others.sorted.len()
+            && first.all(|part| others.parts().any(|other| other == part))
+    }
+}
+
+impl By {
+    /// The properties, in turn.
     pub fn properties(&self) -> impl Iterator<Item = PropertyId> {
-        self.sorted.iter().map(|sorted| sorted.property)
+        self.parts().copied()
     }
 
     /// The property, if it is one alone.
     #[must_use]
     pub fn alone(&self) -> Option<PropertyId> {
         if let [sorted] = self.sorted.as_slice() {
-            Some(sorted.property)
+            Some(sorted.part)
         } else {
             None
         }
@@ -157,50 +220,41 @@ impl By {
     pub(crate) fn has(&self, property: PropertyId) -> bool {
         self.properties().any(|one| one == property) || self.beside.contains(&property)
     }
+}
 
-    /// Whether `other` goes by the same properties in the same order, however
-    /// they are to be read.
-    #[must_use]
-    pub fn is_as(&self, other: &Self) -> bool {
-        self.properties().eq(other.properties())
+impl<P: Parted> By<P> {
+    /// Whether an index by `other` has just what one by it has.
+    pub(super) fn is_like(&self, other: &Self) -> bool {
+        self.is_as(other) && self.beside == other.beside
     }
 
-    /// Whether it goes by the same properties as `other`, in whichever order.
-    #[must_use]
-    pub fn has_all_of(&self, other: &Self) -> bool {
-        self.sorted.len() == other.sorted.len() && self.leads(other)
+    /// It, of an index that keeps what is under `beside` as well.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsorted`].
+    pub fn keeping(self, beside: impl IntoIterator<Item = PropertyId>) -> Result<Self, Unsorted> {
+        let mut all = self.beside.clone();
+        for property in beside {
+            let is_there = self.parts().any(|part| part.is(property)) || all.contains(&property);
+            if is_there || self.sorted.len().saturating_add(all.len()) >= MOST {
+                return Err(Unsorted);
+            }
+            all.push(property);
+        }
+        all.sort_unstable();
+        Ok(Self {
+            beside: all,
+            ..self
+        })
     }
 
-    /// Whether what has the same under all of `others` lies together by it: it
-    /// begins with them, in some order.
-    pub(crate) fn leads(&self, others: &Self) -> bool {
-        let first = self.properties().take(others.sorted.len());
-        self.sorted.len() >= others.sorted.len()
-            && first.into_iter().all(|property| others.has(property))
-    }
-
-    /// What `record` keeps under each, in turn.
-    pub(super) fn kept<'r>(&self, record: &'r Record) -> Vec<Option<&'r [u8]>> {
-        self.properties()
-            .map(|property| record.get(property))
-            .collect()
-    }
-
-    /// What `record` keeps under each of those besides that it has.
-    pub(super) fn kept_beside<'r>(
-        &self,
-        record: &'r Record,
-    ) -> impl Iterator<Item = (PropertyId, &'r [u8])> {
-        let kept = self.beside.iter();
-        kept.filter_map(|property| Some((*property, record.get(*property)?)))
-    }
-
-    /// Appends `count u8 | (property u16 | direction u8 | nulls u8) * count |
-    /// count u8 | property u16 * count`.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+    /// Appends `count u8 | (part | direction u8 | nulls u8) * count | count u8 |
+    /// property u16 * count`.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         out.push(u8::try_from(self.sorted.len()).unwrap_or(u8::MAX));
         for sorted in &self.sorted {
-            out.extend_from_slice(&sorted.property.get().to_le_bytes());
+            sorted.part.encode(out)?;
             out.push(match sorted.direction {
                 Direction::Ascending => 0,
                 Direction::Descending => 1,
@@ -212,15 +266,16 @@ impl By {
         }
         out.push(u8::try_from(self.beside.len()).unwrap_or(u8::MAX));
         for property in &self.beside {
-            out.extend_from_slice(&property.get().to_le_bytes());
+            property.encode(out)?;
         }
+        Ok(())
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let sorted = (0..reader.read::<u8>()?).map(|_| {
             Ok(Sorted {
-                property: PropertyId::new(reader.read()?),
+                part: P::decode(reader)?,
                 direction: match reader.read::<u8>()? {
                     0 => Direction::Ascending,
                     1 => Direction::Descending,
@@ -301,7 +356,7 @@ mod tests {
     #[test]
     fn what_an_index_goes_by_is_kept_as_bytes() {
         let sorted = |property, direction, nulls| Sorted {
-            property: PropertyId::new(property),
+            part: PropertyId::new(property),
             direction,
             nulls,
         };
@@ -311,8 +366,8 @@ mod tests {
         ]);
         let by = by.unwrap().keeping([4, 3].map(PropertyId::new)).unwrap();
         let mut bytes = Vec::new();
-        by.encode(&mut bytes);
-        let decoded = |kept: &[u8]| By::decode(&mut Reader::new(kept));
+        by.encode(&mut bytes).unwrap();
+        let decoded = |kept: &[u8]| By::<PropertyId>::decode(&mut Reader::new(kept));
         assert_eq!(decoded(&bytes), Ok(by.clone()));
         let other = By::new(by.properties().map(Sorted::from)).unwrap();
         assert!(by.is_as(&other), "however it is to be read");

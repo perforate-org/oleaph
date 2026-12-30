@@ -10,8 +10,8 @@
 //! open. Every frame but the last is as long as the others, so where one
 //! lies follows from its number, and a part of a file is read alone.
 
-use std::io;
 use std::ops::Range;
+use std::{io, iter};
 
 use oleaph_seal::{Keyring, OVERHEAD};
 
@@ -76,16 +76,18 @@ impl Writing {
     }
 
     /// Adds `piece` to what it holds, sealed with `ring`.
-    pub(crate) fn push(&mut self, ring: &Keyring, mut piece: &[u8]) -> io::Result<()> {
-        while !piece.is_empty() {
+    pub(crate) fn push(&mut self, ring: &Keyring, piece: &[u8]) -> io::Result<()> {
+        let room = FRAME.saturating_sub(self.frame.len());
+        let (first, rest) = piece.split_at(room.min(piece.len()));
+        let parts = iter::once(first).chain(rest.chunks(FRAME));
+        for part in parts.filter(|part| !part.is_empty()) {
+            // A full frame waits for what follows it: the last is not
+            // written here.
             if self.frame.len() == FRAME {
                 self.seal(ring)?;
             }
-            let room = FRAME.saturating_sub(self.frame.len());
-            let (now, rest) = piece.split_at(room.min(piece.len()));
-            self.frame.extend_from_slice(now);
-            self.len = self.len.saturating_add(now.len().try_into().unwrap_or(0));
-            piece = rest;
+            self.frame.extend_from_slice(part);
+            self.len = self.len.saturating_add(part.len().try_into().unwrap_or(0));
         }
         Ok(())
     }

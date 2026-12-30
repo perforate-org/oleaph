@@ -77,6 +77,12 @@ impl Answer {
         &self.rows
     }
 
+    /// Whether all it says is that something is none.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        matches!(self.rows(), [row] if *row == [Value::Int64(0)])
+    }
+
     /// The numbers that sequences came to by it, the last of them last.
     #[must_use]
     pub fn recalled(&self) -> &[Recalled] {
@@ -270,8 +276,8 @@ mod tests {
     use oleaph_codec::Reader;
 
     use super::{Answer, Unplaced};
+    use crate::catalog::source::Source;
     use crate::catalog::table::sequence::Separate;
-    use crate::catalog::table::source::Source;
     use crate::plan::column::ResultColumn;
     use crate::query::aftermath::Aftermath;
     use crate::query::recalled::Recalled;

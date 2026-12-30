@@ -376,12 +376,16 @@ module mailbox {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/apps.md#ask-a-daemon
+  //# The program handles each request once, and the handler runs once, whatever machine dies meanwhile.
   /// No mail is done twice, nor handed back twice, nor before it was done.
   val once: bool = done.keys().forall(id => and {
     done.get(id) <= 1,
     handed.get(id) <= done.get(id),
   })
 
+  //= docs/daemons.md#taking-requests-from-apps
+  //# those of one shard in the order the app sent them
   /// The mails of one key arrive in the order they were sent, and so are
   /// done in it.
   val inOrder: bool = arrivals.indices().forall(i => arrivals.indices().forall(j =>

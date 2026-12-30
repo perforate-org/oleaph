@@ -203,6 +203,19 @@ fn what_is_named_has_to_be_a_key() {
     ] {
         asked.sql_fails(&format!("CREATE TABLE bad ({said})"), why);
     }
+    // What is computed is written by nothing else.
+    for action in [
+        "DELETE SET NULL",
+        "UPDATE SET NULL",
+        "UPDATE CASCADE",
+        "DELETE SET DEFAULT",
+    ] {
+        let sql = format!(
+            "CREATE TABLE bad (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) STORED \
+             REFERENCES team ON {action})"
+        );
+        asked.sql_fails(&sql, "a column that is computed");
+    }
     asked.does("CREATE TABLE good (team TEXT REFERENCES team (code), age BIGINT REFERENCES team)");
     asked.changes("INSERT INTO good VALUES ('a', 1)");
     asked.change_fails("INSERT INTO good VALUES ('c', 1)", "good_team_fkey");

@@ -5,7 +5,7 @@ mod scenes;
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Allowed, Broken, Extent, Fault, Name, Permit, Right, Selected, Text};
+use oleaph_gql::{Allowed, Broken, Extent, Fault, Permit, Right, Selected, Text};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -13,7 +13,7 @@ use super::{Allowance, allowances, edges, left, nodes};
 use crate::graph::{Failed, Held};
 use crate::made_up::edits::{edits, sights, sorted};
 use crate::made_up::model::Drawing;
-use crate::made_up::model_of_edits::Edit;
+use crate::made_up::model_of_edits::{ComesTo, Edit, Model};
 use crate::made_up::{EDGE_LABELS, NODE_LABELS, drawings, held, held_as};
 
 /// All that there is to write in a made-up graph, by its names.
@@ -41,16 +41,15 @@ fn nodes_of(held: &Held, ids: &[i64]) -> Vec<Vec<Option<i64>>> {
     all
 }
 
-/// Whether `right` is to read the `x` of something.
-fn reads_x(right: &Right) -> bool {
-    let of_x = Extent::Property(Name::new("x").unwrap());
-    [Extent::All, of_x].map(Right::Read).contains(right)
-}
-
 /// Has whoever has `allowance` carry out `edit` in `drawing`, and someone who
 /// sees all do so in what is left of it for them.
 fn check(drawing: &Drawing, allowance: &Allowance, edit: &Edit) -> Result<(), TestCaseError> {
     let (left, places) = left(drawing, allowance);
+    let mut model = Model::of(&left);
+    let _wanted = model.edit(edit);
+    if model.comes_to() == ComesTo::OneOfSeveral {
+        return Ok(());
+    }
     let id = |place: usize| i64::try_from(place).unwrap();
     let hidden = (0..drawing.spots.len()).filter(|place| !places.contains(place));
     let hidden: Vec<_> = hidden.map(id).collect();
@@ -58,7 +57,7 @@ fn check(drawing: &Drawing, allowance: &Allowance, edit: &Edit) -> Result<(), Te
     let gone = held_as(&left, places.into_iter().map(id));
 
     let allowed = allowance.allowed();
-    let is_named = allowed.iter().any(|permit| reads_x(permit.right()));
+    let is_told = left.spots.iter().all(|spot| spot.x.is_some());
     let allowed: Allowed = allowed.iter().cloned().chain(all_writes()).collect();
     for sight in sights() {
         let text = format!("{} {sight}", edit.text());
@@ -70,9 +69,9 @@ fn check(drawing: &Drawing, allowance: &Allowance, edit: &Edit) -> Result<(), Te
                 prop_assert_eq!(sorted(&told[0]), sorted(&wanted), "{}", text);
             }
             (Err(Failed::Broken(Broken::Fault(_))), Err(Failed::Broken(Broken::Fault(_)))) => {}
-            // Where nothing has an `x`, that of a node is null and not read,
-            // also once the node is gone.
-            (Err(Failed::Broken(Broken::Fault(Fault::Gone))), Ok(_)) if !is_named => {}
+            // An `x` that someone may not read is null and not read, also once
+            // its node is gone.
+            (Err(Failed::Broken(Broken::Fault(Fault::Gone))), Ok(_)) if !is_told => {}
             (wanted, told) => {
                 let said = format!("{text}\n  wanted: {wanted:?}\n  told: {told:?}");
                 return Err(TestCaseError::fail(said));

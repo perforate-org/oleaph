@@ -39,7 +39,7 @@ use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::lifetime::Lifetime;
-use crate::span::SpaceId;
+use crate::span::{Prefix, SpaceId};
 use crate::version::{Unreadable, Version};
 
 const COMMITTED: u8 = 1;
@@ -114,6 +114,10 @@ const STARTING: u8 = 38;
 const UNSTARTED: u8 = 39;
 /// The tag of [`Abort::Outdated`].
 const OUTDATED: u8 = 40;
+/// The tag of [`Abort::Parting`].
+const PARTING: u8 = 42;
+/// The tag of [`Abort::Overposted`].
+const OVERPOSTED: u8 = 41;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -179,6 +183,21 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// The same, naming the keys of `area` as the area does; `None` when it
+    /// names a key of another.
+    #[must_use]
+    pub fn known_in(self, area: &Prefix) -> Option<Self> {
+        match self {
+            Self::Aborted(abort) => abort.known_in(area).map(Self::Aborted),
+            Self::Committed(_)
+            | Self::Prepared(_)
+            | Self::Decided(_)
+            | Self::Ran { .. }
+            | Self::Called { .. }
+            | Self::Graphed { .. } => Some(self),
+        }
+    }
+
     /// The same outcome, of a command that left the shard at `newest`. One
     /// that wrote nothing made no version, so it names the newest there is
     /// instead of its own: a client that reads no older a state than it was
@@ -557,6 +576,19 @@ pub enum Abort {
     /// starts anew.
     #[error("the calls of this turn of the daemon were replied too much")]
     Overcalled,
+    /// The version of an app cannot write this format, in which the app writes
+    /// its data and which the version before reads, so there is no way back from
+    /// it, and nobody said that this is meant.
+    #[error(
+        "the app writes its data in format {0}, which this version cannot write: none of before \
+         could run again after it. If that is meant, install it with `leaving {0}`"
+    )]
+    Parting(Format),
+    /// The shard keeps as much that its apps ask of daemons as it may, and
+    /// the call asked for more: it wrote nothing. Making it again once
+    /// daemons did some of that may succeed.
+    #[error("the shard keeps as much that its apps ask of daemons as it may")]
+    Overposted,
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
     /// ([`GraphRefusal::Absent`]). Running it again fails the same way
@@ -619,6 +651,64 @@ impl Failure {
 }
 
 impl Abort {
+    /// The same, as [`Outcome::known_in`] names it.
+    #[must_use]
+    pub fn known_in(mut self, area: &Prefix) -> Option<Self> {
+        let key = match &mut self {
+            Self::Conflict { key, .. }
+            | Self::Locked { key, .. }
+            | Self::Expiring(key)
+            | Self::Undeclared(key)
+            | Self::Watched(Stale::Written { key, .. })
+            | Self::Failed(
+                Failure::NotInteger(key)
+                | Failure::Overflow(key)
+                | Failure::OutOfBounds(key)
+                | Failure::Taken(key)
+                | Failure::NotANumber(key),
+            ) => key,
+            Self::RolledBack(_)
+            | Self::Fenced(_)
+            | Self::Held { .. }
+            | Self::Unreadable(_)
+            | Self::Outdated(_)
+            | Self::Unlisted(_)
+            | Self::Unfounded(_)
+            | Self::Withheld
+            | Self::Watched(Stale::Unreadable(_))
+            | Self::Unscripted
+            | Self::Uninterpreted
+            | Self::Misdigested
+            | Self::Uninstalled
+            | Self::Guarded
+            | Self::Unanswerable
+            | Self::Unawaited
+            | Self::Ungranted
+            | Self::Ungraphed
+            | Self::Redrawn
+            | Self::Reinstalled
+            | Self::Expired
+            | Self::Early
+            | Self::Full
+            | Self::Exhausted
+            | Self::Unrecalled
+            | Self::Delivered
+            | Self::Unheard(_)
+            | Self::Skewed(_)
+            | Self::Crowded
+            | Self::Starting
+            | Self::Unstarted(_)
+            | Self::Overcalled
+            | Self::Overposted
+            | Self::Parting(_)
+            | Self::Graph(_)
+            | Self::Unhanded(_)
+            | Self::Barred(_) => return Some(self),
+        };
+        *key = area.strip(key)?.to_vec();
+        Some(self)
+    }
+
     /// Appends the encoding in the module docs.
     ///
     /// # Errors
@@ -659,11 +749,10 @@ impl Abort {
             Self::Crowded => out.push(CROWDED),
             Self::Starting => out.push(STARTING),
             Self::Unstarted(reason) => put_told(out, UNSTARTED, reason)?,
-            Self::Outdated(format) => {
-                out.push(OUTDATED);
-                out.extend_from_slice(&format.get().to_le_bytes());
-            }
+            Self::Outdated(format) => put_format(out, OUTDATED, *format),
             Self::Overcalled => out.push(OVERCALLED),
+            Self::Parting(format) => put_format(out, PARTING, *format),
+            Self::Overposted => out.push(OVERPOSTED),
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
                 why.encode(out);
@@ -749,6 +838,8 @@ impl Abort {
             UNSTARTED => Self::Unstarted(reader.bytes()?.to_vec()),
             OUTDATED => Self::Outdated(Format::new(reader.read()?)),
             OVERCALLED => Self::Overcalled,
+            PARTING => Self::Parting(Format::new(reader.read()?)),
+            OVERPOSTED => Self::Overposted,
             UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
@@ -835,6 +926,12 @@ fn put_told(out: &mut Vec<u8>, tag: u8, told: &[u8]) -> io::Result<()> {
 fn put_txn(out: &mut Vec<u8>, tag: u8, id: TxnId) {
     out.push(tag);
     id.encode(out);
+}
+
+/// Appends `tag | format u32` for what is about a format of an app's data.
+fn put_format(out: &mut Vec<u8>, tag: u8, format: Format) {
+    out.push(tag);
+    out.extend_from_slice(&format.get().to_le_bytes());
 }
 
 fn put_version(out: &mut Vec<u8>, tag: u8, version: Version) {
@@ -1163,6 +1260,8 @@ mod tests {
             proptest::collection::vec(any::<u8>(), 0..9).prop_map(Abort::Unstarted),
             any::<u32>().prop_map(|number| Abort::Outdated(Format::new(number))),
             Just(Abort::Overcalled),
+            any::<u32>().prop_map(|number| Abort::Parting(Format::new(number))),
+            Just(Abort::Overposted),
             Just(Abort::Unrecalled),
             Just(Abort::Delivered),
             Just(Abort::Barred(Barred::Unallowed)),

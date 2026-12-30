@@ -113,6 +113,19 @@ await graph.edges(bob, direction="in")  # [Edge(label="FOLLOWS", from_=alice, ..
 # Two hops from Alice.
 await graph.traverse([alice], [Step("FOLLOWS"), Step("FOLLOWS")])
 
+# Through whom Alice reaches Bob: a Path of nodes and edges, or None.
+await graph.shortest_path(alice, bob, "FOLLOWS")
+
+# One person signed up twice: Alice gets the edges of the other node, which goes.
+await graph.merge_nodes(alice, alice_again)
+
+# It fails if Bob, or someone whom Bob mentors, mentors Alice already.
+await graph.add_edge(alice, bob, "MENTORS", acyclic=True)
+
+# A part of the graph, with the same methods: those who are public, and whom they follow.
+open_part = graph.sub_graph(nodes={"Person": {"public": True}}, edges=["FOLLOWS"])
+await open_part.neighbors(alice)
+
 # Reads that agree with each other.
 now = graph.snapshot()
 await now.get_node(alice), await now.degree(alice)

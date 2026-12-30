@@ -260,7 +260,7 @@ fn an_index_of_words_is_told_from_the_others() {
     let [name_of, height] =
         [0, 1].map(|nth| declared.table(person).unwrap().columns()[nth].property());
     let called = Name::new("words").unwrap();
-    let by = By::from(name_of).keeping([height]).unwrap();
+    let by: By = By::from(name_of).keeping([height]).unwrap();
     let index = declared.index(&called, (person.carriers(), by), Finds::Words);
     let client = Client::of(index.unwrap().0);
     let text = "SELECT pg_get_indexdef(c.oid), a.amname, i.indisunique FROM pg_class c \
@@ -293,7 +293,7 @@ fn a_key_is_seen_to_by_the_index_that_holds_its_columns_to_one() {
     let [name, email] = columns.collect::<Vec<_>>().try_into().unwrap();
     // Neither of the first two holds the column of the key to one.
     let falling = Sorted {
-        property: email,
+        part: email,
         direction: Direction::Descending,
         nulls: Nulls::First,
     };
@@ -323,8 +323,8 @@ fn keys_and_indexes_of_several_columns_are_told_whole() {
     let (rows_of, table) = catalog.standing().next().unwrap();
     let columns = table.columns().iter().map(Column::property);
     let [says, nth, book] = columns.collect::<Vec<_>>().try_into().unwrap();
-    let sorted = |property, direction, nulls| Sorted {
-        property,
+    let sorted = |part, direction, nulls| Sorted {
+        part,
         direction,
         nulls,
     };
@@ -532,6 +532,41 @@ fn small_questions_have_their_answers() {
     }
     let ancestors = "SELECT * FROM pg_partition_ancestors('person'::regclass)";
     assert_eq!(client.ask(ancestors), Ok(Vec::new()));
+}
+
+#[test]
+fn a_view_and_a_computed_column_are_told_of() {
+    let item =
+        "CREATE TABLE item (id int PRIMARY KEY, twice int GENERATED ALWAYS AS (id * 2) STORED)";
+    let catalog = declared(&Catalog::default(), item);
+    let seen = "CREATE VIEW seen AS SELECT id, twice AS double FROM item";
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(seen)) else {
+        panic!("no view");
+    };
+    let definition = Definition::of(&defining, &catalog).unwrap();
+    let change = definition.pieces().next().unwrap().change(&catalog);
+    let TableChange::Show(name, view, instead) = change.unwrap() else {
+        panic!("no view");
+    };
+    let client = Client::of(catalog.show(&name, &view, instead).unwrap());
+    for (text, wanted) in [
+        (
+            "SELECT column_name, data_type FROM information_schema.columns \
+             WHERE table_name = 'seen' ORDER BY ordinal_position",
+            "id | integer; double | integer",
+        ),
+        (
+            "SELECT column_name, is_generated, generation_expression \
+             FROM information_schema.columns WHERE table_name = 'item' ORDER BY 1",
+            "id | NEVER | -; twice | ALWAYS | id * 2",
+        ),
+        (
+            "SELECT viewname FROM pg_views WHERE schemaname = 'public'",
+            "seen",
+        ),
+    ] {
+        assert_eq!(rows(&client, text).join("; "), wanted, "{text}");
+    }
 }
 
 #[test]

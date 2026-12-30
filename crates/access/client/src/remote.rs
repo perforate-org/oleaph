@@ -54,11 +54,12 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::{Left, Registry};
+use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prepare, Readiness, Shown, Span, Stage,
-    TxnId, Unsettled, Version, Window, WriteBatch,
+    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Readiness, Shown, Span,
+    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
 };
 
 mod answering;
@@ -72,13 +73,16 @@ mod places;
 mod procedure;
 mod search;
 
+#[cfg(feature = "bft")]
+pub(crate) use self::answering::query;
+#[cfg(not(feature = "bft"))]
 use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::answering::{answer, answer_indexed};
 pub(crate) use self::as_of::Reached;
-pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
+pub use self::as_of::{AsOf, Look, Sight, Walk, Walked};
 pub use self::chunk::sample::{Leaf, Proof};
 pub(crate) use self::chunk::share::Gathered;
 pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
@@ -143,6 +147,8 @@ pub(in crate::remote) const LOCKED: u8 = 40;
 const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
 const WORDS: u8 = 43;
+const ROLLOUT: u8 = 44;
+const WITHIN: u8 = 45;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -192,6 +198,7 @@ const PARTED: u8 = 46;
 const KEPT: u8 = 47;
 const TOO_LARGE: u8 = 48;
 const WORDED: u8 = 49;
+const ROLLED: u8 = 50;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -460,6 +467,10 @@ pub enum Call {
     /// Which versions of an app the shard keeps, and which of its data is in a
     /// format of before there: a [`Reply::Editions`].
     Editions(AppName),
+    /// How far the last version of an app is that some people got first: a
+    /// [`Reply::Rollout`]. A member of a Byzantine fault tolerant shard
+    /// answers, by its state; of another space, the meta shard keeps it.
+    Rollout(AppName),
     /// How ready the node is to run the app's body of a digest, which a
     /// controller asks each member of a Byzantine fault tolerant shard
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
@@ -470,6 +481,10 @@ pub enum Call {
     /// fault tolerant shard answers, by its state: the shard itself says when
     /// a part is missing.
     Parting(Parting),
+    /// A [`Call::Face`], a [`Call::Editions`] or a [`Call::Parting`] of the apps
+    /// of this area of the shard, not of the shard's own: those of one of the
+    /// spaces that share it.
+    Within(Prefix, Box<Self>),
     /// Runs a query that changes the shard's space, once, inside the
     /// node of the shard's leader, near what it reads: a [`Reply::Ran`].
     /// The query, as `oleaph-query` writes it, is run outside the shard's
@@ -641,6 +656,8 @@ pub enum Reply {
     Face(Digest, Faced),
     /// The answer to [`Call::Editions`].
     Editions(Box<Editions>, Left),
+    /// The answer to [`Call::Rollout`]: `None` when the app had none.
+    Rollout(Option<Box<Rollout>>),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -839,8 +856,10 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Editions(_)
+            | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -887,10 +906,7 @@ impl Call {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
             }
-            Self::LatestRange(window) => {
-                out.push(LATEST_RANGE);
-                window.encode(out)?;
-            }
+            Self::LatestRange(window) => put_window(out, window)?,
             Self::LatestRanking(ranking) => put_body(out, LATEST_RANKING, ranking)?,
             Self::LatestSlice(span, slicing) => {
                 put_span(out, LATEST_SLICE, span)?;
@@ -900,7 +916,7 @@ impl Call {
             Self::LatestGraph(read) => put_read(out, read),
             Self::AsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
-            Self::Fate(lock) => put_lock(out, lock)?,
+            Self::Fate(lock) => locked::put_lock(out, lock)?,
             Self::Locked(spans) => locked::put_spans(out, spans)?,
             Self::Search(search) => search.encode(out)?,
             Self::Words(wording) => put_body(out, WORDS, wording)?,
@@ -909,9 +925,11 @@ impl Call {
             Self::Query(query) => query.encode(out)?,
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Editions(app) => put_tagged(out, EDITIONS, app.as_str().as_bytes())?,
+            Self::Rollout(app) => put_tagged(out, ROLLOUT, app.as_str().as_bytes())?,
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
+            Self::Within(area, asked) => put_within(out, area, asked)?,
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
                 out.push(SHARED);
@@ -960,18 +978,7 @@ impl Call {
                 given_up,
                 batch,
                 wait,
-            } => {
-                put_fast(out, ACCEPT, *id, batch)?;
-                out.push(match wait {
-                    Wait::Appended => APPENDED_FIRST,
-                    Wait::Applied | _ => APPLIED_FIRST,
-                });
-                let seqs: Vec<u64> = given_up.clone().into_iter().collect();
-                put_count(out, seqs.len())?;
-                for seq in seqs {
-                    out.extend_from_slice(&seq.to_le_bytes());
-                }
-            }
+            } => put_accept(out, (*id, batch), given_up, *wait)?,
             Self::Witness { id, batch } => put_fast(out, WITNESS, *id, batch)?,
         }
         Ok(())
@@ -1015,8 +1022,10 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Editions(_)
+            | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -1035,6 +1044,16 @@ impl Call {
                 let call = Self::decode_plain(reader.read()?, reader)?;
                 if call.is_provable() {
                     Ok(Self::Certified(Box::new(call)))
+                } else {
+                    Err(DecodeError::Invalid)
+                }
+            }
+            // What is asked is of an area's apps.
+            WITHIN => {
+                let area = Prefix::new(reader.bytes()?);
+                let asked = Self::decode_plain(reader.read()?, reader)?;
+                if matches!(asked, Self::Face(_) | Self::Editions(_) | Self::Parting(_)) {
+                    Ok(Self::Within(area, Box::new(asked)))
                 } else {
                     Err(DecodeError::Invalid)
                 }
@@ -1071,10 +1090,8 @@ impl Call {
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
-            EDITIONS => procedure::utf8(reader)?
-                .parse()
-                .map(Self::Editions)
-                .map_err(|_| DecodeError::Invalid),
+            EDITIONS => procedure::spelled(reader).map(Self::Editions),
+            ROLLOUT => procedure::spelled(reader).map(Self::Rollout),
             FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
@@ -1179,6 +1196,7 @@ impl Reply {
             | Self::Procedures(_)
             | Self::Face(..)
             | Self::Editions(..)
+            | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parted(_)
             | Self::Ran(_)
@@ -1227,15 +1245,7 @@ impl Reply {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         match self {
-            Self::Map { registry, peers } => {
-                out.push(MAPPED);
-                registry.encode(&mut out)?;
-                put_count(&mut out, peers.len())?;
-                for (node, peer) in peers {
-                    out.extend_from_slice(&node.get().to_le_bytes());
-                    peer.encode(&mut out);
-                }
-            }
+            Self::Map { registry, peers } => put_map(&mut out, registry, peers)?,
             Self::Begun { shard, at } => {
                 out.push(BEGUN);
                 shard.encode(&mut out)?;
@@ -1267,7 +1277,7 @@ impl Reply {
             }
             Self::AsOf(found) => as_of::put_found(&mut out, found)?,
             Self::Moved(moved) => moved.encode(&mut out)?,
-            Self::Beside(found, locks) => put_beside(&mut out, found, locks)?,
+            Self::Beside(found, locks) => locked::put_beside(&mut out, &found.encode()?, locks)?,
             Self::Fate(fate) => put_fate(&mut out, *fate),
             Self::Locked(keys) => locked::put_locked(&mut out, keys)?,
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
@@ -1295,6 +1305,7 @@ impl Reply {
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Editions(editions, left) => query::put_editions(&mut out, editions, left)?,
+            Self::Rollout(rollout) => query::put_rollout(&mut out, rollout.as_deref()),
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
@@ -1360,7 +1371,10 @@ impl Reply {
             GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
             THEN => Self::AsOf(as_of::read_found(&mut reader)?),
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
-            BESIDE => read_beside(&mut reader)?,
+            BESIDE => {
+                let (found, locks) = locked::read_beside(&mut reader)?;
+                Self::Beside(Box::new(Self::decode(found)?), locks)
+            }
             FATED => Self::Fate(Fate::decode(&mut reader)?),
             LOCKS => Self::Locked(locked::read_locked(&mut reader)?),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
@@ -1393,6 +1407,7 @@ impl Reply {
                 Box::new(Editions::decode(&mut reader)?),
                 Left::decode(&mut reader)?,
             ),
+            ROLLED => Self::Rollout(query::read_rollout(&mut reader)?),
             FACED => {
                 let (digest, face) = query::read_face(&mut reader)?;
                 Self::Face(digest, face)
@@ -1426,12 +1441,6 @@ impl Reply {
         reader.finish()?;
         Ok(reply)
     }
-}
-
-/// Appends [`Call::Fate`] of `lock`.
-fn put_lock(out: &mut Vec<u8>, lock: &Lock) -> io::Result<()> {
-    out.push(FATE);
-    lock.encode(out)
 }
 
 /// Writes `shares`, of which there are no more than a node has of a chunk.
@@ -1473,27 +1482,6 @@ fn put_fate(out: &mut Vec<u8>, fate: Fate) {
 fn put_worded(out: &mut Vec<u8>, fits: Option<&[Fit]>) -> io::Result<()> {
     out.push(WORDED);
     places::put_fits(out, fits)
-}
-
-/// Appends [`Reply::Beside`] with `found` and `locks`.
-fn put_beside(out: &mut Vec<u8>, found: &Reply, locks: &[Lock]) -> io::Result<()> {
-    put_tagged(out, BESIDE, &found.encode()?)?;
-    put_count(out, locks.len())?;
-    locks.iter().try_for_each(|lock| lock.encode(out))
-}
-
-/// Reads what [`put_beside`] wrote past its tag. What was found is never
-/// another such reply, so that no bytes nest without end.
-fn read_beside(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
-    let found = reader.bytes()?;
-    if found.first() == Some(&BESIDE) {
-        return Err(DecodeError::Invalid);
-    }
-    let found = Reply::decode(found)?;
-    let locks = (0..reader.read::<u32>()?)
-        .map(|_| Lock::decode(reader))
-        .collect::<Result<_, _>>()?;
-    Ok(Reply::Beside(Box::new(found), locks))
 }
 
 /// The call tagged `tag` that names `span` at the version `at`.
@@ -1656,6 +1644,27 @@ impl Status {
     }
 }
 
+/// Writes a [`Call::Accept`]: the write, how long the leader waits, then the
+/// writes given up on as `count u32 (seq u64)*`.
+fn put_accept(
+    out: &mut Vec<u8>,
+    (id, batch): (FastId, &WriteBatch),
+    given_up: &GivenUp,
+    wait: Wait,
+) -> io::Result<()> {
+    put_fast(out, ACCEPT, id, batch)?;
+    out.push(match wait {
+        Wait::Appended => APPENDED_FIRST,
+        Wait::Applied | _ => APPLIED_FIRST,
+    });
+    let seqs: Vec<u64> = given_up.clone().into_iter().collect();
+    put_count(out, seqs.len())?;
+    for seq in seqs {
+        out.extend_from_slice(&seq.to_le_bytes());
+    }
+    Ok(())
+}
+
 /// Writes `tag`, then the write `id` on the fast path: its gateway and
 /// number, `u64` each, then `batch` as a command.
 fn put_fast(out: &mut Vec<u8>, tag: u8, id: FastId, batch: &WriteBatch) -> io::Result<()> {
@@ -1768,6 +1777,22 @@ fn read_digests(reader: &mut Reader<'_>) -> Result<Vec<ParcelDigest>, DecodeErro
     Ok(digests)
 }
 
+/// Writes a [`Reply::Map`]: the registry, then `count u32 (node u64 peer)*`.
+fn put_map(
+    out: &mut Vec<u8>,
+    registry: &Registry,
+    peers: &BTreeMap<NodeId, Peer>,
+) -> io::Result<()> {
+    out.push(MAPPED);
+    registry.encode(out)?;
+    put_count(out, peers.len())?;
+    for (node, peer) in peers {
+        out.extend_from_slice(&node.get().to_le_bytes());
+        peer.encode(out);
+    }
+    Ok(())
+}
+
 /// Reads `count u32 (node u64 peer)*`, each node once.
 fn read_peers(reader: &mut Reader<'_>) -> Result<BTreeMap<NodeId, Peer>, DecodeError> {
     let mut peers = BTreeMap::new();
@@ -1863,6 +1888,18 @@ fn put_read(out: &mut Vec<u8>, read: &GraphRead) {
 fn put_body(out: &mut Vec<u8>, tag: u8, body: &impl Body) -> io::Result<()> {
     out.push(tag);
     body.encode(out)
+}
+
+/// Appends `window`, of the newest values, tagged.
+fn put_window(out: &mut Vec<u8>, window: &Window) -> io::Result<()> {
+    out.push(LATEST_RANGE);
+    window.encode(out)
+}
+
+/// Appends `asked`, of the apps of `area`, tagged.
+fn put_within(out: &mut Vec<u8>, area: &Prefix, asked: &Call) -> io::Result<()> {
+    put_tagged(out, WITHIN, &area.key(&[]))?;
+    asked.encode(out)
 }
 
 /// Appends `span`, tagged.

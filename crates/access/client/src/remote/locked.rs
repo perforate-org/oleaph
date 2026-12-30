@@ -13,7 +13,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 use oleaph_storage::{Lock, Span};
 
-use super::{LOCKED, LOCKS, Reply, failed, put_count};
+use super::{BESIDE, FATE, LOCKED, LOCKS, Reply, failed, put_count, put_tagged};
 
 /// The most keys one answer names: of a hint, the rest does no harm to miss.
 const MOST_KEYS: usize = 1 << 10;
@@ -47,6 +47,33 @@ pub(super) fn read_locked(reader: &mut Reader<'_>) -> Result<Vec<(Vec<u8>, Lock)
     (0..reader.read::<u32>()?)
         .map(|_| Ok((reader.bytes()?.to_vec(), Lock::decode(reader)?)))
         .collect()
+}
+
+/// Appends [`Call::Fate`](super::Call::Fate) of `lock`.
+pub(super) fn put_lock(out: &mut Vec<u8>, lock: &Lock) -> io::Result<()> {
+    out.push(FATE);
+    lock.encode(out)
+}
+
+/// Appends the reply that `found`, a reply as it encodes, came with `locks`,
+/// tagged.
+pub(super) fn put_beside(out: &mut Vec<u8>, found: &[u8], locks: &[Lock]) -> io::Result<()> {
+    put_tagged(out, BESIDE, found)?;
+    put_count(out, locks.len())?;
+    locks.iter().try_for_each(|lock| lock.encode(out))
+}
+
+/// Reads what [`put_beside`] wrote past its tag. What was found is never
+/// another such reply, so that no bytes nest without end.
+pub(super) fn read_beside<'r>(
+    reader: &mut Reader<'r>,
+) -> Result<(&'r [u8], Vec<Lock>), DecodeError> {
+    let found = reader.bytes()?;
+    if found.first() == Some(&BESIDE) {
+        return Err(DecodeError::Invalid);
+    }
+    let locks = (0..reader.read::<u32>()?).map(|_| Lock::decode(reader));
+    Ok((found, locks.collect::<Result<_, _>>()?))
 }
 
 /// The answer of `replica` about the keys in `spans`.

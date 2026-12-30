@@ -8,5 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONDONTWRITEBYTECODE=1
+# What Duvet took from the pages of another branch.
+rm -rf .duvet/requirements/docs
 python3 .duvet/test_promises.py --quiet
 python3 .duvet/promises.py "$@"

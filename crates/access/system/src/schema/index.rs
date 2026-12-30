@@ -5,6 +5,7 @@ use oleaph_gql::{Direction, Finds, Index as Made, Nulls, Phase, Sharing, Value};
 use super::Method;
 use super::class;
 use super::column::Column;
+use super::constraint::{bare, within};
 use crate::cell::Cell as _;
 use crate::object::Oid;
 use crate::said::{Naming, quoted};
@@ -17,12 +18,64 @@ pub(crate) struct Index {
     columns: Vec<Along>,
     /// What it keeps besides.
     beside: Vec<Column>,
+    /// The condition of what it has, in SQL, if it does not have all.
+    only: Option<String>,
     role: Role,
     made: Made,
 }
 
-/// A column that an index goes by, and how.
-pub(crate) type Along = (Column, Direction, Nulls);
+/// What an index goes by, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Along {
+    /// A column of the table, or one of no number that is computed.
+    column: Column,
+    /// It in SQL.
+    says: String,
+    direction: Direction,
+    nulls: Nulls,
+}
+
+impl Along {
+    /// It by `column` of the table.
+    pub(crate) fn kept(column: Column, (direction, nulls): (Direction, Nulls)) -> Self {
+        Self {
+            says: quoted(column.name()),
+            column,
+            direction,
+            nulls,
+        }
+    }
+
+    /// It by what `says` comes to, as `column` would have it.
+    pub(crate) const fn computed(
+        column: Column,
+        says: String,
+        (direction, nulls): (Direction, Nulls),
+    ) -> Self {
+        Self {
+            column,
+            says,
+            direction,
+            nulls,
+        }
+    }
+
+    /// The column of the index that has it, the `nth`.
+    pub(crate) fn elsewhere(&self, nth: i16) -> Column {
+        self.column.elsewhere(nth, self.column.name().to_owned())
+    }
+
+    /// How a statement says it: what goes without saying it leaves out.
+    fn said(&self) -> String {
+        let goes = match (self.direction, self.nulls) {
+            (Direction::Ascending, Nulls::Last) => "",
+            (Direction::Ascending, Nulls::First) => " NULLS FIRST",
+            (Direction::Descending, Nulls::First) => " DESC",
+            (Direction::Descending, Nulls::Last) => " DESC NULLS LAST",
+        };
+        format!("{}{goes}", self.says)
+    }
+}
 
 /// What an index does for its table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +87,11 @@ pub(crate) enum Role {
 }
 
 impl Index {
-    /// One of `columns` of the table that is `of`, with those `beside`.
+    /// One by `columns` of the table that is `of`, with those `beside`, of the rows
+    /// for which `only` is true.
     pub(crate) fn new(
         of: (Oid, String),
-        (columns, beside): (Vec<Along>, Vec<Column>),
+        (columns, beside, only): (Vec<Along>, Vec<Column>, Option<String>),
         role: Role,
         made: Made,
     ) -> Self {
@@ -45,6 +99,7 @@ impl Index {
             of,
             columns,
             beside,
+            only,
             role,
             made,
         }
@@ -65,12 +120,14 @@ impl Index {
 
     /// The `nth` of the columns that it is of, as a statement has it.
     pub(crate) fn column(&self, nth: usize) -> Option<String> {
-        self.each().nth(nth).map(|column| quoted(column.name()))
+        let along = self.columns.iter().map(|along| along.says.clone());
+        let beside = self.beside.iter().map(|one| quoted(one.name()));
+        along.chain(beside).nth(nth)
     }
 
     /// The columns that it goes by, and those besides.
     fn each(&self) -> impl Iterator<Item = &Column> {
-        let along = self.columns.iter().map(|(column, ..)| column);
+        let along = self.columns.iter().map(|along| &along.column);
         along.chain(&self.beside)
     }
 
@@ -81,15 +138,20 @@ impl Index {
             Sharing::Many => "",
         };
         let home = naming.home();
-        let columns: Vec<_> = self.columns.iter().map(said).collect();
+        let columns: Vec<_> = self.columns.iter().map(Along::said).collect();
         let beside: Vec<_> = self.beside.iter().map(|one| quoted(one.name())).collect();
         let beside = if beside.is_empty() {
             String::new()
         } else {
             format!(" INCLUDE ({})", beside.join(", "))
         };
+        let only = match (&self.only, naming) {
+            (None, _) => String::new(),
+            (Some(only), Naming::Whole) => format!(" WHERE {}", within(only)),
+            (Some(only), Naming::Short) => format!(" WHERE {}", bare(only.trim())),
+        };
         format!(
-            "CREATE {unique}INDEX {} ON {home}{} USING {} ({}){beside}",
+            "CREATE {unique}INDEX {} ON {home}{} USING {} ({}){beside}{only}",
             quoted(name),
             quoted(&self.of.1),
             self.method().name(),
@@ -98,10 +160,16 @@ impl Index {
     }
 
     /// Its row of `pg_index`, where it is known by `id`.
-    pub(crate) fn row(&self, id: Oid) -> [(&'static str, Value); 19] {
+    pub(crate) fn row(&self, id: Oid) -> [(&'static str, Value); 21] {
         let count = |all: usize| i16::try_from(all).unwrap_or(i16::MAX).cell();
         let numbers = self.each().map(|column| column.number().cell());
         let each = |of: fn(&Along) -> Value| Value::List(self.columns.iter().map(of).collect());
+        let computed = self
+            .columns
+            .iter()
+            .filter(|along| along.column.number() == 0);
+        let computed: Vec<_> = computed.map(|along| along.says.as_str()).collect();
+        let computed = (!computed.is_empty()).then(|| computed.join(", "));
         [
             ("indexrelid", id.cell()),
             ("indrelid", self.of.0.cell()),
@@ -119,32 +187,22 @@ impl Index {
             ("indislive", true.cell()),
             ("indisreplident", false.cell()),
             ("indkey", Value::List(numbers.collect())),
-            ("indcollation", each(|(column, ..)| column.collation().1)),
+            ("indcollation", each(|along| along.column.collation().1)),
             (
                 "indclass",
-                each(|(column, ..)| class::of(column.kind()).cell()),
+                each(|along| class::of(along.column.kind()).cell()),
             ),
             (
                 "indoption",
-                each(|(_, direction, nulls)| option(*direction, *nulls).cell()),
+                each(|along| option(along.direction, along.nulls).cell()),
             ),
+            ("indexprs", computed.cell()),
+            ("indpred", self.only.as_deref().map(within).cell()),
         ]
     }
 }
 
-/// How a statement says a column that an index goes by: what goes without
-/// saying it leaves out.
-fn said((column, direction, nulls): &Along) -> String {
-    let goes = match (direction, nulls) {
-        (Direction::Ascending, Nulls::Last) => "",
-        (Direction::Ascending, Nulls::First) => " NULLS FIRST",
-        (Direction::Descending, Nulls::First) => " DESC",
-        (Direction::Descending, Nulls::Last) => " DESC NULLS LAST",
-    };
-    format!("{}{goes}", quoted(column.name()))
-}
-
-/// The same, as a number of `pg_index.indoption`.
+/// Which way round an index goes, as a number of `pg_index.indoption`.
 const fn option(direction: Direction, nulls: Nulls) -> i16 {
     match (direction, nulls) {
         (Direction::Ascending, Nulls::Last) => 0,

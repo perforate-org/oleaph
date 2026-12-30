@@ -3,14 +3,17 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use lenticel_core::{
-    Arrival, EffectRecord, EffectSlot, Generation, Identity, InputPos, KnownEvent, OpenTurn,
-    PlotError, PlotSnapshot, PlotState, ReceivedEvent, SessionBootstrap, UpstreamCursor,
+    Arrival, EffectRecord, EffectSlot, Generation, Identity, InputPos, JobId, KnownEvent, OpenTurn,
+    PlotError, PlotSnapshot, PlotState, ReceivedEvent, SessionBootstrap, TurnOrigin,
+    UpstreamCursor,
 };
-use oleaph_storage::{Deadline, Ends, KeyValue, Lives, Op, When};
+use oleaph_storage::{Deadline, KeyValue, Op};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
+use crate::claim::Stand;
+use crate::mail::ended;
 use crate::names::{Names, Part, Single};
+use crate::value::{Damaged, decoded, encoded, number, put};
 
 /// What a turn that runs again must find as its first run did, though time
 /// went on.
@@ -32,7 +35,7 @@ impl FirstRun {
 
 /// The state since the last claim, equal to what the shard holds, and the
 /// keys that hold it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Owned {
     state: PlotState,
     names: Names,
@@ -42,6 +45,9 @@ pub(crate) struct Owned {
     first: Option<FirstRun>,
     /// Places of the events that wait, oldest first.
     places: VecDeque<u64>,
+    /// Where the job of the next turn waits, and the key whose shard is told
+    /// of its end.
+    stand: Option<(Stand, Vec<u8>)>,
 }
 
 impl Owned {
@@ -55,7 +61,7 @@ impl Owned {
         for (key, value) in entries {
             match names.part(&key) {
                 Some(part) => found.take(part, key, &value)?,
-                None => return Err(damaged("a key of an unknown kind")),
+                None => return Err(Damaged::new("a key of an unknown kind").into()),
             }
         }
         if found.generation != Some(generation) {
@@ -79,6 +85,7 @@ impl Owned {
                 seen: found.seen,
             }),
             places,
+            stand: None,
         };
         Ok((owned, snapshot))
     }
@@ -108,6 +115,43 @@ impl Owned {
         ops.extend(keys.map(|key| Op::Take { key }));
         self.first = None;
         Ok(ops)
+    }
+
+    /// Notes the job that is handed out, if any, with the key whose shard is
+    /// told of its end.
+    pub(crate) fn offer(
+        &mut self,
+        generation: Generation,
+        job: Option<(Stand, Vec<u8>)>,
+    ) -> Result<Vec<Op>, PlotError> {
+        let id = job.as_ref().map(|(stand, _)| stand.id().clone());
+        let discarded = self.state.offer_job(generation, id.as_ref())?;
+        self.stand = job;
+        discarded.map_or_else(|| Ok(Vec::new()), |_turn| self.ended())
+    }
+
+    /// Where the job `id` waits, if that is known, or else as `find` says.
+    pub(crate) fn stand(
+        &mut self,
+        id: &JobId,
+        find: impl FnOnce() -> Result<Option<(Stand, Vec<u8>)>, PlotError>,
+    ) -> Result<Option<Stand>, PlotError> {
+        if self
+            .stand
+            .as_ref()
+            .is_none_or(|(stand, _)| stand.id() != id)
+        {
+            self.stand = find()?;
+        }
+        Ok(self.stand.as_ref().map(|(stand, _)| stand.clone()))
+    }
+
+    /// Replaces the job that a turn did, if it did one, by how it ended.
+    pub(crate) fn done(&self, origin: TurnOrigin<'_>) -> Result<Vec<Op>, PlotError> {
+        let (TurnOrigin::Job(id, end), Some((stand, home))) = (origin, &self.stand) else {
+            return Ok(Vec::new());
+        };
+        Ok(ended(&self.names, (id, stand.place()), end, home.clone())?)
     }
 
     /// The first run of the open turn, which is the one that starts `now` if
@@ -216,7 +260,7 @@ impl Found {
     fn take(&mut self, part: Part, key: Vec<u8>, value: &[u8]) -> Result<(), PlotError> {
         match part {
             // The claim checked the format, and the lease is no part of the state.
-            Part::Single(Single::Format | Single::Lease | Single::Birth) => {}
+            Part::Single(Single::Format | Single::Lease | Single::Birth | Single::Secret) => {}
             Part::Single(Single::Generation) => {
                 self.generation = Generation::from_raw(number(value)?);
             }
@@ -249,39 +293,4 @@ impl Found {
         }
         Ok(())
     }
-}
-
-/// Sets `key` to `value` for good.
-const fn put(key: Vec<u8>, value: Vec<u8>) -> Op {
-    Op::Put {
-        key,
-        value,
-        when: When::Always,
-        lives: Lives::Ending(Ends::Never),
-    }
-}
-
-fn encoded(value: &impl Serialize) -> Result<Vec<u8>, PlotError> {
-    postcard::to_stdvec(value).map_err(|error| PlotError::Backend(error.to_string()))
-}
-
-fn decoded<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, PlotError> {
-    postcard::from_bytes(bytes).map_err(|error| damaged(&error.to_string()))
-}
-
-/// The number that `digits` spell, as the Plot keeps those that a script adds to
-/// or that others read.
-///
-/// # Errors
-///
-/// When they spell none.
-pub(crate) fn number(digits: &[u8]) -> Result<u64, PlotError> {
-    std::str::from_utf8(digits)
-        .ok()
-        .and_then(|digits| digits.parse().ok())
-        .ok_or_else(|| damaged("a number that is none"))
-}
-
-fn damaged(what: &str) -> PlotError {
-    PlotError::Backend(format!("the Plot cannot be read: {what}"))
 }

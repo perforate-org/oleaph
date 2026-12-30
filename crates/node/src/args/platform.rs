@@ -5,6 +5,18 @@ use std::path::{Path, PathBuf};
 
 use crate::args::{Taken, UsageError, read};
 
+/// What the program of a daemon handles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Work {
+    /// The events of a service.
+    Events(Platform),
+    /// The requests of the apps of its space.
+    Requests,
+    /// Both, one after the other.
+    Both(Platform),
+}
+
 /// Who the program talks to, and as whom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -115,9 +127,18 @@ impl Twitch {
     }
 }
 
-/// The options that say the platform, as far as they were read.
+/// Whether the apps of its space may ask something of the program.
+#[derive(Debug, Default)]
+enum Serving {
+    #[default]
+    Nobody,
+    Apps,
+}
+
+/// The options that say what the program handles, as far as they were read.
 #[derive(Debug, Default)]
 pub(super) struct Given {
+    serving: Serving,
     discord_token: Option<PathBuf>,
     discord: Option<(String, String)>,
     slack_tokens: Option<PathBuf>,
@@ -128,6 +149,7 @@ pub(super) struct Given {
     twitch: Option<String>,
 }
 
+const SERVE: &str = "--serve";
 const DISCORD_TOKEN: &str = "--discord-token";
 const DISCORD: &str = "--discord";
 const SLACK_TOKENS: &str = "--slack-tokens";
@@ -146,6 +168,7 @@ impl Given {
     ) -> Result<Taken, UsageError> {
         let mut value = |option| args.next().ok_or(UsageError::Missing(option));
         match arg {
+            SERVE => self.serving = Serving::Apps,
             DISCORD_TOKEN => self.discord_token = Some(value(DISCORD_TOKEN)?.into()),
             DISCORD => {
                 let urls = |text: &str| {
@@ -167,8 +190,21 @@ impl Given {
         Ok(Taken::Taken)
     }
 
-    /// The one platform that the options name.
-    pub(super) fn platform(self) -> Result<Platform, UsageError> {
+    /// What the options say that the program handles.
+    pub(super) fn work(mut self) -> Result<Work, UsageError> {
+        let serving = std::mem::take(&mut self.serving);
+        match (self.platform()?, serving) {
+            (Some(platform), Serving::Nobody) => Ok(Work::Events(platform)),
+            (Some(platform), Serving::Apps) => Ok(Work::Both(platform)),
+            (None, Serving::Apps) => Ok(Work::Requests),
+            (None, Serving::Nobody) => Err(UsageError::Missing(
+                "--discord-token, --slack-tokens, --telegram-token, --twitch-credentials or --serve",
+            )),
+        }
+    }
+
+    /// The one platform that the options name, if they name any.
+    fn platform(self) -> Result<Option<Platform>, UsageError> {
         let discord = with(
             (DISCORD_TOKEN, self.discord_token),
             (DISCORD, self.discord),
@@ -190,12 +226,9 @@ impl Given {
             |credentials, at| Platform::Twitch(Twitch { credentials, at }),
         )?;
         let mut named = [discord, slack, telegram, twitch].into_iter().flatten();
-        let first = named.next().ok_or(UsageError::Missing(
-            "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
-        ))?;
-        match named.next() {
-            Some(second) => Err(UsageError::Both(first.option(), second.option())),
-            None => Ok(first),
+        match (named.next(), named.next()) {
+            (Some(first), Some(second)) => Err(UsageError::Both(first.option(), second.option())),
+            (first, _) => Ok(first),
         }
     }
 }
