@@ -432,8 +432,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         quality: Quality,
     ) -> Result<Answered, Error> {
         if self.shards.assurance(space) == Some(Assurance::Cft) {
-            let first = self.locate(space, &[])?;
-            let reply = self.call(first, Call::Route(question.to_owned())).await?;
+            let route = Call::Route(question.to_owned());
+            let reply = self.call_holder(space, &[], &route).await?;
             let Reply::Routed(routed) = reply else {
                 return Err(Error::of(reply));
             };
@@ -464,8 +464,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         if self.shards.assurance(space) != Some(Assurance::Cft) {
             return Ok(Vec::new());
         }
-        let first = self.locate(space, &[])?;
-        let reply = self.call(first, Call::Procedures).await?;
+        let reply = self.call_holder(space, &[], &Call::Procedures).await?;
         let Reply::Procedures(procedures) = reply else {
             return Err(Error::of(reply));
         };
@@ -639,22 +638,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 "one member cannot vouch for a slice".to_owned(),
             ));
         }
-        let mut pauses = pauses();
-        loop {
-            let shard = self.locate(space, span.start())?;
-            let reply = self
-                .call(shard, Call::LatestSlice(span.clone(), slicing.clone()))
-                .await?;
-            let error = if let Reply::Slice(slice) = reply {
-                return Ok(slice);
-            } else {
-                misrouted(Error::of(reply))?
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.shards.pause(pause).await;
-        }
+        let call = Call::LatestSlice(span.clone(), slicing.clone());
+        let reply = self.call_holder(space, span.start(), &call).await?;
+        let Reply::Slice(slice) = reply else {
+            return Err(Error::of(reply));
+        };
+        Ok(slice)
     }
 
     /// What `ranking` finds in its sorted set of `space`, as of one
@@ -767,20 +756,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ) -> Result<Result<A::Found, Refusal>, Error> {
         let read = ask.read();
         let start = partition_start(read.vgp())?;
-        let mut pauses = pauses();
-        loop {
-            let shard = self.locate(space, &start)?;
-            let reply = self.call(shard, Call::LatestGraph(read)).await?;
-            let error = if let Reply::Graph(finding) = reply {
-                return answer_to::<A>(finding);
-            } else {
-                misrouted(Error::of(reply))?
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.shards.pause(pause).await;
-        }
+        let call = Call::LatestGraph(read);
+        let reply = self.call_holder(space, &start, &call).await?;
+        let Reply::Graph(finding) = reply else {
+            return Err(Error::of(reply));
+        };
+        answer_to::<A>(finding)
     }
 
     /// What `indexing` finds on the Byzantine fault tolerant `shard`: the
@@ -1399,8 +1380,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Error::Refused`] with [`Abort::Uninstalled`] when they keep none,
     /// and as [`Direct::get`].
     pub async fn face(self, space: SpaceId, shown: &Shown) -> Result<(Digest, Faced), Error> {
-        let shard = self.locate(space, &[])?;
-        let reply = self.call(shard, Call::Face(shown.clone())).await?;
+        let face = Call::Face(shown.clone());
+        let reply = self.call_holder(space, &[], &face).await?;
         if let Reply::Face(digest, faced) = reply {
             Ok((digest, faced))
         } else {
@@ -1734,6 +1715,24 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// transaction across shards that committed before.
     async fn call(self, shard: ShardId, call: Call) -> Result<Reply, Error> {
         glance(self.shards, shard, call).await
+    }
+
+    /// `call` on the shard that holds `key` of `space`. One that does not hold
+    /// it any more says who does, and the client learned the shards afresh as
+    /// it heard so: the call is made again, while a pause is left.
+    async fn call_holder(self, space: SpaceId, key: &[u8], call: &Call) -> Result<Reply, Error> {
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(space, key)?;
+            let reply = self.call(shard, call.clone()).await?;
+            if !matches!(reply, Reply::Misrouted(_)) {
+                return Ok(reply);
+            }
+            let Some(pause) = pauses.next() else {
+                return Ok(reply);
+            };
+            self.shards.pause(pause).await;
+        }
     }
 
     /// The shard that holds `key` of `space`.
