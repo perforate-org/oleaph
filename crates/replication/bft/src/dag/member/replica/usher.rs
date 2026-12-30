@@ -63,7 +63,8 @@ impl Usher {
             | Order::Endorse(..)
             | Order::Reshape(..)
             | Order::Next(_)
-            | Order::Answer(..) => {
+            | Order::Answer(..)
+            | Order::Seen(..) => {
                 return Lane::Committee;
             }
             Order::Tick => return Lane::Node,
@@ -74,6 +75,7 @@ impl Usher {
             | Order::Amend(_)
             | Order::List(_)
             | Order::Succeed(_)
+            | Order::Deliver(_)
             | Order::Carry(_) => {}
         }
         let Self::Shared(known) = self else {
