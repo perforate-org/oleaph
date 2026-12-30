@@ -685,7 +685,7 @@ fn a_tree_keeps_as_many_pages_in_memory_as_it_may() {
     for n in 0..1000 {
         let _new = tree.insert(&spread_key(n), &spread_value(n)).unwrap();
     }
-    let mut tree = reopen(tree, dir.path());
+    tree = reopen(tree, dir.path());
     let page = u64::try_from(PAGE).unwrap();
     let read = |tree: &Tree| {
         for n in 0..1000 {
