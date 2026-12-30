@@ -114,6 +114,14 @@ target = "docs/cluster.md#transactions-across-spaces"
 quote = "Such a transaction is decided on the `cft` side, so it is only as safe as that side"
 
 [[spec]]
+target = "docs/cluster.md#memory"
+quote = "Past the limit, the shard that takes the most memory keeps on disk alone the keys that were not used lately."
+
+[[spec]]
+target = "docs/cluster.md#memory"
+quote = "or all together once there is room for all."
+
+[[spec]]
 target = "docs/cluster.md#clients"
 quote = "A trusted client can read everything the node holds, but cannot take part in consensus."
 

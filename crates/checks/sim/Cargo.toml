@@ -14,6 +14,7 @@ publish = false
 [features]
 
 [dependencies]
+oleaph-allowance.workspace = true
 oleaph-bft.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true

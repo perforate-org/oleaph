@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use futures_channel::oneshot;
 use futures_util::FutureExt as _;
 use futures_util::task::noop_waker_ref;
+use oleaph_allowance::Allowance;
 use oleaph_codec::Reader;
 use oleaph_consensus::{
     Duty, Error, NodeId, Peer, Replicated as _, Result, Route, Transaction as _,
@@ -1920,6 +1921,24 @@ mod rollouts;
 mod sharing;
 mod split;
 mod stolen;
+
+#[test]
+fn a_shard_that_rests_lets_keys_go_from_its_nodes_memory() {
+    let within = |ledger: Ledger| ledger.within(Allowance::new(0).share());
+    let cluster = Cluster::shaped((within, PLAIN.1));
+    cluster.run(1, put(1, "a", b"1"));
+    let replica = cluster.replica(1);
+    let is_filed = || replica.holding.ledger().kv().fields().is_some();
+    let height = replica.height();
+    assert!(!is_filed(), "its files are being written");
+    for _ in 0..2 {
+        replica.beat();
+        replica.holding.runner().depot().wait();
+    }
+    replica.beat();
+    assert!(is_filed());
+    assert_eq!(replica.height(), height, "it still rests");
+}
 
 //= docs/bft.md#read-and-write
 //# It then hands the writes it is given to the others, and the page says `1`
