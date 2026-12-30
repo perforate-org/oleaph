@@ -195,7 +195,8 @@ impl Remarks {
     }
 
     /// `statement` was answered with so many `rows`, after such an `effort`, at
-    /// a `cost`: it is [noted](Self::notes) if it was slow.
+    /// a `cost`: it is [noted](Self::notes) if it was slow, once, however often
+    /// it was asked for.
     pub(crate) fn answered(
         &self,
         statement: &Arc<Statement>,
@@ -378,7 +379,7 @@ mod tests {
         }
         remarks.answered(
             &statement(Language::Sql, "SELECT 5"),
-            (millis(900), 1).into(),
+            (millis(900), 3).into(),
             (1, None),
         );
         let mut all = noted(&logs);

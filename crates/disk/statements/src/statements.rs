@@ -282,8 +282,7 @@ impl Statements {
     /// their values now.
     #[must_use]
     pub fn reveals(&self, space: u64) -> bool {
-        let until = self.revealed.until(space);
-        until.is_some_and(|until| until > self.opened.elapsed())
+        self.revealed.has(space, self.opened.elapsed())
     }
 
     /// The space with the id `space` was asked the statement `text` in
@@ -717,6 +716,18 @@ mod tests {
         let expected = expected.map(|(asked, said)| (asked.to_owned(), said.to_owned()));
         assert_eq!(noted(1), expected.into());
         assert!(noted(2).values().all(String::is_empty), "{:?}", noted(2));
+    }
+
+    #[test]
+    fn a_client_that_is_not_let_in_is_among_what_the_space_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
+        let logs = Arc::new(logs);
+        let statements = Statements::open(dir.path(), &logs).unwrap();
+        statements.turned_away(1, [192, 0, 2, 1].into(), "why");
+        let found = logs.find(&Owner::database(1), &Query::last(2)).unwrap();
+        let asked = found.entries().iter().map(|entry| entry.work().asked());
+        assert_eq!(asked.collect::<Vec<_>>(), ["192.0.2.1"]);
     }
 
     #[test]
