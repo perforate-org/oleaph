@@ -1678,6 +1678,13 @@ fn a_host_tells_the_time_of_its_nodes_clock() {
 }
 
 #[test]
+fn a_replica_says_that_it_sits_in_its_epoch() {
+    let cluster = Cluster::new();
+    let presence = cluster.replica(2).presence();
+    assert!(presence.is_some(), "it is of the committee");
+}
+
+#[test]
 fn a_host_has_a_thread_wait_where_it_is() {
     let mut waits = 0;
     Idle::stall(&mut || waits += 1);
