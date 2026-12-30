@@ -310,14 +310,18 @@ pub(super) fn asks(text: &Text, parsed: &Parsed, catalog: &Catalog) -> Asks {
 
 #[cfg(test)]
 mod tests {
-    use leaph_gql::ast::Enumeration;
+    use std::collections::BTreeMap;
+
+    use leaph_gql::ast::{Enumeration, ValueType};
     use leaph_sql::{Naming, Place, Placed, View, Views as _};
 
-    use super::{Named, opened, qualified, read};
+    use super::{Named, Unknown, opened, qualified, read};
     use crate::Text;
     use crate::catalog::Catalog;
     use crate::catalog::name::{Name, Path};
-    use crate::catalog::table::alteration::tests::done;
+    use crate::catalog::numbers::Named as Numbered;
+    use crate::catalog::table::alteration::tests::{counting, done, indexed};
+    use crate::catalog::table::view::{Instead, Virtual};
 
     #[test]
     fn a_query_says_the_schema_of_what_it_names() {
@@ -454,5 +458,61 @@ mod tests {
         assert_eq!(new(Some("shop")), Place::Nowhere);
         // Nobody has made that schema.
         assert_eq!(new(None), Place::Nowhere);
+    }
+
+    #[test]
+    fn whatever_a_statement_may_name_is_found_along_the_path() {
+        let shop = Name::new("shop").unwrap();
+        let bare = Catalog::default().house(&shop).unwrap();
+        let [label, of_edges, mood, view] =
+            ["pet", "likes", "mood", "old"].map(|name| Name::new(name).unwrap());
+        let (table, rows) = done(&bare, "CREATE TABLE person (id INT PRIMARY KEY, age INT)");
+        let one = Virtual::new("SELECT 1 AS one", vec![label.clone()], BTreeMap::new());
+        for (catalog, own) in [
+            (bare.learn([&Numbered::NodeLabel(label)]).unwrap(), "pet"),
+            (
+                bare.learn([&Numbered::EdgeLabel(of_edges)]).unwrap(),
+                "likes",
+            ),
+            (bare.enumerate(&mood, &["ok".to_owned()]).unwrap(), "mood"),
+            (bare.show(&view, &one, Instead::Stays).unwrap(), "old"),
+            (counting(&bare, "CREATE SEQUENCE s"), "s"),
+            (indexed(&table, "by_age", rows, "age").0, "by_age"),
+        ] {
+            let text = &Text::sql("").within(Path::of("shop, public"));
+            let views = Named {
+                catalog: &catalog,
+                text,
+            };
+            for (name, wanted) in [
+                (own.to_owned(), Placed::own(own)),
+                (
+                    format!("{own}s"),
+                    Placed::within("shop", &format!("{own}s")),
+                ),
+            ] {
+                let place = views.placed(None, &name, Naming::There);
+                assert_eq!(place, Place::Host(wanted), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_said_to_be_public_is_as_what_says_no_schema() {
+        let text = Text::sql("");
+        let placed = |schema| Unknown(&text).placed(Some(schema), "t", Naming::There);
+        assert_eq!(placed("public"), Place::Host(Placed::own("t")));
+        assert_eq!(placed("shop"), Place::Host(Placed::within("shop", "t")));
+    }
+
+    #[test]
+    fn a_parameter_is_of_the_type_that_the_client_says() {
+        let text = &Text::sql("SELECT $1").typed([Some(ValueType::Date)]);
+        let catalog = &Catalog::default();
+        let types = [
+            Named { catalog, text }.parameter("1"),
+            Unknown(text).parameter("1"),
+        ];
+        assert_eq!(types, [Some(ValueType::Date), Some(ValueType::Date)]);
     }
 }

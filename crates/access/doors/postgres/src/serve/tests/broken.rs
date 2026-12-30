@@ -193,6 +193,19 @@ fn a_row_may_give_way_to_a_constraint_by_its_name() {
 }
 
 #[test]
+fn a_savepoint_that_was_released_is_not_there() {
+    over(167, async |server| {
+        let mut client = Client::of(server).await;
+        let released = "BEGIN; SAVEPOINT a; SAVEPOINT b; RELEASE a";
+        let wanted = "BEGIN, SAVEPOINT, SAVEPOINT, RELEASE, within";
+        assert_eq!(client.sql(released).await, wanted);
+        for sql in ["ROLLBACK TO b", "ROLLBACK TO a"] {
+            assert_eq!(client.sql(sql).await, "error 3B001, failed", "{sql}");
+        }
+    });
+}
+
+#[test]
 fn a_block_goes_on_from_a_savepoint_once_a_key_was_there_already() {
     over(129, async |server| {
         let mut client = Client::of(server).await;
