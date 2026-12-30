@@ -114,14 +114,15 @@ impl Clerk {
         let (tells, told) = channel();
         // It goes on to say things, which are to go somewhere.
         let _reading = std::thread::spawn(move || {
-            for line in said.map_while(Result::ok) {
-                if let Some(principal) = line.strip_prefix("clerk signs as ") {
-                    let _told = tells.send(principal.to_owned());
-                }
-            }
+            said.map_while(Result::ok)
+                .for_each(|line| drop(tells.send(line)));
         });
-        let principal = told.recv_timeout(ANSWER_TIMEOUT);
-        (clerk, principal.expect("it says who it signs as"))
+        let mut lines = std::iter::repeat_with(|| told.recv_timeout(ANSWER_TIMEOUT).unwrap());
+        let principal = lines.find_map(|line| {
+            let principal = line.strip_prefix("clerk signs as ")?;
+            Some(principal.to_owned())
+        });
+        (clerk, principal.unwrap())
     }
 }
 
