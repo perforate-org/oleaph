@@ -115,15 +115,19 @@ fn message() -> impl Strategy<Value = Message> {
             prop::collection::vec(entry(), 0..5),
             index.clone(),
             time(),
-            prop::option::of(incarnation())
+            prop::option::of(incarnation()),
+            index.clone()
         )
-            .prop_map(|(term, prev, entries, commit, stamp, incarnation)| {
-                Message::Append(
-                    Append::new(term, prev, entries, commit)
-                        .stamped(stamp)
-                        .addressed(incarnation),
-                )
-            }),
+            .prop_map(
+                |(term, prev, entries, commit, stamp, incarnation, everywhere)| {
+                    Message::Append(
+                        Append::new(term, prev, entries, commit)
+                            .stamped(stamp)
+                            .addressed(incarnation)
+                            .spread(everywhere),
+                    )
+                }
+            ),
         (
             term.clone(),
             place,
@@ -205,19 +209,19 @@ fn unknown_tags_are_refused() {
     stamp.push(2);
     assert_eq!(Message::decode(&stamp), Err(DecodeError::Tag(2)), "a stamp");
     let mut append = vec![APPEND];
-    append.extend_from_slice(&[0; 40]);
+    append.extend_from_slice(&[0; 48]);
     append.extend_from_slice(&1_u32.to_le_bytes());
     append.extend_from_slice(&[0; 8]);
     append.push(5);
     let mut addressed = vec![APPEND];
-    addressed.extend_from_slice(&[0; 40]);
+    addressed.extend_from_slice(&[0; 48]);
     addressed.push(2);
     assert_eq!(
         Message::decode(&addressed),
         Err(DecodeError::Tag(2)),
         "an incarnation"
     );
-    append.insert(41, 0);
+    append.insert(49, 0);
     assert_eq!(
         Message::decode(&append),
         Err(DecodeError::Tag(5)),
