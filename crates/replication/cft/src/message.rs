@@ -340,6 +340,7 @@ impl Message {
                 let prev = position(&mut reader)?;
                 let commit = Index::new(reader.read()?);
                 let stamp = Time::from_millis(reader.read()?);
+                let everywhere = Index::new(reader.read()?);
                 let incarnation = match reader.read::<u8>()? {
                     UNKNOWN => None,
                     KNOWN => Some(Incarnation::new(reader.read()?)),
@@ -353,7 +354,8 @@ impl Message {
                 Self::Append(
                     Append::new(term, prev, entries, commit)
                         .stamped(stamp)
-                        .addressed(incarnation),
+                        .addressed(incarnation)
+                        .spread(everywhere),
                 )
             }
             ACK => {
@@ -412,6 +414,7 @@ pub struct Append {
     commit: Index,
     stamp: Time,
     incarnation: Option<Incarnation>,
+    everywhere: Index,
 }
 
 impl Append {
@@ -425,6 +428,7 @@ impl Append {
                 self.prev.term().get(),
                 self.commit.get(),
                 self.stamp.as_millis(),
+                self.everywhere.get(),
             ],
         );
         match self.incarnation {
@@ -439,7 +443,8 @@ impl Append {
 
     /// `entries` after `prev`, from the leader of `term`, which knows the
     /// log committed up to `commit`, stamped at the origin, to a follower
-    /// it heard from in no incarnation.
+    /// it heard from in no incarnation, and knows of nothing that every
+    /// member's disk holds.
     #[must_use]
     pub const fn new(term: Term, prev: Position, entries: Vec<Entry>, commit: Index) -> Self {
         Self {
@@ -449,6 +454,7 @@ impl Append {
             commit,
             stamp: Time::from_millis(0),
             incarnation: None,
+            everywhere: Index::ZERO,
         }
     }
 
@@ -466,6 +472,20 @@ impl Append {
             incarnation,
             ..self
         }
+    }
+
+    /// The same, from a leader that knows every member's disk to hold its
+    /// log up to `everywhere`.
+    #[must_use]
+    pub fn spread(self, everywhere: Index) -> Self {
+        Self { everywhere, ..self }
+    }
+
+    /// How much of the leader's log every member's disk holds, as far as
+    /// the leader knows.
+    #[must_use]
+    pub const fn everywhere(&self) -> Index {
+        self.everywhere
     }
 
     /// The follower's latest incarnation the leader heard from, if any.
