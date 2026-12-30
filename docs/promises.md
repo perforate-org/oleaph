@@ -145,6 +145,11 @@ below are covered so far.
 | the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | or `Disagreed` after 30 seconds | Test: [`an_app_waits_for_the_silent_only_so_long`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | Only the status, the body and `content-type` are compared | Test: [`a_plain_response_keeps_the_kind_of_its_body_and_no_other_header`](../crates/node/src/chores/outcall/shared.rs) |
+| The program handles each request once, and the handler runs once, whatever machine dies meanwhile. | Model: [`once`](../specs/mailbox/mailbox.qnt); Test: [`another_leader_goes_on_wherever_one_stopped`](../crates/access/lenticel/tests/plot/courier.rs) |
+| A request waits for four days, or as many milliseconds as `within` says, and then the handler gets `expired`. | Test: [`a_mail_no_daemon_answers_in_time_is_given_up`](../crates/access/lenticel/tests/plot/courier.rs) |
+| A request may take 128 KiB with its headers, and a response 1 MiB. | **Nothing yet.** Only trials that are run by hand sent some of this size. |
+| A shard keeps 10,000 unanswered requests, or 64 MiB of them. | Test: [`there_is_room_for_so_many_mails_and_bytes`](../crates/storage/src/command/kept/outbox.rs) |
+| A call that would add more fails with `429` and writes nothing. | Test: [`a_call_that_asks_for_more_than_there_is_room_for_writes_nothing`](../crates/access/lenticel/tests/plot/courier.rs) |
 
 ## [Architecture](architecture.md)
 
@@ -240,6 +245,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | A link works once, within ten minutes. | Test: [`a_browser_signs_in_with_a_link_and_then_with_its_key`](../crates/host/console/src/tests.rs); Test: [`an_invitation_lasts_ten_minutes`](../crates/host/console/src/tests.rs) |
+| all nodes that answer, the last first | Test: [`the_last_call_comes_first_with_all_that_is_known_of_it`](../crates/node/src/client/watch/paged.rs) |
 | Each has the version that is live, those kept to try or to go back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
 | One that does not answer within three seconds | **Nothing yet.** No test has a node answer late. |
 | is shown as "No response", with what it said last and when | Test: [`what_a_node_said_last_is_kept_once_it_is_silent`](../crates/node/src/shown/others.rs) |
@@ -249,6 +255,7 @@ below are covered so far.
 | **Disconnect** removes the app from the node. | Test: [`an_app_is_kept_until_it_is_forgotten`](../crates/node/src/shown/github.rs) |
 | Each node writes down its own, in `console/history` in its directory, and removes it after a day. | Test: [`a_day_is_kept_and_no_more`](../crates/host/console/src/history.rs) |
 | Remove the file to shut the browser out at once. | Test: [`an_operator_whose_file_is_removed_is_none`](../crates/host/console/src/tests.rs) |
+| An operator reads the state of the whole cluster and the logs of its apps | Test: [`an_operator_s_browser_reads_what_apps_logged`](../crates/node/tests/console/browser.rs) |
 | An operator can link a repository to any app | Test: [`an_operator_links_a_repository_and_nobody_else`](../crates/host/console/src/tests.rs) |
 | The page therefore opens on any node that runs, even when the others are gone. | Test: [`a_console_opens_while_no_shard_has_a_leader`](../crates/node/tests/console/browser.rs) |
 | Browsers sign only on `localhost` or over HTTPS. | Test: [`a_console_is_opened_where_a_browser_signs`](../crates/host/console/src/origin.rs) |
@@ -330,6 +337,12 @@ below are covered so far.
 | The app does not run it a second time: the program gets the first reply. | Test: [`a_call_whose_reply_the_runner_took_with_it_runs_once`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_daemon_s_call_runs_once_until_its_next_turn`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | A call that only reads is not kept, and reads again. | Test: [`a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/kept/heard.rs) |
+| What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer. | **Nothing yet.** The tests check this for chat messages, whose turns run as those of requests do, and a trial that is run by hand kills the machines during requests. |
+| the app gets one answer | Test: [`a_mail_answered_unnoticed_is_forgotten_too`](../crates/access/lenticel/tests/plot/courier.rs) |
+| Requests come one at a time, those of one shard in the order the app sent them. | Test: [`many_mails_come_in_order_and_while_answers_are_lost`](../crates/access/lenticel/tests/plot/courier.rs) |
+| those of one shard in the order the app sent them | Model: [`inOrder`](../specs/mailbox/mailbox.qnt) |
+| the app is told that the daemon gave up | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
+| Any response of the program, also a `500`, is an answer. | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
 
 ## [HTTPS](https.md)
 

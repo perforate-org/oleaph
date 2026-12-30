@@ -113,6 +113,52 @@ export interface Track {
   readonly bytes: readonly number[];
 }
 
+/** What the apps of a space logged last: `oleaph_node`'s `client::watch::paged`. */
+export interface Logs {
+  /** The apps that have logs, whether or not they were asked for. */
+  readonly apps: readonly string[];
+  /** The last one first. */
+  readonly calls: readonly Call[];
+  /** What each node lacks, or why it told nothing. */
+  readonly missing: readonly string[];
+}
+
+export type Level = "debug" | "info" | "warn" | "error";
+
+/** A call of an app that printed something, failed or took long. */
+export interface Call {
+  /** When it began, in milliseconds since the Unix epoch. */
+  readonly at: number;
+  readonly app: string;
+  readonly trigger: "http" | "procedure" | "answer" | "message";
+  /** The path or the procedure that was asked for. */
+  readonly asked: string;
+  /** What it answered an HTTP request with. */
+  readonly status: number | null;
+  /** Why it failed, if it did. */
+  readonly failed: string | null;
+  /** How much what it came to matters. */
+  readonly level: Level;
+  /** The number of the request it belongs to. */
+  readonly request: string;
+  readonly shard: string;
+  readonly version: string;
+  /** How long it took, in microseconds. */
+  readonly took: number;
+  /** The nodes that ran it. */
+  readonly nodes: readonly string[];
+  /** How many lines it printed, those that were not kept too. */
+  readonly printed: number;
+  readonly lines: readonly Printed[];
+}
+
+export interface Printed {
+  /** Which of the lines of its call it is, from 0 on. */
+  readonly number: number;
+  readonly level: Level;
+  readonly text: string;
+}
+
 /** An app of a space, as the node's replica of the meta shard knows it: `oleaph_node::shown::apps`. */
 export interface App {
   /** The version that runs: none while no publisher put one yet. */

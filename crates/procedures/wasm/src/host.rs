@@ -42,7 +42,7 @@ use oleaph::db::keys::Order as Sorted;
 pub(crate) use oleaph::db::keys::Refusal;
 use oleaph::db::objects::{Fault, Object, Upload, Voucher, When};
 pub(crate) use oleaph::db::outcalls::{
-    Message, Method as Asked, Refusal as Unsent, Request, Timer, Unsent as Untold,
+    Message, Method as Asked, Refusal as Unsent, Request, Timer, Unasked, Unsent as Untold,
 };
 pub(crate) use oleaph::db::search::{Hit as Found, Refusal as Unfound};
 
@@ -481,6 +481,17 @@ impl oleaph::db::outcalls::Host for Host {
     async fn send_message(&mut self, message: Message) -> Result<(), Untold> {
         self.mailbox
             .ask(move |session, call| Ok(serve::tell(session, call, message)))
+            .await
+    }
+
+    async fn call_daemon(
+        &mut self,
+        daemon: String,
+        request: Request,
+        within: Option<u64>,
+    ) -> Result<(), Unasked> {
+        self.mailbox
+            .ask(move |session, call| Ok(serve::ask(session, call, (&daemon, request), within)))
             .await
     }
 
