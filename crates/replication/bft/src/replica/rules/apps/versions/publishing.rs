@@ -51,6 +51,7 @@ use oleaph_storage::{
 
 use super::super::super::Disallowed;
 use super::super::bodies::Bodies;
+use super::Step;
 use crate::committee::Committee;
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
@@ -346,6 +347,19 @@ impl Publishing {
     /// The newest changes of the versions of `app`.
     pub(crate) fn history(&self, app: &AppName) -> History {
         self.chronicle.of(app)
+    }
+
+    /// Tells that `by` had a version of `app` on its way take `steps` at `at`,
+    /// one after the other.
+    pub(crate) fn tell(
+        &mut self,
+        (app, steps): (&AppName, impl IntoIterator<Item = Step>),
+        by: &Author,
+        at: Time,
+    ) {
+        for step in steps {
+            self.chronicle.tell((app, step), by.clone(), at);
+        }
     }
 
     /// Counts the changes that made the versions that `kv` keeps, one for

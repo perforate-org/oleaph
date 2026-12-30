@@ -4,8 +4,10 @@
 use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
+use oleaph_graph::{Change, Vgp};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Applied, Epoch, Manifest, Shard, ShardId, ShardState, SpaceId};
+use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Command, Deadline, Draft, End, Hand, KvState, Outcome, Outline, Prepare, Primary, Span,
     Sure as _, TxnId, Version, WriteBatch,
@@ -28,6 +30,7 @@ enum Step {
     Begin,
     Manifest(ShardId),
     Piece,
+    Apart,
     Open,
     Stage,
     Still,
@@ -45,6 +48,7 @@ impl Step {
             Call::Begin => Self::Begin,
             Call::Moving(Moving::Manifest(_)) => Self::Manifest(shard),
             Call::Moving(Moving::Piece(_)) => Self::Piece,
+            Call::Propose(Command::Hand(Hand::Apart(_))) => Self::Apart,
             Call::Propose(Command::Hand(Hand::Open(_))) => Self::Open,
             Call::Propose(Command::Hand(Hand::Stage(..))) => Self::Stage,
             Call::Propose(Command::Hand(Hand::Still(_))) => Self::Still,
@@ -83,7 +87,11 @@ struct Two {
 
 impl Two {
     fn new() -> Self {
-        let middle = b"m".to_vec();
+        Self::cut(b"m".to_vec())
+    }
+
+    /// Those of which the taker's keys begin at `middle`.
+    fn cut(middle: Vec<u8>) -> Self {
         let before = Span::new("", End::Before(middle.clone())).unwrap();
         let after = Span::new(middle, End::Unbounded).unwrap();
         let states = [(GIVER, before), (TAKER, after)].map(|(id, span)| {
@@ -227,7 +235,9 @@ impl Shards for Two {
 
 /// The transaction and the deadline `command`, a step, names, if any.
 fn named(command: &Command) -> Option<(TxnId, Deadline)> {
-    if let Command::Hand(Hand::Open(passage) | Hand::Still(passage)) = command {
+    if let Command::Hand(Hand::Apart(passage) | Hand::Open(passage) | Hand::Still(passage)) =
+        command
+    {
         Some((passage.id(), passage.deadline()))
     } else if let Command::Prepare(prepare) = command {
         Some((prepare.id(), prepare.deadline()))
@@ -240,7 +250,10 @@ fn named(command: &Command) -> Option<(TxnId, Deadline)> {
 fn read(state: &ShardState, asked: Moving) -> Moved {
     let both = (state.kv(), state.graph());
     match asked {
-        Moving::Manifest(span) => Moved::Manifest(Manifest::of(both, &span).sure().unwrap()),
+        Moving::Manifest(span) => {
+            let manifest = Manifest::of(both, &span).sure().unwrap();
+            manifest.map_or(Moved::Unready, Moved::Manifest)
+        }
         Moving::Piece(cutting) => Moved::Piece(cutting.read(both).sure()),
     }
 }
@@ -292,6 +305,48 @@ fn a_span_goes_with_its_last_writes_and_leaves_the_rest() {
     );
     assert_eq!(two.times(Step::Still), 1, "held still once");
     assert_eq!(two.times(Step::Decide(TAKER)), 1, "the taker was told");
+}
+
+/// Whether `state` has a graph with something in it for the partition `vgp`.
+fn has_graph(state: &ShardState, vgp: Vgp) -> bool {
+    let graph = state.graph();
+    let tract = graph.tract(vgp);
+    tract.is_some_and(|tract| graph.footprints().any(|(at, _)| tract.contains(at)))
+}
+
+/// The giver's vertices are in one graph, whatever their partitions: those
+/// that go get one of their own first, and again when a vertex came between.
+#[test]
+fn partitions_go_out_of_the_graph_they_were_in_with_others() {
+    let added = |vgp| {
+        let vgp = Vgp::new(vgp);
+        let labels = Vec::new();
+        Command::Graph(Change::AddNode { vgp, labels })
+    };
+    let [start, end] = [2, 4].map(|vgp| beside(Vgp::new(vgp)).to_vec());
+    let goes = Span::new(start, End::Before(end)).unwrap();
+    for (step, vgps) in [(None, vec![1, 2, 3, 4]), (Some(Step::Still), Vec::new())] {
+        let two = Two {
+            between: Mutex::new(step.map(|step| Between {
+                step,
+                command: added(3),
+            })),
+            ..Two::cut(beside(Vgp::new(8)).to_vec())
+        };
+        for vgp in vgps {
+            let _added = two.apply(GIVER, added(vgp)).unwrap();
+        }
+        let handed = Coordinator::new(&two)
+            .hand_over(SPACE, &goes, TAKER)
+            .now_or_never()
+            .unwrap();
+        assert!(handed.is_ok(), "{handed:?}");
+        assert!(two.times(Step::Apart) > 0, "it was in a graph with others");
+        let has = |shard, vgp| two.with(shard, |state| has_graph(state, Vgp::new(vgp)));
+        assert!(has(TAKER, 3) && !has(GIVER, 3), "it went");
+        assert_eq!(has(GIVER, 1), step.is_none(), "it stays");
+        assert!(!has(TAKER, 1));
+    }
 }
 
 #[test]

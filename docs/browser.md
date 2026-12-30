@@ -41,11 +41,13 @@ it, so there is no password. Signing out has the browser forget the key.
   of its database that were slow or failed. Press a call for all of its lines.
 - **Committee**: for a BFT space, its members, whether each responds, and how many votes each gave
   in this epoch. How many of them may fail stands above.
-- **Apps**: for a CFT space, its apps. Each has the version that is live, those kept to try or to go
+- **Apps**: the apps of a space. Each has the version that is live, those kept to try or to go
   back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history: what was
   published, when, by whom, and from which commit. While
   [some people get a new version first](apps.md#give-a-new-version-to-some-people-first), its page
-  shows how far that is and whom it failed.
+  shows how far that is and whom it failed. For a BFT space it is the word of one member, the node
+  you opened, which may be behind. [`oleaph apps`](apps.md#see-who-published-what) asks enough
+  members to be sure.
 - **Nodes**: every node, the shards it holds and leads, how many entries it lacks, and how full its
   disk is.
 - **Shards**: which keys each shard holds, on which nodes, who leads it, and how busy and large it is.
@@ -58,11 +60,12 @@ sits on a committee with this one is only asked whether it runs.
 
 ## Link a repository
 
-**Link repository**, on the page **Apps** or on that of an app, does what
+In a CFT space, **Link repository**, on the page **Apps** or on that of an app, does what
 [`oleaph link`](apps.md#link-a-repository) does, without a checkout. Fill in the repository's URL, the
 app's name, and the URL at which CI jobs reach the cluster over HTTPS. A field that is left empty
 shows what is taken instead. The page then shows the files to add to the repository. Once they are
-pushed, each push to the branch puts a version, and each pull request an app of its own.
+pushed, each push to the branch puts a version, and each pull request an app of its own. In a BFT
+space a controller has to sign this, so use `oleaph link`.
 
 A private repository needs an access token that may read it. The node asks the repository's service
 with it and does not keep it. For repositories at GitHub, you can [connect GitHub](#connect-github)

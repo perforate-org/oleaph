@@ -140,6 +140,7 @@ impl Installer<'_> {
                 | Install::Removal(_)
                 | Install::Grants { .. }
                 | Install::Config { .. }
+                | Install::Reads { .. }
                 | Install::Writers(_)
         );
         Ok(if controls {
