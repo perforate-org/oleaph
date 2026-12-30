@@ -1,6 +1,7 @@
 //! Tables and indexes that a transaction changes among other things.
 
 mod earlier;
+mod kept;
 mod notices;
 
 use std::collections::BTreeMap;

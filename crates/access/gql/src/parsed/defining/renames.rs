@@ -163,6 +163,7 @@ fn whole(rename: &Rename, catalog: &Catalog) -> Result<Commented, Unmade> {
         Relation::Index => Commented::Index(called),
         Relation::Sequence => Commented::Sequence(called),
         Relation::View => Commented::View(called),
+        Relation::MaterializedView => Commented::MaterializedView(called),
         _ => return Err(refused("another name for this").into()),
     })
 }

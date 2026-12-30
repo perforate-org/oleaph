@@ -14,8 +14,8 @@ use futures_util::future::BoxFuture;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, Fault, IndexChange,
-    Key, Mark, More, Name, Occasion, Otherwise, Reference, Relabelling, Renaming, Rows, Sequence,
-    Table, TableChange, Undeclared, Unfit, Unindexed, unenumerated,
+    Key, Mark, More, Name, Occasion, Openness, Otherwise, Reference, Relabelling, Renaming, Rows,
+    Sequence, Table, TableChange, Undeclared, Unfit, Unindexed, unenumerated,
 };
 
 use crate::catalogs::Error;
@@ -122,7 +122,15 @@ impl<L: Site> Tabling<L> {
                 (
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Viewed(name)))),
                     Dependents::Go,
-                ) => self.viewed(|held| Ok(held.unshown(&name))).await?,
+                ) => {
+                    let held = self.read().await?;
+                    let (goes, holds) = (Dependents::Go, Otherwise::Holds);
+                    let gone = held.rows_called(&name).map_or_else(
+                        || TableChange::Unshow(name.clone(), goes, holds),
+                        |rows| TableChange::Drop(rows, goes, holds),
+                    );
+                    Box::pin(self.one(&gone, &[])).await?;
+                }
                 (
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Typed(_, of, _)))),
                     Dependents::Go,
@@ -138,10 +146,16 @@ impl<L: Site> Tabling<L> {
         let (rows, property) = of;
         let catalog = self.read().await?;
         let table = catalog.table(rows);
-        let Some(column) = table.and_then(|table| table.column(property)) else {
+        let Some((table, column)) = table.and_then(|table| Some((table, table.column(property)?)))
+        else {
             return Ok(());
         };
-        let gone = TableChange::Narrow(rows, column.clone(), Dependents::Go, Otherwise::Holds);
+        let (goes, holds) = (Dependents::Go, Otherwise::Holds);
+        let gone = if table.openness().is_of_query() {
+            TableChange::Drop(rows, goes, holds)
+        } else {
+            TableChange::Narrow(rows, column.clone(), goes, holds)
+        };
         Box::pin(self.one(&gone, &[])).await
     }
 
@@ -209,6 +223,16 @@ impl<L: Site> Tabling<L> {
             }
             TableChange::Show(name, view, instead) => {
                 self.viewed(|held| held.show(name, view, *instead)).await
+            }
+            TableChange::Fill(rows, view, openness) => {
+                let filled = |held: &Catalog| held.fill(*rows, view)?.open(*rows, *openness);
+                let _latest = self.with(filled).await?;
+                Ok(())
+            }
+            TableChange::Blank(rows) => {
+                self.blank(*rows).await?;
+                let _latest = self.with(|held| held.open(*rows, Openness::Blank)).await?;
+                Ok(())
             }
             TableChange::Unshow(name, _, otherwise) => {
                 held(self.viewed(|held| held.unshow(name)).await, *otherwise)
@@ -290,6 +314,13 @@ impl<L: Site> Tabling<L> {
             self.site().go_on(*sequence, first).await?;
         }
         Ok(())
+    }
+
+    /// Has the table of `rows`, which a query fills, have no row, and take some.
+    async fn blank(&mut self, rows: Rows) -> Result<(), Unanswered> {
+        let _latest = self.with(|held| held.open(rows, Openness::Strict)).await?;
+        let work = Whole::Emptied(BTreeSet::from([rows]));
+        Box::pin(self.site().whole(work)).await
     }
 
     /// Declares `table` of `rows`.
@@ -523,9 +554,16 @@ impl<L: Site> Tabling<L> {
         self.site().forget(gone).await
     }
 
-    /// Drops the table of `rows`, unless it has any.
+    /// Drops the table of `rows`, unless it has any that no query could say again.
     async fn drop(&mut self, rows: Rows) -> Result<(), Unanswered> {
-        let catalog = self.read().await?;
+        let mut catalog = self.read().await?;
+        let table = catalog.table(rows);
+        if table.is_some_and(|table| table.openness().is_of_query()) {
+            // What has to stay for another is told before any row goes.
+            let _left = catalog.leave(rows).map_err(Error::from)?;
+            self.blank(rows).await?;
+            catalog = self.read().await?;
+        }
         if catalog.table(rows).is_some_and(Table::is_begun) {
             // It never held, so whoever has the label does not have it for it.
             let begun = since(&catalog, rows);

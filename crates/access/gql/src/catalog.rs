@@ -49,7 +49,7 @@ use self::table::reference::Reference;
 use self::table::rows::Owner;
 use self::table::sequence::{Separate, Sequence, Unsequenced};
 use self::table::view::{Instead, Virtual, Virtuals};
-use self::table::{Column, More, Rows, Step, Storage, Table, Tables, Teller, Undeclared};
+use self::table::{Column, More, Openness, Rows, Step, Storage, Table, Tables, Teller, Undeclared};
 
 /// Which number each name of a space's graph goes by: its node labels,
 /// its edge labels and its properties, each kind apart.
@@ -936,6 +936,7 @@ impl Catalog {
     /// knows it by the name that it had is to hear of it.
     fn relabelled(&self, rows: Rows, now: &Name) -> Result<Self, Undeclared> {
         let mut next = self.clone();
+        next.views = Arc::new(self.views.recalled(&self.called(rows), now));
         let numbers = match rows {
             Rows::Nodes(_) => &mut next.node_labels,
             Rows::Edges(_) => &mut next.edge_labels,
@@ -1006,6 +1007,11 @@ impl Catalog {
         self.views.iter()
     }
 
+    /// The queries that are kept, of views and of tables, by the names of those.
+    pub(crate) fn queries(&self) -> impl Iterator<Item = (&Name, &Virtual)> {
+        self.views.queries()
+    }
+
     /// The view that is called `name`, whatever the case of its ASCII letters,
     /// and how that is written.
     #[must_use]
@@ -1035,6 +1041,19 @@ impl Catalog {
         if self.sequence(name.as_str()).is_some() {
             return Err(Undeclared::SequenceExists(name.clone()));
         }
+        self.is_readable(view)?;
+        let version = self.version.saturating_add(1);
+        let views = self.views.with((name, view), instead, version)?;
+        // Whoever asked for the label till now, or for the view as it was, is to
+        // hear of it.
+        let is_read = self.views.get(name).is_some()
+            || self.node_label(name).is_some()
+            || self.edge_label(name).is_some();
+        Ok(self.viewed(views, is_read.then_some(())))
+    }
+
+    /// Nothing, unless `view` reads what is not there or does not hold.
+    fn is_readable(&self, view: &Virtual) -> Result<(), Undeclared> {
         for (source, columns) in view.sources() {
             if self.views.get(source).is_some() {
                 continue;
@@ -1051,14 +1070,38 @@ impl Catalog {
                 return Err(Undeclared::NoColumn(gone.clone()));
             }
         }
+        Ok(())
+    }
+
+    /// What fills the table of `rows`, if a query does: what is in it is what that
+    /// said when it was asked last.
+    #[must_use]
+    pub fn filling(&self, rows: Rows) -> Option<&Virtual> {
+        self.views.filling(&self.called(rows))
+    }
+
+    /// The next catalog, in which `view` fills the table of `rows`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::show`] for what it reads.
+    pub fn fill(&self, rows: Rows, view: &Virtual) -> Result<Self, Undeclared> {
+        self.is_readable(view)?;
         let version = self.version.saturating_add(1);
-        let views = self.views.with((name, view), instead, version)?;
-        // Whoever asked for the label till now, or for the view as it was, is to
-        // hear of it.
-        let is_read = self.views.get(name).is_some()
-            || self.node_label(name).is_some()
-            || self.edge_label(name).is_some();
-        Ok(self.viewed(views, is_read.then_some(())))
+        let view = (&self.called(rows), &view.clone().filling());
+        let views = self.views.with(view, Instead::Stays, version)?;
+        Ok(self.viewed(views, Some(())))
+    }
+
+    /// The next catalog, in which the table of `rows` takes what `openness` says:
+    /// this one, when it does.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`] and [`Undeclared::Busy`].
+    pub fn open(&self, rows: Rows, openness: Openness) -> Result<Self, Undeclared> {
+        let tables = self.after(rows, Step::Open(openness))?;
+        Ok(self.tabled(tables, &self.indexes))
     }
 
     /// The next catalog, without the view called `name`.
@@ -1071,14 +1114,7 @@ impl Catalog {
         let there = self.views.get(name);
         let (there, _) = there.ok_or_else(|| Undeclared::NoView(name.clone()))?;
         self.is_unread(there, None)?;
-        Ok(self.unshown(there))
-    }
-
-    /// The next catalog, without the view called `name` and those that read it:
-    /// this one, when there is none.
-    #[must_use]
-    pub fn unshown(&self, name: &Name) -> Self {
-        self.viewed(self.views.without(name), Some(()))
+        Ok(self.viewed(self.views.without(there), Some(())))
     }
 
     /// The next catalog, with `views`: this one, when it has them. Whoever goes by
@@ -1532,6 +1568,10 @@ impl Catalog {
     pub fn undeclare(&self, rows: Rows, since: Mark) -> Result<Self, Undeclared> {
         let tables = self.after(rows, Step::Remove(since))?;
         let mut next = self.tabled(tables, &self.left_by(rows, None));
+        let name = self.called(rows);
+        if next.views.filling(&name).is_some() {
+            next.views = Arc::new(next.views.without(&name));
+        }
         if let Rows::Edges(label) = rows
             && self.layouts.get(label).is_some()
         {

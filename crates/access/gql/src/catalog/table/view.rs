@@ -7,10 +7,14 @@ use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use super::Undeclared;
 use crate::catalog::name::Name;
 
-/// A query that is kept by a name. It has no rows of its own: whoever reads it
-/// asks the query, and sees by it what they would see without.
+/// A query that is kept by a name: a view, or what fills a table.
+///
+/// A view has no rows of its own: whoever reads it asks the query, and sees by it what
+/// they would see without. The rows of a table are what the query said when it was asked
+/// last.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Virtual {
+    serves: Serves,
     query: Box<str>,
     /// What its columns are called, each once.
     columns: Vec<Name>,
@@ -20,6 +24,15 @@ pub struct Virtual {
     types: BTreeSet<Name>,
     /// The version of the catalog that it came with.
     since: u64,
+}
+
+/// What a query is kept for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Serves {
+    /// To be asked by whoever reads its name.
+    Readers,
+    /// To fill the table of its name.
+    Table,
 }
 
 /// What a query has to do with a column of a table that it names.
@@ -71,6 +84,7 @@ impl Virtual {
         sources: BTreeMap<Name, Vec<(Name, Regard)>>,
     ) -> Self {
         Self {
+            serves: Serves::Readers,
             query: query.into(),
             columns,
             sources,
@@ -82,6 +96,24 @@ impl Virtual {
     /// It, whose query names the enumerated types `types`.
     pub(crate) fn typed(self, types: BTreeSet<Name>) -> Self {
         Self { types, ..self }
+    }
+
+    /// It, as what fills the table of its name: that says what the columns are.
+    pub(crate) fn filling(self) -> Self {
+        Self {
+            serves: Serves::Table,
+            columns: Vec::new(),
+            ..self
+        }
+    }
+
+    /// It, for whoever reads it as a view with these `columns`.
+    pub(crate) fn reading(self, columns: Vec<Name>) -> Self {
+        Self {
+            serves: Serves::Readers,
+            columns,
+            ..self
+        }
     }
 
     /// The enumerated types that the query names.
@@ -124,42 +156,69 @@ impl Virtual {
     }
 }
 
-/// The views of a space, by name. No two names differ in case alone, and none
-/// reads itself, also not by way of others.
+/// The views of a space, by name, and what fills its tables. No two names differ in
+/// case alone, and none reads itself, also not by way of others.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Virtuals(BTreeMap<Name, Virtual>);
 
 impl Virtuals {
-    /// Each with its name.
+    /// Each view with its name.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&Name, &Virtual)> {
+        let all = self.0.iter();
+        all.filter(|(_, view)| view.serves == Serves::Readers)
+    }
+
+    /// Each query with the name of what it is of.
+    pub(crate) fn queries(&self) -> impl Iterator<Item = (&Name, &Virtual)> {
         self.0.iter()
     }
 
-    /// The one that is called `name`, whatever the case of its ASCII letters.
+    /// The view that is called `name`, whatever the case of its ASCII letters.
     pub(crate) fn get(&self, name: &Name) -> Option<(&Name, &Virtual)> {
+        self.named(name)
+            .filter(|(_, view)| view.serves == Serves::Readers)
+    }
+
+    /// What fills the table that is called `name`, if a query does.
+    pub(crate) fn filling(&self, name: &Name) -> Option<&Virtual> {
+        let (_, view) = self.named(name)?;
+        (view.serves == Serves::Table).then_some(view)
+    }
+
+    fn named(&self, name: &Name) -> Option<(&Name, &Virtual)> {
         let exact = self.0.get_key_value(name);
-        exact.or_else(|| self.iter().find(|(other, _)| other.is_same(name)))
+        exact.or_else(|| self.0.iter().find(|(other, _)| other.is_same(name)))
     }
 
     /// The first that reads `column` of what is called `table`, or that at all.
     pub(crate) fn reader(&self, table: &Name, column: Option<&Name>) -> Option<&Name> {
-        let mut readers = self.iter().filter(|(_, view)| view.reads(table, column));
+        let mut readers = self.0.iter().filter(|(_, view)| view.reads(table, column));
         readers.next().map(|(name, _)| name)
     }
 
     /// The first that names the enumerated type called `name`.
     pub(crate) fn typed_by(&self, name: &Name) -> Option<&Name> {
-        let mut views = self.iter();
+        let mut views = self.0.iter();
         let found = views.find(|(_, view)| view.types().any(|of| of.is_same(name)));
         found.map(|(view, _)| view)
     }
 
-    /// Those that a query reads which names `names`, also by way of others.
+    /// The views that a query reads which names `names`, also by way of others.
     pub(crate) fn read_by(&self, names: impl IntoIterator<Item = Name>) -> Self {
+        self.reached(names, |view| view.serves == Serves::Readers)
+    }
+
+    /// Those of which `is_reached` holds that `names` name, or one of them does.
+    fn reached(
+        &self,
+        names: impl IntoIterator<Item = Name>,
+        is_reached: impl Fn(&Virtual) -> bool,
+    ) -> Self {
         let mut read = Self::default();
         let mut left: Vec<_> = names.into_iter().collect();
         while let Some(name) = left.pop() {
-            if let Some((name, view)) = self.get(&name)
+            if let Some((name, view)) = self.named(&name)
+                && is_reached(view)
                 && read.0.insert(name.clone(), view.clone()).is_none()
             {
                 left.extend(view.sources.keys().cloned());
@@ -189,8 +248,9 @@ impl Virtuals {
             return Err(Undeclared::Reshaped(name.clone()));
         }
         let (name, since) = there.map_or((name, version), |(there, before)| (there, before.since));
-        let read = self.read_by(view.sources.keys().cloned());
-        if view.reads(name, None) || read.get(name).is_some() {
+        let read = self.reached(view.sources.keys().cloned(), |_| true);
+        let mut readers = read.0.values().chain([view]);
+        if readers.any(|reader| reader.reads(name, None)) {
             return Err(Undeclared::Endless(name.clone()));
         }
         let view = Virtual {
@@ -218,7 +278,7 @@ impl Virtuals {
         let mut left = vec![name.clone()];
         while let Some(gone) = left.pop() {
             let _gone = next.0.remove(&gone);
-            let readers = next.iter().filter(|(_, view)| view.reads(&gone, None));
+            let readers = next.0.iter().filter(|(_, view)| view.reads(&gone, None));
             left.extend(readers.map(|(reader, _)| reader.clone()));
         }
         next
@@ -233,10 +293,12 @@ impl Virtuals {
     ) -> Self {
         let mut left = self.clone();
         let is_told = |view: &Virtual| view.types().all(&is_type);
-        left.0.retain(|_, view| is_told(view));
+        left.0.retain(|name, view| {
+            is_told(view) && (view.serves == Serves::Readers || is_there(name, None))
+        });
         let lost = |among: &Self| {
             let is_left = |source: &Name| among.get(source).is_some();
-            let mut lost = among.iter().filter(|(_, view)| {
+            let mut lost = among.0.iter().filter(|(_, view)| {
                 let mut sources = view.sources();
                 !sources.all(|of| is_left(of.0) || is_whole(of, &is_there))
             });
@@ -249,7 +311,7 @@ impl Virtuals {
         left
     }
 
-    /// Appends `count u32 | (name | since u64 | query | columns | types |
+    /// Appends `count u32 | (name | serves u8 | since u64 | query | columns | types |
     /// sources)*`, the names ascending. The columns and the types are `count u32 |
     /// name*`, the sources
     /// `count u32 | (name | count u32 | (name | regard u8)*)*`.
@@ -257,6 +319,10 @@ impl Virtuals {
         put_count(out, self.0.len())?;
         for (name, view) in &self.0 {
             name.encode(out)?;
+            out.push(match view.serves {
+                Serves::Readers => 0,
+                Serves::Table => 1,
+            });
             out.extend_from_slice(&view.since.to_le_bytes());
             put_bytes(out, view.query.as_bytes())?;
             put_count(out, view.columns.len())?;
@@ -277,7 +343,7 @@ impl Virtuals {
         let mut views = Self::default();
         for _ in 0..reader.read::<u32>()? {
             let name = Name::decode(reader)?;
-            if views.get(&name).is_some() {
+            if views.named(&name).is_some() {
                 return Err(DecodeError::Invalid);
             }
             let _none = views.0.insert(name, view(reader)?);
@@ -311,6 +377,11 @@ fn put_source(
 
 /// What [`Virtuals::encode`] appended after the name of a view.
 fn view(reader: &mut Reader<'_>) -> Result<Virtual, DecodeError> {
+    let serves = match reader.read()? {
+        0 => Serves::Readers,
+        1 => Serves::Table,
+        other => return Err(DecodeError::Tag(other)),
+    };
     let since = reader.read()?;
     let query = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
     let columns = 0..reader.read::<u32>()?;
@@ -329,6 +400,7 @@ fn view(reader: &mut Reader<'_>) -> Result<Virtual, DecodeError> {
         let _before = sources.insert(source, known.collect::<Result<_, DecodeError>>()?);
     }
     Ok(Virtual {
+        serves,
         query: query.into(),
         columns,
         sources,
@@ -341,7 +413,7 @@ fn view(reader: &mut Reader<'_>) -> Result<Virtual, DecodeError> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{Instead, Regard, Virtual, Virtuals};
+    use super::{Instead, Regard, Serves, Virtual, Virtuals};
     use crate::catalog::name::Name;
     use crate::catalog::table::Undeclared;
     use oleaph_codec::Reader;
@@ -475,6 +547,39 @@ mod tests {
         assert!(Virtuals::decode(&mut Reader::new(&bytes)).is_err());
     }
 
+    #[test]
+    fn what_fills_a_table_is_no_view_and_stands_in_the_way_as_one_does() {
+        let views = chain();
+        let filling = of(&["w"]).filling();
+        assert!(filling.columns().is_empty());
+        let views = views.with((&name("m"), &filling), Instead::Stays, 9);
+        let views = views.unwrap();
+        let views = views.with((&name("n"), &of(&["M"])), Instead::Stays, 10);
+        let views = views.unwrap();
+        assert_eq!(names(&views), ["n", "v", "w", "x"]);
+        assert!(views.get(&name("m")).is_none());
+        assert_eq!(views.filling(&name("M")).unwrap().since(), 9);
+        assert!(views.filling(&name("w")).is_none());
+        assert_eq!(views.queries().count(), 5);
+        assert_eq!(views.reader(&name("w"), None), Some(&name("m")));
+        // Whoever reads the table does not ask its query.
+        assert_eq!(names(&views.read_by([name("n")])), ["n"]);
+        assert_eq!(names(&views.without(&name("w"))), ["v", "x"]);
+        let endless = views.with((&name("t"), &of(&["n"]).filling()), Instead::Stays, 11);
+        assert_eq!(endless, Err(Undeclared::Endless(name("t"))));
+        let again = of(&["w"]).filling().reading(vec![name("a")]);
+        assert_eq!(again, of(&["w"]));
+        // It is left while its table is, too.
+        let tables = |gone: &'static str| {
+            move |table: &Name, _: Option<&Name>| {
+                let table = table.as_str().to_ascii_lowercase();
+                table != gone && ["m", "t", "u"].contains(&&*table)
+            }
+        };
+        assert_eq!(views.only(tables(""), |_| true), views);
+        assert_eq!(names(&views.only(tables("m"), |_| true)), ["v", "w", "x"]);
+    }
+
     proptest! {
         #[test]
         fn views_are_read_as_they_were_written(
@@ -488,12 +593,14 @@ mod tests {
                         prop::collection::vec(("[a-z]{1,3}", any::<bool>()), 0..3),
                         0..3,
                     ),
-                    any::<u64>(),
+                    any::<(u64, bool)>(),
                 ),
                 0..4,
             ),
         ) {
-            let views = views.into_iter().map(|(called, (query, columns, sources, since))| {
+            let views = views.into_iter().map(|(called, (query, columns, sources, more))| {
+                let (since, is_filling) = more;
+                let serves = if is_filling { Serves::Table } else { Serves::Readers };
                 let sources = sources.into_iter().map(|(source, known)| {
                     let regard = |is_read| if is_read { Regard::Read } else { Regard::Passed };
                     let known = known.into_iter();
@@ -501,7 +608,8 @@ mod tests {
                     (name(&source), known.collect())
                 });
                 let columns = columns.iter().map(|column| name(column)).collect();
-                let view = Virtual { since, ..Virtual::new(&query, columns, sources.collect()) };
+                let view = Virtual::new(&query, columns, sources.collect());
+                let view = Virtual { serves, since, ..view };
                 (name(&called), view)
             });
             let views = Virtuals(views.collect());

@@ -7,9 +7,9 @@ use std::time::Duration;
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Derived, Draft, Explained, Graph, IndexChange, Likened,
-    Mark, Name, Occasion, Parsed, Permission, Permitting, Refused, Sequence, Shape, Text, Timed,
-    Timing, USER, Unfit, Unplaced, Value, Written,
+    Answer, Answered, Catalog, Defining, Definition, Derived, Draft, Explained, Graph, IndexChange,
+    Likened, Mark, Name, Occasion, Parsed, Permission, Permitting, Refused, Sequence, Shape, Text,
+    Timed, Timing, USER, Unfit, Unplaced, Value, Verb, Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
@@ -140,16 +140,18 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             }
             Err(Unfit::Defining(defining)) => {
                 if let Some(derived) = defining.derived() {
-                    let made = self.fill(so_far, derived, parameters);
+                    let made = self.fill(so_far, (&defining, derived), parameters);
+                    return Box::pin(made).await;
+                }
+                if defining.verb() == Verb::RefreshMaterializedView {
+                    let made = self.refill(so_far, &defining, parameters);
                     return Box::pin(made).await;
                 }
                 if let Some(likened) = defining.likened() {
                     let made = self.liken(so_far, likened, parameters);
                     return Box::pin(made).await;
                 }
-                let occasion = Occasion::new(self.now, parameters.get(USER));
-                let change = Change::Tables(&defining, occasion);
-                return self.define(so_far, change).await;
+                return self.declare(so_far, &defining, parameters).await;
             }
             Err(Unfit::Granting(permitting)) => {
                 return self.define(so_far, Change::Grants(&permitting)).await;
@@ -233,19 +235,69 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     async fn fill(
         &mut self,
         so_far: SoFar,
-        derived: Derived<'_>,
+        (defining, derived): (&Defining, Derived<'_>),
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let (written, own, counts) = self.owned(so_far).await?;
         let shape = Parsed::of(&derived.query())?.shape(own.latest())?;
         let steps = derived.steps(&shape, own.latest());
         let steps = steps.map_err(Unfit::from)?;
+        let is_made = !steps.is_empty();
         self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
         let mut answer = Answer::default();
         for step in steps {
             answer = Box::pin(self.ask(step, parameters)).await?;
         }
+        if is_made && derived.is_view() {
+            let filled = self.so_far.take().ok_or(Unanswered::Undone)?;
+            let _viewed = self.declare(filled, defining, parameters).await?;
+        }
         Ok(answer)
+    }
+
+    /// Has the table that `defining` says have the rows that its query has after what the
+    /// transaction has `so_far`.
+    async fn refill(
+        &mut self,
+        so_far: SoFar,
+        defining: &Defining,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let (written, own, counts) = self.owned(so_far).await?;
+        let definition = Definition::of(defining, own.latest()).map_err(Unfit::from)?;
+        let Some(refill) = definition.refill(own.latest()) else {
+            let as_it_was = SoFar::of(written, Names::Own(own, counts));
+            return self.declare(as_it_was, defining, parameters).await;
+        };
+        let mut open = own.clone();
+        let begun = open.change(|held| refill.begun(held))?;
+        self.so_far = Some(SoFar::of(written, Names::Own(open, counts)));
+        let [there, now] = refill.queries(&begun);
+        let there = Box::pin(self.ask(there, parameters)).await?;
+        let now = Box::pin(self.ask(now, parameters)).await?;
+        for (step, given) in refill.steps([there.rows(), now.rows()], &begun) {
+            let _changed = Box::pin(self.ask(step, &given)).await?;
+        }
+        let filled = self.so_far.take().ok_or(Unanswered::Undone)?;
+        let (refilled, _, counted) = self.owned(filled).await?;
+        // Where it had rows before, nothing is declared otherwise, and nobody has to hear
+        // of it.
+        let mut own = own;
+        let _done = own.change(|held| refill.done(held))?;
+        self.so_far = Some(SoFar::of(refilled, Names::Own(own, counted)));
+        Ok(Answer::default())
+    }
+
+    /// Declares what `defining` says after what it has `so_far`.
+    async fn declare(
+        &mut self,
+        so_far: SoFar,
+        defining: &Defining,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let occasion = Occasion::new(self.now, parameters.get(USER));
+        self.define(so_far, Change::Tables(defining, occasion))
+            .await
     }
 
     /// Makes the table that is `likened` to others after what it has `so_far`.

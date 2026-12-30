@@ -150,7 +150,9 @@ impl Sql {
     fn planned(&self, text: &Text, catalog: &Catalog) -> Result<Arc<tables::Planned>, Unfit> {
         self.plans.by(catalog, || {
             let opened = views::opened(text, &self.parsed, catalog)?;
-            tables::plan(opened.as_ref().unwrap_or(&self.parsed), catalog)
+            let parsed = opened.as_ref().unwrap_or(&self.parsed);
+            is_changed_by_hand(parsed, catalog)?;
+            tables::plan(parsed, catalog)
         })
     }
 
@@ -608,6 +610,17 @@ fn is_set_after_next(block: &StatementBlock) -> bool {
         .next
         .iter()
         .any(|next| matches!(&next.statement, Statement::Query(query) if !query.rest.is_empty()))
+}
+
+/// Nothing, unless `parsed` changes rows of `catalog` that a query alone says, if any.
+fn is_changed_by_hand(parsed: &leaph_sql::Parsed, catalog: &Catalog) -> Result<(), Refused> {
+    let tables = parsed.aims().names().filter_map(|name| {
+        let rows = catalog.rows_called(&Name::new(name).ok()?)?;
+        Some((rows, catalog.table(rows)?))
+    });
+    let mut kept = tables.filter(|(_, table)| table.openness().is_of_query());
+    kept.next()
+        .map_or(Ok(()), |(rows, _)| Err(Refused::Kept(catalog.called(rows))))
 }
 
 /// The plan of `sql` as [`lower::lower`] has it, which is to list what it

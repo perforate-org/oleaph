@@ -18,7 +18,8 @@ use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Catalog, Defining, Explained, Fault, Heeded, IndexChange, Occasion, Pace, Parsed,
-    Permission, Permitting, Query, Sequence, Shape, Statement, Text, USER, Unfit, Value, numbered,
+    Permission, Permitting, Query, Sequence, Shape, Statement, Text, USER, Unfit, Value, Verb,
+    numbered,
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
@@ -236,7 +237,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 return Box::pin(self.index(space, changes)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                if defining.derived().is_some() || defining.likened().is_some() {
+                if defining.derived().is_some()
+                    || defining.likened().is_some()
+                    || defining.verb() == Verb::RefreshMaterializedView
+                {
                     return Box::pin(self.fill(space, &text, parameters)).await;
                 }
                 let made = Box::pin(self.define(space, (&defining, parameters))).await;

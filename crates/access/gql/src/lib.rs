@@ -75,6 +75,7 @@ pub use leaph_sql::Verb;
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use parsed::defining::derived::Derived;
 pub use parsed::defining::likened::Likened;
+pub use parsed::defining::refreshed::Refill;
 pub use parsed::defining::renames::Renaming;
 pub use parsed::defining::types::Relabelling;
 pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};

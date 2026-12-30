@@ -84,6 +84,12 @@ pub enum Refused {
     /// old one.
     #[error(transparent)]
     NoSequence(Unsequenced),
+    /// It changes the rows of a table that has those that a query said.
+    #[error("cannot change materialized view \"{0}\"")]
+    Kept(Name),
+    /// It reads a table before the query was asked that fills it.
+    #[error("materialized view \"{0}\" has not been populated")]
+    Blank(Name),
     /// It says when something is checked that is not there or never waits.
     #[error(transparent)]
     Untimed(Untimed),

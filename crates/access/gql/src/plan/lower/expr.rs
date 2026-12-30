@@ -29,7 +29,7 @@ use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::sequence::Sequence;
-use crate::catalog::table::{Rows, Table};
+use crate::catalog::table::{Openness, Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
 use crate::plan::given::{INTERVALS, NOW, USER, ZONE};
@@ -93,6 +93,8 @@ pub(super) struct Terms<'q> {
     unknown: Vec<String>,
     /// What is to be written and has no number yet.
     unlearned: BTreeSet<Named>,
+    /// A label that was looked up of a table whose query was not asked yet.
+    blank: Option<Name>,
     /// The functions of the system whose answers are not given.
     calls: Vec<Call>,
 }
@@ -136,6 +138,7 @@ impl<'q> Terms<'q> {
             known: BTreeSet::new(),
             unknown: Vec::new(),
             unlearned: BTreeSet::new(),
+            blank: None,
             calls: Vec::new(),
         })
     }
@@ -258,9 +261,23 @@ impl<'q> Terms<'q> {
         found
     }
 
-    /// Nothing, if everything to be written has a number, and every function of
-    /// the system has its answer.
+    /// Notes that rows may be found by the label `label`.
+    fn found_by(&mut self, label: Option<NodeLabel>) {
+        let rows = label.map(Rows::Nodes);
+        let blank = rows.filter(|of| {
+            let table = self.catalog.table(*of);
+            table.is_some_and(|table| table.openness() == Openness::Blank)
+        });
+        let blank = blank.map(|of| self.catalog.called(of));
+        self.blank = self.blank.take().or(blank);
+    }
+
+    /// Nothing, if everything to be written has a number, every function of the system
+    /// has its answer, and every table that is read has its rows.
     pub(super) fn learned(&mut self) -> Result<(), Refused> {
+        if let Some(blank) = self.blank.take() {
+            return Err(Refused::Blank(blank));
+        }
         if let Some(call) = self.calls.first() {
             let (function, _) = call.parts();
             let name = function.name();
@@ -392,7 +409,9 @@ impl<'q> Terms<'q> {
     /// The label `name` of nodes, if the catalog has a number for it.
     pub(super) fn known_node_label(&mut self, name: &str) -> Option<NodeLabel> {
         let catalog = self.catalog;
-        self.note(name, |known| catalog.node_label(known))
+        let label = self.note(name, |known| catalog.node_label(known));
+        self.found_by(label);
+        label
     }
 
     /// The property `name`, if the catalog has a number for it.
@@ -408,6 +427,7 @@ impl<'q> Terms<'q> {
             let labels = (catalog.node_label(known), catalog.edge_label(known));
             (labels != (None, None)).then_some(labels)
         });
+        self.found_by(labels.and_then(|(label, _)| label));
         let (node, edge) = labels.unwrap_or_default();
         Labels::Is(node, edge)
     }

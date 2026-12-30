@@ -602,6 +602,88 @@ fn a_view_and_a_computed_column_are_told_of() {
 }
 
 #[test]
+fn a_table_that_a_query_fills_is_told_of_as_a_materialized_view() {
+    let mut catalog = declared(
+        &Catalog::default(),
+        "CREATE TABLE item (id int PRIMARY KEY)",
+    );
+    for (name, data) in [("total", "WITH NO DATA"), ("filled", "WITH DATA")] {
+        catalog = declared(&catalog, &format!("CREATE TABLE {name} (twice int)"));
+        let text = format!(
+            "CREATE MATERIALIZED VIEW {name} (twice) AS SELECT id * 2 AS more FROM item {data}"
+        );
+        let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(&text)) else {
+            panic!("no view");
+        };
+        let definition = Definition::of(&defining, &catalog).unwrap();
+        let change = definition.pieces().next().unwrap().change(&catalog);
+        let TableChange::Fill(filled, view, openness) = change.unwrap() else {
+            panic!("no query");
+        };
+        catalog = catalog.fill(filled, &view).unwrap();
+        catalog = catalog.open(filled, openness).unwrap();
+    }
+    let rows_of = catalog.rows_called(&Name::new("filled").unwrap()).unwrap();
+    let client = Client::of(indexed(
+        &catalog,
+        "by_twice",
+        rows_of.carriers(),
+        (rows_of, 0),
+    ));
+    let asked = "(select id * 2 as more from item)";
+    for (text, wanted) in [
+        (
+            "SELECT relname, relkind, relispopulated, relhasrules, relhasindex, reltype <> 0 \
+             FROM pg_class WHERE relname IN ('item', 'total', 'filled') ORDER BY 1",
+            "filled | m | true | true | true | true; item | r | true | false | true | true; \
+             total | m | false | true | false | true",
+        ),
+        (
+            "SELECT schemaname, matviewname, hasindexes, ispopulated FROM pg_matviews ORDER BY 2",
+            "public | filled | true | true; public | total | false | false",
+        ),
+        (
+            "SELECT count(*) FROM information_schema.tables WHERE table_name IN ('total', 'item')",
+            "1",
+        ),
+        (
+            "SELECT count(*) FROM information_schema.columns WHERE table_name = 'total'",
+            "0",
+        ),
+        (
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
+            "item",
+        ),
+        (
+            "SELECT count(*) FROM pg_views WHERE schemaname = 'public'",
+            "0",
+        ),
+        (
+            "SELECT definition = pg_get_viewdef('total'::regclass) FROM pg_matviews \
+             WHERE matviewname = 'total'",
+            "true",
+        ),
+        (
+            "SELECT count(*) FROM pg_rewrite WHERE ev_class = 'total'::regclass",
+            "1",
+        ),
+        (
+            "SELECT count(*) FROM pg_depend WHERE refobjid = 'item'::regclass \
+             AND classid = 'pg_rewrite'::regclass",
+            "2",
+        ),
+        (
+            "SELECT 'total'::regtype, typtype FROM pg_type WHERE oid = 'total'::regtype",
+            "total | c",
+        ),
+    ] {
+        assert_eq!(rows(&client, text).join("; "), wanted, "{text}");
+    }
+    let told = rows(&client, "SELECT pg_get_viewdef('total'::regclass)").join("");
+    assert!(told.to_lowercase().contains(asked), "{told}");
+}
+
+#[test]
 fn only_a_table_that_refers_or_is_referred_to_has_triggers() {
     let client = Client::of(town());
     let rows = client.ask("SELECT relname FROM pg_class WHERE relhastriggers ORDER BY 1");
