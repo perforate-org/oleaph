@@ -51,6 +51,8 @@ test("an operator reads the logs of a space, and narrows them down", async () =>
   await app.press("label:Open the menu");
   await app.press("label:Logs");
   await app.waitFor("text:card declined: insufficient funds");
+  // The sidebar no longer covers them.
+  await app.waitFor("label:Shards", { state: "gone" });
   expect(app.texts()).toContain("n4 did not answer: timed out");
   expect(app.texts()).toContain("no supplier for item 77");
   await app.press("text:/pay");
