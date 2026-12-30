@@ -3,7 +3,7 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, change, db, defineCell, defineData, defineJournal, defineMap, defineQueue, defineSet, defineVolume, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
+import { Card, change, db, defineCell, defineData, defineJournal, defineLimit, defineMap, defineQueue, defineSet, defineVolume, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
 import { cached, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
@@ -28,6 +28,7 @@ const views = defineCell("views", t.i64);
 const volume = defineVolume("volume");
 const journal = defineJournal("journal", t.text, { maxLength: 4 });
 const queue = defineQueue("queue", t.text);
+const limit = defineLimit("limit", { times: 2, per: 1_000 });
 
 /** A job that adds the moment it was due to the count, every second. */
 const ticking = every("tick", 1_000, ({ at }) => {
@@ -138,6 +139,10 @@ app.post("/records/:limit", async (c) => {
   const first = journal.appendMany(said);
   queue.pushMany(said);
   return c.json([first, journal.range(), queue.popMany(Number(c.req.param("limit"))), queue.length]);
+});
+app.post("/limited/:who", (c) => {
+  const taken = limit.of(c.req.param("who")).take();
+  return c.json(taken, taken.ok ? 200 : 429);
 });
 app.post("/many", (c) => {
   db.putMany(counts, [["ann", 1n], ["bob", 2n]]);

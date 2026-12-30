@@ -478,6 +478,20 @@ fn a_journal_and_a_queue_go_on_from_call_to_call() {
     );
 }
 
+#[test]
+fn a_limit_turns_away_the_one_who_asks_too_often() {
+    let mut state = installed();
+    let mut post = |at, who| visit(&mut state, at, (Method::Post, who, ""));
+    let yes = |left| (200, format!(r#"{{"ok":true,"left":{left}}}"#));
+    let no = |after| (429, format!(r#"{{"ok":false,"retryAfter":{after}}}"#));
+    assert_eq!(post((2, 1_000), "/limited/ann"), yes(1));
+    assert_eq!(post((3, 1_400), "/limited/ann"), yes(0));
+    assert_eq!(post((4, 1_500), "/limited/ann"), no(500));
+    assert_eq!(post((5, 1_500), "/limited/bob"), yes(1), "nobody else is");
+    assert_eq!(post((6, 1_999), "/limited/ann"), no(1));
+    assert_eq!(post((7, 2_000), "/limited/ann"), yes(0), "in time");
+}
+
 //= docs/app-data.md#values-that-expire
 //# After that time the key holds nothing
 #[test]
