@@ -63,6 +63,28 @@ fn remembered(until: Deadline) -> Deadline {
     until.after(MEMORY)
 }
 
+/// Whether a call that makes `delivery` may run at `now`, where what took a
+/// message is remembered for `memory` past its moment: `None` when it may, or
+/// what is `recalled` of the call that took it before.
+///
+/// # Errors
+///
+/// As [`Received::admit`] says.
+pub(super) fn admitted<T>(
+    delivery: Delivery,
+    (now, memory): (Deadline, Duration),
+    recalled: Option<T>,
+) -> Result<Option<T>, Abort> {
+    let until = delivery.until();
+    if until.after(memory).has_passed(now) {
+        return Err(Abort::Unrecalled);
+    }
+    if recalled.is_none() && until.has_passed(now) {
+        return Err(Abort::Expired);
+    }
+    Ok(recalled)
+}
+
 impl Received {
     /// Whether a call that took one, as it remembers at `now`, has its
     /// first key in `span`.
@@ -88,16 +110,7 @@ impl Received {
         delivery: Delivery,
         now: Deadline,
     ) -> Result<Option<(Version, Interpreted)>, Abort> {
-        if remembered(delivery.until()).has_passed(now) {
-            return Err(Abort::Unrecalled);
-        }
-        if let Some(recalled) = self.recall(delivery) {
-            return Ok(Some(recalled));
-        }
-        if delivery.until().has_passed(now) {
-            return Err(Abort::Expired);
-        }
-        Ok(None)
+        admitted(delivery, (now, MEMORY), self.recall(delivery))
     }
 
     /// The version and reply of the call that took the message of
