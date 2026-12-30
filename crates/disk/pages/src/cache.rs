@@ -74,8 +74,7 @@ impl Cache {
 
     /// How many bytes the pages it holds take.
     pub(crate) fn bytes(&self) -> u64 {
-        let pages = self.clock.lock().slots.len();
-        u64::try_from(pages.saturating_mul(PAGE)).unwrap_or(u64::MAX)
+        self.clock.lock().bytes()
     }
 
     /// Page `id`, if the cache holds it.
@@ -98,6 +97,11 @@ impl Cache {
 }
 
 impl Clock {
+    /// How many bytes its pages take.
+    fn bytes(&self) -> u64 {
+        u64::try_from(self.slots.len().saturating_mul(PAGE)).unwrap_or(u64::MAX)
+    }
+
     /// Page `id`, marked read, if the clock holds it.
     fn read(&mut self, id: PageId) -> Option<Arc<Bytes>> {
         let index = *self.at.get(&id)?;

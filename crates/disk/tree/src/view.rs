@@ -99,7 +99,7 @@ impl Leaf<'_> {
     ) -> Result<Result<usize, usize>, TreeError> {
         let order = |index| -> Result<_, TreeError> {
             let entry = self.entry(index)?;
-            entry.map(|entry| entry.key.cmp(space, key)).transpose()
+            entry.map(|entry| entry.key().cmp(space, key)).transpose()
         };
         let index = first(self.len(), |index| {
             Ok(order(index)?.is_none_or(Ordering::is_ge))
@@ -216,7 +216,7 @@ pub(crate) fn lookup(
     let Ok(index) = leaf.find(space, key)? else {
         return Ok(None);
     };
-    Ok(leaf.entry(index)?.map(|entry| entry.value.open()))
+    Ok(leaf.entry(index)?.map(|entry| entry.value().open()))
 }
 
 /// The leaf where `key` belongs, telling `took` each branch on the way
@@ -274,7 +274,7 @@ pub(crate) fn reaching(
                 let mut tallies = leaf.tallies();
                 let found = tallies.position(|tally| tally.map_or(true, &mut reaches));
                 let entry = found.map(|index| leaf.entry(index)).transpose()?.flatten();
-                let key = entry.map(|entry| entry.key.load(space).map(Cow::into_owned));
+                let key = entry.map(|entry| entry.key().load(space).map(Cow::into_owned));
                 return key.transpose();
             }
         }
