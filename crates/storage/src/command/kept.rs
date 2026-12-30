@@ -12,7 +12,6 @@
 //! once for the process among its [`modules`]. Both halves of a split
 //! keep every app.
 
-pub(crate) mod bucket;
 pub(crate) mod charge;
 mod heard;
 pub(crate) mod modules;
@@ -648,6 +647,9 @@ impl Procedures {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
+            | Install::Enrolment { .. }
+            | Install::Dismissal(_)
+            | Install::Approval { .. }
             | Install::Versions(_) => true,
         }
     }
@@ -708,15 +710,18 @@ impl Procedures {
             // The shard's state does it, with the app's calls. And the meta
             // shard judges by an app's limits, and admits its
             // versions by the space's sizes; the ledger of a Byzantine
-            // fault tolerant shard puts a body together: a shard takes no
-            // notice.
+            // fault tolerant shard puts a body together and keeps the
+            // publishers: a shard takes no notice.
             Install::Limits { .. }
             | Install::Sizes(_)
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
             | Install::Rewriting(_)
-            | Install::Format { .. } => {}
+            | Install::Format { .. }
+            | Install::Enrolment { .. }
+            | Install::Dismissal(_)
+            | Install::Approval { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::ReadFuel(_)
