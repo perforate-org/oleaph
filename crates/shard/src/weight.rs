@@ -127,13 +127,13 @@ pub(crate) fn graph_middle(graph: &Partitions) -> Option<Vec<u8>> {
         let Some((next, _)) = partitions.peek() else {
             break;
         };
-        parted = Slot::new(next.get());
+        parted = Some(beside(*next).to_vec());
         before = before.saturating_add(bytes);
         if before >= half {
             break;
         }
     }
-    Some(parted?.start().to_vec())
+    parted
 }
 
 #[cfg(test)]
@@ -274,8 +274,8 @@ mod tests {
 
     #[test]
     fn a_graph_halves_between_partitions_whatever_the_keys_take() {
-        let start = |number| Some(Slot::new(number).unwrap().start().to_vec());
-        let cut = |partitions: &[(u16, usize)]| {
+        let start = |vgp| Some(beside(Vgp::new(vgp)).to_vec());
+        let cut = |partitions: &[(u32, usize)]| {
             let contents = Contents {
                 keys: [(b"a".to_vec(), 100_000), (b"zz".to_vec(), 100_000)].into(),
                 partitions: partitions.iter().copied().collect(),
