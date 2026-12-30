@@ -73,6 +73,8 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::parting::{Parted, Parting};
+pub use self::answering::publishing::{Noted, Publishing};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::query;
 #[cfg(not(feature = "bft"))]
@@ -80,6 +82,7 @@ use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
+pub use self::answering::status::Status;
 pub use self::answering::{answer, answer_indexed};
 pub(crate) use self::as_of::Reached;
 pub use self::as_of::{AsOf, Look, Sight, Walk, Walked};
@@ -94,7 +97,6 @@ pub use self::places::{
     Sorted, Standing,
 };
 pub use self::places::{Fit, Swept, Wording};
-pub use self::procedure::parting::{Parted, Parting};
 pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Depth, JUDGE_PATIENCE, Judging, MOST_JUDGED, Placed, Quality, Search,
@@ -149,6 +151,7 @@ const EDITIONS: u8 = 42;
 const WORDS: u8 = 43;
 const ROLLOUT: u8 = 44;
 const WITHIN: u8 = 45;
+const PUBLISH: u8 = 46;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -199,6 +202,7 @@ const KEPT: u8 = 47;
 const TOO_LARGE: u8 = 48;
 const WORDED: u8 = 49;
 const ROLLED: u8 = 50;
+const NOTED: u8 = 51;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -236,21 +240,6 @@ pub(crate) const MOST_SWEPT: u64 = 1 << 18;
 /// The most digests a [`Reply::Digests`] lists: a shard that holds more
 /// parcels of a span lists the first.
 const MAX_DIGESTS: usize = 1024;
-
-const SETTLED_APPLIED: u8 = 0;
-const SETTLED_MISROUTED: u8 = 1;
-const UNAPPLIED: u8 = 2;
-const FORBIDDEN: u8 = 3;
-const PENDING: u8 = 4;
-const EXPIRED: u8 = 5;
-const FORGOTTEN: u8 = 6;
-const UNGROUNDED: u8 = 7;
-#[cfg(feature = "bft")]
-const IMPORTED: u8 = 8;
-#[cfg(feature = "bft")]
-const UNIMPORTED: u8 = 9;
-#[cfg(feature = "bft")]
-const DRAFTED: u8 = 10;
 
 pub(crate) const NONE: u8 = 0;
 pub(crate) const SOME: u8 = 1;
@@ -481,6 +470,9 @@ pub enum Call {
     /// fault tolerant shard answers, by its state: the shard itself says when
     /// a part is missing.
     Parting(Parting),
+    /// What the jobs that put versions of apps need of a Byzantine fault
+    /// tolerant shard: a [`Reply::Noted`]. Its members answer.
+    Publish(Publishing),
     /// A [`Call::Face`], a [`Call::Editions`] or a [`Call::Parting`] of the apps
     /// of this area of the shard, not of the shard's own: those of one of the
     /// spaces that share it.
@@ -524,43 +516,6 @@ pub enum Call {
         /// What it writes.
         batch: WriteBatch,
     },
-}
-
-/// What became of an ingress, as a replica of a Byzantine fault tolerant
-/// shard knows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Status {
-    /// Its command applied, or aborted.
-    Applied(Outcome),
-    /// Its command does not fit the shard as it is: this is the shard.
-    Misrouted(Shard),
-    /// It changed nothing: its command did not decode, or asked what only
-    /// a crash fault tolerant shard does.
-    Unapplied,
-    /// Its sender may not write to the shard.
-    Forbidden,
-    /// No decided block held it yet; one still may.
-    Pending,
-    /// Its expiry passed before a decided block held it: it never applies.
-    Expired,
-    /// Its expiry is so long past that what became of it is forgotten.
-    Forgotten,
-    /// It decides a transaction across shards without the proofs the
-    /// shard needs: it changed nothing and left no receipt, so it may come
-    /// again with them ([`Call::Grounded`]).
-    Ungrounded,
-    /// It was a step of an import that the shard took: it opened, staged
-    /// into or abandoned it. A seal that wrote is [`Status::Applied`].
-    #[cfg(feature = "bft")]
-    Imported,
-    /// It was a step of an import that the shard refused, for the reason
-    /// given: it changed nothing.
-    #[cfg(feature = "bft")]
-    Unimported(oleaph_bft::Unimported),
-    /// It was the draft of an import, whose part has this digest.
-    #[cfg(feature = "bft")]
-    Drafted(oleaph_storage::PartDigest),
 }
 
 /// How a node answers a [`Request`].
@@ -663,6 +618,8 @@ pub enum Reply {
     Readiness(Option<Readiness>),
     /// The answer to [`Call::Parting`].
     Parted(Parted),
+    /// The answer to [`Call::Publish`].
+    Noted(Noted),
     /// The answer to [`Call::Run`]: what became of the query, as
     /// `oleaph-query` writes it.
     Ran(Vec<u8>),
@@ -859,6 +816,7 @@ impl Call {
             | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Publish(_)
             | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
@@ -929,6 +887,7 @@ impl Call {
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
+            Self::Publish(asked) => asked.encode(out)?,
             Self::Within(area, asked) => put_within(out, area, asked)?,
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
@@ -956,14 +915,7 @@ impl Call {
                 out.extend_from_slice(&id.get().to_le_bytes());
                 out.push(progress.tag());
             }
-            Self::Deliver(ids, proof) => {
-                out.push(DELIVER);
-                put_count(out, ids.len())?;
-                for id in ids {
-                    out.extend_from_slice(id.bytes());
-                }
-                put_bytes(out, proof)?;
-            }
+            Self::Deliver(ids, proof) => put_delivery(out, ids, proof)?,
             Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
             Self::Listed(windows, since) => put_listed(out, windows, *since)?,
             Self::Successions(epoch) => {
@@ -1025,6 +977,7 @@ impl Call {
             | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Publish(_)
             | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
@@ -1095,6 +1048,7 @@ impl Call {
             FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
+            PUBLISH => Publishing::decode(reader).map(Self::Publish),
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -1199,6 +1153,7 @@ impl Reply {
             | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parted(_)
+            | Self::Noted(_)
             | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
@@ -1255,14 +1210,7 @@ impl Reply {
                 out.push(VALUE);
                 put_value(&mut out, value.as_deref())?;
             }
-            Self::Values(at, values) => {
-                out.push(VALUES);
-                out.extend_from_slice(&at.get().to_le_bytes());
-                put_count(&mut out, values.len())?;
-                values
-                    .iter()
-                    .try_for_each(|value| put_value(&mut out, value.as_deref()))?;
-            }
+            Self::Values(at, values) => put_values(&mut out, *at, values)?,
             Self::Entries(entries) => put_entries(&mut out, entries)?,
             Self::Applied(outcome) => {
                 out.push(APPLIED);
@@ -1309,6 +1257,7 @@ impl Reply {
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
+            Self::Noted(told) => told.encode(&mut out)?,
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1414,6 +1363,7 @@ impl Reply {
             }
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
             PARTED => Self::Parted(Parted::decode(&mut reader)?),
+            NOTED => Self::Noted(Noted::decode(&mut reader)?),
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
@@ -1588,62 +1538,6 @@ fn put_statuses(out: &mut Vec<u8>, statuses: &[Status]) -> io::Result<()> {
     statuses.iter().try_for_each(|status| status.encode(out))
 }
 
-impl Status {
-    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        match self {
-            Self::Applied(outcome) => {
-                out.push(SETTLED_APPLIED);
-                outcome.encode(out).map_err(io::Error::other)?;
-            }
-            Self::Misrouted(shard) => {
-                out.push(SETTLED_MISROUTED);
-                shard.encode(out)?;
-            }
-            Self::Unapplied => out.push(UNAPPLIED),
-            Self::Forbidden => out.push(FORBIDDEN),
-            Self::Pending => out.push(PENDING),
-            Self::Expired => out.push(EXPIRED),
-            Self::Forgotten => out.push(FORGOTTEN),
-            Self::Ungrounded => out.push(UNGROUNDED),
-            #[cfg(feature = "bft")]
-            Self::Imported => out.push(IMPORTED),
-            #[cfg(feature = "bft")]
-            Self::Unimported(unimported) => {
-                out.push(UNIMPORTED);
-                unimported.encode(out);
-            }
-            #[cfg(feature = "bft")]
-            Self::Drafted(part) => {
-                out.push(DRAFTED);
-                out.extend_from_slice(part.as_bytes());
-            }
-        }
-        Ok(())
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read::<u8>()? {
-            SETTLED_APPLIED => Ok(Self::Applied(Outcome::decode(reader)?)),
-            SETTLED_MISROUTED => Ok(Self::Misrouted(Shard::decode(reader)?)),
-            UNAPPLIED => Ok(Self::Unapplied),
-            FORBIDDEN => Ok(Self::Forbidden),
-            PENDING => Ok(Self::Pending),
-            EXPIRED => Ok(Self::Expired),
-            FORGOTTEN => Ok(Self::Forgotten),
-            UNGROUNDED => Ok(Self::Ungrounded),
-            #[cfg(feature = "bft")]
-            IMPORTED => Ok(Self::Imported),
-            #[cfg(feature = "bft")]
-            UNIMPORTED => Ok(Self::Unimported(oleaph_bft::Unimported::decode(reader)?)),
-            #[cfg(feature = "bft")]
-            DRAFTED => Ok(Self::Drafted(oleaph_storage::PartDigest::new(
-                reader.read()?,
-            ))),
-            other => Err(DecodeError::Tag(other)),
-        }
-    }
-}
-
 /// Writes a [`Call::Accept`]: the write, how long the leader waits, then the
 /// writes given up on as `count u32 (seq u64)*`.
 fn put_accept(
@@ -1663,6 +1557,17 @@ fn put_accept(
         out.extend_from_slice(&seq.to_le_bytes());
     }
     Ok(())
+}
+
+/// Writes a [`Call::Deliver`]: the messages asked about, then `proof` of who
+/// asks.
+fn put_delivery(out: &mut Vec<u8>, ids: &BTreeSet<MessageId>, proof: &[u8]) -> io::Result<()> {
+    out.push(DELIVER);
+    put_count(out, ids.len())?;
+    for id in ids {
+        out.extend_from_slice(id.bytes());
+    }
+    put_bytes(out, proof)
 }
 
 /// Writes `tag`, then the write `id` on the fast path: its gateway and
@@ -1815,6 +1720,16 @@ pub(crate) fn put_count(out: &mut Vec<u8>, len: usize) -> io::Result<()> {
 fn put_tagged(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) -> io::Result<()> {
     out.push(tag);
     put_bytes(out, bytes)
+}
+
+/// Writes a [`Reply::Values`]: the version read at, then what each key held.
+fn put_values(out: &mut Vec<u8>, at: Version, values: &[Option<Vec<u8>>]) -> io::Result<()> {
+    out.push(VALUES);
+    out.extend_from_slice(&at.get().to_le_bytes());
+    put_count(out, values.len())?;
+    values
+        .iter()
+        .try_for_each(|value| put_value(out, value.as_deref()))
 }
 
 /// Writes a value that may be absent.

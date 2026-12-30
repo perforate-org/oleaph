@@ -40,6 +40,8 @@ pub use client::Client;
 #[cfg(feature = "bft")]
 pub use client::{Carriage, Carried, Lodging, Uncarried, Unopened, Unresolved};
 pub use direct::installs::Controller;
+#[cfg(feature = "bft")]
+pub use direct::installs::bearer::{Bearer, Brought, Cargo};
 pub use direct::{
     Audited, Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Seats, Snapshot, Stake,
     Tries, Unmade, Watched,
@@ -51,11 +53,11 @@ pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Depth, Faced, Fit,
     Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Leaf, Look, MOST_CHUNK, MOST_JUDGED,
-    MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, NotAPart, Part,
-    Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Quality, Query, Ranked,
-    Ranking, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight,
-    Slice, Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk, Walked, Wording,
-    answer, answer_indexed,
+    MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, NotAPart, Noted, Part,
+    Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Publishing, Quality, Query,
+    Ranked, Ranking, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share,
+    Sharing, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk,
+    Walked, Wording, answer, answer_indexed,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::time::Time;
