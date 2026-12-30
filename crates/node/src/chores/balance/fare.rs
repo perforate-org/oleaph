@@ -75,12 +75,6 @@ impl Witness {
         &self.dir
     }
 
-    /// How many hundredths of the disk its files are on are free, if the
-    /// system tells.
-    pub(crate) fn free(&self) -> Option<u64> {
-        room(&self.dir).map(Room::percent)
-    }
-
     /// Its replicas that hold a state.
     pub(crate) fn replicas(&self) -> (Vec<Arc<Replica>>, Vec<Arc<BftReplica>>) {
         let mut held = self.inbox.replicas();
@@ -211,9 +205,9 @@ impl Room {
         free.checked_div(self.total).unwrap_or(0)
     }
 
-    /// How many bytes are missing until [`SCARCE`] hundredths are free.
-    const fn lacks(self) -> u64 {
-        let least = self.total.div_ceil(100).saturating_mul(SCARCE);
+    /// How many bytes are missing until so many hundredths are free.
+    const fn lacks(self, hundredths: u64) -> u64 {
+        let least = self.total.div_ceil(100).saturating_mul(hundredths);
         least.saturating_sub(self.free)
     }
 }
@@ -222,10 +216,16 @@ impl Room {
 /// full.
 pub(crate) const SCARCE: u64 = 5;
 
-/// How many bytes the disk that `dir` is on lacks to be no longer about to be
-/// full.
-pub(crate) fn lacks(dir: &Path) -> u64 {
-    room(dir).map_or(0, Room::lacks)
+/// How many bytes the disk that `dir` is on lacks until so many `hundredths` of
+/// it are free.
+pub(crate) fn lacks(dir: &Path, hundredths: u64) -> u64 {
+    room(dir).map_or(0, |room| room.lacks(hundredths))
+}
+
+/// How many hundredths of the disk that `dir` is on are free, if the system
+/// tells.
+pub(crate) fn free(dir: &Path) -> Option<u64> {
+    room(dir).map(Room::percent)
 }
 
 /// How many bytes the disk that `dir` is on has, if this is Unix.
@@ -479,7 +479,7 @@ mod tests {
     use oleaph_consensus::{NodeId, Role};
     use oleaph_shard::ShardId;
 
-    use super::{Fare, Led, Room, lacks, serves, size_of_disk};
+    use super::{Fare, Led, Room, SCARCE, free, lacks, serves, size_of_disk};
 
     #[test]
     fn a_unix_tells_how_large_the_disk_of_a_directory_is() {
@@ -488,15 +488,27 @@ mod tests {
         assert!(size.is_none_or(|bytes| bytes > 1 << 20), "{size:?}");
     }
 
+    #[test]
+    fn a_disk_tells_how_many_hundredths_of_it_are_free() {
+        let of = |free, total| Room { free, total }.percent();
+        assert_eq!([of(300, 900), of(9, 1_000), of(7, 7)], [33, 0, 100]);
+        assert_eq!(of(0, 0), 0);
+        assert_eq!(free(&std::env::temp_dir()).is_some(), cfg!(unix));
+        assert_eq!(free(std::path::Path::new("/no/such/directory")), None);
+    }
+
     //= docs/apps.md#read-its-logs
     //# When less than 5% of the disk is free, the oldest go first.
     #[test]
     fn a_disk_lacks_what_is_missing_until_a_twentieth_is_free() {
         let of = |free| Room { free, total: 1_000 };
-        assert_eq!(of(50).lacks(), 0);
-        assert_eq!(of(49).lacks(), 1);
-        assert_eq!(of(0).lacks(), 50);
-        assert_eq!(lacks(std::path::Path::new("/no/such/directory")), 0);
+        assert_eq!(of(50).lacks(SCARCE), 0);
+        assert_eq!(of(49).lacks(SCARCE), 1);
+        assert_eq!(of(0).lacks(SCARCE), 50);
+        let gone = std::path::Path::new("/no/such/directory");
+        assert_eq!(lacks(gone, SCARCE), 0);
+        // More than all of it is never free.
+        assert_eq!(lacks(&std::env::temp_dir(), 101) > 0, cfg!(unix));
     }
 
     #[test]

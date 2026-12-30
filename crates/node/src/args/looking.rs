@@ -585,6 +585,7 @@ mod tests {
             "--values",
             "--values 0s",
             "--values 61m",
+            "--values on",
             "--values 2026-12-28T00:00:00Z",
             "--values 5m --by count",
             "--by count --values 5m",
