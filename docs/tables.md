@@ -50,6 +50,23 @@ on reading and writing meanwhile.
   column that others refer to is dropped only with `CASCADE`.
 - A node at the end of an edge cannot be deleted, unless the edge table says `ON DELETE CASCADE`.
 
+## Changing a table that is in use
+
+Others read and write a table while it changes. A new constraint still takes as long as it takes to
+read the rows that are there, and fails if one does not keep to it. It can be added in two steps:
+
+```sql
+ALTER TABLE task ADD CONSTRAINT named CHECK (length(says) > 0) NOT VALID;
+ALTER TABLE task VALIDATE CONSTRAINT named;
+```
+
+- With `NOT VALID`, a check or a foreign key binds the rows that are written from then on, and those
+  that are there are not read.
+- `VALIDATE CONSTRAINT` reads them. If one does not keep to it, the statement fails, and the
+  constraint goes on to bind only what is written.
+- With `USING INDEX`, a unique index that is there becomes a key of its table, as in
+  `ALTER TABLE task ADD PRIMARY KEY USING INDEX task_id`. The index takes the name of the key.
+
 ## Indexes
 
 `CREATE INDEX ON person (kind, at DESC)` serves equality on its first columns and a range or an

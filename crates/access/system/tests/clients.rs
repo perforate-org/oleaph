@@ -1077,3 +1077,45 @@ fn a_schema_has_what_is_said_of_it_and_its_types() {
         assert_eq!(rows(&client, types), ["mood | mood[] | grade"]);
     }
 }
+
+#[test]
+fn what_binds_only_what_is_written_is_told_so() {
+    let shop = shop();
+    let of = |sql: &str, catalog: &Catalog| {
+        let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(sql)) else {
+            panic!("{sql} declares nothing");
+        };
+        let definition = Definition::of(&defining, catalog).unwrap();
+        let change = definition.pieces().next().unwrap().change(catalog).unwrap();
+        let (begun, rows) = if let TableChange::Require(rows, condition) = change {
+            (catalog.require(rows, &condition), rows)
+        } else if let TableChange::Refer(rows, reference) = change {
+            (catalog.refer(rows, &reference), rows)
+        } else {
+            panic!("{sql} has {change:?}");
+        };
+        let begun = begun.unwrap();
+        let since = begun.table(rows).unwrap().since();
+        begun.settle(rows, since).unwrap()
+    };
+    let catalog = of("ALTER TABLE person ADD CONSTRAINT a CHECK (n > 0)", &shop);
+    let catalog = of(
+        "ALTER TABLE person ADD CONSTRAINT b CHECK (n > 1) NOT VALID",
+        &catalog,
+    );
+    let catalog = of(
+        "ALTER TABLE person ADD CONSTRAINT c FOREIGN KEY (k) REFERENCES person NOT VALID",
+        &catalog,
+    );
+    let asked = "SELECT conname, convalidated, pg_get_constraintdef(oid) FROM pg_constraint \
+                 WHERE conname IN ('a', 'b', 'c') ORDER BY 1";
+    let said = rows(&Client::of(catalog), asked);
+    assert_eq!(
+        said,
+        [
+            "a | true | CHECK ((n > 0))",
+            "b | false | CHECK ((n > 1)) NOT VALID",
+            "c | false | FOREIGN KEY (k) REFERENCES person(id) NOT VALID",
+        ]
+    );
+}

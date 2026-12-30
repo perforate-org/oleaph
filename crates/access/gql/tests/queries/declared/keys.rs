@@ -455,3 +455,59 @@ proptest! {
         }
     }
 }
+
+//= docs/tables.md#changing-a-table-that-is-in-use
+//# With `USING INDEX`, a unique index that is there becomes a key of its
+//# table, as in `ALTER TABLE task ADD PRIMARY KEY USING INDEX task_id`.
+#[test]
+fn an_index_comes_to_be_of_a_key() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE page (a INTEGER, b INTEGER, c TEXT)");
+    asked.does("CREATE TABLE other (a INTEGER)");
+    asked.changes("INSERT INTO page VALUES (1, 1, 'x'), (2, 1, NULL)");
+    for index in [
+        "CREATE UNIQUE INDEX one ON page (a)",
+        "CREATE UNIQUE INDEX two ON page (c) NULLS NOT DISTINCT",
+        "CREATE UNIQUE INDEX few ON page (a) WHERE b > 1",
+        "CREATE UNIQUE INDEX low ON page (lower(c))",
+        "CREATE UNIQUE INDEX again ON page (a DESC, b)",
+        "CREATE INDEX many ON page (b)",
+        "CREATE UNIQUE INDEX others ON other (a)",
+    ] {
+        asked.does(index);
+    }
+    for (index, why) in [
+        ("few", "some rows or expressions"),
+        ("low", "some rows or expressions"),
+        ("again", "in another order"),
+        ("many", "not unique"),
+        ("others", "no index called others"),
+        ("none", "no index called none"),
+    ] {
+        asked.sql_fails(
+            &format!("ALTER TABLE page ADD UNIQUE USING INDEX {index}"),
+            why,
+        );
+    }
+    asked.does("ALTER TABLE page ADD CONSTRAINT page_pkey PRIMARY KEY USING INDEX one");
+    asked.sql_fails("DROP INDEX one", "one");
+    asked.sql_fails("DROP INDEX page_pkey", "table page");
+    asked.change_fails("INSERT INTO page (b) VALUES (3)", "may not be null");
+    asked.change_fails("INSERT INTO page (a) VALUES (1)", "only one may");
+    asked.sql_fails(
+        "ALTER TABLE page ADD UNIQUE USING INDEX page_pkey",
+        "page_pkey",
+    );
+    asked.sql_fails(
+        "ALTER TABLE page ADD CONSTRAINT more UNIQUE USING INDEX page_pkey",
+        "page_pkey",
+    );
+    asked.does("ALTER TABLE page ADD UNIQUE USING INDEX two");
+    asked.change_fails("INSERT INTO page (a) VALUES (3)", "only one may");
+    asked.does("ALTER TABLE page DROP CONSTRAINT two");
+    asked.changes("INSERT INTO page (a) VALUES (3)");
+    asked.does("CREATE UNIQUE INDEX two ON page (c)");
+    asked.does("ALTER TABLE page ADD CONSTRAINT called UNIQUE USING INDEX two");
+    asked.changes("INSERT INTO page (a) VALUES (4)");
+    asked.change_fails("INSERT INTO page VALUES (5, 5, 'x')", "only one may");
+}

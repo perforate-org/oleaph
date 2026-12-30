@@ -162,6 +162,8 @@ impl Within<'_> {
             | TableChange::Narrow(..)
             | TableChange::Alter(..)
             | TableChange::Require(..)
+            | TableChange::Prove(..)
+            | TableChange::Adopt(..)
             | TableChange::Bind(..)
             | TableChange::Index(IndexChange::Drop { .. })
             | TableChange::Astray(..) => Err(Failed::Undefined),

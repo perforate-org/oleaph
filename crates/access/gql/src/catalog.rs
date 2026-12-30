@@ -40,7 +40,7 @@ use self::permit::writable::{Heard, Writable};
 use self::source::Clause;
 use self::table::alteration::Alteration;
 use self::table::comment::{Comments, Subject};
-use self::table::condition::Condition;
+use self::table::condition::{Binds, Condition};
 use self::table::domain::{Domain, Domains};
 use self::table::kind::Enumerated;
 use self::table::preset::{Filling, Occasion};
@@ -1337,6 +1337,19 @@ impl Catalog {
     /// [`Undeclared::Busy`].
     pub fn require(&self, rows: Rows, condition: &Condition) -> Result<Self, Undeclared> {
         let tables = self.after(rows, Step::Require(condition))?;
+        Ok(self.tabled(tables, &self.indexes))
+    }
+
+    /// The next catalog, in which the reference or the condition `name` of the table
+    /// of `rows` `binds` those. All rows that there are may not keep to it yet: this
+    /// one, when someone began to look at them and did not come to an end, or
+    /// when it does.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Missing`], [`Undeclared::NoKey`] and [`Undeclared::Busy`].
+    pub fn prove(&self, rows: Rows, name: &Name, binds: Binds) -> Result<Self, Undeclared> {
+        let tables = self.after(rows, Step::Prove(name, binds))?;
         Ok(self.tabled(tables, &self.indexes))
     }
 

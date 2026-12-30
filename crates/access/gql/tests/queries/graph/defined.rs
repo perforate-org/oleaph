@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use oleaph_gql::{
-    Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents, Finds,
-    IndexChange, IndexExtent, IndexId, IndexPart, Key, Labeled, Mark, More, Name, Occasion,
-    Otherwise, Parsed, Part, Phase, Reference, Relabelling, Rows, Table, TableChange, Text,
-    Undeclared, Unfit, Unindexed, Value, Wanted, adapt, ends_from, fill, fill_edges,
+    Alteration, Binds, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
+    Finds, IndexChange, IndexExtent, IndexId, IndexPart, Key, Labeled, Mark, More, Name, Occasion,
+    Otherwise, Parsed, Part, Phase, Reference, Relabelling, Renaming, Rows, Table, TableChange,
+    Text, Undeclared, Unfit, Unindexed, Value, Wanted, adapt, adopted, ends_from, fill, fill_edges,
     numbered_edges, unenumerated,
 };
 
@@ -129,10 +129,14 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             (narrow(held, *rows, column), *otherwise)
         }
         TableChange::Alter(rows, altered) => (alter(held, *rows, altered), Otherwise::Fails),
-        TableChange::Bind(rows, key) => (bind(held, *rows, key), Otherwise::Fails),
+        TableChange::Bind(rows, key) => (bind(held, *rows, key, None), Otherwise::Fails),
         TableChange::Refer(rows, reference) => (refer(held, *rows, reference), Otherwise::Fails),
         TableChange::Require(rows, condition) => {
             (require(held, *rows, condition), Otherwise::Fails)
+        }
+        TableChange::Prove(rows, name) => (prove(held, *rows, name), Otherwise::Fails),
+        TableChange::Adopt(rows, key, index) => {
+            (bind(held, *rows, key, Some(index)), Otherwise::Fails)
         }
         TableChange::Unbind(rows, name, _, otherwise) => (unbind(held, *rows, name), *otherwise),
         TableChange::Drop(rows, _, otherwise) => (drop_table(held, *rows), *otherwise),
@@ -194,14 +198,7 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             let next = turn(held, |catalog| catalog.confine(name, domain));
             (next, Otherwise::Fails)
         }
-        TableChange::Rename(change) => {
-            let done = match change.moving(&held.catalog) {
-                Ok(None) => turn(held, |catalog| change.done(catalog)),
-                Ok(Some(_)) => Err(Failed::Undefined),
-                Err(why) => Err(why.into()),
-            };
-            (done, Otherwise::Fails)
-        }
+        TableChange::Rename(change) => (rename(held, change), Otherwise::Fails),
         TableChange::Relabel(change) => (relabel(held, change), change.otherwise()),
         TableChange::Unenumerate(name, _, otherwise) => (
             turn(held, |catalog| unenumerated(catalog, name)),
@@ -277,6 +274,14 @@ fn turn(
     Ok(())
 }
 
+fn rename(held: &mut Held, change: &Renaming) -> Result<(), Failed> {
+    match change.moving(&held.catalog)? {
+        None => turn(held, |catalog| change.done(catalog)),
+        // Rows are changed with the name, which only a site does.
+        Some(_) => Err(Failed::Undefined),
+    }
+}
+
 fn make(held: &mut Held, rows: Rows, table: &Table) -> Result<(), Failed> {
     held.catalog = held.catalog.declare(rows, table)?;
     settle(held, rows, table.keys())
@@ -297,6 +302,11 @@ fn require(held: &mut Held, rows: Rows, condition: &Condition) -> Result<(), Fai
     settle(held, rows, &[])
 }
 
+fn prove(held: &mut Held, rows: Rows, name: &Name) -> Result<(), Failed> {
+    held.catalog = held.catalog.prove(rows, name, Binds::All)?;
+    settle(held, rows, &[])
+}
+
 fn alter(held: &mut Held, rows: Rows, altered: &Alteration) -> Result<(), Failed> {
     held.catalog = held.catalog.alter(rows, altered)?;
     if held.catalog.table(rows).is_some_and(Table::is_settled) {
@@ -306,7 +316,7 @@ fn alter(held: &mut Held, rows: Rows, altered: &Alteration) -> Result<(), Failed
     settle(held, rows, &[])
 }
 
-fn bind(held: &mut Held, rows: Rows, key: &Key) -> Result<(), Failed> {
+fn bind(held: &mut Held, rows: Rows, key: &Key, there: Option<&Name>) -> Result<(), Failed> {
     let table = held.catalog.table(rows);
     let lax = table.into_iter().flat_map(|table| table.lax(key));
     let lax: Vec<_> = lax
@@ -314,6 +324,11 @@ fn bind(held: &mut Held, rows: Rows, key: &Key) -> Result<(), Failed> {
         .collect();
     for altered in &lax {
         alter(held, rows, altered)?;
+    }
+    if let Some(index) = there {
+        held.catalog = adopted(&held.catalog, (rows, key), index)?;
+        held.mark = held.catalog.mark();
+        return Ok(());
     }
     match held.catalog.bind(rows, key) {
         Ok(_) | Err(Undeclared::Unkept(_)) => {}

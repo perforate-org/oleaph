@@ -9,6 +9,7 @@ use leaph_gql::Value;
 use leaph_gql_eval::store::NotStored;
 use oleaph_data::{PropertyId, Record};
 
+use super::condition::Binds;
 use super::preset::Giving;
 use super::reference::Reference;
 use super::{Column, Need, Rows, Stage, Table, Tables};
@@ -447,7 +448,10 @@ pub(crate) fn doubted<'s>(
         let is_new = move |property| was.is_none_or(|was| was.get(property) != now.get(property));
         let conditions = table.conditions().iter().enumerate();
         let conditions = conditions.filter(move |(_, condition)| {
-            was.is_none() || condition.says().properties().any(is_new)
+            // What a row was may not meet one that nobody held it against.
+            was.is_none()
+                || condition.binds() == Binds::Written
+                || condition.says().properties().any(is_new)
         });
         let conditions = conditions
             .map(move |(place, condition)| (Rule::Condition(rows, place), condition.says(), now));

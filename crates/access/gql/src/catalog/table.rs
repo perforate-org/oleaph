@@ -21,6 +21,7 @@ pub(crate) mod undeclared;
 pub(crate) mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader, put_count};
@@ -30,7 +31,7 @@ use self::alteration::Alteration;
 pub use self::alteration::step::More;
 pub(super) use self::alteration::step::Step;
 pub use self::column::{Column, Need, Storage};
-use self::condition::Condition;
+use self::condition::{Binds, Condition};
 use self::domain::{Domain, Domains};
 use self::kind::{Enumerated, Enumerations, Kind};
 use self::preset::{Filling, Mint, Occasion};
@@ -94,10 +95,9 @@ enum Stage {
     /// As [`Self::Declared`], for what this column says now that it did not
     /// say before.
     Altered(PropertyId),
-    /// As [`Self::Declared`], for the last of its references alone.
-    Referring,
-    /// As [`Self::Declared`], for the last of its conditions alone.
-    Requiring,
+    /// As [`Self::Declared`], for the reference or the condition of this name
+    /// alone.
+    Proving(Name),
     /// All rows are as it says.
     Settled,
     /// Nothing gets its label any more, so that it can go when nothing has
@@ -308,7 +308,7 @@ impl Table {
     const fn is_standing(&self) -> bool {
         matches!(
             self.stage,
-            Stage::Settled | Stage::Widened(..) | Stage::Referring | Stage::Requiring
+            Stage::Settled | Stage::Widened(..) | Stage::Proving(_)
         )
     }
 
@@ -368,8 +368,7 @@ impl Table {
             Stage::Widened(_, at) => Some(at),
             Stage::Declared
             | Stage::Altered(_)
-            | Stage::Referring
-            | Stage::Requiring
+            | Stage::Proving(_)
             | Stage::Settled
             | Stage::Leaving => None,
         }
@@ -433,12 +432,14 @@ impl Table {
             }
             Stage::Settled => out.push(2),
             Stage::Leaving => out.push(3),
-            Stage::Referring => out.push(4),
+            Stage::Proving(name) => {
+                out.push(4);
+                name.encode(out)?;
+            }
             Stage::Altered(property) => {
                 out.push(5);
                 out.extend_from_slice(&property.get().to_le_bytes());
             }
-            Stage::Requiring => out.push(6),
         }
         out.extend_from_slice(&self.since.encode());
         out.extend_from_slice(&self.sure.encode());
@@ -479,9 +480,8 @@ impl Table {
             }
             2 => Stage::Settled,
             3 => Stage::Leaving,
-            4 => Stage::Referring,
+            4 => Stage::Proving(Name::decode(reader)?),
             5 => Stage::Altered(PropertyId::new(reader.read()?)),
-            6 => Stage::Requiring,
             _ => return Err(DecodeError::Invalid),
         };
         let since = Mark::read(reader)?;
@@ -541,24 +541,28 @@ impl Table {
     /// Those that rows which were there before may not meet, each with its place
     /// among all.
     pub(crate) fn unmet(&self) -> impl Iterator<Item = (usize, &Condition)> {
-        let last = self.conditions.len().saturating_sub(1);
-        let is_so = move |(place, condition): &(usize, &Condition)| match self.stage {
-            Stage::Declared => true,
-            Stage::Widened(property, _) | Stage::Altered(property) => {
-                condition.says().has(property)
-            }
-            Stage::Requiring => *place == last,
-            Stage::Settled | Stage::Leaving | Stage::Referring => false,
+        let is_so = move |(_, condition): &(usize, &Condition)| {
+            condition.binds() == Binds::All
+                && match &self.stage {
+                    Stage::Declared => true,
+                    Stage::Widened(property, _) | Stage::Altered(property) => {
+                        condition.says().has(*property)
+                    }
+                    Stage::Proving(name) => condition.name() == name,
+                    Stage::Settled | Stage::Leaving => false,
+                }
         };
         self.conditions.iter().enumerate().filter(is_so)
     }
 
     /// The rules of domains that values which were there before may not keep to.
     pub(crate) fn unruled(&self) -> impl Iterator<Item = &Clause> {
-        let columns = self.columns.iter().filter(|column| match self.stage {
+        let columns = self.columns.iter().filter(|column| match &self.stage {
             Stage::Declared => true,
-            Stage::Widened(property, _) | Stage::Altered(property) => property == column.property(),
-            Stage::Requiring | Stage::Settled | Stage::Leaving | Stage::Referring => false,
+            Stage::Widened(property, _) | Stage::Altered(property) => {
+                *property == column.property()
+            }
+            Stage::Proving(_) | Stage::Settled | Stage::Leaving => false,
         });
         columns.filter_map(Column::rules)
     }
@@ -566,14 +570,28 @@ impl Table {
     /// Those that rows which were there before are still to be held against, each
     /// with its place among all.
     pub(crate) fn unproven(&self) -> impl Iterator<Item = (usize, &Reference)> {
-        let last = self.references.len().saturating_sub(1);
-        let is_so = move |(place, reference): &(usize, &Reference)| match self.stage {
-            Stage::Declared => true,
-            Stage::Widened(property, _) => reference.by().has(property),
-            Stage::Referring => *place == last,
-            Stage::Settled | Stage::Leaving | Stage::Altered(_) | Stage::Requiring => false,
+        let is_so = move |(_, reference): &(usize, &Reference)| {
+            reference.binds() == Binds::All
+                && match &self.stage {
+                    Stage::Declared => true,
+                    Stage::Widened(property, _) => reference.by().has(*property),
+                    Stage::Proving(name) => reference.name() == name,
+                    Stage::Settled | Stage::Leaving | Stage::Altered(_) => false,
+                }
         };
         self.references.iter().enumerate().filter(is_so)
+    }
+
+    /// Whether rows that were there before are to be held against a reference or a
+    /// condition.
+    #[must_use]
+    pub fn is_unproven(&self) -> bool {
+        self.unmet().next().is_some() || self.unproven().next().is_some()
+    }
+
+    /// Whether its reference or its condition called `name` is only coming.
+    fn is_proving(&self, name: &Name) -> bool {
+        matches!(&self.stage, Stage::Proving(proving) if proving == name)
     }
 
     /// Whether it has something called `name` that rows are to keep to.
@@ -927,6 +945,7 @@ impl Tables {
             Step::Bind(key) => self.bind(rows, key, name),
             Step::Refer(reference) => self.refer(rows, reference, (name, mark)),
             Step::Require(condition) => self.require(rows, condition, (name, mark)),
+            Step::Prove(ruling, binds) => self.prove(rows, (ruling, binds), (name, mark)),
             Step::Unbind(key) => self.unbind(rows, key, (name, mark)),
             Step::Open(openness) => self.opened(rows, openness, name),
             Step::Leave => self.leaving(rows, (name, mark)),
@@ -1052,8 +1071,7 @@ impl Tables {
             Stage::Declared
             | Stage::Widened(..)
             | Stage::Altered(_)
-            | Stage::Referring
-            | Stage::Requiring
+            | Stage::Proving(_)
             | Stage::Leaving => {
                 return Err(Undeclared::Busy(table.clone()));
             }
@@ -1214,11 +1232,7 @@ impl Tables {
             .clone();
         match table.stage {
             Stage::Leaving => return Ok(self.clone()),
-            Stage::Declared
-            | Stage::Widened(..)
-            | Stage::Altered(_)
-            | Stage::Referring
-            | Stage::Requiring => {
+            Stage::Declared | Stage::Widened(..) | Stage::Altered(_) | Stage::Proving(_) => {
                 return Err(Undeclared::Busy(name.clone()));
             }
             Stage::Settled => self.is_uncounted(rows, None)?,
@@ -1260,11 +1274,7 @@ impl Tables {
     fn without(&self, rows: Rows, (name, since): (&Name, Mark)) -> Result<Self, Undeclared> {
         match self.since(rows, (name, since))?.stage {
             Stage::Declared | Stage::Leaving => {}
-            Stage::Widened(..)
-            | Stage::Altered(_)
-            | Stage::Referring
-            | Stage::Requiring
-            | Stage::Settled => {
+            Stage::Widened(..) | Stage::Altered(_) | Stage::Proving(_) | Stage::Settled => {
                 return Err(Undeclared::Busy(name.clone()));
             }
         }
@@ -1724,7 +1734,7 @@ impl Tables {
     ) -> Result<Self, Undeclared> {
         let held = self.held.get(&rows);
         let held = held.ok_or_else(|| Undeclared::Missing(name.clone()))?;
-        if held.stage == Stage::Referring && held.references.last() == Some(reference) {
+        if held.is_proving(reference.name()) && held.references.contains(reference) {
             return Ok(self.clone());
         }
         if !held.is_settled() {
@@ -1736,7 +1746,7 @@ impl Tables {
         self.has_keys(rows, held, std::slice::from_ref(reference))?;
         let mut referring = held.clone();
         referring.references.push(reference.clone());
-        referring.stage = Stage::Referring;
+        referring.stage = Stage::Proving(reference.name().clone());
         referring.since = since;
         Ok(self.having(rows, referring))
     }
@@ -1751,9 +1761,7 @@ impl Tables {
     ) -> Option<Result<Self, Undeclared>> {
         let held = self.held.get(&rows)?;
         let _there = self.reference(rows, reference)?;
-        let last = held.references.last().map(Reference::name);
-        let is_coming = held.stage == Stage::Referring && last == Some(reference);
-        if !(held.is_settled() || is_coming) {
+        if !(held.is_settled() || held.is_proving(reference)) {
             return Some(Err(Undeclared::Busy(name.clone())));
         }
         let mut fewer = held.clone();
@@ -1773,7 +1781,7 @@ impl Tables {
     ) -> Result<Self, Undeclared> {
         let held = self.held.get(&rows);
         let held = held.ok_or_else(|| Undeclared::Missing(name.clone()))?;
-        if held.stage == Stage::Requiring && held.conditions.last() == Some(condition) {
+        if held.is_proving(condition.name()) && held.conditions.contains(condition) {
             return Ok(self.clone());
         }
         if !held.is_settled() {
@@ -1784,7 +1792,7 @@ impl Tables {
         }
         let mut requiring = held.clone();
         requiring.conditions.push(condition.clone());
-        requiring.stage = Stage::Requiring;
+        requiring.stage = Stage::Proving(condition.name().clone());
         requiring.since = since;
         Ok(self.having(rows, requiring))
     }
@@ -1799,9 +1807,7 @@ impl Tables {
     ) -> Option<Result<Self, Undeclared>> {
         let held = self.held.get(&rows)?;
         let _there = held.condition(condition)?;
-        let last = held.conditions.last().map(Condition::name);
-        let is_coming = held.stage == Stage::Requiring && last == Some(condition);
-        if !(held.is_settled() || is_coming) {
+        if !(held.is_settled() || held.is_proving(condition)) {
             return Some(Err(Undeclared::Busy(name.clone())));
         }
         let mut fewer = held.clone();
@@ -1809,6 +1815,41 @@ impl Tables {
         fewer.stage = Stage::Settled;
         fewer.since = since;
         Some(Ok(self.having(rows, fewer)))
+    }
+
+    /// These, where the reference or the condition `ruling` of the table of `rows`,
+    /// called `name`, `binds` so from `since` on: all rows, once those are looked at
+    /// that there are. They alone, when it does.
+    fn prove(
+        &self,
+        rows: Rows,
+        (ruling, binds): (&Name, Binds),
+        (name, since): (&Name, Mark),
+    ) -> Result<Self, Undeclared> {
+        let held = self.held.get(&rows);
+        let held = held.ok_or_else(|| Undeclared::Missing(name.clone()))?;
+        if !(held.is_settled() || held.is_proving(ruling)) {
+            return Err(Undeclared::Busy(name.clone()));
+        }
+        let mut proving = held.clone();
+        let mut references = proving.references.iter_mut();
+        let mut conditions = proving.conditions.iter_mut();
+        let was = if let Some(one) = references.find(|one| one.name() == ruling) {
+            mem::replace(one, one.binding(binds)).binds()
+        } else if let Some(one) = conditions.find(|one| one.name() == ruling) {
+            mem::replace(one, one.binding(binds)).binds()
+        } else {
+            return Err(Undeclared::NoKey(ruling.clone()));
+        };
+        if was == binds {
+            return Ok(self.clone());
+        }
+        proving.stage = match binds {
+            Binds::All => Stage::Proving(ruling.clone()),
+            Binds::Written => Stage::Settled,
+        };
+        proving.since = since;
+        Ok(self.having(rows, proving))
     }
 }
 

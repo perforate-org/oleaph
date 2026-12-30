@@ -169,3 +169,42 @@ fn what_follows_from_a_change_meets_conditions() {
     asked.changes("DELETE FROM item WHERE no = 2");
     assert_eq!(all(&asked, "name"), [text("tea")]);
 }
+
+//= docs/tables.md#changing-a-table-that-is-in-use
+//# With `NOT VALID`, a check or a foreign key binds the rows that are written
+//# from then on, and those that are there are not read.
+#[test]
+fn a_condition_binds_what_is_written_and_later_all() {
+    let mut asked = items();
+    let cheap = "ALTER TABLE item ADD CONSTRAINT cheap CHECK (price < 5) NOT VALID";
+    asked.does(cheap);
+    asked.sql_fails(cheap, "called cheap");
+    asked.change_fails("INSERT INTO item (no, price) VALUES (3, 6)", "cheap");
+    // A row that does not meet it is written no more as it is, whatever changes.
+    asked.change_fails("UPDATE item SET name = 'milk' WHERE no = 1", "cheap");
+    asked.changes("UPDATE item SET name = 'milk' WHERE no = 2");
+    asked.does("ALTER TABLE item RENAME CONSTRAINT cheap TO low");
+    // Nor is it looked at when something else comes to hold.
+    asked.does("ALTER TABLE item ALTER COLUMN price TYPE BIGINT");
+    asked.does("ALTER TABLE item ADD CHECK (price < 6)");
+
+    let all = "ALTER TABLE item VALIDATE CONSTRAINT low";
+    asked.sql_fails(all, UNMET);
+    asked.changes("INSERT INTO item (no, price) VALUES (3, 4)");
+    asked.change_fails("UPDATE item SET name = 'milk' WHERE no = 1", "low");
+    asked.changes("UPDATE item SET price = 4 WHERE no = 1");
+    asked.does(all);
+    asked.does(all);
+    asked.does("ALTER TABLE item ALTER COLUMN price TYPE INTEGER");
+    asked.change_fails("UPDATE item SET price = 5 WHERE no = 1", "low");
+    asked.sql_fails(
+        "ALTER TABLE item VALIDATE CONSTRAINT none",
+        "no constraint called none",
+    );
+    asked.sql_fails(
+        "ALTER TABLE item VALIDATE CONSTRAINT item_pkey",
+        "VALIDATE CONSTRAINT of a key",
+    );
+    asked.does("ALTER TABLE item DROP CONSTRAINT low");
+    asked.changes("UPDATE item SET price = 5 WHERE no = 1");
+}

@@ -17,6 +17,7 @@ use crate::catalog::permit::Selected;
 use crate::catalog::permit::recalled::Recall;
 use crate::catalog::source::Clause;
 use crate::catalog::table::comment::Subject;
+use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::{Column, Rows, Table, Tables, Teller, Undeclared, alteration};
 use crate::catalog::table::{column::Under, domain::Domain};
@@ -508,6 +509,31 @@ fn index(held: &Catalog, id: IndexId, now: &Name) -> Result<Catalog, Undeclared>
     let it = &Subject::Index(id);
     let tables = |tables: &Tables| Ok(tables.clone());
     held.turned([it, it], tables, |indexes| recalled(indexes, name, now))
+}
+
+/// The next catalog after `held`, with `key` in the table of `rows` as well, which
+/// the index called `index` sees to by now, and goes by the name of the key from here
+/// on.
+///
+/// # Errors
+///
+/// Those of [`Catalog::bind`], [`Undeclared::NoIndex`] and
+/// [`Undeclared::IndexExists`].
+pub fn adopted(
+    held: &Catalog,
+    (rows, key): (Rows, &Key),
+    index: &Name,
+) -> Result<Catalog, Undeclared> {
+    let bound = held.bind(rows, key)?;
+    let found = bound.index_named(index).filter(|_| index != key.name());
+    let Some((id, _)) = found else {
+        return Ok(bound);
+    };
+    let it = &Subject::Index(id);
+    let tables = |tables: &Tables| Ok(tables.clone());
+    bound.turned([it, it], tables, |indexes| {
+        recalled(indexes, index, key.name())
+    })
 }
 
 /// `indexes`, of which the one called `name` is called `now`.

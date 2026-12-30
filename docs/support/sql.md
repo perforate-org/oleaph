@@ -203,6 +203,10 @@ unknown one is refused with `0A000`.
 | `ALTER COLUMN … TYPE … USING`, with a plain cast | yes | `ALTER TABLE person ALTER COLUMN age TYPE TEXT USING age::text` |
 | `ALTER COLUMN … TYPE … USING`, with anything else | no | `ALTER TABLE person ALTER COLUMN age TYPE BIGINT USING age * 2` |
 | `ADD CONSTRAINT` and `DROP CONSTRAINT` | yes | `ALTER TABLE person ADD CONSTRAINT grown CHECK (age > 0)` `ALTER TABLE person ADD CONSTRAINT names UNIQUE (name)` `ALTER TABLE person DROP CONSTRAINT person_mail_key` |
+| `ADD CONSTRAINT … NOT VALID` and [`VALIDATE CONSTRAINT`](../tables.md#changing-a-table-that-is-in-use), of checks and foreign keys | yes | `ALTER TABLE person ADD CONSTRAINT old CHECK (age > 30) NOT VALID` `ALTER TABLE person ADD CONSTRAINT grown CHECK (age > 0) NOT VALID; ALTER TABLE person VALIDATE CONSTRAINT grown` |
+| `ADD … UNIQUE USING INDEX` and `PRIMARY KEY USING INDEX` | yes | `CREATE UNIQUE INDEX one ON person (name); ALTER TABLE person ADD CONSTRAINT names UNIQUE USING INDEX one` |
+| `SET (fillfactor = …)`, `SET STATISTICS`, `SET STORAGE` and `CLUSTER ON`, which change nothing | yes | `ALTER TABLE person SET (fillfactor = 70)` `ALTER TABLE person ALTER COLUMN name SET STATISTICS 100` |
+| `UNIQUE (…) INCLUDE (…)` | no | `CREATE TABLE a (id INT, says TEXT, UNIQUE (id) INCLUDE (says))` |
 | `DROP TABLE` of an empty table | yes | `CREATE TABLE a (id INT PRIMARY KEY); DROP TABLE a` |
 | `DROP TABLE` of a table with rows | no | `DROP TABLE knows` `DROP TABLE person CASCADE` |
 | `CREATE EDGE TABLE` | yes | `CREATE EDGE TABLE likes (FROM person TO team, since DATE)` |
@@ -293,7 +297,7 @@ unknown one is refused with `0A000`.
 | Advisory locks | yes | `SELECT pg_advisory_lock(7); SELECT pg_advisory_unlock(7)` `BEGIN; SELECT pg_advisory_xact_lock(7); COMMIT` |
 | `EXPLAIN`, with `ANALYZE` and `FORMAT JSON` | yes | `EXPLAIN SELECT * FROM person` `EXPLAIN ANALYZE SELECT * FROM person` `EXPLAIN (FORMAT JSON) SELECT * FROM person` |
 | `EXPLAIN` in YAML or XML | no | `EXPLAIN (FORMAT YAML) SELECT * FROM person` |
-| `ANALYZE` and `VACUUM`, which have nothing to do | yes | `ANALYZE person` `VACUUM` |
+| `ANALYZE`, `VACUUM` and `REINDEX`, which have nothing to do | yes | `ANALYZE person` `VACUUM` `REINDEX TABLE person` |
 | `pg_catalog` and `information_schema` | yes | `SELECT relname FROM pg_catalog.pg_class WHERE relkind = 'r'` `SELECT column_name FROM information_schema.columns WHERE table_name = 'person'` `SELECT word FROM pg_get_keywords()` |
 | `pg_catalog` beside tables of your own | yes | `SELECT p.name FROM person p LEFT JOIN pg_catalog.pg_class c ON c.relname = p.name WHERE c.oid IS NULL` `INSERT INTO person (id, name) SELECT 9, nspname FROM pg_namespace WHERE nspname = 'public'` |
 | Functions of `pg_catalog` beside tables of your own | yes | `SELECT name FROM person WHERE name = current_setting('TimeZone')` `SELECT 'person'::regclass, name FROM person` |
