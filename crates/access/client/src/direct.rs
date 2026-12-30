@@ -48,7 +48,7 @@ use crate::remote::{
 };
 use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
-use crate::shards::{Ended, Error, Shards, Witnesses, meets};
+use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1433,7 +1433,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let body = oleaph_storage::module(release.digest());
             Ok(oleaph_storage::Kept::installed(body, allowance, release))
         };
-        let mut settling = meets::first(self.shards);
+        let mut settling = self.shards.settling(None);
         let mut pauses = pauses();
         loop {
             let coordinator = Coordinator::new(self.shards);
@@ -1455,7 +1455,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                     }
                 }
                 Ok(Ok((_, Ending::Refused(abort)))) => {
-                    settling = meets::after(self.shards, settling, &abort);
+                    settling = self.shards.settling(Some((settling, &abort)));
                     outrun(abort)?
                 }
                 // What stopped it may be what it did itself, as it was

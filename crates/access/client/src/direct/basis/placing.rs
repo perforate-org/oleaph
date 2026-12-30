@@ -102,6 +102,5 @@ mod tests {
             let id = (u128::from(high) << 64) | u128::from(low);
             assert_eq!(draw(&Next(id)), Vgp::drawn(high ^ low), "{id:x}");
         }
-        assert!(Next(1).meets().is_none(), "these keep no note of it");
     }
 }

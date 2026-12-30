@@ -27,7 +27,7 @@ use crate::remote::{Call, Query, Reply, Request};
 use crate::shards::limits::{ASK_TIMEOUT, CALL_TIMEOUT, RUN_TIMEOUT, once, whole};
 use crate::shards::reach::{Mismatch, Reach, Unheard};
 use crate::shards::untold::Changed;
-use crate::shards::{Ended, Shards as _, Witnesses, meets};
+use crate::shards::{Ended, Shards as _, Witnesses};
 
 /// Of the writes a client signs and hands to a committee.
 mod kept;
@@ -1750,10 +1750,10 @@ fn transaction_ids_carry_the_origin() {
 #[test]
 fn a_client_spreads_its_vertices_once_a_call_was_outrun() {
     let client = client(Nodes::new(&[], registry(&[])), &[]);
-    assert_eq!(meets::first(&client), Settling::Beside, "none was");
-    let again = meets::after(&client, Settling::Beside, &Abort::Redrawn);
+    assert_eq!(client.settling(None), Settling::Beside, "none was");
+    let again = client.settling(Some((Settling::Beside, &Abort::Redrawn)));
     assert_eq!(again, Settling::Around, "the one outrun");
-    assert_eq!(meets::first(&client), Settling::Apart, "the next");
+    assert_eq!(client.settling(None), Settling::Apart, "the next");
 }
 
 /// `registry`, in which `judges` run a judge.

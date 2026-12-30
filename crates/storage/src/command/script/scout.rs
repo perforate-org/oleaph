@@ -115,13 +115,14 @@ impl Settling {
         })
     }
 
-    /// Where they go when the call runs again, as `abort` refused it.
+    /// Where the vertices of a run go: the first of a call, or one after
+    /// another was `refused`, by where that one's went and why it was.
     #[must_use]
-    pub const fn after(self, abort: &Abort) -> Self {
-        if matches!(abort, Abort::Redrawn) {
-            Self::Around
-        } else {
-            self
+    pub const fn after(refused: Option<(Self, &Abort)>) -> Self {
+        match refused {
+            None => Self::Beside,
+            Some((_, Abort::Redrawn)) => Self::Around,
+            Some((settling, _)) => settling,
         }
     }
 }
@@ -960,11 +961,13 @@ mod tests {
 
     #[test]
     fn a_call_another_came_before_settles_around() {
-        let first = Settling::default();
-        assert_eq!(first.after(&Abort::Reinstalled), Settling::Beside);
-        let again = first.after(&Abort::Redrawn);
+        let after = |settling, abort| Settling::after(Some((settling, &abort)));
+        let first = Settling::after(None);
+        assert_eq!(first, Settling::Beside);
+        assert_eq!(after(first, Abort::Reinstalled), first);
+        let again = after(first, Abort::Redrawn);
         assert_eq!(again, Settling::Around);
-        assert_eq!(again.after(&Abort::Reinstalled), again, "from then on");
+        assert_eq!(after(again, Abort::Reinstalled), again, "from then on");
     }
 
     #[test]
