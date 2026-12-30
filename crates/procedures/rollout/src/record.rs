@@ -44,16 +44,19 @@ pub enum Elsewhere {
 pub struct Rollout {
     turn: u64,
     version: Digest,
+    base: Digest,
     phase: Phase,
 }
 
 impl Rollout {
-    /// The version `version`, `underway` as the one of the number `turn`.
+    /// The version `version`, `underway` as the one of the number `turn`, while
+    /// the others get `base`.
     #[must_use]
-    pub const fn new(turn: u64, version: Digest, underway: Underway) -> Self {
+    pub const fn new(turn: u64, (version, base): (Digest, Digest), underway: Underway) -> Self {
         Self {
             turn,
             version,
+            base,
             phase: Phase::Underway(underway),
         }
     }
@@ -68,6 +71,13 @@ impl Rollout {
     #[must_use]
     pub const fn version(&self) -> Digest {
         self.version
+    }
+
+    /// The version that the others get meanwhile, and that everybody goes back to
+    /// when this one is stopped.
+    #[must_use]
+    pub const fn base(&self) -> Digest {
+        self.base
     }
 
     /// How far it is.
@@ -121,7 +131,9 @@ impl Rollout {
             Phase::Through | Phase::Stopped => true,
         };
         match steer {
-            Steer::Begin { turn, digest, .. } => of(turn) && self.version == *digest,
+            Steer::Begin {
+                turn, digest, base, ..
+            } => of(turn) && (self.version, self.base) == (*digest, *base),
             Steer::Next { turn, nth } => {
                 let is_past = match &self.phase {
                     Phase::Underway(underway) => underway.nth() > *nth,
@@ -136,10 +148,30 @@ impl Rollout {
         }
     }
 
-    /// Whether `other`, of another shard, is of the same version and turn. Two
-    /// controllers at once may give two versions the same turn.
+    /// Whether `other`, of another shard, is of the same version, base and turn.
+    /// Two controllers at once may give two versions the same turn.
     fn is_of(&self, other: &Self) -> bool {
-        (self.turn, self.version) == (other.turn, other.version)
+        (self.turn, self.version, self.base) == (other.turn, other.version, other.base)
+    }
+
+    /// How a shard that has `other` fares with this one, if that tells. One that
+    /// has a later one had this one end before: with everybody having this
+    /// version there, if that is what the later one set out from.
+    fn fares(&self, other: &Self) -> Option<Elsewhere> {
+        if other.turn > self.turn {
+            return Some(if other.base == self.version {
+                Elsewhere::There
+            } else {
+                Elsewhere::Stopped
+            });
+        }
+        if !self.is_of(other) {
+            return None;
+        }
+        if other.phase == Phase::Stopped {
+            return Some(Elsewhere::Stopped);
+        }
+        self.is_reached(other).then_some(Elsewhere::There)
     }
 
     /// Whether `other`, of the same version, is as far as this one.
@@ -157,27 +189,20 @@ impl Rollout {
     /// any, says of them: `None` while there is nothing to say.
     #[must_use]
     pub fn compared(&self, others: &[Option<Self>]) -> Option<Elsewhere> {
-        let others: Vec<Option<&Self>> = others
-            .iter()
-            .map(|other| other.as_ref().filter(|other| self.is_of(other)))
-            .collect();
-        let is_stopped = |other: &&Self| other.phase == Phase::Stopped;
-        if others.iter().flatten().any(is_stopped) {
+        let each = others.iter();
+        let mut told = each.map(|other| other.as_ref().and_then(|other| self.fares(other)));
+        if told.clone().any(|says| says == Some(Elsewhere::Stopped)) {
             return Some(Elsewhere::Stopped);
         }
-        let is_there = |other: Option<&Self>| other.is_some_and(|other| self.is_reached(other));
-        others
-            .iter()
-            .copied()
-            .all(is_there)
-            .then_some(Elsewhere::There)
+        told.all(|says| says.is_some()).then_some(Elsewhere::There)
     }
 
-    /// Appends `turn u64 | version | phase`, the last `0` and how far it is
+    /// Appends `turn u64 | version | base | phase`, the last `0` and how far it is
     /// for one underway, `1` for one that everybody got or `2` for one stopped.
     pub fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.turn.to_le_bytes());
         self.version.encode(out);
+        self.base.encode(out);
         match &self.phase {
             Phase::Underway(underway) => {
                 out.push(UNDERWAY);
@@ -197,6 +222,7 @@ impl Rollout {
         Ok(Self {
             turn: reader.read()?,
             version: Digest::decode(reader)?,
+            base: Digest::decode(reader)?,
             phase: match reader.read::<u8>()? {
                 UNDERWAY => Phase::Underway(Underway::decode(reader)?),
                 THROUGH => Phase::Through,
@@ -217,7 +243,8 @@ mod tests {
     fn rollout(turn: u64, version: &[u8]) -> Rollout {
         let plan = "5% 1m, 50% 2m".parse().unwrap();
         let underway = Underway::new(plan, NOW).unwrap();
-        Rollout::new(turn, Digest::component(version), underway)
+        let versions = (Digest::component(version), Digest::component(b"old"));
+        Rollout::new(turn, versions, underway)
     }
 
     /// One at the step `nth`, or that everybody has.
@@ -257,6 +284,7 @@ mod tests {
         let version = rollout(7, b"new");
         assert_eq!(version.turn(), 7);
         assert_eq!(version.version(), Digest::component(b"new"));
+        assert_eq!(version.base(), Digest::component(b"old"));
     }
 
     //= docs/apps.md#in-a-bft-space
@@ -272,7 +300,7 @@ mod tests {
             (1, vec![Some(at(1)), None], None),
             (2, vec![Some(at(1))], None),
             (2, vec![Some(at(2))], there),
-            (0, vec![Some(rollout(2, b"new"))], None),
+            (0, vec![Some(rollout(0, b"new"))], None),
             (0, vec![Some(rollout(1, b"other"))], None),
         ] {
             assert_eq!(at(here).compared(&others), says, "{here}: {others:?}");
@@ -287,19 +315,49 @@ mod tests {
             assert_eq!(here.compared(&[Some(at(0)), Some(stopped())]), says);
             assert_eq!(here.compared(&[None, Some(stopped())]), says);
         }
-        let mut another = rollout(2, b"new");
+        let mut another = rollout(0, b"new");
         let _was = another.stop();
         assert_eq!(at(0).compared(&[Some(another)]), None, "that was another");
+    }
+
+    /// The one of the turn 2, which set out from `base`.
+    fn later(base: &[u8]) -> Rollout {
+        let digests = (Digest::component(b"newer"), Digest::component(base));
+        let underway = Underway::new("5% 1m".parse().unwrap(), NOW).unwrap();
+        Rollout::new(2, digests, underway)
+    }
+
+    //= docs/apps.md#in-a-bft-space
+    //# also when `begin` puts another version on its way before this one is over
+    #[test]
+    fn a_later_one_elsewhere_tells_how_this_one_ended_there() {
+        for here in [at(0), at(1), at(2)] {
+            let says = |others: &[Option<Rollout>]| here.compared(others);
+            let from_before = later(b"old");
+            assert_eq!(says(&[Some(from_before.clone())]), Some(Elsewhere::Stopped));
+            assert_eq!(says(&[None, Some(from_before)]), Some(Elsewhere::Stopped));
+            assert_eq!(says(&[Some(later(b"other"))]), Some(Elsewhere::Stopped));
+            let from_this = later(b"new");
+            assert_eq!(says(&[Some(from_this.clone())]), Some(Elsewhere::There));
+            assert_eq!(says(&[None, Some(from_this.clone())]), None);
+            assert_eq!(from_this.compared(&[Some(here)]), None, "not told yet");
+        }
+        // The same turn and version from another base is another.
+        let mut other = at(0);
+        other.base = Digest::component(b"other");
+        assert_eq!(at(0).compared(&[Some(other)]), None);
     }
 
     #[test]
     fn a_shard_did_what_it_is_past() {
         let plan = Plan::default();
-        let begin = |turn, body: &[u8]| Steer::Begin {
+        let begin_from = |turn, body: &[u8], base: &[u8]| Steer::Begin {
             turn,
             digest: Digest::component(body),
+            base: Digest::component(base),
             plan: plan.clone(),
         };
+        let begin = |turn, body: &[u8]| begin_from(turn, body, b"old");
         let next = |turn, nth| Steer::Next { turn, nth };
         let mut held = at(1);
         assert_eq!(held.pace(Pace::Held), Ok(()));
@@ -308,6 +366,7 @@ mod tests {
             (begin(1, b"new"), [true; 4]),
             (begin(1, b"other"), [false; 4]),
             (begin(2, b"new"), [false; 4]),
+            (begin_from(1, b"new", b"other"), [false; 4]),
             (next(1, 0), [true; 4]),
             (next(1, 1), [false, false, true, true]),
             (next(2, 0), [false; 4]),

@@ -432,9 +432,17 @@ fn faced() -> impl Strategy<Value = crate::Faced> {
         Just(oleaph_storage::Face::Procedures),
         Just(oleaph_storage::Face::Handler)
     ];
-    (face, 1..=32_u16, 1..=32_u16).prop_map(|(face, request, response)| {
+    let limits = prop_oneof![
+        Just(oleaph_rates::Rules::default()),
+        Just(oleaph_rates::Rules::read(
+            "5 1000 address /a\n1 9 caller POST /*"
+        )),
+        Just(oleaph_rates::Rules::Unreadable),
+    ];
+    let sizes = (1..=32_u16, 1..=32_u16);
+    (face, sizes, limits).prop_map(|(face, (request, response), limits)| {
         let bodies = oleaph_storage::Bodies::new(request, response).unwrap();
-        crate::Faced::new(face, bodies)
+        crate::Faced::new(face, bodies).limited(limits)
     })
 }
 
@@ -935,7 +943,8 @@ fn rolled() -> impl Strategy<Value = Reply> {
     let rollout = |turn: Option<u64>| {
         let turn = turn?;
         let underway = Underway::new(Plan::default(), Deadline::from_nanos(turn))?;
-        let rollout = Rollout::new(turn, Digest::component(b"new"), underway);
+        let versions = (Digest::component(b"new"), Digest::component(b"old"));
+        let rollout = Rollout::new(turn, versions, underway);
         Some(Box::new(rollout))
     };
     any::<Option<u64>>().prop_map(move |turn| Reply::Rollout(rollout(turn)))

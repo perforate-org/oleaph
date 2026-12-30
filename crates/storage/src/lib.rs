@@ -75,7 +75,8 @@ pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with};
 pub use command::kept::running::{
     Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
-    Unregistered, admit, catalog, face, formats, interpret_with, prepare, readiness, register,
+    Unregistered, admit, catalog, face, formats, interpret_with, limits, prepare, readiness,
+    register,
 };
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;
