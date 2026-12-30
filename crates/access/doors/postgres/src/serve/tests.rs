@@ -22,6 +22,14 @@ use openraft_rt_sim::SimRuntime;
 
 use self::client::{Asks, Client, over};
 
+#[test]
+fn the_number_of_a_connection_is_never_below_zero() {
+    for random in [0, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
+        assert!(i32::try_from(super::process(random)).is_ok(), "{random}");
+    }
+    assert_ne!(super::process(2), super::process(u32::MAX));
+}
+
 /// Has `client` make a table `t (k, v)` that holds one and two.
 async fn fill(client: &mut Client) {
     let made = client
