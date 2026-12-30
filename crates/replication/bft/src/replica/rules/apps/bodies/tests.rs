@@ -412,7 +412,10 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
     assert_eq!(installed, [(shop(), version)]);
     let [has, lacks] = [b"first half, ".as_slice(), b"a third"].map(Digest::component);
     let packed = Some(Packed::plain(b"first half, "));
-    assert_eq!((ledger.part(has), ledger.part(lacks)), (packed, None));
+    assert_eq!(
+        (ledger.part(has), ledger.apps().part(lacks)),
+        (packed, None)
+    );
     let over = Some(Digest::component(b"second half"));
     let told = [Lacked::new(lacks, over)];
     assert_eq!(ledger.lacked(Some((None, &shop())), &[has, lacks]), told);

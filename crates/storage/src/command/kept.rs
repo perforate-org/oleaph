@@ -668,6 +668,9 @@ impl Procedures {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
+            | Install::Enrolment { .. }
+            | Install::Dismissal(_)
+            | Install::Approval { .. }
             | Install::Versions(_) => true,
             // Of other apps than these.
             Install::Within { .. } => false,
@@ -730,8 +733,8 @@ impl Procedures {
             // The shard's state does it, with the app's calls. And the meta
             // shard judges by an app's limits, and admits its
             // versions by the space's sizes; the ledger of a Byzantine
-            // fault tolerant shard puts a body together: a shard takes no
-            // notice.
+            // fault tolerant shard puts a body together and keeps the
+            // publishers: a shard takes no notice.
             Install::Limits { .. }
             | Install::Sizes(_)
             | Install::Part(_)
@@ -739,6 +742,9 @@ impl Procedures {
             | Install::Preparation(_)
             | Install::Rewriting(_)
             | Install::Format { .. }
+            | Install::Enrolment { .. }
+            | Install::Dismissal(_)
+            | Install::Approval { .. }
             | Install::Within { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
