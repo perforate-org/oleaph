@@ -140,9 +140,11 @@ fn installs() -> impl Strategy<Value = Install> {
 
 /// What a controller says of a version on its way.
 fn steers() -> impl Strategy<Value = Steer> {
-    let begin = (any::<u64>(), any::<[u8; 20]>()).prop_map(|(turn, digest)| Steer::Begin {
+    let digests = any::<[[u8; 20]; 2]>();
+    let begin = (any::<u64>(), digests).prop_map(|(turn, [digest, base])| Steer::Begin {
         turn,
         digest: Digest::new(digest),
+        base: Digest::new(base),
         plan: "shadow 1m, 5% 10m, 50% 1h".parse().unwrap(),
     });
     prop_oneof![

@@ -159,6 +159,14 @@ quote = "also those that gave the version to everybody already"
 
 [[spec]]
 target = "docs/apps.md#in-a-bft-space"
+quote = "also when `begin` puts another version on its way before this one is over"
+
+[[spec]]
+target = "docs/apps.md#in-a-bft-space"
+quote = "All go back to the same version, however far each was."
+
+[[spec]]
+target = "docs/apps.md#in-a-bft-space"
 quote = "`rollout` tells how far the hindmost shard is."
 
 [[spec]]

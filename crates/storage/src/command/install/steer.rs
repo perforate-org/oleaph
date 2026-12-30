@@ -16,12 +16,16 @@ use crate::command::body::Digest;
 #[non_exhaustive]
 pub enum Steer {
     /// This version, which the app keeps, sets out by the plan, instead of
-    /// another that was on its way.
+    /// another that was on its way. Everybody has the version of `base` first,
+    /// where that other one left a shard with another.
     Begin {
         /// Its turn.
         turn: u64,
         /// The digest of its body.
         digest: Digest,
+        /// The digest of the version that the others get meanwhile, and that
+        /// everybody goes back to when this one is stopped.
+        base: Digest,
         /// Who gets it when.
         plan: Plan,
     },
@@ -52,9 +56,9 @@ const RESUME: u8 = 3;
 const STOP: u8 = 4;
 
 impl Steer {
-    /// Appends `0 | turn u64 | digest | plan` for one that sets out, `1 | turn
-    /// u64 | nth u8` for the next step, and `2`, `3` or `4` and the turn to
-    /// hold it, to let it go on, or to stop it.
+    /// Appends `0 | turn u64 | digest | base | plan` for one that sets out,
+    /// `1 | turn u64 | nth u8` for the next step, and `2`, `3` or `4` and the
+    /// turn to hold it, to let it go on, or to stop it.
     pub(super) fn encode(&self, out: &mut Vec<u8>) {
         let tag = match self {
             Self::Begin { .. } => BEGIN,
@@ -65,9 +69,15 @@ impl Steer {
         };
         out.push(tag);
         match self {
-            Self::Begin { turn, digest, plan } => {
+            Self::Begin {
+                turn,
+                digest,
+                base,
+                plan,
+            } => {
                 out.extend_from_slice(&turn.to_le_bytes());
                 digest.encode(out);
+                base.encode(out);
                 plan.encode(out);
             }
             Self::Next { turn, nth } => {
@@ -92,6 +102,7 @@ impl Steer {
             BEGIN => Self::Begin {
                 turn,
                 digest: Digest::decode(reader)?,
+                base: Digest::decode(reader)?,
                 plan: Plan::decode(reader)?,
             },
             NEXT => Self::Next {
