@@ -1070,3 +1070,39 @@ fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use leaph_gql::Value;
+    use leaph_gql::postgres::CatalogFunction;
+
+    use super::{Terms, zone_of};
+    use crate::catalog::Catalog;
+    use crate::plan::expr::Expr;
+    use crate::plan::given::ZONE;
+
+    #[test]
+    fn a_zone_is_the_one_that_is_set() {
+        let zone = |set: &[&str]| {
+            let set = set.iter().map(|zone| Value::Text((*zone).to_owned()));
+            zone_of(&set.map(|zone| (ZONE.to_owned(), zone)).collect())
+        };
+        assert!(zone(&["Asia/Tokyo"]).unwrap().is_some());
+        assert!(zone(&["Asia/Nowhere"]).is_err());
+        assert!(zone(&[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_function_of_the_system_is_called_once_for_the_same() {
+        let (catalog, parameters) = (Catalog::default(), BTreeMap::new());
+        let mut terms = Terms::new(&catalog, &parameters).unwrap();
+        let function = CatalogFunction::named("pg_get_viewdef").unwrap();
+        for of in [1, 1, 2] {
+            let said = terms.said(function, vec![Expr::Constant(Value::Int64(of))]);
+            assert!(matches!(said, Ok(Expr::Constant(Value::Null))));
+        }
+        assert_eq!(terms.into_calls().len(), 2);
+    }
+}
