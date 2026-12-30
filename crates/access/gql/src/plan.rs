@@ -11,6 +11,7 @@ pub(crate) mod column;
 pub(crate) mod early;
 pub(crate) mod expr;
 pub(crate) mod given;
+pub(crate) mod looking;
 pub(crate) mod lower;
 pub(crate) mod ranked;
 pub(crate) mod returned;
@@ -21,17 +22,17 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use leaph_gql::ast::{CmpOp, SetOp};
+use leaph_gql::ast::SetOp;
 use leaph_gql_planner::plan::PathEnds;
 
 use self::change::{Change, Drawing, Merge};
 use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
 use self::given::Given;
+use self::looking::{Alike, Lookup, Reading};
 use self::lower::Ending;
 use self::window::Window;
 use crate::catalog::index::IndexId;
-use crate::catalog::index::readable::Readable;
 
 /// The place of a variable in the rows of one query. No two variables of
 /// the same rows share one, not even those of one name in two scopes; a
@@ -361,18 +362,6 @@ pub(crate) struct Closing {
     pub label: EdgeLabel,
 }
 
-/// A look into an index, for what has such values there. It may find a few
-/// others.
-#[derive(Debug, Clone)]
-pub(crate) struct Lookup {
-    /// The index.
-    pub index: Readable,
-    /// What the values are under the first properties of the index, one of each.
-    pub alike: Vec<Expr>,
-    /// What the value under the next one stands so to: `value op expr`.
-    pub by: Vec<(CmpOp, Expr)>,
-}
-
 /// How well the text of a vertex goes with some words, as an index of the words
 /// of such texts has it.
 #[derive(Debug, Clone, PartialEq)]
@@ -569,8 +558,8 @@ pub(crate) struct Sets {
 pub(crate) enum Step {
     /// A row for each vertex listed, for each row.
     Scan(Slot, Listed),
-    /// The rows for which there is a vertex of this id, and the vertex.
-    Seek(Slot, Expr),
+    /// A row for each vertex of such an id, for each row.
+    Seek(Slot, Alike),
     /// A row for each vertex with a label that an index tells of, for each
     /// row.
     Lookup(Slot, NodeLabel, Lookup, Untold),
@@ -590,7 +579,7 @@ pub(crate) enum Step {
     /// among those of the vertex it sets out from.
     Near(Hop, Lookup),
     /// As [`Self::Near`], for the next few of these edges.
-    Page(Hop, Lookup, Paging),
+    Page(Hop, Reading, Paging),
     /// The first few rows of what becomes of these.
     Leading(Box<Leading>),
     /// The rows for which each of these is true.
@@ -826,16 +815,14 @@ impl Step {
     pub(crate) fn exprs(&mut self) -> Vec<&mut Expr> {
         match self {
             Self::Filter(all) => all.iter_mut().collect(),
-            Self::Seek(_, value) | Self::Let(_, value) => vec![value],
+            Self::Seek(_, ids) => ids.exprs(),
+            Self::Let(_, value) => vec![value],
             Self::Score(score) => vec![&mut score.of, &mut score.words],
             Self::Worded(worded) => vec![&mut worded.score.words],
-            Self::Lookup(_, _, lookup, _)
-            | Self::Along(_, lookup)
-            | Self::Near(_, lookup)
-            | Self::Page(_, lookup, _) => {
-                let by = lookup.by.iter_mut().map(|(_, value)| value);
-                lookup.alike.iter_mut().chain(by).collect()
+            Self::Lookup(_, _, lookup, _) | Self::Along(_, lookup) | Self::Near(_, lookup) => {
+                lookup.exprs()
             }
+            Self::Page(_, reading, _) => reading.exprs(),
             Self::Hop(Hop {
                 reach: Reach::Many(walks),
                 ..

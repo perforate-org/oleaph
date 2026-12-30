@@ -87,7 +87,7 @@ Function Scan on unnest
 
 SELECT x FROM unnest('{001,002,003,004,005,006,007,008,009,010,011,012,013,014,015,016,017,018,019,020,021,022,023,024,025,026,027,028,029,030,031,032,033,034,035,036,037,038,039,040,041,042,043,044,045,046,047,048,049,050,051,052,053,054,055,056,057,058,059}'::INT[]) AS x
 Function Scan on unnest
-  Function Call: unnest(('[001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032,…')::integer[])
+  Function Call: unnest(('{001, 002, 003, 004, 005, 006, 007, 008, 009, 010, …}')::integer[])
 
 SELECT 1
 Result
@@ -165,7 +165,7 @@ Seq Scan on person
 SELECT id FROM person WHERE age = ANY (ARRAY[1,2,3,4,5,6,7,8,9,10,11,12]) AND (age, city) = (1, 2)
 Index Scan using towns on person
   Index Cond: ((city = 2) AND (age = 1))
-  Filter: (((person.age = 1) AND (person.city = 2)) AND any(entry IN ARRAY[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, …] WHERE (person.age = entry)))
+  Filter: (((person.age = 1) AND (person.city = 2)) AND (person.age = ANY (ARRAY[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, …])))
 
 SELECT id FROM person WHERE age IN (1,2,3,4,5,6,7,8,9,10,11,12) AND name IS DISTINCT FROM 'a'
 Seq Scan on person
@@ -530,3 +530,31 @@ Hash Join
   ->  HashAggregate
         Group Key: person.age
         ->  Seq Scan on person
+
+SELECT name FROM person WHERE id IN (1, 2, 3)
+Index Scan using person_pkey on person
+  Index Cond: (id IN (1, 2, 3))
+  Filter: (person.id IN (1, 2, 3))
+
+SELECT name FROM person WHERE id = ANY ('{1,2}'::int[])
+Index Scan using person_pkey on person
+  Index Cond: (id = ANY (('{1, 2}')::integer[]))
+  Filter: (person.id = ANY (('{1, 2}')::integer[]))
+
+SELECT name FROM person WHERE (city = 1 AND age = 2) OR (city = 3 AND age > 4)
+Index Scan using towns on person
+  Index Cond: (((city = 1) AND (age = 2)) OR ((city = 3) AND (age > 4)))
+  Filter: (((person.city = 1) AND (person.age = 2)) OR ((person.city = 3) AND (person.age > 4)))
+
+SELECT name FROM person WHERE _id IN (1, 2)
+Id Scan
+  Id Cond: (_id IN (1, 2))
+  Filter: ((vertex IS LABELED person) AND (element_id(vertex) IN (1, 2)))
+
+SELECT name FROM person WHERE age <> ALL ('{1,2}'::int[])
+Seq Scan on person
+  Filter: (person.age <> ALL (('{1, 2}')::integer[]))
+
+SELECT name FROM person WHERE name = ANY ('{ann,"b c","d''e",NULL,"","null"}') OR name = ANY (ARRAY[]::text[])
+Seq Scan on person
+  Filter: ((person.name = ANY (('{ann, "b c", "d''e", NULL, "", "null"}')::text[])) OR (person.name = ANY ((ARRAY[])::text[])))

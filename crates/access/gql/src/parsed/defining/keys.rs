@@ -296,7 +296,7 @@ fn apart<'n>(names: impl Iterator<Item = &'n str>) -> Vec<String> {
     for name in names {
         let numbered = (1..=u16::MAX).map(|number| format!("{name}{number}"));
         let mut tried = std::iter::once(name.to_owned()).chain(numbered);
-        apart.extend(tried.find(|name| !apart.contains(name)));
+        apart.extend(tried.find(|other| !apart.contains(other)));
     }
     apart
 }

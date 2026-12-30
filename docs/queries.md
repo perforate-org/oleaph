@@ -61,6 +61,8 @@ DROP CONSTRAINT names
 - The statement returns once the index is complete. Others read and write the graph meanwhile. If it
   is cut short, run it again and it continues from there.
 - Queries use an index for conditions such as `n.age = 30` or `n.age >= $low AND n.age < $high`.
+- One look finds what has any of several values: `n.age IN (30, 40)`, `n.age = 30 OR n.age > 60`, and
+  `age = ANY ($1)` in SQL.
 - An index on edges finds the edges and both of their ends, whichever way the arrow points.
 - An index `ON (n, e.at)` keeps the edges of each node in order, on the node's shard. It serves
   `ORDER BY e.at DESC LIMIT 10` from one node, and reads only as many edges as the answer needs.

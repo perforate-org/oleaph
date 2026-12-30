@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use leaph_gql::Value;
-use leaph_gql::ast::{AggregateFunc, StringPredicateKind, TruthValue, WindowFunction};
+use leaph_gql::ast::{
+    AggregateFunc, ListQuantifier, StringPredicateKind, TruthValue, WindowFunction,
+};
 use leaph_gql::postgres::PostgresFunction;
 use leaph_sql::type_name;
 
@@ -11,6 +13,7 @@ use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order};
 use crate::plan::given::{NOW, USER};
+use crate::plan::looking::Alike;
 use crate::plan::window::Made;
 use crate::plan::{Repeats, Slot};
 
@@ -77,16 +80,7 @@ impl<'c> Wording<'c> {
 
     /// All of `exprs`, one after another.
     fn list<'e>(&self, exprs: impl IntoIterator<Item = &'e Expr>) -> String {
-        let mut exprs = exprs.into_iter();
-        let mut words: Vec<_> = exprs
-            .by_ref()
-            .take(MOST_OF_LIST)
-            .map(|expr| self.expr(expr))
-            .collect();
-        if exprs.next().is_some() {
-            words.push("…".to_owned());
-        }
-        words.join(", ")
+        listed(exprs.into_iter().map(|expr| self.expr(expr)))
     }
 
     /// `expr`, which is within parentheses where it is of more than one word.
@@ -135,6 +129,9 @@ impl<'c> Wording<'c> {
             }
             Expr::Each(quantifier, slot, both) => {
                 let [list, is_so] = &**both;
+                if let Some(told) = self.compared((*quantifier, *slot), list, is_so) {
+                    return told;
+                }
                 let is_so = self.with(*slot, "entry".to_owned()).expr(is_so);
                 let (name, list) = (quantifier.name(), self.expr(list));
                 format!("{name}(entry IN {list} WHERE {is_so})")
@@ -150,6 +147,38 @@ impl<'c> Wording<'c> {
         };
         with.hold(slot, words);
         with
+    }
+
+    /// That something compares with `quantifier` of the entries of `list`, if `is_so`
+    /// says that of the one in `slot`.
+    fn compared(
+        &self,
+        (quantifier, slot): (ListQuantifier, Slot),
+        list: &Expr,
+        is_so: &Expr,
+    ) -> Option<String> {
+        let word = match quantifier {
+            ListQuantifier::Any => "ANY",
+            ListQuantifier::All => "ALL",
+            ListQuantifier::None | ListQuantifier::Single => return None,
+        };
+        let Expr::Apply(Function::Compare(op), sides) = is_so else {
+            return None;
+        };
+        let [of, entry] = sides.as_slice() else {
+            return None;
+        };
+        let told = || format!("({} {op} {word} ({}))", self.expr(of), self.expr(list));
+        (*entry == Expr::Bound(slot)).then(told)
+    }
+
+    /// That `what` is one of `alike`.
+    pub(super) fn alike(&self, what: &str, alike: &Alike) -> String {
+        match alike {
+            Alike::This(one) => format!("({what} = {})", self.expr(one)),
+            Alike::Any(all) => format!("({what} IN ({}))", self.list(all)),
+            Alike::In(list) => format!("({what} = ANY ({}))", self.expr(list)),
+        }
     }
 
     /// Each of `exprs` with `word` between.
@@ -301,6 +330,29 @@ fn shortened(words: String) -> String {
     }
 }
 
+/// The first of `words`, one after another.
+fn listed(mut words: impl Iterator<Item = String>) -> String {
+    let mut first: Vec<_> = words.by_ref().take(MOST_OF_LIST).collect();
+    if words.next().is_some() {
+        first.push("…".to_owned());
+    }
+    first.join(", ")
+}
+
+/// `value` as one of a list that is written as a text, if it is of texts.
+fn entry(value: &Value) -> Option<String> {
+    let Value::Text(text) = value else {
+        return (*value == Value::Null).then(|| "NULL".to_owned());
+    };
+    let is_plain = |each: char| each.is_alphanumeric() || "_-.:".contains(each);
+    let is_bare = !text.is_empty() && text.chars().all(is_plain);
+    if is_bare && !text.eq_ignore_ascii_case("null") {
+        return Some(text.clone());
+    }
+    let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+    Some(format!("\"{}\"", text.replace('\'', "''")))
+}
+
 /// `value` as a query has it.
 fn constant(value: &Value) -> String {
     #[expect(
@@ -317,6 +369,13 @@ fn constant(value: &Value) -> String {
         | Value::Float64(_)
         | Value::Decimal(_) => value.to_string(),
         Value::Text(text) => format!("'{}'", text.replace('\'', "''")),
+        Value::List(all) => {
+            let texts = all.iter().map(entry).collect::<Option<Vec<_>>>();
+            texts.map_or_else(
+                || format!("ARRAY[{}]", listed(all.iter().map(constant))),
+                |texts| format!("'{{{}}}'", listed(texts.into_iter())),
+            )
+        }
         value => {
             let words = value.to_string();
             let words = words.trim_matches('\'').replace('\'', "''");

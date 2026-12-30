@@ -502,6 +502,24 @@ impl Stretch {
         }
     }
 
+    /// `all`, ascending, with those that touch made one and without any that has
+    /// nothing in it.
+    pub(crate) fn apart(mut all: Vec<Self>) -> Vec<Self> {
+        all.retain(|one| !one.is_empty());
+        all.sort_unstable();
+        let mut apart: Vec<Self> = Vec::with_capacity(all.len());
+        for one in all {
+            if let Some(last) = apart.last_mut()
+                && one.start <= last.end
+            {
+                last.end = one.end.max(std::mem::take(&mut last.end));
+            } else {
+                apart.push(one);
+            }
+        }
+        apart
+    }
+
     /// Whether nothing is in it.
     pub(crate) fn is_empty(&self) -> bool {
         self.start >= self.end
@@ -707,6 +725,26 @@ mod tests {
             (past, key(b"Z")),
         ] {
             assert_eq!(Stretch::new(start.clone(), end), None, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn stretches_are_told_apart_where_nothing_is_between() {
+        let of = |ends: &[(u8, u8)]| {
+            let of = |(start, end): &(u8, u8)| Stretch {
+                start: vec![*start],
+                end: vec![*end],
+            };
+            ends.iter().map(of).collect::<Vec<_>>()
+        };
+        for (all, apart) in [
+            (&[(7, 9), (1, 2), (3, 5)][..], &[(1, 2), (3, 5), (7, 9)][..]),
+            (&[(1, 3), (3, 5), (6, 7)], &[(1, 5), (6, 7)]),
+            (&[(1, 9), (2, 3), (4, 10)], &[(1, 10)]),
+            (&[(1, 9), (1, 9), (2, 3)], &[(1, 9)]),
+            (&[(4, 4), (5, 2)], &[]),
+        ] {
+            assert_eq!(Stretch::apart(of(all)), of(apart));
         }
     }
 
@@ -929,7 +967,7 @@ mod tests {
         let told = upkeep([one, one], [&bare, &tall]).unwrap();
         assert_eq!(told.beside, [(height, five)], "one is too long to tell by");
         assert_eq!(upkeep([one, one], [&tall, &tall]), None);
-        let both = [&bare, &tall].map(|record| Some(Seen::Node(one, record)));
+        let both = [&bare, &tall].map(|its| Some(Seen::Node(one, its)));
         let upkept = of_values.upkeep(both, &Nothing).unwrap();
         assert!(
             upkept.lost.is_empty() && upkept.gained.is_empty(),

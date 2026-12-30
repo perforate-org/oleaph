@@ -7,24 +7,26 @@ pub(super) mod paged;
 pub(super) mod scored;
 pub(super) mod walk;
 mod walks;
+mod wanted;
 pub(super) mod worded;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::try_join;
 use lara_graph::NodeLabel;
-use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 pub(super) use self::closing::MOST_FOR_EACH;
 use self::walk::by_edge;
-use super::eval::function;
+use self::wanted::Wanted;
+pub(super) use self::wanted::values;
 use super::eval::known::Known;
 use super::facts::Facts;
 use super::graph::Graph;
 use super::{Broken, within_bounds};
-use crate::catalog::index::entry::{Shelf, Sought, Stretch};
-use crate::plan::{Hop, Listed, Lookup, Slot, Taken, Untold};
+use crate::catalog::index::entry::{Shelf, Stretch};
+use crate::plan::looking::Lookup;
+use crate::plan::{Hop, Listed, Slot, Taken, Untold};
 use crate::row::Row;
 use crate::row::element::Element;
 
@@ -38,70 +40,62 @@ type Entries = [Entry];
 enum Where {
     /// Nowhere: nothing compares with a NULL.
     Nowhere,
-    /// Among the entries of an index in a stretch.
-    There(Stretch),
+    /// Among the entries of an index in some stretches, ascending and apart.
+    There(Vec<Stretch>),
     /// Among all that there is.
     Everywhere,
 }
 
 impl Where {
-    /// Where `shelf`, which is of its index, tells of what compares with
-    /// `values` as `lookup` says.
-    fn of(shelf: Shelf, lookup: &Lookup, mut values: Vec<Value>) -> Self {
-        if values.contains(&Value::Null) {
-            return Self::Nowhere;
-        }
-        let others = values.split_off(lookup.alike.len().min(values.len()));
-        let Some(shelf) = shelf.alike(&values) else {
+    /// Where `shelf`, which is of its index, tells of what is `wanted` in one way
+    /// or another.
+    fn of(shelf: &Shelf, wanted: Vec<Wanted>) -> Self {
+        let each = wanted.into_iter().map(|wanted| wanted.within(shelf));
+        let Some(each) = each.collect::<Option<Vec<_>>>() else {
             return Self::Everywhere;
         };
-        let stretch = shelf.both(&sought(lookup, others));
-        match stretch.or_else(|| shelf.all().filter(|_| !values.is_empty())) {
-            Some(stretch) if stretch.is_empty() => Self::Nowhere,
-            Some(stretch) => Self::There(stretch),
-            None => Self::Everywhere,
+        let stretches = Stretch::apart(each.concat());
+        if stretches.is_empty() {
+            Self::Nowhere
+        } else {
+            Self::There(stretches)
         }
     }
 }
 
-/// What `lookup` looks for under the property after those that are alike, where
-/// `values` are what that compares with.
-fn sought(lookup: &Lookup, values: Vec<Value>) -> Vec<Sought> {
-    let ops = lookup.by.iter().map(|(op, _)| *op);
-    let sought = ops.zip(values);
-    sought
-        .map(|(op, value)| Sought::Compared(op, value))
-        .collect()
+/// The entries in `stretches`, of those that are `held`.
+fn within<'e>(stretches: &[Stretch], held: &BTreeMap<&Stretch, &'e Entries>) -> Vec<&'e Entries> {
+    let entries = stretches.iter().filter_map(|one| held.get(one));
+    entries.copied().collect()
 }
 
-/// What `lookup` compares with, for each of `rows`.
-async fn compared<G: Graph>(
+/// Where the entries of `lookup` lie for each of `rows`, on the shelf that `shelf`
+/// says it is to be.
+async fn places<G: Graph>(
     known: &mut Known<'_, G>,
     lookup: &Lookup,
     rows: &[Row],
-) -> Result<Vec<Vec<Value>>, Broken<G::Error>> {
-    let values = known.settle(|sight| {
+    shelf: impl Fn(&Row) -> Shelf,
+) -> Result<Vec<Where>, Broken<G::Error>> {
+    let wanted = known.settle(|sight| {
         let of = |row| {
-            let by = lookup.by.iter().map(|(_, value)| value);
-            let values = lookup.alike.iter().chain(by);
-            let values = values.map(|value| sight.eval(value, row));
-            let values: Vec<_> = values.collect::<Result<_, _>>()?;
-            function::known(&values)?;
-            Ok(values)
+            let ways = lookup.ways.iter();
+            let ways = ways.map(|way| Wanted::of(way, |expr| sight.eval(expr, row)));
+            ways.collect::<Result<Vec<_>, _>>()
         };
         rows.iter().map(of).collect::<Result<Vec<_>, _>>()
     });
-    values.await
+    let wanted = wanted.await?.into_iter().zip(rows);
+    let places = wanted.map(|(wanted, row)| Where::of(&shelf(row), wanted));
+    Ok(places.collect())
 }
 
 /// What an index told of for each of some rows.
 struct Told<T> {
     /// Where each row's is.
     wanted: Vec<Where>,
-    /// The stretches, ascending.
-    stretches: Vec<Stretch>,
-    /// What there is in each.
-    found: Vec<Vec<T>>,
+    /// What there is in the stretches of a row.
+    found: BTreeMap<Vec<Stretch>, Vec<T>>,
 }
 
 impl<T> Told<T> {
@@ -111,37 +105,31 @@ impl<T> Told<T> {
         known: &mut Known<'_, G>,
         lookup: &Lookup,
         rows: &[Row],
-        read: impl Fn(&Facts, &Entries) -> Vec<T>,
+        read: impl Fn(&Facts, &[&Entries]) -> Vec<T>,
     ) -> Result<Self, Broken<G::Error>> {
-        let values = compared(known, lookup, rows).await?.into_iter();
-        let mut wanted: Vec<_> = values
-            .map(|values| Where::of(lookup.index.shelf(None), lookup, values))
-            .collect();
-        let stretches: BTreeSet<_> = wanted
-            .iter()
-            .filter_map(|wanted| match wanted {
-                Where::There(stretch) => Some(stretch.clone()),
-                Where::Nowhere | Where::Everywhere => None,
-            })
-            .collect();
+        let mut wanted = places(known, lookup, rows, |_| lookup.index.shelf(None)).await?;
+        let all = wanted.iter().filter_map(|wanted| match wanted {
+            Where::There(stretches) => Some(stretches),
+            Where::Nowhere | Where::Everywhere => None,
+        });
+        let all: BTreeSet<_> = all.cloned().collect();
+        let stretches: BTreeSet<_> = all.iter().flatten().cloned().collect();
         let stretches: Vec<_> = stretches.into_iter().collect();
-        let mut found = Vec::new();
+        let mut found = BTreeMap::new();
         if !stretches.is_empty() {
             let (graph, _) = known.parts();
             let listing = graph.listing(&stretches).await.map_err(Broken::Unread)?;
             if known.facts_mut().trusts(&lookup.index, listing.mark) {
-                let entries = listing.entries.iter();
-                found.extend(entries.map(|entries| read(known.facts(), entries)));
+                let entries = listing.entries.iter().map(Vec::as_slice);
+                let held = stretches.iter().zip(entries).collect();
+                let its = |some: &Vec<_>| read(known.facts(), &within(some, &held));
+                found.extend(all.into_iter().map(|some| (some.clone(), its(&some))));
             } else {
                 // The graph says that it is not to go by, or no more.
                 wanted.fill_with(|| Where::Everywhere);
             }
         }
-        Ok(Self {
-            wanted,
-            stretches,
-            found,
-        })
+        Ok(Self { wanted, found })
     }
 
     /// Where each row's is, and what there is; `None` for one that is to look
@@ -150,9 +138,8 @@ impl<T> Told<T> {
         self.wanted.iter().map(|wanted| match wanted {
             Where::Nowhere => Some(&[][..]),
             Where::Everywhere => None,
-            Where::There(stretch) => {
-                let at = self.stretches.binary_search(stretch).ok();
-                let found = at.and_then(|at| self.found.get(at));
+            Where::There(stretches) => {
+                let found = self.found.get(stretches);
                 Some(found.map_or(&[][..], Vec::as_slice))
             }
         })
@@ -169,7 +156,10 @@ pub(super) async fn lookup<G: Graph>(
     rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let index = &lookup.index;
-    let read = |facts: &Facts, entries: &Entries| facts.told(label, index.vertices(entries));
+    let read = |facts: &Facts, entries: &[&Entries]| {
+        let told = entries.iter().flat_map(|entries| index.vertices(entries));
+        facts.told(label, told)
+    };
     let told = Told::of(known, lookup, rows, read).await?;
     let all = if untold == Untold::Everywhere && told.each().any(|some| some.is_none()) {
         vertices(known, Some(label)).await?
@@ -202,7 +192,10 @@ pub(super) async fn along<G: Graph>(
         return Ok((Vec::new(), rows.to_vec()));
     };
     let index = &lookup.index;
-    let read = |facts: &Facts, entries: &Entries| facts.told_edges(label, index.edges(entries));
+    let read = |facts: &Facts, entries: &[&Entries]| {
+        let told = entries.iter().flat_map(|entries| index.edges(entries));
+        facts.told_edges(label, told)
+    };
     let told = Told::of(known, lookup, rows, read).await?;
     let (mut found, mut others) = (Vec::new(), Vec::new());
     for (row, some) in rows.iter().zip(told.each()) {

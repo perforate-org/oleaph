@@ -21,12 +21,12 @@ use crate::catalog::index::part::Part;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::change::{Apart, Change, Merge, Met};
 use crate::plan::expr::{Expr, Fold};
+use crate::plan::looking::{Alike, Lookup};
 use crate::plan::lower::Purpose;
 use crate::plan::window::Window;
 use crate::plan::{
-    Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Lookup,
-    Once, Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks,
-    Worded,
+    Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Once,
+    Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks, Worded,
 };
 
 /// What stands for the rows that a change beside a query came to.
@@ -252,7 +252,7 @@ impl Telltale<'_> {
                 self.0.hold(*times, "count(*)".to_owned());
                 Self::beside(from, scan)
             }
-            Step::Seek(slot, id) => Self::beside(from, self.sought(*slot, id)),
+            Step::Seek(slot, ids) => Self::beside(from, self.sought(*slot, ids)),
             Step::Lookup(slot, label, lookup, _) => {
                 let scan = self.found(*slot, "Index Scan", Listed::With(*label));
                 Self::beside(from, self.looked(scan, lookup))
@@ -268,10 +268,10 @@ impl Telltale<'_> {
                 self.0.hold(*times, "count(*)".to_owned());
                 Self::beside(from, scan)
             }
-            Step::Along(hop, lookup) | Step::Near(hop, lookup) | Step::Page(hop, lookup, _) => {
-                let scan = self.hop("Edge Index Scan", hop);
-                Self::beside(from, self.looked(scan, lookup))
+            Step::Along(hop, lookup) | Step::Near(hop, lookup) => {
+                Self::beside(from, self.near(hop, lookup))
             }
+            Step::Page(hop, reading, _) => Self::beside(from, self.near(hop, &reading.into())),
             Step::Leading(leading) => self.leading(from, leading),
             Step::Filter(all) => {
                 let from = from.unwrap_or_else(nothing);
@@ -500,8 +500,8 @@ impl Telltale<'_> {
     }
 
     /// What finds the vertex of `id`, which goes into `slot`.
-    fn sought(&mut self, slot: Slot, id: &Expr) -> Explained {
-        let id = format!("(_id = {})", self.0.expr(id));
+    fn sought(&mut self, slot: Slot, ids: &Alike) -> Explained {
+        let id = self.0.alike("_id", ids);
         self.0.hold(slot, "vertex".to_owned());
         Explained::over("Id Scan", None).tell("Id Cond", id)
     }
@@ -554,23 +554,33 @@ impl Telltale<'_> {
             Part::Computed(clause) => clause.term(),
         });
         let parts: Vec<_> = parts.collect();
-        let alike = parts.iter().zip(&lookup.alike);
-        let alike = alike.map(|(part, value)| format!("({part} = {})", self.0.expr(value)));
-        let next = parts.get(lookup.alike.len());
-        let next = next.into_iter().flat_map(|part| {
-            let by = lookup.by.iter();
-            by.map(move |(op, value)| format!("({part} {op} {})", self.0.expr(value)))
+        let ways = lookup.ways.iter().map(|way| {
+            let alike = parts.iter().zip(&way.alike);
+            let alike = alike.map(|(part, value)| self.0.alike(part, value));
+            let next = parts.get(way.alike.len());
+            let next = next.into_iter().flat_map(|part| {
+                let by = way.by.iter();
+                by.map(move |(op, value)| format!("({part} {op} {})", self.0.expr(value)))
+            });
+            let all: Vec<_> = alike.chain(next).collect();
+            between(&all, " AND ")
         });
-        let all: Vec<_> = alike.chain(next).collect();
+        let ways = between(&ways.collect::<Vec<_>>(), " OR ");
         let scan = Explained {
             index: lookup.index.name().map(|name| self.0.own(name)),
             ..scan
         };
-        match all.as_slice() {
-            [] => scan,
-            [one] => scan.tell("Index Cond", one.clone()),
-            all => scan.tell("Index Cond", format!("({})", all.join(" AND "))),
+        if ways.is_empty() {
+            scan
+        } else {
+            scan.tell("Index Cond", ways)
         }
+    }
+
+    /// What `hop` does by the edges that `lookup` finds.
+    fn near(&mut self, hop: &Hop, lookup: &Lookup) -> Explained {
+        let scan = self.hop("Edge Index Scan", hop);
+        self.looked(scan, lookup)
     }
 
     /// What `hop` does, which is a scan of a `kind`.
@@ -849,6 +859,15 @@ impl Telltale<'_> {
                 made.tell("Conflict Resolution", "UPDATE".to_owned())
             }
         }
+    }
+}
+
+/// `all`, with `word` between if they are several.
+fn between(all: &[String], word: &str) -> String {
+    match all {
+        [one] => one.clone(),
+        [] => String::new(),
+        all => format!("({})", all.join(word)),
     }
 }
 

@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use oleaph_codec::Order;
 use oleaph_graph::GlobalVertexId;
 
-use super::{Entries, Entry, Where, compared};
+use super::{Entries, Entry, Where, places};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::index::readable::Readable;
-use crate::plan::{Along, Hop, Lookup, Taken};
+use crate::plan::looking::Lookup;
+use crate::plan::{Along, Hop, Taken};
 use crate::row::Row;
 use crate::row::element::Edge;
 use crate::run::eval::known::Known;
@@ -41,29 +42,30 @@ pub(in crate::run) async fn near<G: Graph>(
         return Ok(Vec::new());
     };
     let index = &lookup.index;
-    let wanted = compared(known, lookup, rows).await?;
+    let shelf = |row: &Row| index.shelf(row.held(hop.from).vertex());
+    let wanted = places(known, lookup, rows, shelf).await?;
     let mut looks = Vec::with_capacity(rows.len());
     let mut pages = Vec::new();
-    for (row, values) in rows.iter().zip(wanted) {
+    for (row, place) in rows.iter().zip(wanted) {
         // A row whose vertex is NULL leads nowhere.
         let Some(vertex) = row.held(hop.from).vertex() else {
             continue;
         };
-        let place = Where::of(index.shelf(Some(vertex)), lookup, values);
         // Nothing tells of the edges of a vertex that is not there yet.
-        if let Where::There(stretch) = &place
+        if let Where::There(stretches) = &place
             && !is_new(vertex)
         {
-            pages.push(page(vertex, stretch.clone(), Order::Ascending, u32::MAX));
+            let each = stretches.iter().cloned();
+            pages.extend(each.map(|one| page(vertex, one, Order::Ascending, u32::MAX)));
         }
         looks.push((row, vertex, place));
     }
     let held = held(known, index, pages).await?;
     let (mut found, mut others) = (Vec::new(), Vec::new());
     for (row, vertex, place) in looks {
-        let stretch = match place {
+        let stretches = match place {
             Where::Nowhere => continue,
-            Where::There(stretch) => stretch,
+            Where::There(stretches) => stretches,
             Where::Everywhere => {
                 others.push(row.clone());
                 continue;
@@ -73,7 +75,8 @@ pub(in crate::run) async fn near<G: Graph>(
             others.push(row.clone());
             continue;
         };
-        let told = index.edges(held.get(&stretch, u32::MAX));
+        let told = stretches.iter().map(|one| held.get(one, u32::MAX));
+        let told = told.flat_map(|entries| index.edges(entries));
         let edges = known.facts().told_edges(label, told).into_iter();
         // One that was written may be another vertex's.
         let edges = edges.filter(|edge| takes(hop, *edge, vertex));
