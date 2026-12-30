@@ -40,10 +40,10 @@ pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, rep
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
 pub(crate) use self::sitting::Sitting;
-pub(crate) use self::versions::{Approved, Publishing, Rollouts};
 pub use self::versions::{
     Commission, Delivered, Delivery, Enrolled, Finding, Pass, Report, Sighting,
 };
+pub(crate) use self::versions::{Publishing, Putting, Rollouts};
 
 mod answers;
 mod bodies;
@@ -65,6 +65,13 @@ pub(crate) struct Apps {
     burned: Burned,
     posts: Posts,
     logs: Logs,
+    publishing: Publishing,
+}
+
+/// What [`Apps`] keeps of the versions that jobs bring.
+#[derive(Debug)]
+pub(crate) struct Arrivals {
+    bodies: Bodies,
     publishing: Publishing,
 }
 
@@ -297,7 +304,8 @@ impl Apps {
         committee: &Committee,
         now: Deadline,
     ) -> Errands {
-        errands::due(state, (&self.answers, &self.handlers, committee), now)
+        let due = errands::due(state, (&self.answers, &self.handlers, committee), now);
+        due.clearing(self.publishing.leaving(now))
     }
 
     /// The first moment there is something in [`Apps::errands`], or that
@@ -308,7 +316,9 @@ impl Apps {
         committee: &Committee,
     ) -> Option<Deadline> {
         let asked = errands::next(state, (&self.answers, &self.handlers, committee));
-        asked.into_iter().chain(self.rollouts.due(committee)).min()
+        let rolls = self.rollouts.due(committee);
+        let leaves = self.publishing.leaves();
+        asked.into_iter().chain(rolls).chain(leaves).min()
     }
 
     /// As [`letters::letters`], but for those whose reply came.
@@ -435,8 +445,33 @@ impl Apps {
         &mut self,
         delivery: Delivery,
         by: (&Committee, Time),
-    ) -> Result<Option<Command>, Disallowed> {
+    ) -> Result<Option<(Command, Option<Putting>)>, Disallowed> {
         self.publishing.deliver(&mut self.bodies, delivery, by)
+    }
+
+    /// What a version that a job brings changes, to [go
+    /// back](Self::go_back) to when it is not put in place.
+    pub(crate) fn arrivals(&self) -> Arrivals {
+        Arrivals {
+            bodies: self.bodies.clone(),
+            publishing: self.publishing.clone(),
+        }
+    }
+
+    /// Has everything of what versions change be as it was at `before`.
+    pub(crate) fn go_back(&mut self, before: Arrivals) {
+        self.bodies = before.bodies;
+        self.publishing = before.publishing;
+    }
+
+    /// The app that `version` installs, if it stands in for another one and
+    /// `kv` does not have it yet.
+    pub(crate) fn newly_lent(&self, kv: &FieldedState, version: &Command) -> Option<AppName> {
+        let Command::Install(Install::App { app, .. }) = version else {
+            return None;
+        };
+        let is_new = kv.apps().all(|(name, _)| name != app);
+        (is_new && self.publishing.lends(app)).then(|| app.clone())
     }
 
     /// As [`Publishing::saw`].
@@ -489,12 +524,12 @@ impl Apps {
 
     /// Drops the bodies of no version of an app that `kv` keeps, ends the
     /// rollouts that `kv` ended, and counts the changes of the live versions,
-    /// as `approved` says for one that a controller approved.
-    pub(crate) fn installed(&mut self, kv: &FieldedState, approved: &Approved) {
+    /// of which `putting` made the last.
+    pub(crate) fn installed(&mut self, kv: &FieldedState, putting: Option<&Putting>) {
         self.rollouts.installed(kv);
         let versions: Vec<_> = kv.apps().flat_map(|(_, kept)| kept.all()).collect();
         self.bodies.clear_but(None, &versions);
-        self.publishing.installed(kv, approved);
+        self.publishing.installed(kv, putting);
     }
 
     /// The same, once what the apps of `tenant` are has changed: what writes
@@ -554,6 +589,11 @@ impl Apps {
         let before = self.bodies.makeup(&area).bytes();
         self.bodies.settle(&area, &after)?;
         Ok(Some(Remade::new(tenant, (before, after.bytes()))))
+    }
+
+    /// As [`Publishing::forget`].
+    pub(crate) fn forget(&mut self, stand_in: &AppName) {
+        self.publishing.forget(stand_in);
     }
 
     /// As [`Answers::take`].
