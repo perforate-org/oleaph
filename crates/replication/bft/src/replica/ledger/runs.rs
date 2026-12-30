@@ -3,9 +3,17 @@
 use oleaph_shard::Applied;
 use oleaph_storage::{Call, Command, OutcallId, Outcalled};
 
-use super::{Ledger, Received};
+use super::Ledger;
 use crate::rejection::Undone;
 use crate::replica::rules::apps::{self, Runs, Spent};
+
+/// What came of a message an app here is sent.
+pub(super) enum Received {
+    /// The call that delivers it ran, or cannot.
+    Ran(Applied),
+    /// It reaches other shards too: members are to run it across them.
+    Apart,
+}
 
 impl Runs for Ledger {
     fn carry_out(&mut self, command: Command) -> Result<Applied, Undone<Spent>> {

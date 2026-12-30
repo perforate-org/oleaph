@@ -7,6 +7,7 @@ import { type KeyType, t, TypedMap, type ValueType } from "@oleaph/data";
 import { SCOPE, Standard, Step } from "@oleaph/data/wire";
 import { TypedCell } from "./cell.ts";
 import { TypedJournal, type JournalOptions } from "./journal.ts";
+import { Limit, type Rate } from "./limit.ts";
 import { TypedQueue } from "./queue.ts";
 import { TypedSet } from "./set.ts";
 import { Volume } from "./volume.ts";
@@ -114,6 +115,11 @@ export class Scope implements Of<Scope> {
   /** The queue `name` of the scope. */
   queue<V>(name: string, type: ValueType<V>): TypedQueue<V> {
     return new TypedQueue(this.scope(name), type);
+  }
+
+  /** The limit `name` of the scope. */
+  limit(name: string, rate: Rate): Limit {
+    return new Limit(this.scope(name), rate);
   }
 
   /** @internal The keys of the structure `standard` over the scope. */

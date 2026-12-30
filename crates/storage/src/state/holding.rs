@@ -31,8 +31,8 @@ use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
 use crate::command::install::{
     Curb, DaemonName, Daemons, Destinations, Editions, Install, Revision, Searchable,
 };
+use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::modules::Modules;
-use crate::command::kept::objects::OBJECTS;
 use crate::command::kept::rewriting::Rewriting;
 use crate::command::kept::running::leaving::stays;
 use crate::command::kept::running::{Kept, Ran};

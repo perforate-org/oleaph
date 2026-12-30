@@ -414,11 +414,14 @@ f850bbb19174d507 crates/procedures/cohort/src/failing.rs each_is_counted_once_an
 bbfc41a51d568074 crates/procedures/deploy/src/tests.rs no_link_is_followed
 efcc0270cc9e9df4 crates/procedures/deploy/src/tests.rs the_files_of_a_version_stay_while_it_is_kept_and_a_day_more
 06b82d16f308aa01 crates/procedures/deploy/src/tests.rs the_next_version_is_told_by_what_changed
+9a029bd485ba5e46 crates/procedures/guest/src/kept/limit/tests.rs a_take_is_let_through_again_once_it_is_old_enough
+fdb0c22f6b68d7b1 crates/procedures/guest/src/kept/limit/tests.rs no_stretch_of_time_has_more
+45e2316b8d43e7b4 crates/procedures/guest/src/kept/limit/tests.rs takes_lie_as_the_js_sdk_lays_them_out
 4339b1a2ff7c3652 crates/procedures/guest/src/kept/records/tests.rs a_journal_keeps_as_many_as_it_is_told
 f2a93265b034ea0c crates/procedures/guest/src/kept/records/tests.rs a_journal_keeps_each_as_long_as_it_is_told
 3266a75a8445733e crates/procedures/guest/src/kept/records/tests.rs a_journal_numbers_what_it_is_given
 d07309eac1165e1a crates/procedures/guest/src/kept/records/tests.rs a_queue_gives_back_in_order
-9b7ad99c159a566f crates/procedures/guest/src/kept/scope/tests.rs a_scope_lies_as_the_js_sdk_lays_it_out
+a0897a397024d39b crates/procedures/guest/src/kept/scope/tests.rs a_scope_lies_as_the_js_sdk_lays_it_out
 cfd2942eb9fd46a8 crates/procedures/guest/src/kept/scope/tests.rs nothing_shares_a_key_with_another
 9002e379f656dcca crates/procedures/guest/src/kept/volume/tests.rs a_page_keeps_no_zeros_it_ends_in
 d20da5a9a23c10ae crates/procedures/guest/src/kept/volume/tests.rs nothing_is_read_or_written_out_of_bounds

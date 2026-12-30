@@ -7,7 +7,6 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use super::modules::Held;
-use super::objects::BucketName;
 use super::running::leaving::Leaving;
 use super::shadow::Shadowing;
 use super::usage::Usage;
@@ -608,7 +607,7 @@ fn curbs_decode_once_each_in_order_and_never_free() {
 
 #[test]
 fn an_app_writes_no_entry_that_charges_another() {
-    use crate::command::kept::objects::Charge;
+    use crate::command::kept::charge::Charge;
     use crate::command::txn::WriteBatch;
     let shop: AppName = "shop".parse().unwrap();
     let body = b"an app that writes objects".to_vec();
@@ -697,29 +696,6 @@ fn an_app_writes_beside_the_graph_as_far_as_it_writes_the_graph() {
     ] {
         let written = writes(grants, key);
         assert_eq!(written, Err(Abort::Ungranted), "{grants}");
-    }
-}
-
-#[test]
-fn a_bucket_is_named_as_s3_names_one() {
-    for good in ["abc", "my-notes.2026", "a1b", &"a".repeat(63)] {
-        assert_eq!(
-            good.parse::<BucketName>().map(|name| name.to_string()),
-            Ok(good.to_owned())
-        );
-    }
-    for bad in [
-        "ab",
-        &"a".repeat(64),
-        "Notes",
-        "my_notes",
-        "-notes",
-        "notes.",
-        "my..notes",
-        "192.168.1.1",
-        "a/b",
-    ] {
-        assert!(bad.parse::<BucketName>().is_err(), "{bad}");
     }
 }
 

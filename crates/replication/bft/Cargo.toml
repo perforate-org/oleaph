@@ -23,6 +23,7 @@ oleaph-consensus.workspace = true
 oleaph-field.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-graph = { workspace = true, features = ["replica"] }
+oleaph-jobs.workspace = true
 oleaph-shard.workspace = true
 oleaph-shares.workspace = true
 oleaph-storage.workspace = true
@@ -34,6 +35,9 @@ thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# The tokens of a CI service, which the tests sign.
+aws-lc-rs.workspace = true
+base64.workspace = true
 lara-graph.workspace = true
 oleaph-data.workspace = true
 oleaph-graph = { workspace = true, features = ["testing"] }

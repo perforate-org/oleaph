@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use oleaph_consensus::NodeId;
 
-use super::{Cluster, Crashes, Draws, Handovers, committed_at_1000, deliver, node};
+use super::{Cluster, Crashes, Draws, Handovers, Memory, committed_at_1000, deliver, node};
 use crate::core::Witnessed;
 use crate::core::{Event, ReadError, Standing, Time};
 use crate::log::Payload;
@@ -497,6 +497,7 @@ fn run_fast(voters: u64, seed: u64, crashes: Crashes) {
 fn run_fast_handing(voters: u64, seed: u64, (crashes, handovers): (Crashes, Handovers)) {
     let mut cluster = Cluster::new(voters, seed);
     cluster.handovers = handovers;
+    cluster.memory = Memory::of(seed);
     let mut writers = Writers::default();
     let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..3000 {

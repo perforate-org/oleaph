@@ -31,6 +31,12 @@ pub enum Settled {
     /// One member's answer to a request an app made of the web, which
     /// counts from now on: it takes no version.
     Answered,
+    /// One member's word that it saw a key on the list of a CI service, which
+    /// counts from now on: it takes no version.
+    Seen,
+    /// A step in putting a version of an app that a job brought, but for the
+    /// last, which is [`Settled::Applied`]: it takes no version.
+    Delivered,
     /// A proof from another shard that brought a message to an app or the
     /// reply to one.
     Carried,
@@ -101,5 +107,24 @@ impl Settled {
         } else {
             &[]
         }
+    }
+
+    /// What becomes of a proof from another shard, by what became of each
+    /// thing it shows: [`Settled::Carried`] when that took one, or else the
+    /// first tells why not.
+    pub(super) fn of_shown<E>(shown: impl IntoIterator<Item = Result<Self, E>>) -> Result<Self, E> {
+        let mut first = None;
+        let mut took = None;
+        for settled in shown {
+            let settled = settled?;
+            let kept = if settled == Self::Carried {
+                &mut took
+            } else {
+                &mut first
+            };
+            let _first = kept.get_or_insert(settled);
+        }
+        let nothing = || Self::Disallowed(Disallowed::new("it shows nothing"));
+        Ok(took.or(first).unwrap_or_else(nothing))
     }
 }

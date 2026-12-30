@@ -30,6 +30,7 @@ use self::parting::part;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
+use self::runs::Received;
 pub use self::settled::Settled;
 pub use self::slack::{KeysIn, Slack};
 use self::tries::Tries;
@@ -41,7 +42,7 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    self, Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
+    Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -51,7 +52,7 @@ use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, 
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Taking, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone, Succession};
-use crate::committee::{Committee, Endorsement, Vouchers};
+use crate::committee::{Committee, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
 use crate::rejection::{Fault, Rejection, Undone};
@@ -61,6 +62,7 @@ use crate::view::Time;
 mod course;
 mod group;
 mod parting;
+mod publishing;
 mod rehearsal;
 mod reunion;
 mod runs;
@@ -987,12 +989,6 @@ impl Ledger {
         (self.height, self.state, self.apps)
     }
 
-    /// What it keeps for its apps.
-    #[cfg(test)]
-    pub(super) const fn apps(&self) -> &Apps {
-        &self.apps
-    }
-
     /// The state it holds, its keys and its graph.
     pub(crate) const fn state(&self) -> &FieldedShard {
         &self.state
@@ -1306,11 +1302,21 @@ impl Ledger {
             Order::Endorse(..) | Order::Reshape(..) | Order::Next(_) => Settled::Endorsed,
             Order::Answer(answer, by) => {
                 self.write_gathered()?;
-                self.answered(answer, by, vouchers)
+                let kv = self.state.kv();
+                let on = (vouchers, self.receipts.now());
+                publishing::answered(&mut self.apps, kv, (answer, by), on)
             }
             Order::Carry(carried) => {
                 self.write_gathered()?;
                 self.carry(carried)?
+            }
+            Order::Seen(sighting, by) => {
+                let on = (vouchers, self.receipts.now());
+                publishing::saw(&mut self.apps, (sighting, by), on)
+            }
+            Order::Deliver(delivery) => {
+                self.write_gathered()?;
+                self.place(delivery, vouchers)?
             }
             Order::Tick => Settled::Ticked,
             Order::Amend(bytes) => {
@@ -1572,7 +1578,10 @@ impl Ledger {
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
-        let whole = match self.apps.read(command, self.receipts.now()) {
+        let whole = match self
+            .apps
+            .read(command, self.trust.callers(), self.receipts.now())
+        {
             Ok(command) => command,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
@@ -1606,19 +1615,16 @@ impl Ledger {
         Ok(Settled::Applied(applied))
     }
 
-    /// What becomes of `answer`, which a member of the committee of
-    /// `vouchers` gives to a request of an app, if `by` signs it.
-    fn answered(&mut self, answer: &[u8], by: &Endorsement, vouchers: &Vouchers) -> Settled {
-        let statement = apps::statement(answer, vouchers.domain());
-        let member = by.signer();
-        let signed = vouchers.committee();
-        if let Err(rejection) = signed.check(member, &statement, by.signature()) {
-            return Settled::Refused(rejection);
-        }
-        let on = (self.state.kv(), moment(self.receipts.now()));
-        self.apps
-            .answered(on, member, answer)
-            .map_or_else(Settled::Disallowed, |()| Settled::Answered)
+    /// What becomes of `delivery`, a step in putting a version of an app.
+    fn place(&mut self, delivery: &[u8], vouchers: &Vouchers) -> Result<Settled, Fault> {
+        let on = (vouchers, self.receipts.now());
+        let version = match publishing::version(&mut self.apps, delivery, on) {
+            Ok(version) => version,
+            Err(settled) => return Ok(settled),
+        };
+        let applied = self.write(version)?;
+        self.apps.installed(self.state.kv());
+        Ok(applied.map_or(Settled::Exhausted, Settled::Applied))
     }
 
     /// What becomes of `carried`, a proof from another shard: messages for
@@ -1630,19 +1636,7 @@ impl Ledger {
             Ok(shown) => shown,
             Err(disallowed) => return Ok(Settled::Disallowed(disallowed)),
         };
-        let mut first = None;
-        let mut took = None;
-        for each in shown {
-            let settled = self.bring(each)?;
-            let kept = if settled == Settled::Carried {
-                &mut took
-            } else {
-                &mut first
-            };
-            let _first = kept.get_or_insert(settled);
-        }
-        let nothing = || Settled::Disallowed(Disallowed::new("it shows nothing"));
-        Ok(took.or(first).unwrap_or_else(nothing))
+        Settled::of_shown(shown.into_iter().map(|each| self.bring(each)))
     }
 
     /// What becomes of what a proof from another shard has `shown`.
@@ -1951,6 +1945,11 @@ impl Ledger {
         self.commands.shows(self.kv(), guest, spans)
     }
 
+    /// What it keeps for its apps.
+    pub(crate) const fn apps(&self) -> &Apps {
+        &self.apps
+    }
+
     /// Which of `parts`, those of the next version of `app` in their order,
     /// the shard does not hold, each with one it holds to pack it over.
     #[must_use]
@@ -1983,14 +1982,6 @@ impl Ledger {
         let at = self.imports.asked()?;
         self.shard().keys().split_at(at).is_some().then_some(at)
     }
-}
-
-/// What came of a message an app here is sent.
-enum Received {
-    /// The call that delivers it ran, or cannot.
-    Ran(Applied),
-    /// It reaches other shards too: members are to run it across them.
-    Apart,
 }
 
 #[cfg(test)]
