@@ -13,12 +13,11 @@ use oleaph_gql::{Catalog, Lore, Missed, Sheet, Untold, Value};
 use self::may::may;
 use self::named::{Asked, typed};
 use crate::cell::Cell as _;
-use crate::home::Home;
 use crate::object::Oid;
 use crate::rows::{self, UTF8};
 use crate::said::{Naming, quoted};
 use crate::schema::Schema;
-use crate::schema::enumerated::{Enumerated, Labels};
+use crate::schema::enumerated::Enumerated;
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::roles::{Roles, Standing};
 use crate::schema::sequence::Sequence;
@@ -56,8 +55,12 @@ fn object(value: &Value) -> Result<Oid, Untold> {
 /// `relation` of `schema` as a statement needs it, with its schema where names
 /// are not looked for.
 fn spoken(relation: &Relation, schema: &Schema) -> String {
-    let searched = schema.searched();
-    searched.spoken(relation.home(), &quoted(relation.name()))
+    let is_found = |found: &Relation| found.id() == relation.id();
+    if schema.named(None, relation.name()).is_some_and(is_found) {
+        quoted(relation.name())
+    } else {
+        relation.placed().whole()
+    }
 }
 
 /// `bytes` in the largest unit that leaves some of it, as `PostgreSQL` says
@@ -99,7 +102,7 @@ impl Told {
         let roles = Roles::of(standing, parameters);
         let session = Session::of(parameters);
         Self {
-            schema: Schema::of(catalog, session.searched(), (standing, &roles)),
+            schema: Schema::of(catalog, &session.path(), (standing, &roles)),
             roles,
             session,
         }
@@ -113,7 +116,7 @@ impl Told {
     /// The same, where there has to be one.
     fn named(&self, asked: Asked, value: &Value) -> Result<Oid, Untold> {
         let found = self.find(asked, value)?;
-        found.ok_or_else(|| Untold::Missing(asked.missed(), value.to_string()))
+        found.ok_or_else(|| Untold::Missing(asked.missed(), named::bare(value)))
     }
 
     /// The name of what is asked for that `value` is the number of.
@@ -129,7 +132,7 @@ impl Told {
             return None;
         };
         if nth == 0 {
-            return Some(index.definition(relation.name(), naming));
+            return Some(index.definition(relation.name(), naming, self.schema.searched()));
         }
         let nth = usize::try_from(nth).ok()?.checked_sub(1)?;
         // PostgreSQL has no column be one of no name.
@@ -152,10 +155,10 @@ impl Told {
         let Shape::View(view) = relation.shape() else {
             return None;
         };
-        let (home, name) = (naming.home(), quoted(relation.name()));
+        let name = self.schema.searched().worded(relation.placed(), naming);
         let query = view.definition()?;
         Some(format!(
-            "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO {home}{name} DO INSTEAD {query}"
+            "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO {name} DO INSTEAD {query}"
         ))
     }
 
@@ -172,19 +175,22 @@ impl Told {
         let is_of = |shape: &Shape| matches!(shape, Shape::Sequence(sequence) if Sequence::of(sequence) == Some(numbered));
         let mut relations = self.schema.declared().iter();
         let found = relations.find(|relation| is_of(relation.shape()));
-        Ok(found.map(|found| format!("{}.{}", found.home().name(), quoted(found.name()))))
+        Ok(found.map(|found| found.placed().whole()))
     }
 
     /// Whether what is known by `id` needs no schema with its name.
     fn is_visible(&self, id: Oid) -> bool {
         let searched = self.schema.searched();
         let mut types = self.schema.enumerated().iter().flat_map(Enumerated::each);
-        if types.any(|labels| labels.oid() == id) {
-            return searched.has(Labels::home());
+        if let Some(labels) = types.find(|labels| labels.oid() == id) {
+            return searched.homes().any(|home| home == labels.home());
         }
         let relation = self.schema.relation(id);
         // What else there is, is all in `pg_catalog`.
-        relation.is_none_or(|relation| searched.has(relation.home()))
+        relation.is_none_or(|relation| {
+            let found = self.schema.named(None, relation.name());
+            found.is_some_and(|found| found.id() == id)
+        })
     }
 
     /// The name of the role that `id` is of.
@@ -279,7 +285,7 @@ impl Told {
             (CatalogFunction::IsPublishable, [id]) => {
                 let relation = self.schema.relation(self.named(Asked::Relation, id)?);
                 let is_table = relation.is_some_and(|relation| {
-                    relation.home() == Home::Public && matches!(relation.shape(), Shape::Table(..))
+                    relation.home().is_open() && matches!(relation.shape(), Shape::Table(..))
                 });
                 Ok(is_table.cell())
             }

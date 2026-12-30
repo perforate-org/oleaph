@@ -3,14 +3,13 @@
 
 use leaph_gql::ast::NullOrder;
 use leaph_sql::schema::{
-    Checked, Constraint, CreateIndex, Direction as Way, IndexColumn, IndexKey, Method, Rule,
-    Uniqueness,
+    Checked, Constraint, CreateIndex, Direction as Way, IndexColumn, IndexKey, Method,
+    Nulls as Alike, Rule, Uniqueness,
 };
 
 use super::column::{has_documents, is_text};
 use super::conditions::clause;
-use super::free;
-use super::{name, refused};
+use super::{beside, free, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::by::{By, Direction, Nulls, Sorted};
 use crate::catalog::index::{End, Finds, Index, Phase, Sharing};
@@ -69,8 +68,7 @@ impl<'c> Keys<'c> {
         let others = constraints.iter().filter(is_other);
         for constraint in first.chain(others) {
             let key = self.key(constraint)?;
-            let is_same = |held: &Key| held.by().is_as(key.by());
-            if !keys.iter().any(is_same) {
+            if !keys.iter().any(|held: &Key| held.is_as(&key)) {
                 self.held.push(key.clone());
                 keys.push(key);
             }
@@ -82,7 +80,8 @@ impl<'c> Keys<'c> {
     pub(super) fn key(&self, constraint: &Constraint) -> Result<Key, Refused> {
         let (columns, rank) = match constraint.rule() {
             Rule::Primary(columns) => (columns, Rank::Primary),
-            Rule::Unique(columns) => (columns, Rank::Unique),
+            Rule::Unique(columns, Alike::Distinct) => (columns, Rank::Unique),
+            Rule::Unique(columns, Alike::Alike) => (columns, Rank::Alone),
             Rule::References(_) | Rule::Check(_) | _ => return Err(refused("this constraint")),
         };
         if constraint.checked() != Checked::Each {
@@ -99,9 +98,9 @@ impl<'c> Keys<'c> {
         let by = By::new(sorted.collect::<Result<Vec<_>, _>>()?);
         let by = by.map_err(|error| refused(&error.to_string()))?;
         let called = match (constraint.name(), rank) {
-            (Some(called), _) => name(called)?,
+            (Some(called), _) => beside(&self.table, called, self.catalog)?,
             (None, Rank::Primary) => self.free("", "pkey", &by)?,
-            (None, Rank::Unique) => self.free(&columns.join("_"), "key", &by)?,
+            (None, Rank::Unique | Rank::Alone) => self.free(&columns.join("_"), "key", &by)?,
         };
         Ok(Key::new(called, by, rank))
     }
@@ -111,7 +110,7 @@ impl<'c> Keys<'c> {
     fn free(&self, columns: &str, end: &str, by: &By) -> Result<Name, Refused> {
         let among = |index: &Index| {
             index.carriers() == self.rows.carriers()
-                && index.sharing() == Sharing::One
+                && index.sharing() != Sharing::Many
                 && index.plain().is_some_and(|own| own.is_as(by))
         };
         let is_taken = |name: &Name| {
@@ -146,7 +145,8 @@ pub(super) fn index(
     let table = catalog.called(rows);
     let finds = match (create.method(), create.uniqueness()) {
         (Method::Words, _) => Finds::Words,
-        (_, Uniqueness::Unique) => Finds::Values(Sharing::One),
+        (_, Uniqueness::Unique(Alike::Distinct)) => Finds::Values(Sharing::One),
+        (_, Uniqueness::Unique(Alike::Alike)) => Finds::Values(Sharing::Alone),
         _ => Finds::Values(Sharing::Many),
     };
     let (of, own) = labeled(rows, &table, create.columns())?;
@@ -158,7 +158,7 @@ pub(super) fn index(
     if finds == Finds::Words && !matches!(of, Labeled::Nodes(_)) {
         return Err(refused("an index of the words of edges"));
     }
-    if matches!(of, Labeled::EdgesAt(..)) && finds == Finds::Values(Sharing::One) {
+    if matches!(of, Labeled::EdgesAt(..)) && finds != Finds::Values(Sharing::Many) {
         return Err(refused("a unique index of the edges of each node"));
     }
     let mut by = Vec::new();
@@ -180,14 +180,14 @@ pub(super) fn index(
             nulls,
         });
     }
-    let beside = match included(create, (columns, &by), catalog)? {
-        Ok(beside) => beside,
+    let others = match included(create, (columns, &by), catalog)? {
+        Ok(others) => others,
         Err(undeclared) => return Ok(Err(undeclared)),
     };
     let only = create.condition();
     let only = only.map(|formula| clause(formula, catalog)).transpose()?;
     let called = if let Some(called) = create.name() {
-        name(called)?
+        beside(&table, called, catalog)?
     } else {
         let named = create.columns().iter().map(called_by);
         let named: Vec<_> = named
@@ -212,7 +212,7 @@ pub(super) fn index(
         name: called,
         of,
         by,
-        beside,
+        beside: others,
         only,
         finds,
         otherwise: super::existing(create.existing()),

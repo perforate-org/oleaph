@@ -55,6 +55,8 @@ pub enum State {
     Mistyped,
     /// A text that says no value of its type.
     Unreadable,
+    /// A text that says no date, time or interval.
+    UnreadableTime,
     /// Rows of a `COPY` that are none.
     Miscopied,
     /// A number that its type does not hold.
@@ -73,6 +75,8 @@ pub enum State {
     Place,
     /// Nothing, where there has to be a value.
     NullValue,
+    /// Nothing, where a text is to say what to do.
+    NoValue,
     /// An edge whose ends it may not go between, or that would lose one.
     ForeignKey,
     /// A row that does not meet a condition of its table.
@@ -115,6 +119,10 @@ pub enum State {
     Forbidden,
     /// No schema of the name.
     NoSchema,
+    /// A schema of a name that there is.
+    DuplicateSchema,
+    /// A name of more than so many letters.
+    TooLongName,
     /// No type, setting, index or constraint of the name.
     NoSetting,
     /// A setting that is not to have the value.
@@ -131,8 +139,10 @@ pub enum State {
     NoLock,
     /// Several wait for each other.
     Deadlock,
-    /// It is given back, and was not held.
-    Unowned,
+    /// `RAISE` said so.
+    Raised,
+    /// Nothing failed, and yet there is something to warn of.
+    Warned,
     /// The connection is not what it was.
     Lost,
     /// The shards do not answer now.
@@ -178,6 +188,7 @@ impl State {
             Self::TooDeep => "54001 statement_too_complex",
             Self::Mistyped => "42804 datatype_mismatch",
             Self::Unreadable => "22P02 invalid_text_representation",
+            Self::UnreadableTime => "22007 invalid_datetime_format",
             Self::Miscopied => "22P04 bad_copy_file_format",
             Self::OutOfRange => "22003 numeric_value_out_of_range",
             Self::TooLong => "22001 string_data_right_truncation",
@@ -187,6 +198,7 @@ impl State {
             Self::Parts => "22014 invalid_argument_for_ntile_function",
             Self::Place => "22016 invalid_argument_for_nth_value_function",
             Self::NullValue => "23502 not_null_violation",
+            Self::NoValue => "22004 null_value_not_allowed",
             Self::ForeignKey => "23503 foreign_key_violation",
             Self::Unique => "23505 unique_violation",
             Self::Unfitting => "23000 integrity_constraint_violation",
@@ -208,13 +220,16 @@ impl State {
             Self::BadPassword => "28P01 invalid_password",
             Self::Forbidden => "42501 insufficient_privilege",
             Self::NoSchema => "3F000 invalid_schema_name",
+            Self::DuplicateSchema => "42P06 duplicate_schema",
+            Self::TooLongName => "42622 name_too_long",
             Self::NoSetting => "42704 undefined_object",
             Self::BadSetting => "22023 invalid_parameter_value",
             Self::Canceled => "57014 query_canceled",
             Self::Busy => "55006 object_in_use",
             Self::NoLock => "55P03 lock_not_available",
             Self::Deadlock => "40P01 deadlock_detected",
-            Self::Unowned => "01000 warning",
+            Self::Raised => "P0001 raise_exception",
+            Self::Warned => "01000 warning",
             Self::Lost => "57P01 admin_shutdown",
             Self::Unavailable => "57P03 cannot_connect_now",
             Self::Internal => "XX000 internal_error",

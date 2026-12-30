@@ -3,8 +3,10 @@
 mod column;
 mod comments;
 mod conditions;
+pub(crate) mod derived;
 mod emptying;
 mod keys;
+pub(crate) mod likened;
 mod references;
 pub(crate) mod renames;
 mod sequences;
@@ -20,16 +22,19 @@ use leaph_sql::schema::{
 use leaph_sql::{Lowered, SqlError, Verb};
 
 use self::conditions::Requiring;
+use self::derived::Derived;
 use self::keys::Keys;
+use self::likened::Likened;
 use self::references::Referring;
 use self::renames::Renaming;
 use self::types::Relabelling;
 use super::Unfit;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
+use super::text::Text;
 use super::views::by;
 use crate::catalog::layout::{Layout, Unlaid};
-use crate::catalog::name::Name;
+use crate::catalog::name::{Name, PUBLIC};
 use crate::catalog::table::alteration::Alteration;
 use crate::catalog::table::comment::Subject;
 use crate::catalog::table::condition::Condition;
@@ -45,7 +50,7 @@ use crate::plan::lower::Refused;
 /// A statement that parsed, which declares something.
 #[derive(Debug)]
 pub struct Defining {
-    text: Box<str>,
+    text: Text,
     parsed: Box<leaph_sql::Parsed>,
 }
 
@@ -120,6 +125,10 @@ pub enum TableChange {
     Unenumerate(Name, Dependents, Otherwise),
     /// Something is to be called otherwise.
     Rename(Renaming),
+    /// There is to be a schema of this name.
+    House(Name, Otherwise),
+    /// There is to be no schema of this name any more.
+    Unhouse(Name, Dependents, Otherwise),
     /// These tables are to have no rows any more, and those sequences to begin
     /// again.
     Empty(BTreeSet<Rows>, Vec<Sequence>),
@@ -171,6 +180,7 @@ impl TableChange {
             (Self::Drop(gone, ..), Undeclared::Needed(name)) => {
                 catalog.rows_called(name) == Some(*gone)
             }
+            (Self::Drop(gone, ..), Undeclared::Numbering(name)) => catalog.is_counting(*gone, name),
             _ => false,
         }
     }
@@ -184,7 +194,8 @@ impl TableChange {
             | Self::Drop(_, dependents, _)
             | Self::Uncount(_, dependents, _)
             | Self::Unshow(_, dependents, _)
-            | Self::Unenumerate(_, dependents, _) => *dependents,
+            | Self::Unenumerate(_, dependents, _)
+            | Self::Unhouse(_, dependents, _) => *dependents,
             Self::Make(..)
             | Self::Widen(..)
             | Self::Alter(..)
@@ -199,6 +210,7 @@ impl TableChange {
             | Self::Enumerate(..)
             | Self::Relabel(_)
             | Self::Rename(_)
+            | Self::House(..)
             | Self::Empty(..)
             | Self::Remark(..)
             | Self::Astray(..) => Dependents::Hold,
@@ -207,9 +219,10 @@ impl TableChange {
 }
 
 impl Defining {
-    /// `text`, which [reads](read) as `parsed`, if that declares anything.
-    pub(super) fn new(text: &str, parsed: Box<leaph_sql::Parsed>) -> Self {
-        let text = text.into();
+    /// `text`, which [reads](super::views::read) as `parsed`, if that declares
+    /// anything.
+    pub(super) fn new(text: &Text, parsed: Box<leaph_sql::Parsed>) -> Self {
+        let text = text.clone();
         Self { text, parsed }
     }
 
@@ -217,6 +230,25 @@ impl Defining {
     #[must_use]
     pub fn verb(&self) -> Verb {
         self.parsed.verb()
+    }
+
+    /// It as one that makes a table of the rows of a query, if it does.
+    #[must_use]
+    pub fn derived(&self) -> Option<Derived<'_>> {
+        let table = self.parsed.fills()?;
+        Some(Derived::new(&self.text, table))
+    }
+
+    /// It as one that makes a table like others, if it does.
+    #[must_use]
+    pub fn likened(&self) -> Option<Likened<'_>> {
+        let table = self.parsed.likens()?;
+        Some(Likened::new(&self.text, table))
+    }
+
+    /// What it means by the names in `catalog`.
+    fn meant(&self, catalog: &Catalog) -> Result<leaph_sql::Parsed, SqlError> {
+        by(&self.text, catalog)
     }
 }
 
@@ -232,11 +264,7 @@ impl Definition {
     ///
     /// [`SqlError`].
     pub fn of(defining: &Defining, catalog: &Catalog) -> Result<Self, SqlError> {
-        // What it means may be for the enumerated types of the catalog to say.
-        let mut types = defining.parsed.mentions().types();
-        let opened = types.next().map(|_| by(&defining.text, catalog));
-        let opened = opened.transpose()?;
-        let parsed = opened.as_ref().unwrap_or(&defining.parsed);
+        let parsed = defining.meant(catalog)?;
         if let Lowered::Schema(change) = parsed.lower(&Schema::new(catalog))? {
             Ok(Self(change))
         } else {
@@ -315,6 +343,8 @@ impl Definition {
             | SchemaChange::CreateType(_)
             | SchemaChange::AlterType(_)
             | SchemaChange::DropType(_)
+            | SchemaChange::CreateSchema(_)
+            | SchemaChange::DropSchema(_)
             | SchemaChange::Rename(_)
             | SchemaChange::Truncate(_)
             | SchemaChange::Comment(_) => Pace::AtOnce,
@@ -331,7 +361,8 @@ impl Definition {
             | SchemaChange::DropIndex(drop)
             | SchemaChange::DropSequence(drop)
             | SchemaChange::DropView(drop)
-            | SchemaChange::DropType(drop) => drop.names().len(),
+            | SchemaChange::DropType(drop)
+            | SchemaChange::DropSchema(drop) => drop.names().len(),
             _ => 1,
         };
         let whole = &self.0;
@@ -347,7 +378,11 @@ impl Definition {
     /// [`Unfit`].
     pub fn together(&self, catalog: &Catalog) -> Result<Vec<TableChange>, Unfit> {
         let mut together = Vec::new();
-        if matches!(
+        if let SchemaChange::DropSchema(drop) = &self.0 {
+            if dependents(drop.dependents()) == Dependents::Go {
+                together = emptied(drop.names(), catalog)?;
+            }
+        } else if matches!(
             self.0,
             SchemaChange::AlterTable(_) | SchemaChange::AlterSequence(_)
         ) || self.pieces().nth(1).is_none()
@@ -433,11 +468,34 @@ impl Piece<'_> {
             SchemaChange::CreateView(create) => views::made(create, catalog),
             SchemaChange::DropView(drop) => Ok(views::dropped(self.named(drop)?, drop)),
             SchemaChange::CreateType(create) => types::made(create),
-            SchemaChange::AlterType(alter) => types::altered(alter),
+            SchemaChange::AlterType(alter) => types::altered(alter, catalog),
             SchemaChange::DropType(drop) => Ok(types::dropped(self.named(drop)?, drop)),
+            SchemaChange::CreateSchema(create) => {
+                let otherwise = existing(create.existing());
+                Ok(match house(create.name()) {
+                    Err(Unmade::Astray(why)) => TableChange::Astray(why, otherwise),
+                    name => TableChange::House(name?, otherwise),
+                })
+            }
+            SchemaChange::DropSchema(drop) => {
+                let name = self.named(drop)?;
+                if name.as_str() == PUBLIC {
+                    return Err(refused("a graph without the schema public").into());
+                }
+                let dependents = dependents(drop.dependents());
+                Ok(TableChange::Unhouse(
+                    name,
+                    dependents,
+                    missing(drop.missing()),
+                ))
+            }
             SchemaChange::Rename(rename) => renames::made(rename, catalog),
             SchemaChange::Truncate(truncate) => emptying::made(truncate, catalog),
             SchemaChange::Comment(comment) => comments::made(comment, catalog),
+            // They are of several statements.
+            SchemaChange::FillTable(_) | SchemaChange::LikeTable(_) => {
+                Err(refused("a table like something else at once").into())
+            }
             _ => Err(refused("this change of a table").into()),
         }
     }
@@ -511,12 +569,18 @@ fn altered(
         }
         Altered::AddConstraint(constraint) => {
             let keys = Keys::new(catalog, rows, (table.columns(), table.keys()));
-            Ok(TableChange::Bind(rows, keys.key(constraint)?))
+            let key = keys.key(constraint)?;
+            // What is no key does not say its schema.
+            let own = plain(key.name(), catalog);
+            if own != *key.name() && table.keeps(&own) {
+                return Err(Undeclared::KeyExists(own).into());
+            }
+            Ok(TableChange::Bind(rows, key))
         }
         Altered::DropConstraint(drop) => {
             let otherwise = missing(drop.missing());
             let dependents = dependents(drop.dependents());
-            let name = name(drop.name())?;
+            let name = ruling((rows, table), drop.name(), catalog)?;
             Ok(TableChange::Unbind(rows, name, dependents, otherwise))
         }
         Altered::AlterColumn(change) => {
@@ -550,6 +614,59 @@ fn refused(what: &str) -> Refused {
 
 fn name(name: &str) -> Result<Name, Refused> {
     Name::new(name).map_err(|error| refused(&error.to_string()))
+}
+
+/// What takes away all that `catalog` has in the schemas called `schemas`.
+fn emptied(schemas: &[String], catalog: &Catalog) -> Result<Vec<TableChange>, Refused> {
+    let (dependents, otherwise) = (Dependents::Go, Otherwise::Holds);
+    let schemas = schemas.iter().map(|schema| name(schema));
+    let schemas = schemas.collect::<Result<Vec<_>, _>>()?;
+    let inner = schemas.iter().flat_map(|schema| catalog.within(schema));
+    let gone = inner.filter_map(|(subject, called)| match subject {
+        Subject::Table(rows) => Some(TableChange::Drop(rows, dependents, otherwise)),
+        Subject::View(_) => Some(TableChange::Unshow(called, dependents, otherwise)),
+        Subject::Sequence(_) => Some(TableChange::Uncount(called, dependents, otherwise)),
+        Subject::Type(_) => Some(TableChange::Unenumerate(called, dependents, otherwise)),
+        // It goes with its table.
+        Subject::Index(_) | Subject::Column(..) | Subject::Rule(..) | Subject::Schema(_) => None,
+    });
+    Ok(gone.collect())
+}
+
+/// `name` for a schema.
+fn house(name: &str) -> Result<Name, Unmade> {
+    let name = self::name(name)?;
+    if name.as_str() == PUBLIC {
+        return Err(Undeclared::SchemaExists(name).into());
+    }
+    let is_reserved = name.as_str().starts_with("pg_") || name.as_str() == "information_schema";
+    if is_reserved || !name.is_of_one() {
+        return Err(refused("a schema of this name").into());
+    }
+    Ok(name)
+}
+
+/// `own`, as the name of something in the schema of `catalog` that `other` is in.
+fn beside(other: &Name, own: &str, catalog: &Catalog) -> Result<Name, Refused> {
+    let beside = catalog.beside(other, own);
+    beside.map_err(|error| refused(&error.to_string()))
+}
+
+/// What is called `name` in its schema of `catalog`.
+fn plain(name: &Name, catalog: &Catalog) -> Name {
+    let (_, own) = catalog.parts(name);
+    own
+}
+
+/// What the constraint of the table of `rows` that a statement calls `name` is called
+/// in `catalog`: a key has the name of its index, which is in a schema.
+fn ruling((rows, table): (Rows, &Table), name: &str, catalog: &Catalog) -> Result<Name, Refused> {
+    let whole = beside(&catalog.called(rows), name, catalog)?;
+    if table.key(&whole).is_some() {
+        Ok(whole)
+    } else {
+        self::name(name)
+    }
 }
 
 #[expect(

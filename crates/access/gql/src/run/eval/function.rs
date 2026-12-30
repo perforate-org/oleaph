@@ -24,12 +24,21 @@ const INVALID: Fault = Fault::Value(ExprEvaluationError::InvalidValue);
     reason = "the functions not named here take one operand or two"
 )]
 pub(in crate::run) fn apply(function: Function, arguments: Vec<Value>) -> Result<Value, Fault> {
-    match function {
+    let arguments = match function {
         Function::List => return Ok(Value::List(arguments)),
         // The id of a new vertex is something, if not known yet.
-        Function::IsNull => {}
-        _ => known(&arguments)?,
-    }
+        Function::IsNull | Function::VertexOf => arguments,
+        Function::Compare(_)
+        | Function::Meets(_)
+        | Function::Matches
+        | Function::In
+        | Function::AllDifferent
+        | Function::Same => arguments.into_iter().map(comparable).collect(),
+        _ => {
+            known(&arguments)?;
+            arguments
+        }
+    };
     match function {
         Function::Json(function) => return Ok(eval_json_function(function, arguments)?),
         Function::Postgres(function) => {
@@ -60,15 +69,30 @@ pub(in crate::run) fn local(
     function: Function,
     arguments: Vec<Value>,
 ) -> Result<Value, Fault> {
-    known(&arguments)?;
     match function {
-        Function::Json(function) => Ok(zone.json(function, arguments)?),
-        Function::Postgres(function) => Ok(zone.function(function, arguments)?),
+        Function::Json(function) => {
+            known(&arguments)?;
+            Ok(zone.json(function, arguments)?)
+        }
+        Function::Postgres(function) => {
+            known(&arguments)?;
+            Ok(zone.function(function, arguments)?)
+        }
         Function::Binary(op) => {
+            known(&arguments)?;
             let [left, right] = <[Value; 2]>::try_from(arguments).map_err(|_| INVALID)?;
             Ok(zone.combine(left, op, right)?)
         }
         function => apply(function, arguments),
+    }
+}
+
+/// `value`, or if it is the id of a new vertex, a number that is the id of no other one, new
+/// or not: which it is to be is not known yet, and that it is the same is.
+pub(in crate::run) fn comparable(value: Value) -> Value {
+    match Element::of(&value) {
+        Some(Element::Id(vertex)) => Value::Uint64(vertex.to_bits()),
+        _ => value,
     }
 }
 
@@ -204,6 +228,9 @@ fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> 
 
 /// The vertex whose `ELEMENT_ID` equals `id`, if there can be one.
 pub(crate) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
+    if let Some(Element::Id(vertex)) = Element::of(id) {
+        return Ok(Some(*vertex));
+    }
     // As the id of any vertex would be: this is a fault where that is one.
     if scalar::eval_compare_expr(Value::Uint64(0), CmpOp::Eq, id.clone())? == Value::Null {
         return Ok(None);

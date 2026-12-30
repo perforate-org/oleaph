@@ -67,7 +67,8 @@ pub enum Fault {
     /// Something of a vertex or an edge that the query deleted.
     #[error("it was deleted")]
     Gone,
-    /// The id of a vertex that the query itself adds.
+    /// Something other than itself is wanted of the id of a vertex that the query itself
+    /// adds: it can only be compared.
     #[error("a new node has no id before its query is over")]
     NoId,
     /// Two values for one property.

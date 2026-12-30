@@ -1,5 +1,7 @@
 //! Columns whose values are labels, in the order that their types say.
 
+use oleaph_gql::{Parsed, Text};
+
 use crate::graph::asked::Asked;
 
 const MOOD: &str = "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')";
@@ -248,4 +250,27 @@ fn a_label_that_something_else_says_is_called_otherwise() {
     asked.does("ALTER TYPE mood RENAME VALUE 'ok' TO 'fine'");
     asked.changes("INSERT INTO person VALUES ('fine', 'yes')");
     asked.change_fails("INSERT INTO person VALUES ('sad', 'ok')", "polite");
+}
+
+#[test]
+fn a_cast_that_is_there_anyway_may_be_made() {
+    let mut asked = there();
+    for made in ["varchar AS mood", "mood AS text"] {
+        asked.does(&format!("CREATE CAST ({made}) WITH INOUT AS IMPLICIT"));
+    }
+    asked.sql_fails("CREATE CAST (text AS gone) WITH INOUT", "gone");
+    asked.agrees(&[("SELECT m::text FROM person WHERE id = 1", "happy")]);
+}
+
+#[test]
+fn what_is_of_labels_says_the_labels_of_which_type() {
+    let asked = there();
+    let of = |text: &str| {
+        let parsed = Parsed::of(&Text::sql(text)).unwrap();
+        let shape = parsed.shape(asked.held().catalog()).unwrap();
+        shape.labelled.into_keys().collect::<Vec<_>>()
+    };
+    assert_eq!(of("SELECT id FROM person"), Vec::<String>::new());
+    assert_eq!(of("SELECT each FROM person"), ["mood"]);
+    assert_eq!(of("UPDATE person SET m = $1 WHERE id = 1"), ["mood"]);
 }
