@@ -14,7 +14,6 @@ categories.workspace = true
 base64.workspace = true
 leaph-gql.workspace = true
 leaph-gql-eval.workspace = true
-leaph-gql-planner.workspace = true
 getrandom.workspace = true
 leaph-sql.workspace = true
 oleaph-client.workspace = true

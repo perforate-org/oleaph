@@ -130,19 +130,24 @@ export interface Call {
   /** When it began, in milliseconds since the Unix epoch. */
   readonly at: number;
   readonly app: string;
-  readonly trigger: "http" | "procedure" | "answer" | "message";
-  /** The path or the procedure that was asked for. */
+  readonly trigger: "http" | "procedure" | "answer" | "message" | "sql" | "gql" | "redis";
+  /** The path or the procedure that was asked for, or the statement without its values. */
   readonly asked: string;
   /** What it answered an HTTP request with. */
   readonly status: number | null;
+  /** How many rows a statement was answered with. */
+  readonly rows: number | null;
   /** Why it failed, if it did. */
   readonly failed: string | null;
   /** How much what it came to matters. */
   readonly level: Level;
   /** The number of the request it belongs to. */
   readonly request: string;
-  readonly shard: string;
-  readonly version: string;
+  /** Where which version of the app ran, if one did. */
+  readonly shard: string | null;
+  readonly version: string | null;
+  /** How many alike it stands for. */
+  readonly times: number;
   /** How long it took, in microseconds. */
   readonly took: number;
   /** The nodes that ran it. */

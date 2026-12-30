@@ -17,14 +17,14 @@ use tokio::task::JoinSet;
 /// How often it is seen to.
 const EVERY: Duration = Duration::from_secs(600);
 
-/// The apps that each space runs, by the replicas of its shards here: a space
+/// What each space has that logs, by the replicas of its shards here: a space
 /// with none here is not among them.
 type Installed = BTreeMap<u64, BTreeSet<Owner>>;
 
 /// Sees to `logs`, those of the node that holds the replicas that `inbox`
 /// reaches, and `committees`, until they close or what this gives is dropped.
 #[must_use]
-pub fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> JoinSet<()> {
+pub(crate) fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> JoinSet<()> {
     let (logs, mut task) = (Arc::downgrade(logs), JoinSet::new());
     let _started = task.spawn(async move {
         let mut rounds = tokio::time::interval(EVERY);
@@ -83,12 +83,15 @@ async fn installed(inbox: &Inbox, committees: &Replicas) -> Installed {
     installed
 }
 
-/// Adds the apps of the shard `shard`, whose keys are `kv`, to `installed`.
+/// Adds the apps of the shard `shard`, whose keys are `kv`, to `installed`, and
+/// the database, which every space has.
 fn add<M>(installed: &mut Installed, shard: &Shard, kv: &KvStateOn<M>) {
     let space = shard.space().get().into();
     let apps = kv.apps();
     let apps = apps.filter_map(|(app, _)| Owner::new(space, app.as_str()));
-    installed.entry(space).or_default().extend(apps);
+    let of_space = installed.entry(space).or_default();
+    of_space.extend(apps);
+    let _database = of_space.insert(Owner::database(space));
 }
 
 #[cfg(test)]
@@ -151,7 +154,8 @@ mod tests {
         store.found([(NodeId::new(1), peer)]).unwrap();
         let known = installed(&store.inbox(), &committees).await;
         let apps: Vec<_> = known.into_values().collect();
-        assert_eq!(apps, [BTreeSet::new()], "the space of its first shard");
+        let database = BTreeSet::from([Owner::database(0)]);
+        assert_eq!(apps, [database], "the space of its first shard");
 
         let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
         let seeing = tidy(&Arc::new(logs), store.inbox(), committees);

@@ -14,6 +14,9 @@ categories.workspace = true
 futures-util.workspace = true
 lara-graph.workspace = true
 leaph-gql.workspace = true
+leaph-gql-eval.workspace = true
+leaph-gql-planner.workspace = true
+leaph-sql.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
@@ -23,6 +26,7 @@ oleaph-grants.workspace = true
 oleaph-graph.workspace = true
 oleaph-meta.workspace = true
 oleaph-shard.workspace = true
+oleaph-statements.workspace = true
 oleaph-storage.workspace = true
 oleaph-system.workspace = true
 thiserror.workspace = true
@@ -36,6 +40,7 @@ gql-guest = []
 
 [dev-dependencies]
 oleaph-join.workspace = true
+oleaph-logs.workspace = true
 oleaph-net.workspace = true
 oleaph-raft.workspace = true
 oleaph-sdk.workspace = true
@@ -43,6 +48,7 @@ oleaph-sim.workspace = true
 oleaph-support-pages.workspace = true
 oleaph-wasm.workspace = true
 openraft-rt-sim.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 wasm-encoder.workspace = true
 

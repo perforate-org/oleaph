@@ -19,8 +19,9 @@
 //! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience | --key <dir> [--repository <name>] [--branch <name>]] [--to <https url> --publisher <number> [--space <name>]]
 //! oleaph follow <app> --key <dir> --repository <url> --folder <dir> [--branch <name>] [--signers <file>] [--preview] [--settings <file>] [--every <minutes> | --once] -- <program>...
 //! oleaph radicle <app> --key <dir> --settings <file> [--branch <name>] [--preview] [--storage <dir>] -- <adapter>...
-//! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate|--live] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph logs <app> [--follow] [--level <level>] [--since <15m|2h|7d|moment>] [--request <number>] [--where <field>=<value>]... [--text <text>] [--last <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph statements [--since <15m|2h|7d|moment>] [--by total|count|mean|longest|failed] [--most <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
 //! oleaph mcp --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -72,6 +73,12 @@
 //! many as `--last` says. `--request` takes the number that the header
 //! `oleaph-request` of a response tells, `--where` a field of lines that are
 //! JSON, and `--follow` goes on with what comes.
+//!
+//! `oleaph statements` shows how often each statement in SQL and GQL was asked
+//! of the space, on all nodes together, how long it took and how often it
+//! failed, for the same controllers: those of the last day that took the
+//! longest all in all, unless told otherwise. Statements that differ in values
+//! alone are one, with a `?` for each value.
 //!
 //! `oleaph deploy` puts an app in place with the files it answers from, as
 //! one of the space's controllers too: what a build left in a folder,
@@ -442,7 +449,7 @@ use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
 use crate::args::keeping::tending::{Carrying, Checking, Pruning};
 use crate::args::keeping::{Assigning, Bringing, Offer, Rounds, Showing};
-use crate::args::looking::Looking;
+use crate::args::looking::{Counting, Looking};
 use crate::args::platform::Work;
 pub use crate::args::platform::{BadCallee, Callee};
 use crate::args::project::deploying::Deploying;
@@ -531,6 +538,9 @@ pub enum Invocation {
     Link(Box<(Joining, Linking)>),
     /// Show what an app of a space logged, as one of the space's controllers.
     Logs(Looking),
+    /// Show how often the statements that a space was asked were asked, as one
+    /// of the space's controllers.
+    Statements(Counting),
     /// Open or erase a space that shares its shard with others.
     Space(Lodger),
     /// Serve a space of a cluster to Redis clients.
@@ -1332,6 +1342,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("radicle") => Radicle::parse(args).map(Invocation::Radicle),
         Some("link") => Linking::parse(args).map(|asked| Invocation::Link(Box::new(asked))),
         Some("logs") => Looking::parse(args).map(Invocation::Logs),
+        Some("statements") => Counting::parse(args).map(Invocation::Statements),
         Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),

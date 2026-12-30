@@ -7,7 +7,7 @@ use hyper::{Method, StatusCode};
 use oleaph_deploy::{Bucket, FileName, Taken, Unrecorded};
 use oleaph_edge::Arriving;
 use oleaph_jobs::Contents;
-use oleaph_meta::{Enrolment, SpaceName, stands_for};
+use oleaph_meta::{Enrolment, SpaceName};
 use oleaph_objects::{ObjectKey, Store};
 use oleaph_storage::{AppName, Debut, Digest, Edition, Editions};
 use serde_json::json;
@@ -153,7 +153,7 @@ impl<'a, L: Ledger> Files<'a, L> {
         now: SystemTime,
     ) -> Result<(), Answer> {
         for app in &bucket.apps().await.map_err(unkept)? {
-            let stood = app != self.app && stands_for(app, self.enrolment.app());
+            let stood = app != self.app && app.stands_for(self.enrolment.app());
             if stood && self.editions(app).await?.is_none() {
                 let _removed = bucket.leave(app, now).await.map_err(unkept)?;
             }
