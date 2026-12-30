@@ -468,6 +468,9 @@ impl<'a> From<Lent<'a, Versions>> for History<'a> {
 
 const _: () = assert!(HEAD == size_of::<u64>(), "a version is a head");
 
+/// A key, with when its versions are due.
+pub(super) type DueKey = (Vec<u8>, Version);
+
 /// Where a [`KvStateOn`](super::KvStateOn) keeps its keys, each with the
 /// versions of its value it still reads, and changes them.
 ///
@@ -529,7 +532,7 @@ pub trait Medium: Keys {
     /// # Errors
     ///
     /// When it cannot read them.
-    fn listed(&self) -> Result<Option<Vec<(Vec<u8>, Version)>>, Self::Error> {
+    fn listed(&self) -> Result<Option<Vec<DueKey>>, Self::Error> {
         Ok(None)
     }
 

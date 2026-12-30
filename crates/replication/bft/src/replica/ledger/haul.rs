@@ -1,8 +1,7 @@
 //! A state taken from the others, which may be larger than a member's
 //! memory: the keys it took wait in a file until all of it is there.
 
-use std::fs::File;
-use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,7 +10,7 @@ use oleaph_crypto::merkle::{Digest, Twig};
 use oleaph_storage::{
     Fielded, Gathered, Gathering, Mend, Mending, PagedError, StateLeaves, Version,
 };
-use parking_lot::Mutex;
+use oleaph_wal::disk::Scratch;
 
 use crate::checkpoint::{Framed, Manifest};
 use crate::rejection::Fault;
@@ -94,7 +93,7 @@ pub(crate) struct Spool {
     dir: Option<PathBuf>,
     /// How many bytes may wait in memory yet.
     room: usize,
-    file: Option<Arc<Mutex<File>>>,
+    file: Option<Arc<Scratch>>,
 }
 
 /// Leaves that wait in a [`Spool`].
@@ -102,7 +101,7 @@ pub(crate) struct Spool {
 pub(crate) enum Spooled {
     Here(StateLeaves),
     /// In the file, so many bytes from there on.
-    There(Arc<Mutex<File>>, u64, usize),
+    There(Arc<Scratch>, u64, usize),
 }
 
 /// How many bytes `leaves` are.
@@ -144,14 +143,11 @@ impl Spool {
         };
         let file = match &self.file {
             Some(file) => Arc::clone(file),
-            None => Arc::new(Mutex::new(tempfile::tempfile_in(dir)?)),
+            None => Arc::new(Scratch::within(dir)?),
         };
         let mut bytes = Vec::new();
         write_leaves(leaves, &mut bytes)?;
-        let mut end = file.lock();
-        let at = end.seek(SeekFrom::End(0))?;
-        end.write_all(&bytes)?;
-        drop(end);
+        let at = file.add(&bytes)?;
         self.file = Some(Arc::clone(&file));
         Ok(Some(Spooled::There(file, at, bytes.len())))
     }
@@ -167,13 +163,8 @@ impl Spooled {
         match self {
             Self::Here(leaves) => Ok(leaves.clone()),
             Self::There(file, at, len) => {
-                let mut bytes = vec![0; *len];
-                let mut file = file.lock();
-                let _at = file.seek(SeekFrom::Start(*at))?;
-                file.read_exact(&mut bytes)?;
-                drop(file);
-                read_leaves(&bytes)
-                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+                let leaves = read_leaves(&file.read(*at, *len)?);
+                leaves.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
             }
         }
     }
