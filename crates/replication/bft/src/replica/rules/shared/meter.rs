@@ -26,7 +26,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use oleaph_shard::Ceiling;
 use oleaph_storage::{Command, FieldedState, Inquiry, Install, Noted, Notes, Timer, WriteBatch};
 
 use super::strain::Tally;
