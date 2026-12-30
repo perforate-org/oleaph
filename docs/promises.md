@@ -87,6 +87,9 @@ below are covered so far.
 | good for one version and its files | Model: [`once`](../specs/publish/publish.qnt); Test: [`a_job_puts_its_version_once`](../crates/meta/src/apps/publications/tests.rs) |
 | A job is refused when the live version changed after the job looked, so a slow job does not undo a newer one or a rollback. | Model: [`meant`](../specs/publish/publish.qnt); Test: [`a_job_that_knew_of_fewer_changes_changes_nothing`](../crates/meta/src/apps/publications/tests.rs) |
 | The node keeps a file only if it is what its name says | Test: [`the_entrance_takes_no_file_that_is_not_what_it_says`](../crates/host/publish/src/tests/files.rs) |
+| reads the service's keys from the service | Test: [`a_key_counts_once_a_quorum_saw_it_lately`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs) |
+| its version waits until a controller makes it live, which signs for exactly that version. | Test: [`a_job_puts_a_candidate_that_a_controller_makes_live`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs) |
+| A quantum computer could forge the signature of such a service, so `live` is for | Test: [`a_shard_registers_only_whom_it_can_take_at_their_word`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs) |
 | lack `down` cannot, and is refused here. | Test: [`some_people_get_first_what_writes_the_format_of_the_others`](../crates/meta/src/apps/data/tests.rs) |
 | The data goes on to the new format once everybody has the new version. | Test: [`a_change_waits_for_the_version_that_some_people_get`](../crates/meta/src/apps/data/tests.rs) |
 | Once requests of 3 people do, the new version is taken back. | Test: [`one_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it`](../crates/meta/src/apps/rollouts/tests.rs); Test: [`three_in_the_shadow_stop_one`](../crates/procedures/rollout/src/evidence.rs) |

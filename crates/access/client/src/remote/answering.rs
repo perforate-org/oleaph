@@ -18,9 +18,12 @@ use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds
 
 pub(super) mod as_of;
 pub(super) mod mails;
+pub(super) mod parting;
+pub(crate) mod publishing;
 pub(crate) mod query;
 pub(super) mod rehearse;
 pub(super) mod shown;
+pub(super) mod status;
 mod writers;
 
 /// The scripts whose calls wrote when this process's leaders last tried
@@ -80,6 +83,9 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         // The meta shard has the bodies of a shard that tolerates only crashes.
         Call::Parting(_) => {
             Reply::Failed("a committee's member tells of the parts of apps".to_owned())
+        }
+        Call::Publish(_) => {
+            Reply::Failed("the meta shard has the publishers of a shard's apps".to_owned())
         }
         Call::Within(..) => {
             Reply::Failed("no spaces share the shard, each with apps of its own".to_owned())
