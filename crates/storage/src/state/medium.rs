@@ -522,6 +522,17 @@ pub trait Medium: Keys {
         sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), Self::Error>;
 
+    /// Every key whose versions are due, with when, if
+    /// it can tell without reading what every key holds. It may give a key
+    /// more than once, and earlier than it is due, but not later alone.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read them.
+    fn listed(&self) -> Result<Option<Vec<(Vec<u8>, Version)>>, Self::Error> {
+        Ok(None)
+    }
+
     /// Passes `key` and its versions, if it keeps the key and `due` holds
     /// for them, to `sweep`, which may change them, and keeps what
     /// [`Swept`] says: as [`Medium::sweep`] does for every key. `due`

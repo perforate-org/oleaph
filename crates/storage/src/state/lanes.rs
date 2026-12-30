@@ -157,6 +157,7 @@ impl<M: Lanes> KvStateOn<M> {
     ) -> Result<(), M::Error> {
         let forgetting = self.forgetting();
         let reached = if hands.get() > 1 {
+            self.due.learn(&self.keys)?;
             self.due.take(forgetting, FEW.saturating_mul(2))
         } else {
             Vec::new()

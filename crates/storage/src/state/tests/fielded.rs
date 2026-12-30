@@ -16,10 +16,12 @@ use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
 use crate::span::{End, Limit, Span, Window};
 use crate::state::medium::{
-    Fielded, Gathered, Gathering, Gathers as _, Housing as _, Mend, Mending, Shelf, Shelving,
+    Due, Fielded, Gathered, Gathering, Gathers as _, Housing as _, Mend, Mending, Shelf, Shelving,
     StateLeaves, Stock,
 };
-use crate::state::{Depth, Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
+use crate::state::{
+    Depth, Entry, Keeping, Keys as _, KvState, KvStateOn, Medium as _, Memory, Noted, Sure,
+};
 use crate::version::Version;
 
 pub(super) mod parting;
@@ -125,7 +127,21 @@ impl Pair {
 
     fn check(&self) {
         assert_same(&self.fielded, &self.memory);
+        assert_listed(&self.fielded, &self.memory);
         assert_eq!(self.tree.root(), tree_over(&self.memory).root(), "the root");
+    }
+}
+
+/// Whether the keys of `fielded`, if some are in fields, list each that is
+/// due in `memory` for when it is.
+fn assert_listed(fielded: &KvStateOn<Fielded>, memory: &KvState) {
+    let listed = fielded.keys.listed().unwrap();
+    assert_eq!(listed.is_some(), fielded.keys.fields().is_some());
+    let Some(listed) = listed else { return };
+    for (key, versions) in memory.all_versions().map(Sure::sure) {
+        if let Some(at) = versions.into_owned().due() {
+            assert!(listed.contains(&(key.into_owned(), at)), "due at {at}");
+        }
     }
 }
 
@@ -323,6 +339,8 @@ proptest! {
         assert_same(&pair.fielded, &pair.memory);
         assert_same(&right, &right_memory);
         assert_same(&before, &whole);
+        assert_listed(&pair.fielded, &pair.memory);
+        assert_listed(&right, &right_memory);
     }
 }
 
@@ -597,6 +615,33 @@ fn an_opened_state_goes_on_from_its_layers() {
     let shelf = pair.shelve(shelving);
     assert_eq!(layers(&shelf), [100, 3], "what changed since alone");
     assert_kept(dir.path(), &shelf, &pair.memory);
+}
+
+/// A state opened again finds the keys that are due without reading them
+/// all.
+#[test]
+fn an_opened_state_learns_from_its_files_which_keys_are_due() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    pair.apply(2, put(3..5, 2));
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    pair.fielded.due = Due::Unknown;
+    pair.fielded.due.learn(&pair.fielded.keys).unwrap();
+    let Due::Known(due) = &pair.fielded.due else {
+        panic!("it can tell");
+    };
+    let due: Vec<_> = due.iter().map(|(at, keys)| (at, keys.len())).collect();
+    assert_eq!(due, [(Version::new(2), 2)]);
+    pair.fielded.due = Due::Unknown;
+    pair.apply(9, put(200..201, 9));
+    pair.check();
+    let held = pair.fielded.keys.listed().unwrap().unwrap();
+    assert!(
+        held.iter().all(|(_, at)| *at == Version::new(2)),
+        "as gathered"
+    );
 }
 
 /// A state opened as it was kept before leaves the files of what was kept

@@ -7,6 +7,7 @@
 //!        last key bytes | hash [32] | leaves u32 | page len u32 |
 //!        len of the long contents u64
 //! then:  each plot, its page and its long contents, in the same order
+//! last:  the dates of its leaves, as `dates` writes them
 //! ```
 
 use std::borrow::Cow;
@@ -22,6 +23,7 @@ use oleaph_wal::{At as _, disk};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
+use crate::dates::{self, Dated};
 use crate::naming::Naming;
 use crate::page::{Held, Long, Page, encode, find, long, plots};
 
@@ -116,6 +118,8 @@ struct Index {
     spots: Box<[Spot]>,
     /// The first key of each page, one after another.
     firsts: Box<[u8]>,
+    /// Where the last plot ends, and the dates start.
+    end: u64,
 }
 
 impl Index {
@@ -144,6 +148,7 @@ impl Index {
         let index = Self {
             spots: spots.into_boxed_slice(),
             firsts: firsts.into_boxed_slice(),
+            end: at,
         };
         Ok((index, bounds, plots))
     }
@@ -243,6 +248,7 @@ impl Field {
             pages.push(page);
         }
         let index = FIELD.write(Vec::new(), |out| out.write_all(&index))?;
+        let dates = dates::encode(&leaves, naming)?;
         let file = disk::create(path, |file| {
             let mut out = BufWriter::new(file);
             out.write_all(&size(index.len()).to_le_bytes())?;
@@ -251,6 +257,7 @@ impl Field {
                 out.write_all(page)?;
                 long(plot).try_for_each(|content| out.write_all(content))?;
             }
+            out.write_all(&dates)?;
             out.flush()
         })?;
         let (field, _, named) = Self::with(file, (path, id), &index, naming)?;
@@ -286,6 +293,20 @@ impl Field {
             error,
         })?;
         Ok(plots)
+    }
+
+    /// The keys of its leaves that `naming` gave a date as it was written, in
+    /// order, each with its date: it reads no page.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read or is damaged there.
+    pub fn dated(&self) -> Result<Vec<Dated>, FieldError> {
+        let len = self.file.metadata()?.len().checked_sub(self.index.end);
+        let len = len.ok_or_else(|| self.damaged(DecodeError::Truncated))?;
+        let mut framed = vec![0; usize::try_from(len).map_err(io::Error::other)?];
+        self.file.read_exact_at(&mut framed, self.index.end)?;
+        dates::decode(&framed).map_err(|error| self.damaged(error))
     }
 
     /// Has the same file at `path`, under its number: linked from `from`, or
