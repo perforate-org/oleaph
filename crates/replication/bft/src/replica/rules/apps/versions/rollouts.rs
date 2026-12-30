@@ -16,6 +16,10 @@
 //!   another shard stopped it. The latter counts also after everybody got it
 //!   here, and the shard then goes back to the version of before. So all come
 //!   to the same, though each decides alone.
+//! - The app writes its data in the format of before all that while, which both
+//!   versions read. It goes on to the newest that the version knows once enough
+//!   members say that every other shard gave the version to everybody: no shard
+//!   can stop it any more then.
 //!
 //! The record of a rollout stays once it is over, until another begins: the
 //! members of the other shards ask for it, and it says which turn was the
@@ -29,7 +33,7 @@ use oleaph_cohort::{Cohort, Share};
 use oleaph_consensus::NodeId;
 use oleaph_rollout::{Next, Pace, Phase, Rollout, Underway};
 use oleaph_storage::{
-    AppName, Candidate, Deadline, Editions, FieldedState, Install, Revision, Steer,
+    Abort, AppName, Candidate, Deadline, Digest, Editions, FieldedState, Install, Revision, Steer,
 };
 
 use super::super::super::Disallowed;
@@ -50,11 +54,14 @@ pub enum Finding {
     Failing,
     /// Another shard stopped it.
     Stopped,
+    /// Everybody has it here, and in every other shard too.
+    Everywhere,
 }
 
 const ONWARD: u8 = 0;
 const FAILING: u8 = 1;
 const ELSEWHERE: u8 = 2;
+const EVERYWHERE: u8 = 3;
 
 /// What a member of a shard's committee reports of a version of an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +79,7 @@ impl Report {
         Self { app, turn, finding }
     }
 
-    /// `bytes(app) | turn u64 | finding`, the last `0 | nth u8`, `1` or `2`.
+    /// `bytes(app) | turn u64 | finding`, the last `0 | nth u8`, `1`, `2` or `3`.
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         // An app's name is far shorter than a length counts.
@@ -82,6 +89,7 @@ impl Report {
             Finding::Onward(nth) => out.extend([ONWARD, nth]),
             Finding::Failing => out.push(FAILING),
             Finding::Stopped => out.push(ELSEWHERE),
+            Finding::Everywhere => out.push(EVERYWHERE),
         }
         out
     }
@@ -96,6 +104,7 @@ impl Report {
                 ONWARD => Finding::Onward(reader.read()?),
                 FAILING => Finding::Failing,
                 ELSEWHERE => Finding::Stopped,
+                EVERYWHERE => Finding::Everywhere,
                 other => return Err(DecodeError::Tag(other)),
             },
         };
@@ -124,6 +133,8 @@ struct Said {
     failing: BTreeSet<NodeId>,
     /// That another shard stopped it.
     stopped: BTreeSet<NodeId>,
+    /// That everybody has it in every shard.
+    everywhere: BTreeSet<NodeId>,
 }
 
 impl Said {
@@ -144,6 +155,11 @@ impl Said {
         Self::is_enough(committee, &self.onward)
     }
 
+    /// Whether everybody has the version in every shard.
+    fn is_everywhere(&self, committee: &Committee) -> bool {
+        Self::is_enough(committee, &self.everywhere)
+    }
+
     /// Forgets who found that it may go on from a step, which it is past.
     fn forget_the_step(&mut self) {
         self.onward.clear();
@@ -155,12 +171,13 @@ impl Said {
             Finding::Onward(_) => &mut self.onward,
             Finding::Failing => &mut self.failing,
             Finding::Stopped => &mut self.stopped,
+            Finding::Everywhere => &mut self.everywhere,
         }
     }
 
     /// Appends `(count u32 | member u64*)` for each.
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        for these in [&self.onward, &self.failing, &self.stopped] {
+        for these in [&self.onward, &self.failing, &self.stopped, &self.everywhere] {
             put_count(out, these.len())?;
             for member in these {
                 put_node(out, *member)?;
@@ -175,6 +192,7 @@ impl Said {
             onward: read_nodes(reader)?,
             failing: read_nodes(reader)?,
             stopped: read_nodes(reader)?,
+            everywhere: read_nodes(reader)?,
         })
     }
 }
@@ -192,14 +210,73 @@ fn read_nodes(reader: &mut Reader<'_>) -> Result<BTreeSet<NodeId>, DecodeError> 
     Ok(nodes)
 }
 
+/// Whether another shard may still have a version go back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outlook {
+    /// As far as this shard knows.
+    Open,
+    /// No: every shard gave it to everybody.
+    Settled,
+}
+
+const OPEN: u8 = 0;
+const SETTLED: u8 = 1;
+
+impl Outlook {
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Open => OPEN,
+            Self::Settled => SETTLED,
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read()? {
+            OPEN => Ok(Self::Open),
+            SETTLED => Ok(Self::Settled),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// What a shard does with an app for what its members said of a version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Deed {
+    /// The app has these versions from then on.
+    Has(Editions),
+    /// The app writes its data in the newest format that its version of this
+    /// digest knows.
+    Writes(Digest),
+}
+
+impl Deed {
+    /// The install that does it to `app`.
+    fn of(self, app: AppName) -> Install {
+        match self {
+            Self::Has(editions) => has(app, editions),
+            Self::Writes(with) => Install::Format { app, with },
+        }
+    }
+}
+
 /// A rollout, and what the members found of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Tracked {
     rollout: Rollout,
     said: Said,
+    outlook: Outlook,
 }
 
 impl Tracked {
+    /// `rollout`, which sets out.
+    fn new(rollout: Rollout) -> Self {
+        Self {
+            rollout,
+            said: Said::default(),
+            outlook: Outlook::Open,
+        }
+    }
+
     /// Takes the step after `nth` at `now`: the versions of the app, which
     /// were `editions`, from then on.
     ///
@@ -247,27 +324,25 @@ impl Tracked {
         editions
     }
 
-    /// What the members of `committee` have the ledger do with it at `now`:
-    /// the versions of the app, which are `editions`, from then on, if they
-    /// change.
-    fn act(
-        &mut self,
-        editions: &Editions,
-        committee: &Committee,
-        now: Deadline,
-    ) -> Option<Editions> {
+    /// What the members of `committee` have the ledger do with it at `now`,
+    /// where the versions of the app are `editions`, if anything.
+    fn act(&mut self, editions: &Editions, committee: &Committee, now: Deadline) -> Option<Deed> {
         let due = self.due(committee)?;
         if due > now {
             return None;
         }
         if self.said.stops(committee) {
-            return Some(self.stop(editions.clone()));
+            return Some(Deed::Has(self.stop(editions.clone())));
         }
         let Phase::Underway(underway) = self.rollout.phase() else {
-            return None;
+            self.outlook = Outlook::Settled;
+            self.said = Said::default();
+            // Another that a controller chose since goes on as that says.
+            let version = self.rollout.version();
+            return (editions.live() == version).then_some(Deed::Writes(version));
         };
         let nth = underway.nth();
-        self.go_on(editions.clone(), nth, now).ok()
+        self.go_on(editions.clone(), nth, now).ok().map(Deed::Has)
     }
 
     /// From when on the ledger has something to do with it, by what the
@@ -276,10 +351,11 @@ impl Tracked {
         if self.said.stops(committee) {
             return Some(Deadline::ZERO);
         }
-        let Phase::Underway(underway) = self.rollout.phase() else {
-            return None;
-        };
-        underway.over().filter(|_| self.said.goes_on(committee))
+        match self.rollout.phase() {
+            Phase::Underway(underway) => underway.over().filter(|_| self.said.goes_on(committee)),
+            Phase::Through => self.said.is_everywhere(committee).then_some(Deadline::ZERO),
+            Phase::Stopped => None,
+        }
     }
 
     /// Counts what `member` found.
@@ -290,9 +366,13 @@ impl Tracked {
     fn hear(&mut self, member: NodeId, finding: Finding) -> Result<(), Disallowed> {
         let counts = match (self.rollout.phase(), finding) {
             (Phase::Underway(underway), Finding::Onward(nth)) => underway.nth() == nth,
-            (Phase::Underway(_), Finding::Failing | Finding::Stopped)
-            | (Phase::Through, Finding::Stopped) => true,
-            (Phase::Through | Phase::Stopped, _) => false,
+            (Phase::Underway(_), Finding::Failing | Finding::Stopped) => true,
+            (Phase::Through, Finding::Stopped | Finding::Everywhere) => {
+                self.outlook == Outlook::Open
+            }
+            (Phase::Underway(_), Finding::Everywhere) | (Phase::Through | Phase::Stopped, _) => {
+                false
+            }
         };
         if !counts {
             return Err(overtaken());
@@ -308,6 +388,18 @@ impl Tracked {
 /// What someone is told who names a version, or a step of it, that is past.
 fn overtaken() -> Disallowed {
     Disallowed::new("that version is on its way no more, or at another step")
+}
+
+/// What someone is told whose version cannot run beside the one that the
+/// others get, for `why`.
+fn ill_fitting(why: Abort) -> Disallowed {
+    if let Abort::Parting(format) = why {
+        return Disallowed::new(format_args!(
+            "this version cannot write format {format}, which the version that runs reads: nobody \
+             can get it before everybody does"
+        ));
+    }
+    Disallowed::new(why)
 }
 
 /// The versions of `app` that `kv` keeps.
@@ -348,11 +440,15 @@ impl Rollouts {
         self.0.iter().map(|(app, tracked)| (app, &tracked.rollout))
     }
 
-    /// Whether `member` made `report`, by the heights the ledger applied.
+    /// Whether `member` made `report`, by the heights the ledger applied, or
+    /// enough others did that say that the version is everywhere.
     pub(crate) fn knows(&self, member: NodeId, report: &Report) -> bool {
         self.0.get(&report.app).is_some_and(|tracked| {
             let mut said = tracked.said.clone();
-            tracked.rollout.turn() == report.turn && said.of(report.finding).contains(&member)
+            let is_known =
+                report.finding == Finding::Everywhere && tracked.outlook == Outlook::Settled;
+            let is_said = is_known || said.of(report.finding).contains(&member);
+            tracked.rollout.turn() == report.turn && is_said
         })
     }
 
@@ -385,12 +481,12 @@ impl Rollouts {
                 let underway =
                     Underway::new(plan, now).ok_or_else(|| Disallowed::new("a plan has steps"))?;
                 let cohort = Cohort::new(turn, underway.step().share());
+                kv.fits_beside(&app, digest).map_err(ill_fitting)?;
                 if !editions.begin(Candidate::new(digest, cohort)) {
                     return Err(Disallowed::new("everybody has that version already"));
                 }
                 let rollout = Rollout::new(turn, digest, underway);
-                let said = Said::default();
-                let _last = self.0.insert(app.clone(), Tracked { rollout, said });
+                let _last = self.0.insert(app.clone(), Tracked::new(rollout));
                 editions
             }
             Steer::Next { turn, nth } => self.at(&app, turn)?.go_on(editions, nth, now)?,
@@ -446,8 +542,8 @@ impl Rollouts {
         now: Deadline,
     ) -> Vec<Install> {
         let acted = self.0.iter_mut().filter_map(|(app, tracked)| {
-            let editions = tracked.act(editions(kv, app)?, committee, now)?;
-            Some(has(app.clone(), editions))
+            let deed = tracked.act(editions(kv, app)?, committee, now)?;
+            Some(deed.of(app.clone()))
         });
         acted.collect()
     }
@@ -477,7 +573,8 @@ impl Rollouts {
         });
     }
 
-    /// Appends `count u32 | (bytes(app) | rollout | said)*`.
+    /// Appends `count u32 | (bytes(app) | rollout | said | outlook)*`, the last
+    /// `1` once the version is everywhere and `0` before.
     ///
     /// # Errors
     ///
@@ -488,6 +585,7 @@ impl Rollouts {
             put_bytes(out, app.as_str().as_bytes())?;
             tracked.rollout.encode(out);
             tracked.said.encode(out)?;
+            out.push(tracked.outlook.tag());
         }
         Ok(())
     }
@@ -510,6 +608,7 @@ impl Rollouts {
             let tracked = Tracked {
                 rollout: Rollout::decode(reader)?,
                 said: Said::decode(reader)?,
+                outlook: Outlook::decode(reader)?,
             };
             let _none = rollouts.insert(app, tracked);
         }

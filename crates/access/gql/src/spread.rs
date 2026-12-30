@@ -380,13 +380,14 @@ fn number(at: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use std::convert::Infallible;
+    use std::marker::PhantomData;
 
     use futures_util::FutureExt as _;
     use lara_graph::NodeLabel;
     use leaph_gql::Value;
     use oleaph_graph::{Ask, Failure, Found, GlobalVertexId, Refusal};
 
-    use super::{Placed, paid};
+    use super::{Apart, Nowhere, Placed, paid};
     use crate::catalog::index::entry::Stretch;
     use crate::catalog::layout::Layouts;
     use crate::catalog::mark::Mark;
@@ -452,5 +453,18 @@ mod tests {
         let mut run = Run::new(&graph, Layouts::default());
         let paid = paid(&mut run, rows.to_vec()).now_or_never().unwrap();
         assert_eq!(paid.unwrap(), [row(1), row(3)]);
+    }
+
+    #[test]
+    fn a_part_that_holds_nothing_says_where_a_record_is() {
+        let vertex = GlobalVertexId::from_bits(1).unwrap();
+        let nowhere = Nowhere::<Infallible>(PhantomData);
+        let read = |of: &[RecordOf]| nowhere.records(of).now_or_never().unwrap();
+        let wanted = read(&[RecordOf::vertex(vertex)]);
+        assert!(
+            matches!(wanted, Err(Apart::Elsewhere(vgp)) if vgp == vertex.vgp()),
+            "{wanted:?}"
+        );
+        assert_eq!(read(&[]).unwrap(), [], "of none");
     }
 }
