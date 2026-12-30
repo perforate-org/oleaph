@@ -72,7 +72,7 @@ pub use command::kept::modules::{
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
 pub use command::kept::running::leaving::Leaving;
-pub use command::kept::running::log::{Scribe, log, log_with};
+pub use command::kept::running::log::{Scribe, log, log_with, place_of};
 pub use command::kept::running::{
     Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
     Unregistered, admit, catalog, face, formats, interpret_with, prepare, readiness, register,
@@ -115,7 +115,7 @@ pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
 pub use oleaph_codec::DecodeError;
 pub use oleaph_cohort::{BadShare, Cohort, Failed, Failing, Person, Share};
-pub use oleaph_logs::{Entry as LogEntry, Level, Lines};
+pub use oleaph_logs::{Entry as LogEntry, Level, Lines, Place};
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};

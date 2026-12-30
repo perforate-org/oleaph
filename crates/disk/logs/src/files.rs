@@ -1,13 +1,13 @@
 //! The files of a node's logs, and which are removed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirEntry, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::moment::Hour;
-use crate::{Limits, Moment, Owner};
+use crate::{Limits, Moment, Owner, Place};
 
 /// The name of a file: the hour in which the calls in it began, and which
 /// of the files of that hour it is.
@@ -71,10 +71,14 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
 pub(crate) fn owners(dir: &Path) -> io::Result<Vec<Owner>> {
     let mut owners = Vec::new();
     for space in listed(dir)? {
-        let id = space.file_name().to_str().and_then(|id| id.parse().ok());
-        let Some(id) = id else { continue };
+        let place = space
+            .file_name()
+            .to_str()
+            .and_then(|text| text.parse::<Place>().ok());
+        let Some(place) = place else { continue };
         let apps = listed(&space.path())?.into_iter();
-        owners.extend(apps.filter_map(|app| Owner::new(id, app.file_name().to_str()?)));
+        let owned = |app: DirEntry| Owner::new(place.clone(), app.file_name().to_str()?);
+        owners.extend(apps.filter_map(owned));
     }
     Ok(owners)
 }
@@ -176,6 +180,38 @@ impl Shelves {
         written
     }
 
+    /// The areas of which there are files.
+    fn areas(&self) -> BTreeSet<Place> {
+        let places = self.of.keys().map(Owner::place);
+        places
+            .filter(|place| matches!(place, Place::Area { .. }))
+            .cloned()
+            .collect()
+    }
+
+    /// Takes out the oldest files of the apps that are `among` those meant, for
+    /// as long as what they have together `is_much`.
+    fn thin(
+        &mut self,
+        among: impl Fn(&Owner) -> bool,
+        is_much: impl Fn(u64) -> bool,
+    ) -> Vec<(Owner, Name)> {
+        let meant = self.of.iter().filter(|(owner, _)| among(owner));
+        let mut size = meant.fold(0_u64, |sum, (_, shelf)| sum.saturating_add(shelf.size()));
+        let mut gone = Vec::new();
+        while is_much(size) {
+            let shelves = self.of.iter_mut().filter(|(owner, _)| among(owner));
+            let oldest = shelves
+                .filter_map(|(owner, shelf)| Some((owner, shelf.sizes.first_entry()?)))
+                .min_by_key(|(_, file)| *file.key());
+            let Some((owner, file)) = oldest else { break };
+            let (name, bytes) = file.remove_entry();
+            size = size.saturating_sub(bytes);
+            gone.push((owner.clone(), name));
+        }
+        gone
+    }
+
     /// Removes the files that are too old at `now`, and the oldest of those
     /// that take too much room.
     pub(crate) fn prune(&mut self, now: Moment) -> io::Result<()> {
@@ -186,18 +222,15 @@ impl Shelves {
                 removed.push((owner.clone(), name));
             }
         }
-        let sizes = self.of.values().map(Shelf::size);
-        let mut total = sizes.fold(0_u64, u64::saturating_add);
-        while self.limits.is_much_of_all(total) {
-            let shelves = self.of.iter_mut();
-            let oldest = shelves
-                .filter_map(|(owner, shelf)| Some((owner, shelf.sizes.first_entry()?)))
-                .min_by_key(|(_, file)| *file.key());
-            let Some((owner, file)) = oldest else { break };
-            let (name, bytes) = file.remove_entry();
-            total = total.saturating_sub(bytes);
-            removed.push((owner.clone(), name));
+        let limits = self.limits;
+        for place in self.areas() {
+            let limits = limits.of(&place);
+            removed.extend(self.thin(
+                |owner| *owner.place() == place,
+                |size| limits.is_much_of_one(size),
+            ));
         }
+        removed.extend(self.thin(|_| true, |size| limits.is_much_of_all(size)));
         let mut done = Ok(());
         for (owner, name) in removed {
             let path = owner.folder(&self.dir).join(name.to_string());
@@ -222,12 +255,12 @@ mod tests {
 
     use super::{ErrorKind, Name, Shelves, files, gone};
     use crate::limits::tests::SMALL;
-    use crate::{Moment, Owner};
+    use crate::{Moment, Owner, Place};
 
     const HOUR: u64 = 3_600_000;
 
     fn owner(app: &str) -> Owner {
-        Owner::new(1, app).unwrap()
+        Owner::new(Place::Space(1), app).unwrap()
     }
 
     fn names(dir: &Path, owner: &Owner) -> Vec<String> {
@@ -320,6 +353,24 @@ mod tests {
         shelves.prune(at(15)).unwrap();
         assert_eq!(names(dir.path(), &one)[0], "13-0", "over what all may have");
         assert_eq!(names(dir.path(), &two), ["12-0", "13-0", "14-0"]);
+    }
+
+    #[test]
+    fn the_apps_of_an_area_have_room_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |prefix, app| {
+            let prefix = [prefix].into();
+            Owner::new(Place::Area { shard: 1, prefix }, app).unwrap()
+        };
+        let (one, two, other) = (of(7, "one"), of(7, "two"), of(8, "one"));
+        let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        for (app, hour) in [(&one, 11), (&two, 12), (&other, 11), (&one, 13)] {
+            shelves.append(app, at(hour), &[1; 3]).unwrap();
+        }
+        shelves.prune(at(15)).unwrap();
+        assert_eq!(names(dir.path(), &one), ["13-0"], "7 bytes for an area");
+        assert_eq!(names(dir.path(), &two), ["12-0"]);
+        assert_eq!(names(dir.path(), &other), ["11-0"]);
     }
 
     #[test]

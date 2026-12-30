@@ -437,12 +437,14 @@ mod tests {
     use crate::block::{Filling, blocks};
     use crate::entry::tests::said;
     use crate::files::Shelves;
-    use crate::{Entry, Level, Limits, Lines, Moment, Outcome, Owner, RequestId, Trigger, Work};
+    use crate::{
+        Entry, Level, Limits, Lines, Moment, Outcome, Owner, Place, RequestId, Trigger, Work,
+    };
 
     const HOUR: u64 = 3_600_000;
 
     fn owner() -> Owner {
-        Owner::new(1, "shop").unwrap()
+        Owner::new(Place::Space(1), "shop").unwrap()
     }
 
     /// Writes a block of `entries` each, `dropped` calls lost with each.

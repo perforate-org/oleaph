@@ -184,7 +184,8 @@ impl Residence {
 
     /// What the shard knows of whose it is: nothing before the first of it
     /// came.
-    pub(crate) fn whose(&self) -> Option<&Tenancy> {
+    #[must_use]
+    pub fn whose(&self) -> Option<&Tenancy> {
         match self {
             Self::Here { .. } | Self::Leaving(..) => self.there(),
             Self::Given(_, tenancy) => Some(tenancy),

@@ -6,14 +6,14 @@ use std::io;
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
-use oleaph_client::Client;
+use oleaph_client::{Client, Reach};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_join::resolve;
-use oleaph_logs::{Moment, Query};
+use oleaph_logs::{Moment, Place, Query};
 use oleaph_meta::SpaceName;
 use oleaph_net::{Quic, Wall};
 use oleaph_shard::SpaceId;
-use oleaph_storage::AppName;
+use oleaph_storage::{AppName, place_of};
 use tokio::io::{AsyncWriteExt as _, stderr, stdout};
 
 use super::question::{Of, Question, Told};
@@ -49,7 +49,7 @@ pub async fn show(looking: &Looking) -> Result<(), NodeError> {
         return Err(Unrecorded::Uncontrolled(name.clone()).into());
     }
     let of = Of::App(name.clone(), looking.app().clone());
-    let asking = Asking::new(quic, nodes, (space, of));
+    let asking = Asking::new(quic, nodes, (place(&client, space), of));
     let began = now();
     let mut gathered = asking.gather(looking.wanted().query(began)).await;
     if gathered.is_barred() {
@@ -85,7 +85,7 @@ pub(crate) async fn look(
 ) -> String {
     let (space, name) = named;
     let of = Of::App(name, app.clone());
-    let asking = Asking::new(quic, client.keepers(space), (space, of));
+    let asking = Asking::new(quic, client.keepers(space), (place(client, space), of));
     let mut gathered = asking.gather(wanted.query(now())).await;
     gathered.keep_last(wanted.most());
     let mut lines = gathered.missing();
@@ -105,10 +105,23 @@ pub(crate) async fn gathered(
     (space, app): (SpaceId, Option<AppName>),
     wanted: &Wanted,
 ) -> Gathered {
-    let asking = Asking::new(quic, nodes, (space, Of::Any(app)));
+    let asking = Asking::new(quic, nodes, (whole(space), Of::Any(app)));
     let mut gathered = asking.gather(wanted.query(now())).await;
     gathered.keep_last(wanted.most());
     gathered
+}
+
+/// Where the apps of `space` run, by the id `client` knows it by.
+fn place(client: &Client<impl Reach, Wall>, space: SpaceId) -> Place {
+    client.home(space).map_or_else(
+        || whole(space),
+        |(shard, tenant)| place_of(shard.get(), &tenant.prefix()),
+    )
+}
+
+/// Where the apps of `space` run, which has shards of its own.
+fn whole(space: SpaceId) -> Place {
+    Place::Space(space.get().into())
 }
 
 /// Shows what was `gathered`, and what is missing from it that was not `told`
@@ -142,11 +155,11 @@ struct Asking {
 }
 
 impl Asking {
-    fn new(quic: Quic, nodes: BTreeMap<NodeId, Peer>, (space, of): (SpaceId, Of)) -> Self {
+    fn new(quic: Quic, nodes: BTreeMap<NodeId, Peer>, (place, of): (Place, Of)) -> Self {
         Self {
             quic,
             nodes,
-            question: Question::new(space, of, Query::last(0)),
+            question: Question::new(place, of, Query::last(0)),
         }
     }
 

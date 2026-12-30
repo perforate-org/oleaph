@@ -4,15 +4,14 @@
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
-use oleaph_logs::{Found, Query};
+use oleaph_logs::{Found, Place, Query};
 use oleaph_meta::SpaceName;
-use oleaph_shard::SpaceId;
 use oleaph_storage::AppName;
 
-/// Which logs of the apps of a space are asked for.
+/// Which logs of the apps that run in a place are asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
-    space: SpaceId,
+    place: Place,
     of: Of,
     query: Query,
 }
@@ -34,10 +33,10 @@ const APP: u8 = 1;
 const ONE: u8 = 2;
 
 impl Question {
-    /// What `query` asks for of the logs `of` apps of `space`.
+    /// What `query` asks for of the logs `of` apps of `place`.
     #[must_use]
-    pub const fn new(space: SpaceId, of: Of, query: Query) -> Self {
-        Self { space, of, query }
+    pub const fn new(place: Place, of: Of, query: Query) -> Self {
+        Self { place, of, query }
     }
 
     /// The same of them, but what `query` asks for.
@@ -49,19 +48,20 @@ impl Question {
         }
     }
 
-    /// The space, whose logs they are, and what is asked for of them.
-    pub(crate) fn into_parts(self) -> (SpaceId, Of, Query) {
-        (self.space, self.of, self.query)
+    /// The place, whose logs they are, and what is asked for of them.
+    pub(crate) fn into_parts(self) -> (Place, Of, Query) {
+        (self.place, self.of, self.query)
     }
 
-    /// It, as [`Question::decode`] reads it: `space u32`, then `0`,
+    /// It, as [`Question::decode`] reads it: `bytes(place)`, then `0`,
     /// `1 | bytes(name) | bytes(app)` or `2 | bytes(app)`, then the query.
     ///
     /// # Errors
     ///
     /// When a text in it is too long to encode.
     pub fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut out = self.space.get().to_le_bytes().to_vec();
+        let mut out = Vec::new();
+        put_bytes(&mut out, self.place.to_string().as_bytes())?;
         match &self.of {
             Of::Any(None) => out.push(ANY),
             Of::Any(Some(app)) => {
@@ -86,7 +86,7 @@ impl Question {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let read = Self {
-            space: SpaceId::new(reader.read()?),
+            place: named(&mut reader)?,
             of: match reader.read()? {
                 ANY => Of::Any(None),
                 ONE => Of::Any(Some(named(&mut reader)?)),
@@ -177,8 +177,7 @@ impl Told {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_logs::{Found, Query};
-    use oleaph_shard::SpaceId;
+    use oleaph_logs::{Found, Place, Query};
 
     use super::{Of, Question, Told};
 
@@ -186,20 +185,28 @@ mod tests {
         Of::App("games".parse().unwrap(), "shop".parse().unwrap())
     }
 
+    fn games() -> Place {
+        Place::Area {
+            shard: 90,
+            prefix: [0, 0, 0, 0, 0, 0, 0, 7].into(),
+        }
+    }
+
     fn question(of: Of) -> Question {
-        Question::new(SpaceId::new(7), of, Query::last(3))
+        Question::new(games(), of, Query::last(3))
     }
 
     #[test]
     fn a_question_reads_as_it_was_written() {
         let more = question(shop()).asking(Query::last(4));
-        assert_eq!(more.into_parts(), (SpaceId::new(7), shop(), Query::last(4)));
+        assert_eq!(more.into_parts(), (games(), shop(), Query::last(4)));
         let one = question(Of::Any(Some("shop".parse().unwrap())));
         assert_eq!(Question::decode(&one.encode().unwrap()), Ok(one));
         let mut unknown = question(Of::Any(None)).encode().unwrap();
         assert_eq!(Question::decode(&unknown), Ok(question(Of::Any(None))));
-        // The tag follows the id of the space.
-        assert_eq!(std::mem::replace(&mut unknown[4], 3), 0);
+        // The tag follows the place and its length.
+        let tag = games().to_string().len() + 4;
+        assert_eq!(std::mem::replace(&mut unknown[tag], 3), 0);
         assert!(Question::decode(&unknown).is_err());
         let bytes = question(shop()).encode().unwrap();
         assert_eq!(Question::decode(&bytes), Ok(question(shop())));

@@ -6,20 +6,24 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_bft::Residence;
 use oleaph_consensus::Replicated as _;
-use oleaph_logs::{Logs, Owner};
+use oleaph_logs::{Logs, Owner, Place};
 use oleaph_net::{Inbox, Replicas};
 use oleaph_shard::Shard;
-use oleaph_storage::KvStateOn;
+use oleaph_storage::{AppName, FieldedState, KvStateOn};
 use tokio::io::AsyncWriteExt as _;
 use tokio::task::JoinSet;
+
+use super::tenant_in;
 
 /// How often it is seen to.
 const EVERY: Duration = Duration::from_secs(600);
 
-/// The apps that each space runs, by the replicas of its shards here: a space
-/// with none here is not among them.
-type Installed = BTreeMap<u64, BTreeSet<Owner>>;
+/// The apps that run in each place, by the replicas of its shards here: a
+/// space with none here is not among them, nor one that shares a shard and
+/// left it.
+type Installed = BTreeMap<Place, BTreeSet<Owner>>;
 
 /// Sees to `logs`, those of the node that holds the replicas that `inbox`
 /// reaches, and `committees`, until they close or what this gives is dropped.
@@ -31,7 +35,13 @@ pub fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> JoinSet<()>
         let mut absent = BTreeSet::new();
         loop {
             let _now = rounds.tick().await;
-            let installed = installed(&inbox, &committees).await;
+            let Some(owners) = logs.upgrade().map(|logs| logs.owners()) else {
+                return;
+            };
+            // One that is not listed is looked for on the next round.
+            let owners = owners.unwrap_or_default();
+            let places = owners.iter().map(|owner| owner.place().clone()).collect();
+            let installed = installed(&inbox, (&committees, places)).await;
             let Some(logs) = logs.upgrade() else { return };
             // What a round leaves undone the next does.
             let done = round(&logs, &installed, &mut absent);
@@ -52,7 +62,7 @@ pub fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> JoinSet<()>
 /// of an app yet. Those that are absent now are the next round's.
 fn round(logs: &Logs, installed: &Installed, absent: &mut BTreeSet<Owner>) -> io::Result<()> {
     let gone = logs.owners()?.into_iter().filter(|owner| {
-        let apps = installed.get(&owner.space());
+        let apps = installed.get(owner.place());
         apps.is_some_and(|apps| !apps.contains(owner))
     });
     let gone: BTreeSet<Owner> = gone.collect();
@@ -61,34 +71,65 @@ fn round(logs: &Logs, installed: &Installed, absent: &mut BTreeSet<Owner>) -> io
     long.into_iter().try_for_each(|owner| logs.forget(owner))
 }
 
-/// The apps that the replicas of the node run.
-async fn installed(inbox: &Inbox, committees: &Replicas) -> Installed {
+/// The apps that the replicas of the node run: in the shards they hold, and of
+/// those that spaces share, in `places` alone.
+async fn installed(inbox: &Inbox, (committees, places): (&Replicas, BTreeSet<Place>)) -> Installed {
     let mut installed = Installed::new();
     for replica in inbox.replicas() {
         if replica.is_initialized() {
-            replica.read_local(|state| add(&mut installed, state.shard(), state.kv()));
+            let own = replica.read_local(|state| own(state.shard(), state.kv()));
+            merge(&mut installed, own);
         }
     }
-    for replica in committees.all().into_values() {
-        let read = replica.read(|state| {
-            let mut own = Installed::new();
-            add(&mut own, state.shard(), state.kv());
-            own
+    for (id, replica) in committees.all() {
+        let areas: Vec<_> = places
+            .iter()
+            .filter(|place| matches!(place, Place::Area { shard, .. } if *shard == id.get()))
+            .cloned()
+            .collect();
+        let read = replica.read(move |state| {
+            let kv = state.kv();
+            let mut here = own(state.shard(), kv);
+            let apps = areas.into_iter().filter_map(|place| {
+                let apps = housed(kv, &place)?;
+                Some((place, apps))
+            });
+            here.extend(apps);
+            here
         });
         // A replica that stopped tells nothing.
-        for (space, apps) in read.await.unwrap_or_default() {
-            installed.entry(space).or_default().extend(apps);
-        }
+        merge(&mut installed, read.await.unwrap_or_default());
     }
     installed
 }
 
-/// Adds the apps of the shard `shard`, whose keys are `kv`, to `installed`.
-fn add<M>(installed: &mut Installed, shard: &Shard, kv: &KvStateOn<M>) {
-    let space = shard.space().get().into();
-    let apps = kv.apps();
-    let apps = apps.filter_map(|(app, _)| Owner::new(space, app.as_str()));
-    installed.entry(space).or_default().extend(apps);
+/// Adds `more` to `installed`.
+fn merge(installed: &mut Installed, more: Installed) {
+    for (place, apps) in more {
+        installed.entry(place).or_default().extend(apps);
+    }
+}
+
+/// The apps of the space of `shard`, whose keys are `kv`.
+fn own<M>(shard: &Shard, kv: &KvStateOn<M>) -> Installed {
+    let place = Place::Space(shard.space().get().into());
+    let apps = owners(&place, kv.apps().map(|(app, _)| app));
+    Installed::from([(place, apps)])
+}
+
+/// The apps of the space whose place in the shard that holds `kv` is `place`,
+/// if it is there.
+fn housed(kv: &FieldedState, place: &Place) -> Option<BTreeSet<Owner>> {
+    let tenant = tenant_in(place)?;
+    let _there = Residence::of(kv, tenant).ok()??.there()?;
+    let installed = kv.installed(&tenant.prefix()).ok()?;
+    Some(owners(place, installed.apps().map(|(app, _)| app)))
+}
+
+/// Those that `apps` are in `place`.
+fn owners<'app>(place: &Place, apps: impl Iterator<Item = &'app AppName>) -> BTreeSet<Owner> {
+    apps.filter_map(|app| Owner::new(place.clone(), app.as_str()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -97,14 +138,14 @@ mod tests {
     use std::sync::Arc;
 
     use oleaph_crypto::NodeSecret;
-    use oleaph_logs::{Entry, Limits, Logs, Moment, Outcome, Owner, Trigger, Work};
+    use oleaph_logs::{Entry, Limits, Logs, Moment, Outcome, Owner, Place, Trigger, Work};
     use oleaph_net::{Endpoint, Replicas, Store};
     use oleaph_raft::{Member, NodeId, Settings};
 
     use super::{Installed, installed, round, tidy};
 
     fn owner(space: u64, app: &str) -> Owner {
-        Owner::new(space, app).unwrap()
+        Owner::new(Place::Space(space), app).unwrap()
     }
 
     #[test]
@@ -124,8 +165,8 @@ mod tests {
             assert_eq!(found.entries().len(), 1, "{owner:?}");
         }
         // No shard of the other space is here, whose apps nobody knows.
-        let without = Installed::from([(1, BTreeSet::from([owner(1, "shop")]))]);
-        let with = Installed::from([(1, all.iter().take(2).cloned().collect())]);
+        let without = Installed::from([(Place::Space(1), BTreeSet::from([owner(1, "shop")]))]);
+        let with = Installed::from([(Place::Space(1), all.iter().take(2).cloned().collect())]);
         let mut absent = BTreeSet::new();
         for installed in [&without, &with, &without] {
             round(&logs, installed, &mut absent).unwrap();
@@ -146,10 +187,10 @@ mod tests {
         let settings = Settings::default();
         let store = Store::open(located, dir.path(), settings, endpoint.transport()).unwrap();
         let committees = Replicas::default();
-        let none = installed(&store.inbox(), &committees).await;
+        let none = installed(&store.inbox(), (&committees, BTreeSet::new())).await;
         assert_eq!(none, Installed::new(), "no space is here");
         store.found([(NodeId::new(1), peer)]).unwrap();
-        let known = installed(&store.inbox(), &committees).await;
+        let known = installed(&store.inbox(), (&committees, BTreeSet::new())).await;
         let apps: Vec<_> = known.into_values().collect();
         assert_eq!(apps, [BTreeSet::new()], "the space of its first shard");
 

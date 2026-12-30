@@ -37,6 +37,7 @@ pub use self::handlers::{Due, Handler};
 pub use self::letters::Letter;
 use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
+pub(crate) use self::posts::Logged;
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
 pub(crate) use self::sitting::Sitting;
@@ -236,13 +237,14 @@ impl Apps {
         self.posts.take()
     }
 
-    /// Adds `entry`, which `app` logged at the height applied now.
-    pub(crate) fn log(&mut self, app: &AppName, entry: &LogEntry) {
+    /// Adds `entry`, which `app`, one of `area` if that is a space's, logged
+    /// at the height applied now.
+    pub(crate) fn log(&mut self, app: (Option<&Prefix>, &AppName), entry: &LogEntry) {
         self.logs.add(app, entry);
     }
 
     /// What they logged at the height applied last, unless it was taken.
-    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+    pub(crate) fn take_logged(&mut self) -> Vec<Logged> {
         self.logs.take()
     }
 

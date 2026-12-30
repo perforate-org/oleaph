@@ -24,7 +24,7 @@ use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fielded, Finished, KeyValue,
     Lacked, MessageId, OutcallId, Outcalled, Outcome, Packed, PagedError, Prefix, Request, Span,
-    Version, Window, log,
+    Version, Window,
 };
 use parking_lot::{Mutex, MutexGuard};
 
@@ -1594,8 +1594,8 @@ impl<H: Host> Replica<H> {
             for each in settling.posted() {
                 self.host.post(space, each);
             }
-            for (app, entry) in settling.logged() {
-                log(space, shard.id().get(), app, entry.clone());
+            for logged in settling.logged() {
+                logged.keep(shard);
             }
         }
     }

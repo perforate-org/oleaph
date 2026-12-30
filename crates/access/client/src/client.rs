@@ -56,7 +56,7 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Addressee, Certified, Listed, Onward, Succession, Vouched, Vouchers, dag::Weight,
+    Addressee, Certified, Listed, Onward, Succession, Tenant, Vouched, Vouchers, dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
@@ -219,8 +219,12 @@ impl Known {
     /// The [keepers](Known::keepers) of every shard of `space`.
     fn keepers_of(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
         let shards = self.maps.get(&space).into_iter().flat_map(ShardMap::iter);
+        #[cfg(feature = "bft")]
+        let on = |shard| self.homes.of(shard).map_or(shard, Home::shard);
+        #[cfg(not(feature = "bft"))]
+        let on = |shard| shard;
         shards
-            .filter_map(|shard| self.keepers(shard.id()))
+            .filter_map(|shard| self.keepers(on(shard.id())))
             .flat_map(BTreeMap::clone)
             .collect()
     }
@@ -566,6 +570,16 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[must_use]
     pub fn keepers(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
         self.known.lock().keepers_of(space)
+    }
+
+    /// The shard that holds `space` with others, and its number there;
+    /// `None` when it has shards of its own.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn home(&self, space: SpaceId) -> Option<(ShardId, Tenant)> {
+        let known = self.known.lock();
+        let own = known.maps.get(&space)?.iter().next()?.id();
+        known.homes.of(own).map(Home::place)
     }
 
     /// Asks one node after another where the shards are and which

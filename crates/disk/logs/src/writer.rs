@@ -15,7 +15,7 @@ use crate::block::Filling;
 use crate::files::{Shelves, owners};
 use crate::gauge::Gauge;
 use crate::query::{self, Found, Query};
-use crate::{Entry, Limits, Moment, Owner};
+use crate::{Entry, Limits, Moment, Owner, Place};
 
 /// How long an entry waits for others to be written with.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -97,16 +97,35 @@ impl Logs {
     #[must_use]
     pub fn of(&self, owner: Owner) -> Keeping {
         let owner = Arc::new(owner);
-        let new = || Arc::new(Gauge::new(self.limits.second()));
-        let mut gauges = self.shared.gauges.lock();
-        let gauge = Arc::clone(gauges.entry(Arc::clone(&owner)).or_insert_with(new));
-        drop(gauges);
+        let gauge = self.gauge(&owner);
         Keeping {
             owner,
             gauge,
             jobs: self.jobs.clone(),
             shared: Arc::clone(&self.shared),
         }
+    }
+
+    /// How much `owner` logs, which the apps of an area count together.
+    fn gauge(&self, owner: &Arc<Owner>) -> Arc<Gauge> {
+        let mut gauges = self.shared.gauges.lock();
+        if let Some(gauge) = gauges.get(owner) {
+            return Arc::clone(gauge);
+        }
+        let place = owner.place();
+        let mut others = gauges.iter();
+        let beside = match place {
+            Place::Space(_) => None,
+            Place::Area { .. } => others.find(|(other, _)| other.place() == place),
+        };
+        let new = beside.map_or_else(
+            || Gauge::new(self.limits.of(place).second()),
+            |(_, gauge)| gauge.beside(),
+        );
+        let gauge = Arc::new(new);
+        let _none = gauges.insert(Arc::clone(owner), Arc::clone(&gauge));
+        drop(gauges);
+        gauge
     }
 
     /// What `query` asks for of the logs of `owner`, those of calls that just
@@ -346,10 +365,10 @@ mod tests {
     use super::{Instant, Job, Logs, MOST_WAITING, PATIENCE, now, sync_channel, until};
     use crate::entry::tests::said;
     use crate::limits::tests::SMALL;
-    use crate::{Entry, Level, Limits, Owner, Query};
+    use crate::{Entry, Level, Limits, Owner, Place, Query, RequestId};
 
     fn owner(app: &str) -> Owner {
-        Owner::new(1, app).unwrap()
+        Owner::new(Place::Space(1), app).unwrap()
     }
 
     fn line(text: &str) -> Entry {
@@ -367,6 +386,26 @@ mod tests {
 
     fn open(dir: &Path) -> Logs {
         Logs::open(dir, Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn what_an_app_logs_counts_for_the_others_of_its_area() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = open(dir.path());
+        let last = RequestId::hashed([255; 16]);
+        let is_kept_after_much_of_another = |of: &dyn Fn(&str) -> Place| {
+            let app = |app| logs.of(Owner::new(of(app), app).unwrap()).gauge;
+            assert!(app("shop").admits(last, 1 << 30, 1));
+            app("bank").admits(last, 1, 2)
+        };
+        let area = |prefix| Place::Area {
+            shard: 1,
+            prefix: [prefix].into(),
+        };
+        assert!(!is_kept_after_much_of_another(&|_| area(7)));
+        assert!(is_kept_after_much_of_another(&|_| Place::Space(7)));
+        let apart = |app: &str| area(if app == "shop" { 8 } else { 9 });
+        assert!(is_kept_after_much_of_another(&apart));
     }
 
     #[test]

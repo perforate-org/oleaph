@@ -182,6 +182,11 @@ impl Home {
         self.tenant == other.tenant
     }
 
+    /// The shard that holds the space, and its number there.
+    pub(super) const fn place(self) -> (ShardId, Tenant) {
+        (self.shard, self.tenant)
+    }
+
     /// The shard that holds the space, with others.
     pub(super) const fn shard(self) -> ShardId {
         self.shard

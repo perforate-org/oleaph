@@ -13,8 +13,8 @@ use oleaph_logs::{Outcome as Ended, RequestId, Trigger};
 use oleaph_storage::{
     Ahead, AppName, Body, Call, Calling, Claim, Command, Config, DaemonCall, DaemonName,
     DaemonTurn, Deadline, Delivery, Digest, Duty, End, Incoming, Install, Interpret, Interpreted,
-    KvState, Language, Level, Library, Lines, LogEntry, Method, Noted, Outcome, Prefix, Primary,
-    Response, Scout, Scribe, Shown, SpaceId, Span, Spans, TxnId, Version,
+    KvState, Language, Level, Library, Lines, LogEntry, Method, Noted, Outcome, Place, Prefix,
+    Primary, Response, Scout, Scribe, Shown, SpaceId, Span, Spans, TxnId, Version,
 };
 
 /// An app that prints its arguments and replies, but for the procedure
@@ -70,12 +70,12 @@ impl Interpret for Talker {
 
 /// Keeps what it is given, by the name of the app.
 #[derive(Debug, Default)]
-struct Kept(Mutex<Vec<(SpaceId, String, LogEntry)>>);
+struct Kept(Mutex<Vec<(Place, String, LogEntry)>>);
 
 impl Scribe for Kept {
-    fn log(&self, space: SpaceId, app: &AppName, entry: LogEntry) {
+    fn log(&self, place: Place, app: &AppName, entry: LogEntry) {
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.push((space, app.to_string(), entry));
+        kept.push((place, app.to_string(), entry));
     }
 }
 
@@ -244,12 +244,19 @@ fn a_call_across_shards_is_logged_by_the_first_of_them() {
 }
 
 #[test]
-fn the_scribe_is_given_the_entry_with_the_shard_it_ran_on() {
+fn the_scribe_is_given_the_entry_with_where_it_ran() {
     let entry = left(call("add", &["given"]));
-    let space = SpaceId::new(4);
-    oleaph_storage::log(space, 12, &shop(), entry.clone());
+    let (on, area) = ((SpaceId::new(4), 12), Prefix::new("a/"));
+    oleaph_storage::log(on, (None, &shop()), entry.clone());
+    oleaph_storage::log(on, (Some(&area), &shop()), entry.clone());
     let kept = std::mem::take(&mut *scribe().0.lock().unwrap());
-    assert_eq!(kept, [(space, "shop".to_owned(), entry.on(12))]);
+    let part = Place::Area {
+        shard: 12,
+        prefix: b"a/"[..].into(),
+    };
+    let given =
+        [Place::Space(4), part].map(|place| (place, "shop".to_owned(), entry.clone().on(12)));
+    assert_eq!(kept, given);
 }
 
 #[test]
@@ -260,7 +267,7 @@ fn a_process_has_one_scribe() {
 }
 
 #[test]
-fn a_call_of_an_app_of_an_area_leaves_nothing() {
+fn a_call_of_an_app_of_an_area_leaves_what_it_prints() {
     let mut state = shard();
     let area = Prefix::new("a/");
     let install = Command::Install(app()).under(&area).unwrap();
@@ -268,7 +275,11 @@ fn a_call_of_an_app_of_an_area_leaves_nothing() {
     let asked = Command::Call(call("sell", &["one pear"]));
     let (outcome, told) = told(&mut state, asked.clone().under(&area).unwrap());
     assert!(matches!(outcome, Outcome::Called { .. }), "{outcome:?}");
-    assert!(told.is_empty(), "{told:?}");
     let (_, own) = self::told(&mut state, asked);
-    assert_eq!(own.len(), 1, "one of the shard's own does");
+    let said = |entries: &[LogEntry]| {
+        let lines = entries.iter().flat_map(|entry| entry.lines().iter());
+        lines.map(|line| line.text().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(said(&told), ["one pear"]);
+    assert_eq!(said(&own), ["one pear"], "one of the shard's own does too");
 }

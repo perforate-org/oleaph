@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
 use oleaph_crypto::Principal;
-use oleaph_logs::{Limits, Logs, Owner, Query, Trigger};
+use oleaph_logs::{Limits, Logs, Owner, Place, Query, Trigger};
 use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
 #[path = "apps/disuse.rs"]
@@ -872,7 +872,7 @@ fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
     // What it printed is on the disk of the node, with what was asked.
     let logs = dir.path().join("logs").join("apps");
     let logs = Logs::open(logs, Limits::default()).unwrap();
-    let site = Owner::new(SpaceId::DEFAULT.get().into(), "site").unwrap();
+    let site = Owner::new(Place::Space(SpaceId::DEFAULT.get().into()), "site").unwrap();
     let found = logs.find(&site, &Query::last(10)).unwrap();
     // A request that came before the node knew that the app answers HTTP
     // called a procedure without a name, which failed too.

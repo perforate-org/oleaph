@@ -114,7 +114,12 @@ impl Watch {
         };
         // Its leaders may still be unknown to it.
         let _learned = client.learn().await;
-        let Some(space) = client.space(name) else {
+        let known = match (client.space(name), &self) {
+            // One that shares a shard goes by its name in the directory alone.
+            (None, Self::Logs(_)) => client.learn_named(name).await,
+            (known, _) => known,
+        };
+        let Some(space) = known else {
             return format!("error: there is no space {name}");
         };
         let (store, quic, _) = net;

@@ -7,14 +7,16 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::SystemTime;
 
+use oleaph_bft::{Residence, Tenant};
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{Chain, Principal, Trust, VerifyingKey};
-use oleaph_logs::{Found, Logs, Owner, Query};
+use oleaph_logs::{Found, Logs, Owner, Place, Query};
 use oleaph_meta::{Controlling, Outside, SpaceName};
 use oleaph_net::{Asker, Inbox, Logging, Quic, Replicas};
-use oleaph_shard::SpaceId;
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AppName, Deadline};
 
+use super::tenant_in;
 use crate::client::watch::question::{Of, Question, Told};
 
 /// The most calls told of at once.
@@ -54,8 +56,8 @@ impl Answering {
             Ok(question) => question,
             Err(error) => return Told::Failed(error.to_string()),
         };
-        let (space, of, query) = question.into_parts();
-        match self.lets(asker, (space, &of)).await {
+        let (place, of, query) = question.into_parts();
+        match self.lets(asker, (&place, &of)).await {
             Ok(Standing::Controller) => {}
             Ok(Standing::Stranger) => return Told::Barred,
             Err(why) => return Told::Failed(why),
@@ -64,7 +66,7 @@ impl Answering {
             return Told::Failed("the node stops".to_owned());
         };
         let query = query.at_most(MOST);
-        let found = tokio::task::spawn_blocking(move || find(&logs, (space, of), &query)).await;
+        let found = tokio::task::spawn_blocking(move || find(&logs, (place, of), &query)).await;
         match found {
             Ok(Ok(found)) => Told::Found(found),
             Ok(Err(error)) => Told::Failed(error.to_string()),
@@ -72,14 +74,25 @@ impl Answering {
         }
     }
 
-    /// What `asker` is to `space`, the logs `of` whose apps it asks for.
-    async fn lets(&self, asker: Asker, (space, of): (SpaceId, &Of)) -> Result<Standing, String> {
+    /// What `asker` is to `place`, the logs `of` whose apps it asks for.
+    async fn lets(&self, asker: Asker, (place, of): (&Place, &Of)) -> Result<Standing, String> {
         let (key, chain) = match asker {
             Asker::Node => return Ok(Standing::Controller),
             Asker::Client(key, chain) => (key, chain),
             _ => return Ok(Standing::Stranger),
         };
         let Of::App(name, _) = of else {
+            return Ok(Standing::Stranger);
+        };
+        let space = match place {
+            Place::Space(id) => u32::try_from(*id).map(SpaceId::new),
+            Place::Area { shard, .. } => {
+                let housed = (ShardId::new(*shard), tenant_in(place));
+                return Ok(self.housed(housed, chain.as_deref()).await);
+            }
+            _ => return Ok(Standing::Stranger),
+        };
+        let Ok(space) = space else {
             return Ok(Standing::Stranger);
         };
         match self.chartered(space, chain.as_deref()) {
@@ -100,12 +113,28 @@ impl Answering {
         let Some(sender) = chain.and_then(speaking) else {
             return Some(Standing::Stranger);
         };
-        let controls = held.any(|replica| replica.terms().controls(sender));
-        Some(if controls {
-            Standing::Controller
-        } else {
-            Standing::Stranger
-        })
+        let controls = held.find(|replica| replica.terms().controls(sender));
+        Some(Standing::of(controls))
+    }
+
+    /// What whoever `chain` speaks for is to the space `tenant` of `shard`, as the node's replica of the shard keeps it: one
+    /// that gave the space away knows whose it was until it erases it.
+    async fn housed(
+        &self,
+        (shard, tenant): (ShardId, Option<Tenant>),
+        chain: Option<&Chain>,
+    ) -> Standing {
+        let sender = chain.and_then(speaking);
+        let held = self.committees.all().remove(&shard);
+        let (Some(tenant), Some(sender), Some(replica)) = (tenant, sender, held) else {
+            return Standing::Stranger;
+        };
+        let read = replica.read(move |state| {
+            let residence = Residence::of(state.kv(), tenant).ok()??;
+            residence.whose()?.admits(sender).then_some(())
+        });
+        // A replica that stopped lets no one see.
+        Standing::of(read.await.ok().flatten())
     }
 
     /// What the holder of `key` is to the CFT space with this id and name, as
@@ -129,16 +158,11 @@ impl Answering {
     }
 }
 
-/// What `logs` has of what `query` asks for of the logs `of` apps of `space`.
-fn find(
-    logs: &Logs,
-    (space, of): (SpaceId, Of),
-    query: &Query,
-) -> io::Result<Vec<(AppName, Found)>> {
-    let space = u64::from(space.get());
+/// What `logs` has of what `query` asks for of the logs `of` apps of `place`.
+fn find(logs: &Logs, (place, of): (Place, Of), query: &Query) -> io::Result<Vec<(AppName, Found)>> {
     let logged = || -> io::Result<Vec<AppName>> {
         let owners = logs.owners()?.into_iter();
-        let here = owners.filter(|owner| owner.space() == space);
+        let here = owners.filter(|owner| *owner.place() == place);
         Ok(here.filter_map(|owner| owner.app().parse().ok()).collect())
     };
     let (apps, others) = match of {
@@ -152,7 +176,7 @@ fn find(
     let mut all: Vec<_> = others.into_iter().map(nothing).collect();
     for app in apps {
         // No app has a name that names no folder.
-        let Some(owner) = Owner::new(space, app.as_str()) else {
+        let Some(owner) = Owner::new(place.clone(), app.as_str()) else {
             continue;
         };
         let found = logs.find(&owner, query)?;
@@ -175,6 +199,13 @@ enum Standing {
     Controller,
     /// None of them.
     Stranger,
+}
+
+impl Standing {
+    /// That of one whom something here says to control the space, if `found`.
+    fn of<T>(found: Option<T>) -> Self {
+        found.map_or(Self::Stranger, |_| Self::Controller)
+    }
 }
 
 impl Logging for Answering {

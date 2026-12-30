@@ -22,7 +22,7 @@ pub(crate) use self::pieces::{FAN, Helping, Larder};
 pub(crate) use self::rules::apps::{Carried, Unbrought};
 pub use self::rules::apps::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
 pub use self::rules::apps::{Due, Finding, Handler, Letter, Posted, Report, Turn};
-pub(crate) use self::rules::apps::{Sitting, given, statement};
+pub(crate) use self::rules::apps::{Logged, Sitting, given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};

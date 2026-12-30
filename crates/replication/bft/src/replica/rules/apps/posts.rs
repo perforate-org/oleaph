@@ -1,7 +1,8 @@
 //! What the apps published and logged at a height: each member's node hands
 //! it to those who listen and keeps the logs, and the state keeps none of it.
 
-use oleaph_storage::{AppName, LogEntry, Published};
+use oleaph_shard::Shard;
+use oleaph_storage::{AppName, LogEntry, Prefix, Published};
 
 use crate::view::Height;
 
@@ -75,10 +76,27 @@ impl Posts {
     }
 }
 
+/// What a call of an app left to be logged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Logged {
+    /// The part of the shard whose app it is, if it is not the shard's own.
+    area: Option<Prefix>,
+    app: AppName,
+    entry: LogEntry,
+}
+
+impl Logged {
+    /// Has the node keep it as logged on `shard`.
+    pub(crate) fn keep(&self, shard: &Shard) {
+        let on = (shard.space(), shard.id().get());
+        oleaph_storage::log(on, (self.area.as_ref(), &self.app), self.entry.clone());
+    }
+}
+
 /// What the apps logged at the height a ledger applies, until its member
 /// takes it. It is no part of what the members agree on.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Logs(Vec<(AppName, LogEntry)>);
+pub(super) struct Logs(Vec<Logged>);
 
 impl PartialEq for Logs {
     fn eq(&self, _other: &Self) -> bool {
@@ -94,25 +112,30 @@ impl Logs {
         Self(Vec::new())
     }
 
-    /// Adds `entry`, which `app` logged.
-    pub(super) fn add(&mut self, app: &AppName, entry: &LogEntry) {
-        self.0.push((app.clone(), entry.clone()));
+    /// Adds `entry`, which `app` logged, one of `area` if that is a part of
+    /// the shard.
+    pub(super) fn add(&mut self, (area, app): (Option<&Prefix>, &AppName), entry: &LogEntry) {
+        self.0.push(Logged {
+            area: area.cloned(),
+            app: app.clone(),
+            entry: entry.clone(),
+        });
     }
 
     /// What was added, in order, which it forgets.
-    pub(super) fn take(&mut self) -> Vec<(AppName, LogEntry)> {
+    pub(super) fn take(&mut self) -> Vec<Logged> {
         std::mem::take(&mut self.0)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::Command;
+    use oleaph_storage::{Command, Prefix};
 
     use super::Logs;
     use crate::fixture::{tick, vouchers};
     use crate::replica::ledger::Ledger;
-    use crate::replica::rules::fixture::{called, installed, said, shop};
+    use crate::replica::rules::fixture::{called, install, installed, said, shop};
     use crate::view::Height;
 
     /// What was published at the last height of `ledger`: the text, and
@@ -147,9 +170,9 @@ mod tests {
     /// What was logged at the last height of `ledger`.
     fn logged(ledger: &mut Ledger) -> Vec<Vec<String>> {
         let logged = ledger.take_logged();
-        let told = logged.iter().map(|(app, entry)| {
-            assert_eq!(app, &shop());
-            said(entry)
+        let told = logged.iter().map(|logged| {
+            assert_eq!((&logged.area, &logged.app), (&None, &shop()));
+            said(&logged.entry)
         });
         told.collect()
     }
@@ -168,6 +191,29 @@ mod tests {
         assert_eq!(ledger.take_posted().len(), 3);
     }
 
+    /// Two spaces that share the shard may each have an app of the name.
+    #[test]
+    fn a_ledger_tells_of_which_part_of_the_shard_the_app_is_that_logged() {
+        let area = Prefix::new("a/");
+        let mut ledger = installed();
+        let of = |command: Command| command.under(&area).unwrap();
+        let _installed = ledger.apply(&tick(1, vec![of(install())]), &vouchers());
+        let calls = vec![of(called("post", "2")), called("post", "1")];
+        let _settled = ledger.apply(&tick(2, calls), &vouchers());
+        let logged = ledger.take_logged().into_iter();
+        let told: Vec<_> = logged
+            .map(|it| (it.area, it.app, said(&it.entry)))
+            .collect();
+        let line = |text: &str| vec![text.to_owned()];
+        assert_eq!(
+            told,
+            [
+                (Some(area), shop(), line("posting 2")),
+                (None, shop(), line("posting 1")),
+            ]
+        );
+    }
+
     #[test]
     fn a_ledger_forgets_what_the_height_before_logged() {
         let mut ledger = installed();
@@ -184,8 +230,8 @@ mod tests {
         assert_eq!(logs, Logs::new());
         let mut ledger = installed();
         let _settled = ledger.apply(&tick(1, vec![called("post", "1")]), &vouchers());
-        for (app, entry) in ledger.take_logged() {
-            logs.add(&app, &entry);
+        for logged in ledger.take_logged() {
+            logs.add((None, &logged.app), &logged.entry);
         }
         assert_eq!(logs, Logs::new());
         assert_eq!(logs.take().len(), 1);

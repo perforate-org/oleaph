@@ -12,9 +12,9 @@ use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, KvState, Lacked, LogEntry,
-    MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request, SpaceId,
-    Span, Tried, TxnId, Version, WriteBatch,
+    Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, KvState, Lacked, MessageId,
+    Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request, SpaceId, Span,
+    Tried, TxnId, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -41,7 +41,8 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    Apps, Brought, Handler, Incoming, Letter, Posted, Rollouts, Shown, Sitting, Turn, Unbrought,
+    Apps, Brought, Handler, Incoming, Letter, Logged, Posted, Rollouts, Shown, Sitting, Turn,
+    Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -658,7 +659,7 @@ impl Ledger {
 
     /// What the shard's apps logged at the height it applied last, in order,
     /// unless it was taken: the member's node keeps it.
-    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+    pub(crate) fn take_logged(&mut self) -> Vec<Logged> {
         self.apps.take_logged()
     }
 
@@ -1872,7 +1873,7 @@ impl Ledger {
                 .apply_tried((next, now), (command, tried), |change| match change {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                     Noted::Published(app, published) => apps.publish(*height, app, published),
-                    Noted::Logged(app, entry) => apps.log(app, entry),
+                    Noted::Logged(app, entry) => apps.log((area.as_ref(), app), entry),
                     Noted::Took(..) => spaces.note(change),
                     Noted::Key(..)
                     | Noted::Txn(_)
