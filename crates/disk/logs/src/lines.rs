@@ -114,6 +114,20 @@ pub(crate) fn text(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
     Ok(text.to_owned())
 }
 
+/// `text` as it is safe to show: with what is not to be seen in it, but the
+/// ends of its lines, replaced, so that it moves no cursor of the terminal it
+/// is shown on.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    let show = |character: char| match character {
+        '\n' => '\n',
+        '\t' => ' ',
+        hidden if hidden.is_control() => char::REPLACEMENT_CHARACTER,
+        seen => seen,
+    };
+    text.chars().map(show).collect()
+}
+
 /// `text`, cut at the end of a character when it is longer than `most` bytes.
 pub(crate) fn cut(text: &str, most: usize) -> String {
     if text.len() <= most {
@@ -245,7 +259,7 @@ impl Lines {
 
 #[cfg(test)]
 mod tests {
-    use super::{CUT, Level, Lines, MOST_BYTES, MOST_LINE, MOST_LINES, cut};
+    use super::{CUT, Level, Lines, MOST_BYTES, MOST_LINE, MOST_LINES, cut, plain};
 
     fn numbers(lines: &Lines) -> Vec<u32> {
         lines.iter().map(super::Line::number).collect()
@@ -263,6 +277,12 @@ mod tests {
     }
 
     #[test]
+    fn a_text_moves_no_cursor() {
+        assert_eq!(plain("a\tb\nあ"), "a b\nあ");
+        assert_eq!(plain("\x1b[2J\r\u{9b}x"), "\u{fffd}[2J\u{fffd}\u{fffd}x");
+    }
+
+    #[test]
     fn a_line_too_long_is_cut_where_a_character_ends() {
         assert_eq!(cut("abc", 3), "abc");
         assert_eq!(cut("abcd", 3), format!("abc{CUT}"));
@@ -274,6 +294,8 @@ mod tests {
         assert_eq!((line.number(), line.level()), (0, Level::Info));
     }
 
+    //= docs/apps.md#read-its-logs
+    //# A call keeps its first and last 128 lines
     #[test]
     fn the_beginning_and_the_end_are_kept_of_many_lines() {
         let mut lines = Lines::default();

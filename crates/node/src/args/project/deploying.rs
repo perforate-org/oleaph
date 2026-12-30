@@ -3,8 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use oleaph_data::Format;
 use oleaph_jobs::Right;
-use oleaph_rollout::Plan;
+use oleaph_publish::Spread;
 use oleaph_storage::{AppName, Config, Debut};
 
 use crate::args::project::job::{Doing, Job};
@@ -30,10 +31,8 @@ pub enum Way {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Going {
-    /// To everybody.
-    AtOnce,
-    /// To some people first, by these steps.
-    Gradually(Plan),
+    /// To everybody, as this says.
+    Live(Spread),
     /// To nobody: it is to be tried.
     Tried,
 }
@@ -47,6 +46,8 @@ enum Haste {
     Gradual,
     /// No.
     Now,
+    /// No, also when it cannot write this format, which the app wrote until now.
+    Leaving(Format),
 }
 
 /// How an app gets to its space, as far as a command line says.
@@ -112,6 +113,11 @@ impl Deploying {
                 "--preview" => debut = Some(Debut::Trial),
                 "--gradual" => haste = Haste::Gradual,
                 "--now" => haste = Haste::Now,
+                "--leaving" => {
+                    let format = args.next().ok_or(UsageError::Missing("--leaving"))?;
+                    let format = read("--leaving", &format, |format| format.parse().ok())?;
+                    haste = Haste::Leaving(format);
+                }
                 "--from" => {
                     let from = args.next().ok_or(UsageError::Missing("--from"))?;
                     folder = Some(PathBuf::from(from));
@@ -137,6 +143,7 @@ impl Deploying {
             Haste::Unsaid => None,
             Haste::Gradual => Some("--gradual"),
             Haste::Now => Some("--now"),
+            Haste::Leaving(_) => Some("--leaving"),
         };
         let other = pull.map(|_| "--pr").or_else(|| debut.map(|_| "--preview"));
         if let (Some(said), Some(other)) = (said, other) {
@@ -148,7 +155,7 @@ impl Deploying {
             (Some(number), None, None) => Right::PullRequest(number),
             (None, Some(_), _) => return Err(UsageError::Without("--close", "--pr")),
             (None, None, Some(Debut::Trial)) => Right::Candidate,
-            (None, None, Some(Debut::Live) | None) => Right::Live,
+            (None, None, Some(Debut::Live | Debut::Leaving(_)) | None) => Right::Live,
         };
         let machine = machine.machine()?;
         if machine.is_some() && doing.is_some() {
@@ -160,7 +167,7 @@ impl Deploying {
                 (Some(_), None, None) => {
                     let going = match debut {
                         Some(Debut::Trial) => Going::Tried,
-                        Some(Debut::Live) | None => Going::AtOnce,
+                        Some(Debut::Live | Debut::Leaving(_)) | None => Going::Live(Spread::AtOnce),
                     };
                     let joining = joins.joining()?;
                     if machine.is_some() {
@@ -204,10 +211,11 @@ impl Deploying {
         let from = self.folder.or_else(|| place.as_ref()?.folder());
         let setup = place.as_ref().map(Place::setup).unwrap_or_default();
         let plan = place.as_ref().and_then(Place::plan).cloned();
-        let plan = match self.haste {
-            Haste::Unsaid => plan,
-            Haste::Gradual => Some(plan.unwrap_or_default()),
-            Haste::Now => None,
+        let spread = match self.haste {
+            Haste::Unsaid => plan.map_or(Spread::AtOnce, Spread::Gradually),
+            Haste::Gradual => Spread::Gradually(plan.unwrap_or_default()),
+            Haste::Now => Spread::AtOnce,
+            Haste::Leaving(format) => Spread::Leaving(format),
         };
         let way = match (self.told, place) {
             (Told::Way(way), _) => way,
@@ -216,12 +224,10 @@ impl Deploying {
             }
             (Told::Job(..), None) => return Err(Unsettled::Nowhere(self.app)),
         };
-        let way = match (way, plan) {
-            (Way::Joining(joining, Going::AtOnce), Some(plan)) => {
-                Way::Joining(joining, Going::Gradually(plan))
-            }
-            (Way::Job(job), plan) => Way::Job(job.by(plan)),
-            (way @ Way::Joining(..), _) => way,
+        let way = match way {
+            Way::Joining(joining, Going::Live(_)) => Way::Joining(joining, Going::Live(spread)),
+            Way::Job(job) => Way::Job(job.spreading(spread)),
+            way @ Way::Joining(..) => way,
         };
         Ok(Deployment {
             way,

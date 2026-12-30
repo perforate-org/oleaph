@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use parking_lot::Mutex;
 
 use crate::block::Filling;
-use crate::files::Shelves;
+use crate::files::{Shelves, owners};
 use crate::gauge::Gauge;
 use crate::query::{self, Found, Query};
 use crate::{Entry, Limits, Moment, Owner};
@@ -116,12 +116,30 @@ impl Logs {
     ///
     /// When a file cannot be read.
     pub fn find(&self, owner: &Owner, query: &Query) -> io::Result<Found> {
+        self.flush();
+        query::find(&self.dir, owner, query)
+    }
+
+    /// Has what calls that ended handed over written.
+    fn flush(&self) {
         let (done, written) = sync_channel(1);
         if self.jobs.send(Job::Flush(done)).is_ok() {
             // It ended, if it does not answer: what is written is there.
             let _answered = written.recv();
         }
-        query::find(&self.dir, owner, query)
+    }
+
+    /// The apps that there is something of, in order, those too whose first
+    /// call just ended.
+    ///
+    /// # Errors
+    ///
+    /// When a directory cannot be read.
+    pub fn owners(&self) -> io::Result<Vec<Owner>> {
+        self.flush();
+        let mut owners = owners(&self.dir)?;
+        owners.sort();
+        Ok(owners)
     }
 
     /// Removes what there is of `owner`.
@@ -359,6 +377,7 @@ mod tests {
         shop.keep(line("one"));
         shop.keep(said(now().millis(), &[]));
         logs.of(owner("other")).keep(line("else"));
+        assert_eq!(logs.owners().unwrap(), [owner("other"), owner("shop")]);
         assert_eq!(found(&logs, "shop"), ["one"]);
         shop.keep(line("two"));
         assert_eq!(found(&logs, "shop"), ["one", "two"]);
@@ -369,6 +388,7 @@ mod tests {
         let next = open(dir.path());
         assert_eq!(found(&next, "shop"), ["one", "two", "three"]);
         assert_eq!(found(&next, "other"), ["else"]);
+        assert_eq!(next.owners().unwrap(), [owner("other"), owner("shop")]);
         assert_eq!(next.trouble(), None);
         let all = next.find(&owner("shop"), &Query::last(9)).unwrap();
         assert_eq!(all.entries().len(), 3, "the quiet call is not there");
@@ -434,6 +454,8 @@ mod tests {
         assert_eq!(found(&logs, "shop"), ["four"]);
     }
 
+    //= docs/apps.md#read-its-logs
+    //# `oleaph logs` says how many
     #[test]
     fn what_was_not_kept_is_counted() {
         let dir = tempfile::tempdir().unwrap();
@@ -464,6 +486,8 @@ mod tests {
         assert_eq!(logs.trouble(), None);
     }
 
+    //= docs/apps.md#read-its-logs
+    //# A node keeps the logs of an app for 7 days
     #[test]
     fn files_too_old_are_removed_as_it_opens() {
         let dir = tempfile::tempdir().unwrap();

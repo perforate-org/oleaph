@@ -36,6 +36,8 @@ it, so there is no password. Signing out has the browser forget the key.
 ## What it shows
 
 - **Overview**: whether a space runs, how busy this node is with it, and how programs connect to it.
+- **Logs**: what the [apps](apps.md#read-its-logs) of the space printed and how their calls ended, on
+  all nodes that answer, the last first. Press a call for all of its lines.
 - **Committee**: for a BFT space, its members, whether each responds, and how many votes each gave
   in this epoch. How many of them may fail stands above.
 - **Apps**: for a CFT space, its apps. Each has the version that is live, those kept to try or to go
@@ -90,8 +92,8 @@ directory, and removes it after a day. A minute in which the node did not run st
   the node's secret in it.
 - `console/operators` in that directory has a file for each browser that signed in, named after its
   key. Remove the file to shut the browser out at once.
-- An operator reads the state of the whole cluster, but no data that it
-  keeps, except the keys at which shards divide.
+- An operator reads the state of the whole cluster and the logs of its apps, but no data that it
+  keeps, except the keys at which shards divide and what an app prints.
 - An operator can link a repository to any app, and so decides whose code runs as that app.
 
 Each node has its own operators and asks nobody else about them. The page therefore opens on any

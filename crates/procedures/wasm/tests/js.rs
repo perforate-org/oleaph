@@ -478,6 +478,20 @@ fn a_journal_and_a_queue_go_on_from_call_to_call() {
     );
 }
 
+#[test]
+fn a_limit_turns_away_the_one_who_asks_too_often() {
+    let mut state = installed();
+    let mut post = |at, who| visit(&mut state, at, (Method::Post, who, ""));
+    let yes = |left| (200, format!(r#"{{"ok":true,"left":{left}}}"#));
+    let no = |after| (429, format!(r#"{{"ok":false,"retryAfter":{after}}}"#));
+    assert_eq!(post((2, 1_000), "/limited/ann"), yes(1));
+    assert_eq!(post((3, 1_400), "/limited/ann"), yes(0));
+    assert_eq!(post((4, 1_500), "/limited/ann"), no(500));
+    assert_eq!(post((5, 1_500), "/limited/bob"), yes(1), "nobody else is");
+    assert_eq!(post((6, 1_999), "/limited/ann"), no(1));
+    assert_eq!(post((7, 2_000), "/limited/ann"), yes(0), "in time");
+}
+
 //= docs/app-data.md#values-that-expire
 //# After that time the key holds nothing
 #[test]
@@ -1021,20 +1035,34 @@ fn a_js_app_changes_the_graph_by_its_names_without_a_query() {
     let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
     let seen = concat!(
         r#"{"labels":["Keeper"],"follows":["Moss"],"followers":["ann"],"#,
-        r#""edges":[["FOLLOWS",{"since":"2026n"}]],"degree":1,"back":["ann"],"#,
+        r#""edges":[["FOLLOWS",{"since":"2026n"}]],"degree":1,"#,
+        r#""path":["ann","Moss"],"none":true,"back":["ann"],"#,
         r#""has":[true,false],"asked":[{"k":"ann","m":"Moss"}],"#,
-        r#""removed":[1,true,false],"gone":[null,"ann"]}"#,
+        r#""merged":[true,"1n"],"removed":[1,true,false],"gone":[null,"ann"]}"#,
     );
     assert_eq!(tell(3, Access::Write, "graph"), told(seen));
     assert_eq!(
         tell(4, Access::Write, "failing"),
-        told(r#"["node-not-found","invalid-argument"]"#)
+        told(r#"["node-not-found","invalid-argument","constraint-violation"]"#)
     );
     let Interpreted::Failed(why) = tell(5, Access::Read, "graph") else {
         panic!("a query changes nothing")
     };
     let why = String::from_utf8(why).unwrap();
     assert!(why.contains("may not write"), "{why}");
+}
+
+#[test]
+fn a_js_app_finds_and_changes_a_part_of_the_graph_alone() {
+    let mut state = granted();
+    let call = Call::app(js(), "part".into(), Vec::new(), Vec::new());
+    let wanted = concat!(
+        r#"{"follows":["cid"],"blocks":false,"members":[{"members":"2n"}],"inner":true,"#,
+        r#""refused":["constraint-violation","constraint-violation","node-not-found"],"#,
+        r#""removed":[false,true],"left":1}"#,
+    );
+    let said = replied(&mut state, 3, Access::Write, call);
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
 }
 
 #[test]

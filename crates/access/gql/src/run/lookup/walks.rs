@@ -317,7 +317,7 @@ fn further(once: Once, walk: &Walk, edge: Edge) -> Option<Walk> {
 
 /// `row` once `hop` took `walk`, one of `many`, from it; `None` when that is
 /// not what the row wants.
-fn walked(hop: &Hop, many: &Walks, row: &Row, walk: &Walk) -> Option<Row> {
+pub(super) fn walked(hop: &Hop, many: &Walks, row: &Row, walk: &Walk) -> Option<Row> {
     let node = || Held::from(Element::Node(walk.end()));
     let edges = || {
         let mut edges = walk.edges().map(Element::Edge);

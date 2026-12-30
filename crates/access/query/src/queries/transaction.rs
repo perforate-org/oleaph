@@ -443,7 +443,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                 let space = self.basis.space();
                 let grants = self.granted().await?;
                 let latest = self.access.catalog(space).await?;
-                let hand = Hand::new(self.access.asker(), &grants, latest);
+                let hand = Hand::new(self.access.asking(), &grants, latest);
                 let graph = self.access.numbering(&self.basis);
                 let written = begun(hand.draft(&graph), timed).await?.into_written();
                 let edits = Edits {

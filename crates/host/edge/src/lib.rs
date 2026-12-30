@@ -4,9 +4,9 @@
 //! At the edge, they speak HTTP/2 or HTTP/1.1, as they agree on in the
 //! handshake. A request in HTTP/2 is given the shape one in HTTP/1.1 has
 //! before anything looks at it, so what a client signs, and what an app is
-//! told, is the same in both. Nothing stands in front that says whom a
-//! request comes from: what it says of that itself is dropped, and the server
-//! says it, by the headers proxies do.
+//! told, is the same in both. What a client says itself of whom a request
+//! comes from is dropped, and the server says it, by the headers proxies do.
+//! Only [`Proxies`] in front that the server knows are believed.
 //!
 //! Whoever connects there may be anyone, so a client has a while for the
 //! handshake, and one that asks for nothing for a minute or two is let go:
@@ -14,31 +14,32 @@
 
 mod arriving;
 mod asker;
+mod coming;
 
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use http_body_util::Full;
 use hyper::body::{Body, Bytes, Incoming};
-use hyper::header::{COOKIE, FORWARDED, HOST, HeaderMap, HeaderName, HeaderValue, LOCATION};
+use hyper::header::{HOST, HeaderMap, HeaderValue, LOCATION};
 use hyper::http::uri::Authority;
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, Uri};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use oleaph_doors::{Door, Guest, Load};
+use oleaph_doors::{Door, Guest, Load, Proxies};
 use oleaph_tls::{Spoken, Tls, TlsStream};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 pub use arriving::{Arriving, Unread};
 pub use asker::Asker;
+use coming::{Coming, Way};
 
 /// How long a client has to begin the handshake, and to end it. What it waits
 /// for a certificate in between is not its fault.
@@ -58,14 +59,6 @@ const MOST_AT_ONCE: u32 = 100;
 /// How much of the bodies of a connection's requests may be on the way, and
 /// of one's: more than comes in a round trip across an ocean.
 const WINDOW: u32 = 1 << 20;
-
-/// The headers by which a proxy says whom a request comes from, and how it
-/// came: what a client says there itself is not to be believed.
-const ADDRESS: HeaderName = HeaderName::from_static("x-forwarded-for");
-/// See [`ADDRESS`].
-const SCHEME: HeaderName = HeaderName::from_static("x-forwarded-proto");
-/// See [`ADDRESS`].
-const REAL: HeaderName = HeaderName::from_static("x-real-ip");
 
 /// The port browsers mean when an `https://` origin names none.
 const HTTPS: u16 = 443;
@@ -93,6 +86,7 @@ pub type Answered<B = Full<Bytes>> = Result<Response<B>, Infallible>;
 pub struct Entrance {
     door: Door,
     line: Line,
+    proxies: Proxies,
 }
 
 /// How they do.
@@ -107,12 +101,14 @@ enum Line {
 
 impl Entrance {
     /// By `listener`, in HTTP/1.1 as it is. What a request says of whom it
-    /// comes from is let be: a proxy may have said it.
+    /// comes from is let be, as a proxy may have said it, unless the proxies
+    /// in front of this process are known ([`Proxies::here`]).
     #[must_use]
     pub fn plain(listener: TcpListener) -> Self {
         Self {
             door: Door::new(listener),
             line: Line::Plain,
+            proxies: Proxies::here(),
         }
     }
 
@@ -122,6 +118,7 @@ impl Entrance {
         Self {
             door: Door::new(listener),
             line: Line::Edge(tls),
+            proxies: Proxies::here(),
         }
     }
 
@@ -139,9 +136,15 @@ impl Entrance {
     {
         loop {
             let guest = self.door.next().await;
-            let (answer, network) = (answer.clone(), guest.network());
-            let asker = Asker::from(network);
-            let answer = move |mut request: Request<Incoming>| {
+            let way = match &self.line {
+                Line::Plain => Way::Plain,
+                Line::Edge(_) => Way::Edge,
+            };
+            let coming = Coming::from(guest.origin(), way, self.proxies.clone());
+            let answer = answer.clone();
+            let answer = move |request: Request<Incoming>| {
+                let (mut request, network) = coming.settled(request);
+                let asker = Asker::from(network);
                 asker.asked();
                 let _none = request.extensions_mut().insert(asker);
                 answer(request.map(|body| Arriving::new(body, Load::from(network))))
@@ -189,9 +192,8 @@ async fn admit<F, B>(
     F: Future<Output = Answered<B>> + Send + 'static,
     B: Sent,
 {
-    let origin = guest.origin();
     if let Ok(stream) = agreed(guest, &tls).await {
-        meet(stream, move |request| answer(settled(request, origin))).await;
+        meet(stream, answer).await;
     }
 }
 
@@ -288,43 +290,6 @@ impl Open {
 impl Drop for Open {
     fn drop(&mut self) {
         let _open = self.0.open.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// The `request` of a client that comes from `origin`, as HTTP/1.1 has it: its host
-/// in the header, its target alone in the URI, and its cookies in one header
-/// (RFC 9113, 8.2.3 and 8.3.1). It says whom it comes from as a proxy would.
-fn settled<B>(mut request: Request<B>, origin: Option<IpAddr>) -> Request<B> {
-    let named = host(request.uri(), request.headers()).map(HeaderValue::from_str);
-    let named = named.and_then(Result::ok);
-    let target = target_of(request.uri()).parse::<Uri>();
-    if let (Some(authority), Ok(target)) = (named, target) {
-        // The URI's goes before a header that says otherwise.
-        let _header = request.headers_mut().insert(HOST, authority);
-        *request.uri_mut() = target;
-    }
-    let headers = request.headers_mut();
-    join_cookies(headers);
-    for claimed in [FORWARDED, REAL, ADDRESS] {
-        let _claimed = headers.remove(claimed);
-    }
-    let _claimed = headers.insert(SCHEME, HeaderValue::from_static("https"));
-    let origin = origin.and_then(|origin| HeaderValue::from_str(&origin.to_string()).ok());
-    if let Some(origin) = origin {
-        let _none = headers.insert(ADDRESS, origin);
-    }
-    request
-}
-
-/// Puts the cookies of `headers` in one, if they came in several.
-fn join_cookies(headers: &mut HeaderMap) {
-    let crumbs = headers.get_all(COOKIE).iter().map(HeaderValue::as_bytes);
-    let crumbs: Vec<_> = crumbs.collect();
-    if crumbs.is_empty() {
-        return;
-    }
-    if let Ok(joined) = HeaderValue::from_bytes(&crumbs.join(b"; ".as_slice())) {
-        let _crumbs = headers.insert(COOKIE, joined);
     }
 }
 

@@ -20,10 +20,11 @@
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_logs::RequestId;
 
 use super::{Handing, put_each, read_each};
 use crate::across::Deadline;
-use crate::command::install::AppName;
+use crate::command::app::AppName;
 use crate::error::{Error, Result};
 use crate::outcome::Interpreted;
 use crate::version::Version;
@@ -136,6 +137,14 @@ impl MessageId {
     #[must_use]
     pub const fn bytes(&self) -> &[u8; 20] {
         &self.0
+    }
+}
+
+/// The number of the request that delivers the message, which is the same
+/// wherever it is made of the id.
+impl From<MessageId> for RequestId {
+    fn from(id: MessageId) -> Self {
+        Self::hashed(id.0.first_chunk().copied().unwrap_or_default())
     }
 }
 

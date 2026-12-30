@@ -7,8 +7,7 @@ use std::{fmt, io};
 use hyper::Uri;
 use oleaph_jobs::{PublisherId, Right};
 use oleaph_meta::SpaceName;
-use oleaph_publish::{Courier, Line, Wanted};
-use oleaph_rollout::Plan;
+use oleaph_publish::{Courier, Line, Spread, Wanted};
 use oleaph_storage::{AppName, Edition};
 
 /// Where a node answers that a token may be sent to: a server on the same
@@ -53,7 +52,7 @@ pub struct Job {
     publisher: PublisherId,
     doing: Doing,
     right: Right,
-    plan: Option<Plan>,
+    spread: Spread,
 }
 
 /// What a job does.
@@ -82,16 +81,18 @@ impl Job {
             publisher,
             doing,
             right,
-            plan: None,
+            spread: Spread::AtOnce,
         }
     }
 
-    /// The same, that has a version which goes live do so by `plan`, if there
-    /// is one.
+    /// The same, that has a version which goes live do so as `spread` says.
     #[must_use]
-    pub(super) fn by(self, plan: Option<Plan>) -> Self {
-        let plan = plan.filter(|_| self.right == Right::Live);
-        Self { plan, ..self }
+    pub fn spreading(self, spread: Spread) -> Self {
+        if self.right == Right::Live {
+            Self { spread, ..self }
+        } else {
+            self
+        }
     }
 
     /// What carries the version to the node that it asks, and the space that
@@ -120,16 +121,22 @@ impl Job {
     /// How it wants its version put.
     #[must_use]
     pub fn wanted(&self) -> Wanted {
-        self.plan
-            .clone()
-            .map_or_else(|| self.right.into(), Wanted::by)
+        if self.spread == Spread::AtOnce {
+            self.right.into()
+        } else {
+            // Only one that goes live has another one.
+            Wanted::live(self.spread.clone())
+        }
     }
 
     /// What is said once the space runs the version `edition` of `app`, if
     /// some people get it first.
     #[must_use]
     pub fn began(&self, edition: Edition, app: &AppName) -> Option<String> {
-        let (space, plan) = (&self.space, self.plan.as_ref()?);
+        let Spread::Gradually(plan) = &self.spread else {
+            return None;
+        };
+        let space = &self.space;
         Some(format!(
             "ok: {space}'s shards run version {edition} of {app} by {plan}"
         ))
