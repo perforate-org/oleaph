@@ -553,7 +553,9 @@ below are covered so far.
 | Anyone may call the apps of a space over HTTP, at a node that has the directory's charter, and need not sign. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs) |
 | An app reads and writes the keys of its own space only. | Test: [`an_app_of_an_area_reaches_no_key_outside_its_own`](../crates/storage/src/command/kept/running/tests/area.rs) |
 | A signed call that may write runs once, however often the request is sent. | Test: [`a_signed_request_is_to_the_space_by_its_name`](../crates/replication/bft/src/replica/rules/shared/housed.rs) |
-| When a space moves to another shard, its apps move with it. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs) |
+| When a space moves to another shard, its apps move with it, and so do their timers. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs); Test: [`a_space_takes_its_timers_along`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| A timer counts as stored until it fires, and firing it costs what a call does. | Test: [`a_timer_of_a_space_fires_once_at_the_first_height_after_its_moment`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| One that comes due while the space has no units left, holds as much as it may, or has not been paid for waits until it may run. | Test: [`a_timer_waits_for_the_share_of_its_space`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
 | Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
 | `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
 | No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |
