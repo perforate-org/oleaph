@@ -31,14 +31,14 @@ use std::time::Duration;
 use oleaph_bft::dag::{Applying, Host, Member, Message, Parting, Round, Standing};
 use oleaph_bft::{Pace, Parted, Posted};
 use oleaph_client::{Admitted, Call, Reply};
-use oleaph_consensus::{Error, NodeId, Peer, Replicated as _};
+use oleaph_consensus::{Error, NodeId, Peer};
 use oleaph_crypto::{Chain, SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::{ShardId, SpaceId};
 use parking_lot::{Mutex, RwLock};
-use tokio::runtime::Handle;
+use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::mpsc;
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, block_in_place};
 
 use self::inlet::Inlet;
 use self::share::Room;
@@ -298,6 +298,18 @@ impl Host for Wire {
             .map_err(|stopped| Error::Failed(stopped.into()))
     }
 
+    /// Has the runtime's other work go on, on another thread if this is one
+    /// of those that carry it.
+    fn stall(wait: &mut dyn FnMut()) {
+        let carries = Handle::try_current()
+            .is_ok_and(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread);
+        if carries {
+            block_in_place(wait);
+        } else {
+            wait();
+        }
+    }
+
     fn wake(&self, round: Round, after: Duration) {
         let replica = Weak::clone(&self.replica);
         let timer = self.runtime.spawn(async move {
@@ -458,7 +470,7 @@ impl Replicas {
             .replicas
             .read()
             .get(&shard)
-            .filter(|served| served.replica.members().peer(sender).is_some())
+            .filter(|served| served.replica.knows(sender))
             .map(|served| Arc::clone(&served.inlet))
         else {
             return;
@@ -511,21 +523,12 @@ pub enum Taken {
 }
 
 impl Members for Replicas {
-    /// The transport key of every member of every committee each replica
-    /// knows.
-    fn keys(&self) -> BTreeMap<NodeId, VerifyingKey> {
-        self.replicas
-            .read()
-            .values()
-            .flat_map(|served| {
-                served
-                    .replica
-                    .members()
-                    .peers()
-                    .map(|(node, peer)| (node, peer.key().clone()))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+    /// Whoever has it in a committee that a replica knows.
+    fn holder(&self, key: &VerifyingKey) -> Option<NodeId> {
+        let replicas = self.replicas.read();
+        let holder = replicas.values().find_map(|it| it.replica.holder(key));
+        drop(replicas);
+        holder
     }
 }
 
@@ -535,7 +538,29 @@ mod tests {
     use oleaph_bft::dag::Message;
     use oleaph_shard::ShardId;
 
-    use super::{NodeId, Outlet, QUEUE, Replicas, Share, frame, mpsc, unframe};
+    use super::{Host as _, NodeId, Outlet, QUEUE, Replicas, Share, Wire, frame, mpsc, unframe};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_long_wait_for_the_member_leaves_the_node_s_other_work_going() {
+        let (tell, told) = std::sync::mpsc::channel();
+        let next = async move { tell.send(()).unwrap() };
+        let waits = tokio::spawn(async move {
+            // It waits for what the only thread that carries tasks does next.
+            drop(tokio::spawn(next));
+            let wait = std::time::Duration::from_secs(10);
+            let mut heard = None;
+            Wire::stall(&mut || heard = told.recv_timeout(wait).ok());
+            heard
+        });
+        assert_eq!(waits.await.unwrap(), Some(()));
+    }
+
+    #[tokio::test]
+    async fn a_runtime_of_one_thread_waits_for_the_member_itself() {
+        let mut waited = false;
+        Wire::stall(&mut || waited = true);
+        assert!(waited);
+    }
 
     #[tokio::test]
     async fn a_member_that_fills_its_share_leaves_the_others_theirs() {

@@ -6,9 +6,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::merkle::{Plot, Reach};
+use oleaph_crypto::merkle::{Digest, Plot, Reach};
 
 use crate::bounds::Bounds;
+use crate::dates::Dated;
 use crate::field::{Field, FieldId, Leaf};
 use crate::{FieldError, Page};
 
@@ -191,6 +192,24 @@ impl Strip {
     /// it holds.
     pub(crate) fn leaves(&self, plot: usize) -> Result<Vec<Leaf>, FieldError> {
         self.field.leaves(self.shown().start.saturating_add(plot))
+    }
+
+    /// The leaves of its plot `plot`, counted from 0, each a key with the
+    /// digest of what it holds.
+    pub(crate) fn digests(&self, plot: usize) -> Result<Vec<(Vec<u8>, Digest)>, FieldError> {
+        self.field.digests(self.shown().start.saturating_add(plot))
+    }
+
+    /// The keys of its leaves that have a date, in order, each with it.
+    pub(crate) fn dated(&self) -> Result<Vec<Dated>, FieldError> {
+        let shown = self.shown();
+        let mut dated = self.field.dated()?;
+        dated.retain(|(key, _)| {
+            self.field
+                .plot(key)
+                .is_some_and(|plot| shown.contains(&plot))
+        });
+        Ok(dated)
     }
 
     /// The last of its plots that does not start after `key`, counted from

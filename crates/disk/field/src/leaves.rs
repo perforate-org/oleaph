@@ -7,28 +7,37 @@ use std::vec;
 use oleaph_codec::{Cursor, Order};
 
 use crate::FieldError;
-use crate::field::Leaf;
 use crate::strip::Strip;
 
+/// How the leaves of a plot of a field are read, counted from 0.
+pub(crate) type Reading<T> = fn(&Strip, usize) -> Result<Vec<(Vec<u8>, T)>, FieldError>;
+
 /// The leaves of some fields that lie side by side, in the order of their
-/// keys or back, each a key with what it holds: it reads one plot at a time.
+/// keys or back, each a key with what it holds, or with the digest of that:
+/// it reads one plot at a time.
 #[derive(Debug)]
-pub struct Leaves {
+pub struct Leaves<T = Vec<u8>> {
     fields: Arc<[Arc<Strip>]>,
     order: Order,
     /// The walk's place among the fields.
     place: Cursor,
     /// The field it is in, and its place among that one's plots.
     within: Option<(usize, Cursor)>,
+    /// How it reads a plot of a field.
+    reading: Reading<T>,
     /// The first key to give.
     first: Bound<Vec<u8>>,
     /// Those left of the plot read last.
-    read: vec::IntoIter<Leaf>,
+    read: vec::IntoIter<(Vec<u8>, T)>,
 }
 
-impl Leaves {
-    /// Those of `fields` from `first` on, in `order`.
-    pub(crate) fn new(fields: Arc<[Arc<Strip>]>, order: Order, first: Bound<&[u8]>) -> Self {
+impl<T> Leaves<T> {
+    /// Those of `fields` from `first` on, in `order`, as `reading` reads them.
+    pub(crate) fn new(
+        fields: Arc<[Arc<Strip>]>,
+        (order, first): (Order, Bound<&[u8]>),
+        reading: Reading<T>,
+    ) -> Self {
         let from = match first {
             Bound::Unbounded => None,
             Bound::Included(from) | Bound::Excluded(from) => Some(from),
@@ -54,6 +63,7 @@ impl Leaves {
             order,
             place,
             within,
+            reading,
             first: first.map(<[u8]>::to_vec),
             read: Vec::new().into_iter(),
         }
@@ -82,13 +92,13 @@ pub(crate) fn which(fields: &[Arc<Strip>], key: &[u8]) -> Option<usize> {
         .checked_sub(1)
 }
 
-impl Iterator for Leaves {
-    type Item = Result<Leaf, FieldError>;
+impl<T> Iterator for Leaves<T> {
+    type Item = Result<(Vec<u8>, T), FieldError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let (order, first) = (self.order, self.first.as_ref().map(Vec::as_slice));
-            let reached = |(key, _): &Leaf| !order.is_ahead(key, first);
+            let reached = |(key, _): &(Vec<u8>, T)| !order.is_ahead(key, first);
             let leaf = match order {
                 Order::Ascending => self.read.find(reached),
                 Order::Descending => self.read.rfind(reached),
@@ -96,8 +106,9 @@ impl Iterator for Leaves {
             if let Some(leaf) = leaf {
                 return Some(Ok(leaf));
             }
+            let reading = self.reading;
             let (field, plot) = self.plot()?;
-            match field.leaves(plot) {
+            match reading(field, plot) {
                 Ok(leaves) => self.read = leaves.into_iter(),
                 Err(error) => return Some(Err(error)),
             }

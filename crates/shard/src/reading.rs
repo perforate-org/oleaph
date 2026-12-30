@@ -8,7 +8,7 @@ use oleaph_storage::{Deadline, Footprint, Keys, KvStateOn, Medium, Unsettled, Ve
 
 use crate::shard::Shard;
 use crate::sketch::{Look, Sketch};
-use crate::weight::Weight;
+use crate::weight::{self, Weight};
 
 /// What a read reads of a shard's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +158,17 @@ impl<'s, M> Reading<'s, M> {
         M: Medium,
     {
         Weight::of(self.kv, self.graph).middle()
+    }
+
+    /// The bytes its graph takes.
+    pub(crate) fn graph_footprint(self) -> Footprint {
+        weight::graph_footprint(self.graph)
+    }
+
+    /// The key to split the shard at so that its graph is cut in two halves,
+    /// as [`weight::graph_middle`] says.
+    pub(crate) fn graph_middle(self) -> Option<Vec<u8>> {
+        weight::graph_middle(self.graph)
     }
 
     /// Runs `read` in the graph as of `moment`, as

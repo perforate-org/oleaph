@@ -6,6 +6,8 @@
 //! as work that others gave a pool, such as the compiling of an app, would
 //! hold a shard up. So would signatures, of which a message may bring many:
 //! those have threads of their own.
+//!
+//! [`Patience`] is for the other threads, which may have to wait for such work.
 
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -14,8 +16,10 @@ use std::thread;
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
+pub use self::patience::Patience;
 pub use self::turns::Turns;
 
+mod patience;
 mod turns;
 
 /// How many threads one piece of work is split among at most, however many
@@ -72,6 +76,18 @@ pub fn split<T: Send, R: Send, E: Send>(
     share(&HANDS, (tasks, hands), run)
 }
 
+/// Runs `one` and `other` at once, where there are threads for it, and gives
+/// what each came to.
+pub fn both<A: Send, B: Send>(
+    one: impl FnOnce() -> A + Send,
+    other: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    match HANDS.as_ref() {
+        Some(pool) => pool.join(one, other),
+        None => (one(), other()),
+    }
+}
+
 /// Checks each of `signatures`, or whatever else a message brings that is to
 /// be checked before a shard has it, as [`split`] runs tasks, but in threads
 /// that no shard waits for as it applies a height.
@@ -126,7 +142,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
-    use super::{check, cores, most, split};
+    use super::{both, check, cores, most, split};
 
     fn hands(hands: usize) -> NonZeroUsize {
         NonZeroUsize::new(hands).unwrap()
@@ -165,6 +181,16 @@ mod tests {
             comes(&own).then_some(()).ok_or(())
         });
         assert_eq!(met, Ok(vec![(), ()]));
+    }
+
+    #[test]
+    fn both_of_two_tasks_give_what_they_come_to() {
+        // Each splits what it has among the same threads.
+        let sum = |many: u32| {
+            let same = split((0..many).collect(), hands(3), Ok::<u32, ()>);
+            same.map(|all| all.into_iter().sum::<u32>())
+        };
+        assert_eq!(both(|| sum(10), || sum(5)), (Ok(45), Ok(10)));
     }
 
     /// Whether what `own` tells of comes before long.

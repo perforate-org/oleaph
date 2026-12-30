@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Trust;
-use oleaph_crypto::merkle::Twig;
+use oleaph_hands::Patience;
 use oleaph_shard::Shard;
 use oleaph_storage::Deadline;
 use oleaph_wal::Options;
@@ -52,21 +52,21 @@ use super::{
     Journal, Lane, Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step,
     Subdag, Wait, Waits, Weight, Words, asks,
 };
-use crate::checkpoint::{ChunkHash, Height, Milestone, Part, Succession};
+use crate::checkpoint::{ChunkHash, Height, Milestone, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Addressee, Order};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Course as Checkpoints, Depot, Helping, Ledger, Logged, Posted, Settled, moment, start,
+    Course as Checkpoints, Depot, Ledger, Logged, Posted, Settled, moment, start,
 };
 use crate::vertex::Section;
 use crate::view::{Epoch, Time};
 
 pub use self::apart::Applying;
 use self::apart::{Applier, Audience, Nobody, Until};
-use self::archive::{Archive, Offered, Word};
-pub use self::attesting::Attesting;
+pub use self::archive::Attesting;
+use self::archive::{Archive, Lending, Word};
 pub use self::consents::Consent;
 use self::consents::Consents;
 use self::eras::{Ahead, Eras, Tracks};
@@ -81,7 +81,6 @@ use self::staying::Staying;
 
 mod apart;
 mod archive;
-mod attesting;
 mod consents;
 mod eras;
 mod holding;
@@ -330,8 +329,8 @@ pub struct Member {
     /// The last height it handed over whose state is kept, until it handed
     /// over what shows that to others.
     unshown: Option<Height>,
-    /// The state of the ledger it settled on.
-    offered: Option<Offered>,
+    /// The states of the ledger it hands over: the one it settled on first.
+    lending: Lending,
     /// What it checks its callers' chains of delegations with.
     trust: Trust,
     vouchers: Vouchers,
@@ -464,7 +463,7 @@ impl Member {
         let (course, reached) = (ledger.course(), Reached::by(&ledger));
         let (trust, keeping) = (ledger.trusted().clone(), ledger.keeping());
         let archive = Archive::new(depot, shown);
-        let offered = archive.offered().cloned();
+        let lending = Lending::new(archive.offered().cloned());
         let runner = Runner::new(ledger, archive, consents, config.clone());
         let holding = Holding::new(runner);
         let at_once = (Applying::AtOnce, config.node());
@@ -478,7 +477,7 @@ impl Member {
             handed: (reached.applied().height(), reached.time()),
             reached,
             unshown: None,
-            offered,
+            lending,
             trust,
             applier,
             holding,
@@ -493,7 +492,7 @@ impl Member {
             asked: Asked::default(),
             overdue: Overdue::default(),
             due: due.into_iter().collect(),
-            transfer: Transfer::default(),
+            transfer: Transfer::new(dir.join(STATES)),
             now: Time::ZERO,
             retired,
             handover,
@@ -538,6 +537,13 @@ impl Member {
         Self { applier, ..self }
     }
 
+    /// The same member, before it is [`Member::applying`]: whoever reads what
+    /// it holds waits with `patience`.
+    fn read_with(self, patience: Patience) -> Self {
+        let holding = self.holding.with(patience);
+        Self { holding, ..self }
+    }
+
     /// What its trail holds past `after` ([`Replica::trailed`]).
     pub(super) fn trailed(&mut self, after: Height, shown: Height, bytes: u64) -> Option<Trailed> {
         Some(self.trail.as_mut()?.past(after, shown, bytes))
@@ -551,7 +557,7 @@ impl Member {
     /// The state the member settled on last: when the shard kept it, and what
     /// it is made of, if it holds a trail that goes on from there.
     pub(super) fn picture(&self) -> Option<Picture> {
-        let whole = self.offered.as_ref()?.whole();
+        let whole = self.lending.whole()?;
         let time = self.trail.as_ref()?.kept(whole.height())?;
         Some(Picture::new((whole.height(), time), whole.clone().parts()?))
     }
@@ -809,8 +815,7 @@ impl Member {
                 Message::State(_)
                     | Message::Manifest(..)
                     | Message::Chunk(..)
-                    | Message::Twigs(..)
-                    | Message::Leaves(..)
+                    | Message::Portions(..)
                     | Message::Succeeded(_)
                     | Message::Asks(..)
                     | Message::Stays(_)
@@ -867,7 +872,7 @@ impl Member {
                 done.sends.extend(answer.map(|answer| (from, answer)));
             }
             Told::Heard(from, Message::Part(height, part)) => {
-                let answer = self.part(height, part);
+                let answer = self.lending.part(height, part, now);
                 done.sends.extend(answer.map(|answer| (from, answer)));
             }
             Told::Heard(
@@ -875,8 +880,7 @@ impl Member {
                 heard @ (Message::State(_)
                 | Message::Manifest(..)
                 | Message::Chunk(..)
-                | Message::Twigs(..)
-                | Message::Leaves(..)),
+                | Message::Portions(..)),
             ) => {
                 self.hand_over(heard, now, &mut done)?;
             }
@@ -922,6 +926,9 @@ impl Member {
     /// Learns `heard`, of a state that another holds, at `now`: asks for what
     /// it lacks of that, or moves on to it.
     fn hand_over(&mut self, heard: Message, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
+        if self.needs_none() {
+            return Ok(());
+        }
         // The state it takes goes on from the last height it
         // committed.
         let learned = self.gather(Until::All, done)?.events();
@@ -930,10 +937,7 @@ impl Member {
         let transfer = &mut self.transfer;
         let asks = self.holding.look(|runner| {
             let ledger = runner.ledger();
-            let own = (
-                |hash: &ChunkHash| runner.archive().held(hash),
-                |twig: &Twig| ledger.holds(twig),
-            );
+            let own = (|hash: &ChunkHash| runner.archive().held(hash), ledger);
             // Once its epoch ended, the committee of the next names
             // the state to take, and holds it.
             transfer.hear(heard, (ledger.height(), &*naming), own)
@@ -944,13 +948,14 @@ impl Member {
 
     /// What a retired member does about `told`: it shows who decides now, and
     /// hands over the state it left them with, for none of them may have it.
-    fn outlives(&self, told: Told, done: &mut Done) -> io::Result<()> {
+    fn outlives(&mut self, told: Told, done: &mut Done) -> io::Result<()> {
         let shown = match told {
             Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)?),
             Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)?),
             Told::Heard(from, Message::Awaits) => (from, self.shown().into_iter().collect()),
             Told::Heard(from, Message::Part(height, part)) => {
-                (from, self.part(height, part).into_iter().collect())
+                let part = self.lending.part(height, part, self.now);
+                (from, part.into_iter().collect())
             }
             Told::Start
             | Told::Applied
@@ -965,31 +970,9 @@ impl Member {
         Ok(())
     }
 
-    /// `part` of the state kept at `height`, if it settled on that.
-    fn part(&self, height: Height, part: Part) -> Option<Message> {
-        let whole = self.offered.as_ref()?.whole();
-        match part {
-            Part::Chunk(index) => {
-                let chunk = whole.chunk(height, index);
-                chunk.map(|bytes| Message::Chunk(height, index, bytes))
-            }
-            Part::Manifest => {
-                let manifest = whole.manifest(height);
-                manifest.map(|manifest| Message::Manifest(height, manifest))
-            }
-            Part::Keys(way) => {
-                let helping = whole.help(height, &way);
-                helping.map(|helping| match helping {
-                    Helping::Twigs(twigs) => Message::Twigs(height, way, twigs),
-                    Helping::Leaves(leaves) => Message::Leaves(height, way, leaves),
-                })
-            }
-        }
-    }
-
     /// What shows the state the member settled on, if it did.
     fn shown(&self) -> Option<Message> {
-        self.offered.as_ref().map(|offered| offered.shown().clone())
+        self.lending.shown_after(None)
     }
 
     /// Asks the others of its committee whether they went on, and answers
@@ -1121,9 +1104,11 @@ impl Member {
         let Some(closing) = &mut self.closing else {
             if let Some(next) = self.ahead.learn(&self.config, succession) {
                 let next = Namer::after(succession, next, self.core.node());
-                let own = self.handed.0;
-                done.sends
-                    .extend(self.transfer.follow(next, succession, own));
+                let ledger = self.holding.ledger();
+                let own = (self.handed.0, &*ledger);
+                let sends = self.transfer.follow(next, succession, own);
+                drop(ledger);
+                done.sends.extend(sends);
             }
             return Ok(());
         };
@@ -1221,11 +1206,7 @@ impl Member {
         let since = self.eras.since(epoch, ERAS_AT_ONCE)?;
         let began = self.handover.as_ref().filter(|_| !since.is_empty());
         let began = began.map(|began| began.succession().state());
-        let later = |offered: &&Offered| {
-            began.is_some_and(|began| began.height() < offered.whole().height())
-        };
-        let state = self.offered.iter().filter(later);
-        let state = state.map(|offered| offered.shown().clone());
+        let state = began.and_then(|began| self.lending.shown_after(Some(began.height())));
         let eras = since.into_iter();
         let eras = eras.map(|era| Message::Succeeded(Box::new(era)));
         Ok(eras.chain(state).collect())
@@ -1251,6 +1232,23 @@ impl Member {
         self.shown()
     }
 
+    /// Whether it needs no state of the others for now: the blocks they send
+    /// bring it on. A state would only bring it to where they do soon, and to
+    /// look what it has of it holds up what it does with them.
+    fn needs_none(&self) -> bool {
+        !self.awaits() && self.ahead.last().is_none() && self.waits.is_brought_on(&self.core)
+    }
+
+    /// What to ask for again of the state it takes, if it takes one.
+    fn take_on(&mut self) -> Vec<(NodeId, Message)> {
+        self.transfer.reached(self.handed.0);
+        if self.needs_none() {
+            return Vec::new();
+        }
+        let ledger = self.holding.ledger();
+        self.transfer.beat(&*ledger)
+    }
+
     /// Moves on to the state it takes from the others, once it has
     /// every part of it, and starts again there at `now`.
     ///
@@ -1259,7 +1257,7 @@ impl Member {
     /// When the state or the journal cannot be written.
     fn take(&mut self, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
         let ledger = self.holding.ledger();
-        let taken = self.transfer.taken(|twig| ledger.holds(twig));
+        let taken = self.transfer.taken(&*ledger);
         drop(ledger);
         let Some(taken) = taken else {
             return Ok(());
@@ -1284,7 +1282,7 @@ impl Member {
         self.journal.rebase(&self.core, &base)?;
         self.settle(taken.shown().clone())?;
         self.pinned = Applied::NONE;
-        self.waits = Waits::default();
+        self.waits = Waits::leapt();
         self.due.clear();
         self.due
             .push_back(Event::Applied(Attested::new(self.applied(), Applied::NONE)));
@@ -1293,7 +1291,7 @@ impl Member {
             trail.leap(state.height(), self.reached.time());
         }
         done.leapt = Some(state.height());
-        done.sends.extend(self.says());
+        done.sends.extend(self.resumes());
         Ok(())
     }
 
@@ -1303,9 +1301,10 @@ impl Member {
     /// settles on the state once it wrote down that it starts again there.
     fn leap(&mut self, taken: &Taken) -> io::Result<bool> {
         let (leap, reached) = self.holding.leap(taken)?;
-        self.offered = self.holding.offered();
+        self.lending.settle(self.holding.offered(), self.now);
         if let Leap::Stayed(saved) = leap {
-            self.due.extend(saved.map(Event::Saved));
+            let passed = self.lending.passes(saved);
+            self.due.extend(passed.map(Event::Saved));
             return Ok(false);
         }
         self.course = self.holding.ledger().course();
@@ -1320,7 +1319,7 @@ impl Member {
     /// nothing it handed over is yet to be applied.
     fn settle(&mut self, shown: Message) -> io::Result<()> {
         self.holding.settle(shown)?;
-        self.offered = self.holding.offered();
+        self.lending.settle(self.holding.offered(), self.now);
         Ok(())
     }
 
@@ -1379,6 +1378,8 @@ impl Member {
             return Ok(done);
         }
         self.tick(now);
+        self.lending.look(now);
+        self.due.extend(self.lending.passes(None).map(Event::Saved));
         let stood = self.beaten.replace(now);
         if stood.is_some_and(|last| last.after(self.beat.saturating_mul(STILL)).lt(&now)) {
             // The next beat asks, however late it is.
@@ -1388,7 +1389,7 @@ impl Member {
         self.staying.beat();
         self.inquire(&mut done)?;
         if self.awaits() {
-            let parts = self.transfer.beat(self.handed.0);
+            let parts = self.take_on();
             done.sends.extend(parts);
             done.sends.extend(self.says());
             return Ok(done);
@@ -1420,7 +1421,7 @@ impl Member {
         }
         // Its own blocks may have brought it as far as the state it
         // takes; else it asks again for the parts that did not come.
-        let parts = self.transfer.beat(self.handed.0);
+        let parts = self.take_on();
         done.sends.extend(parts);
         self.send_ahead(step.laden(), &mut done);
         let applied = self.absorb(&step, &mut done)?;
@@ -1474,14 +1475,28 @@ impl Member {
         says
     }
 
+    /// What it tells the others as it starts again at a state of its epoch
+    /// that it took: it asks for the blocks after that.
+    fn resumes(&self) -> Vec<(NodeId, Message)> {
+        let more = self.takes_blocks().then(|| Message::more(&self.core));
+        let mut says = self.to_others(more);
+        says.extend(self.sits());
+        says
+    }
+
     /// How far it holds blocks, if it is to be sent those it lacks.
     fn holds(&self) -> Option<Message> {
+        self.takes_blocks().then(|| Message::holds(&self.core))
+    }
+
+    /// Whether it is to be sent the blocks it lacks.
+    fn takes_blocks(&self) -> bool {
         // One that closed its epoch lacks no block of it, and one that
         // awaits its state, or the word that its committee decides still,
         // takes none.
         let checked = self.staying.is_checked(self.now);
         let blocks = self.closing.is_none() && !self.awaits() && checked;
-        (blocks && !self.waits.takes_in(&self.core)).then(|| Message::holds(&self.core))
+        blocks && !self.waits.takes_in(&self.core)
     }
 
     /// Asks how the last epoch it knows of ended, and for the state it
@@ -1688,7 +1703,9 @@ impl Member {
             }
             done.settled.push(settling);
             self.reached = reached;
-            self.offered = offered.or_else(|| self.offered.take());
+            if offered.is_some() {
+                self.lending.settle(offered, self.now);
+            }
             let (named, saved, urges, renews) = match went {
                 Went::On {
                     named,
@@ -1710,7 +1727,7 @@ impl Member {
                 };
                 events.push(Event::Applied(Attested::new(latest, self.pinned)));
             }
-            events.extend(saved.map(Event::Saved));
+            events.extend(self.lending.passes(saved).map(Event::Saved));
             let mut given = Vec::from_iter(urges);
             for tenure in renews {
                 let next = self.keyring.renewal(&self.config, tenure)?;
@@ -1797,7 +1814,7 @@ impl Member {
         self.stash.only(&self.others);
         self.reach = Reach::default();
         self.waits = Waits::default();
-        self.transfer = Transfer::default();
+        self.transfer = self.transfer.afresh();
         self.pinned = Applied::NONE;
         self.turn = 0;
         self.asked = Asked::default();

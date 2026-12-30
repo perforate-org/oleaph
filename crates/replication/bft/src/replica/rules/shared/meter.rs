@@ -72,8 +72,7 @@ impl Quota {
     /// A hundred units each, and a thousand past those for all of them
     /// together: about what a committee of four decides in a second of
     /// commands that as many clients sign, each its own. And 32 MiB each, of
-    /// 128 MiB for all: what a shard holds before it splits
-    /// ([`Ceiling::BFT`]), which this one does not.
+    /// 128 MiB for all: this shard does not split.
     pub const DEFAULT: Self = Self::new(100, 1000);
 
     /// `each` units for each space, its share, and `past` those for all
@@ -84,7 +83,7 @@ impl Quota {
             each,
             past,
             most: 32 << 20,
-            all: Ceiling::BFT.bytes().get(),
+            all: 128 << 20,
             prices: None,
         }
     }
