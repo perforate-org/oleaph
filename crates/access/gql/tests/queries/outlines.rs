@@ -185,7 +185,7 @@ fn a_program_says_only_what_a_query_could() {
         fault(&held, &Outline::of(&told))
     };
     assert_eq!(strange(&|_changes| {}), None);
-    let new = GlobalVertexId::new(Vgp::new(u16::MAX), NodeId::new(0));
+    let new = GlobalVertexId::new(Vgp::NOWHERE, NodeId::new(0));
     let to_new = |to: &mut Changes| {
         let ends = to.linked[0].ends;
         to.linked[0].ends = Ends::new(ends.from(), ends.label(), new);

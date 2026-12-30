@@ -12,30 +12,26 @@ use crate::node::NodeId;
 use crate::record::{PropertyId, Record};
 use crate::value::Value;
 
-/// The first byte of a key that lies in a slot
-/// (`oleaph_storage::group::MARK`).
-const MARK: u8 = 0xFF;
+/// What the keys beside a partition begin with, before its number
+/// (`oleaph_storage::group::beside`).
+const MARK: [u8; 2] = [0xFF, 0xFE];
 
-/// After the slot, a key that is the slot's own and no name's
-/// (`oleaph_storage::group::reserved`).
-const OWN: [u8; 2] = [0, 0];
-
-/// After [`OWN`], the records of the slot's nodes.
+/// After the partition, the records of its nodes.
 const RECORDS: u8 = b'R';
 
-/// After [`OWN`], what a named one keeps about the slot's nodes.
+/// After the partition, what a named one keeps about its nodes.
 const NAMED: u8 = b'N';
 
-/// After [`OWN`], the records of the edges that leave the slot's nodes.
+/// After the partition, the records of the edges that leave its nodes.
 const EDGES: u8 = b'E';
 
-/// After [`OWN`], the mark of the slot's nodes for indexes.
+/// After the partition, the mark of its nodes for indexes.
 const INDEXES: u8 = b'I';
 
-/// After [`OWN`], what indexes have of the edges of the slot's nodes.
+/// After the partition, what indexes have of the edges of its nodes.
 const INDEXED: u8 = b'X';
 
-/// After [`OWN`], which of the slot's nodes indexes have the words of.
+/// After the partition, which of its nodes indexes have the words of.
 const WORDED: u8 = b'W';
 
 /// The key of what `partition` keeps for those who change its nodes, which
@@ -43,10 +39,10 @@ const WORDED: u8 = b'W';
 /// records are.
 ///
 /// ```text
-/// 0xFF | partition u16 | 0x00 0x00 | 'I'
+/// 0xFF 0xFE | partition u32 | 'I'
 /// ```
 #[must_use]
-pub fn index_mark_key(partition: u16) -> Vec<u8> {
+pub fn index_mark_key(partition: u32) -> Vec<u8> {
     let mut key = own(partition);
     key.push(INDEXES);
     key
@@ -56,7 +52,7 @@ pub fn index_mark_key(partition: u16) -> Vec<u8> {
 /// from the others that do: beside the node, as the node's own record is.
 ///
 /// ```text
-/// 0xFF | partition u16 | 0x00 0x00 | 'E' | node u32 | number u64
+/// 0xFF 0xFE | partition u32 | 'E' | node u32 | number u64
 /// ```
 #[must_use]
 pub fn edge_record_key(from: NodeId, number: u64) -> Vec<u8> {
@@ -71,7 +67,7 @@ pub fn edge_record_key(from: NodeId, number: u64) -> Vec<u8> {
 /// `node`: beside the node, so that one shard holds them all.
 ///
 /// ```text
-/// 0xFF | partition u16 | 0x00 0x00 | 'X' | index u32 | node u32
+/// 0xFF 0xFE | partition u32 | 'X' | index u32 | node u32
 /// ```
 #[must_use]
 pub fn edge_index_prefix(node: NodeId, index: u32) -> Vec<u8> {
@@ -83,13 +79,13 @@ pub fn edge_index_prefix(node: NodeId, index: u32) -> Vec<u8> {
 /// What those begin with that `index` has of the edges of every node of
 /// `partition`.
 #[must_use]
-pub fn edge_index_partition(partition: u16, index: u32) -> Vec<u8> {
+pub fn edge_index_partition(partition: u32, index: u32) -> Vec<u8> {
     of_index(partition, INDEXED, index)
 }
 
 /// What the keys begin with that `index` has beside the nodes of `partition`,
 /// among those of `kind`.
-fn of_index(partition: u16, kind: u8, index: u32) -> Vec<u8> {
+fn of_index(partition: u32, kind: u8, index: u32) -> Vec<u8> {
     let mut key = own(partition);
     key.push(kind);
     index.put(&mut key);
@@ -107,7 +103,7 @@ const ROOM: usize = 24;
 /// theirs.
 ///
 /// ```text
-/// 0xFF | partition u16 | 0x00 0x00 | 'W' | index u32 | node u32
+/// 0xFF 0xFE | partition u32 | 'W' | index u32 | node u32
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "a key says nothing else")]
@@ -122,7 +118,7 @@ impl Worded {
     /// What the keys of those of `index` begin with that are of the nodes of
     /// `partition`.
     #[must_use]
-    pub fn of_partition(partition: u16, index: u32) -> Vec<u8> {
+    pub fn of_partition(partition: u32, index: u32) -> Vec<u8> {
         of_index(partition, WORDED, index)
     }
 
@@ -137,11 +133,9 @@ impl Worded {
     /// The one whose entry has `key`; `None` when it is of none.
     #[must_use]
     pub fn told_by(key: &[u8]) -> Option<Self> {
-        let [MARK, high, low, rest @ ..] = key else {
-            return None;
-        };
-        let partition = u16::from_be_bytes([*high, *low]);
-        let rest = rest.strip_prefix(&OWN)?.strip_prefix(&[WORDED])?;
+        let (partition, rest) = key.strip_prefix(&MARK)?.split_first_chunk()?;
+        let partition = u32::from_be_bytes(*partition);
+        let rest = rest.strip_prefix(&[WORDED])?;
         let (index, node) = rest.split_first_chunk::<4>()?;
         let node = NodeId::new(partition, u32::from_be_bytes(node.try_into().ok()?));
         let index = u32::from_be_bytes(*index);
@@ -215,26 +209,31 @@ impl WordedAs {
     }
 }
 
-/// What the keys that are the own ones of the slot `partition` begin with.
-fn own(partition: u16) -> Vec<u8> {
+/// What the keys beside `partition` begin with.
+fn own(partition: u32) -> Vec<u8> {
     let mut key = Vec::with_capacity(ROOM);
-    key.push(MARK);
+    key.extend_from_slice(&MARK);
     partition.put(&mut key);
-    key.extend_from_slice(&OWN);
     key
+}
+
+/// The partition that `key` lies beside, if it lies beside one.
+#[must_use]
+pub fn partition_beside(key: &[u8]) -> Option<u32> {
+    let past = key.strip_prefix(&MARK)?;
+    u32::read(&mut KeyReader::new(past)).ok()
 }
 
 /// What is kept about each node of a graph, next to the node: a map of
 /// nodes to `V` that a [`Map`](crate::Map) of [`NodeId`]s is not, for a
 /// shard that holds a node holds what is kept beside it too.
 ///
-/// A graph's partition and the slot of the same number are split from no
-/// shard and move together, so each node's entry is a key of its
-/// partition's slot:
+/// No shard splits a partition of the graph from the keys beside it, and they
+/// move together, so each node's entry is one of those keys:
 ///
 /// ```text
-/// 0xFF | partition u16 | 0x00 0x00 | 'R'                 | number u32
-/// 0xFF | partition u16 | 0x00 0x00 | 'N' | name, escaped | number u32
+/// 0xFF 0xFE | partition u32 | 'R'                 | number u32
+/// 0xFF 0xFE | partition u32 | 'N' | name, escaped | number u32
 /// ```
 ///
 /// with both integers big-endian: a partition's entries lie in the order
@@ -249,11 +248,11 @@ fn own(partition: u16) -> Vec<u8> {
 /// let notes: Beside<String> = Beside::named("notes");
 /// let node = NodeId::new(7, 42);
 /// let key = notes.key(node);
-/// assert_eq!(key, *b"\xFF\x00\x07\x00\x00Nnotes\x00\x01\x00\x00\x00\x2A");
+/// assert_eq!(key, *b"\xFF\xFE\x00\x00\x00\x07Nnotes\x00\x01\x00\x00\x00\x2A");
 /// assert_eq!(notes.read_key(&key), Ok(node));
 /// ```
 pub struct Beside<V> {
-    /// What the key goes on with between [`OWN`] and the number.
+    /// What the key goes on with between the partition and the number.
     kept: Cow<'static, [u8]>,
     types: PhantomData<fn() -> V>,
 }
@@ -314,8 +313,8 @@ impl<V: Value> Beside<V> {
     /// [`Malformed::Truncated`] or [`Malformed::Trailing`] when no node's
     /// number, or more than one, follows.
     pub fn read_key(&self, bytes: &[u8]) -> Result<NodeId, Malformed> {
-        let slot = bytes.strip_prefix(&[MARK]).ok_or(Malformed::Outside)?;
-        let partition = u16::read(&mut KeyReader::new(slot))?;
+        let past = bytes.strip_prefix(&MARK).ok_or(Malformed::Outside)?;
+        let partition = u32::read(&mut KeyReader::new(past))?;
         let number = bytes
             .strip_prefix(self.prefix(partition).as_slice())
             .ok_or(Malformed::Outside)?;
@@ -331,12 +330,12 @@ impl<V: Value> Beside<V> {
     /// The keys of the nodes of `partition`, in the order of their
     /// numbers.
     #[must_use]
-    pub fn of_partition(&self, partition: u16) -> Range {
+    pub fn of_partition(&self, partition: u32) -> Range {
         Range::under(self.prefix(partition))
     }
 
     /// What the keys of the nodes of `partition` begin with.
-    fn prefix(&self, partition: u16) -> Vec<u8> {
+    fn prefix(&self, partition: u32) -> Vec<u8> {
         let mut key = own(partition);
         key.extend_from_slice(&self.kept);
         key
@@ -349,14 +348,21 @@ mod tests {
 
     use super::{
         Beside, Worded, WordedAs, edge_index_partition, edge_index_prefix, edge_record_key,
-        index_mark_key,
+        index_mark_key, partition_beside,
     };
     use crate::error::Malformed;
     use crate::node::NodeId;
     use crate::record::{PropertyId, Record};
 
+    #[test]
+    fn a_key_beside_a_partition_tells_which() {
+        let key = index_mark_key(300);
+        assert_eq!(partition_beside(&key), Some(300));
+        assert_eq!(partition_beside(key.get(1..).unwrap_or_default()), None);
+    }
+
     fn node() -> impl Strategy<Value = NodeId> {
-        (any::<u16>(), any::<u32>()).prop_map(|(partition, index)| NodeId::new(partition, index))
+        (any::<u32>(), any::<u32>()).prop_map(|(partition, index)| NodeId::new(partition, index))
     }
 
     proptest! {
@@ -380,10 +386,10 @@ mod tests {
     }
 
     #[test]
-    fn a_record_lies_under_ten_bytes() {
+    fn a_record_lies_under_eleven_bytes() {
         let records = Beside::<Record>::records();
         let key = records.key(NodeId::new(0x0102, 3));
-        assert_eq!(key, *b"\xFF\x01\x02\x00\x00R\x00\x00\x00\x03");
+        assert_eq!(key, *b"\xFF\xFE\x00\x00\x01\x02R\x00\x00\x00\x03");
         assert_eq!(records.read_key(&key), Ok(NodeId::new(0x0102, 3)));
         let last = records.key(NodeId::new(0x0102, u32::MAX));
         assert!(records.of_partition(0x0102).contains(&last), "the last");
@@ -399,7 +405,7 @@ mod tests {
         let key = edge_record_key(node, 0x0405);
         assert_eq!(
             key,
-            *b"\xFF\x01\x02\x00\x00E\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x04\x05"
+            *b"\xFF\xFE\x00\x00\x01\x02E\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x04\x05"
         );
         let records = Beside::<Record>::records();
         assert_eq!(records.read_key(&key), Err(Malformed::Outside), "no node's");
@@ -411,7 +417,7 @@ mod tests {
         let of_node = edge_index_prefix(node, 0x0405);
         assert_eq!(
             of_node,
-            *b"\xFF\x01\x02\x00\x00X\x00\x00\x04\x05\x00\x00\x00\x03"
+            *b"\xFF\xFE\x00\x00\x01\x02X\x00\x00\x04\x05\x00\x00\x00\x03"
         );
         assert!(of_node.starts_with(&edge_index_partition(0x0102, 0x0405)));
         assert!(!of_node.starts_with(&edge_index_partition(0x0102, 0x0406)));
@@ -426,7 +432,7 @@ mod tests {
         let key = worded.key();
         assert_eq!(
             key,
-            *b"\xFF\x01\x02\x00\x00W\x00\x00\x04\x05\x00\x00\x00\x03"
+            *b"\xFF\xFE\x00\x00\x01\x02W\x00\x00\x04\x05\x00\x00\x00\x03"
         );
         assert!(key.starts_with(&Worded::of_partition(0x0102, 0x0405)));
         assert_eq!(Worded::told_by(&key), Some(worded));
@@ -475,7 +481,7 @@ mod tests {
     #[test]
     fn what_a_partition_says_of_its_indexes_lies_in_it() {
         let key = index_mark_key(0x0102);
-        assert_eq!(key, *b"\xFF\x01\x02\x00\x00I");
+        assert_eq!(key, *b"\xFF\xFE\x00\x00\x01\x02I");
     }
 
     #[test]
@@ -483,20 +489,28 @@ mod tests {
         let records = Beside::<Record>::records();
         let read = |bytes: &[u8]| records.read_key(bytes);
         assert_eq!(read(b""), Err(Malformed::Outside), "nothing");
-        assert_eq!(read(b"plain"), Err(Malformed::Outside), "no slot");
-        assert_eq!(read(b"\xFF\x01"), Err(Malformed::Truncated), "half a slot");
         assert_eq!(
-            read(b"\xFF\x01\x02\x00\x00N"),
+            read(b"plain"),
+            Err(Malformed::Outside),
+            "beside no partition"
+        );
+        assert_eq!(
+            read(b"\xFF\xFE\x01"),
+            Err(Malformed::Truncated),
+            "half a partition"
+        );
+        assert_eq!(
+            read(b"\xFF\xFE\x00\x00\x01\x02N"),
             Err(Malformed::Outside),
             "something else beside"
         );
         assert_eq!(
-            read(b"\xFF\x01\x02\x00\x00R\x00"),
+            read(b"\xFF\xFE\x00\x00\x01\x02R\x00"),
             Err(Malformed::Truncated),
             "half a number"
         );
         assert_eq!(
-            read(b"\xFF\x01\x02\x00\x00R\x00\x00\x00\x03\x00"),
+            read(b"\xFF\xFE\x00\x00\x01\x02R\x00\x00\x00\x03\x00"),
             Err(Malformed::Trailing),
             "more than a number"
         );

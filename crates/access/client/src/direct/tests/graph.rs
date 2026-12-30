@@ -3,7 +3,7 @@
 use super::*;
 
 /// A vertex added to partition `vgp`.
-fn add_node(vgp: u16) -> oleaph_graph::Change {
+fn add_node(vgp: u32) -> oleaph_graph::Change {
     oleaph_graph::Change::AddNode {
         vgp: oleaph_graph::Vgp::new(vgp),
         labels: Vec::new(),
@@ -48,22 +48,25 @@ fn a_change_to_the_graph_is_one_command_on_its_partitions_shard() {
 }
 
 #[test]
-fn a_change_to_a_partition_beyond_the_slots_is_refused_unsent() {
+fn a_change_to_a_partition_beyond_the_last_is_refused_unsent() {
     let shards = Scripted::default();
-    let refused = change_graph(&shards, add_node(u16::MAX));
-    assert!(matches!(refused, Err(Error::Failed(_))), "no slot");
+    let refused = change_graph(&shards, add_node(oleaph_graph::Vgp::NOWHERE.get()));
+    assert!(
+        matches!(refused, Err(Error::Failed(_))),
+        "no such partition"
+    );
     assert!(shards.calls.lock().is_empty(), "nothing sent");
 }
 
-/// An edge from partition 1 to 9, and the start of slot 8, from which on
-/// a second shard holds the slots.
-fn edge_across() -> (oleaph_graph::Ends, [u8; 3]) {
+/// An edge from partition 1 to 9, and the start of partition 8, from which on
+/// a second shard holds them.
+fn edge_across() -> (oleaph_graph::Ends, [u8; 6]) {
     let vertex = |vgp| {
         let node = lara_graph::NodeId::from(0_u32);
         oleaph_graph::GlobalVertexId::new(oleaph_graph::Vgp::new(vgp), node)
     };
     let ends = oleaph_graph::Ends::new(vertex(1), lara_graph::EdgeLabel::new(0), vertex(9));
-    let middle = oleaph_storage::group::Slot::new(8).unwrap().start();
+    let middle = oleaph_storage::group::beside(oleaph_graph::Vgp::new(8));
     (ends, middle)
 }
 
@@ -494,7 +497,7 @@ fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
     );
     let beyond = oleaph_graph::Neighbors::new(
         oleaph_graph::GlobalVertexId::new(
-            oleaph_graph::Vgp::new(u16::MAX),
+            oleaph_graph::Vgp::NOWHERE,
             lara_graph::NodeId::from(1_u32),
         ),
         lara_graph::EdgeLabel::new(0),
@@ -505,7 +508,10 @@ fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
         .read_graph(SpaceId::DEFAULT, beyond)
         .now_or_never()
         .expect("ready");
-    assert!(matches!(refused, Err(Error::Failed(_))), "no slot");
+    assert!(
+        matches!(refused, Err(Error::Failed(_))),
+        "no such partition"
+    );
     assert!(unsent.calls.lock().is_empty(), "nothing sent");
     let failed = Scripted::new([Reply::Failed("down".to_owned())]);
     let answered = Direct::new(&failed)
@@ -526,7 +532,7 @@ fn a_vertexs_neighbors_are_read_from_its_partitions_shard() {
 }
 
 /// Vertex `node` of partition `vgp`.
-fn vertex(vgp: u16, node: u32) -> oleaph_graph::GlobalVertexId {
+fn vertex(vgp: u32, node: u32) -> oleaph_graph::GlobalVertexId {
     oleaph_graph::GlobalVertexId::new(oleaph_graph::Vgp::new(vgp), lara_graph::NodeId::new(node))
 }
 
@@ -575,8 +581,8 @@ fn a_traversal_reads_every_hop_as_of_one_moment() {
     assert_eq!(now, Deadline::from_millis(100), "the coordinators' clock");
     let [a, b, c, d] = [vertex(1, 1), vertex(1, 2), vertex(9000, 1), vertex(9000, 2)];
     let shards = Scripted {
-        // Where the slot of partition 8192 starts.
-        second: Some(&[0xFF, 0x20, 0x00]),
+        // Where partition 8192 starts.
+        second: Some(&[0xFF, 0xFE, 0, 0, 0x20, 0x00]),
         ..Scripted::new([came(1, vec![b, c]), came(1, vec![d]), came(1, vec![a, d])])
     };
     assert_eq!(two_hops(&shards, &[a]), Ok(Ok(vec![a, d])), "each once");
@@ -594,7 +600,7 @@ fn a_snapshot_asks_again_only_for_what_it_did_not_read() {
         closed: Deadline::from_millis(99),
     };
     let shards = Scripted {
-        second: Some(&[0xFF, 0x20, 0x00]),
+        second: Some(&[0xFF, 0xFE, 0, 0, 0x20, 0x00]),
         ..Scripted::new([
             came(1, Vec::new()),
             Reply::Unsettled(open),
@@ -660,7 +666,7 @@ fn a_snapshot_resolves_the_expired_transaction_in_its_way() {
 type Added = Result<Result<oleaph_graph::GlobalVertexId, oleaph_graph::Refusal>, Error>;
 
 /// Adds a vertex near vertices in `partitions`.
-fn add_vertex(shards: &Scripted, partitions: &[u16]) -> Added {
+fn add_vertex(shards: &Scripted, partitions: &[u32]) -> Added {
     let neighbors: Vec<_> = partitions
         .iter()
         .copied()
@@ -690,24 +696,24 @@ fn placed(shards: &Scripted) -> oleaph_graph::Place {
 
 #[test]
 fn a_vertex_goes_to_the_shard_with_the_most_neighbors() {
-    use oleaph_graph::{Applied, Place, Vgp};
-    let near = |partitions: &[u16], otherwise| {
+    use oleaph_graph::{Applied, Opening, Place, Vgp};
+    let near = |partitions: &[u32], otherwise| {
         Place::near(
             partitions.iter().copied().map(Vgp::new),
             Vgp::new(otherwise),
         )
     };
     let added = || graphed(oleaph_graph::Answer::Applied(Applied::Added(vertex(3, 0))));
-    // Slots from 8 on are on the second shard.
+    // Partitions from 8 on are on the second shard.
     let (_, middle) = edge_across();
     let shards = Scripted {
         second: Some(Vec::leak(middle.to_vec())),
         ..Scripted::new([added(), added(), added(), added(), added()])
     };
     // What the shards draw is the same each time.
-    let drawn = oleaph_storage::group::Slot::of(&1_u128.to_le_bytes()).get();
+    let drawn = Vgp::drawn(1).get();
     assert_eq!(add_vertex(&shards, &[]), Ok(Ok(vertex(3, 0))), "answered");
-    let anywhere = Place::anywhere(Vgp::new(drawn), |vgp| vgp.get() >= 8);
+    let anywhere = Place::anywhere(Vgp::new(drawn), Opening::One, |vgp| vgp.get() >= 8);
     assert_ne!(
         anywhere,
         Place::from(Vgp::new(drawn)),
@@ -717,7 +723,7 @@ fn a_vertex_goes_to_the_shard_with_the_most_neighbors() {
     assert!(add_vertex(&shards, &[9, 1, 2, 9, 70, 1, 1]).is_ok());
     assert_eq!(
         placed(&shards),
-        near(&[1, 1, 1, 2], 1),
+        near(&[1, 1, 1, 2], 1 ^ (drawn & 0x3f)),
         "the first of as many"
     );
     assert!(add_vertex(&shards, &[9, 1, 2, 9, 70]).is_ok());
@@ -739,8 +745,8 @@ fn a_vertex_the_graph_refuses_is_told_and_another_answer_is_no_vertex() {
     let odd = add_vertex(&Scripted::new([graphed(linked)]), &[1]);
     assert!(matches!(odd, Err(Error::Failed(_))), "{odd:?}");
     let shards = Scripted::default();
-    let beyond = add_vertex(&shards, &[u16::MAX]);
-    assert!(matches!(beyond, Err(Error::Failed(_))), "no slot");
+    let beyond = add_vertex(&shards, &[oleaph_graph::Vgp::NOWHERE.get()]);
+    assert!(matches!(beyond, Err(Error::Failed(_))), "no such partition");
     assert!(shards.calls.lock().is_empty(), "nothing sent");
 }
 
@@ -773,7 +779,7 @@ fn a_vertex_whose_edges_changed_is_read_again() {
 
 /// The start of partition 5, where the second shard of [`Scripted`]
 /// begins.
-const HALF: &[u8] = &[0xFF, 0, 5];
+const HALF: &[u8] = &[0xFF, 0xFE, 0, 0, 0, 5];
 
 /// How many vertices fill a page.
 const FULL: usize = 1 << 14;
@@ -781,7 +787,7 @@ const FULL: usize = 1 << 14;
 /// The page of vertices that carry `label` in the partitions of `vgps`,
 /// after `rest` if any came before, asked for at the clock's 100.
 fn listing(
-    vgps: std::ops::RangeInclusive<u16>,
+    vgps: std::ops::RangeInclusive<u32>,
     last: Option<oleaph_graph::GlobalVertexId>,
 ) -> Call {
     let [first, through] = [*vgps.start(), *vgps.end()].map(oleaph_graph::Vgp::new);
@@ -820,7 +826,7 @@ fn a_snapshot_lists_the_vertices_of_every_shard_page_by_page() {
         *shards.calls.lock(),
         [
             listing(0..=4, None),
-            listing(5..=16_383, None),
+            listing(5..=oleaph_graph::Vgp::LAST.get(), None),
             listing(0..=4, Some(last))
         ],
         "what was left of the first shard's"
@@ -843,7 +849,11 @@ fn a_snapshot_asks_again_for_the_vertices_of_partitions_that_moved() {
     let listed = snapshot.vertices(label).now_or_never().expect("ready");
     assert_eq!(listed.ok(), Some(vec![vertex(1, 1)]));
     let again = shards.calls.lock().last().cloned();
-    assert_eq!(again, Some(listing(5..=16_383, None)), "that alone");
+    assert_eq!(
+        again,
+        Some(listing(5..=oleaph_graph::Vgp::LAST.get(), None)),
+        "that alone"
+    );
     assert_eq!(shards.pauses.lock().len(), 1, "after a pause");
     let wrong = Scripted::new([Reply::AsOf(vec![crate::Sight::Value(None)])]);
     let unfit = crate::Snapshot::now(&wrong, SpaceId::DEFAULT);
@@ -855,7 +865,7 @@ fn a_snapshot_asks_again_for_the_vertices_of_partitions_that_moved() {
 fn a_snapshot_adds_up_what_every_shard_counts() {
     let count = |count| Reply::AsOf(vec![crate::Sight::Count(count)]);
     let label = Some(lara_graph::NodeLabel::new(3));
-    let counting = |vgps: std::ops::RangeInclusive<u16>| {
+    let counting = |vgps: std::ops::RangeInclusive<u32>| {
         let [first, last] = [*vgps.start(), *vgps.end()].map(oleaph_graph::Vgp::new);
         let roster = oleaph_graph::Roster::new(label, first..=last, oleaph_graph::Roster::MOST);
         let looks = vec![crate::Look::Count(roster)];
@@ -875,7 +885,7 @@ fn a_snapshot_adds_up_what_every_shard_counts() {
     let snapshot = crate::Snapshot::now(&shards, SpaceId::DEFAULT);
     let counted = snapshot.count(label).now_or_never().expect("ready");
     assert_eq!(counted.ok(), Some(70_005));
-    let [low, high] = [counting(0..=4), counting(5..=16_383)];
+    let [low, high] = [counting(0..=4), counting(5..=oleaph_graph::Vgp::LAST.get())];
     assert_eq!(*shards.calls.lock(), [low, high.clone(), high]);
     assert_eq!(shards.pauses.lock().len(), 1, "after a pause");
     let moment = crate::Moment::now(&shards, SpaceId::DEFAULT);

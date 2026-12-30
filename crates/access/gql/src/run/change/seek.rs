@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use lara_graph::NodeLabel;
 use oleaph_codec::Order;
 use oleaph_data::Record;
-use oleaph_graph::{GlobalVertexId, Vgp};
+use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::by::By;
 use crate::catalog::index::readable::Readable;
+use crate::catalog::mark::Mark;
 use crate::catalog::table::Rows;
 use crate::catalog::table::rules::{Breach, Why};
 use crate::row::element::Owner;
@@ -120,7 +121,7 @@ impl<'s> Sought<'s> {
             Most::All => u32::MAX,
         };
         Some(Page {
-            partition: Vgp::new(Vgp::COUNT.saturating_sub(1)),
+            partition: Mark::READ,
             stretch: index.shelf(None).alike(&values)?.all()?,
             order: Order::Ascending,
             most,

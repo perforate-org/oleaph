@@ -1,4 +1,5 @@
-//! The apps of a daemon's space, as services of its program.
+//! The apps of a daemon's space, and of others that let it in, as services of
+//! its program.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +9,8 @@ use hyper::body::Bytes;
 use lenticel_core::{FailureKind, RecordedOutcome, RecordedResponse};
 use lenticel_http::{RequestNumber, Service, Serving};
 use oleaph_client::{Direct, Error, Shards};
-use oleaph_http::Inside;
+use oleaph_crypto::{Chain, SigningKey};
+use oleaph_http::{Inside, Signer};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Access, AppName, Call, DaemonCall, DaemonName, DaemonTurn, Interpreted};
 use tokio::runtime::Handle;
@@ -34,6 +36,35 @@ const PAUSE: Duration = Duration::from_millis(200);
 #[derive(Debug)]
 pub struct OleaphApp<S>(Arc<Called<S>>, Handle);
 
+/// A Byzantine fault tolerant space that lets a daemon call its apps, though
+/// the daemon is of another.
+///
+/// Its members know the daemon by its key alone.
+#[derive(Debug)]
+pub struct Abroad<S> {
+    reached: Reached<S>,
+    name: Box<str>,
+    key: SigningKey,
+}
+
+impl<S: Shards + Send + Sync + 'static> Abroad<S> {
+    /// The space called `name` that `shards` reaches through tasks of
+    /// `runtime`, whose writes they sign with `key`, the daemon's.
+    #[must_use]
+    pub fn new(
+        shards: Arc<S>,
+        (space, name): (SpaceId, &str),
+        key: SigningKey,
+        runtime: Handle,
+    ) -> Self {
+        Self {
+            reached: Reached::new(shards, space, runtime),
+            name: name.into(),
+            key,
+        }
+    }
+}
+
 /// What the tasks that make the calls share.
 #[derive(Debug)]
 struct Called<S> {
@@ -47,13 +78,27 @@ struct Called<S> {
 impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
     /// `app` of the space that `reached` reaches, as `daemon`, made at its
     /// birth, calls it.
-    pub(crate) fn new(
+    pub(crate) fn new(reached: Reached<S>, app: AppName, daemon: (DaemonName, Birth)) -> Self {
+        Self::called(reached, app, daemon, |app| app)
+    }
+
+    /// `app` of `abroad`, as `daemon`, made at its birth, calls it.
+    pub(crate) fn abroad(abroad: &Abroad<S>, app: AppName, daemon: (DaemonName, Birth)) -> Self {
+        let Abroad { reached, name, key } = abroad;
+        Self::called(reached.clone(), app, daemon, |app| {
+            let chain = Chain::direct(key.verifying_key());
+            app.signing(name, Signer::new(chain, key.clone()))
+        })
+    }
+
+    fn called(
         reached: Reached<S>,
         app: AppName,
         (daemon, birth): (DaemonName, Birth),
+        asked: impl FnOnce(Inside<S>) -> Inside<S>,
     ) -> Self {
         let (shards, space, runtime) = reached.into_parts();
-        let app = Inside::new(Arc::clone(&shards), space, app);
+        let app = asked(Inside::new(Arc::clone(&shards), space, app));
         let called = Called {
             shards,
             space,

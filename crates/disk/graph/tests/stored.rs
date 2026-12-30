@@ -11,7 +11,7 @@ use oleaph_graph::{Applied, Change, Ends, GlobalVertexId, Partitions, Stored, Vg
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 
-fn add(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
+fn add(partitions: &mut Partitions, vgp: u32) -> GlobalVertexId {
     let applied = partitions
         .apply(&Change::AddNode {
             vgp: Vgp::new(vgp),

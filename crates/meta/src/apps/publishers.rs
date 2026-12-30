@@ -123,6 +123,12 @@ impl Publishers {
         held.collect::<std::result::Result<_, _>>().map(Self)
     }
 
+    /// Those that `each` tells of, by number.
+    #[must_use]
+    pub fn of(each: impl IntoIterator<Item = (PublisherId, Enrolment)>) -> Self {
+        Self(each.into_iter().collect())
+    }
+
     /// Each with its number, in the order of these.
     pub fn iter(&self) -> impl Iterator<Item = (PublisherId, &Enrolment)> {
         self.0.iter().map(|(id, enrolment)| (*id, enrolment))
