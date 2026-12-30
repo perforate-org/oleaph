@@ -11,7 +11,7 @@ use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
-    ParcelDigest, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
+    ParcelDigest, Prefix, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -789,6 +789,32 @@ fn a_certified_call_holds_no_other() {
 }
 
 #[test]
+fn only_what_is_asked_of_apps_is_asked_of_an_area_s() {
+    let within = |asked| {
+        let call = Call::Within(Prefix::new(b"shop/"), Box::new(asked));
+        Request::Shard(ShardId::new(3), call)
+    };
+    let read = |request: &Request| Request::decode(&request.encode().unwrap());
+    let face = || Call::Face(crate::fixture::shop().into());
+    for asked in [
+        face(),
+        Call::Editions(crate::fixture::shop()),
+        Call::Parting(Parting::Held(Digest::component(b"part"))),
+        Call::Parting(Parting::Lacking {
+            app: None,
+            parts: Vec::new(),
+        }),
+    ] {
+        let request = within(asked);
+        assert_eq!(read(&request), Ok(request));
+    }
+    let nested = Call::Within(Prefix::new(b"shop/"), Box::new(face()));
+    for asked in [Call::Begin, Call::Certified(Box::new(Call::Begin)), nested] {
+        assert!(read(&within(asked.clone())).is_err(), "{asked:?}");
+    }
+}
+
+#[test]
 fn requests_have_a_fixed_encoding() {
     assert_eq!(Request::Map.encode().unwrap(), [1], "map");
     let begin = Request::Shard(ShardId::new(3), Call::Begin);
@@ -872,7 +898,7 @@ fn app_parts() -> impl Strategy<Value = Vec<Digest>> {
 fn parting() -> impl Strategy<Value = Call> {
     prop_oneof![
         app_parts().prop_map(|parts| Parting::Lacking {
-            app: crate::fixture::shop(),
+            app: Some(crate::fixture::shop()),
             parts,
         }),
         any::<[u8; 20]>().prop_map(|digest| Parting::Held(Digest::new(digest))),

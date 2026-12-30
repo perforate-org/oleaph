@@ -2,15 +2,16 @@
 import type { App, Apps, Author, Change, Code, Home, Publisher } from "./api";
 import { lasting } from "./nodes";
 import type { Health } from "./spaces";
+import { failing } from "./stages";
 
 /** A version of an app that is kept, and what first put it, if that is still known. */
 export interface Version {
   readonly id: string;
-  readonly standing: "live" | "candidate" | "previous";
+  readonly standing: "live" | "rolling" | "candidate" | "previous";
   readonly put: Change | null;
 }
 
-/** The versions of `app`: the live one, those to try, and those before it. */
+/** The versions of `app`: the live one, the one on its way, those to try, and those before it. */
 export function versionsOf(app: App): readonly Version[] {
   const each = (ids: readonly string[], standing: Version["standing"]) =>
     ids.map((id): Version => ({
@@ -20,6 +21,7 @@ export function versionsOf(app: App): readonly Version[] {
     }));
   return [
     ...each(app.live === null ? [] : [app.live], "live"),
+    ...each(app.rollout === null ? [] : [app.rollout.version], "rolling"),
     ...each(app.tried, "candidate"),
     ...each(app.before, "previous"),
   ];
@@ -98,6 +100,8 @@ export function authorOf(by: Author): string {
       return `Controller ${short(by.principal)}`;
     case "publisher":
       return by.service === "key" ? `Key ${short(by.issuer)}` : by.name;
+    case "rollout":
+      return failing(by.failed);
   }
 }
 
@@ -115,11 +119,20 @@ export function commitUrl(by: Author): string | null {
   return by.issuer === GITHUB ? `https://github.com/${name}/commit/${by.commit}` : null;
 }
 
-const DONE = { live: "Published", tried: "Added candidate", switched: "Switched to" } as const;
+const DONE: { readonly [change in Change["change"]]?: string } = {
+  live: "Published",
+  tried: "Added candidate",
+  switched: "Switched to",
+  shadow: "Tried in shadow",
+  "100%": "Rolled out",
+  stopped: "Stopped",
+  held: "Held",
+  resumed: "Resumed",
+};
 
 /** What `change` did, in words. */
 export function done({ change }: Change): string {
-  return DONE[change];
+  return DONE[change] ?? `Rolled out to ${change}`;
 }
 
 /** How long before `now` the moment `at` was. */

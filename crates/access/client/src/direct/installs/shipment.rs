@@ -64,7 +64,7 @@ impl<'body> Shipment<'body> {
         let parts = self.manifest.parts();
         for member in shards.holders(shard).unwrap_or_default() {
             let asked = Parting::Lacking {
-                app: app.clone(),
+                app: Some(app.clone()),
                 parts: parts.to_vec(),
             };
             let asked = Request::Shard(shard, Call::Parting(asked));
@@ -103,7 +103,7 @@ impl<'body> Shipment<'body> {
             .into_iter()
             .filter(|base| !self.bases.contains_key(base));
         let asked =
-            unknown.map(|base| async move { Some((base, held(shards, shard, base).await?)) });
+            unknown.map(|base| async move { Some((base, part_held(shards, shard, base).await?)) });
         let learned = join_all(asked).await;
         self.bases.extend(learned.into_iter().flatten());
     }
@@ -137,7 +137,11 @@ impl<'body> Shipment<'body> {
 
 /// The part of `digest` as the first of the members of `shard` to give it
 /// has it packed.
-async fn held<S: Shards>(shards: &S, shard: ShardId, digest: Digest) -> Option<Packed> {
+pub(crate) async fn part_held<S: Shards>(
+    shards: &S,
+    shard: ShardId,
+    digest: Digest,
+) -> Option<Packed> {
     for member in shards.holders(shard)? {
         let asked = Request::Shard(shard, Call::Parting(Parting::Held(digest)));
         if let Some(Reply::Parted(Parted::Held(Some(part)))) = shards.ask_one(member, asked).await {

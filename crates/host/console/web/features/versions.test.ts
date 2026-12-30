@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 
-import type { App, Change, Code, Job, Publisher } from "./api";
-import { ago, authorOf, codeOf, commitUrl, listed, suppliersOf, standing, versionsOf } from "./versions";
+import type { App, Change, Code, Job, Publisher, Rollout } from "./api";
+import { ago, authorOf, codeOf, commitUrl, done, listed, suppliersOf, standing, versionsOf } from "./versions";
 
 const OPERATOR = { kind: "operator" } as const;
 
@@ -34,6 +34,7 @@ const app = (more: Partial<App> = {}): App => ({
   live: null,
   before: [],
   tried: [],
+  rollout: null,
   publishers: [],
   history: [],
   ...more,
@@ -53,6 +54,15 @@ test("a version is told of by what first put it, not by who switched to it", () 
     // What put it is forgotten by now.
     { id: "bb", standing: "previous", put: null },
   ]);
+  // One on its way is told of by how it began, and is no candidate.
+  const rollout: Rollout = {
+    turn: 1, version: "dd", steps: [{ share: 500, lasts: 60 }], at: 0, over: 1,
+    failed: { new: 0, old: 0, shadow: 0 }, others: "asBefore",
+  };
+  const began = change(5, "5%", "dd");
+  expect(versionsOf({ ...shop, rollout, history: [began, ...shop.history] })[1]).toEqual(
+    { id: "dd", standing: "rolling", put: began },
+  );
   expect(standing(shop).word).toBe("Live");
   expect(versionsOf(app())).toEqual([]);
   expect(standing(app()).word).toBe("No version");
@@ -114,4 +124,11 @@ test("apps are in the order of their names, each with what made its version live
 test("how long ago is told from a minute on", () => {
   expect(ago(1000, 60_999)).toBe("Just now");
   expect(ago(1000, 61_000)).toBe("1 minute ago");
+});
+
+test("a version that goes to more and more says to how many, and what made it stop", () => {
+  const said = (["tried", "shadow", "5%", "100%", "stopped"] as const).map((what) => done(change(0, what, "a")));
+  expect(said).toEqual(["Added candidate", "Tried in shadow", "Rolled out to 5%", "Rolled out", "Stopped"]);
+  const failed = { new: 3, old: 0, shadow: 0 };
+  expect(authorOf({ kind: "rollout", failed })).toBe("Failed 3 people, live version 0 people");
 });
