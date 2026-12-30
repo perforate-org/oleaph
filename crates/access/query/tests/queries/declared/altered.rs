@@ -1,6 +1,14 @@
 //! Columns that are declared anew over shards, and several changes at once.
 
-use oleaph_query::{Queries, Value};
+use std::collections::BTreeSet;
+use std::pin::pin;
+use std::time::Duration;
+
+use futures_util::future::select;
+use oleaph_query::{Catalogs, Queries, Value};
+use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_sim::Cluster;
+use openraft_rt_sim::SimRuntime;
 
 use super::together::Within;
 use super::{Asked, over, text};
@@ -104,6 +112,40 @@ fn a_statement_makes_all_of_its_changes_or_none() {
         asked
             .sql_fails("INSERT INTO item (price) VALUES ('w')", "may not be null")
             .await;
+    });
+}
+
+/// How many versions of the catalog others see while `change` is made.
+async fn versions(cluster: &Cluster, change: impl Future<Output = ()>) -> usize {
+    let mut seen = BTreeSet::new();
+    let watch = async {
+        loop {
+            let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
+            let _is_new = seen.insert(catalog.version());
+            SimRuntime::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let _made = Box::pin(select(pin!(change), pin!(watch))).await;
+    seen.len()
+}
+
+#[test]
+fn others_see_each_step_of_a_change_but_not_those_of_a_transaction() {
+    over(795, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE TABLE a (x INT)").await;
+        // Whoever writes on has to know of the column before the rows are read.
+        let alone = asked.does("ALTER TABLE a ADD COLUMN y INT NOT NULL DEFAULT 1");
+        let alone = versions(cluster, alone).await;
+        assert!(alone > 2, "{alone}");
+        let queries = Queries::new(cluster);
+        let within = versions(cluster, async {
+            let mut within = Within::new(&queries);
+            let other = "ALTER TABLE a ADD COLUMN z INT NOT NULL DEFAULT 1";
+            within.does(&[other]).await;
+            within.commit().await;
+        });
+        assert!(Box::pin(within).await <= 2);
     });
 }
 

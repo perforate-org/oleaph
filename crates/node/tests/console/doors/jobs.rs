@@ -22,7 +22,7 @@ use super::apps::{
     GUEST, WEB_GUEST, answers, built, committee_with, controlled_with, edition_of, http, on_ledger,
 };
 use super::postgres::certified;
-use super::{OLEAPH, ask_for, key_of, once};
+use super::{Console, OLEAPH, ask_for, key_of, once};
 
 /// A GitLab, with the one key it signs its jobs' tokens with.
 pub(super) struct GitLab {
@@ -367,13 +367,8 @@ fn a_committee_puts_what_a_job_of_a_gitlab_brings() {
     ];
     let apps = |rest: &[&str]| on_ledger(("apps", afar.path(), &charter), rest);
     let adds = |right: &[&str]| apps(&[publisher.as_slice(), right].concat());
-    for (right, why) in [
-        (["pr"].as_slice(), "no apps for pull requests"),
-        (&["live", "branch:main"], "quantum computer"),
-    ] {
-        let (done, said) = adds(right);
-        assert!(!done && said.contains(why), "{said}");
-    }
+    let (releases, forged) = adds(&["live", "branch:main"]);
+    assert!(!releases && forged.contains("quantum computer"), "{forged}");
     let (added, listed) = adds(&["candidate", "branch:main"]);
     assert!(added, "{listed}");
     let number = listed.trim().split(' ').next().unwrap();
@@ -388,22 +383,6 @@ fn a_committee_puts_what_a_job_of_a_gitlab_brings() {
     let folder = tempfile::tempdir().unwrap();
     let _script = built(folder.path(), GUEST, "// one");
     let node = format!("http://{web}");
-    let page = format!("{}/my-group/my-project", gitlab.url);
-    let ca = vouching.to_str().unwrap();
-    let linking = ["link", "site", "--to", &node, "--repository", &page];
-    let joins = [
-        "--dir",
-        afar.path().to_str().unwrap(),
-        "--charter",
-        &charter,
-    ];
-    let there = ["--space", "ledger", "--ca", ca];
-    let linking = [linking.as_slice(), &joins, &there].concat();
-    let (linked, unlinked) = within(folder.path(), &linking, "");
-    assert!(
-        !linked && unlinked.contains("no apps for pull requests"),
-        "{unlinked}"
-    );
     let from = folder.path().to_str().unwrap();
     let named = ["site", "--space", "ledger", "--to", &node];
     let whose = ["--publisher", number, "--preview", "--from", from];
@@ -426,5 +405,67 @@ fn a_committee_puts_what_a_job_of_a_gitlab_brings() {
     changes(&["switch", "site", &edition]);
     let site = (web.as_str(), "/ledger/site");
     answers(&mut console, "send", site, ("echo?arg=a", "a"));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/apps.md#show-a-pull-request
+//# Pull requests are shown as in a `cft` space.
+#[test]
+fn a_committee_shows_the_merge_requests_of_a_linked_repository() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let its = tempfile::tempdir().unwrap();
+    let _trusting = certified(its.path());
+    let gitlab = GitLab::run(its.path());
+    let vouching = its.path().join("cert.pem");
+    let vouching = vouching.to_str().unwrap();
+    let options = ["--http-publish-ca", vouching];
+    let clients = (afar.path(), afar.path());
+    let (mut console, web, charter) = committee_with(&options, dir.path(), clients);
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+
+    let project = tempfile::tempdir().unwrap();
+    let _script = built(&project.path().join("dist/oleaph"), GUEST, "// one");
+    let here = |args: &[&str], token: &str| within(project.path(), args, token);
+    let node = format!("http://{web}");
+    let page = format!("{}/my-group/my-project", gitlab.url);
+    let to = ["link", "site", "--to", &node, "--repository", &page];
+    let me = afar.path().to_str().unwrap();
+    let there = ["--dir", me, "--charter", &charter, "--space", "ledger"];
+    let more = ["--ca", vouching, "--bucket", "pages"];
+    let (linked, wrote) = here(&[to.as_slice(), &there, &more].concat(), "");
+    assert!(linked && wrote.contains("kept to try"), "{wrote}");
+    let (_, listed) = on_ledger(("apps", afar.path(), &charter), &["publishers"]);
+    for right in ["pr", "candidate branch:main"] {
+        let is_there = listed.lines().any(|line| line.ends_with(right));
+        assert!(is_there, "{listed}");
+    }
+
+    let merging = ("merge_request_event", "refs/merge-requests/7/head");
+    let puts = |desk: &mut Console, rest: &[&str]| {
+        let deploy = [["deploy", "site", "--pr", "7"].as_slice(), rest].concat();
+        let (told, audience) = here(&[deploy.as_slice(), &["--audience"]].concat(), "");
+        assert!(told, "{audience}");
+        let token = gitlab.token(audience.trim(), merging);
+        // The committee looks at the keys of the service in its own time.
+        let mut said = String::new();
+        let done = desk.rounds_within("send", 300, |_| {
+            let (came, answer) = here(&deploy, &token);
+            said = answer;
+            came || !said.contains("too few members saw the service's key lately")
+        });
+        assert!(done && said.contains("ok: "), "{said}");
+    };
+    puts(&mut console, &[]);
+    let stand_in = (web.as_str(), "/ledger/site-pr-7");
+    answers(&mut console, "send", stand_in, ("echo?arg=b", "b"));
+    puts(&mut console, &["--close"]);
+    let mut left = String::new();
+    let gone = console.rounds_within("send", 100, |_| {
+        left = http(&web, "GET", "/ledger/site-pr-7/echo?arg=b", "");
+        left.starts_with("HTTP/1.1 404 ")
+    });
+    assert!(gone, "{left}");
+    // To close it again changes nothing.
+    puts(&mut console, &["--close"]);
     assert!(console.quit().is_empty(), "nothing more");
 }

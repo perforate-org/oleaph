@@ -14,9 +14,9 @@ of a space register jobs as publishers of an app, each with a right:
 
 `crates/crypto/jobs` reads the tokens and says which jobs may publish an app. For `cft` spaces the
 meta shard takes them (`crates/meta/src/apps/publications.rs`). A `bft` shard takes them in its
-ledger (`crates/replication/bft/src/replica/rules/apps/versions/publishing.rs`), but for
-versions for pull requests. A node passes what a job sends on to the shards
-(`crates/access/client/src/direct/installs/bearer.rs`). The model is [`publish.qnt`](publish.qnt).
+ledger (`crates/replication/bft/src/replica/rules/apps/versions/publishing.rs`). A node passes
+what a job sends on to the shards (`crates/access/client/src/direct/installs/bearer.rs`). The
+model is [`publish.qnt`](publish.qnt).
 
 ## How it works
 
@@ -70,6 +70,20 @@ of an app that an administrator has since installed under the same name.
 `crates/meta/src/apps/data/stand_ins.rs` and `crates/node/src/chores/install.rs`. A node there also
 asks the leader of the meta shard before it erases anything, so its copy is late by one question at
 most.
+
+### Where the ledger itself knows
+
+A `bft` shard has no copy that is late: its own ledger says which apps stand in for others. It
+removes one, then erases a batch of keys at each height, and the name is free once all are gone. The
+third model, [`ledgers.qnt`](ledgers.qnt), is of a space with two shards. Each hears of an end, and
+of an administrator's installs, for itself. When the keys of the two come together:
+
+- **An app in its own right on either is one from then on**, and no more a stand-in.
+- **A stand-in on both lasts as long as on the shard where it lasts longer.**
+
+Here `safety` says that no data is erased while an app in its own right has the name, and that what
+a stand-in left is never forgotten. The code is in
+`crates/replication/bft/src/replica/rules/apps/versions/publishing/stand_ins.rs`.
 
 ## What it assumes
 

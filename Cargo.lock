@@ -3116,6 +3116,7 @@ dependencies = [
  "lz4_flex",
  "memchr",
  "oleaph-allowance",
+ "oleaph-changes",
  "oleaph-codec",
  "oleaph-cohort",
  "oleaph-consensus",
@@ -3156,6 +3157,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-changes"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "oleaph-crypto",
+ "oleaph-jobs",
+ "oleaph-rollout",
+ "oleaph-storage",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-charter"
 version = "0.0.1"
 dependencies = [
@@ -3178,6 +3192,7 @@ dependencies = [
  "lara-graph",
  "leaph-gql",
  "oleaph-bft",
+ "oleaph-changes",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-consensus",
@@ -3776,6 +3791,7 @@ dependencies = [
  "blake3",
  "futures-util",
  "oleaph-bft",
+ "oleaph-changes",
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
@@ -3867,6 +3883,7 @@ dependencies = [
  "oleaph-acme",
  "oleaph-allowance",
  "oleaph-bft",
+ "oleaph-changes",
  "oleaph-charter",
  "oleaph-client",
  "oleaph-codec",

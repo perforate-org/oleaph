@@ -22,6 +22,7 @@ use std::io;
 use std::ops::Bound;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use oleaph_changes::Author;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_jobs::{Ask, Origin, PublisherId, Refused, Right, Vouched};
@@ -30,8 +31,8 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Debut};
 
 use super::bodies::Consignment;
-use super::data::stand_ins::{self, Room, Tenure, stand_in};
-use super::history::{Act, Author};
+use super::data::stand_ins::{self, Room, Tenure};
+use super::history::Act;
 use super::publishers::{self, Enrolment};
 use super::{Installing, named_key};
 use crate::{Result, Space};
@@ -86,7 +87,7 @@ impl Deed {
     fn done_to(&self, app: &AppName) -> Option<AppName> {
         match self {
             Self::Version { .. } | Self::Rollout { .. } => Some(app.clone()),
-            Self::StandIn { number, .. } | Self::Closing { number } => stand_in(app, *number),
+            Self::StandIn { number, .. } | Self::Closing { number } => app.stand_in(*number),
         }
     }
 
