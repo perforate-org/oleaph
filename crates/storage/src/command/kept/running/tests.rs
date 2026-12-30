@@ -789,7 +789,7 @@ fn a_run_tells_the_body_it_keeps() {
     interpreting();
     let kept = |call: Call| {
         let state = KvState::default();
-        let with = state.resolve(&call).unwrap();
+        let with = state.resolve(&call).unwrap().unwrap();
         let ran = with.run(&call, Deadline::ZERO, &mut &state);
         let ran = ran.unwrap_or_else(|never| match never {}).unwrap();
         ran.keeps().map(<[u8]>::to_vec)
@@ -971,6 +971,7 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 
 mod ahead;
 mod apps;
+mod area;
 mod rewriting;
 mod rollout;
 mod setup;

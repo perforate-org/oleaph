@@ -5,7 +5,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardState;
 use oleaph_storage::{
-    AppName, Command, Debut, Digest, Install, Lacked, Manifest, Outcome, Packed, Version,
+    AppName, Command, Debut, Digest, Install, Lacked, Manifest, Outcome, Packed, Prefix, Version,
 };
 
 use super::{Bodies, LOOSE_FOR};
@@ -107,7 +107,7 @@ fn a_body_is_put_together_from_its_parts_in_the_order_listed() {
         Ok(whole(b"b")),
         "a part of a body held need not come again"
     );
-    bodies.clear_but(&[Digest::component(b"b")]);
+    bodies.clear_but(None, &[Digest::component(b"b")]);
     refused(&mut bodies, assembly(&[b"a"]), "no part");
     assert_eq!(
         bodies.read(assembly(&[b"other"]), NOW),
@@ -212,12 +212,36 @@ fn parts_and_bodies_are_bounded() {
 }
 
 #[test]
+fn a_space_sends_a_quarter_of_the_loose_parts_and_brings_all_it_has() {
+    let mut bodies = Bodies::new();
+    let areas = [b"a", b"b"].map(Prefix::new);
+    let own = |part: &[u8], area: &Prefix| self::part(part).under(area).unwrap();
+    let parts: Vec<Vec<u8>> = (0..33).map(|n| vec![n; PART]).collect();
+    let (last, rest) = parts.split_last().unwrap();
+    let mut taken = rest.iter().map(|part| own(part, &areas[0]));
+    let refused_at = taken.position(|part| bodies.read(part, NOW).is_err());
+    assert_eq!(
+        refused_at,
+        Some(31),
+        "32 MiB, with what each says of itself"
+    );
+    let another = bodies.read(own(last, &areas[1]), NOW);
+    assert!(another.is_ok(), "another has room: {another:?}");
+    for part in &parts {
+        let landed = bodies.land(Packed::plain(part), (&areas[0], NOW));
+        assert_eq!(landed, Ok(()), "it comes along");
+    }
+    let held = parts.iter().map(|part| Digest::component(part));
+    assert!(held.into_iter().all(|digest| bodies.part(digest).is_some()));
+}
+
+#[test]
 fn only_the_bodies_of_installed_apps_stay() {
     let mut bodies = Bodies::new();
     for body in [b"one", b"two"] {
         let _whole = bodies.read(whole(body), NOW).unwrap();
     }
-    bodies.clear_but(&[Digest::component(b"two")]);
+    bodies.clear_but(None, &[Digest::component(b"two")]);
     let kept: Vec<&Digest> = bodies.kept.keys().collect();
     assert_eq!(kept, [&Digest::component(b"two")]);
 }
@@ -239,12 +263,12 @@ fn an_engine_goes_with_the_last_app_of_it() {
     assert!(bodies.read(app("two", b", two"), NOW).is_ok());
     assert_eq!((bodies.parts.len(), bodies.loose.len()), (3, 0));
     let engine = Digest::component(b"engine");
-    bodies.clear_but(&[two]);
+    bodies.clear_but(None, &[two]);
     assert_eq!(bodies.parts.len(), 2, "what was the first's alone went");
     assert!(bodies.parts.contains_key(&engine));
     // A part made ready again outlives the last app of it.
     assert!(bodies.read(preparation(&[b"engine"]), NOW).is_ok());
-    bodies.clear_but(&[one]);
+    bodies.clear_but(None, &[one]);
     assert_eq!(bodies.parts.keys().collect::<Vec<_>>(), [&engine]);
     bodies.advance(Time::new(NOW.get() + LOOSE_FOR));
     assert_eq!(bodies, Bodies::new());
@@ -273,6 +297,40 @@ fn bodies_survive_their_encoding_and_give_the_process_what_it_runs() {
         Err(DecodeError::Truncated),
         "a part short"
     );
+}
+
+#[test]
+fn a_body_survives_its_encoding_with_every_space_whose_app_it_is() {
+    let mut bodies = Bodies::new();
+    let _whole = bodies.read(whole(b"of all"), NOW).unwrap();
+    let digest = Digest::component(b"of all");
+    let areas = [b"a", b"b"].map(Prefix::new);
+    for area in [None, Some(&areas[0]), Some(&areas[1])] {
+        bodies.clear_but(area, &[digest]);
+    }
+    let (listing, chunks) = cut(&bodies);
+    let mut back = decoded(&listing, &chunks).unwrap();
+    assert_eq!(back, bodies);
+    for area in [None, Some(&areas[0])] {
+        back.clear_but(area, &[]);
+        assert!(back.kept.contains_key(&digest), "the last space has it yet");
+    }
+    back.clear_but(Some(&areas[1]), &[]);
+    assert!(back.kept.is_empty());
+}
+
+#[test]
+fn an_install_weighs_what_the_body_it_puts_together_does() {
+    let bodies = holding(&[b"ab", b"cde"]);
+    let weight = |command: Command| match command {
+        Command::Install(install) => bodies.weigh(&install),
+        other @ (Command::Tick | _) => panic!("{other:?} installs nothing"),
+    };
+    assert_eq!(weight(whole(b"abcd")), Ok(4));
+    assert_eq!(weight(assembly(&[b"ab", b"cde", b"ab"])), Ok(7));
+    assert_eq!(weight(preparation(&[b"cde"])), Ok(3));
+    assert_eq!(weight(part(b"ab")), Ok(0), "it puts none together");
+    assert!(weight(assembly(&[b"ab", b"lacked"])).is_err());
 }
 
 #[test]
@@ -354,13 +412,16 @@ fn a_controller_installs_an_app_in_parts_and_a_state_taken_brings_its_body() {
     assert_eq!(installed, [(shop(), version)]);
     let [has, lacks] = [b"first half, ".as_slice(), b"a third"].map(Digest::component);
     let packed = Some(Packed::plain(b"first half, "));
-    assert_eq!((ledger.part(has), ledger.part(lacks)), (packed, None));
+    assert_eq!(
+        (ledger.part(has), ledger.apps().part(lacks)),
+        (packed, None)
+    );
     let over = Some(Digest::component(b"second half"));
     let told = [Lacked::new(lacks, over)];
-    assert_eq!(ledger.lacked(&shop(), &[has, lacks]), told);
+    assert_eq!(ledger.lacked(Some((None, &shop())), &[has, lacks]), told);
     let another = "another".parse().unwrap();
     let first = [Lacked::new(lacks, None)];
-    assert_eq!(ledger.lacked(&another, &[has, lacks]), first);
+    assert_eq!(ledger.lacked(Some((None, &another)), &[has, lacks]), first);
     let encoded = ledger.encoded();
     let snapshot = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
     let mut fresh = on();
@@ -417,17 +478,17 @@ fn what_a_part_is_packed_over_stays_as_long_as_it() {
     assert_eq!(bodies.part(second).unwrap().base(), Some(first));
     assert_eq!(bodies.part(third), None);
     // The first goes, but for what the second is over.
-    bodies.clear_but(&[]);
+    bodies.clear_but(None, &[]);
     assert_eq!(bodies.parts.len(), 2, "loose, and what it is over");
     assert_eq!(bodies.read(assembly(&[&two]), NOW), Ok(whole(&two)));
-    bodies.clear_but(&[second]);
+    bodies.clear_but(None, &[second]);
     assert_eq!((bodies.parts.len(), bodies.kept.len()), (2, 1));
     let (own, chunks) = cut(&bodies);
     assert_eq!(decoded(&own, &chunks), Ok(bodies.clone()));
     let mut joined = Bodies::new();
     joined.join(bodies.split_off());
     assert_eq!(joined.parts.len(), 2, "both go with a split");
-    bodies.clear_but(&[]);
+    bodies.clear_but(None, &[]);
     assert_eq!(bodies, Bodies::new());
     // Loose, it is read back as well.
     let mut loose = holding(&[&one]);

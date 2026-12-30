@@ -1,7 +1,10 @@
 //! What the spaces that share a shard use of it, and how much each may.
 //!
 //! What a command uses is counted in units before it runs: one, and one
-//! more for each whole [`UNIT_BYTES`] it is long. Each space has a share
+//! more for each whole [`UNIT_BYTES`] it is long. What a call of an app burns
+//! shows only once it ran: each [`UNIT_FUEL`] is one more then. If that is
+//! more than is left, the space makes up for it out of its next shares, and
+//! uses nothing before it did but what is idle. Each space has a share
 //! of so many units in a second of the shard's clock. What it uses past its
 //! share comes out of an allowance for all: a busy one so uses what is idle,
 //! and leaves the others their shares.
@@ -24,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_shard::Ceiling;
-use oleaph_storage::{Command, FieldedState, Noted, Notes, WriteBatch};
+use oleaph_storage::{Command, FieldedState, Install, Noted, Notes, WriteBatch};
 
 use super::strain::Tally;
 use super::tenant::{SPARE_USED, Tenant};
@@ -35,10 +38,23 @@ use crate::rejection::{Faulty as _, Undone};
 /// The bytes of a command that count as one more unit.
 const UNIT_BYTES: usize = 1024;
 
+/// The fuel that counts as one more unit.
+const UNIT_FUEL: u64 = 100_000;
+
 /// The units a command of `bytes` uses.
 fn units(bytes: usize) -> u64 {
     let whole = bytes.checked_div(UNIT_BYTES).unwrap_or_default();
     u64::try_from(whole).map_or(u64::MAX, |whole| whole.saturating_add(1))
+}
+
+/// Whether a space holds no more after `command` than before.
+fn makes_room(command: &Command) -> bool {
+    match command {
+        Command::Install(Install::Within { install, .. }) => {
+            matches!(**install, Install::Removal(_) | Install::Erasure(_))
+        }
+        other @ (Command::Kv(_) | _) => other.only_removes(),
+    }
 }
 
 /// How many units the spaces of a shard may use in a second, how much
@@ -117,6 +133,11 @@ impl Grown {
         written.keys.extend(keys);
     }
 
+    /// Counts what the bodies of the apps of a space take now.
+    pub(crate) fn remade(&mut self, Remade { tenant, growth }: Remade) {
+        self.add(tenant, growth, []);
+    }
+
     /// By how much what all of them hold did.
     fn total(&self) -> Growth {
         let none = Growth::default();
@@ -136,6 +157,24 @@ impl Grown {
         written
             .map(|written| written.keys.iter().cloned().collect())
             .unwrap_or_default()
+    }
+}
+
+/// By how much what the bodies of the apps of a space take grew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Remade {
+    tenant: Tenant,
+    growth: Growth,
+}
+
+impl Remade {
+    /// Of `tenant`, whose took so many bytes `before`, and take so many
+    /// `after`.
+    pub(crate) const fn new(tenant: Tenant, (before, after): (u64, u64)) -> Self {
+        Self {
+            tenant,
+            growth: Growth::new(after, before),
+        }
     }
 }
 
@@ -191,6 +230,18 @@ impl Tab {
             coming,
             ..self
         })
+    }
+
+    /// The same, billed at `prices` for `units` it used already, whether it has
+    /// as much left or not.
+    fn owing(self, prices: Prices, units: u64) -> Self {
+        let account = self.account.billed(prices.units(units));
+        Self { account, ..self }
+    }
+
+    /// What is left in `second` of its share, `each`.
+    const fn left(self, second: u64, each: u64) -> u64 {
+        self.usage.spent(second, each).left(each)
     }
 }
 
@@ -263,7 +314,7 @@ impl Meter {
         let tab = self.tab(kv, tenant)?;
         let usage = tab.usage;
         let length = u64::try_from(bytes).unwrap_or(u64::MAX);
-        let more = (!command.only_removes()).then_some(length);
+        let more = (!makes_room(command)).then_some(length);
         if usage.stored().bytes() >= self.spare.part(self.quota.most) && more.is_some() {
             let why = format_args!("{tenant} holds as much as the shard lets it");
             return Err(Disallowed::full(why).into());
@@ -278,23 +329,48 @@ impl Meter {
                 "too little is left of what was paid for {tenant}"
             ))
         })?;
-        let own = units.min(usage.spent(self.second).left(self.quota.each));
+        let own = units.min(tab.left(self.second, self.quota.each));
         let past = units.saturating_sub(own);
         if past > self.spare.second().left(self.quota.past) {
             let why = format_args!("{tenant} used its share of the shard for now");
             return Err(Disallowed::spent(why).into());
         }
-        let minute = self.spare.minute();
-        let after = usage.spending((self.second, own), (minute, past));
-        self.spare = self.spare.plus(past, (tenant, after.past(minute).units()));
-        let _before = self.used.insert(
-            tenant,
-            Tab {
-                usage: after,
-                ..billed
-            },
-        );
+        self.spend((tenant, billed), (own, past));
         Ok(())
+    }
+
+    /// Counts the `fuel` that a call of an app of `tenant` burned, which ran: of
+    /// what that one used before the height, `kv` tells. What neither its share
+    /// nor the allowance for all covers, it owes its next shares.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or the space's record does not read.
+    pub(crate) fn burn(
+        &mut self,
+        kv: &FieldedState,
+        tenant: Tenant,
+        fuel: u64,
+    ) -> Result<(), Undone<Disallowed>> {
+        let tab = self.tab(kv, tenant)?;
+        let units = fuel.checked_div(UNIT_FUEL).unwrap_or_default();
+        let owing = |prices| tab.owing(prices, units);
+        let billed = self.quota.prices.map_or(tab, owing);
+        let past = units
+            .saturating_sub(tab.left(self.second, self.quota.each))
+            .min(self.spare.second().left(self.quota.past));
+        self.spend((tenant, billed), (units.saturating_sub(past), past));
+        Ok(())
+    }
+
+    /// Counts `own` units of the share of `tenant`, whose tab is `tab` but for
+    /// those, and `past` of the allowance for all.
+    fn spend(&mut self, (tenant, tab): (Tenant, Tab), (own, past): (u64, u64)) {
+        let spent = tab.usage.spent(self.second, self.quota.each);
+        let minute = self.spare.minute();
+        let usage = tab.usage.spending((spent, own), (minute, past));
+        self.spare = self.spare.plus(past, (tenant, usage.past(minute).units()));
+        let _before = self.used.insert(tenant, Tab { usage, ..tab });
     }
 
     /// What records that what the spaces hold has `grown` by an errand, or
