@@ -3204,6 +3204,7 @@ name = "oleaph-console"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "form_urlencoded",
  "getrandom 0.4.3",
  "http-body-util",
  "hyper",
@@ -3678,6 +3679,7 @@ dependencies = [
  "oleaph-codec",
  "parking_lot",
  "proptest",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

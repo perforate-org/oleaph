@@ -68,6 +68,11 @@ test("a link lets a browser in, which stays signed in until it signs out", async
   await page.getByRole("tab", { name: "Redis" }).waitFor();
   assert(!page.url().includes("invite"), "the secret leaves the address");
 
+  await page.getByRole("link", { name: "Logs" }).click();
+  await shown("No logs yet");
+  await page.goBack();
+  await shown("Shard 1");
+
   // Each page has an address of its own, which stays over a reload and which the browser goes back from.
   await page.getByRole("link", { name: "Nodes" }).click();
   await shown("Node 1");

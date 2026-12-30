@@ -1,7 +1,9 @@
 //! What is kept of one call of an app.
 
 mod said;
+mod told;
 
+use std::fmt::Write as _;
 use std::io;
 use std::time::Duration;
 
@@ -13,6 +15,8 @@ use crate::{Moment, RequestId};
 /// The most bytes that are kept of what a call was asked, and of why it
 /// failed.
 const MOST_TEXT: usize = 16 << 10;
+/// How many digits of the digest of a version are shown.
+const DIGITS: usize = 12;
 /// How long a call may take before it is kept though it printed nothing.
 const SLOW: Duration = Duration::from_secs(1);
 
@@ -112,6 +116,17 @@ impl Work {
         self.trigger
     }
 
+    /// The first digits of the digest of the version of the app that ran, as
+    /// people are shown it.
+    fn short_version(&self) -> String {
+        let mut digits = String::new();
+        for byte in self.version() {
+            let _written = write!(digits, "{byte:02x}");
+        }
+        digits.truncate(DIGITS);
+        digits
+    }
+
     /// The path of the request, or the name of the procedure.
     #[must_use]
     pub fn asked(&self) -> &str {
@@ -160,6 +175,14 @@ const DONE: u8 = 1;
 const FAILED: u8 = 2;
 
 impl Outcome {
+    /// The status that it answered an HTTP request with, if it did.
+    const fn status(&self) -> Option<u16> {
+        match self {
+            Self::Answered(status) => Some(*status),
+            Self::Done | Self::Failed(_) => None,
+        }
+    }
+
     /// How much it matters: an error when it failed, or answered that it did.
     #[must_use]
     pub const fn level(&self) -> Level {
