@@ -477,6 +477,7 @@ b1375fc5c5e62c13 crates/procedures/wasm/src/tests/edits.rs a_call_draws_the_same
 82cd1d848552a18b crates/procedures/wasm/src/tests/fuel.rs a_call_burns_a_unit_for_each_byte_it_writes_or_reads
 36cb7a407f9a2b8c crates/procedures/wasm/src/tests/fuel.rs a_call_stops_at_the_read_that_takes_it_past_its_fuel
 1c92d8ec813d9d0a crates/procedures/wasm/src/tests/fuel.rs a_handler_burns_what_it_writes_too
+e712b966250db131 crates/procedures/wasm/src/tests/logs.rs what_a_call_says_costs_it_fuel_for_each_byte
 18b83ca05517da7c crates/procedures/wasm/src/tests/objects.rs an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket
 691ae3babd3d8241 crates/procedures/wasm/src/tests/setup.rs an_app_whose_setup_fails_is_not_installed
 d016358e727c4b5a crates/procedures/wasm/src/tests/web.rs a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment
