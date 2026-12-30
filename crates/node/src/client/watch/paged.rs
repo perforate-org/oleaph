@@ -1,4 +1,4 @@
-//! What the apps of a space logged, as the console in the browser shows it.
+//! What a space logged, as the console in the browser shows it.
 
 use oleaph_logs::Entry;
 use serde::Serialize;
@@ -8,7 +8,8 @@ use super::said::Gathered;
 /// The calls that nodes told of, the last first, and what is missing.
 #[derive(Debug, Serialize)]
 pub struct Paged {
-    /// The apps that have logs, whether or not they were asked for.
+    /// The apps that have logs, whether or not they were asked for, and
+    /// `@database` when it has.
     apps: Vec<String>,
     calls: Vec<Call>,
     /// What each node lacks, or why it told nothing.
@@ -34,7 +35,7 @@ impl From<&Gathered> for Paged {
         let mut calls: Vec<Call> = calls.collect();
         calls.reverse();
         Self {
-            apps: gathered.apps().map(ToString::to_string).collect(),
+            apps: gathered.sources().map(ToString::to_string).collect(),
             calls,
             missing: gathered.missing(),
         }
@@ -50,7 +51,7 @@ mod tests {
     use serde_json::json;
 
     use super::{Gathered, Paged};
-    use crate::client::watch::question::Told;
+    use crate::client::watch::asking::Untold;
 
     //= docs/browser.md#what-it-shows
     //# all nodes that answer, the last first
@@ -71,28 +72,43 @@ mod tests {
         let at = Moment::from_millis(9);
         let sold = Entry::new(at, work(Trigger::Procedure, "sell"), failed, Lines::NONE);
         let found = Found::from(vec![paid, sold.of(number)]);
+        let lost = Outcome::Failed("22012 division_by_zero".to_owned());
+        let sql = Entry::new(
+            Moment::from_millis(10),
+            Work::statement(Trigger::Sql, "SELECT ? / ?"),
+            lost,
+            Lines::NONE,
+        );
+        let database = Found::from(vec![sql.of(number).times(7)]);
         let mut gathered = Gathered::default();
-        let told = Told::Found(vec![
+        let told = vec![
+            ("@database".parse().unwrap(), database),
             ("site".parse().unwrap(), Found::default()),
             ("shop".parse().unwrap(), found),
-        ]);
+        ];
         gathered.take(NodeId::new(2), Ok(told));
-        gathered.take(NodeId::new(4), Err("timed out".to_owned()));
+        gathered.take(NodeId::new(4), Err(Untold::Silent("timed out".to_owned())));
         let request = number.to_string();
         let expected = json!({
-            "apps": ["shop", "site"],
+            "apps": ["shop", "site", "@database"],
             "calls": [
                 {
+                    "at": 10, "app": "@database", "trigger": "sql", "asked": "SELECT ? / ?",
+                    "status": null, "rows": null, "failed": "22012 division_by_zero", "level": "error",
+                    "request": request, "shard": null, "version": null,
+                    "took": 0, "times": 7, "nodes": ["2"], "printed": 0, "lines": [],
+                },
+                {
                     "at": 9, "app": "shop", "trigger": "procedure", "asked": "sell",
-                    "status": null, "failed": "no stock", "level": "error",
+                    "status": null, "rows": null, "failed": "no stock", "level": "error",
                     "request": request, "shard": "0", "version": "abababababab",
-                    "took": 0, "nodes": ["2"], "printed": 0, "lines": [],
+                    "took": 0, "times": 1, "nodes": ["2"], "printed": 0, "lines": [],
                 },
                 {
                     "at": 5, "app": "shop", "trigger": "http", "asked": "/pay",
-                    "status": 500, "failed": null, "level": "error",
+                    "status": 500, "rows": null, "failed": null, "level": "error",
                     "request": request, "shard": "3", "version": "abababababab",
-                    "took": 7, "nodes": ["2"], "printed": 1,
+                    "took": 7, "times": 1, "nodes": ["2"], "printed": 1,
                     "lines": [{ "number": 0, "level": "warn", "text": "low" }],
                 },
             ],

@@ -1,4 +1,5 @@
-//! What is kept of one call of an app.
+//! What is kept of one call of an app, or of one statement that a space was
+//! asked.
 
 mod said;
 mod told;
@@ -38,10 +39,16 @@ pub enum Trigger {
     Setup,
     /// The space, which has the app bring its data to another format.
     Migration,
+    /// A statement in SQL.
+    Sql,
+    /// One in GQL, or Cypher.
+    Gql,
+    /// A command of Redis.
+    Redis,
 }
 
 impl Trigger {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 10] = [
         Self::Http,
         Self::Procedure,
         Self::Answer,
@@ -49,6 +56,9 @@ impl Trigger {
         Self::Daemon,
         Self::Setup,
         Self::Migration,
+        Self::Sql,
+        Self::Gql,
+        Self::Redis,
     ];
 
     /// What it is called.
@@ -62,6 +72,9 @@ impl Trigger {
             Self::Daemon => "daemon",
             Self::Setup => "setup",
             Self::Migration => "migration",
+            Self::Sql => "sql",
+            Self::Gql => "gql",
+            Self::Redis => "redis",
         }
     }
 
@@ -74,6 +87,9 @@ impl Trigger {
             Self::Daemon => 4,
             Self::Setup => 5,
             Self::Migration => 6,
+            Self::Sql => 7,
+            Self::Gql => 8,
+            Self::Redis => 9,
         }
     }
 
@@ -87,7 +103,8 @@ impl Trigger {
 /// What a call was to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Work {
-    version: [u8; 32],
+    /// Of the app, if one ran.
+    version: Option<[u8; 32]>,
     trigger: Trigger,
     asked: String,
 }
@@ -98,15 +115,25 @@ impl Work {
     #[must_use]
     pub fn new(version: [u8; 32], trigger: Trigger, asked: &str) -> Self {
         Self {
-            version,
+            version: Some(version),
+            ..Self::statement(trigger, asked)
+        }
+    }
+
+    /// A space was asked `asked`, a statement without the values in it, in
+    /// the language that `trigger` tells.
+    #[must_use]
+    pub fn statement(trigger: Trigger, asked: &str) -> Self {
+        Self {
+            version: None,
             trigger,
             asked: lines::cut(asked, MOST_TEXT),
         }
     }
 
-    /// The digest of the version of the app that ran.
+    /// The digest of the version of the app that ran, if one did.
     #[must_use]
-    pub const fn version(&self) -> [u8; 32] {
+    pub const fn version(&self) -> Option<[u8; 32]> {
         self.version
     }
 
@@ -118,16 +145,16 @@ impl Work {
 
     /// The first digits of the digest of the version of the app that ran, as
     /// people are shown it.
-    fn short_version(&self) -> String {
+    fn short_version(&self) -> Option<String> {
         let mut digits = String::new();
-        for byte in self.version() {
+        for byte in self.version? {
             let _written = write!(digits, "{byte:02x}");
         }
         digits.truncate(DIGITS);
-        digits
+        Some(digits)
     }
 
-    /// The path of the request, or the name of the procedure.
+    /// The path of the request, the name of the procedure, or the statement.
     #[must_use]
     pub fn asked(&self) -> &str {
         &self.asked
@@ -144,14 +171,17 @@ impl Work {
     }
 
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.extend_from_slice(&self.version);
+        put_bytes(out, self.version.as_ref().map_or(&[], |version| version))?;
         out.push(self.trigger.tag());
         put_bytes(out, self.asked.as_bytes())
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            version: reader.read()?,
+            version: match reader.bytes()? {
+                [] => None,
+                version => Some(version.try_into().map_err(|_| DecodeError::Invalid)?),
+            },
             trigger: Trigger::tagged(reader.read()?)?,
             asked: lines::text(reader)?,
         })
@@ -166,6 +196,8 @@ pub enum Outcome {
     Answered(u16),
     /// It did what it was called for.
     Done,
+    /// It was a statement, which was answered with so many rows.
+    Rows(u64),
     /// It failed, for the reason given.
     Failed(String),
 }
@@ -173,13 +205,22 @@ pub enum Outcome {
 const ANSWERED: u8 = 0;
 const DONE: u8 = 1;
 const FAILED: u8 = 2;
+const ROWS: u8 = 3;
 
 impl Outcome {
     /// The status that it answered an HTTP request with, if it did.
     const fn status(&self) -> Option<u16> {
         match self {
             Self::Answered(status) => Some(*status),
-            Self::Done | Self::Failed(_) => None,
+            Self::Done | Self::Rows(_) | Self::Failed(_) => None,
+        }
+    }
+
+    /// How many rows it was answered with, if it was a statement and was.
+    const fn rows(&self) -> Option<u64> {
+        match self {
+            Self::Rows(rows) => Some(*rows),
+            Self::Answered(_) | Self::Done | Self::Failed(_) => None,
         }
     }
 
@@ -188,7 +229,7 @@ impl Outcome {
     pub const fn level(&self) -> Level {
         match self {
             Self::Answered(500..) | Self::Failed(_) => Level::Error,
-            Self::Answered(_) | Self::Done => Level::Info,
+            Self::Answered(_) | Self::Done | Self::Rows(_) => Level::Info,
         }
     }
 
@@ -197,7 +238,7 @@ impl Outcome {
     pub fn reason(&self) -> Option<&str> {
         match self {
             Self::Failed(reason) => Some(reason),
-            Self::Answered(_) | Self::Done => None,
+            Self::Answered(_) | Self::Done | Self::Rows(_) => None,
         }
     }
 
@@ -205,7 +246,7 @@ impl Outcome {
     fn cut(self) -> Self {
         match self {
             Self::Failed(reason) => Self::Failed(lines::cut(&reason, MOST_TEXT)),
-            Self::Answered(_) | Self::Done => self,
+            Self::Answered(_) | Self::Done | Self::Rows(_) => self,
         }
     }
 
@@ -216,6 +257,10 @@ impl Outcome {
                 out.extend_from_slice(&status.to_le_bytes());
             }
             Self::Done => out.push(DONE),
+            Self::Rows(rows) => {
+                out.push(ROWS);
+                out.extend_from_slice(&rows.to_le_bytes());
+            }
             Self::Failed(reason) => {
                 out.push(FAILED);
                 put_bytes(out, reason.as_bytes())?;
@@ -228,14 +273,15 @@ impl Outcome {
         match reader.read()? {
             ANSWERED => Ok(Self::Answered(reader.read()?)),
             DONE => Ok(Self::Done),
+            ROWS => Ok(Self::Rows(reader.read()?)),
             FAILED => Ok(Self::Failed(lines::text(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
 }
 
-/// What is kept of one call of an app: what it was to do, what it came to,
-/// and what it printed.
+/// What is kept of one call of an app, what it was to do, what it came to and
+/// what it printed; or of a statement that a space was asked, likewise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     at: Moment,
@@ -247,6 +293,8 @@ pub struct Entry {
     /// How long it ran, in microseconds.
     took: u64,
     fuel: u64,
+    /// How many there were alike, all of which this stands for.
+    times: u64,
     lines: Lines,
 }
 
@@ -263,6 +311,7 @@ impl Entry {
             outcome: outcome.cut(),
             took: 0,
             fuel: 0,
+            times: 1,
             lines,
         }
     }
@@ -277,6 +326,12 @@ impl Entry {
     #[must_use]
     pub fn on(self, shard: u64) -> Self {
         Self { shard, ..self }
+    }
+
+    /// The same, that stands for so many `times` alike.
+    #[must_use]
+    pub fn times(self, times: u64) -> Self {
+        Self { times, ..self }
     }
 
     /// The same, of a call that ran for `took` and burned `fuel`.
@@ -373,7 +428,8 @@ impl Entry {
     /// well, and did not take long.
     #[must_use]
     pub fn is_quiet(&self) -> bool {
-        self.lines.is_empty() && self.level() < Level::Error && self.took() < SLOW
+        let is_of_app = self.work.version.is_some();
+        is_of_app && self.lines.is_empty() && self.level() < Level::Error && self.took() < SLOW
     }
 
     /// About how many bytes it takes.
@@ -394,7 +450,13 @@ impl Entry {
     ///
     /// When a text in it is too long to encode, which none is that it keeps.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        for number in [self.at.millis(), self.took, self.fuel, self.shard] {
+        for number in [
+            self.at.millis(),
+            self.took,
+            self.fuel,
+            self.shard,
+            self.times,
+        ] {
             out.extend_from_slice(&number.to_le_bytes());
         }
         out.extend_from_slice(&self.request.bytes());
@@ -414,6 +476,7 @@ impl Entry {
             took: reader.read()?,
             fuel: reader.read()?,
             shard: reader.read()?,
+            times: reader.read()?,
             request: RequestId::from_bytes(reader.read()?),
             work: Work::decode(reader)?,
             outcome: Outcome::decode(reader)?,
@@ -447,6 +510,7 @@ pub(crate) mod tests {
         prop_oneof![
             any::<u16>().prop_map(Outcome::Answered),
             Just(Outcome::Done),
+            any::<u64>().prop_map(Outcome::Rows),
             ".*".prop_map(Outcome::Failed),
         ]
     }
@@ -465,17 +529,23 @@ pub(crate) mod tests {
             trigger(),
             ".*",
         );
-        let cost = (any::<u32>(), any::<u64>());
-        (of, outcome(), printed, cost).prop_map(|(of, outcome, printed, (took, fuel))| {
+        let version = proptest::option::of(Just([9; 32]));
+        let cost = (any::<u32>(), any::<u64>(), any::<u64>(), version);
+        (of, outcome(), printed, cost).prop_map(|(of, outcome, printed, cost)| {
+            let (took, fuel, times, ran) = cost;
             let (at, request, shard, trigger, asked) = of;
             let mut lines = Lines::default();
             for (level, text) in &printed {
                 lines.push(*level, text);
             }
-            let work = Work::new([9; 32], trigger, &asked);
+            let work = Work {
+                version: ran,
+                ..Work::statement(trigger, &asked)
+            };
             let entry = Entry::new(Moment::from_millis(at), work, outcome, lines);
             let entry = entry.of(RequestId::from_bytes(request)).on(shard);
-            entry.costing(Duration::from_micros(took.into()), fuel)
+            let took = Duration::from_micros(took.into());
+            entry.costing(took, fuel).times(times)
         })
     }
 
@@ -513,8 +583,8 @@ pub(crate) mod tests {
         for trigger in Trigger::ALL {
             assert_eq!(Trigger::tagged(trigger.tag()), Ok(trigger));
         }
-        assert!(Trigger::tagged(7).is_err());
-        assert!(Outcome::decode(&mut Reader::new(&[3])).is_err());
+        assert!(Trigger::tagged(10).is_err());
+        assert!(Outcome::decode(&mut Reader::new(&[4])).is_err());
         let names = Trigger::ALL.map(Trigger::name);
         assert_eq!(
             names,
@@ -525,7 +595,10 @@ pub(crate) mod tests {
                 "message",
                 "daemon",
                 "setup",
-                "migration"
+                "migration",
+                "sql",
+                "gql",
+                "redis"
             ]
         );
     }
@@ -554,6 +627,11 @@ pub(crate) mod tests {
         assert!(came_to(Outcome::Answered(499)).is_quiet());
         assert!(came_to(Outcome::Done).is_quiet());
         assert!(!came_to(Outcome::Answered(500)).is_quiet());
+        let asked = Entry {
+            work: Work::statement(Trigger::Redis, "get"),
+            ..quiet.clone()
+        };
+        assert!(!asked.is_quiet(), "whoever hands over a statement chose it");
         assert!(!came_to(Outcome::Failed(String::new())).is_quiet());
     }
 
@@ -570,7 +648,7 @@ pub(crate) mod tests {
         assert_eq!(Outcome::Done.reason(), None);
         assert!(entry.size() > 2 * u64::try_from(MOST_TEXT).unwrap());
         let kept = entry.work();
-        assert_eq!(kept.version(), [7; 32]);
+        assert_eq!(kept.version(), Some([7; 32]));
         assert_eq!(kept.trigger(), Trigger::Procedure);
     }
 }

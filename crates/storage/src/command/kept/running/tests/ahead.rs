@@ -548,12 +548,21 @@ fn a_call_across_shards_takes_its_message_as_it_commits() {
     for state in [&mut left, &mut right] {
         assert!(matches!(decide(state, 6, commit), Outcome::Decided(_)));
     }
-    let Some(Outcome::Called { at, reply }) = left.recalled(&again) else {
+    let Some(Outcome::Called {
+        at,
+        reply,
+        burned: 0,
+    }) = left.recalled(&again)
+    else {
         panic!("it took it");
     };
     assert_eq!(at.version(), Version::new(6));
     assert!(matches!(reply, Interpreted::Replied(_)), "{reply:?}");
-    let told = Outcome::Called { at, reply };
+    let told = Outcome::Called {
+        at,
+        reply,
+        burned: 0,
+    };
     assert_eq!(command(&mut left, 7, again.clone()), told, "runs nothing");
     assert_eq!(left.recalled(&Command::Call(call())), None, "no message");
     assert_eq!(right.recalled(&again), None, "the first key's shard alone");

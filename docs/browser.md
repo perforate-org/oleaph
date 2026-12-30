@@ -37,7 +37,8 @@ it, so there is no password. Signing out has the browser forget the key.
 
 - **Overview**: whether a space runs, how busy this node is with it, and how programs connect to it.
 - **Logs**: what the [apps](apps.md#read-its-logs) of the space printed and how their calls ended, on
-  all nodes that answer, the last first. Press a call for all of its lines.
+  all nodes that answer, the last first, and the [statements](queries.md#see-each-one-that-is-slow-or-fails)
+  of its database that were slow or failed. Press a call for all of its lines.
 - **Committee**: for a BFT space, its members, whether each responds, and how many votes each gave
   in this epoch. How many of them may fail stands above.
 - **Apps**: for a CFT space, its apps. Each has the version that is live, those kept to try or to go

@@ -1,5 +1,7 @@
 //! Which state each reason is.
 
+use super::State;
+use crate::{Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
 use leaph_gql_eval::aggregate::AggregateError;
 use leaph_gql_eval::postgres::NotSearched;
 use leaph_gql_eval::scalar::ExprEvaluationError;
@@ -8,9 +10,6 @@ use leaph_gql_planner::PlannerError;
 use leaph_sql::{Miswindow, SqlError};
 use oleaph_client::Error as Failure;
 use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Unindexed, Untimed, Untold, Why};
-use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
-
-use super::State;
 
 #[expect(
     clippy::wildcard_enum_match_arm,
@@ -339,6 +338,8 @@ impl From<NotStored> for State {
 
 #[cfg(test)]
 mod tests {
+    use super::State;
+    use crate::{Broken, Error as Uncataloged, Fault, Unanswered};
     use leaph_gql_eval::aggregate::AggregateError;
     use leaph_gql_eval::scalar::ExprEvaluationError as Wrong;
     use leaph_gql_eval::window::WindowError;
@@ -349,9 +350,6 @@ mod tests {
     use oleaph_gql::{
         Missed, Name, NotStored, Refused, Undeclared, Unfit, Unindexed, Untellable, Untold, Why,
     };
-    use oleaph_query::{Broken, Error as Uncataloged, Fault, Unanswered};
-
-    use super::State;
 
     /// Each of `reasons` is of the state beside it.
     fn all<R: std::fmt::Debug>(reasons: impl IntoIterator<Item = (R, State)>)
