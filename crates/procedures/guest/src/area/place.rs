@@ -214,7 +214,7 @@ impl Place {
 
 /// `length` in milliseconds, as the host counts it: no shorter than it is,
 /// and the longest there is for one that is longer still.
-fn millis(length: Duration) -> u64 {
+pub(crate) fn millis(length: Duration) -> u64 {
     u64::try_from(length.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 

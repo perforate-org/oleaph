@@ -99,6 +99,10 @@ pub enum Error {
     /// does not have.
     #[error("out of the bounds of the volume")]
     OutOfBounds,
+    /// More is taken at once than the [`Limit`](crate::Limit) ever lets
+    /// through.
+    #[error("more than the limit ever lets through")]
+    BeyondLimit,
 }
 
 /// Why a procedure failed: the caller gets its bytes, and none of the
