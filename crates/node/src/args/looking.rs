@@ -6,7 +6,6 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use oleaph_logs::{Condition, Level, Moment, Owner, Place, Query, RequestId};
-use oleaph_shard::SpaceId;
 use oleaph_statements::Statements;
 use oleaph_storage::AppName;
 
@@ -455,8 +454,9 @@ impl Counting {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use oleaph_logs::{Level, Moment, Place, Query};
-    use oleaph_shard::SpaceId;
 
     use super::{
         Asks, Counting, Going, Looking, MOST, MOST_STATEMENTS, Order, Shown, Source, Wanted,
