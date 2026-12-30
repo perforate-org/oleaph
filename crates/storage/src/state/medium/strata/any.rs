@@ -9,10 +9,9 @@ use oleaph_cow::Packed;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
-use super::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
+use super::{Adopted, Layering, Refresh, Refreshed, Restrata, Strata, StrataRange, Stratified};
 use crate::state::medium::{
-    Checkpoints, Depth, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record, Settled,
-    Sure as _, Swept,
+    Checkpoints, Depth, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record, Sure as _, Swept,
 };
 use crate::state::{Footprint, History, Paged, PagedError, Version, Versions};
 
@@ -281,10 +280,17 @@ impl Medium for AnyMedium {
         }
     }
 
-    fn settle(&mut self, most: Budget) -> Result<Settled, PagedError> {
+    fn refresh(&mut self) -> Option<Refresh> {
         match self {
-            Self::Memory(memory) => Ok(memory.settle(most).sure()),
-            Self::Strata(strata) => strata.settle(most),
+            Self::Memory(memory) => memory.refresh(),
+            Self::Strata(strata) => strata.refresh(),
+        }
+    }
+
+    fn adopt(&mut self, refreshed: Refreshed) -> Result<Adopted, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.adopt(refreshed).sure()),
+            Self::Strata(strata) => strata.adopt(refreshed),
         }
     }
 

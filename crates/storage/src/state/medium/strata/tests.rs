@@ -10,8 +10,8 @@ use crate::command::Command;
 use crate::command::txn::WriteBatch;
 use crate::span::{End, Limit, Span, Window};
 use crate::state::{
-    AnyMedium, Budget, Depth, Entry, Keys as _, KvState, KvStateOn, Laid, Layering, Medium, Memory,
-    Paged, Restrata, Room, Settled, Spans, Stratified as _, Sure as _, Versions,
+    Adopted, AnyMedium, Budget, Depth, Entry, Keys as _, KvState, KvStateOn, Laid, Layering,
+    Medium, Memory, Paged, Refreshed, Restrata, Room, Spans, Stratified as _, Sure as _, Versions,
 };
 use crate::version::{Retention, Version};
 
@@ -50,11 +50,27 @@ where
     (versions, encoded)
 }
 
-/// Checkpoints the pages of `state` with its head as meta.
-fn checkpoint(state: &mut KvStateOn<AnyMedium>) {
+/// A refresh of the pages of `state`, done on a copy, and the head of the
+/// state as it began.
+fn refreshed(state: &mut KvStateOn<AnyMedium>) -> Option<(Refreshed, Vec<u8>)> {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
-    let _settled = state.settle_keys(Budget::ALL).unwrap();
+    Some((state.refresh()?.run().unwrap(), head))
+}
+
+/// Checkpoints the pages of `state` with its head as meta.
+fn checkpoint(state: &mut KvStateOn<AnyMedium>) {
+    let taken = refreshed(state).unwrap();
+    assert_eq!(install(state, taken), Adopted::Taken, "nothing between");
+}
+
+/// Has `state` take over refreshed pages, and checkpoints them unless they
+/// are stale.
+fn install(state: &mut KvStateOn<AnyMedium>, (refreshed, head): (Refreshed, Vec<u8>)) -> Adopted {
+    let adopted = state.adopt(refreshed).unwrap();
+    if adopted == Adopted::Stale {
+        return adopted;
+    }
     let mut checkpoints = state.checkpoints().unwrap();
     let written = checkpoints
         .freeze(head, &oleaph_graph::Partitions::default())
@@ -63,6 +79,7 @@ fn checkpoint(state: &mut KvStateOn<AnyMedium>) {
         .write()
         .unwrap();
     checkpoints.install(written).unwrap();
+    adopted
 }
 
 /// What a test does next.
@@ -79,8 +96,12 @@ enum Step {
     Hold(Option<u64>),
     /// Reads each of these keys, so many times.
     Read(Vec<u8>, u8),
-    /// Has the pages hold so many more keys as they are.
-    Settle(usize),
+    /// Puts what changed into the pages of a copy.
+    Refresh,
+    /// Checkpoints the pages of the last such copy, unless they are stale.
+    Adopt,
+    /// Loses what is in memory, and opens the state from its checkpoint.
+    Lose,
     /// Checkpoints the pages.
     Checkpoint,
     /// Checkpoints the pages, and opens the state from them again.
@@ -98,7 +119,9 @@ fn steps() -> impl Strategy<Value = Step> {
         1 => proptest::option::of(0..400_u64).prop_map(Step::Hold),
         2 => (proptest::collection::vec(0..16_u8, 1..5), 1..3_u8)
             .prop_map(|(keys, times)| Step::Read(keys, times)),
-        1 => (1..5_usize).prop_map(Step::Settle),
+        2 => Just(Step::Refresh),
+        2 => Just(Step::Adopt),
+        1 => Just(Step::Lose),
         1 => Just(Step::Checkpoint),
         1 => Just(Step::Reopen),
         1 => Just(Step::Share),
@@ -148,6 +171,11 @@ struct Moving {
     state: KvStateOn<AnyMedium>,
     paged: Spans,
     room: Room,
+    /// Pages refreshed and not taken over yet, and what the state held as
+    /// that began.
+    refreshed: Option<((Refreshed, Vec<u8>), KvState)>,
+    /// What its checkpoint holds.
+    durable: Option<KvState>,
 }
 
 impl Moving {
@@ -157,6 +185,26 @@ impl Moving {
             state: KvStateOn::on(AnyMedium::default(), retention(kept)),
             paged: Spans::default(),
             room: Room::All,
+            refreshed: None,
+            durable: None,
+        }
+    }
+
+    /// Checkpoints the pages, if there are any: it holds what `memory`
+    /// does.
+    fn checkpoint(&mut self, memory: &KvState) {
+        if self.has_pages() {
+            checkpoint(&mut self.state);
+            self.durable = Some(memory.clone());
+        }
+    }
+
+    /// Checkpoints the pages refreshed last, if they are not stale.
+    fn adopt(&mut self) {
+        if let Some((refreshed, held)) = self.refreshed.take()
+            && install(&mut self.state, refreshed) == Adopted::Taken
+        {
+            self.durable = Some(held);
         }
     }
 
@@ -178,13 +226,12 @@ impl Moving {
         self.dir.path().join("pages").is_dir()
     }
 
-    /// Checkpoints the pages, if there are any, and opens the state again
-    /// from them: every key in pages.
+    /// Opens the state again from its checkpoint, if it has one: every key
+    /// in pages.
     fn reopen(&mut self) {
-        if !self.has_pages() {
+        if self.durable.is_none() {
             return;
         }
-        checkpoint(&mut self.state);
         let retention = self.state.retention();
         drop(std::mem::replace(
             &mut self.state,
@@ -240,15 +287,23 @@ proptest! {
                         prop_assert_eq!(read, memory.get(&[*key]).sure(), "key {}", key);
                     }
                 }
-                Step::Settle(keys) => {
-                    let _settled = moving.state.settle_keys(budget(keys)).unwrap();
+                Step::Refresh => {
+                    let refreshed = refreshed(&mut moving.state);
+                    moving.refreshed = refreshed.map(|pages| (pages, memory.clone()));
                 }
-                Step::Checkpoint => {
-                    if moving.has_pages() {
-                        checkpoint(&mut moving.state);
+                Step::Adopt => moving.adopt(),
+                Step::Lose => {
+                    moving.reopen();
+                    if let Some(durable) = &moving.durable {
+                        memory = durable.clone();
+                        version = memory.version().get();
                     }
                 }
-                Step::Reopen => moving.reopen(),
+                Step::Checkpoint => moving.checkpoint(&memory),
+                Step::Reopen => {
+                    moving.checkpoint(&memory);
+                    moving.reopen();
+                }
                 Step::Share => copies.push((moving.state.share(), memory.clone())),
             }
             prop_assert_eq!(everything(&moving.state), everything(&memory), "state at {}", version);
@@ -317,6 +372,7 @@ proptest! {
         prop_assert_eq!(everything(&moving.state), everything(&memory), "settled");
         prop_assert!(moving.room.holds(moving.state.in_memory()), "in its room");
         prop_assert_eq!(moving.state.middle().unwrap(), memory.middle().sure(), "settled middle");
+        moving.checkpoint(&memory);
         moving.reopen();
         prop_assert_eq!(everything(&moving.state), everything(&memory), "opened again");
 
@@ -362,9 +418,17 @@ fn ten_settled(dir: &Path) -> Strata {
         memory.keep(&[key], one_version(key));
     }
     let mut strata = Strata::over(pages(dir), memory);
-    assert_eq!(strata.settle(budget(4)).unwrap(), Settled::Left(6), "some");
-    assert_eq!(strata.settle(budget(7)).unwrap(), Settled::All, "the rest");
+    settle(&mut strata);
     strata
+}
+
+/// Has the pages of `strata` hold every key as it is.
+fn settle(strata: &mut Strata) {
+    let refreshed = strata.refresh().unwrap().run().unwrap();
+    assert_eq!(strata.adopt(refreshed).unwrap(), Adopted::Taken, "settled");
+    while !strata.changed.kept(1).is_empty() {
+        let _some = strata.relieve(4).unwrap();
+    }
 }
 
 /// The newest version of the keys of [`ten_settled`].
@@ -468,7 +532,7 @@ fn changed_keys_wait_for_a_checkpoint() {
         Restrata::Unsettled,
         "in no page"
     );
-    assert_eq!(strata.settle(Budget::ALL).unwrap(), Settled::All, "settled");
+    settle(&mut strata);
     strata
         .write(&[2], NEWEST, |kept| *kept = one_version(2))
         .unwrap();
@@ -479,7 +543,7 @@ fn changed_keys_wait_for_a_checkpoint() {
     );
     drop(steps);
     assert_eq!(in_memory(&strata), [2], "the changed one");
-    assert_eq!(strata.settle(Budget::ALL).unwrap(), Settled::All, "settled");
+    settle(&mut strata);
     let mut steps = std::iter::repeat_with(|| step(&mut strata, empty()));
     assert_eq!(
         steps.find(|step| *step != Restrata::Going),
@@ -487,6 +551,30 @@ fn changed_keys_wait_for_a_checkpoint() {
     );
     drop(steps);
     assert_eq!(in_memory(&strata), Vec::<u8>::new(), "none");
+}
+
+/// While pages are refreshed nothing goes into those of the keys, and what
+/// memory is to let go of waits; a refresh begun before another is stale.
+#[test]
+fn pages_wait_while_they_are_refreshed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut strata = ten_settled(dir.path());
+    let first = strata.refresh().unwrap().run().unwrap();
+    let paged = Spans::from(&span(2, 8).unwrap());
+    let moving = Layering::new(&paged, budget(4));
+    assert_eq!(
+        step(&mut strata, moving),
+        Restrata::Unsettled,
+        "none leaves"
+    );
+    let large = vec![1; oleaph_pages::PAGE];
+    let laid = strata.overlay(b"large", (NEWEST, Some(&large)), |_| {});
+    assert_eq!(laid.unwrap(), Laid::Not, "nor does one come");
+    let second = strata.refresh().unwrap().run().unwrap();
+    assert_eq!(strata.adopt(first).unwrap(), Adopted::Stale, "the first");
+    assert_eq!(strata.adopt(second).unwrap(), Adopted::Taken, "the second");
+    let moving = Layering::new(&paged, budget(4));
+    assert_eq!(step(&mut strata, moving), Restrata::Going, "they go on");
 }
 
 /// A value that fills pages of its own goes there at once, unless its key

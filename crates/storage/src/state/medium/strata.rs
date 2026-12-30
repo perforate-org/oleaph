@@ -15,12 +15,14 @@ use self::changed::{Changed, Held};
 pub use self::layering::{Budget, Layering, Restrata, Room, Stratified};
 pub use self::range::StrataRange;
 use self::range::{Source, bounds, pieces};
+use self::refresh::Ticket;
+pub use self::refresh::{Adopted, Refresh, Refreshed};
 use self::tally::Layers;
 pub(super) use self::tally::Measure;
 use self::touches::Seen;
 use super::{
     Checkpoints, Depth, Footprint, History, Keeping, Keys, Laid, Medium, Memory, Paged, PagedError,
-    Settled, Sure as _, Swept, Version, Versions, first_tallied,
+    Sure as _, Swept, Version, Versions, first_tallied,
 };
 use crate::command::txn::is_ordered;
 use crate::span::{End, Span, Spans};
@@ -30,6 +32,7 @@ mod cache;
 mod changed;
 mod layering;
 mod range;
+mod refresh;
 mod tally;
 mod touches;
 
@@ -41,7 +44,8 @@ mod touches;
 ///   never looks at the pages;
 /// - the keys that changed since the pages took them ([`Changed`]). A
 ///   write changes memory alone. The pages take what changed before each
-///   of their checkpoints, a few keys at a time ([`Medium::settle`]);
+///   of their checkpoints, on a copy, while the keys go on changing
+///   ([`Medium::refresh`]);
 /// - outside its resident spans, copies of keys read of late ([`Cache`]).
 ///
 /// When memory is to hold less, [`Stratified::restrata`] sweeps over the
@@ -56,6 +60,9 @@ pub struct Strata {
     /// The keys of the resident spans, and elsewhere those that changed.
     memory: Memory,
     changed: Changed,
+    /// The [`Refresh`] whose pages these are to become: until then no key
+    /// goes into them.
+    awaited: Option<Ticket>,
     /// The spans of which memory holds every key there is.
     resident: Spans,
     /// The spans whose keys lie in pages alone once they are settled: all
@@ -97,6 +104,7 @@ impl From<Paged> for Strata {
             pages,
             memory: Memory::default(),
             changed: Changed::default(),
+            awaited: None,
             resident: Spans::default(),
             paged: Spans::from(Span::FULL),
             cache: Cache::default(),
@@ -130,8 +138,8 @@ const IN_MEMORY: Depth = Depth::whole(Version::ZERO);
 
 impl Strata {
     /// The keys `memory` keeps, all of them resident, over `pages`, which
-    /// keep none: the pages take them as they
-    /// [settle](Medium::settle).
+    /// keep none: the pages take them with their first
+    /// [refresh](Medium::refresh).
     #[must_use]
     pub fn over(pages: Paged, memory: Memory) -> Self {
         Self {
@@ -139,6 +147,7 @@ impl Strata {
             count: memory.count(),
             memory,
             changed: Changed::all(),
+            awaited: None,
             resident: Spans::from(Span::FULL),
             paged: Spans::default(),
             cache: Cache::default(),
@@ -153,6 +162,7 @@ impl Strata {
             pages: self.pages.share(),
             memory: self.memory.clone(),
             changed: self.changed.clone(),
+            awaited: None,
             resident: self.resident.clone(),
             paged: self.paged.clone(),
             cache: self.cache.clone(),
@@ -221,9 +231,11 @@ impl Strata {
     /// Has the pages hold the changed `key` as memory does. Outside the
     /// resident spans it is then one read of late.
     fn settle_key(&mut self, key: &[u8]) -> Result<(), PagedError> {
-        let versions = self.memory.versions(key, IN_MEMORY).sure();
-        let versions = versions.map(History::into_versions);
-        self.pages.set(key, versions.as_deref())?;
+        if !self.changed.is_kept(key) {
+            let versions = self.memory.versions(key, IN_MEMORY).sure();
+            let versions = versions.map(History::into_versions);
+            self.pages.set(key, versions.as_deref())?;
+        }
         self.changed.settled(key);
         if !self.resident.contains(key)
             && let Some(versions) = self.memory.take(key)
@@ -234,43 +246,33 @@ impl Strata {
         Ok(())
     }
 
-    /// Settles the first `budget` of the changed keys between two bounds;
-    /// says how many there were.
-    fn settle_within(
-        &mut self,
-        between: (Bound<&[u8]>, Bound<&[u8]>),
-        budget: usize,
-    ) -> Result<usize, PagedError> {
-        let keys = self.changed.walk(Order::Ascending, between).take(budget);
+    /// Settles the changed keys between two bounds.
+    fn settle_within(&mut self, between: (Bound<&[u8]>, Bound<&[u8]>)) -> Result<(), PagedError> {
+        let keys = self.changed.walk(Order::Ascending, between);
         let keys: Vec<Vec<u8>> = keys.map(|(key, _)| key.to_vec()).collect();
         for key in &keys {
             self.settle_key(key)?;
         }
-        Ok(keys.len())
+        Ok(())
     }
 
-    /// Puts the first `budget` of the keys of which the pages hold none
-    /// into them; says how many there were.
-    fn seed(&mut self, budget: usize) -> Result<usize, PagedError> {
-        let Some(from) = self.changed.from().map(<[u8]>::to_vec) else {
-            return Ok(0);
-        };
-        let start = Bound::Included(from.as_slice());
-        let mut seeded = 0_usize;
-        for record in self
-            .memory
-            .range(start, Bound::Unbounded, IN_MEMORY)
-            .take(budget)
-        {
-            let (key, versions) = record.sure();
-            self.pages.set(&key, Some(&versions.into_versions()))?;
-            seeded = seeded.saturating_add(1);
-            self.changed.seeded(Some(successor(&key)));
+    /// Settles at most `budget` of the keys that the pages took with the
+    /// last refresh and that did not change since: they need no place among
+    /// those that changed. While a refresh goes on none is: it takes them
+    /// for changed.
+    fn relieve(&mut self, budget: usize) -> Result<Restrata, PagedError> {
+        if self.awaited.is_some() {
+            return Ok(Restrata::Settled);
         }
-        if seeded < budget {
-            self.changed.seeded(None);
+        let kept = self.changed.kept(budget);
+        for key in &kept {
+            self.settle_key(key)?;
         }
-        Ok(seeded)
+        Ok(if kept.is_empty() {
+            Restrata::Settled
+        } else {
+            Restrata::Going
+        })
     }
 
     /// Leaves at most `budget` keys of `span`, which is resident, to the
@@ -278,7 +280,7 @@ impl Strata {
     fn evict(&mut self, span: &Span, budget: usize) -> Result<(), PagedError> {
         let leaving = self.memory.first(bounds(span), budget);
         let region = reached(span, last_of(&leaving, budget));
-        let _settled = self.settle_within(bounds(&region), usize::MAX)?;
+        self.settle_within(bounds(&region))?;
         // The pages hold the region's keys as memory does: they read from
         // the pages from now on.
         for key in &leaving {
@@ -603,7 +605,11 @@ impl Medium for Strata {
         told: impl FnOnce(Option<&[u8]>),
     ) -> Result<Laid, PagedError> {
         let fills_pages = row.1.is_some_and(|value| value.len() >= PAGE);
-        if !fills_pages || self.tells(key) || self.cache.get(key).is_some() {
+        if !fills_pages
+            || self.awaited.is_some()
+            || self.tells(key)
+            || self.cache.get(key).is_some()
+        {
             return Ok(Laid::Not);
         }
         let before = self.pages.count();
@@ -619,6 +625,7 @@ impl Medium for Strata {
         mut sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), PagedError> {
         // The pages first: what changed is told apart as it was.
+        self.awaited = None;
         let mut copies = Vec::new();
         let (resident, changed, cache) = (&self.resident, &self.changed, &self.cache);
         let before = self.pages.count();
@@ -702,6 +709,7 @@ impl Medium for Strata {
         self.count = keys.count();
         self.memory = keys;
         self.changed = Changed::all();
+        self.awaited = None;
         self.resident = Spans::from(Span::FULL);
         self.cache = Cache::default();
         self.sweep = Hand::default();
@@ -715,6 +723,7 @@ impl Medium for Strata {
         let pages = self.pages.split_off(at, into.pages, newest)?;
         let memory = self.memory.split_off(at, into.memory, newest).sure();
         let changed = self.changed.split_off(at);
+        self.awaited = None;
         self.sweep = Hand::default();
         let left = self.layers().weigh((Bound::Unbounded, Bound::Unbounded))?;
         self.count = left.keys();
@@ -722,6 +731,7 @@ impl Medium for Strata {
             pages,
             memory,
             changed,
+            awaited: None,
             resident: self.resident.clone(),
             paged: self.paged.clone(),
             cache: self.cache.split_off(at),
@@ -730,19 +740,27 @@ impl Medium for Strata {
         })
     }
 
-    fn settle(&mut self, most: Budget) -> Result<Settled, PagedError> {
-        let most = most.get();
-        let seeded = self.seed(most)?;
-        let budget = most.saturating_sub(seeded);
-        let settled = self.settle_within((Bound::Unbounded, Bound::Unbounded), budget)?;
-        if settled < budget {
-            return Ok(Settled::All);
+    fn refresh(&mut self) -> Option<Refresh> {
+        let _checkpoints = self.pages.checkpoints()?;
+        let ticket = Ticket::default();
+        self.awaited = Some(ticket.clone());
+        self.changed.refresh();
+        let copies = (
+            self.pages.share(),
+            self.memory.clone(),
+            self.changed.clone(),
+        );
+        Some(Refresh::new(copies, ticket))
+    }
+
+    fn adopt(&mut self, refreshed: Refreshed) -> Result<Adopted, PagedError> {
+        if self.awaited.as_ref() != Some(&refreshed.ticket) {
+            return Ok(Adopted::Stale);
         }
-        let unseeded = self.changed.from().map_or(0, |from| {
-            let from = (Bound::Included(from), Bound::Unbounded);
-            usize::try_from(self.memory.weigh(from).keys()).unwrap_or(usize::MAX)
-        });
-        Ok(Settled::Left(self.changed.len().saturating_add(unseeded)))
+        self.pages.take_over(refreshed.pages)?;
+        self.changed.adopt(refreshed.kept);
+        self.awaited = None;
+        Ok(Adopted::Taken)
     }
 
     fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
@@ -770,6 +788,9 @@ impl Stratified for Strata {
     ) -> Result<Restrata, PagedError> {
         let budget = layering.budget().get();
         self.paged.clone_from(layering.paged());
+        if self.relieve(budget)? == Restrata::Going {
+            return Ok(Restrata::Going);
+        }
         for span in layering.paged().iter() {
             let copies = self.cache.first(bounds(&span), budget);
             for key in &copies {
@@ -780,11 +801,10 @@ impl Stratified for Strata {
             }
         }
         if let Some(leaving) = self.resident.within(layering.paged()).iter().next() {
-            if self.changed.from().is_some() {
-                let _seeded = self.seed(budget)?;
-            } else {
-                self.evict(&leaving, budget)?;
+            if self.awaited.is_some() || self.changed.from().is_some() {
+                return Ok(Restrata::Unsettled);
             }
+            self.evict(&leaving, budget)?;
             return Ok(Restrata::Going);
         }
         if !layering.room().holds(self.bytes()) {
