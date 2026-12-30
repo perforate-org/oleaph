@@ -1,10 +1,11 @@
 //! Where the rows of a query came to in a part of the graph.
 //!
 //! ```text
-//! carried = mark? count u32 ((1 u32(times) | 2 u16(vgp) | 3 | 4) placed)* details
+//! carried = mark? count u32 ((1 u32(times) | 2 u16(vgp) | 3 | 4) placed)* details afar
 //! placed  = u32(step) owes? row
 //! owes?   = 0 | 1 u64(vertex)
 //! mark?   = 0 | 1 u64
+//! afar    = as [`afar`](crate::run::facts::afar)
 //! ```
 
 use std::collections::{BTreeMap, HashMap};
@@ -17,6 +18,7 @@ use oleaph_graph::{GlobalVertexId, Vgp};
 use crate::catalog::mark;
 use crate::plan::Step;
 use crate::row::Row;
+use crate::run::facts::afar::Afar;
 use crate::run::group::wanted::Wanted;
 use crate::run::is_within_bounds;
 use crate::spread::details::Details;
@@ -163,6 +165,8 @@ pub struct Carried {
     rows: Vec<(Standing, Placed)>,
     /// What the answer may show of the graph.
     details: Details,
+    /// What the hops ahead of the rows want to know of the vertices there.
+    afar: Afar,
 }
 
 impl FromIterator<Self> for Carried {
@@ -173,6 +177,7 @@ impl FromIterator<Self> for Carried {
             all.indexes = all.indexes.max(part.indexes);
             all.rows.extend(part.rows);
             all.details.extend(part.details);
+            all.afar.extend(part.afar);
         }
         all
     }
@@ -180,16 +185,18 @@ impl FromIterator<Self> for Carried {
 
 impl Carried {
     /// `rows`, of a graph that has `indexes`, with `details` of what they
-    /// show.
+    /// show, and what is told `afar`.
     pub(super) const fn of(
         rows: Vec<(Standing, Placed)>,
         indexes: Option<mark::Mark>,
         details: Details,
+        afar: Afar,
     ) -> Self {
         Self {
             indexes,
             rows,
             details,
+            afar,
         }
     }
 
@@ -203,6 +210,7 @@ impl Carried {
             indexes: Some(indexes),
             rows: rows.collect(),
             details,
+            afar: Afar::default(),
         }
     }
 
@@ -242,6 +250,11 @@ impl Carried {
     /// What was told of the graph beside the rows.
     pub(crate) fn take_details(&mut self) -> Details {
         std::mem::take(&mut self.details)
+    }
+
+    /// What was told of vertices to those that the rows go on to.
+    pub(crate) fn take_afar(&mut self) -> Afar {
+        std::mem::take(&mut self.afar)
     }
 
     /// The rows, and what each waits for.
@@ -285,6 +298,7 @@ impl Carried {
             out.extend_from_slice(&placed);
         }
         self.details.encode(&mut out)?;
+        self.afar.encode(&mut out)?;
         Ok(out)
     }
 
@@ -316,11 +330,13 @@ impl Carried {
             rows.extend(repeat_n((standing, placed), times));
         }
         let details = Details::decode(&mut reader)?;
+        let afar = Afar::decode(&mut reader)?;
         reader.finish()?;
         Ok(Self {
             indexes,
             rows,
             details,
+            afar,
         })
     }
 }
