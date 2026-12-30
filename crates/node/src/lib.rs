@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use oleaph_bft::{Directory as _, Listed};
+use oleaph_bft::{Allowance, Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_http::Views;
 use oleaph_logs::Logs;
@@ -43,7 +43,7 @@ use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, Window};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines, Stdin};
+use tokio::io::{AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader, Lines, Stdin};
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -1338,11 +1338,20 @@ async fn record(
     Ok(left)
 }
 
-/// What a node that starts the replicas of `charters` tells its operator on
-/// stderr of a socket that is `cramped`: only a committee fills one.
-fn told_of_room(charters: &[PathBuf], cramped: Option<impl fmt::Display>) -> Option<String> {
-    let cramped = cramped.filter(|_| !charters.is_empty())?;
-    Some(format!("oleaph: {cramped}\n"))
+/// Tells the operator on `out` of a socket that is `cramped`, if the node
+/// starts the replicas of `charters`: only a committee fills one.
+async fn tell_of_room(
+    out: &mut (impl AsyncWrite + Unpin),
+    charters: &[PathBuf],
+    cramped: Option<impl fmt::Display>,
+) -> io::Result<()> {
+    match cramped.filter(|_| !charters.is_empty()) {
+        Some(cramped) => {
+            let told = format!("oleaph: {cramped}\n");
+            out.write_all(told.as_bytes()).await
+        }
+        None => Ok(()),
+    }
 }
 
 /// A node that opened.
@@ -1406,14 +1415,15 @@ async fn open(
     let broadcasting = client::Broadcasting::new(settings.id(), quic.clone(), &hearers);
     let broadcasting = Arc::new(broadcasting);
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
+    let allowance = charter::allowance(settings.bft_memory());
     let mut kin = BTreeMap::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
-    if let Some(told) = told_of_room(settings.charters(), endpoint.cramped()) {
-        tokio::io::stderr().write_all(told.as_bytes()).await?;
-    }
+    let (charters, cramped) = (settings.charters(), endpoint.cramped());
+    tell_of_room(&mut tokio::io::stderr(), charters, cramped).await?;
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
-        let started = bft(path, settings, credentials.clone(), quic.clone(), &tidings).await?;
+        let within = (&tidings, &allowance);
+        let started = bft(path, settings, credentials.clone(), quic.clone(), within).await?;
         let _taken = replicas.insert(started.shard, started.replica)?;
         drop(kin.insert(started.shard, started.kin));
         chartered.extend(started.chartered);
@@ -1446,20 +1456,14 @@ async fn open(
     let runs = client::Runs::on(&server, within()?);
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
-    let redis = redis(
-        settings,
-        (me.clone(), starts),
-        &server,
-        &store,
-        hearing.clone(),
-    )
-    .await?;
+    let from = || (me.clone(), starts);
+    let redis = redis(settings, from(), &server, &store, hearing.clone()).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(within()?);
     let held = (&server, &store, &quic);
-    let (http, views) = http(settings, (me.clone(), starts), held, broadcasting).await?;
-    let postgres = postgres(settings, (me.clone(), starts), &server, hearing).await?;
-    let s3 = s3(settings, (me.clone(), starts), &server).await?;
+    let (http, views) = http(settings, from(), held, broadcasting).await?;
+    let postgres = postgres(settings, from(), &server, hearing).await?;
+    let s3 = s3(settings, from(), &server).await?;
     begin(settings, &store, me.clone())?;
     let mut server = Serving {
         server,
@@ -1543,14 +1547,14 @@ struct Started {
 }
 
 /// Starts this node's replica of the BFT shard the charter at `path`
-/// names, reaching the committee through `quic`, and telling
-/// `tidings` what its heights did.
+/// names, reaching the committee through `quic`, telling `tidings` what its
+/// heights did, and keeping in memory what `allowance` allows.
 async fn bft(
     path: &Path,
     settings: &Settings,
     credentials: Credentials,
     quic: Quic,
-    tidings: &Tidings,
+    (tidings, allowance): (&Tidings, &Allowance),
 ) -> Result<Started, NodeError> {
     let charter = |error| oleaph_charter::Error::Charter {
         path: path.to_owned(),
@@ -1574,7 +1578,7 @@ async fn bft(
         }
         Some(_) | None => None,
     };
-    let seat = Seat::new(parsed, credentials).map_err(charter)?;
+    let seat = Seat::new(parsed, credentials, allowance.clone()).map_err(charter)?;
     let seat = seat.from(founding).trailing(trail);
     let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
     Ok(Started {
@@ -1686,7 +1690,7 @@ mod tests {
     use oleaph_raft::Waiting;
     use oleaph_shard::ShardId;
 
-    use super::{archive, divisible, timing, told_of_room};
+    use super::{archive, divisible, tell_of_room, timing};
     use crate::args::{Invocation, parse};
 
     #[test]
@@ -1706,13 +1710,18 @@ mod tests {
         assert_eq!(told("--archive a"), usual.trailing(kept));
     }
 
-    #[test]
-    fn only_a_node_of_a_committee_tells_of_a_cramped_socket() {
+    #[tokio::test]
+    async fn only_a_node_of_a_committee_tells_of_a_cramped_socket() {
         let charters = [PathBuf::from("charter")];
-        let told = told_of_room(&charters, Some("little room"));
-        assert_eq!(told.as_deref(), Some("oleaph: little room\n"));
-        assert_eq!(told_of_room(&[], Some("little room")), None, "no committee");
-        assert_eq!(told_of_room(&charters, None::<&str>), None, "room enough");
+        let mut out = Vec::new();
+        let little = Some("little room");
+        tell_of_room(&mut out, &[], little).await.unwrap();
+        tell_of_room(&mut out, &charters, None::<&str>)
+            .await
+            .unwrap();
+        assert_eq!(out, b"", "no committee, or room enough");
+        tell_of_room(&mut out, &charters, little).await.unwrap();
+        assert_eq!(out, b"oleaph: little room\n");
     }
 
     #[test]

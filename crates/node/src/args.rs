@@ -5,7 +5,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--bft-memory <MiB>] [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -347,6 +347,11 @@
 //! hash to `<sha256>`. The node starts it again whenever it stops, and
 //! stops it as the node stops. Unless given, the node judges no search.
 //!
+//! `--bft-memory` says how many MiB of memory the keys of the BFT shards of
+//! this node may take together: past that, the shard that takes the most
+//! writes some into files, those that changed lately last. Unless given,
+//! half the memory the node may use.
+//!
 //! `--lost-after` says how many seconds a node of a cluster of more than
 //! three may be silent before others take over its shards: half an hour,
 //! unless given. The node that leads the meta shard goes by its own.
@@ -411,7 +416,7 @@
 //! taken back alone, and `--shard` takes back one that was founded beside it,
 //! which has no charter, instead.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -458,8 +463,10 @@ pub mod project;
 pub mod seating;
 pub mod upkeep;
 
+use doors::Databases;
 pub use doors::{
-    Answering, Certificate, Entrances, Http, Identity, Issued, Pages, Passing, Postgres,
+    Answering, Certificate, Entrances, Http, Identity, Issued, Numbered, Pages, Passing, Postgres,
+    Redis,
 };
 pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
@@ -886,7 +893,7 @@ pub struct Settings {
     peers: Vec<(NodeId, Peer)>,
     callers: Callers,
     founding: usize,
-    charters: Vec<PathBuf>,
+    seated: Seated,
     trusted: Vec<PathBuf>,
     ceilings: Ceilings,
     upkeep: Upkeep,
@@ -992,6 +999,34 @@ impl Callers {
     }
 }
 
+/// The BFT shards a node is seated at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Seated {
+    /// The files of their charters.
+    charters: Vec<PathBuf>,
+    /// How many bytes of memory their keys may take together, if told.
+    memory: Option<NonZeroU64>,
+}
+
+impl Seated {
+    /// Notes the `value` of `option`, `--bft` or `--bft-memory`.
+    fn note(
+        &mut self,
+        option: &str,
+        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
+    ) -> Result<(), UsageError> {
+        match option {
+            "--bft" => self.charters.push(PathBuf::from(value("--bft")?)),
+            "--bft-memory" => {
+                let memory = value("--bft-memory")?;
+                self.memory = Some(read("--bft-memory", &memory, mib)?);
+            }
+            other => return Err(UsageError::Option(other.to_owned())),
+        }
+        Ok(())
+    }
+}
+
 /// Where a node shows its operators how it fares.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Shown {
@@ -1014,51 +1049,6 @@ impl Shown {
             other => return Err(UsageError::Option(other.to_owned())),
         }
         Ok(())
-    }
-}
-
-/// How a node serves the default space to Redis clients.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Redis {
-    /// As one Redis server, at this address: it forwards what other nodes
-    /// lead. Its clients reach the default space as database 0, and
-    /// these by the numbers they select.
-    Alone(SocketAddr, Numbered),
-    /// As a node of a Redis Cluster, at this address: it sends a client to
-    /// the node that leads a key's shard.
-    Cluster(SocketAddr),
-}
-
-impl Redis {
-    /// Where it serves them.
-    #[must_use]
-    pub const fn addr(&self) -> SocketAddr {
-        match *self {
-            Self::Alone(addr, _) | Self::Cluster(addr) => addr,
-        }
-    }
-}
-
-/// The spaces Redis clients reach by the number of the database they
-/// select, each from 1 on.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Numbered(BTreeMap<NonZeroU32, SpaceName>);
-
-impl Numbered {
-    /// Each number and the space it names, in order.
-    pub fn iter(&self) -> impl Iterator<Item = (NonZeroU32, &SpaceName)> {
-        self.0.iter().map(|(number, name)| (*number, name))
-    }
-
-    /// Takes `<n>=<name>`, a number none named before.
-    fn take(&mut self, text: &str) -> Option<()> {
-        let (number, name) = text.split_once('=')?;
-        let (number, name) = (number.parse().ok()?, name.parse().ok()?);
-        match self.0.insert(number, name) {
-            None => Some(()),
-            Some(_) => None,
-        }
     }
 }
 
@@ -1162,7 +1152,7 @@ impl Settings {
     /// The charters of the BFT shards it holds a replica of.
     #[must_use]
     pub fn charters(&self) -> &[PathBuf] {
-        &self.charters
+        &self.seated.charters
     }
 
     /// How large a shard it leads grows before it splits it.
@@ -1229,6 +1219,13 @@ impl Settings {
     #[must_use]
     pub const fn judge(&self) -> Option<&Launch> {
         self.judge.as_ref()
+    }
+
+    /// How many bytes of memory the keys of its BFT shards may take
+    /// together, if it is told.
+    #[must_use]
+    pub const fn bft_memory(&self) -> Option<NonZeroU64> {
+        self.seated.memory
     }
 
     /// When it moves replicas, and takes them in.
@@ -1394,17 +1391,17 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut peers = Vec::new();
     let mut callers = Callers::default();
     let mut founding = 0;
-    let (mut charters, mut trusted) = (Vec::new(), Vec::new());
+    let mut seated = Seated::default();
+    let mut trusted = Vec::new();
     let mut ceilings = Ceilings::DEFAULT;
     let mut shown = Shown::default();
-    let mut redis = None;
+    let mut databases = Databases::default();
     let mut http = doors::http::Asked::default();
     let mut postgres = doors::postgres::Asked::default();
     let (mut s3, mut s3_keys) = (None, None);
     let mut offer = Offer::default();
     let (mut embedder, mut reranker) = (None, None);
     let (mut judge, mut judge_server) = (None, None);
-    let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
     let mut upkeep = Upkeep::DEFAULT;
     let mut archive = Told::default();
@@ -1421,25 +1418,14 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 callers.note(&arg, value)?;
             }
             "--founding" => founding = read("--founding", &value("--founding")?, count)?,
-            "--bft" => charters.push(PathBuf::from(value("--bft")?)),
+            "--bft" | "--bft-memory" => seated.note(&arg, value)?,
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),
             "--split-above" | "--split-above-in-pages" | "--split-busier" => {
                 ceilings.note(&arg, value)?;
             }
             "--lost-after" | "--keep-free" => upkeep.note(&arg, value)?,
             "--metrics" | "--console" => shown.note(&arg, value)?,
-            "--redis" => {
-                let at = read("--redis", &value("--redis")?, addr)?;
-                redis = Some(Redis::Alone(at, Numbered::default()));
-            }
-            "--redis-cluster" => {
-                let option = "--redis-cluster";
-                redis = Some(Redis::Cluster(read(option, &value(option)?, addr)?));
-            }
-            "--redis-db" => {
-                let text = value("--redis-db")?;
-                read("--redis-db", &text, |text| numbered.take(text))?;
-            }
+            "--redis" | "--redis-cluster" | "--redis-db" => databases.note(&arg, value)?,
             option if option.starts_with("--http") => http.note(option, value)?,
             option if option.starts_with("--postgres") => postgres.note(option, value)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
@@ -1472,12 +1458,12 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         peers,
         callers,
         founding,
-        charters,
+        seated,
         trusted,
         ceilings,
         upkeep,
         shown,
-        redis: databases(redis, numbered)?,
+        redis: databases.settled()?,
         http: http.settled()?,
         postgres: postgres.settled()?,
         s3: S3::of(s3, s3_keys)?,
@@ -1490,16 +1476,6 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         start,
         searches: None,
     })
-}
-
-/// `redis` with the databases of `numbered`, which only a server that
-/// stands alone takes.
-fn databases(redis: Option<Redis>, numbered: Numbered) -> Result<Option<Redis>, UsageError> {
-    match redis {
-        Some(Redis::Alone(at, _)) => Ok(Some(Redis::Alone(at, numbered))),
-        other if numbered == Numbered::default() => Ok(other),
-        Some(Redis::Cluster(_)) | None => Err(UsageError::Without("--redis-db", "--redis")),
-    }
 }
 
 /// The archive that `command` is about, and nothing else.
@@ -1791,6 +1767,12 @@ fn read<T>(
 
 pub(crate) fn addr(text: &str) -> Option<SocketAddr> {
     text.parse().ok()
+}
+
+/// Some MiB, one at least, in bytes.
+fn mib(text: &str) -> Option<NonZeroU64> {
+    let mib: NonZeroU64 = text.parse().ok()?;
+    mib.checked_mul(NonZeroU64::new(1 << 20)?)
 }
 
 /// Microseconds to stay awake for.
