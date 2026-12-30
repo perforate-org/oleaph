@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use leaph_sql::{Access, Lock, LockAct, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Asks, Memory, Sequence};
+use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence};
 use oleaph_query::{Denial, Queries, Saved, Text, Transaction, USER, Unanswered, Value};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
@@ -262,6 +262,10 @@ impl<'a, S: Shards> Block<'a, S> {
             Work::Changes(transaction) => {
                 let asked = transaction.ask(text.clone(), parameters);
                 let answer = entry.unless_stopped(asked).await?;
+                // Whoever said `BEGIN` may go back to a savepoint and on from there.
+                if open.begun != Begun::Unsaid {
+                    entry.unless_stopped(transaction.claim()).await?;
+                }
                 open.words.extend(told(&answer));
                 Ok(answer)
             }
@@ -272,6 +276,35 @@ impl<'a, S: Shards> Block<'a, S> {
             }
             work @ (Work::Reads(..) | Work::Nothing(_)) => Err(work.may_not(verb)),
         }
+    }
+
+    /// What time it is.
+    pub(super) fn now(&self) -> Duration {
+        Duration::from_nanos(self.shards.now().nanos())
+    }
+
+    /// How `text`, which `asks` that, is answered over a connection with these
+    /// `settings`. It is not asked.
+    ///
+    /// # Errors
+    ///
+    /// Why it would not be answered.
+    pub(super) async fn explain(
+        &self,
+        (text, asks): (&Text, Asks),
+        parameters: &BTreeMap<String, Value>,
+        settings: &Settings,
+    ) -> Result<Explained, Refusal> {
+        self.check()?;
+        let parameters = &*settings.placed(self.told(asks, parameters, settings));
+        let explained = match self.open.as_ref().map(|open| &open.work) {
+            Some(Work::Changes(transaction)) => transaction.explain(text, parameters).await?,
+            None | Some(Work::Nothing(_) | Work::Reads(..)) => {
+                let explained = self.queries.explain(self.space, text, parameters);
+                explained.await?
+            }
+        };
+        Ok(explained)
     }
 
     /// Begins, ends or goes back as `session` says, which is about nothing

@@ -7,10 +7,12 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_graph::GlobalVertexId;
 
 use super::adapt::adapt_all;
-use super::know;
+use super::refer::follow;
+use super::{Doomed, know};
 use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::table::Rows;
+use crate::catalog::table::alteration::Moving;
 use crate::catalog::table::sequence::Sequence;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
@@ -62,6 +64,48 @@ pub(crate) async fn is_any<G: Graph>(
         Rows::Edges(label) => !edges(known, label, extent).await?.is_empty(),
     };
     Ok(any)
+}
+
+/// Goes by `catalog` from here on, which calls something otherwise: what rows have
+/// in a column that is as `moving` says lies where it says, for each of them.
+pub(crate) async fn recalled<G: Graph>(
+    known: &mut Known<'_, G>,
+    catalog: &Catalog,
+    moving: Option<(Moving, Whereabouts)>,
+) -> Result<(), Broken<G::Error>> {
+    let Some((moving, extent)) = moving else {
+        known.facts_mut().recall(catalog);
+        return Ok(());
+    };
+    let owners = owners(known, moving.rows().carriers(), extent).await?;
+    let facts = known.facts_mut();
+    let moved = facts.moved(moving, owners)?;
+    facts.recall(catalog);
+    facts.settle_moved(moving, moved);
+    Ok(())
+}
+
+/// Has everything go that has a label of one of `tables`, each with where that
+/// may be. Nothing else is in need of any of it, but for what has another label
+/// as well.
+pub(crate) async fn emptied<G: Graph>(
+    known: &mut Known<'_, G>,
+    tables: &BTreeMap<Rows, Whereabouts>,
+) -> Result<(), Broken<G::Error>> {
+    let mut gone_edges = BTreeSet::new();
+    let mut gone = BTreeSet::new();
+    for (rows, extent) in tables {
+        match rows {
+            Rows::Nodes(label) => gone.extend(vertices(known, *label, *extent).await?),
+            Rows::Edges(label) => gone_edges.extend(edges(known, *label, *extent).await?),
+        }
+    }
+    Doomed::of_tables(bounded(gone)?, bounded(gone_edges)?)
+        .delete(known)
+        .await?;
+    let is_emptied = |label: &NodeLabel| tables.contains_key(&Rows::Nodes(*label));
+    known.facts_mut().unlearn_turned(is_emptied);
+    follow(known).await
 }
 
 /// All that is of `carriers`, all of it known.

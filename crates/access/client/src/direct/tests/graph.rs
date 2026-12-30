@@ -918,8 +918,8 @@ fn a_query_that_was_outrun_runs_again_so_often() {
         Err(crate::Unmade::Failed(Error::Uncertain)),
         "at once"
     );
-    let taken = again(crate::Unmade::Taken);
-    assert_eq!(taken, Err(crate::Unmade::Taken), "at once");
+    let taken = || crate::Unmade::Taken(oleaph_gql::Doubled::at(Vec::new()));
+    assert_eq!(again(taken()), Err(taken()), "at once");
     for _ in 1..TRIES {
         assert_eq!(again(crate::Unmade::Outrun(Error::Contended)), Ok(()));
     }

@@ -147,9 +147,10 @@ impl Hand {
         })
     }
 
-    /// `broken`, which is for them to know, as they are told of it.
-    pub(super) fn told(&self, broken: Broken<Error>) -> Unanswered {
-        Unanswered::from(broken).told(&self.catalog)
+    /// `why` something is not done, which is for them to know, as they are told
+    /// of it.
+    pub(crate) fn told(&self, why: impl Into<Unanswered>) -> Unanswered {
+        why.into().told(&self.catalog)
     }
 
     /// `broken`, why what they did cannot be done, as far as they may know it.

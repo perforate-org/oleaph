@@ -746,20 +746,18 @@ fn an_edit_keeps_the_entries_of_the_nodes_it_changes() {
 fn a_value_that_has_no_place_in_an_index_is_not_kept() {
     let endless = Value::Float64(f64::INFINITY);
     let endless = BTreeMap::from([("endless".to_owned(), endless)]);
-    for (text, wanted) in [
-        (
-            "INSERT (:Person {name: 'x'}), (:Person {name: 'x'})",
-            Fault::Taken,
-        ),
-        ("INSERT (:Person {age: $endless})", Fault::Unordered),
-    ] {
-        let mut held = indexed();
-        let failed = held.edit(text, &endless).unwrap_err();
-        assert!(
-            matches!(failed, Failed::Broken(Broken::Fault(fault)) if fault == wanted),
-            "{text}"
-        );
-    }
+    let twice = "INSERT (:Person {name: 'x'}), (:Person {name: 'x'})";
+    let failed = indexed().edit(twice, &BTreeMap::new()).unwrap_err();
+    assert!(
+        matches!(failed, Failed::Broken(Broken::Fault(Fault::Taken(Some(_))))),
+        "{failed}"
+    );
+    let unordered = "INSERT (:Person {age: $endless})";
+    let unplaced = indexed().edit(unordered, &endless).unwrap_err();
+    assert!(
+        matches!(unplaced, Failed::Broken(Broken::Fault(Fault::Unordered))),
+        "{unplaced}"
+    );
 }
 
 #[test]
@@ -1111,7 +1109,7 @@ fn an_edit_keeps_the_entries_of_the_edges_it_changes() {
     let twice = "MATCH ()-[e:KNOWS]->() SET e.name = 'x'";
     let failed = since().edit(twice, &BTreeMap::new()).unwrap_err();
     assert!(
-        matches!(failed, Failed::Broken(Broken::Fault(Fault::Taken))),
+        matches!(failed, Failed::Broken(Broken::Fault(Fault::Taken(Some(_))))),
         "{failed}"
     );
 }

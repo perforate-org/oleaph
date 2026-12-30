@@ -1,0 +1,341 @@
+//! What the expressions of a plan are in words, as `PostgreSQL` writes its own.
+
+use std::collections::BTreeMap;
+
+use leaph_gql::Value;
+use leaph_gql::ast::{AggregateFunc, StringPredicateKind, TruthValue, WindowFunction};
+use leaph_gql::postgres::PostgresFunction;
+use leaph_sql::type_name;
+
+use crate::catalog::Catalog;
+use crate::plan::expr::{Expr, Fold, Function, Labels, Order};
+use crate::plan::given::{NOW, USER};
+use crate::plan::window::Made;
+use crate::plan::{Repeats, Slot};
+
+/// The most letters that are told of what a place holds.
+const MOST: usize = 160;
+
+/// The most entries of a list that are told.
+const MOST_OF_LIST: usize = 10;
+
+/// What the places of the rows hold, in words, by the names of a catalog.
+#[derive(Debug)]
+pub(super) struct Wording<'c> {
+    catalog: &'c Catalog,
+    held: BTreeMap<Slot, String>,
+}
+
+impl<'c> Wording<'c> {
+    /// That of rows that hold nothing.
+    pub(super) const fn new(catalog: &'c Catalog) -> Self {
+        Self {
+            catalog,
+            held: BTreeMap::new(),
+        }
+    }
+
+    /// What names it goes by.
+    pub(super) const fn catalog(&self) -> &'c Catalog {
+        self.catalog
+    }
+
+    /// What each place holds now.
+    pub(super) fn held(&self) -> BTreeMap<Slot, String> {
+        self.held.clone()
+    }
+
+    /// The places hold again what they were `held` to.
+    pub(super) fn hold_again(&mut self, held: BTreeMap<Slot, String>) {
+        self.held = held;
+    }
+
+    /// `slot` holds what `words` tell from now on.
+    pub(super) fn hold(&mut self, slot: Slot, words: String) {
+        let _before = self.held.insert(slot, shortened(words));
+    }
+
+    /// A name that no place has yet: `wanted`, or that with a number.
+    pub(super) fn apart(&self, wanted: &str) -> String {
+        let is_free = |name: &String| self.held.values().all(|held| held != name);
+        let numbered = (1..=self.held.len()).map(|number| format!("{wanted}_{number}"));
+        let mut names = std::iter::once(wanted.to_owned()).chain(numbered);
+        names.find(is_free).unwrap_or_else(|| wanted.to_owned())
+    }
+
+    /// What `slot` holds.
+    pub(super) fn slot(&self, slot: Slot) -> String {
+        let held = self.held.get(&slot);
+        held.map_or_else(|| "?".to_owned(), Clone::clone)
+    }
+
+    /// All of `exprs`, one after another.
+    fn list<'e>(&self, exprs: impl IntoIterator<Item = &'e Expr>) -> String {
+        let mut exprs = exprs.into_iter();
+        let mut words: Vec<_> = exprs
+            .by_ref()
+            .take(MOST_OF_LIST)
+            .map(|expr| self.expr(expr))
+            .collect();
+        if exprs.next().is_some() {
+            words.push("…".to_owned());
+        }
+        words.join(", ")
+    }
+
+    /// `expr`, which is within parentheses where it is of more than one word.
+    pub(super) fn expr(&self, expr: &Expr) -> String {
+        match expr {
+            Expr::Constant(value) => constant(value),
+            Expr::Given(name) => match &**name {
+                USER => "SESSION_USER".to_owned(),
+                NOW => "CURRENT_TIMESTAMP".to_owned(),
+                name => format!("${name}"),
+            },
+            Expr::Bound(slot) => self.slot(*slot),
+            Expr::Property(of, property) => {
+                let name = if property.name.starts_with("__") {
+                    "?column?"
+                } else {
+                    &property.name
+                };
+                format!("{}.{name}", self.expr(of))
+            }
+            Expr::Labeled(of, labels) => {
+                format!("({} IS LABELED {})", self.expr(of), self.labels(labels))
+            }
+            Expr::And(both) => self.between(&**both, "AND"),
+            Expr::Or(either) => self.between(&**either, "OR"),
+            Expr::Apply(function, args) => self.applied(*function, args),
+            Expr::Cast(of, to) => {
+                let to = type_name(to).unwrap_or_else(|| "?".to_owned());
+                format!("({})::{to}", self.expr(of))
+            }
+            Expr::Local(_, of) => self.expr(of),
+            Expr::Case(cases, last) => {
+                let cases = cases.iter().map(|(when, then)| {
+                    format!("WHEN {} THEN {}", self.expr(when), self.expr(then))
+                });
+                let cases: Vec<_> = cases.collect();
+                format!("CASE {} ELSE {} END", cases.join(" "), self.expr(last))
+            }
+            Expr::Coalesce(all) => format!("COALESCE({})", self.list(all)),
+            Expr::Record(fields) => {
+                format!("ROW({})", self.list(fields.iter().map(|(_, value)| value)))
+            }
+            Expr::Let(slot, both) => {
+                let [value, of] = &**both;
+                self.with(*slot, self.expr(value)).expr(of)
+            }
+            Expr::Each(quantifier, slot, both) => {
+                let [list, is_so] = &**both;
+                let is_so = self.with(*slot, "entry".to_owned()).expr(is_so);
+                let (name, list) = (quantifier.name(), self.expr(list));
+                format!("{name}(entry IN {list} WHERE {is_so})")
+            }
+        }
+    }
+
+    /// The same, where `slot` holds what `words` tell.
+    fn with(&self, slot: Slot, words: String) -> Self {
+        let mut with = Self {
+            catalog: self.catalog,
+            held: self.held.clone(),
+        };
+        with.hold(slot, words);
+        with
+    }
+
+    /// Each of `exprs` with `word` between.
+    fn between(&self, exprs: &[Expr], word: impl std::fmt::Display) -> String {
+        let words: Vec<_> = exprs.iter().map(|expr| self.expr(expr)).collect();
+        format!("({})", words.join(&format!(" {word} ")))
+    }
+
+    /// `function` of `args`.
+    fn applied(&self, function: Function, args: &[Expr]) -> String {
+        match (function, args) {
+            (Function::Binary(op), args) => self.between(args, op),
+            (Function::Compare(op) | Function::Meets(op), args) => self.between(args, op),
+            (Function::Concat, args) => self.between(args, "||"),
+            (Function::Xor, args) => self.between(args, "XOR"),
+            (Function::Matches, args) => self.between(args, "="),
+            (Function::Postgres(PostgresFunction::Distinct), args) => {
+                self.between(args, "IS DISTINCT FROM")
+            }
+            (Function::IsLike(how), [of, like @ ..]) => {
+                let like: Vec<_> = like.iter().map(|expr| self.expr(expr)).collect();
+                let (of, like) = (self.expr(of), like.join(" ESCAPE "));
+                format!("({of} {} {like})", likeness(how))
+            }
+            (Function::Postgres(PostgresFunction::Series), args) => {
+                format!("generate_series({})", self.list(args))
+            }
+            // Entries are put into lists of one, so that NULL is kept.
+            (Function::Postgres(PostgresFunction::Gathered), args) => self.list(args),
+            (Function::Unary(op), [of]) => format!("({op} {})", self.expr(of)),
+            (Function::Not, [Expr::Apply(Function::IsNull, of)]) => {
+                format!("({} IS NOT NULL)", self.list(of))
+            }
+            (Function::Not, [of]) => format!("(NOT {})", self.expr(of)),
+            (Function::IsNull, [of]) => format!("({} IS NULL)", self.expr(of)),
+            (Function::IsTruth(truth), [of]) => {
+                let truth = match truth {
+                    TruthValue::True => "TRUE",
+                    TruthValue::False => "FALSE",
+                    TruthValue::Unknown => "UNKNOWN",
+                };
+                format!("({} IS {truth})", self.expr(of))
+            }
+            (Function::In, [of, list @ ..]) => {
+                format!("({} IN ({}))", self.expr(of), self.list(list))
+            }
+            (Function::List, all) => format!("ARRAY[{}]", self.list(all)),
+            (function, args) => format!("{}({})", called(&function), self.list(args)),
+        }
+    }
+
+    /// `labels` as they are wanted.
+    fn labels(&self, labels: &Labels) -> String {
+        let between = |both: &[Labels; 2], sign: &str| {
+            let [left, right] = both.each_ref().map(|one| self.labels(one));
+            format!("({left}{sign}{right})")
+        };
+        match labels {
+            Labels::Is(node, edge) => {
+                let node = node.and_then(|label| self.catalog.node_label_name(label));
+                let edge = || edge.and_then(|label| self.catalog.edge_label_name(label));
+                let name = node.or_else(edge);
+                name.map_or_else(|| "?".to_owned(), ToString::to_string)
+            }
+            Labels::Any => "%".to_owned(),
+            Labels::Both(both) => between(both, "&"),
+            Labels::One(either) => between(either, "|"),
+            Labels::Not(not) => format!("!{}", self.labels(not)),
+        }
+    }
+
+    /// `key`, which rows go by in `order`.
+    pub(super) fn key(&self, (key, order): &(Expr, Order)) -> String {
+        let direction = if order.is_descending() { " DESC" } else { "" };
+        let nulls = match (order.is_descending(), order.has_nulls_first()) {
+            (false, true) => " NULLS FIRST",
+            (true, false) => " NULLS LAST",
+            (false, false) | (true, true) => "",
+        };
+        format!("{}{direction}{nulls}", self.expr(key))
+    }
+
+    /// What `fold` makes of a group.
+    pub(super) fn fold(&self, fold: &Fold) -> String {
+        let own = [
+            (AggregateFunc::CountStar, "count"),
+            (AggregateFunc::Collect, "array_agg"),
+            (AggregateFunc::StddevSamp, "stddev"),
+            (AggregateFunc::VarSamp, "variance"),
+        ];
+        let own = own.iter().find(|(function, _)| *function == fold.function);
+        let name = own.map_or_else(|| called(&fold.function), |(_, name)| (*name).to_owned());
+        let distinct = match fold.repeats {
+            Repeats::Kept => "",
+            Repeats::Dropped => "DISTINCT ",
+        };
+        let of = fold.value.iter().chain(&fold.fraction);
+        let of: Vec<_> = of.map(|expr| self.expr(expr)).collect();
+        let of = if of.is_empty() {
+            "*".to_owned()
+        } else {
+            of.join(", ")
+        };
+        let order: Vec<_> = fold.order.iter().map(|key| self.key(key)).collect();
+        let order = if order.is_empty() {
+            String::new()
+        } else {
+            format!(" ORDER BY {}", order.join(", "))
+        };
+        let filter = fold.filter.as_ref();
+        let filter = filter.map(|filter| format!(" FILTER (WHERE {})", self.expr(filter)));
+        format!(
+            "{name}({distinct}{of}{order}){}",
+            filter.unwrap_or_default()
+        )
+    }
+
+    /// What `made` is of a row and those around it.
+    pub(super) fn made(&self, made: &Made) -> String {
+        if let WindowFunction::Aggregate(fold) = &made.function {
+            return format!("{} OVER (…)", self.fold(fold));
+        }
+        let mut of = made.function.clone();
+        let of = of.exprs_mut();
+        let of = self.list(of.into_iter().map(|expr| &*expr));
+        format!("{}({of}) OVER (…)", called(&made.function))
+    }
+}
+
+/// What asks whether a text is like another in that way.
+const fn likeness(how: StringPredicateKind) -> &'static str {
+    match how {
+        StringPredicateKind::StartsWith => "STARTS WITH",
+        StringPredicateKind::EndsWith => "ENDS WITH",
+        StringPredicateKind::Contains => "CONTAINS",
+        StringPredicateKind::ILike => "ILIKE",
+        StringPredicateKind::Like => "LIKE",
+    }
+}
+
+/// `words`, but for what is too long to tell.
+fn shortened(words: String) -> String {
+    match words.char_indices().nth(MOST) {
+        None => words,
+        Some((end, _)) => {
+            let (first, _) = words.split_at_checked(end).unwrap_or((&words, ""));
+            format!("{first}…")
+        }
+    }
+}
+
+/// `value` as a query has it.
+fn constant(value: &Value) -> String {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the others stand for themselves"
+    )]
+    match value {
+        Value::Null => "NULL".to_owned(),
+        Value::Bool(_)
+        | Value::Int16(_)
+        | Value::Int32(_)
+        | Value::Int64(_)
+        | Value::Float32(_)
+        | Value::Float64(_)
+        | Value::Decimal(_) => value.to_string(),
+        Value::Text(text) => format!("'{}'", text.replace('\'', "''")),
+        value => format!(
+            "'{}'",
+            value.to_string().trim_matches('\'').replace('\'', "''")
+        ),
+    }
+}
+
+/// What `function` is called: the last of the names of what it is.
+fn called(function: &impl std::fmt::Debug) -> String {
+    let spelt = format!("{function:?}");
+    let name = |text: &str| {
+        let text = text.trim_start();
+        let end = text.find(|c: char| !c.is_ascii_alphanumeric());
+        end.and_then(|end| text.split_at_checked(end))
+            .map_or(text, |(name, _)| name)
+            .to_owned()
+    };
+    let within = ["Postgres(", "Json(", "System(", "OfPairs("];
+    let within = within.iter().find_map(|of| spelt.strip_prefix(of));
+    let mut words = String::new();
+    for (place, letter) in name(within.unwrap_or(&spelt)).char_indices() {
+        if letter.is_ascii_uppercase() && place > 0 {
+            words.push('_');
+        }
+        words.push(letter.to_ascii_lowercase());
+    }
+    words
+}

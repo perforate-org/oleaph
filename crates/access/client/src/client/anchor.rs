@@ -50,6 +50,9 @@ pub(super) struct Anchor {
     standing: Standing,
     /// When a quorum of the committee last said that it sits in the epoch.
     checked: Option<Time>,
+    /// The date of the latest state that the node beside the client showed
+    /// the committee attests.
+    beside: Option<Time>,
 }
 
 impl Anchor {
@@ -59,6 +62,7 @@ impl Anchor {
             shard,
             standing,
             checked: None,
+            beside: None,
         }
     }
 
@@ -69,11 +73,35 @@ impl Anchor {
         (until >= now).then_some(self)
     }
 
+    /// This, once the members `seated` said at `now` that they sit in the
+    /// epoch: it counts if they are enough.
+    fn told_by(mut self, seated: &BTreeSet<NodeId>, now: Time) -> Self {
+        if seated.len() >= self.enough() {
+            self.checked = Some(now);
+        }
+        self
+    }
+
+    /// Notes that the node beside the client showed that the committee
+    /// attests a state of `time`.
+    pub(super) fn showed(&mut self, time: Time) {
+        self.beside = self.beside.max(Some(time));
+    }
+
+    /// Whether the node beside the client is known at `now` to keep up with
+    /// a committee that sits: it showed that one attests a state as fresh as
+    /// it would have to show now. What it applied since is newer still.
+    pub(super) fn keeps_up(&self, now: Time) -> bool {
+        let lately = |time: Option<Time>, within| time.is_some_and(|at| at.after(within) >= now);
+        lately(self.checked, CHECKED_FOR) && lately(self.beside, FRESHNESS)
+    }
+
     /// This, or, where `known` is of the same epoch of the same shard, with
     /// what a quorum said of that the later.
     pub(super) fn knowing(mut self, known: &Self) -> Self {
         if self.vouchers() == known.vouchers() {
             self.checked = self.checked.max(known.checked);
+            self.beside = self.beside.max(known.beside);
         }
         self
     }
@@ -98,9 +126,14 @@ impl Anchor {
         self.vouchers().committee().members().collect()
     }
 
+    /// Where each member of that committee listens.
+    pub(super) const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
+        self.standing.peers()
+    }
+
     /// Where `id`, a member of that committee, listens.
     pub(super) fn peer(&self, id: NodeId) -> Option<&Peer> {
-        self.standing.peers().get(&id)
+        self.peers().get(&id)
     }
 
     /// Whether it followed the shard further than `other` did.
@@ -264,12 +297,7 @@ impl Following {
 
     /// Where it led.
     fn into_anchor(self) -> Anchor {
-        let settled = self.is_settled();
-        let mut anchor = self.anchor;
-        if settled {
-            anchor.checked = Some(self.now);
-        }
-        anchor
+        self.anchor.told_by(&self.seated, self.now)
     }
 }
 
@@ -1015,11 +1043,19 @@ mod tests {
             successions: BTreeMap::from([(NodeId::new(1), vec![next])]),
             ..Members::default()
         };
-        let client = Client::new(members, Now, BTreeMap::new(), 7);
+        let told = change(9, &[7, 8]).peers().clone();
+        let client = Client::new(members, Now, told, 7);
         let client = client.anchored(&name("ledger"), (ledger, GLOBAL), charter());
         assert_eq!(client.learn_committees().now_or_never(), Some(()));
         let newer = (2..=5).map(NodeId::new).collect();
         assert_eq!(client.committees(), [(GLOBAL, (ledger, newer))].into());
+        let seated = change(1, &[2, 3, 4, 5]).peers().clone();
+        assert_eq!(
+            client.keepers(ledger),
+            seated,
+            "not whom the cluster tells of"
+        );
+        assert_eq!(client.keepers(SpaceId::new(6)), BTreeMap::new());
     }
 
     #[test]
@@ -1250,5 +1286,30 @@ mod tests {
             assert_eq!(read_k(&client), None, "no quorum sits there");
             assert_eq!(client.find(&name("logs")).now_or_never(), Some(None));
         }
+    }
+
+    #[test]
+    fn the_node_beside_keeps_up_while_both_what_it_showed_and_the_committee_count() {
+        let committee = change(1, &[1, 2, 3, 4]).committee().clone();
+        let vouchers = Vouchers::new(Epoch::new(1), committee, Domain::new([7; 32]));
+        let fresh = Anchor::new(SPLIT, Standing::new(vouchers, BTreeMap::new()));
+        let at = |secs| oleaph_bft::Time::new(0).after(Duration::from_secs(secs));
+        let of = |checked, beside| Anchor {
+            checked: Some(at(checked)),
+            beside: Some(at(beside)),
+            ..fresh.clone()
+        };
+        let (sits, shown) = (CHECKED_FOR.as_secs(), FRESHNESS.as_secs());
+        assert!(of(sits, sits).keeps_up(at(sits + shown)));
+        assert!(!of(sits, sits).keeps_up(at(sits + shown + 1)));
+        assert!(of(0, sits).keeps_up(at(sits)), "the committee sits");
+        assert!(!of(0, sits).keeps_up(at(sits + 1)), "it may not");
+        assert!(!fresh.keeps_up(at(0)), "no one told");
+        let mut later = of(5, 1);
+        later.showed(at(4));
+        later.showed(at(3));
+        assert_eq!(later.beside, Some(at(4)));
+        assert_eq!(of(5, 1).knowing(&later), later, "the later of both");
+        assert_eq!(later.clone().knowing(&of(5, 1)), later);
     }
 }

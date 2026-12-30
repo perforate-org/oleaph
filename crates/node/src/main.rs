@@ -1,6 +1,7 @@
 //! `oleaph`: run a replica, make a node key, run a client, serve Redis clients, or run a resident program. See [`oleaph_node::args`].
 
 use std::io::{self, Write as _};
+use std::pin::Pin;
 use std::process::ExitCode;
 
 use oleaph_node::args::{self, Invocation};
@@ -42,7 +43,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
         Invocation::Rewind(rewinding) => oleaph_node::charter::rewind::rewind(&rewinding).await?,
         Invocation::Console(inviting) => inviting.invite().await?,
         Invocation::Run(settings) => {
-            Box::pin(oleaph_node::run(*settings)).await?;
+            apart(|| oleaph_node::run(*settings)).await?;
             return Ok(None);
         }
         Invocation::Client(session) => client::session(&session).await?,
@@ -61,13 +62,17 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             return Ok(None);
         }
         Invocation::Link(asked) => client::installing::linking::link(&asked.0, &asked.1).await?,
+        Invocation::Logs(looking) => {
+            apart(|| client::watch::logs::show(&looking)).await?;
+            return Ok(None);
+        }
         Invocation::Space(lodger) => client::lodge(&lodger).await?,
         Invocation::Mcp(joining) => {
             client::mcp(&joining).await?;
             return Ok(None);
         }
         Invocation::Daemon(resident) => {
-            Box::pin(client::daemon::run(&resident)).await?;
+            apart(|| client::daemon::run(&resident)).await?;
             return Ok(None);
         }
         Invocation::Keep(told) => client::keeping::keep(&told).await?,
@@ -80,6 +85,12 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
         _ => return Err(io::Error::other("unsupported command").into()),
     };
     Ok(Some(shown))
+}
+
+/// What `begin` starts, on the heap: made in a frame of its own, so that the
+/// frame of who awaits it does not grow by it.
+fn apart<F: Future>(begin: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(begin())
 }
 
 /// Shows the outcome: what to show on stdout, if anything, or the error on

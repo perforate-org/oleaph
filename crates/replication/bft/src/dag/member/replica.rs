@@ -34,6 +34,7 @@ use self::foresight::Foresight;
 use self::intake::{Charge, Handed, Intake, Listener, Waiter};
 use self::listeners::Listeners;
 pub use self::listeners::Parting;
+use self::moves::Moves;
 use self::room::Room;
 use self::usher::Usher;
 use super::super::sync::Arrivals;
@@ -187,7 +188,7 @@ struct Inner {
     timed: Option<Wait>,
     health: Health,
     /// Who waits for the ledger to move from where they saw it.
-    moving: Vec<(Seen, oneshot::Sender<()>)>,
+    moving: Moves<Seen>,
     /// The last moment that someone waits for the shard's clock to pass.
     awaited: Option<Deadline>,
 }
@@ -246,16 +247,9 @@ impl Inner {
     /// Tells whoever waits for the ledger to move, once it moved from
     /// where they saw it.
     fn tell_moves(&mut self) {
-        if self.moving.is_empty() {
-            return;
-        }
-        let now = self.seen();
-        let (moved, waiting) = std::mem::take(&mut self.moving)
-            .into_iter()
-            .partition(|(seen, _)| *seen != now);
-        self.moving = waiting;
-        for (_, waiter) in moved {
-            let _gone = waiter.send(());
+        if self.moving.waits() {
+            let now = self.seen();
+            self.moving.tell(&now);
         }
     }
 }
@@ -308,7 +302,7 @@ impl<H: Host> Replica<H> {
             attested: Words::default(),
             timed: None,
             health: Health::Running,
-            moving: Vec::new(),
+            moving: Moves::new(),
             awaited: None,
         };
         let replica = Self {
@@ -534,17 +528,16 @@ impl<H: Host> Replica<H> {
     ///
     /// [`Error::Failed`] once it stopped.
     pub fn moves(&self) -> impl Future<Output = Result<()>> + Send + 'static {
-        let (tell, told) = oneshot::channel();
-        {
-            let mut inner = self.inner.lock();
-            if inner.health == Health::Running {
-                let seen = inner.seen();
-                inner.moving.push((seen, tell));
-            }
-        }
+        let mut inner = self.inner.lock();
+        let seen = inner.seen();
+        let moved = (inner.health == Health::Running).then(|| inner.moving.next(seen));
+        drop(inner);
         async move {
-            told.await
-                .map_err(|_| Error::Failed("the replica stopped".into()))
+            let told = match moved {
+                Some(moved) => moved.await.ok(),
+                None => None,
+            };
+            told.ok_or_else(|| Error::Failed("the replica stopped".into()))
         }
     }
 
@@ -1540,7 +1533,7 @@ impl<H: Host> Replica<H> {
     /// Stops, as its journal failed with `error`: whoever waits learns of it.
     fn halt(&self, inner: &mut Inner, error: &oleaph_wal::Error) {
         inner.health = Health::Stopped(error.to_string().into());
-        inner.moving.clear();
+        inner.moving.end();
         self.listeners.close();
     }
 
@@ -1771,6 +1764,7 @@ mod foreseen;
 mod foresight;
 mod intake;
 mod listeners;
+mod moves;
 mod room;
 #[cfg(test)]
 mod tests;

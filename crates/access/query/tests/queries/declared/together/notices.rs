@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use oleaph_query::{Broken, Queries, Text, Transaction, Unanswered};
 use oleaph_sim::Cluster;
 
-use super::{Asked, over};
+use crate::declared::{Asked, over};
 use crate::graph::HERE;
 
 /// What others are told of once `text` in SQL is done.

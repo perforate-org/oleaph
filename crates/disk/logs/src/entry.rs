@@ -1,5 +1,7 @@
 //! What is kept of one call of an app.
 
+mod said;
+
 use std::io;
 use std::time::Duration;
 
@@ -326,7 +328,7 @@ impl Entry {
     }
 
     /// How much what it came to matters.
-    pub(crate) const fn level(&self) -> Level {
+    const fn level(&self) -> Level {
         self.outcome.level()
     }
 
@@ -336,13 +338,12 @@ impl Entry {
         levels.fold(self.level(), Level::max)
     }
 
-    /// Whether what it was asked, or why it failed, contains `text`.
-    pub(crate) fn concerns(&self, text: &str) -> bool {
-        self.work.names(text)
-            || self
-                .outcome
-                .reason()
-                .is_some_and(|reason| reason.contains(text))
+    /// Whether what it came to matters as `least` or more, and what it was
+    /// asked, or why it failed, contains `text`.
+    pub(crate) fn concerns(&self, least: Level, text: &str) -> bool {
+        let reason = self.outcome.reason();
+        let says = || reason.is_some_and(|reason| reason.contains(text));
+        self.level() >= least && (self.work.names(text) || says())
     }
 
     /// Whether nothing is to be learned from it: it printed nothing, went
@@ -514,6 +515,8 @@ pub(crate) mod tests {
         assert_eq!((entry.at().millis(), entry.took()), (1, took));
     }
 
+    //= docs/apps.md#read-its-logs
+    //# A call that printed nothing and succeeded within a second leaves nothing.
     #[test]
     fn what_went_well_and_said_nothing_is_quiet() {
         let quiet = said(1, &[]);

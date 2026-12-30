@@ -347,13 +347,15 @@ fn a_node_serves_spaces_as_numbered_databases() {
 
 #[test]
 fn a_run_line_says_how_much_clients_may_take() {
-    let line =
-        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --connections-each 5000 --unanswered 64";
+    let line = "run --id 1 --dir n1 --listen 127.0.0.1:7001 --connections-each 5000 --unanswered 64 --proxies ::1,10.0.0.0/8";
     let Ok(Invocation::Run(settings)) = parse(args(line)) else {
         panic!("parses");
     };
     let bounds = [settings.connections_each(), settings.unanswered()];
     assert_eq!(bounds, [5000, 64 << 20].map(NonZeroUsize::new));
+    assert_eq!(settings.proxies(), &"::1,10.0.0.0/8".parse().unwrap());
+    let unread = parse(args("run --id 1 --dir n1 --listen [::1]:1 --proxies caddy"));
+    assert!(unread.is_err(), "no address");
 }
 
 #[test]
@@ -439,6 +441,7 @@ fn a_run_line_parses() {
     assert_eq!(waiting.guests(), None, "nor guests");
     let unbounded = (waiting.connections_each(), waiting.unanswered());
     assert_eq!(unbounded, (None, None), "nor how much others may take");
+    assert!(waiting.proxies().is_empty(), "nor who speaks for them");
     assert!(waiting.charters().is_empty(), "no BFT shards");
     assert_eq!(
         waiting.ceilings(),

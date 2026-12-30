@@ -90,7 +90,7 @@ impl<'c> Said<'c> {
                 && index.phase() == Phase::Ready
                 && index.carriers() == Carriers::Nodes(label)
         });
-        unique.find(|index| index.by().alone() == Some(property))
+        unique.find(|index| index.plain().and_then(|by| by.alone()) == Some(property))
     }
 
     fn standing_table(self, rows: Rows) -> Option<&'c Table> {

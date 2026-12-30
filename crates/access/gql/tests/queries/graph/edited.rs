@@ -7,9 +7,9 @@ use futures_util::FutureExt as _;
 use lara_graph::{NodeId, NodeLabel};
 use oleaph_data::Value as _;
 use oleaph_gql::{
-    Allowed, Answer, Answered, Broken, Carrying, Changes, Draft, Edit, Linked, Mark, Named,
+    Allowed, Answer, Answered, Broken, Carrying, Changes, Draft, Edit, Fault, Linked, Mark, Named,
     Outline, Parsed, RecordOf, Refused, Settled, Text, Unfit, Unkept, Unlinked, Unplaced, Value,
-    Writer,
+    Writer, Written,
 };
 use oleaph_graph::{
     Applied, Ask as _, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId, GraphRead, Incident,
@@ -56,8 +56,10 @@ pub(super) fn edit(
     texts: &[Text],
     parameters: &BTreeMap<String, Value>,
 ) -> Result<(Vec<Answer>, Changes), Failed> {
-    let made = made(held, texts, parameters)?;
-    done(held, made)
+    let (made, claims) = made(held, texts, parameters)?;
+    let done = done(held, made);
+    foretold(&done, &claims);
+    done
 }
 
 /// As [`edit`], as someone who may do what is `allowed`. The names are those
@@ -144,7 +146,7 @@ fn made(
     held: &mut Held,
     texts: &[Text],
     parameters: &BTreeMap<String, Value>,
-) -> Result<Made, Failed> {
+) -> Result<(Made, Result<(), Fault>), Failed> {
     let mut edits = Vec::new();
     for text in texts {
         let parsed = Parsed::of(text)?;
@@ -159,13 +161,39 @@ fn made(
     }
     let mut draft = Draft::of(&*held, &held.catalog);
     let mut answers = Vec::new();
+    let mut claims = Ok(());
     for edit in &edits {
         let mut edited = now(edit.run(draft))?;
         answers.push(answer(now(edited.answer(&held.catalog))?)?);
-        draft = edited.into_draft();
+        let mut written = edited.into_draft().into_written();
+        claims = claims.and_then(|()| claim(held, &mut written));
+        draft = Draft::resumed(&*held, written);
     }
-    let changes = now(draft.conclude())?;
-    Ok((answers, changes))
+    let changes = now(draft.conclude()).map_err(Failed::from);
+    foretold(&changes, &claims);
+    Ok(((answers, changes?), claims))
+}
+
+/// Checks that what `ended` for want of a value that something else has was told
+/// of by the `claims` before.
+fn foretold<T>(ended: &Result<T, Failed>, claims: &Result<(), Fault>) {
+    let is_taken = matches!(
+        ended,
+        Err(Failed::Unkept(Unkept::Taken(_)) | Failed::Broken(Broken::Fault(Fault::Taken(_))))
+    );
+    assert!(!is_taken || claims.is_err(), "it was not told of before");
+}
+
+/// Nothing, if what was `written` came to have nothing that only one may and
+/// that something else has.
+fn claim(held: &Held, written: &mut Written) -> Result<(), Fault> {
+    let claimed = written.claim()?;
+    let keys = claimed.keys();
+    let there: Vec<_> = keys
+        .iter()
+        .map(|key| held.entries.get(key).cloned())
+        .collect();
+    written.grant(&claimed, &there)
 }
 
 /// Has the graph be as what was `made` leaves it.

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use oleaph_data::PropertyId;
 use oleaph_gql::{
-    Catalog, Definition, Edit, Memory, Pace, Parsed, Recalled, Rows, Sequence, Table, TableChange,
-    Text, Undeclared, Unfit,
+    Catalog, Definition, Edit, Memory, Name, Pace, Parsed, Recalled, Rows, Sequence, Table,
+    TableChange, Text, Undeclared, Unfit,
 };
 
 use crate::graph::asked::{Asked, listed};
@@ -83,7 +83,7 @@ fn a_sequence_is_called_as_it_was_made_or_after_its_column() {
     assert!(catalog.version() > before.version());
     let [own, itself] = ["T_ID_seq", "S"].map(|named| sequence(catalog, named));
     for (one, called) in [(own, "t_id_seq"), (itself, "s")] {
-        assert_eq!(catalog.sequence_called(one).as_deref(), Some(called));
+        assert_eq!(catalog.sequence_called(one).map(Name::as_str), Some(called));
     }
     assert_eq!(before.sequence_called(itself), None);
     let new: Vec<_> = catalog.sequences_without(&before).collect();
@@ -97,14 +97,15 @@ fn a_sequence_is_called_as_it_was_made_or_after_its_column() {
 #[test]
 fn nothing_else_is_called_as_a_sequence_is() {
     let mut asked = having(&["CREATE SEQUENCE s", "CREATE SEQUENCE t_id_seq"]);
-    for (text, taken) in [
-        ("CREATE TABLE S (a TEXT)", "s"),
-        ("CREATE TABLE t (id SERIAL)", "t_id_seq"),
-    ] {
-        let why = format!("there is a sequence called {taken}");
-        asked.sql_fails(text, &why);
-    }
-    asked.does("CREATE TABLE t (id INTEGER)");
+    let taken = "there is a sequence called";
+    asked.sql_fails("CREATE TABLE S (a TEXT)", &format!("{taken} s"));
+    asked.sql_fails(
+        "CREATE TABLE t (id INTEGER GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME s))",
+        &format!("{taken} s"),
+    );
+    // One that nobody named gets a name that is free.
+    asked.does("CREATE TABLE t (id SERIAL)");
+    asked.sql_fails("CREATE SEQUENCE t_id_seq1", &format!("{taken} t_id_seq1"));
     asked.sql_fails("CREATE SEQUENCE T", "there is a table called t");
     asked.sql_fails("CREATE SEQUENCE S", "there is a sequence called s");
 }

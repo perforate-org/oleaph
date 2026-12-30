@@ -24,6 +24,7 @@ use crate::catalog::Catalog;
 use crate::catalog::columns::Cell;
 use crate::catalog::numbers::{as_named, is_given};
 use crate::row::element::{Edge, Owner};
+use crate::run::change::reckon::Reckoner;
 use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::facts::changed::{Changes, Linked, Unlinked, is_new, new_vertex};
@@ -224,9 +225,9 @@ impl Outline {
         self.number(known.facts_mut())?;
         join(&mut known, self.joined.iter().copied()).await?;
         // No program is believed that what it wrote keeps to the tables.
-        known.facts_mut().retype().map_err(Fault::from)?;
+        known.facts_mut().retype(&Reckoner::default())?;
         confirm(&mut known).await?;
-        let changes = known.facts().changes()?;
+        let changes = known.facts().changes(&Reckoner::default())?;
         are_named(&changes, catalog)?;
         Ok(changes)
     }
