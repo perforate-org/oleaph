@@ -23,11 +23,10 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::{beside, partitions};
 use oleaph_storage::{
-    Abort, Allowance, AppName, Deadline, Editions, End, Outcome, Searchable, Span, TxnId,
+    Abort, Allowance, AppName, Deadline, Editions, End, Outcome, Searchable, Settling, Span, TxnId,
     Unsettled, Version,
 };
 
-use self::meets::Meets;
 use self::untold::Untold;
 use crate::remote::{Call, Judging, Placed, Reply, Request};
 
@@ -180,10 +179,11 @@ pub trait Shards: Sync {
         None
     }
 
-    /// When a call of this client was last outrun by another: `None` when it
-    /// keeps no note of it.
-    fn meets(&self) -> Option<&Meets> {
-        None
+    /// Where the vertices go that a run of a call adds: the first, or one
+    /// after another was `refused`, by how that one's went and why it was. A
+    /// client spreads them for a while once one was outrun.
+    fn settling(&self, refused: Option<(Settling, &Abort)>) -> Settling {
+        Settling::after(refused)
     }
 
     /// The shards as what runs apart from the caller, and may outlive it,
@@ -287,8 +287,8 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         S::untold(self)
     }
 
-    fn meets(&self) -> Option<&Meets> {
-        S::meets(self)
+    fn settling(&self, refused: Option<(Settling, &Abort)>) -> Settling {
+        S::settling(self, refused)
     }
 
     fn shared(&self) -> Option<impl Shards + Send + 'static> {
@@ -531,7 +531,6 @@ mod tests {
     use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
-    use super::meets::Meets;
     use super::untold::Untold;
     use super::{Ended, Error, Shards, Witnesses};
     use crate::remote::{Call, Reply, Request};
@@ -554,7 +553,7 @@ mod tests {
     /// Shards that note each method called on them, and answer with
     /// what no default would.
     #[derive(Debug)]
-    struct Noted(Mutex<Vec<&'static str>>, Untold, Meets);
+    struct Noted(Mutex<Vec<&'static str>>, Untold);
 
     impl Noted {
         fn note(&self, method: &'static str) {
@@ -646,15 +645,15 @@ mod tests {
             Some(&self.1)
         }
 
-        fn meets(&self) -> Option<&Meets> {
-            self.note("meets");
-            Some(&self.2)
+        fn settling(&self, _refused: Option<(Settling, &Abort)>) -> Settling {
+            self.note("settling");
+            Settling::Apart
         }
     }
 
     #[test]
     fn shared_shards_are_the_shards_they_share() {
-        let noted = Arc::new(Noted(Mutex::default(), Untold::new(Err), Meets::default()));
+        let noted = Arc::new(Noted(Mutex::default(), Untold::new(Err)));
         let (space, shard) = (SpaceId::DEFAULT, ShardId::FIRST);
         let call = || Call::Latest(Vec::new());
         assert_eq!(noted.locate(space, b"k"), Some(ShardId::new(3)));
@@ -683,7 +682,7 @@ mod tests {
         assert_eq!(said, Some(Some(Reply::NoReplica)));
         noted.finished(&witnesses(), Ended::Applied);
         assert!(noted.untold().is_some());
-        assert!(noted.meets().is_some());
+        assert_eq!(noted.settling(None), Settling::Apart);
         let told = noted.shared().map(|shards| shards.now());
         assert_eq!(told, Some(Deadline::from_millis(100)));
         assert_eq!(
@@ -705,7 +704,7 @@ mod tests {
                 "ask_one",
                 "finished",
                 "untold",
-                "meets",
+                "settling",
                 "now",
             ]
         );

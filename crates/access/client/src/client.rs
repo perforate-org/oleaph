@@ -19,7 +19,7 @@ use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Spac
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
-use oleaph_storage::{Allowance, AppName, Deadline, Editions, Searchable, TxnId};
+use oleaph_storage::{Abort, Allowance, AppName, Deadline, Editions, Searchable, Settling, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -1750,8 +1750,8 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         Some(&self.untold)
     }
 
-    fn meets(&self) -> Option<&Meets> {
-        Some(&self.meets)
+    fn settling(&self, refused: Option<(Settling, &Abort)>) -> Settling {
+        self.meets.settling(self.now(), refused)
     }
 
     fn next_txn(&self) -> TxnId {
