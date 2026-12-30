@@ -5,6 +5,8 @@
 //! declare one: a label is a table once anything carries it. One that is
 //! declared has the columns that it says.
 
+use std::collections::BTreeSet;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ExprKind, Keyword, ObjectName, StatementBlock, ValueType};
 use leaph_gql::postgres::Drawn;
@@ -83,6 +85,24 @@ pub(super) fn keyed(
 /// What `sql` takes and gives over the tables that `catalog` names.
 pub(super) fn shape(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Shape, SqlError> {
     sql.shape(&Named::new(catalog))
+}
+
+/// The columns of the tables that `sql` names which `catalog` has worked out from others.
+pub(super) fn computed(sql: &leaph_sql::Parsed, catalog: &Catalog) -> BTreeSet<String> {
+    let names = sql.mentions();
+    let names = names.tables().filter_map(|name| Name::new(name).ok());
+    let rows = names.flat_map(|name| {
+        let nodes = catalog.node_label(&name).map(Rows::Nodes);
+        nodes
+            .into_iter()
+            .chain(catalog.edge_label(&name).map(Rows::Edges))
+    });
+    let columns = rows
+        .filter_map(|rows| catalog.table(rows))
+        .flat_map(Table::columns);
+    let computed = columns.filter(|column| matches!(column.filling(), Some(Filling::Computed(_))));
+    let called = computed.filter_map(|column| catalog.property_name(column.property()));
+    called.map(ToString::to_string).collect()
 }
 
 /// The tables that a catalog names, with the columns that it declares.

@@ -1,6 +1,6 @@
 //! Texts that are searched, as connections do.
 
-use super::super::client::{Client, over};
+use super::super::client::{Asks, Client, over};
 use super::super::follow;
 
 #[test]
@@ -29,6 +29,13 @@ fn a_text_is_searched_in_the_language_that_a_connection_sets() {
                 "SELECT to_tsvector(says) AS v, 'cat:*'::tsquery AS q FROM post WHERE id = 2",
                 "gives [v:3614 q:3615], ('katzen':2 'zwei':1 'cat':*), SELECT 1, idle",
             ),
+            // What is worked out is neither sent nor taken.
+            (
+                "COPY post TO STDOUT (HEADER)",
+                r#"out 0 [0, 0], "id\tsays\n", "1\tThe cats sat\n", "2\tZwei Katzen\n", "3\t\\N\n", all, COPY 3, idle"#,
+            ),
+            ("COPY post (id, found) TO STDOUT", "error 42P10, idle"),
+            ("COPY post (found) FROM STDIN", "error 42P10, idle"),
             (
                 "SHOW default_text_search_config",
                 "gives [default_text_search_config:25], (pg_catalog.english), SHOW, idle",
@@ -62,6 +69,8 @@ fn a_text_is_searched_in_the_language_that_a_connection_sets() {
             ),
         ];
         follow(&mut one, &script).await;
+        let copied = Asks::default().copy("COPY post FROM STDIN", "4\tnothing\n");
+        assert_eq!(one.told(copied).await, "in 0 [0, 0], COPY 1, idle");
         // Whoever comes later has the language of all.
         let mut other = Client::of(server).await;
         let asked = [(

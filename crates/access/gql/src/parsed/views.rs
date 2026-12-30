@@ -261,6 +261,12 @@ pub(crate) fn sources(parsed: &Parsed, path: &Path) -> BTreeSet<Name> {
     placed(parsed.mentions().tables(), path)
 }
 
+/// Whether `text`, which reads as `parsed`, may name a view of `catalog`.
+pub(super) fn has_views(text: &Text, parsed: &Parsed, catalog: &Catalog) -> bool {
+    let sources = sources(parsed, text.path());
+    sources.iter().any(|name| catalog.view(name).is_some())
+}
+
 /// What `parsed` names that is to be an enumerated type, wherever in `path` that is.
 pub(crate) fn types(parsed: &Parsed, path: &Path) -> BTreeSet<Name> {
     placed(parsed.mentions().types(), path)
