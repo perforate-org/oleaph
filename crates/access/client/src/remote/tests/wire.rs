@@ -187,15 +187,17 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
         scout(),
         proptest::collection::vec(bytes(), 0..3),
         any::<bool>(),
+        any::<u64>(),
     )
-        .prop_map(|(told, read, written, failed)| {
+        .prop_map(|(told, read, written, failed, burned)| {
             let digest = Digest::component(&told);
             let reply = if failed {
                 oleaph_storage::Interpreted::Failed(told)
             } else {
                 oleaph_storage::Interpreted::Replied(told)
             };
-            Rehearsed::Ran(Rehearsal::new(digest.into(), reply, read, written))
+            let came = oleaph_storage::Metered::new(reply, burned);
+            Rehearsed::Ran(Rehearsal::new(digest.into(), came, read, written))
         });
     prop_oneof![
         ran,

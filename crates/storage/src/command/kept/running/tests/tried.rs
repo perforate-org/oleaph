@@ -108,7 +108,7 @@ fn a_call_that_was_tried_comes_to_what_it_came_to() {
     let before = tried(&state, &call);
     assert_eq!(before.burned(), 9, "7, and the byte it read and wrote");
     let outcome = turn(&mut state, Command::Call(call), Some(before));
-    let Outcome::Called { reply, at } = outcome else {
+    let Outcome::Called { reply, at, .. } = outcome else {
         panic!("{outcome:?}");
     };
     assert_eq!(reply, Interpreted::Replied(b"1".to_vec()));
