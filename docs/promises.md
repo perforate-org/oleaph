@@ -118,6 +118,12 @@ below are covered so far.
 | One that burns more than it has stops, and none of its writes apply. | Test: [`a_call_stops_at_the_read_that_takes_it_past_its_fuel`](../crates/procedures/wasm/src/tests/fuel.rs) |
 | A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for the next height. | Test: [`a_call_across_shards_burns_its_height_s_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_height_runs_calls_until_they_burned_its_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB. | Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_request_be_larger_than_an_order_holds`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
+| Each may ask `times` at once. | Test: [`as_many_go_at_once_as_in_all_of_the_time`](../crates/host/doors/src/budgets.rs) |
+| A request beyond a limit is answered `429 Too Many Requests`, with `retry-after`, and the app does not run for it. | Test: [`a_caller_who_asks_too_often_is_turned_away_and_nobody_else`](../crates/access/http/src/tests/limited.rs) |
+| A path that is written another way counts too,** such as `/Login/` or `/%6Cogin`, as some apps take these for `/login`. | Test: [`a_path_that_is_written_another_way_is_the_same`](../crates/procedures/rates/src/tests.rs) |
+| Where nobody signed it, its address counts. | Test: [`a_caller_is_counted_wherever_from_and_an_address_where_nobody_signed`](../crates/access/http/src/asked/rates.rs) |
+| A new version of the app that has the same limit goes on counting. | Test: [`a_limit_lasts_from_one_version_to_the_next`](../crates/access/http/src/asked/rates.rs) |
+| One with a limit that makes no sense is not installed. | Test: [`limits_that_make_no_sense_are_said_to`](../crates/procedures/wasm/src/own.rs) |
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
 | A call over prefixes on several shards runs as a transaction across them | Model: [`atomic`](../specs/ahead/ahead.qnt) |
@@ -228,6 +234,7 @@ below are covered so far.
 | If the committee changed meanwhile, the member follows it to the new one first. | Test: [`a_member_that_lags_takes_no_block_once_its_committee_went_on`](../crates/replication/bft/src/dag/member/tests/settle.rs) |
 | A node that would keep its [archive](backup.md) longer than this does not start. | Test: [`a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it`](../crates/node/tests/console/archive.rs) |
 | Once there is such a line, only the principals these lines name may write. | Test: [`only_a_writer_writes_and_a_forgery_leaves_no_trace`](../crates/replication/bft/src/replica/ledger/tests.rs) |
+| where a node keeps its keys changes no hash and no proof. | Test: [`members_whose_nodes_allow_them_less_memory_go_on_as_the_others`](../crates/replication/bft/src/dag/member/tests.rs); Test: [`no_one_can_tell_where_a_ledger_keeps_its_keys`](../crates/replication/bft/src/replica/ledger/tests/filed.rs) |
 | It starts from the first committee in the charter, and follows the changes that each committee signed over to the next. | Model: [`oneLine`](../specs/tenure/tenure.qnt); Test: [`a_client_given_a_charter_follows_the_committee_on_when_it_no_longer_answers`](../crates/access/client/src/client/anchor.rs) |
 | Without a charter, reads and writes of the space fail. | Test: [`a_charter_makes_a_bft_space_clients_are_routed_to`](../crates/node/tests/console.rs) |
 | hands it to `f + 1` members, so that no single one can change it or make up the answer | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt); Test: [`a_member_cannot_lie_about_a_write`](../crates/access/client/src/client/tests/signed.rs) |
@@ -286,6 +293,8 @@ below are covered so far.
 | In a cluster of more than 12 nodes, each shares shards with about ten others. | Test: [`a_node_is_crowded_by_an_eleventh_partner`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_node_of_a_large_cluster_shares_shards_with_few_others`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
 | Three of them vote, or five in a cluster of five nodes or more. | Test: [`the_meta_shard_keeps_three_or_five_voters_and_every_node`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
 | A replica is copied before the one it replaces goes, and both change places in one step, so a shard never counts on fewer votes than before. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_lost_node_is_replaced_by_the_one_that_holds_the_least`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
+| Past the limit, the shard that takes the most memory keeps on disk alone the keys that were not used lately. | Test: [`the_one_that_holds_the_most_lets_some_go`](../crates/host/allowance/src/lib.rs) |
+| or all together once there is room for all. | Test: [`keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit`](../crates/node/src/space.rs) |
 | The same key, such as `user/1`, is different data in another space. | Test: [`a_space_holds_its_own_keys_on_every_voter`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | A shard keeps working while a majority of them run | Test: [`another_replica_leads_once_the_leader_stops`](../crates/replication/cft/src/node/tests.rs) |
 | the data stays correct even if fewer than a third of them fail or lie | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |
@@ -434,9 +443,9 @@ below are covered so far.
 | and so is a key, a token or a password that does not hold | Test: [`who_shows_nobody_is_told_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`nobody_is_answered_without_a_key_that_holds`](../crates/access/doors/search/src/tests/keys.rs); Test: [`a_fault_of_who_asks_is_told_from_one_of_what_it_asks`](../crates/access/objects/src/s3/tests.rs) |
 | as a node or client connects over QUIC | Test: [`that_a_key_is_not_trusted_goes_on_record`](../crates/net/src/endpoint/knocks.rs) |
 | `senders` in the node's console lists who did, how many times and when. | Test: [`those_who_do_too_much_are_listed`](../crates/node/src/console/senders.rs) |
-| The node counts for 16,384 senders at once, and remembers the last 256 who did too much, until it stops. | Test: [`a_crowd_takes_no_more_room`](../crates/host/doors/src/senders.rs) |
+| The node counts for 16,384 senders at once, and remembers the last 256 who did too much, until it stops. | Test: [`a_crowd_takes_no_more_room`](../crates/host/doors/src/budgets.rs); Test: [`whoever_went_beyond_longest_ago_is_forgotten_first`](../crates/host/doors/src/senders.rs) |
 | It goes back from the last address in `X-Forwarded-For`, past those of proxies on the list, and takes the first that is not on it. | Test: [`a_request_is_from_the_last_who_is_no_proxy`](../crates/host/doors/src/proxies.rs) |
-| its share of the memory for requests, and how often it asks. | Test: [`a_request_that_a_proxy_passes_on_is_of_whom_it_says`](../crates/host/edge/src/tests/clients.rs) |
+| its share of the memory for requests, how often it asks, and the [limits of an app](apps.md#limit-how-often-each-may-ask). | Test: [`a_request_that_a_proxy_passes_on_is_of_whom_it_says`](../crates/host/edge/src/tests/clients.rs) |
 | An app then sees that one address in `x-forwarded-for`. | Test: [`only_a_known_proxy_is_believed`](../crates/host/edge/src/tests.rs) |
 | The number of connections from one address is not limited for a proxy on the list. | Test: [`a_proxy_is_of_no_network`](../crates/host/doors/src/proxies.rs) |
 

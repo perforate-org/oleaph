@@ -7,7 +7,7 @@ quote = "It goes back from the last address in `X-Forwarded-For`, past those of 
 
 [[spec]]
 target = "docs/protection.md#behind-a-proxy"
-quote = "its share of the memory for requests, and how often it asks."
+quote = "its share of the memory for requests, how often it asks, and the [limits of an app](apps.md#limit-how-often-each-may-ask)."
 
 [[spec]]
 target = "docs/protection.md#behind-a-proxy"

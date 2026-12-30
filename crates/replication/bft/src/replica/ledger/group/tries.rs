@@ -26,11 +26,11 @@ const FEW: usize = 32;
 
 /// Calls that ran before their turn, by the ingress each came in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Tries(BTreeMap<IngressId, Tried>);
+pub(in crate::replica::ledger) struct Tries(BTreeMap<IngressId, Tried>);
 
 impl Tries {
     /// Takes out the one that ingress `id` carries.
-    pub(super) fn take(&mut self, id: IngressId) -> Option<Tried> {
+    pub(in crate::replica::ledger) fn take(&mut self, id: IngressId) -> Option<Tried> {
         self.0.remove(&id)
     }
 
@@ -39,7 +39,7 @@ impl Tries {
     /// that is to run in its turn alone. One that declares keys that a call
     /// before it does too waits for that, as it is likely to read what that
     /// writes.
-    pub(super) fn of(
+    pub(in crate::replica::ledger) fn of(
         calls: &[(IngressId, &Call)],
         hands: NonZeroUsize,
         run: impl Fn(usize) -> Option<Tried> + Sync,

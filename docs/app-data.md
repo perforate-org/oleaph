@@ -219,7 +219,8 @@ match comments.of(&user).take(update)? {
   reach.
 - A take that is refused writes nothing and counts for nothing.
 - Each take is a write, so it needs a request that may write: not a `GET`. A take also applies or not
-  together with the rest of the call.
+  together with the rest of the call. To turn away those who ask too often before the app runs, see
+  [how often each may ask](apps.md#limit-how-often-each-may-ask).
 - `take(count)` (`take_many`) takes several at once, `left` says how many it would let through now,
   and `clear` forgets what was taken.
 - Up to 64 times, each is let through again exactly `per` after it was taken. A larger limit keeps

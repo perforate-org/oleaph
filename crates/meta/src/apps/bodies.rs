@@ -343,10 +343,13 @@ fn admit(
         admitted => admitted?,
     }
     let read = Body::new(manifest.body(), &body, Allowance::DEFAULT);
-    oleaph_storage::formats(Language::Wasm, read).map_err(|unread| match unread {
+    let unfit = |unread| match unread {
         Uncatalogued::Uninterpreted => Unadmitted::Uninterpreted,
         other @ (Uncatalogued::Unread(_) | _) => Unadmitted::Unfit(other.to_string()),
-    })
+    };
+    // One whose limits make no sense would answer nobody.
+    let _limits = oleaph_storage::limits(Language::Wasm, read).map_err(unfit)?;
+    oleaph_storage::formats(Language::Wasm, read).map_err(unfit)
 }
 
 /// A body as the meta shard records it: read quickly, and put together
