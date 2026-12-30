@@ -1,13 +1,11 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU64;
 use std::ops::Bound;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll};
-use std::thread;
 use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
@@ -19,7 +17,6 @@ use oleaph_consensus::{
     Duty, Error, NodeId, Peer, Replicated as _, Result, Route, Transaction as _,
 };
 use oleaph_crypto::{Principal, SigningKey};
-use oleaph_hands::Patience;
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Source, Split};
 use oleaph_storage::{
     Abort, Barred, Collect, Command as Write, Deadline, Digest, End, Install, KvState, Lacked,
@@ -73,6 +70,7 @@ const EXPIRY: u64 = 1_000_000_000;
 
 mod crowded;
 mod held;
+mod hosts;
 mod letters;
 mod publishing;
 
@@ -1647,83 +1645,11 @@ fn a_replica_checks_ahead_while_its_state_is_held_and_no_block_twice() {
     assert!(!Arc::ptr_eq(&before, &after), "as the member does now");
 }
 
-/// A host with the clock every host has unless it brings its own.
-#[derive(Debug)]
-struct Idle(SigningKey);
-
-impl Host for Idle {
-    fn send(&self, _to: NodeId, _message: &Message) {}
-
-    fn meet(&self, _node: NodeId, _peer: &Peer) {}
-
-    fn parting(&self) -> Parting {
-        Parting::new(|_parted| {})
-    }
-
-    fn post(&self, _space: SpaceId, _posted: &Posted) {}
-
-    fn wake(&self, _round: Round, _after: Duration) {}
-
-    fn caller(&self) -> &SigningKey {
-        &self.0
-    }
-}
-
-#[test]
-fn a_host_tells_the_time_of_its_nodes_clock() {
-    // The first of December 2026, before this test was written.
-    let written = Time::of(SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_083_200));
-    let now = Idle(caller()).now();
-    assert!(
-        now > written,
-        "{now} is the present, not {written} or before"
-    );
-}
-
 #[test]
 fn a_replica_says_that_it_sits_in_its_epoch() {
     let cluster = Cluster::new();
     let presence = cluster.replica(2).presence();
     assert!(presence.is_some(), "it is of the committee");
-}
-
-thread_local! {
-    /// Whom this thread tells of a long wait.
-    static TELL: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
-}
-
-#[test]
-fn whoever_reads_a_ledger_says_that_the_wait_is_long() {
-    let cluster = Cluster::new();
-    let patience = Patience::new(|wait| {
-        TELL.with_borrow(|whom| whom.iter().for_each(|tell| tell.send(()).unwrap()));
-        wait();
-    });
-    let holding = cluster.replica(2).holding.clone().with(patience);
-    let (held, holds) = mpsc::channel();
-    let (tell, told) = mpsc::channel();
-    let heard = thread::scope(|scope| {
-        let holding = &holding;
-        let holder = scope.spawn(move || {
-            let changing = holding.runner();
-            held.send(()).unwrap();
-            let heard = told.recv_timeout(Duration::from_secs(10));
-            drop(changing);
-            heard
-        });
-        holds.recv().unwrap();
-        TELL.set(Some(tell));
-        assert_eq!(holding.height(), Height::ZERO);
-        holder.join().unwrap()
-    });
-    assert!(heard.is_ok());
-}
-
-#[test]
-fn a_host_has_a_thread_wait_where_it_is() {
-    let mut waits = 0;
-    Idle::stall(&mut || waits += 1);
-    assert_eq!(waits, 1);
 }
 
 #[test]
@@ -1749,12 +1675,6 @@ fn whoever_waits_for_a_proof_has_it_once_it_shows_what_they_ask() {
     assert!(other.as_mut().poll(&mut context).is_pending(), "not shown");
     replica.halt(&mut replica.inner.lock(), &full());
     assert_eq!(other.as_mut().poll(&mut context), Poll::Ready(None));
-}
-
-#[test]
-fn what_learns_of_the_shards_split_off_says_what_it_is() {
-    let parting = Idle(caller()).parting();
-    assert_eq!(format!("{parting:?}"), "Parting");
 }
 
 #[test]
