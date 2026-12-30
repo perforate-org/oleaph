@@ -1,15 +1,111 @@
-//! What one asks a node about the logs of an app, and what it answers, as
-//! both go between them.
+//! What one asks a node about what it keeps of the work it did, and what it
+//! answers, as both go between them.
 
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
-use oleaph_logs::{Found, Query};
+use oleaph_logs::{Found, Moment, Query};
 use oleaph_meta::SpaceName;
 use oleaph_shard::SpaceId;
-use oleaph_storage::AppName;
+use oleaph_statements::{Statement, Summary};
 
-/// Which logs of the apps of a space are asked for.
+use crate::args::looking::Source;
+
+/// What a node is asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Inquiry {
+    /// What a space logged: it is told a [`Logged`].
+    Logs(Question),
+    /// What a space was asked: it is told a [`Counted`].
+    Statements(Counting),
+}
+
+/// What is told of the logs of a space, by what logged it. What is not asked
+/// for but has logs is there with nothing.
+pub type Logged = Vec<(Source, Found)>;
+
+/// How often each statement was asked, and what came of it.
+pub type Counted = Vec<(Statement, Summary)>;
+
+const LOGS: u8 = 0;
+const STATEMENTS: u8 = 1;
+
+impl Inquiry {
+    /// It, as [`Inquiry::decode`] reads it: a tag, then what is asked.
+    ///
+    /// # Errors
+    ///
+    /// When a text in it is too long to encode.
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        let (tag, asked) = match self {
+            Self::Logs(question) => (LOGS, question.encode()?),
+            Self::Statements(counting) => (STATEMENTS, counting.encode()?),
+        };
+        Ok([vec![tag], asked].concat())
+    }
+
+    /// Reads what [`Inquiry::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When it wrote something else.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let read = match reader.read()? {
+            LOGS => Self::Logs(Question::decode(&mut reader)?),
+            STATEMENTS => Self::Statements(Counting::decode(&mut reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        reader.finish()?;
+        Ok(read)
+    }
+}
+
+/// Since when the statements that a space was asked are asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counting {
+    space: SpaceId,
+    /// What the registry knows its controllers by. Only a node of the cluster
+    /// may leave it out.
+    name: Option<SpaceName>,
+    since: Moment,
+}
+
+impl Counting {
+    /// Those that `space` was asked since `since`. A client has to control it,
+    /// and tell its `name`.
+    #[must_use]
+    pub fn new((space, name): (SpaceId, Option<SpaceName>), since: Moment) -> Self {
+        Self { space, name, since }
+    }
+
+    /// The space, its name if told, and since when.
+    pub(crate) fn into_parts(self) -> (SpaceId, Option<SpaceName>, Moment) {
+        (self.space, self.name, self.since)
+    }
+
+    /// `space u32, since u64, bytes(name)`, which is empty when there is none.
+    fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut out = self.space.get().to_le_bytes().to_vec();
+        out.extend_from_slice(&self.since.millis().to_le_bytes());
+        let name = self.name.as_ref().map_or("", SpaceName::as_str);
+        put_bytes(&mut out, name.as_bytes())?;
+        Ok(out)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let space = SpaceId::new(reader.read()?);
+        let since = Moment::from_millis(reader.read()?);
+        let name = match reader.bytes()? {
+            [] => None,
+            name => Some(spelled(name)?),
+        };
+        Ok(Self { space, name, since })
+    }
+}
+
+/// Which logs of a space are asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     space: SpaceId,
@@ -21,20 +117,20 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Of {
-    /// Those of an app. A client has to control the space, whose name the
+    /// Those of one source. A client has to control the space, whose name the
     /// registry knows its controllers by.
-    App(SpaceName, AppName),
-    /// Those of every app, or of the one named, which only a node of the
-    /// cluster may ask for. It is told which other apps have logs too.
-    Any(Option<AppName>),
+    Named(SpaceName, Source),
+    /// Those of all, or of the one named, which only a node of the
+    /// cluster may ask for. It is told what else has logs too.
+    Any(Option<Source>),
 }
 
 const ANY: u8 = 0;
-const APP: u8 = 1;
+const NAMED: u8 = 1;
 const ONE: u8 = 2;
 
 impl Question {
-    /// What `query` asks for of the logs `of` apps of `space`.
+    /// What `query` asks for of the logs `of` `space`.
     #[must_use]
     pub const fn new(space: SpaceId, of: Of, query: Query) -> Self {
         Self { space, of, query }
@@ -54,66 +150,88 @@ impl Question {
         (self.space, self.of, self.query)
     }
 
-    /// It, as [`Question::decode`] reads it: `space u32`, then `0`,
-    /// `1 | bytes(name) | bytes(app)` or `2 | bytes(app)`, then the query.
-    ///
-    /// # Errors
-    ///
-    /// When a text in it is too long to encode.
-    pub fn encode(&self) -> io::Result<Vec<u8>> {
+    /// `space u32`, then `0`, `1 | bytes(name) | bytes(source)` or
+    /// `2 | bytes(source)`, then the query.
+    fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = self.space.get().to_le_bytes().to_vec();
         match &self.of {
             Of::Any(None) => out.push(ANY),
-            Of::Any(Some(app)) => {
+            Of::Any(Some(source)) => {
                 out.push(ONE);
-                put_bytes(&mut out, app.as_str().as_bytes())?;
+                put_bytes(&mut out, source.to_string().as_bytes())?;
             }
-            Of::App(name, app) => {
-                out.push(APP);
+            Of::Named(name, source) => {
+                out.push(NAMED);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
-                put_bytes(&mut out, app.as_str().as_bytes())?;
+                put_bytes(&mut out, source.to_string().as_bytes())?;
             }
         }
         self.query.encode(&mut out)?;
         Ok(out)
     }
 
-    /// Reads what [`Question::encode`] wrote.
-    ///
-    /// # Errors
-    ///
-    /// When it wrote something else.
-    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(bytes);
-        let read = Self {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
             space: SpaceId::new(reader.read()?),
             of: match reader.read()? {
                 ANY => Of::Any(None),
-                ONE => Of::Any(Some(named(&mut reader)?)),
-                APP => Of::App(named(&mut reader)?, named(&mut reader)?),
+                ONE => Of::Any(Some(named(reader)?)),
+                NAMED => Of::Named(named(reader)?, named(reader)?),
                 other => return Err(DecodeError::Tag(other)),
             },
-            query: Query::decode(&mut reader)?,
-        };
-        reader.finish()?;
-        Ok(read)
+            query: Query::decode(reader)?,
+        })
     }
 }
 
 /// Reads a length-prefixed name off the front of `reader`.
 fn named<N: std::str::FromStr>(reader: &mut Reader<'_>) -> Result<N, DecodeError> {
-    let text = std::str::from_utf8(reader.bytes()?).ok();
+    spelled(reader.bytes()?)
+}
+
+/// The name that `bytes` spell.
+fn spelled<N: std::str::FromStr>(bytes: &[u8]) -> Result<N, DecodeError> {
+    let text = std::str::from_utf8(bytes).ok();
     text.and_then(|text| text.parse().ok())
         .ok_or(DecodeError::Invalid)
 }
 
-/// What a node answers to a [`Question`].
+/// What a node tells of one thing.
+pub(crate) trait Part: Sized {
+    /// Appends it, as [`Self::decode`] reads it.
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()>;
+
+    /// Reads what [`Self::encode`] appended.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError>;
+}
+
+impl Part for (Source, Found) {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_bytes(out, self.0.to_string().as_bytes())?;
+        self.1.encode(out)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok((named(reader)?, Found::decode(reader)?))
+    }
+}
+
+impl Part for (Statement, Summary) {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        self.0.encode(out)?;
+        self.1.encode(out)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok((Statement::decode(reader)?, Summary::decode(reader)?))
+    }
+}
+
+/// What a node answers to an [`Inquiry`], a `P` for each thing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Told {
-    /// What it keeps of what is asked for, by app. An app that is not asked
-    /// for but has logs is there with nothing.
-    Found(Vec<(AppName, Found)>),
+pub(crate) enum Told<P> {
+    /// What it keeps of what is asked for.
+    Found(Vec<P>),
     /// Whoever asks controls no such space, as far as the node can tell.
     Barred,
     /// It could not look, for the reason given.
@@ -124,23 +242,16 @@ const FOUND: u8 = 0;
 const BARRED: u8 = 1;
 const FAILED: u8 = 2;
 
-impl Told {
-    /// It, as [`Told::decode`] reads it: `0 | count u32 | (bytes(app) |
-    /// found)*`, `1`, or `2 | bytes(reason)`.
-    ///
-    /// # Errors
-    ///
-    /// When there is too much to encode.
-    pub fn encode(&self) -> io::Result<Vec<u8>> {
+impl<P: Part> Told<P> {
+    /// It, as [`Told::decode`] reads it: `0 | count u32 | part*`, `1`, or
+    /// `2 | bytes(reason)`.
+    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         match self {
             Self::Found(found) => {
                 out.push(FOUND);
                 put_count(&mut out, found.len())?;
-                for (app, entries) in found {
-                    put_bytes(&mut out, app.as_str().as_bytes())?;
-                    entries.encode(&mut out)?;
-                }
+                found.iter().try_for_each(|part| part.encode(&mut out))?;
             }
             Self::Barred => out.push(BARRED),
             Self::Failed(why) => {
@@ -152,19 +263,13 @@ impl Told {
     }
 
     /// Reads what [`Told::encode`] wrote.
-    ///
-    /// # Errors
-    ///
-    /// When it wrote something else.
-    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let told = match reader.read()? {
             FOUND => {
                 let count = reader.read::<u32>()?;
-                let found = (0..count)
-                    .map(|_| Ok((named(&mut reader)?, Found::decode(&mut reader)?)))
-                    .collect::<Result<_, DecodeError>>();
-                Self::Found(found?)
+                let found = (0..count).map(|_| P::decode(&mut reader));
+                Self::Found(found.collect::<Result<_, DecodeError>>()?)
             }
             BARRED => Self::Barred,
             FAILED => Self::Failed(String::from_utf8_lossy(reader.bytes()?).into_owned()),
@@ -177,13 +282,13 @@ impl Told {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_logs::{Found, Query};
+    use oleaph_logs::{Found, Moment, Query};
     use oleaph_shard::SpaceId;
 
-    use super::{Of, Question, Told};
+    use super::{Counting, Inquiry, Logged, Of, Question, Source, Told};
 
     fn shop() -> Of {
-        Of::App("games".parse().unwrap(), "shop".parse().unwrap())
+        Of::Named("games".parse().unwrap(), "shop".parse().unwrap())
     }
 
     fn question(of: Of) -> Question {
@@ -194,38 +299,50 @@ mod tests {
     fn a_question_reads_as_it_was_written() {
         let more = question(shop()).asking(Query::last(4));
         assert_eq!(more.into_parts(), (SpaceId::new(7), shop(), Query::last(4)));
-        let one = question(Of::Any(Some("shop".parse().unwrap())));
-        assert_eq!(Question::decode(&one.encode().unwrap()), Ok(one));
-        let mut unknown = question(Of::Any(None)).encode().unwrap();
-        assert_eq!(Question::decode(&unknown), Ok(question(Of::Any(None))));
-        // The tag follows the id of the space.
-        assert_eq!(std::mem::replace(&mut unknown[4], 3), 0);
-        assert!(Question::decode(&unknown).is_err());
-        let bytes = question(shop()).encode().unwrap();
-        assert_eq!(Question::decode(&bytes), Ok(question(shop())));
-        for short in 0..bytes.len() {
-            assert!(Question::decode(&bytes[..short]).is_err(), "{short}");
+        let counting = |name| {
+            let space = (SpaceId::new(7), name);
+            Inquiry::Statements(Counting::new(space, Moment::from_millis(5)))
+        };
+        for asked in [
+            Inquiry::Logs(question(Of::Any(Some("shop".parse().unwrap())))),
+            Inquiry::Logs(question(Of::Any(None))),
+            Inquiry::Logs(question(Of::Any(Some(Source::Database)))),
+            Inquiry::Logs(question(shop())),
+            counting(None),
+            counting(Some("games".parse().unwrap())),
+        ] {
+            let bytes = asked.encode().unwrap();
+            assert_eq!(Inquiry::decode(&bytes), Ok(asked));
+            for short in 0..bytes.len() {
+                assert!(Inquiry::decode(&bytes[..short]).is_err(), "{short}");
+            }
+            assert!(Inquiry::decode(&[bytes, vec![0]].concat()).is_err());
         }
-        assert!(Question::decode(&[bytes, vec![0]].concat()).is_err());
+        // The first tag is that of the inquiry, and the second follows the id
+        // of the space.
+        for tag in [0, 5] {
+            let asked = Inquiry::Logs(question(Of::Any(None)));
+            let mut unknown = asked.encode().unwrap();
+            unknown[tag] = 3;
+            assert!(Inquiry::decode(&unknown).is_err(), "{tag}");
+        }
     }
 
     #[test]
     fn an_answer_reads_as_it_was_written() {
-        let answers = [
-            Told::Found(Vec::new()),
-            Told::Found(vec![
-                ("shop".parse().unwrap(), Found::default()),
-                ("site".parse().unwrap(), Found::default()),
-            ]),
+        let found = |app: &str| (app.parse::<Source>().unwrap(), Found::default());
+        let answers: [Told<_>; 4] = [
+            Told::Found(Logged::new()),
+            Told::Found(vec![found("shop"), found("@database")]),
             Told::Barred,
             Told::Failed("the disk".to_owned()),
         ];
         for told in answers {
             let bytes = told.encode().unwrap();
             assert_eq!(Told::decode(&bytes), Ok(told));
-            assert!(Told::decode(&[bytes, vec![0]].concat()).is_err());
+            assert!(Told::<(Source, Found)>::decode(&[bytes, vec![0]].concat()).is_err());
         }
-        assert!(Told::decode(&[]).is_err());
-        assert!(Told::decode(&[9]).is_err());
+        assert!(Told::<(Source, Found)>::decode(&[]).is_err());
+        assert!(Told::<(Source, Found)>::decode(&[9]).is_err());
     }
 }

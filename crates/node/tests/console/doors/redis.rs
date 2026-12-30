@@ -71,6 +71,13 @@ fn a_node_serves_redis_clients_itself() {
             ":2\r\n*4\r\n$1\r\nb\r\n$1\r\n1\r\n$1\r\na\r\n$1\r\n2\r\n:1\r\n",
         ),
     );
+    // Each command is counted by its name.
+    let counted = console.ask("statements default --most 9", 10);
+    for name in ["set", "get", "hset", "zrange"] {
+        let mut lines = counted.lines();
+        let is_there = lines.any(|line| line.ends_with(&format!("redis  {name}")));
+        assert!(is_there, "{name}: {counted}");
+    }
     assert!(console.quit().is_empty(), "nothing more");
 }
 
