@@ -37,6 +37,7 @@ fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(7), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
+            burned: 0,
         })
     };
     let query = crate::remote::Query::new(
@@ -73,6 +74,7 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(9), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
+            burned: 0,
         })
     };
     let query = |at| {
@@ -115,6 +117,7 @@ fn an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(9), Deadline::ZERO),
             reply: Interpreted::Replied(reply.to_vec()),
+            burned: 7,
         })
     };
     let asked = |reads, alone: Option<Reply>| {
@@ -124,12 +127,15 @@ fn an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone() {
             alone,
             ..Scripted::new([called(b"agreed")])
         };
-        let ran = Direct::new(&shards).run_read_by(SpaceId::DEFAULT, &call, reads);
+        let ran = Direct::new(&shards).run_metered(SpaceId::DEFAULT, &call, reads);
         let ran = ran.now_or_never().expect("ready");
         (ran, shards.calls.lock().len())
     };
     let one = Reads::OneNode;
-    let replied = |reply: &[u8]| Ok(Interpreted::Replied(reply.to_vec()));
+    let replied = |reply: &[u8]| {
+        let reply = Interpreted::Replied(reply.to_vec());
+        Ok(oleaph_storage::Metered::new(reply, 7))
+    };
     let alone = || Some(called(b"alone"));
     assert_eq!(asked(one, alone()), (replied(b"alone"), 0));
     let agreed = (replied(b"agreed"), 1);

@@ -122,6 +122,9 @@ below are covered so far.
 | Where nobody signed it, its address counts. | Test: [`a_caller_is_counted_wherever_from_and_an_address_where_nobody_signed`](../crates/access/http/src/asked/rates.rs) |
 | A new version of the app that has the same limit goes on counting. | Test: [`a_limit_lasts_from_one_version_to_the_next`](../crates/access/http/src/asked/rates.rs) |
 | One with a limit that makes no sense is not installed. | Test: [`limits_that_make_no_sense_are_said_to`](../crates/procedures/wasm/src/own.rs) |
+| Each may ask while some of the fuel is left. | Test: [`whoever_burned_the_fuel_waits_and_nobody_else`](../crates/access/http/src/asked/rates.rs) |
+| When none is left, the next message closes the connection with the code `1008`. | Test: [`a_websocket_ends_once_whoever_opened_it_has_no_fuel_left`](../crates/access/http/src/tests/limited.rs) |
+| What it burns to draw one again counts for whoever asked when it was due. | Test: [`whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it`](../crates/access/http/src/pages/tests.rs) |
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
 | A call over prefixes on several shards runs as a transaction across them | Model: [`atomic`](../specs/ahead/ahead.qnt) |

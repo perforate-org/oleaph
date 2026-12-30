@@ -180,6 +180,7 @@ fn a_handler_that_gives_no_response_fails() {
         Outcome::Called {
             at: Stamp::new(Version::new(1), Deadline::ZERO),
             reply: Interpreted::Failed(b"failed".to_vec()),
+            burned: 0
         }
     );
     let told = state.told(&shop());
@@ -214,6 +215,7 @@ fn a_call_of_a_handler_with_no_request_fails() {
         Outcome::Called {
             at: Stamp::new(Version::new(1), Deadline::ZERO),
             reply: Interpreted::Failed(b"ERR the call holds no HTTP request".to_vec()),
+            burned: 0
         }
     );
 }

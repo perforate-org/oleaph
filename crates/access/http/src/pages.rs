@@ -49,6 +49,7 @@ pub use self::views::{Viewed, Views};
 use crate::Apps;
 use crate::answer::Answer;
 use crate::asked::numbered::called;
+use crate::asked::rates::Tab;
 
 /// How often a request looks for the page kept before it has its own drawn.
 /// Two or three do, unless the page changes all the while: what comes of a
@@ -118,11 +119,12 @@ impl Pages {
 
     /// The answer to a request with `headers` for the page at `address`:
     /// the page kept, once it checks out or is drawn again, or else what
-    /// `own` comes to, which has the handler answer the request itself.
+    /// `own` comes to, which has the handler answer the request itself. What
+    /// is burned to draw the page for this request is put on `tab`.
     pub(crate) async fn answer<A: Apps>(
         self: &Arc<Self>,
         apps: &Arc<A>,
-        (address, headers): (Address, &HeaderMap),
+        (address, headers, tab): (Address, &HeaderMap, &Tab),
         own: impl Future<Output = Answer> + Send,
     ) -> Answer {
         let reader = Reader::of(headers);
@@ -134,6 +136,7 @@ impl Pages {
             address: Arc::clone(&address),
             name,
             slot,
+            tab: tab.clone(),
         };
         let noted = |served| {
             if let Some(views) = apps.views() {
@@ -204,6 +207,8 @@ struct View<A> {
     address: Arc<Address>,
     name: Name,
     slot: Arc<Slot>,
+    /// Who pays for the page that is drawn because of this view.
+    tab: Tab,
 }
 
 impl<A> Clone for View<A> {
@@ -214,6 +219,7 @@ impl<A> Clone for View<A> {
             address: Arc::clone(&self.address),
             name: self.name,
             slot: Arc::clone(&self.slot),
+            tab: self.tab.clone(),
         }
     }
 }
@@ -304,7 +310,7 @@ impl<A: Apps> View<A> {
         let answer = match self.address.call() {
             Ok(call) => {
                 let space = self.address.space();
-                Answer::visited(called(self.apps.as_ref(), space, call).await)
+                Answer::visited(called(self.apps.as_ref(), (space, call), &self.tab).await)
             }
             Err(unasked) => Answer::unasked(unasked),
         };
