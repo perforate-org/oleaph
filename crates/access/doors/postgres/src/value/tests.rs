@@ -287,6 +287,7 @@ fn an_address_lies_as_in_postgresql() {
         assert!(write(kind, Format::Binary, (&value, 0), None, &mut bytes).is_ok());
         assert_eq!(bytes, wanted, "{spelt}");
     }
+    let of_neither = [&[4, 128, 0, 16][..], &[0; 15], &[1]].concat();
     for (scalar, bytes) in [
         (Scalar::Cidr, &[2, 8, 1, 4, 10, 1, 0, 0][..]),
         (Scalar::Inet, &[2, 33, 0, 4, 10, 1, 0, 0]),
@@ -294,6 +295,7 @@ fn an_address_lies_as_in_postgresql() {
         (Scalar::Inet, &[2, 8, 0, 16, 10, 1, 0, 0]),
         (Scalar::Inet, &[2, 8, 0, 4, 10, 1, 0]),
         (Scalar::Inet, &[2, 8, 0]),
+        (Scalar::Inet, &of_neither),
     ] {
         let told = read((Kind::One(scalar), None), Format::Binary, bytes, None);
         assert!(told.is_err(), "{bytes:?}");

@@ -140,9 +140,12 @@ impl Looked {
 
     /// The tables that it reads of the others, which whoever does it is to be shown.
     pub(in crate::connection) fn shown(&self) -> impl Iterator<Item = &Named> {
-        let is_own = self.side == Side::Shared;
         let read = self.read.iter();
-        read.filter(move |named| named.is_own() == is_own && !named.is_of_the_system())
+        // Those of the system are of the space, whichever side asks for them.
+        read.filter(move |named| match self.side {
+            Side::Own => !named.is_own(),
+            Side::Shared | Side::Both => named.is_own() && !named.is_of_the_system(),
+        })
     }
 
     /// The enumerated types that it names.
