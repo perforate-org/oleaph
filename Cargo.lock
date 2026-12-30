@@ -4014,9 +4014,12 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-paths",
+ "oleaph-procedure",
  "proptest",
  "serde_json",
  "thiserror",
+ "tracing",
+ "tracing-core",
  "wit-bindgen 0.64.1",
 ]
 
@@ -6100,6 +6103,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+ "valuable",
 ]
 
 [[package]]
@@ -6246,6 +6250,12 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "valuable"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "version_check"
