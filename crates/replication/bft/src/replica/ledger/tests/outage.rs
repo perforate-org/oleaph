@@ -11,15 +11,24 @@ use super::filed::{FILES, block};
 use crate::Annals;
 use crate::checkpoint::{Height, Interval};
 use crate::fixture::{Tick, vouchers};
-use crate::replica::Ledger;
 use crate::replica::certified::Claim;
 use crate::replica::states::Depot;
+use crate::replica::{Allowance, Ledger};
 use oleaph_storage::Span;
 
 /// A ledger before any height, which keeps its state every other height.
 fn unwritten() -> Ledger {
     let every = Interval::new(NonZeroU64::new(2).unwrap());
     Ledger::new(ShardState::default()).every(every)
+}
+
+/// What has a ledger write keys into files.
+#[derive(Debug, Clone, Copy)]
+enum Keeping {
+    /// It keeps them there.
+    InFiles,
+    /// Its node allows them so many bytes of memory.
+    Within(u64),
 }
 
 /// A ledger, and where it keeps its state.
@@ -30,9 +39,12 @@ struct Kept {
 
 impl Kept {
     /// Starts as what `dir` holds.
-    fn open(dir: &Path) -> Self {
+    fn open(dir: &Path, keeping: Keeping) -> Self {
         let mut depot = Depot::open(dir.to_path_buf()).unwrap();
-        let ledger = unwritten().keeping_in(FILES);
+        let ledger = match keeping {
+            Keeping::InFiles => unwritten().keeping_in(FILES),
+            Keeping::Within(bytes) => unwritten().within(Allowance::new(bytes).share()),
+        };
         let ledger = match depot.find(|_, _| true).unwrap() {
             Some(found) => ledger.resume(found.newest()).unwrap(),
             None => ledger.housed(&depot.keys()).unwrap(),
@@ -92,13 +104,14 @@ fn blocks() -> impl Strategy<Value = Vec<Tick>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(ProptestConfig::with_cases(32))]
 
     /// Whenever the power goes, it starts again with the state of a
     /// checkpoint, none before the last that was whole on the disk by then.
     #[test]
     fn a_ledger_in_files_starts_again_whenever_its_power_goes(
         blocks in blocks(),
+        keeping in prop_oneof![Just(Keeping::InFiles), (0..20_000_u64).prop_map(Keeping::Within)],
         outages in prop::collection::vec(0..40_u64, 1..5),
     ) {
         let root = tempfile::tempdir().unwrap();
@@ -106,7 +119,7 @@ proptest! {
         power_loss::watch(&dir).unwrap();
         let heights = heights(&blocks);
         let mut outages = outages.into_iter();
-        let mut kept = Kept::open(&dir);
+        let mut kept = Kept::open(&dir, keeping);
         let mut whole = Height::ZERO;
         outages.next().into_iter().for_each(|syncs| power_loss::go_after(&dir, syncs));
         loop {
@@ -121,7 +134,7 @@ proptest! {
             }
             drop(kept);
             power_loss::lose(&dir).unwrap();
-            kept = Kept::open(&dir);
+            kept = Kept::open(&dir, keeping);
             let height = kept.ledger.height();
             prop_assert!(height >= whole, "{height:?}, though {whole:?} was whole");
             whole = height;
