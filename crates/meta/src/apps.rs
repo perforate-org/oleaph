@@ -717,6 +717,9 @@ pub enum Installing {
     /// The app goes back to the version once the one that runs has rewritten its
     /// data in this format, which both know.
     Returning(Space, Format),
+    /// The leader of each of the space's shards answers reads alone already:
+    /// how many nodes do is no app's to choose. Nothing changed.
+    Led(Space),
 }
 
 const INSTALLED: u8 = 1;
@@ -730,6 +733,7 @@ const UNKEPT: u8 = 8;
 const LENT: u8 = 9;
 const MISFIT: u8 = 10;
 const RETURNING: u8 = 11;
+const LED: u8 = 12;
 
 /// What came of giving an app another version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -770,7 +774,7 @@ impl Installing {
     /// 5 uncontrolled bytes(space) | 6 reserved bytes(space)
     /// 7 lacking count u32 lacked* | 8 unkept bytes(space)
     /// 9 lent bytes(space) | 10 misfit bytes(space) misfit
-    /// 11 returning bytes(space) format u32
+    /// 11 returning bytes(space) format u32 | 12 led bytes(space)
     /// ```
     ///
     /// # Errors
@@ -800,6 +804,7 @@ impl Installing {
             Self::Lent(space) => (LENT, space),
             Self::Misfit(space, _) => (MISFIT, space),
             Self::Returning(space, _) => (RETURNING, space),
+            Self::Led(space) => (LED, space),
         };
         out.push(tag);
         let mut encoded = Vec::new();
@@ -822,7 +827,8 @@ impl Installing {
             | Self::Uncontrolled(_)
             | Self::Reserved(_)
             | Self::Unkept(_)
-            | Self::Lent(_) => Ok(()),
+            | Self::Lent(_)
+            | Self::Led(_) => Ok(()),
         }
     }
 
@@ -846,6 +852,7 @@ impl Installing {
             RESERVED => Self::Reserved(space(reader)?),
             UNKEPT => Self::Unkept(space(reader)?),
             LENT => Self::Lent(space(reader)?),
+            LED => Self::Led(space(reader)?),
             MISFIT => Self::Misfit(space(reader)?, Misfit::decode(reader)?),
             RETURNING => Self::Returning(space(reader)?, Format::new(reader.read()?)),
             other => return Err(DecodeError::Tag(other)),
@@ -1132,7 +1139,8 @@ pub(crate) fn record(
             }
         }
         // What curbs an app is the meta shard's judgement, not the
-        // operator's record.
+        // operator's record. How many nodes answer its reads is recorded for
+        // none: see [`Installing::Led`].
         Install::Curb { .. } | _ => {}
     }
     Ok(())

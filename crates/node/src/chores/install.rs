@@ -78,6 +78,11 @@ pub enum Unrecorded {
     /// That guards the machines the space is on.
     #[error("only {0}'s operator says that, at the console")]
     Reserved(SpaceName),
+    /// A cft space's leaders answer reads.
+    #[error(
+        "the leader of each shard of {0} answers reads alone already: only a bft space takes `reads`"
+    )]
+    Led(SpaceName),
     /// The signatures of CI services make no version live there, or whoever
     /// asked is no controller.
     #[error(
@@ -156,6 +161,7 @@ pub fn told(name: &SpaceName, installing: Installing) -> Result<String, Unrecord
         Installing::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(name)),
         Installing::Reserved(_) => Err(Unrecorded::Reserved(name)),
         Installing::Lent(_) => Err(Unrecorded::Lent(name)),
+        Installing::Led(_) => Err(Unrecorded::Led(name)),
         Installing::Misfit(_, misfit) => Err(Unrecorded::Misfit(misfit)),
         Installing::Returning(_, format) => Ok(format!(
             "ok: {name}'s shards rewrite its data in format {format} first, which that version \

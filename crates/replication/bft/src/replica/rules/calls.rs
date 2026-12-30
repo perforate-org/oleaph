@@ -180,6 +180,7 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
         | Install::Erasure(_)
         | Install::Config { .. }
         | Install::Bodies(_)
+        | Install::Reads { .. }
         | Install::Part(_)
         | Install::Assembly { .. }
         | Install::Preparation(_) => return Ok(install),
