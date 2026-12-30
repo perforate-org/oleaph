@@ -223,9 +223,12 @@ mod tests {
         while let Some(from) = missing.pop() {
             assert_eq!(renewal.clone().finish().err(), Some(Unrenewed::Missing));
             let chunk = new.chunk_from(from).unwrap();
-            let mut forged = chunk.clone();
-            forged[20] ^= 1;
-            assert_eq!(renewal.put(&forged), Err(Unrenewed::Chunk), "forged");
+            // How many pages it has, and what is in the last.
+            for at in [20, chunk.len().saturating_sub(1)] {
+                let mut forged = chunk.clone();
+                forged[at] ^= 1;
+                assert_eq!(renewal.put(&forged), Err(Unrenewed::Chunk), "forged");
+            }
             assert_eq!(renewal.put(&chunk), Ok(from));
             assert_eq!(renewal.put(&chunk), Err(Unrenewed::Chunk), "it is in");
         }
