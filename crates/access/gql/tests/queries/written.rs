@@ -869,6 +869,10 @@ const REFUSED: &[(&str, &str)] = &[
         "MATCH (a) SEARCH a IN (VECTOR INDEX near FOR [1.0] LIMIT 2) SCORE AS s RETURN a",
         "SEARCH",
     ),
+    (
+        "MATCH ANY SHORTEST (a)-[:KNOWS]->*(b)-[:LIVES]->*(c) RETURN c",
+        "a shortest path of several patterns",
+    ),
 ];
 
 /// The graph, and the names of its nodes.
@@ -1323,13 +1327,6 @@ fn what_is_not_supported_is_refused() {
         };
         assert_eq!(refused, what, "{text}");
     }
-    // The shortest of each of the two together is not what it asks for.
-    let several = "MATCH ANY SHORTEST (a)-[:KNOWS]->*(b)-[:LIVES]->*(c) RETURN c";
-    let refused = held.gql(several, &BTreeMap::new());
-    assert!(
-        matches!(&refused, Err(Failed::Unfit(Unfit::Unplanned(_)))),
-        "{refused:?}"
-    );
     let answer = held.gql("RETURN $x AS x", &BTreeMap::new());
     assert!(
         matches!(
