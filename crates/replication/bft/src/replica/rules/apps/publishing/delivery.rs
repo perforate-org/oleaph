@@ -1,0 +1,193 @@
+//! What whoever has a job's token brings a shard.
+
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_crypto::ResistantKey;
+use oleaph_jobs::{Ask, Contents, PublisherId};
+use oleaph_shard::Applied;
+use oleaph_storage::{Manifest, Packed};
+
+use crate::replica::Disallowed;
+use crate::wire::{put_key, read_key};
+
+/// What a token that a shard took goes by from then on: the
+/// [fingerprint](oleaph_jobs::Vouched::fingerprint) of the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pass([u8; 32]);
+
+impl Pass {
+    /// That of the token with this fingerprint.
+    #[must_use]
+    pub const fn new(fingerprint: [u8; 32]) -> Self {
+        Self(fingerprint)
+    }
+
+    /// Its bytes.
+    pub(super) const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// What a job asks, by a token of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commission {
+    token: String,
+    key: Option<Box<ResistantKey>>,
+    ask: Ask,
+    manifest: Manifest,
+}
+
+impl Commission {
+    /// What `ask` says, of the version that `manifest` lists, by `token` as
+    /// its service, or the machine, signed it. A machine shows its own `key`.
+    #[must_use]
+    pub fn new(token: String, key: Option<ResistantKey>, ask: Ask, manifest: Manifest) -> Self {
+        Self {
+            token,
+            key: key.map(Box::new),
+            ask,
+            manifest,
+        }
+    }
+
+    /// The token, with the key that a machine showed.
+    pub(super) fn token(&self) -> (&str, Option<&ResistantKey>) {
+        (&self.token, self.key.as_deref())
+    }
+
+    /// What is asked by it.
+    pub(super) const fn ask(&self) -> &Ask {
+        &self.ask
+    }
+
+    /// What the version is made of.
+    pub(super) const fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+}
+
+/// A step in putting a version of an app that a job, or a machine with a key
+/// of its own, may put. Nobody signs it but for the token: it says all that is
+/// asked, and what comes after is checked against it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Delivery {
+    /// The token, and what is asked by it.
+    Token(Box<Commission>),
+    /// A part of the version that the token of this pass is for.
+    Part(Pass, Packed),
+    /// The version of this pass, whose parts are all there, is to be put in
+    /// place.
+    Version(Pass),
+}
+
+/// What a shard did with a [`Delivery`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Delivered {
+    /// It took it: more is to come.
+    Taken,
+    /// It was the last, and this came of the version.
+    Applied(Applied),
+    /// It did not take it, for this reason.
+    Refused(Disallowed),
+}
+
+const TOKEN: u8 = 1;
+const PART: u8 = 2;
+const VERSION: u8 = 3;
+
+const KEYLESS: u8 = 0;
+const KEYED: u8 = 1;
+
+impl Delivery {
+    /// Its bytes, as an [`Order::Deliver`](crate::Order::Deliver) holds them.
+    ///
+    /// # Errors
+    ///
+    /// When something is too long for its prefix.
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        match self {
+            Self::Token(commission) => {
+                let Commission {
+                    token,
+                    key,
+                    ask,
+                    manifest,
+                } = &**commission;
+                out.push(TOKEN);
+                put_bytes(&mut out, token.as_bytes())?;
+                match key {
+                    None => out.push(KEYLESS),
+                    Some(key) => {
+                        out.push(KEYED);
+                        put_key(&mut out, key.key())?;
+                    }
+                }
+                put_ask(&mut out, ask)?;
+                manifest.encode(&mut out).map_err(io::Error::other)?;
+            }
+            Self::Part(pass, packed) => {
+                out.push(PART);
+                out.extend_from_slice(&pass.0);
+                put_bytes(&mut out, packed.bytes())?;
+            }
+            Self::Version(pass) => {
+                out.push(VERSION);
+                out.extend_from_slice(&pass.0);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads what [`Delivery::encode`] wrote.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let delivery = match reader.read::<u8>()? {
+            TOKEN => Self::Token(Box::new(Commission {
+                token: text(&mut reader)?.to_owned(),
+                key: match reader.read::<u8>()? {
+                    KEYLESS => None,
+                    KEYED => {
+                        let key = ResistantKey::new(read_key(&mut reader)?);
+                        Some(Box::new(key.map_err(|_| DecodeError::Invalid)?))
+                    }
+                    other => return Err(DecodeError::Tag(other)),
+                },
+                ask: read_ask(&mut reader)?,
+                manifest: Manifest::decode(&mut reader)?,
+            })),
+            PART => Self::Part(Pass(reader.read()?), Packed::kept(reader.bytes()?)),
+            VERSION => Self::Version(Pass(reader.read()?)),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        reader.finish()?;
+        Ok(delivery)
+    }
+}
+
+/// Reads a length-prefixed text off the front of `reader`.
+pub(super) fn text<'r>(reader: &mut Reader<'r>) -> Result<&'r str, DecodeError> {
+    std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)
+}
+
+/// Appends `publisher | right | body | files | turn u64`, the right as its
+/// text, length prefixed.
+fn put_ask(out: &mut Vec<u8>, ask: &Ask) -> io::Result<()> {
+    out.extend_from_slice(ask.publisher().as_bytes());
+    put_bytes(out, ask.right().to_string().as_bytes())?;
+    out.extend_from_slice(ask.contents().body());
+    out.extend_from_slice(ask.contents().files());
+    out.extend_from_slice(&ask.turn().to_le_bytes());
+    Ok(())
+}
+
+/// Reads what [`put_ask`] wrote off the front of `reader`.
+fn read_ask(reader: &mut Reader<'_>) -> Result<Ask, DecodeError> {
+    let publisher = PublisherId::new(reader.read()?);
+    let right = text(reader)?.parse().map_err(|_| DecodeError::Invalid)?;
+    let contents = Contents::new(reader.read()?, reader.read()?);
+    Ok(Ask::new(publisher, right, contents, reader.read()?))
+}
