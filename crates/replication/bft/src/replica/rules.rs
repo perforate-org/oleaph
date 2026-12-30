@@ -37,6 +37,7 @@ pub(crate) mod makeup;
 mod proofs;
 mod reaps;
 pub(crate) mod shared;
+pub(in crate::replica) mod spaces;
 pub(crate) mod writers;
 
 /// How long past the deadline of its transaction a decision is kept,

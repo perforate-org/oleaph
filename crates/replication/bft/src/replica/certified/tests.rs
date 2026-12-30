@@ -668,7 +668,7 @@ fn a_proof_tells_a_receipt_from_its_absence() {
     );
     let proof = round_trip(
         &ledger
-            .prove_receipt(applied.id(), applied.expiry())
+            .prove(&Claim::Receipt(applied.id(), applied.expiry()))
             .unwrap(),
     );
     let Ok(Lookup::Settled(Receipt::Data(_))) = proof.status(root, applied.id(), applied.expiry())
@@ -677,7 +677,7 @@ fn a_proof_tells_a_receipt_from_its_absence() {
     };
     let unknown = ingress(100, 77, Vec::new());
     let absent = ledger
-        .prove_receipt(unknown.id(), unknown.expiry())
+        .prove(&Claim::Receipt(unknown.id(), unknown.expiry()))
         .unwrap();
     assert_eq!(
         absent.status(root, unknown.id(), Time::new(100)),
@@ -758,7 +758,7 @@ fn a_proof_shows_how_far_a_transaction_came() {
         &block(3, vec![ordered(Command::Prepare(prepare), 20)]),
         &vouchers(),
     );
-    let proof = round_trip(&ledger.prove_txn(id).unwrap());
+    let proof = round_trip(&ledger.prove(&Claim::Txn(id)).unwrap());
     let prepared = Standing::new(
         primary.clone(),
         deadline,
@@ -814,7 +814,7 @@ fn a_proof_shows_how_far_a_transaction_came() {
     );
     let root = ledger.attested();
     assert_eq!(
-        ledger.prove_txn(id).unwrap().txn(root, id),
+        ledger.prove(&Claim::Txn(id)).unwrap().txn(root, id),
         Ok(Some(committed)),
         "committed"
     );
@@ -833,14 +833,17 @@ fn a_proof_shows_how_far_a_transaction_came() {
     let _collected = ledger.apply(&block(late, steps.to_vec()), &vouchers());
     let collected = ledger.attested();
     assert_eq!(
-        ledger.prove_txn(id).unwrap().txn(collected, id),
+        ledger.prove(&Claim::Txn(id)).unwrap().txn(collected, id),
         Ok(None),
         "forgotten"
     );
     assert_eq!(ledger.afresh(), collected, "the tree follows forgetting");
     let other = TxnId::new(9);
     assert_eq!(
-        ledger.prove_txn(other).unwrap().txn(collected, other),
+        ledger
+            .prove(&Claim::Txn(other))
+            .unwrap()
+            .txn(collected, other),
         Ok(None),
         "never known"
     );

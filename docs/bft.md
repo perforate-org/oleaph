@@ -47,10 +47,24 @@ decides. If the committee changed meanwhile, the member follows it to the new on
 
 | Line | Meaning |
 | --- | --- |
-| `keys files` | This node keeps the shard's keys in files, with what changed lately in memory. For shards that do not fit in memory; reads that go to a file are slower. Members may differ, and may change it when they restart. |
+| `keys files` | This node keeps the shard's keys in files from the start, with what changed lately in memory, instead of waiting until [memory](#memory) runs short. Members may differ, and may change it when they restart. |
 | `archive <days>` | A node that would keep its [archive](backup.md) longer than this does not start. Deleted data is then gone from the archives after that time and up to one more day. Each node checks only itself, and nothing cleans up after nodes that left or stopped archiving. |
 | `controller <principal>` | Who may install [apps](apps.md). |
 | `writer <principal>` | Once there is such a line, only the principals these lines name may write. |
+
+### Memory
+
+A node keeps the keys of its shards in memory, up to a limit for all its `bft` shards together. Past
+the limit, the shard that takes the most writes keys into files under `<dir>`, and keeps in memory
+those that were written lately. It goes on answering meanwhile. A read or a first write of a key that
+is in a file is slower.
+
+The limit is half of the memory the node may use: that of the machine, or of its container if that
+has less. Set another with `--bft-memory <MiB>`. Members may differ: where a node keeps its keys
+changes no hash and no proof.
+
+The limit counts keys with their values and hashes. The node takes memory for other things too, so
+keep the limit well below what the machine has.
 
 ### Network buffers
 
