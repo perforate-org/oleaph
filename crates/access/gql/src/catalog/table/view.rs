@@ -507,7 +507,7 @@ mod tests {
         // One that fills a table goes with that.
         let mut kept = views;
         kept.0.get_mut(&name("x")).unwrap().serves = Serves::Table;
-        let is_kept = |left: &Virtuals| left.0.contains_key(&name("x"));
+        let is_kept = |rest: &Virtuals| rest.0.contains_key(&name("x"));
         assert!(is_kept(&kept.only(|_, _| true, |_| true)));
         let is_there = |table: &Name, _: Option<&Name>| *table != name("x");
         assert!(!is_kept(&kept.only(is_there, |_| true)));
