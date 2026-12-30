@@ -1,7 +1,18 @@
 /** A space's graph, read and changed by the names queries use. */
 
-import type { Edge, EdgeOptions, NewNode, Node, NodeId, QueryParameter, QueryResult } from "@oleaph/data";
-import { type Ask, asks } from "@oleaph/data/wire";
+import type {
+  Edge,
+  EdgeOptions,
+  NewEdgeOptions,
+  NewNode,
+  Node,
+  NodeId,
+  Path,
+  QueryParameter,
+  QueryResult,
+  SubGraphOptions,
+} from "@oleaph/data";
+import { type Ask, asks, type Within } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
 import type { Calls } from "./calls.ts";
@@ -62,6 +73,21 @@ export abstract class GraphReads {
   traverse(starts: readonly NodeId[], steps: readonly EdgeOptions[]): Promise<NodeId[]> {
     return this.ask(asks.traverse(starts, steps));
   }
+
+  /**
+   * One of the shortest paths from one node to another: its nodes, both ends
+   * among them, and the edges between them. `undefined` if none leads there.
+   *
+   * It takes edges of any label, along them, unless `options` say otherwise:
+   *
+   * ```ts
+   * const path = await graph.shortestPath(alice, bob, { label: "KNOWS", direction: "both" });
+   * path?.nodes.map((node) => node.properties.name); // ["Alice", "Carol", "Bob"]
+   * ```
+   */
+  shortestPath(from: NodeId, to: NodeId, options: EdgeOptions = {}): Promise<Path | undefined> {
+    return this.ask(asks.shortestPath(from, to, options));
+  }
 }
 
 /**
@@ -78,15 +104,19 @@ export class Graph extends GraphReads {
   readonly #native: native.Space;
   readonly #calls: Calls;
 
+  readonly #within: Within;
+
   /** @internal */
-  constructor(space: native.Space, calls: Calls) {
+  constructor(space: native.Space, calls: Calls, within: Within = asks.all) {
     super();
     this.#native = space;
     this.#calls = calls;
+    this.#within = within;
   }
 
   /** @internal */
-  protected override async ask<T>({ frame, read }: Ask<T>): Promise<T> {
+  protected override async ask<T>(ask: Ask<T>): Promise<T> {
+    const { frame, read } = this.#within(ask);
     return read(await this.#calls.read((id) => this.#native.query(id, frame)));
   }
 
@@ -115,6 +145,24 @@ export class Graph extends GraphReads {
   }
 
   /**
+   * Makes two nodes one, returning whether there were both. `keep` gets the
+   * edges of `other`, its labels, and the properties that `keep` lacks; `other`
+   * is gone then. An edge between the two goes too.
+   *
+   * ```ts
+   * // One person signed up twice.
+   * await graph.mergeNodes(alice, aliceAgain);
+   * ```
+   *
+   * All of it is done at once, but for a node of more than 16,384 edges, some
+   * of which are moved first: others may find it with the rest, and if the call
+   * fails part way another one goes on from there.
+   */
+  mergeNodes(keep: NodeId, other: NodeId): Promise<boolean> {
+    return this.ask(asks.mergeNodes(keep, other));
+  }
+
+  /**
    * Gives the node `id` each of `properties`, in place of any value it had:
    * `null` takes the property away. Its other properties stay.
    */
@@ -132,14 +180,54 @@ export class Graph extends GraphReads {
     return this.ask(asks.removeLabels(id, labels));
   }
 
-  /** Adds an edge from `from` to `to`, beside any there are already. */
-  addEdge(from: NodeId, to: NodeId, label: string, properties: Properties = {}): Promise<void> {
-    return this.ask(asks.addEdge(from, to, label, properties));
+  /**
+   * Adds an edge from `from` to `to`, beside any there are already.
+   *
+   * With `acyclic`, only where that closes no cycle of edges of `label`:
+   * otherwise it fails as `"constraint-violation"`.
+   *
+   * ```js
+   * await graph.addEdge(folder, inner, "CONTAINS", {}, { acyclic: true });
+   * ```
+   */
+  addEdge(
+    from: NodeId,
+    to: NodeId,
+    label: string,
+    properties: Properties = {},
+    options: NewEdgeOptions = {},
+  ): Promise<void> {
+    return this.ask(asks.addEdge(from, to, label, properties, options));
   }
 
   /** Removes every edge of `label` from `from` to `to`, returning how many there were. */
   removeEdges(from: NodeId, to: NodeId, label: string): Promise<number> {
     return this.ask(asks.removeEdges(from, to, label));
+  }
+
+  /**
+   * A part of the graph: the nodes and edges that `options` choose, by label
+   * and by their properties, or all of either. An edge is in it only if both of
+   * its ends are.
+   *
+   * ```ts
+   * const open = graph.subGraph({
+   *   nodes: { Person: { public: true }, Post: {} },
+   *   edges: ["FOLLOWS", "WROTE"],
+   * });
+   * await open.neighbors(alice, { label: "FOLLOWS" }); // those who are public
+   * ```
+   *
+   * It is read and changed as if nothing else were there. What would leave
+   * something outside of it, as a new node that it does not choose, fails as
+   * `"constraint-violation"`. Only a node that is removed, or made one with
+   * another, takes edges with it that are outside.
+   *
+   * It copies nothing, and follows what others change. A part of a part has what
+   * both choose.
+   */
+  subGraph(options: SubGraphOptions): SubGraph {
+    return new SubGraph(this.#native, this.#calls, asks.part(this.#within, options));
   }
 
   /**
@@ -152,7 +240,20 @@ export class Graph extends GraphReads {
    * replicas, before the snapshot is first read there.
    */
   snapshot(): Snapshot {
-    return new Snapshot(returned(() => this.#native.snapshot()), this.#calls);
+    return new Snapshot(returned(() => this.#native.snapshot()), this.#calls, this.#within);
+  }
+}
+
+/** A part of a space's graph, as {@link Graph.subGraph} chose it. */
+export class SubGraph extends Graph {
+  /** What it answers `query`, as {@link Space.gql} does: nothing else is found or changed. */
+  gql(query: string, parameters: Properties = {}): Promise<QueryResult> {
+    return this.ask(asks.gql(query, parameters));
+  }
+
+  /** The same in SQL, as {@link Space.sql} has it. */
+  sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
+    return this.ask(asks.sql(query, parameters));
   }
 }
 
@@ -168,15 +269,19 @@ export class Snapshot extends GraphReads {
   readonly #native: native.Snapshot;
   readonly #calls: Calls;
 
+  readonly #within: Within;
+
   /** @internal */
-  constructor(snapshot: native.Snapshot, calls: Calls) {
+  constructor(snapshot: native.Snapshot, calls: Calls, within: Within) {
     super();
     this.#native = snapshot;
     this.#calls = calls;
+    this.#within = within;
   }
 
   /** @internal */
-  protected override async ask<T>({ frame, read }: Ask<T>): Promise<T> {
+  protected override async ask<T>(ask: Ask<T>): Promise<T> {
+    const { frame, read } = this.#within(ask);
     return read(await this.#calls.read((id) => this.#native.query(id, frame)));
   }
 

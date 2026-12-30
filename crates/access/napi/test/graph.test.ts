@@ -124,6 +124,29 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.equal(await graph.hasEdge(alice, bob, "KNOWS"), false);
     assert.equal(await graph.removeEdges(alice, bob, "FOLLOWS"), 2);
     assert.equal(await graph.removeEdges(alice, bob, "FOLLOWS"), 0);
+    const acyclic = { acyclic: true };
+    await graph.addEdge(alice, bob, "LEADS", { since: 1 }, acyclic);
+    await graph.addEdge(bob, carol, "LEADS", {}, acyclic);
+    const cyclic = failing("constraint-violation");
+    await assert.rejects(graph.addEdge(carol, alice, "LEADS", {}, acyclic), cyclic);
+    await assert.rejects(graph.addEdge(bob, bob, "LEADS", {}, acyclic), cyclic);
+    assert.deepEqual(await graph.neighbors(carol, { label: "LEADS" }), []);
+    await graph.addEdge(carol, bob, "LEADS");
+    const [led] = await graph.edges(alice, { label: "LEADS" });
+    assert.deepEqual(led?.properties, { since: 1n });
+    assert.equal(await graph.removeEdges(alice, bob, "LEADS"), 1);
+
+    const again = await graph.addNode({ labels: ["Twin"], properties: { nick: "Al", nth: 9 } });
+    await graph.addEdge(carol, again, "KNOWS", { since: 3 });
+    assert.equal(await graph.mergeNodes(alice, again), true);
+    assert.equal(await graph.mergeNodes(alice, again), false);
+    const merged = await graph.getNode(alice);
+    assert.equal(merged?.properties.nick, "Al");
+    assert.equal(merged?.properties.nth, 0n);
+    const known = await graph.edges(alice, { label: "KNOWS", direction: "in" });
+    const told = known.toSorted((a, b) => since(a) - since(b));
+    assert.deepEqual(told.map(({ from }) => from), [carol, carol]);
+    assert.deepEqual(told.map(({ properties }) => properties), [{}, { since: 3n }]);
     assert.equal(await graph.removeNode(carol), true);
     assert.deepEqual(await graph.neighbors(alice, { direction: "both" }), []);
     assert.deepEqual(await graph.neighbors(carol), []);
@@ -143,6 +166,43 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.equal(await graph.removeNode(hub), false);
     const left = "MATCH (:Fan)-[e]->() RETURN COUNT(*) AS likes";
     assert.deepEqual((await here().gql(left)).rows, [{ likes: 0n }]);
+  });
+
+  test(`${kind}: the rest of a graph is not in a part of it`, async () => {
+    const { graph } = here();
+    const named = (name: string, open: boolean) =>
+      graph.addNode({ labels: ["Member"], properties: { name, open, age: name.length } });
+    const [ann, bob, carol] = await Promise.all([
+      named("Ann", true),
+      named("Bobby", false),
+      named("Carol", true),
+    ]);
+    for (const [from, to] of [[ann, bob], [bob, carol], [ann, carol]] as const) {
+      await graph.addEdge(from, to, "FOLLOWS", { since: 2020 });
+    }
+    await graph.addEdge(ann, carol, "BLOCKS");
+
+    const open = graph.subGraph({ nodes: { Member: { open: true } }, edges: ["FOLLOWS"] });
+    assert.deepEqual(await open.neighbors(ann), [carol]);
+    assert.equal(await open.getNode(bob), undefined);
+    assert.equal(await open.hasEdge(ann, carol, "BLOCKS"), false);
+    assert.equal(await open.snapshot().degree(carol, { direction: "in" }), 1);
+    const count = "MATCH (m:Member) RETURN COUNT(*) AS members";
+    assert.deepEqual((await open.gql(count)).rows, [{ members: 2n }]);
+    const long = open.subGraph({ nodes: { Member: { age: { gt: 3, lte: 5 }, name: { ne: "Eve" } } } });
+    assert.deepEqual((await long.gql(count)).rows, [{ members: 1n }]);
+    assert.equal(await graph.subGraph({ nodes: [] }).getNode(ann), undefined);
+
+    await open.setProperties(ann, { name: "Anne" });
+    const outside = failing("constraint-violation");
+    await assert.rejects(open.setProperties(ann, { open: false }), outside);
+    await assert.rejects(open.addNode({ labels: ["Member"] }), outside);
+    await assert.rejects(open.addEdge(ann, carol, "BLOCKS"), outside);
+    await assert.rejects(open.addEdge(ann, bob, "FOLLOWS"), failing("node-not-found"));
+    assert.equal(await open.removeNode(bob), false);
+
+    const wrong = { Member: { age: { above: 3 } } } as unknown as { Member: { age: number } };
+    assert.throws(() => graph.subGraph({ nodes: wrong }), /above is no comparison/);
   });
 
   test(`${kind}: a snapshot sees one moment`, async () => {
@@ -168,6 +228,12 @@ for (const kind of ["plain", "ledger"] as const) {
     const back = await then.traverse([d], [{ direction: "in" }]);
     assert.deepEqual(ascending(back), ascending([b, c]));
     assert.deepEqual(await graph.traverse([a], [FOLLOWS, FOLLOWS, FOLLOWS]), [a]);
+    const path = await graph.shortestPath(d, b, FOLLOWS);
+    assert.deepEqual(path?.nodes.map(({ id }) => id), [d, a, b]);
+    assert.deepEqual(path?.edges.map(({ label }) => label), ["FOLLOWS", "FOLLOWS"]);
+    assert.equal(await then.shortestPath(d, b, FOLLOWS), undefined);
+    const short = await then.shortestPath(d, b, { direction: "both" });
+    assert.deepEqual(short?.nodes.map(({ id }) => id), [d, b]);
   });
 }
 

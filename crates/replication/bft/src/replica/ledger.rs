@@ -8,14 +8,13 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Decision, Fielded, FieldedState, Footprint, KvState,
-    Lacked, LogEntry, MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request,
-    SpaceId, Span, Tried, Version,
+    Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
+    LogEntry, MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request,
+    SpaceId, Span, Tried, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -26,38 +25,39 @@ use oleaph_storage::{
 
 pub use self::allowance::{Allowance, KeysIn, Share, Slack};
 pub(crate) use self::course::Course;
-use self::group::{Becomes, Group};
+use self::group::{Becomes, Group, Tries};
 pub(crate) use self::haul::{Haul, Load, Owns, Placed, Spool, Spooled};
 pub use self::parted::Parted;
+use self::parted::issued;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::settled::Settled;
-use self::tries::Tries;
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
-use super::listing::{self, Directing, Directory, Issue, Listed, Unlisted};
+use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::pieces::{Grain, Piece};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    self, Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
+    Apps, Brought, Handler, Incoming, Letter, Posted, Rollouts, Shown, Sitting, Turn, Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
-use super::rules::shared::{Grown, Meter, Quota, second_of};
+use super::rules::shared::{Grown, Quota, Spaces, Tenant};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
 use super::states::{Keeps, Snapshot, Stored, decode, leading, undecodable};
-use super::terms::{AmendmentCertificate, Taking, Terms};
-use crate::checkpoint::{self, Framed, Height, Interval, Milestone, Succession};
-use crate::committee::{Committee, Endorsement, Vouchers};
+use super::terms::{Taking, Terms};
+use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
+use crate::committee::{Committee, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::{Epoch, Time};
 
 mod allowance;
+mod brought;
 mod course;
 mod group;
 mod haul;
@@ -67,7 +67,6 @@ mod rehearsal;
 mod reunion;
 mod runs;
 mod settled;
-mod tries;
 
 /// About how many bytes a key in memory takes beside what
 /// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
@@ -126,7 +125,7 @@ pub struct Ledger {
     touched: Touched,
     /// By how much what the spaces that share the shard hold grew in the
     /// height it is applying: empty between heights.
-    grown: Grown,
+    spaces: Spaces,
     /// The commands of the height it is applying that wait to apply
     /// together: empty between heights.
     group: Group,
@@ -135,9 +134,6 @@ pub struct Ledger {
     tries: Tries,
     /// How many threads it applies a height in, at most.
     hands: NonZeroUsize,
-    /// What the spaces that share it used in the height it is applying:
-    /// none before the first such command, nor between heights.
-    meter: Option<Meter>,
     /// The version the last command of the height it is applying took:
     /// none before the first, nor between heights.
     taken: Option<Version>,
@@ -197,11 +193,10 @@ impl Ledger {
             directing: Directing::Unread,
             course: Course::CHARTERED,
             touched: Touched::default(),
-            grown: Grown::default(),
+            spaces: Spaces::default(),
             group: Group::default(),
             tries: Tries::default(),
             hands: oleaph_hands::most(),
-            meter: None,
             taken: None,
             kept: Milestone::NONE,
             keeping: None,
@@ -476,6 +471,7 @@ impl Ledger {
             self.touched.import(id);
         }
         self.callers.sit(vouchers, self.receipts.now());
+        self.roll(vouchers.committee())?;
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
@@ -504,61 +500,37 @@ impl Ledger {
         metered: Option<(Quota, usize)>,
         command: &Command,
     ) -> Result<Result<(), Settled>, Fault> {
-        let counted = metered.map_or(Ok(()), |metered| self.count(metered, command));
-        Ok(Undone::apart(counted)?.map_err(|disallowed| {
+        let Some(metered) = metered else {
+            return Ok(Ok(()));
+        };
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        let counted = self.spaces.charge(on, metered, command)?;
+        Ok(counted.map_err(|disallowed| {
             self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
             Settled::Disallowed(disallowed)
         }))
-    }
-
-    /// Counts `command`, of `bytes`, against `quota`.
-    fn count(
-        &mut self,
-        (quota, bytes): (Quota, usize),
-        command: &Command,
-    ) -> Result<(), Undone<Disallowed>> {
-        let kv = self.state.kv();
-        let meter = match &mut self.meter {
-            Some(meter) => meter,
-            unopened @ None => {
-                let second = second_of(moment(self.receipts.now()));
-                unopened.insert(Meter::new(kv, second, quota)?)
-            }
-        };
-        meter.charge(kv, command, bytes)
     }
 
     /// Writes down what the spaces that share the shard used in the
     /// height, and what they hold after it: once, after its commands, and
     /// before each errand among them.
     fn record_used(&mut self) -> Result<(), Fault> {
-        let grown = mem::take(&mut self.grown);
-        let Some(meter) = self.meter.take() else {
-            return Ok(());
-        };
-        // A record that does not read is of no space that wrote.
-        if let Ok(batch) = Undone::apart(meter.close(self.state.kv(), &grown))?
-            && !batch.is_empty()
-        {
-            let _applied: Option<Applied> = self.write(Command::Kv(batch))?;
-        }
-        Ok(())
+        let batch = self.spaces.used(self.state.kv())?;
+        self.record(batch)
     }
 
     /// Writes down by how much what the shard holds for the spaces that
-    /// share it grew by what was shown to it. That counts for none of them:
-    /// what it erased, no space holds any more, and what it brought counts
-    /// already where it came from.
+    /// share it grew by what was shown to it.
     fn record_moved(&mut self) -> Result<(), Fault> {
-        let grown = mem::take(&mut self.grown);
-        let Some(quota) = self.quota() else {
-            return Ok(());
-        };
-        let second = second_of(moment(self.receipts.now()));
-        let meter = Meter::new(self.state.kv(), second, quota);
-        if let Ok(batch) = Undone::apart(meter.and_then(|meter| meter.moved(&grown)))?
-            && !batch.is_empty()
-        {
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        let batch = self.spaces.moved(on, self.commands.quota())?;
+        self.record(batch)
+    }
+
+    /// Writes `batch`, of what the shard keeps for its spaces, if it says
+    /// anything.
+    fn record(&mut self, batch: WriteBatch) -> Result<(), Fault> {
+        if !batch.is_empty() {
             let _applied: Option<Applied> = self.write(Command::Kv(batch))?;
         }
         Ok(())
@@ -600,6 +572,26 @@ impl Ledger {
         let state = (self.state.shard(), &self.terms, self.state.kv());
         let errands = self.apps.errands(state, committee, now);
         errands.run(self)
+    }
+
+    /// Gives the new versions of apps to more people, to everybody or to
+    /// nobody any more, as the members of `committee` have it.
+    fn roll(&mut self, committee: &Committee) -> Result<(), Fault> {
+        let now = moment(self.receipts.now());
+        let installs = self.apps.roll(self.state.kv(), committee, now);
+        if installs.is_empty() {
+            return Ok(());
+        }
+        for install in installs {
+            let _applied: Option<Applied> = self.write(Command::Install(install))?;
+        }
+        self.apps.installed(self.state.kv());
+        Ok(())
+    }
+
+    /// The last version of each app that some people got before everybody did.
+    pub(crate) const fn rollouts(&self) -> &Rollouts {
+        self.apps.rollouts()
     }
 
     /// Hands `outcalled` to the handler that awaits it, here, or has the
@@ -649,7 +641,7 @@ impl Ledger {
     fn receive(&mut self, call: &Call) -> Result<Option<Received>, Fault> {
         let refused = |abort| Some(Received::Ran(Applied::Data(Outcome::Aborted(abort))));
         if !call.fits(self.state.shard().keys()) {
-            let unmade = self.state.kv().resolve(call).err();
+            let unmade = self.state.kv().resolve(call)?.err();
             let unmade = unmade.or_else(|| (!self.proves()).then_some(Abort::Ungraphed));
             return Ok(unmade.map_or(Some(Received::Apart), refused));
         }
@@ -984,12 +976,6 @@ impl Ledger {
         (self.height, self.state, self.apps)
     }
 
-    /// What it keeps for its apps.
-    #[cfg(test)]
-    pub(super) const fn apps(&self) -> &Apps {
-        &self.apps
-    }
-
     /// The state it holds, its keys and its graph.
     pub(crate) const fn state(&self) -> &FieldedShard {
         &self.state
@@ -1174,20 +1160,10 @@ impl Ledger {
             ..
         } = self;
         let mut parted = Vec::new();
-        // A split waits only for a prepared transaction or an open import,
-        // which wait the first as much as the rest: none is made, or all
-        // are. Each new shard starts on the terms that list its committee
-        // and leaves.
-        let version = listing.follow(terms, |issue, born| match issue {
-            Issue::Split(_) if !imports.is_empty() => Err(Unlisted::Importing.into()),
-            Issue::Split(split) => listing::part(state, touched, split).map(|made| {
-                parted.extend(made.map(|right| Parted::new(right, born).with(apps.split_off())));
-            }),
-            Issue::Founded(shard) => {
-                let shard = Shard::whole(state.shard().space(), *shard);
-                parted.push(Parted::founded(shard, born));
-                Ok(())
-            }
+        let version = listing.follow(terms, |issue, born| {
+            let on = (&mut *state, &mut *touched);
+            parted.extend(issued(on, (imports, apps), (issue, born))?);
+            Ok(())
         })?;
         Ok((version, parted))
     }
@@ -1228,16 +1204,29 @@ impl Ledger {
             Order::Endorse(..) | Order::Reshape(..) | Order::Next(_) => Settled::Endorsed,
             Order::Answer(answer, by) => {
                 self.write_gathered()?;
-                self.answered(answer, by, vouchers)
+                let on = (self.state.kv(), vouchers, self.receipts.now());
+                brought::answered(&mut self.apps, (answer, by), on)
+            }
+            Order::Report(report, by) => {
+                self.write_gathered()?;
+                brought::reported(&mut self.apps, (report, by), vouchers)
             }
             Order::Carry(carried) => {
                 self.write_gathered()?;
                 self.carry(carried)?
             }
+            Order::Seen(sighting, by) => {
+                let on = (vouchers, self.receipts.now());
+                brought::saw(&mut self.apps, (sighting, by), on)
+            }
+            Order::Deliver(delivery) => {
+                self.write_gathered()?;
+                self.place(delivery, vouchers)?
+            }
             Order::Tick => Settled::Ticked,
             Order::Amend(bytes) => {
                 self.write_gathered()?;
-                self.amend(bytes, vouchers)
+                brought::amended(&mut self.terms, bytes, vouchers)
             }
             Order::List(bytes) => {
                 self.write_gathered()?;
@@ -1251,32 +1240,10 @@ impl Ledger {
             }
             Order::Succeed(bytes) => {
                 self.write_gathered()?;
-                self.succeed(bytes)
+                brought::succeeded(&mut self.terms, bytes)
             }
         };
         Ok(settled.into())
-    }
-
-    /// What becomes of the amendment `bytes`, by the committee of `vouchers`.
-    fn amend(&mut self, bytes: &[u8], vouchers: &Vouchers) -> Settled {
-        let mut reader = Reader::new(bytes);
-        let certificate = AmendmentCertificate::decode(&mut reader)
-            .and_then(|certificate| reader.finish().map(|()| certificate));
-        certificate.map_or(Settled::Garbled, |certificate| {
-            let amended = self.terms.amend(&certificate, vouchers);
-            amended.map_or_else(Settled::Refused, Settled::Amended)
-        })
-    }
-
-    /// What becomes of the succession of the registry that `bytes` hold.
-    fn succeed(&mut self, bytes: &[u8]) -> Settled {
-        let mut reader = Reader::new(bytes);
-        let succession = Succession::decode(&mut reader)
-            .and_then(|succession| reader.finish().map(|()| succession));
-        succession.map_or(Settled::Garbled, |succession| {
-            let succeeded = listing::succeed(&mut self.terms, &succession);
-            succeeded.map_or_else(Settled::Unlisted, Settled::Succeeded)
-        })
     }
 
     /// What becomes of the one ingress that `gist` is of, with `grounds`,
@@ -1424,26 +1391,17 @@ impl Ledger {
         self.commands == Commands::KeyValue && asked.reaps().is_some_and(Reaps::is_one)
     }
 
-    /// Whether `asked` aborts, at its primary here, a transaction across
-    /// shards whose deadline passed, or which is decided already: whoever
-    /// runs into its locks may, so that none holds them for good once its
-    /// coordinator is gone.
+    /// Whether `asked` only [ends](grounds::frees) a transaction across shards
+    /// whose locks nobody else is to let go.
     fn resolves(&self, asked: &Asked) -> bool {
         if self.commands != Commands::KeyValue {
             return false;
         }
-        let Some(decide) = asked.decides() else {
-            return false;
-        };
-        let (here, kv) = (self.state.shard(), self.state.kv());
-        let primary = decide.primary();
-        let at_primary = here.space() == primary.space() && here.keys().contains(primary.key());
         let now = moment(self.receipts.now());
-        let expired = kv
-            .prepared(decide.id())
-            .is_some_and(|prepared| prepared.deadline().has_passed(now));
-        let decided = kv.decided(decide.id()).is_some();
-        decide.decision() == Decision::Abort && at_primary && (expired || decided)
+        let on = (self.state.shard(), self.state.kv());
+        asked
+            .decides()
+            .is_some_and(|decide| grounds::frees(on, decide, now))
     }
 
     /// What becomes of the command `wanted` of an ingress that asks `asked`,
@@ -1490,12 +1448,20 @@ impl Ledger {
             Err(ungrounded) => return Ok(Settled::Ungrounded(ungrounded)),
         };
         let installs = matches!(command, Command::Install(_));
+        let area = command.place().cloned();
         // The rules let no request pass that its user did not sign.
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
-        let whole = match self.apps.read(command, self.receipts.now()) {
-            Ok(command) => command,
+        let kv = self.state.kv();
+        let by = (self.trust.callers(), self.receipts.now());
+        let read = if is_shown {
+            self.apps.landed(kv, command, by)
+        } else {
+            self.apps.read(kv, command, by)
+        };
+        let whole = match read {
+            Ok(read) => read,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
                 return Ok(Settled::Disallowed(disallowed));
@@ -1505,6 +1471,15 @@ impl Ledger {
             .unheard(&whole)
             .or_else(|| self.apps.holds_back(&whole));
         let tried = self.tries.take(id);
+        if is_shown {
+            match self.apps.moved(&whole) {
+                Ok(moved) => moved.into_iter().for_each(|made| self.spaces.remade(made)),
+                Err(disallowed) => {
+                    self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
+                    return Ok(Settled::Disallowed(disallowed));
+                }
+            }
+        }
         let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
         } else if let Some(applied) = self.write_tried(whole, tried)? {
@@ -1515,26 +1490,43 @@ impl Ledger {
         if is_shown {
             self.record_moved()?;
         }
+        let tenant = area.as_ref().and_then(Tenant::placed);
+        if let Some(tenant) = tenant {
+            // What its apps burned as the command ran.
+            let fuel = self.apps.take_owed(&tenant.prefix());
+            self.spaces.burn(self.state.kv(), (tenant, fuel))?;
+        }
         if installs {
-            self.apps.installed(self.state.kv());
+            self.go_by_apps(tenant)?;
         }
         self.keep(id, expiry, &Receipt::of(&applied));
         Ok(Settled::Applied(applied))
     }
 
-    /// What becomes of `answer`, which a member of the committee of
-    /// `vouchers` gives to a request of an app, if `by` signs it.
-    fn answered(&mut self, answer: &[u8], by: &Endorsement, vouchers: &Vouchers) -> Settled {
-        let statement = apps::statement(answer, vouchers.domain());
-        let member = by.signer();
-        let signed = vouchers.committee();
-        if let Err(rejection) = signed.check(member, &statement, by.signature()) {
-            return Settled::Refused(rejection);
+    /// Goes by what the apps of `tenant` are, or the shard's own.
+    fn go_by_apps(&mut self, tenant: Option<Tenant>) -> Result<(), Fault> {
+        let Some(tenant) = tenant else {
+            self.apps.installed(self.state.kv());
+            return Ok(());
+        };
+        let made = self.apps.installed_in(self.state.kv(), tenant);
+        if let Ok(Some((batch, remade))) = Undone::apart(made)? {
+            self.record(batch)?;
+            self.spaces.remade(remade);
         }
-        let on = (self.state.kv(), moment(self.receipts.now()));
-        self.apps
-            .answered(on, member, answer)
-            .map_or_else(Settled::Disallowed, |()| Settled::Answered)
+        Ok(())
+    }
+
+    /// What becomes of `delivery`, a step in putting a version of an app.
+    fn place(&mut self, delivery: &[u8], vouchers: &Vouchers) -> Result<Settled, Fault> {
+        let on = (vouchers, self.receipts.now());
+        let version = match brought::version(&mut self.apps, delivery, on) {
+            Ok(version) => version,
+            Err(settled) => return Ok(settled),
+        };
+        let applied = self.write(version)?;
+        self.apps.installed(self.state.kv());
+        Ok(applied.map_or(Settled::Exhausted, Settled::Applied))
     }
 
     /// What becomes of `carried`, a proof from another shard: messages for
@@ -1715,11 +1707,13 @@ impl Ledger {
     fn write_gathered(&mut self) -> Result<(), Fault> {
         let commands = self.group.take();
         let now = moment(self.receipts.now());
-        let mut notes = (mem::take(&mut self.touched), mem::take(&mut self.grown));
+        let mut notes = (mem::take(&mut self.touched), Grown::default());
         let applied = self
             .state
             .apply_apart(now, commands, self.hands, &mut notes);
-        (self.touched, self.grown) = notes;
+        let grown;
+        (self.touched, grown) = notes;
+        self.spaces.grew(grown);
         let applied = applied?;
         for ((id, expiry), receipt) in self.group.keep(applied) {
             self.keep(id, expiry, &receipt);
@@ -1789,6 +1783,7 @@ impl Ledger {
             return Ok(None);
         };
         let now = moment(self.receipts.now());
+        let area = command.place().cloned();
         if let Brink::Ahead(to) = self.brink
             && self.state.now_after(now, &command) > to
         {
@@ -1797,7 +1792,7 @@ impl Ledger {
         }
         let Self {
             touched,
-            grown,
+            spaces,
             apps,
             height,
             ..
@@ -1809,7 +1804,7 @@ impl Ledger {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                     Noted::Published(app, published) => apps.publish(*height, app, published),
                     Noted::Logged(app, entry) => apps.log(app, entry),
-                    Noted::Took(..) => grown.note(change),
+                    Noted::Took(..) => spaces.note(change),
                     Noted::Key(..)
                     | Noted::Txn(_)
                     | Noted::Moment(_)
@@ -1817,9 +1812,9 @@ impl Ledger {
                     | Noted::Handed(_)
                     | _ => touched.note(change),
                 })?;
-        self.apps.burn(burned);
+        self.apps.burn(area.as_ref(), burned);
         if let Applied::Data(Outcome::Called { reply, .. }) = &applied {
-            self.apps.reply(reply.bytes().len());
+            self.apps.reply(area.as_ref(), reply.bytes().len());
         }
         Ok(Some(applied))
     }
@@ -1867,11 +1862,21 @@ impl Ledger {
         self.commands.shows(self.kv(), guest, spans)
     }
 
-    /// Which of `parts`, those of the next version of `app` in their order,
-    /// the shard does not hold, each with one it holds to pack it over.
+    /// What it keeps for its apps.
+    pub(crate) const fn apps(&self) -> &Apps {
+        &self.apps
+    }
+
+    /// Which of `parts` the shard does not hold, each with one it holds to pack
+    /// it over, if they are in their order those of the `next` version of an
+    /// app, of an area or of the shard's own.
     #[must_use]
-    pub fn lacked(&self, app: &AppName, parts: &[oleaph_storage::Digest]) -> Vec<Lacked> {
-        self.apps.lacked(self.kv(), app, parts)
+    pub fn lacked(
+        &self,
+        next: Option<(Option<&Prefix>, &AppName)>,
+        parts: &[oleaph_storage::Digest],
+    ) -> Vec<Lacked> {
+        self.apps.lacked(self.kv(), next, parts)
     }
 
     /// The part of an app's body of `digest`, packed as the shard holds it.

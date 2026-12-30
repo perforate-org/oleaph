@@ -23,7 +23,7 @@ use oleaph_gql::{
     Changes, Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing, Mark, Name,
     Named, Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Scored, Scoring,
     Seen, Sequence, Sharing, Sorted, Stretch, Text, Undeclared, Unfit, Unindexed, Unkept, Uuids,
-    Value, View, Viewed,
+    Value, View, Viewed, places,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, Found, GlobalVertexId, GraphRead,
@@ -198,6 +198,16 @@ impl Held {
     /// `named` says.
     pub(crate) fn call(&mut self, number: u16, named: &Named) {
         self.catalog = self.catalog.call(number, named).unwrap();
+    }
+
+    /// Makes `change`, which a program does that numbers what it names itself.
+    pub(crate) fn number(&mut self, change: &Change) {
+        let _applied = self.partitions.apply(change).unwrap();
+    }
+
+    /// What there is where `ask` asks.
+    pub(crate) fn numbered<A: Ask>(&self, ask: A) -> A::Found {
+        A::found(self.partitions.read(&ask.read()).unwrap()).unwrap()
     }
 
     /// Adds an edge that goes by the number of those of `label` that have
@@ -438,6 +448,12 @@ impl Held {
         edited::edit_as(self, allowed, texts, parameters)
     }
 
+    /// Carries out the edits `texts` at once in the part of the graph where all
+    /// is `allowed`.
+    pub(crate) fn edits_in(&mut self, allowed: &Allowed, texts: &[Text]) -> Result<(), Failed> {
+        edited::edit_openly(self, allowed, texts).map(|_done| ())
+    }
+
     /// What `outline` comes to over this graph.
     pub(crate) fn told(&self, outline: &Outline) -> Result<Changes, Broken<Infallible>> {
         self.told_by(self, outline)
@@ -461,7 +477,7 @@ impl Held {
             let property = self.catalog.property(&name(property)).unwrap();
             Sorted::from(property)
         });
-        let by = By::new(by).unwrap();
+        let by: By = By::new(by).unwrap();
         let called = [&[label], properties].concat().join("_");
         self.indexing(&called, (of, by), Sharing::Many)
     }
@@ -577,8 +593,8 @@ impl Held {
                 .catalog
                 .whole(record.unwrap_or_default(), self.columns(*vertex));
             let seen = Seen::Node(&labels, record.as_ref().unwrap());
-            let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
-            entries.extend(upkeep.gained.iter().map(|place| place.entry(*vertex)));
+            let places = places(self.catalog.indexes(), seen).unwrap();
+            entries.extend(places.iter().map(|place| place.entry(*vertex)));
             entries.extend(self.wanted_edges(*vertex));
         }
         entries
@@ -624,9 +640,9 @@ impl Held {
             let edges = self.told_edges(vertex, label).into_iter();
             entries.extend(edges.flat_map(|(edge, record)| {
                 let seen = Seen::Edge(label, &record);
-                let upkeep = self.catalog.indexes().upkeep(None, Some(seen)).unwrap();
+                let places = places(self.catalog.indexes(), seen).unwrap();
                 let edge = edge.numbered().unwrap();
-                let gained = upkeep.gained.iter().map(|place| place.edge_entry(edge));
+                let gained = places.iter().map(|place| place.edge_entry(edge));
                 gained.collect::<Vec<_>>()
             }));
         }

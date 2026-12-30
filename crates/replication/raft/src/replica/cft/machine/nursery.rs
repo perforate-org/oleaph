@@ -41,14 +41,6 @@ pub(crate) struct Nursery {
     drive: Drive,
 }
 
-/// Writes every seed before the split that sows it applies, as on a
-/// deterministic simulation's runtime.
-impl Default for Nursery {
-    fn default() -> Self {
-        Self::driven(Drive::Runtime)
-    }
-}
-
 impl Nursery {
     /// A nursery for replicas driven by `drive`: replicas on threads of
     /// their own write seeds on threads of their own too; those on a
@@ -320,7 +312,7 @@ mod tests {
 
     #[test]
     fn an_image_waits_only_for_the_seeds_of_splits_it_covers() {
-        let nursery = Nursery::default();
+        let nursery = Nursery::driven(Drive::Runtime);
         let (early, late) = (ShardId::new(5), ShardId::new(6));
         nursery.sowing.begin(late, Index::new(9));
         nursery.sowing.begin(early, Index::new(4));
@@ -339,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_waiter_wakes_once_the_seed_is_written() {
-        let nursery = Nursery::default();
+        let nursery = Nursery::driven(Drive::Runtime);
         let shard = ShardId::new(5);
         nursery.sowing.begin(shard, Index::new(3));
         let writer = nursery.clone();
@@ -351,7 +343,7 @@ mod tests {
 
     #[test]
     fn only_the_shard_a_split_here_stands_for_sprouts_to_stand_and_once() {
-        let nursery = Nursery::default();
+        let nursery = Nursery::driven(Drive::Runtime);
         let (led, other, unsplit) = (ShardId::new(5), ShardId::new(6), ShardId::new(7));
         nursery.stand(led);
         nursery.stand(unsplit);
@@ -368,7 +360,7 @@ mod tests {
 
     #[test]
     fn a_nursery_shows_whom_it_tells_of_seeds() {
-        let nursery = Nursery::default();
+        let nursery = Nursery::driven(Drive::Runtime);
         nursery.planting(|| ());
         assert!(format!("{nursery:?}").contains("Planting"), "{nursery:?}");
     }

@@ -176,6 +176,7 @@ fn date(days: i64) -> Option<(i64, i64, i64)> {
     Some((year, month, day))
 }
 
+/// To the nanosecond, or to as many digits of a second as the precision says.
 impl fmt::Display for Moment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let at = self.0.nanos();
@@ -184,9 +185,10 @@ impl fmt::Display for Moment {
         let (minute, within) = (within.div_euclid(MINUTE), within.rem_euclid(MINUTE));
         let (hours, minutes) = (minute.div_euclid(60), minute.rem_euclid(60));
         let (seconds, nanos) = (within.div_euclid(SECOND), within.rem_euclid(SECOND));
+        let (nanos, digits) = (format!("{nanos:09}"), f.precision().unwrap_or(9));
         write!(
             f,
-            "{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{nanos:09}Z"
+            "{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{nanos:.digits$}Z"
         )
     }
 }
@@ -200,6 +202,13 @@ mod tests {
 
     fn read(text: &str) -> Option<u64> {
         text.parse().ok().map(|Moment(at)| at.nanos())
+    }
+
+    #[test]
+    fn a_moment_is_written_as_finely_as_is_asked() {
+        let at = Moment::at(Deadline::from_millis(1_798_444_993_120));
+        assert_eq!(at.to_string(), "2026-12-28T08:03:13.120000000Z");
+        assert_eq!(format!("{at:.3}"), "2026-12-28T08:03:13.120Z");
     }
 
     #[test]

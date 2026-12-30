@@ -6,6 +6,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
+use crate::catalog::Named;
 use crate::catalog::name::Name;
 
 /// The most edges that a [`Trail`] takes.
@@ -192,6 +193,16 @@ pub enum Unconditional {
 }
 
 impl Test {
+    /// `tests` of properties that are called as `now` says; `None` when that says
+    /// nothing of one.
+    fn renamed(tests: &[Self], now: impl Fn(&Name) -> Option<Name>) -> Option<Vec<Self>> {
+        let mut tests = tests.to_vec();
+        for test in &mut tests {
+            test.property = now(&test.property)?;
+        }
+        Some(tests)
+    }
+
     /// That what is under `property` compares so with `value`.
     ///
     /// # Errors
@@ -381,6 +392,17 @@ impl Trail {
         }
     }
 
+    /// It along `legs`, as many as it has, where the properties of what they lead
+    /// to are called as `now` says; `None` when that says nothing of one.
+    pub(super) fn renamed(
+        &self,
+        legs: Vec<Leg>,
+        now: impl Fn(&Name) -> Option<Name>,
+    ) -> Option<Self> {
+        let last = Test::renamed(&self.last, now)?;
+        Some(Self { legs, last })
+    }
+
     /// The edges.
     #[must_use]
     pub fn legs(&self) -> &[Leg] {
@@ -429,6 +451,13 @@ pub struct Tip {
 }
 
 impl Tip {
+    /// It, where the label is called `label` and properties as `now` says; `None`
+    /// when one says nothing.
+    pub(super) fn renamed(&self, label: Name, now: impl Fn(&Name) -> Option<Name>) -> Option<Self> {
+        let tests = Test::renamed(&self.tests, now)?;
+        Some(Self { label, tests })
+    }
+
     /// Appends `label | tests`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.label.encode(out)?;
@@ -468,6 +497,27 @@ impl Proviso {
         }
     }
 
+    /// It, where its properties are called as `now` says, and with what `trail`
+    /// makes of where its edges lead and `tip` of the vertices that it joins;
+    /// `None` when one says nothing.
+    pub(super) fn renamed(
+        &self,
+        now: impl Fn(&Name) -> Option<Name>,
+        trail: impl Fn(&Trail) -> Option<Trail>,
+        tip: impl Fn(&Tip) -> Option<Tip>,
+    ) -> Option<Self> {
+        let own = Test::renamed(&self.own, now)?;
+        let trail = match &self.trail {
+            Some(before) => Some(trail(before)?),
+            None => None,
+        };
+        let mut ends = self.ends.clone();
+        for end in ends.iter_mut().flatten() {
+            *end = tip(end)?;
+        }
+        Some(Self { own, trail, ends })
+    }
+
     /// That each of `own` is true of an edge, and that the vertices that it
     /// leaves and enters are as `ends` say.
     ///
@@ -480,6 +530,12 @@ impl Proviso {
         }
         let trail = None;
         Ok(Self { own, trail, ends })
+    }
+
+    /// It, where each of `tests` is to be true of the same as well.
+    pub(super) fn and(mut self, tests: &[Test]) -> Self {
+        self.own.extend_from_slice(tests);
+        self
     }
 
     /// What is to be so of the vertices that an edge leaves and enters.
@@ -503,6 +559,23 @@ impl Proviso {
     #[must_use]
     pub const fn trail(&self) -> Option<&Trail> {
         self.trail.as_ref()
+    }
+
+    /// Each name in it.
+    pub(super) fn named(&self) -> impl Iterator<Item = Named> {
+        let last = self.trail.iter().flat_map(Trail::last);
+        let legs = self.trail.iter().flat_map(|trail| &trail.legs);
+        let ends = || self.ends.iter().flatten();
+        let tests = self.own.iter().chain(last);
+        let tests = tests.chain(ends().flat_map(|end| &end.tests));
+        let passed = legs.flat_map(|leg| {
+            let edge = Named::EdgeLabel(leg.edge.clone());
+            [edge, Named::NodeLabel(leg.to.clone())]
+        });
+        tests
+            .map(|test| Named::Property(test.property.clone()))
+            .chain(passed)
+            .chain(ends().map(|end| Named::NodeLabel(end.label.clone())))
     }
 
     /// Whether it is another for each who asks.
@@ -575,12 +648,12 @@ impl Proviso {
     }
 }
 
-fn encode_tests(tests: &[Test], out: &mut Vec<u8>) -> std::io::Result<()> {
+pub(super) fn encode_tests(tests: &[Test], out: &mut Vec<u8>) -> std::io::Result<()> {
     put_count(out, tests.len())?;
     tests.iter().try_for_each(|test| test.encode(out))
 }
 
-fn decode_tests(reader: &mut Reader<'_>) -> Result<Vec<Test>, DecodeError> {
+pub(super) fn decode_tests(reader: &mut Reader<'_>) -> Result<Vec<Test>, DecodeError> {
     let tests = (0..reader.read::<u32>()?).map(|_| Test::decode(reader));
     tests.collect()
 }
@@ -596,7 +669,7 @@ pub(super) mod tests {
     use proptest::option;
     use proptest::prelude::*;
 
-    use super::{Comparison, Heading, Kept, Leg, Proviso, Test, Tip, Trail, Unconditional};
+    use super::{Comparison, Heading, Kept, Leg, Named, Proviso, Test, Tip, Trail, Unconditional};
     use crate::catalog::name::Name;
 
     fn names() -> impl Strategy<Value = Name> {
@@ -676,6 +749,39 @@ pub(super) mod tests {
         let trail = |legs, tests| Trail::new(vec![leg(); legs], vec![test(); tests]).is_ok();
         let fit = [(0, 1), (1, 0), (1, 1), (2, 1), (3, 1)].map(|(legs, tests)| trail(legs, tests));
         assert_eq!(fit, [false, false, true, true, false]);
+    }
+
+    #[test]
+    fn every_name_in_a_condition_is_told() {
+        let name = |text| Name::new(text).unwrap();
+        let test = |property| Test::asker(name(property));
+        let told = |when: Proviso| when.named().collect::<Vec<_>>();
+        let leg = Leg {
+            edge: name("e"),
+            heading: Heading::Onward,
+            to: name("n"),
+        };
+        let trail = Trail::new(vec![leg], vec![test("far")]).unwrap();
+        let along = [
+            Named::Property(name("near")),
+            Named::Property(name("far")),
+            Named::EdgeLabel(name("e")),
+            Named::NodeLabel(name("n")),
+        ];
+        let led = Proviso::new(vec![test("near")], Some(trail)).unwrap();
+        assert_eq!(told(led), along);
+
+        let tip = Tip {
+            label: name("n"),
+            tests: vec![test("far")],
+        };
+        let of_edge = [
+            Named::Property(name("near")),
+            Named::Property(name("far")),
+            Named::NodeLabel(name("n")),
+        ];
+        let between = Proviso::between(vec![test("near")], [None, Some(tip)]).unwrap();
+        assert_eq!(told(between), of_edge);
     }
 
     #[test]

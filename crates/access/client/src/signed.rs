@@ -7,6 +7,7 @@
 
 pub use self::introduction::Introduction;
 
+pub(crate) mod apps;
 mod introduction;
 mod seclusion;
 
@@ -29,9 +30,10 @@ use oleaph_storage::{
     Version, Window,
 };
 
+use self::apps::told_of;
 use self::seclusion::Tells;
 use crate::proved;
-use crate::remote::{Call, Parted, Parting, Reply, Status, answer, put_count};
+use crate::remote::{Call, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -403,14 +405,10 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
-        Call::Query(query) => match query.vouched(|asked| replica.vouches(asked)) {
-            Ok(()) => answer(replica, Call::Query(query)).await,
-            Err(why) => Reply::Failed(why.to_string()),
-        },
-        Call::Parting(Parting::Lacking { app, parts }) => {
-            Reply::Parted(Parted::Lacking(replica.lacked(&app, &parts)))
+        Call::Rollout(app) => Reply::Rollout(replica.rollout(&app).map(Box::new)),
+        apps @ (Call::Query(_) | Call::Within(..) | Call::Parting(_)) => {
+            told_of(replica, apps).await
         }
-        Call::Parting(Parting::Held(digest)) => Reply::Parted(Parted::Held(replica.part(digest))),
         other @ (Call::Begin
         | Call::AsOf(_)
         | Call::Get { .. }
@@ -625,14 +623,19 @@ impl Astray {
 ///
 /// Once the replica stopped.
 async fn reached<H: Host>(replica: &Replica<H>, at: Version) -> oleaph_consensus::Result<()> {
+    // Most ask of what it applied, which takes no look at the consensus.
+    let mut moved = None;
     loop {
-        // The wait begins before the look, so that it misses no move.
-        let moved = replica.moves();
         let newest = replica.read(|state| KvStateOn::version(state.kv())).await?;
         if newest >= at {
             return Ok(());
         }
-        moved.await?;
+        // A wait begins before another look, so that it misses no move.
+        if let Some(moved) = moved.take() {
+            moved.await?;
+        } else {
+            moved = Some(replica.moves());
+        }
     }
 }
 

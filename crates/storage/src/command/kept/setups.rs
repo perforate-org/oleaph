@@ -6,8 +6,9 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
+use crate::command::app::AppName;
 use crate::command::call::Call;
-use crate::command::install::{AppName, Config, Editions, Install};
+use crate::command::install::{Config, Editions, Install};
 use crate::command::kept::rewriting::Rewriting;
 
 /// What the setup of each app is told, for the apps told any.

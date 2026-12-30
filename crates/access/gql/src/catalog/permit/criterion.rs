@@ -6,10 +6,10 @@ use std::io;
 use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
+use oleaph_data::PropertyId;
 
 use super::condition::Comparison;
 use super::rule::{Fact, Rule};
-use crate::catalog::by::By;
 
 /// How long a text or some bytes are at most that an index has beside a text to
 /// tell it by.
@@ -19,7 +19,7 @@ const LONGEST: usize = 256;
 const DEEPEST: usize = 6;
 
 /// What has to be so of a vertex, by its labels and by what is kept beside its
-/// text ([`By::beside`]).
+/// text ([`By::beside`](crate::By::beside)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "whoever has the texts asks all")]
 pub enum Criterion {
@@ -34,13 +34,14 @@ pub enum Criterion {
 }
 
 impl Criterion {
-    /// That `rule` holds; `None` where an index that goes by `by` does not tell.
-    pub(super) fn of(rule: &Rule, by: &By) -> Option<Self> {
+    /// That `rule` holds; `None` where an index that keeps what is
+    /// `beside` a text does not tell.
+    pub(super) fn of(rule: &Rule, beside: &[PropertyId]) -> Option<Self> {
         if rule.lead().is_some() || rule.ends().iter().any(Option::is_some) {
             return None;
         }
         let facts = rule.own().iter();
-        let facts = facts.map(|fact| is_told(fact, by).then(|| Self::Fact(fact.clone())));
+        let facts = facts.map(|fact| is_told(fact, beside).then(|| Self::Fact(fact.clone())));
         facts.collect::<Option<_>>().map(Self::All)
     }
 
@@ -95,9 +96,9 @@ impl Criterion {
     }
 }
 
-/// Whether what an index that goes by `by` keeps says if `fact` is so, just as
+/// Whether what an index keeps `beside` a text says if `fact` is so, just as
 /// the graph does.
-fn is_told(fact: &Fact, by: &By) -> bool {
+fn is_told(fact: &Fact, beside: &[PropertyId]) -> bool {
     let is_ordered = !matches!(fact.comparison(), Comparison::Equal | Comparison::Unequal);
     let is_equal = fact.comparison() == Comparison::Equal;
     let is_known = |value: &Value| {
@@ -113,7 +114,7 @@ fn is_told(fact: &Fact, by: &By) -> bool {
         };
         is_equal && len <= LONGEST
     };
-    by.beside().contains(&fact.property()) && fact.values().all(|value| is_known(&value))
+    beside.contains(&fact.property()) && fact.values().all(|value| is_known(&value))
 }
 
 /// Whether `value` is a whole number.
@@ -141,7 +142,6 @@ mod tests {
     use oleaph_data::PropertyId;
 
     use super::{Comparison, Criterion, Fact, LONGEST, Rule, is_told};
-    use crate::catalog::by::{By, Sorted};
     use crate::catalog::name::Name;
     use crate::catalog::numbers::{Kind, Numbers};
     use crate::catalog::permit::condition::{Heading, Kept, Leg, Proviso, Test, Tip, Trail};
@@ -162,8 +162,7 @@ mod tests {
     fn an_index_tells_what_it_keeps_all_of() {
         use Comparison::{Equal, Less, Unequal};
 
-        let by = By::new([Sorted::from(PropertyId::new(1))]).unwrap();
-        let by = by.keeping([PropertyId::new(2)]).unwrap();
+        let beside = [PropertyId::new(2)];
         let text = |len: usize| Value::Text("a".repeat(len));
         let whole = Value::Int64(1);
         for (value, wanted) in [
@@ -177,13 +176,13 @@ mod tests {
             (Value::Bytes(vec![1; LONGEST + 1]), [false; 3]),
         ] {
             let one = std::slice::from_ref(&value);
-            let told = [Equal, Unequal, Less].map(|how| is_told(&fact(2, how, one), &by));
+            let told = [Equal, Unequal, Less].map(|how| is_told(&fact(2, how, one), &beside));
             assert_eq!(told, wanted, "{value:?}");
         }
         let one = std::slice::from_ref(&whole);
-        assert!(!is_told(&fact(1, Equal, one), &by), "only its words");
+        assert!(!is_told(&fact(1, Equal, one), &beside), "only its words");
         let some = fact(2, Equal, &[whole, Value::Float64(1.5)]);
-        assert!(!is_told(&some, &by), "not of each");
+        assert!(!is_told(&some, &beside), "not of each");
     }
 
     #[test]
@@ -208,8 +207,6 @@ mod tests {
             tests: Vec::new(),
         };
         let kept = PropertyId::new(properties.number(&a()).unwrap());
-        let by = By::new([Sorted::from(PropertyId::new(u16::MAX))]).unwrap();
-        let by = by.keeping([kept]).unwrap();
         for (condition, wanted) in [
             (Proviso::new(vec![test()], None), true),
             (Proviso::new(vec![test()], Some(trail)), false),
@@ -217,7 +214,7 @@ mod tests {
         ] {
             let condition = condition.unwrap();
             let rule = Rule::of(&condition, [&nodes, &edges, &properties]).unwrap();
-            let is_told = Criterion::of(&rule, &by).is_some();
+            let is_told = Criterion::of(&rule, &[kept]).is_some();
             assert_eq!(is_told, wanted, "{condition:?}");
         }
     }

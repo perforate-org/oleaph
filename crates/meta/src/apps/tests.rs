@@ -9,7 +9,7 @@ use oleaph_storage::{
     WriteBatch, Writers,
 };
 
-use super::bodies::{Consignment, Module, keep_part, module};
+use super::bodies::{Module, keep_part, module};
 use super::data::starting::{Came, Started, settle};
 use super::history::{Act, Author};
 use super::{
@@ -101,7 +101,7 @@ fn is_recorded(state: &mut KvState, space: SpaceId, install: &Install) -> bool {
         let turned = switch_version(&mut txn, (space, app), *digest, &act).unwrap();
         return turned == Turned::Made;
     }
-    let Some((app, body, debut)) = Consignment::version(install) else {
+    let Some((app, body, debut)) = install.version() else {
         record(&mut txn, space, install).unwrap();
         return true;
     };

@@ -9,13 +9,13 @@ use oleaph_data::Format;
 use oleaph_meta::{Assurance, Left};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Debut, Digest, Editions, Fuel, Install, Lacked, Limits, Manifest, Outcome,
-    Packed, Readiness, Sizes, Version, Writers,
+    Abort, Barred, Command, Debut, Digest, Editions, Fuel, Install, Lacked, Limits, Manifest,
+    Outcome, Packed, Readiness, Sizes, Version, Writers,
 };
 use parking_lot::Mutex;
 
 use super::{Scripted, TRIES};
-use crate::direct::installs::Controller;
+use crate::direct::installs::{Controller, SHARES};
 use crate::remote::{Call, Parted, Reply};
 use crate::shards::Error;
 
@@ -457,6 +457,29 @@ fn an_install_whose_end_is_never_told_is_given_up_on() {
 }
 
 #[test]
+fn a_space_that_used_its_share_waits_for_the_next() {
+    let install = Install::Writers(Writers::Apps);
+    let spent = Reply::Applied(Outcome::Aborted(Barred::Spent.into()));
+    let shards = committees(&[&[1]], vec![spent.clone(), spent.clone(), applied()]);
+    let (ended, told) = installing(&shards, &install);
+    assert_eq!(ended, Ok(()));
+    assert_eq!(
+        told,
+        vec![(ShardId::new(1), install.clone()); 3],
+        "until it has some"
+    );
+
+    let never = committees(&[&[1]], vec![spent; SHARES + 2]);
+    let (given_up, asked) = installing(&never, &install);
+    assert_eq!(
+        given_up,
+        Err(Error::Refused(Barred::Spent.into())),
+        "in the end"
+    );
+    assert_eq!(asked.len(), SHARES + 1, "not for ever");
+}
+
+#[test]
 fn an_install_a_shard_refuses_is_not_tried_again() {
     let install = Install::Writers(Writers::Apps);
     let refused = Reply::Failed("the sender may not write to the shard".to_owned());
@@ -555,8 +578,9 @@ fn having(left: &[Left], replies: Vec<Reply>) -> Scripted {
 fn a_version_goes_on_to_its_format_once_every_shard_runs_it() {
     let (app, body) = (crate::fixture::shop(), b"body".to_vec());
     let digest = Digest::component(&body);
-    let install = Install::App { app, body };
-    let debuts = |left: &[Left], replies: Vec<Reply>| {
+    let version = (app, body);
+    let coming = |by, left: &[Left], replies: Vec<Reply>| {
+        let install = Install::of(version.clone(), by);
         let shards = having(left, replies);
         let (ended, told) = installing(&shards, &install);
         let debuts = told.into_iter().filter_map(|(shard, step)| match step {
@@ -565,6 +589,7 @@ fn a_version_goes_on_to_its_format_once_every_shard_runs_it() {
         });
         (ended, debuts.collect::<Vec<_>>(), of_data(&shards, digest))
     };
+    let debuts = |left: &[Left], replies| coming(Debut::Live, left, replies);
     let on = |debut| [(1, debut), (2, debut)];
     let goes_on = ["k1", "k2", "f1", "f2"].map(str::to_owned).to_vec();
     let told = vec![applied(); 12];
@@ -577,6 +602,12 @@ fn a_version_goes_on_to_its_format_once_every_shard_runs_it() {
         debuts(&[Left::Nothing], told.clone()),
         (Ok(()), on(Debut::Live).to_vec(), goes_on.clone()),
         "the next"
+    );
+    let leaving = Debut::Leaving(Format::FIRST);
+    assert_eq!(
+        coming(leaving, &[Left::Nothing], told.clone()),
+        (Ok(()), on(leaving).to_vec(), goes_on.clone()),
+        "with no way back"
     );
     // One shard alone may have some left that the version does not read.
     let tried = [on(Debut::Trial), on(Debut::Live)].concat();
@@ -638,3 +669,5 @@ fn a_switch_waits_for_the_data_to_be_as_the_version_reads_it() {
         "another reason"
     );
 }
+
+mod steering;

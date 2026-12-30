@@ -243,6 +243,18 @@ fn a_procedure_is_known_by_its_name_and_what_it_yields() {
 }
 
 #[test]
+fn a_column_is_set_to_what_it_is_without_a_word() {
+    let mut asked = people();
+    asked.does("CREATE TABLE t (id SERIAL, name TEXT DEFAULT 'none', a INTEGER PRIMARY KEY)");
+    asked.changes("INSERT INTO t (id, name, a) VALUES (41, 'x', 1)");
+    let back = "UPDATE t SET id = DEFAULT, name = DEFAULT RETURNING id, name";
+    assert_eq!(listed(&asked.returned(back)), ["1 | none"]);
+    let met = "INSERT INTO t (a) VALUES (1) ON CONFLICT (a) \
+               DO UPDATE SET name = excluded.name || '!' RETURNING id, name";
+    assert_eq!(listed(&asked.returned(met)), ["1 | none!"]);
+}
+
+#[test]
 fn a_sequence_is_named_the_same_for_all_rows_and_by_whoever_may_write() {
     let mut asked = people();
     asked.does("CREATE SEQUENCE s MAXVALUE 3");

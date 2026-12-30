@@ -12,6 +12,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph client` | runs reads and writes as one transaction ([Clients](cluster.md#clients)) |
 | `oleaph apps` | installs and changes [apps](apps.md#install-an-app) from another machine |
 | `oleaph deploy` | puts [an app and its files](apps.md#deploy-a-site) in place |
+| `oleaph logs <app>` | shows [what the calls of an app logged](apps.md#read-its-logs), on every node |
 | `oleaph link <app>` | has [the CI jobs of a repository](apps.md#link-a-repository) deploy an app from then on |
 | `oleaph follow <app>` | builds an app and puts it in place whenever [a branch](apps.md#follow-a-branch) has a new commit |
 | `oleaph radicle <app>` | puts what [a Radicle node's CI broker](apps.md#publish-from-radicle) tells of in place |
@@ -64,6 +65,7 @@ An option marked “repeat” may be given several times.
 | `--guests <n>` | how many connections it takes from clients it does not know ([Sharing a shard](shared-shards.md)) |
 | `--connections-each <n>` | how many connections over TCP it takes from one address ([Protection](protection.md#connections)) |
 | `--unanswered <MiB>` | how much memory it uses for what clients sent over TCP and it has not answered (512; [Protection](protection.md#memory-for-requests)) |
+| `--proxies <address>,…` | the proxies in front of it, as addresses or blocks such as `10.0.0.0/8`: it believes whom they say a request is from ([Protection](protection.md#behind-a-proxy)) |
 | `--redis <addr>` | serves [Redis clients](redis.md). `--redis-db <n>=<name>` adds a space (repeat) |
 | `--redis-cluster <addr>` | serves them as one node of a Redis Cluster, instead of `--redis` |
 | `--postgres <addr>` | serves [PostgreSQL clients](postgresql.md) |
@@ -185,6 +187,7 @@ may be larger than memory, or move a range to another space:
 | --- | --- |
 | `install`, `try`, `switch`, `rollback`, `uninstall` | change the version that an app runs |
 | `apps` | lists the apps of every space, their limits and what they used |
+| `logs <name> <app> [<option>…]` | shows [what the calls of an app logged](apps.md#read-its-logs), on every node |
 | `rollout <name> <app>` | tells how far a version is that [some people get first](apps.md#give-a-new-version-to-some-people-first). `begin`, `next`, `hold`, `resume` and `abort` after it steer it |
 | `errors <name> <app>`, `pages <name> <app>` | show [why it failed, and how its pages were answered](apps.md#watch-an-app) |
 | `config <name> <app> <file>` | gives an app's [setup](apps.md#set-an-app-up-once) what it reads, or `none` |
