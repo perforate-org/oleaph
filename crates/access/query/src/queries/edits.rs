@@ -9,7 +9,7 @@ use futures_util::future::{Either, join3, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Changes, Draft, Edit, Named, Parsed, Refused, Unfit, Unplaced,
+    Answer, Answered, Catalog, Changes, Draft, Edit, Named, Parsed, Refused, Text, Unfit, Unplaced,
     Value, Writer,
 };
 use oleaph_grants::Grants;
@@ -21,8 +21,10 @@ use oleaph_storage::group;
 
 use super::access::Access;
 use super::hand::Hand;
+use crate::asker::Asking;
 use crate::numbers::Numbering;
-use crate::sent::{self, Asked, Report};
+use crate::queries::known::Counted;
+use crate::sent::{self, Asked, Counting, Report};
 use crate::unanswered::{Broken, Denial, Unanswered};
 
 /// How long a node runs queries that were sent to it, before it changes
@@ -183,7 +185,8 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         let once = self.access.asker().delivery();
         let home = home.map(GlobalVertexId::vgp);
         let errand = Errand::new(self.access.shards(), space, home, tries);
-        let Ok(encoded) = sent::encode(&errand, self.access.asking(), asked) else {
+        let who = (self.access.asking(), self.access.counting());
+        let Ok(encoded) = sent::encode(&errand, who, asked) else {
             return Ok(None);
         };
         let report = match errand.send(self.access.shards(), encoded).await {
@@ -210,7 +213,28 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
 
     /// What becomes of `queries`; `None` when they cannot run here.
     pub(super) async fn report(&self, sent: &[u8]) -> Option<Report> {
-        let (errand, asking, texts) = sent::decode(sent).ok()?;
+        let (errand, (asking, counting), texts) = sent::decode(sent).ok()?;
+        let counted = texts.iter().filter(|_| counting == Counting::Run);
+        let counted = counted.map(|(text, _)| self.access.begin(errand.space(), text));
+        let counted: Vec<_> = counted.collect();
+        let report = self.reported(&errand, asking, &texts).await;
+        if let Some(Report::Done(answers)) = &report {
+            for (one, answer) in counted.into_iter().zip(answers) {
+                one.answered(answer);
+            }
+        } else {
+            // Whoever sent them runs them, or sends them again.
+            counted.into_iter().for_each(Counted::forget);
+        }
+        report
+    }
+
+    async fn reported(
+        &self,
+        errand: &Errand,
+        asking: Asking,
+        texts: &[(Text, BTreeMap<String, Value>)],
+    ) -> Option<Report> {
         let access = self.access.of(asking);
         let theirs = Editor::new(&access);
         let asked = texts
@@ -236,10 +260,10 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             Ok(Found::Told(report)) => return Some(report),
             Ok(Found::New(answers, changes)) => {
                 let made = async {
-                    let numbers = basis.number_as(&changes, &errand).await?;
+                    let numbers = basis.number_as(&changes, errand).await?;
                     let answers = placed(answers, &numbers);
                     theirs.leave(&basis, &answers);
-                    let _numbers = basis.commit_as(&changes, &errand).await?;
+                    let _numbers = basis.commit_as(&changes, errand).await?;
                     Ok(Report::Done(answers))
                 };
                 match made.await {

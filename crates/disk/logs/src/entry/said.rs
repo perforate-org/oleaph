@@ -20,17 +20,21 @@ impl fmt::Display for Entry {
             Outcome::Answered(status) => status.to_string(),
             Outcome::Done => "ok".to_owned(),
             Outcome::Failed(_) => "failed".to_owned(),
+            Outcome::Rows(1) => "1 row".to_owned(),
+            Outcome::Rows(rows) => format!("{rows} rows"),
         };
         let asked = plain(self.work.asked()).replace('\n', " ");
         let called = format!("{} {asked}", self.work.trigger().name());
-        writeln!(
-            f,
-            "{} {came} request {} shard {} version {}",
-            called.trim_end(),
-            self.request,
-            self.shard,
-            self.work.short_version(),
-        )?;
+        write!(f, "{} {came}", called.trim_end())?;
+        if self.times > 1 {
+            write!(f, " {} times", self.times)?;
+        }
+        write!(f, " request {}", self.request)?;
+        // A statement ran no app, and on as many shards as it took.
+        if let Some(version) = self.work.short_version() {
+            write!(f, " shard {} version {version}", self.shard)?;
+        }
+        writeln!(f)?;
         let mut next = 0_u32;
         for line in self.lines.iter() {
             passed(f, line.number().saturating_sub(next))?;
@@ -98,6 +102,23 @@ mod tests {
             let entry = entry(work, outcome, Lines::NONE);
             let said = entry.to_string();
             assert_eq!(said.lines().next(), Some(&*format!("{called} {rest}")));
+        }
+    }
+
+    #[test]
+    fn a_statement_says_what_it_was_and_came_to() {
+        let number = RequestId::hashed([1; 16]);
+        let failed = Outcome::Failed("23505 unique_violation".to_owned());
+        for (outcome, times, came) in [
+            (Outcome::Rows(1), 1, "1 row"),
+            (Outcome::Rows(0), 1, "0 rows"),
+            (failed, 7, "failed 7 times"),
+        ] {
+            let work = Work::statement(Trigger::Sql, "SELECT ?");
+            let entry = Entry::new(Moment::from_millis(1), work, outcome, Lines::NONE);
+            let said = entry.of(number).times(times).to_string();
+            let expected = format!("sql SELECT ? {came} request {number}");
+            assert_eq!(said.lines().next(), Some(&*expected));
         }
     }
 

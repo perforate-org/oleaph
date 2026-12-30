@@ -10,7 +10,6 @@ mod asker;
 mod catalogs;
 mod grants;
 mod indexing;
-mod known;
 mod numbers;
 mod queries;
 mod sent;
@@ -21,7 +20,6 @@ mod unanswered;
 
 pub use catalogs::{Catalogs, Error};
 pub use grants::Ungranted;
-pub use known::Known;
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
@@ -30,6 +28,6 @@ pub use oleaph_gql::{
     Way, Why, ZONE, frame, numbered,
 };
 pub use oleaph_grants::Mistaken;
-pub use queries::Queries;
+pub use queries::{Known, Queries};
 pub use transaction::{Saved, Transaction};
-pub use unanswered::{Broken, Denial, Unanswered};
+pub use unanswered::{Broken, Denial, State, Unanswered};
