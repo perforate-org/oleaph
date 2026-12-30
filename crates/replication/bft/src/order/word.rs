@@ -32,6 +32,8 @@ impl<'a> Word<'a> {
             | Order::Batch(_)
             | Order::Answer(..)
             | Order::Carry(_)
+            | Order::Seen(..)
+            | Order::Deliver(_)
             | Order::Tick => None,
         }
     }
