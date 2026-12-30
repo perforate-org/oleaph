@@ -12,22 +12,23 @@ use leaph_gql::ast::{
 };
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql::spelling;
 use leaph_gql::types::LabelExpr;
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_gql_planner::plan::{AggregateSpec, TextMatch};
 use oleaph_data::PropertyId;
 
-use super::Refused;
 use super::names::Scope;
+use super::{Nested, Refused, each_step};
 use crate::catalog::name::Name;
-use crate::catalog::table::condition::Clause;
+use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
 use crate::plan::given::{NOW, USER, ZONE};
-use crate::plan::{Repeats, Score, Slot};
+use crate::plan::{Repeats, Score, Slot, Step};
 
 /// The parts of an aggregate, whether the planner found it or it stands
 /// in an expression.
@@ -53,6 +54,15 @@ impl<'q> From<&'q AggregateSpec> for Aggregate<'q> {
     }
 }
 
+/// Whether `expr` reads one of the properties `among`.
+fn reads(expr: &mut Expr, among: &BTreeSet<PropertyId>) -> bool {
+    let is_one = |property: &Property| property.number.is_some_and(|one| among.contains(&one));
+    if matches!(expr, Expr::Property(_, property) if is_one(property)) {
+        return true;
+    }
+    expr.children().into_iter().any(|child| reads(child, among))
+}
+
 /// When a plan hears what the parameters of its query are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hearing {
@@ -72,6 +82,7 @@ pub(super) struct Terms<'q> {
     settled: BTreeMap<String, Option<Value>>,
     /// The zone that the clocks are set to; `None` when that is UTC.
     zone: Option<Arc<SessionZone>>,
+    nested: Nested,
     known: BTreeSet<Name>,
     unknown: Vec<String>,
     /// What is to be written and has no number yet.
@@ -100,6 +111,7 @@ impl<'q> Terms<'q> {
             heard: Hearing::Now,
             settled: BTreeMap::from([(ZONE.to_owned(), parameters.get(ZONE).cloned())]),
             zone: zone.map(Arc::new),
+            nested: Nested::Refused,
             known: BTreeSet::new(),
             unknown: Vec::new(),
             unlearned: BTreeSet::new(),
@@ -126,12 +138,47 @@ impl<'q> Terms<'q> {
         }
     }
 
+    /// Has what `steps` compare hold the values of the parameters in it where that
+    /// is to say whether the condition of an index is met: that is known of values
+    /// alone.
+    pub(super) fn settle_conditions(&mut self, steps: &mut [Step]) {
+        let mut read = BTreeSet::new();
+        for index in self.catalog.every_index() {
+            let _told = index.among(|condition| read.extend(condition.properties()));
+        }
+        if read.is_empty() {
+            return;
+        }
+        each_step(steps, &mut |step| {
+            if let Step::Filter(all) = step {
+                self.settle_compared(all.iter_mut().collect(), &read);
+            }
+        });
+    }
+
+    /// Settles all that one of `exprs` compares with one of the properties `read`.
+    fn settle_compared(&mut self, exprs: Vec<&mut Expr>, read: &BTreeSet<PropertyId>) {
+        for expr in exprs {
+            let compares = matches!(expr, Expr::Apply(Function::Compare(_) | Function::In, _));
+            if !compares {
+                self.settle_compared(expr.children(), read);
+            } else if reads(expr, read) {
+                self.settle(expr);
+            }
+        }
+    }
+
     /// `expr`, a function of values or a `CAST`, by the clocks of whoever asks.
     fn local(&self, expr: Expr) -> Expr {
         match &self.zone {
             Some(zone) => Expr::Local(Arc::clone(zone), Box::new(expr)),
             None => expr,
         }
+    }
+
+    /// The same, where a cast has what `nested` says of lists in lists.
+    pub(super) fn nesting(self, nested: Nested) -> Self {
+        Self { nested, ..self }
     }
 
     /// The catalog that names are read in.
@@ -244,6 +291,7 @@ impl<'q> Terms<'q> {
             let filler = match (column.mint(rows), column.preset()) {
                 (Some(mint), _) => Filler::Mint(mint, column.giving()),
                 (None, Some(value)) => Filler::Value(preset(value, self.catalog, self.parameters)?),
+                (None, None) if column.computed().is_some() => Filler::Computed,
                 (None, None) => continue,
             };
             presets.push((column.property(), filler));
@@ -251,7 +299,8 @@ impl<'q> Terms<'q> {
         Ok(presets)
     }
 
-    /// The refusal of a value for `property`, which numbers rows itself.
+    /// The refusal of a value for `property`, which numbers rows itself, or is
+    /// computed.
     pub(super) fn numbered_already(&self, property: PropertyId) -> Refused {
         let name = self.catalog.property_name(property);
         Refused::Given(name.map(ToString::to_string).unwrap_or_default())
@@ -357,8 +406,16 @@ impl<'q> Terms<'q> {
             ExprKind::And(left, right) => self.pair(left, right, scope).map(Expr::And),
             ExprKind::Or(left, right) => self.pair(left, right, scope).map(Expr::Or),
             ExprKind::Cast { expr: of, target } => {
-                let of = Box::new(self.expr(of, scope)?);
-                Ok(self.local(Expr::Cast(of, target.clone())))
+                let of = self.expr(of, scope)?;
+                let target = match (&of, self.nested) {
+                    (Expr::Constant(value), Nested::Kept) => spelling::as_deep(target, value),
+                    // It is a plan for values as deep as this one alone.
+                    (Expr::Given(name), Nested::Kept) => {
+                        spelling::as_deep(target, self.given(name)?)
+                    }
+                    (_, Nested::Kept | Nested::Refused) => target.clone(),
+                };
+                Ok(self.local(Expr::Cast(Box::new(of), target)))
             }
             ExprKind::Coalesce(of) => self.exprs(of, scope).map(Expr::Coalesce),
             ExprKind::CaseSimple {
@@ -701,13 +758,15 @@ pub(crate) enum Filler {
     Value(Expr),
     /// What is made for the row, whether or not it may say another.
     Mint(Mint, Giving),
+    /// What is computed of what else the row has: it may say nothing of it.
+    Computed,
 }
 
 impl Filler {
     /// What makes it, if it is made for the row.
     pub(crate) const fn mint(&self) -> Option<Mint> {
         match self {
-            Self::Value(_) => None,
+            Self::Value(_) | Self::Computed => None,
             Self::Mint(mint, _) => Some(*mint),
         }
     }

@@ -1,6 +1,7 @@
 //! Values as the clients of `PostgreSQL` write and read them: each type as
 //! [`text`] or in [`binary`].
 
+mod array;
 mod binary;
 mod numeric;
 mod text;
@@ -8,6 +9,7 @@ mod text;
 use leaph_gql_eval::postgres::SessionZone;
 use oleaph_gql::{Value, json};
 
+use self::array::Array;
 use crate::frame::Format;
 use crate::kind::{Kind, Scalar, declared};
 use crate::refusal::{Refusal, State};
@@ -68,7 +70,8 @@ fn unreadable(kind: Kind, format: Format, bytes: &[u8]) -> Refusal {
 ///
 /// # Errors
 ///
-/// When it is of another type, and written in binary.
+/// When the type has no room for it, when it is an array of uneven ones, or
+/// when it is of another type and written in binary.
 pub(crate) fn write(
     kind: Kind,
     format: Format,
@@ -77,6 +80,18 @@ pub(crate) fn write(
 ) -> Result<Filled, Refusal> {
     if *value == Value::Null {
         return Ok(Filled::Null);
+    }
+    if let (Kind::Many(_), Value::List(parts)) = (kind, value) {
+        let array = Array::of(parts)?;
+        for entry in array.entries() {
+            fits(kind, entry)?;
+        }
+        if format == Format::Text && array.lengths().is_empty() {
+            out.extend_from_slice(b"{}");
+            return Ok(Filled::Value);
+        }
+    } else {
+        fits(kind, value)?;
     }
     let is_written = match (format, decimal(kind, (value, scale))) {
         (Format::Binary, Some(shown)) => numeric::write(&shown, out),
@@ -93,6 +108,25 @@ pub(crate) fn write(
         let said = format!("a value is not of the type {} of its column", kind.oid());
         Refusal::new(State::Mistyped, said)
     })
+}
+
+/// That `kind` has room for `value`, if that is an integer: GQL computes with
+/// as many bits as it takes, and SQL with those of the type.
+fn fits(kind: Kind, value: &Value) -> Result<(), Refusal> {
+    let (Kind::One(scalar) | Kind::Many(scalar)) = kind;
+    let (is_within, name) = match (scalar, value) {
+        (Scalar::Int2, Value::Int32(number)) => (i16::try_from(*number).is_ok(), "smallint"),
+        (Scalar::Int2, Value::Int64(number)) => (i16::try_from(*number).is_ok(), "smallint"),
+        (Scalar::Int4, Value::Int64(number)) => (i32::try_from(*number).is_ok(), "integer"),
+        _ => return Ok(()),
+    };
+    if is_within {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        State::OutOfRange,
+        format!("{name} out of range"),
+    ))
 }
 
 /// `value` with `scale` digits after the point at least, if it is a decimal
