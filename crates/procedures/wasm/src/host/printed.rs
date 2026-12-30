@@ -59,6 +59,13 @@ impl Pages {
         }
     }
 
+    /// Takes in the lines of `text`, which matter as much as `level`.
+    fn say(&mut self, level: Level, text: &str) {
+        for line in text.split('\n') {
+            self.lines.push(level, line);
+        }
+    }
+
     /// Takes out the lines, the last of each stream even if it did not end.
     fn close(&mut self) -> Lines {
         for (stream, held) in [(Stream::Out, self.out.len()), (Stream::Err, self.err.len())] {
@@ -86,6 +93,12 @@ impl Printed {
             printed: self.clone(),
             stream,
         }
+    }
+
+    /// Takes in the lines of `text`, said at `level`.
+    pub(crate) fn say(&self, level: Level, text: &str) {
+        let mut pages = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        pages.say(level, text);
     }
 
     /// Takes out the lines that were printed, the last even if it did not

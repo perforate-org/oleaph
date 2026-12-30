@@ -30,7 +30,7 @@ mod rollout;
 mod searching;
 
 pub(super) use self::deploying::{answers, built};
-use self::migrations::unchanged;
+pub(super) use self::migrations::unchanged;
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
