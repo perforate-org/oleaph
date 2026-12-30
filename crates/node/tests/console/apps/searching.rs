@@ -1,4 +1,4 @@
-//! An app that searches what each of its users keeps.
+//! What an app finds in the texts it keeps.
 
 use super::{WEB_GUEST, http, http_until};
 use crate::{Console, ask_for};
