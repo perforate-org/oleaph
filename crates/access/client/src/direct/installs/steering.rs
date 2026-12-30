@@ -96,12 +96,22 @@ impl<S: Shards> Controller<'_, S> {
         Ok(())
     }
 
-    /// Tells `shard`, again when the client did not learn what became of it.
+    /// Has `shard` do it. One refuses what it did by itself meanwhile, as its
+    /// members see how far the others are: that is done.
     async fn steer_one(&self, shard: ShardId, app: &AppName, steer: &Steer) -> Result<(), Error> {
+        let ended = self.try_steer(shard, app, steer).await;
+        let is_refused = matches!(ended, Err(Error::Refused(_)));
+        if is_refused && self.did(shard, app, steer).await == Ok(true) {
+            return Ok(());
+        }
+        ended
+    }
+
+    /// Tells `shard`, again when the client did not learn what became of it.
+    async fn try_steer(&self, shard: ShardId, app: &AppName, steer: &Steer) -> Result<(), Error> {
         let mut pauses = pauses();
         loop {
-            let had = self.rollout(shard, app).await?;
-            if had.is_some_and(|had| had.did(steer)) {
+            if self.did(shard, app, steer).await? {
                 return Ok(());
             }
             let install = Install::Steer {
@@ -113,6 +123,12 @@ impl<S: Shards> Controller<'_, S> {
                 return ended;
             }
         }
+    }
+
+    /// Whether `shard` did what `steer` says already.
+    async fn did(&self, shard: ShardId, app: &AppName, steer: &Steer) -> Result<bool, Error> {
+        let had = self.rollout(shard, app).await?;
+        Ok(had.is_some_and(|had| had.did(steer)))
     }
 
     /// How far the last such version of `app` is on `shard`, if it had one.
