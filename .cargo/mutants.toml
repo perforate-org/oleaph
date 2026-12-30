@@ -24,6 +24,8 @@ exclude_re = [
     # of oleaph-wasm's tests runs them, built ahead into tests/guest.wasm,
     # so a mutant of their source never reaches it.
     "procedures/guest/src/call.rs.*(Query|Update|ForCaller)<'_>::",
+    # That what it says goes to the node, its tests see the same way.
+    "procedures/guest/src/call/logger.* install( |$)",
     # So too for its reads and changes of the graph.
     "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
     # What a part of a graph lets through asks the graph first, and queries of
