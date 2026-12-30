@@ -10,9 +10,9 @@ use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::app::AppName;
 use crate::command::body::{Access, Digest, Writing};
+use crate::command::call::Caller;
 use crate::command::call::{Call, Target};
 use crate::command::install::{DaemonName, Install, Writers};
-use crate::command::outcall::caller::Caller;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::daemon::{DaemonCall, DaemonTurn};
 use crate::command::outcall::mail::{MailId, Mailed};
@@ -223,7 +223,9 @@ fn a_call_of_an_app_carries_who_made_it() {
     let message = Message::new(shop(), b"p", Vec::new(), Vec::new());
     let sent = Sent::new(shop(), Outcall::to(Recipient::App(message), b"h"));
     assert_eq!(Call::delivered(&sent), None, "not yet kept");
-    let sent = sent.stamped(b"home", (Version::new(1), 0), Deadline::ZERO);
+    let sent = sent.stamped((b"home", (Version::new(1), 0), Deadline::ZERO), |to| {
+        panic!("no mail to {to}")
+    });
     assert_eq!(
         Call::delivered(&sent).map(|call| call.caller()),
         Some(Caller::Shard),
@@ -623,7 +625,7 @@ fn what_came_of_a_mail_is_handed_on_once_by_the_number_of_the_mail() {
     );
 
     let unawaited = Outcome::Aborted(Abort::Unawaited);
-    let another = MailId::new(number.line(), number.number() + 1);
+    let another = MailId::from([1; MailId::LEN]);
     assert_eq!(
         command(&mut state, 3, Command::Mailed(told(another))),
         unawaited

@@ -69,7 +69,7 @@ impl MailId {
     pub const LEN: usize = 24;
 
     /// The mail that has `number` in `line`, whose first has 1.
-    pub(crate) const fn new(line: Line, number: u64) -> Self {
+    const fn new(line: Line, number: u64) -> Self {
         Self { line, number }
     }
 
@@ -89,17 +89,6 @@ impl MailId {
     const fn next(self) -> Self {
         Self::new(self.line, self.number.saturating_add(1))
     }
-
-    /// Appends `line [16] | number u64`.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.line.0);
-        out.extend_from_slice(&self.number.to_le_bytes());
-    }
-
-    /// Reads what [`MailId::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self::new(Line(reader.read()?), reader.read()?))
-    }
 }
 
 impl Id for MailId {
@@ -112,7 +101,8 @@ impl Id for MailId {
     }
 }
 
-/// Its bytes, in whose order the mails of a line are.
+/// Its bytes, in whose order the mails of a line are: `line [16] | number
+/// u64`, the number big endian.
 impl From<MailId> for [u8; MailId::LEN] {
     fn from(id: MailId) -> Self {
         let mut bytes = [0; MailId::LEN];
@@ -307,7 +297,7 @@ impl Mail {
     }
 
     /// Appends `daemon | request`, then `0 | life u64`, in nanoseconds, or
-    /// `1 | line [16] | number u64 | until u64` once a shard keeps it.
+    /// `1 | mail [24] | until u64` once a shard keeps it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.daemon.encode(out)?;
         self.request.encode(out)?;
@@ -319,7 +309,7 @@ impl Mail {
             }
             Stage::Posted(posted) => {
                 out.push(POSTED);
-                posted.id.encode(out);
+                out.extend_from_slice(posted.id.key().as_ref());
                 posted.until.encode(out);
             }
         }
@@ -332,7 +322,7 @@ impl Mail {
         match reader.read::<u8>()? {
             WRITTEN => Ok(mail.within(Duration::from_nanos(reader.read()?))),
             POSTED => {
-                let id = MailId::decode(reader)?;
+                let id = MailId::from(reader.read::<[u8; MailId::LEN]>()?);
                 Ok(mail.with(Posted::new(id, Deadline::decode(reader)?)))
             }
             other => Err(DecodeError::Tag(other)),
@@ -357,14 +347,14 @@ impl Dispatch {
         (self.posted, self.home, self.request)
     }
 
-    /// Appends `line [16] | number u64 | until u64 | home | request`, the
+    /// Appends `mail [24] | until u64 | home | request`, the
     /// home length prefixed.
     ///
     /// # Errors
     ///
     /// When a part is longer than its prefix counts.
     fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        self.posted.id.encode(out);
+        out.extend_from_slice(self.posted.id.key().as_ref());
         self.posted.until.encode(out);
         put_bytes(out, &self.home).map_err(Error::too_large)?;
         self.request.encode(out)
@@ -376,7 +366,10 @@ impl Dispatch {
     ///
     /// When the bytes are no mail.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let posted = Posted::new(MailId::decode(reader)?, Deadline::decode(reader)?);
+        let posted = Posted::new(
+            MailId::from(reader.read::<[u8; MailId::LEN]>()?),
+            Deadline::decode(reader)?,
+        );
         let home = reader.bytes()?.to_vec();
         let request = Request::decode(reader)?;
         Ok(Self {
@@ -423,17 +416,17 @@ impl Mailed {
         Outcalled::new(id, mail.told(self.came))
     }
 
-    /// Appends `line [16] | number u64 | home | came`, the home length
+    /// Appends `mail [24] | home | came`, the home length
     /// prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        self.id.encode(out);
+        out.extend_from_slice(self.id.key().as_ref());
         put_bytes(out, &self.home).map_err(Error::too_large)?;
         put_fetched(out, self.came.as_ref().map_err(|why| *why))
     }
 
     /// Reads what [`Mailed::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let id = MailId::decode(reader)?;
+        let id = MailId::from(reader.read::<[u8; MailId::LEN]>()?);
         let home = reader.bytes()?.to_vec();
         let tag = reader.read()?;
         Ok(Self::new(id, home, read_fetched(tag, reader)?))

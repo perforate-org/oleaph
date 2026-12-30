@@ -55,6 +55,8 @@ pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
 pub use command::app::{AppName, BadAppName, is_label};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};
+pub use command::call::Caller;
+pub use command::call::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
 pub use command::call::{Call, Callee, Duty, Language, Target};
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
@@ -72,6 +74,7 @@ pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
+pub use command::kept::running::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
 pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with};
 pub use command::kept::running::{
@@ -82,13 +85,10 @@ pub use command::kept::running::{
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;
 pub use command::kept::usage::charge::{Charge, ENTRIES, OBJECTS};
-pub use command::outcall::caller::Caller;
 pub use command::outcall::cause::Cause;
-pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
 pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::journal::{Fault, Others, Page, ROUTE, Told, Toll};
-pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
 pub use command::outcall::mail::{
     Dispatch, LARGEST as LARGEST_MAIL, LIFE as MAIL_LIFE, Line, Mail, MailId, Mailed, Posted,
 };
