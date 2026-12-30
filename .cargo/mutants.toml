@@ -30,6 +30,9 @@ exclude_re = [
     "procedures/guest/src/call.rs.*(Query|Update|ForCaller)<'_>::",
     # So too for its reads and changes of the graph.
     "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
+    # What a part of a graph lets through asks the graph first, and queries of
+    # one or in a caller's name run the engine that an app carries.
+    "procedures/guest/src/graph/(sub_graph|gql)\\.rs",
     # And for its queries, and the engine that an app carries: the tests of
     # oleaph-query that ask both (`gql-guest`) run what is built ahead too.
     "procedures/guest/src/gql.rs",
@@ -396,6 +399,9 @@ exclude_re = [
     # timeout, not a failure.
     "replace Chain::step -> Result<\\(\\), TreeError> with Ok",
     "replace >= with < in Payload::splice",
+    # A node whose other edges are not for whoever asks to remove is thinned of
+    # none of them forever: a timeout, not a failure.
+    "replace match guard thinned.is_none\\(\\) with false in Queries",
     # Whoever wants a change done as a whole has a transaction for it, so a
     # site outside of one is never asked for that: it is there to refuse.
     "replace <impl Site for Live<.*>>::whole",

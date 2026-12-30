@@ -101,6 +101,7 @@ d7d8a3e9b11ad12f crates/access/gql/tests/queries/declared/views.rs what_a_view_r
 927c88e52ede7137 crates/access/gql/tests/queries/edits.rs a_value_that_has_no_place_in_an_index_is_not_kept
 84ef14e546a57226 crates/access/gql/tests/queries/lookups.rs edges_of_a_value_are_found_in_their_index_with_both_ends
 3c079b4e94ee0389 crates/access/gql/tests/queries/lookups/beside.rs a_few_edges_of_a_node_are_read_and_no_others
+6c5d4f90d6ee00d7 crates/access/gql/tests/queries/made_up/shortest.rs made_up_shortest_paths_are_the_shortest_there_are
 67d7fa523cc5c5e9 crates/access/gql/tests/queries/made_up/viewed.rs a_vertex_shows_only_the_labels_that_are_seen
 a072bc3e637a0f46 crates/access/gql/tests/queries/made_up/viewed.rs an_edge_is_seen_with_both_of_its_ends
 ee66eee149af40dc crates/access/gql/tests/queries/made_up/viewed.rs what_is_hidden_is_as_if_it_were_gone
@@ -164,6 +165,10 @@ b97811c68947f794 crates/access/query/tests/queries/granted.rs the_system_tells_o
 44862fc455f36f97 crates/access/query/tests/queries/granted/explained.rs an_owner_is_told_why_a_node_is_hidden
 4da7aec65edcf7ba crates/access/query/tests/queries/granted/explained.rs what_is_told_is_what_they_see
 e736615c82d169d3 crates/access/query/tests/queries/granted/explained.rs without_a_query_it_is_about_each_label
+77db665b7dd5d4d9 crates/access/query/tests/queries/granted/sub_graph.rs a_part_of_a_part_is_in_both
+8238997e0bbed52d crates/access/query/tests/queries/granted/sub_graph.rs nobody_does_in_a_part_what_they_may_not
+4dc74d3acb83d593 crates/access/query/tests/queries/granted/sub_graph.rs only_what_is_in_a_part_is_changed
+c09d4f33e8a5b060 crates/access/query/tests/queries/granted/sub_graph.rs the_rest_of_a_graph_is_not_there
 eeac0941b85beba7 crates/access/query/tests/queries/granted/tabled.rs a_transaction_grants_with_all_else_that_it_does
 8712029fd44d3225 crates/access/query/tests/queries/granted/tabled.rs what_is_revoked_is_all_that_it_covers
 8ba59b3d26f8eeb4 crates/access/query/tests/queries/granted/written.rs what_is_signed_is_done_once
@@ -171,6 +176,9 @@ eeac0941b85beba7 crates/access/query/tests/queries/granted/tabled.rs a_transacti
 4cb73ccab241df34 crates/access/query/tests/queries/indexes.rs a_value_that_only_one_may_have_is_given_once
 b32ad454fb19c6c6 crates/access/query/tests/queries/indexes.rs an_index_is_made_and_dropped_while_others_write
 4be49fdca3f8af57 crates/access/query/tests/queries/moved.rs an_answer_is_of_one_moment_while_partitions_move
+9331ffa0f1199d7e crates/access/query/tests/queries/statements.rs a_node_with_too_many_edges_becomes_another_too
+d6d3be26faae526c crates/access/query/tests/queries/statements.rs a_query_adds_no_edge_where_there_is_a_way_back
+3b83c2c6831c9b9f crates/access/query/tests/queries/statements.rs edges_that_are_to_close_no_cycle_close_none
 742b6757687fe3d7 crates/access/query/tests/queries/tables.rs a_table_keeps_its_name_whatever_the_case_it_is_written_in
 d83460dc4029b606 crates/access/query/tests/queries/tables.rs the_same_graph_is_asked_in_both_languages
 61183916b872e944 crates/access/system/tests/clients/granted.rs another_is_told_what_is_theirs_and_not_that_something_is_hidden
@@ -251,7 +259,10 @@ bc97c22911df0460 crates/host/publish/src/tests/files.rs the_entrance_takes_no_fi
 e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much_again
 35d960e17cd5f164 crates/meta/src/apps/bodies/tests.rs a_body_is_sent_in_the_parts_said_to_be_lacking
 56c9a6baf8cafe63 crates/meta/src/apps/bodies/tests.rs a_version_goes_over_the_one_before
+837a0e4790c67a92 crates/meta/src/apps/data/tests.rs a_change_waits_for_the_version_that_some_people_get
+8c840219e22258d6 crates/meta/src/apps/data/tests.rs a_version_without_a_way_back_writes_its_format_at_once
 38881fe7507dc47e crates/meta/src/apps/data/tests.rs after_it_the_last_version_runs_once_all_is_written_back
+0444498315402d9f crates/meta/src/apps/data/tests.rs some_people_get_first_what_writes_the_format_of_the_others
 91b4d2b27d599582 crates/meta/src/apps/data/tests.rs the_format_waits_for_every_shard
 b2df7921c4ada54b crates/meta/src/apps/history/tests.rs the_newest_changes_of_an_app_stay
 a8ca9f189b8247d9 crates/meta/src/apps/publications/tests.rs a_job_puts_its_version_once
@@ -382,7 +393,7 @@ f15b2460b15beace crates/node/tests/console/apps/deploying.rs a_machine_puts_an_a
 eca9a784c9494e22 crates/node/tests/console/apps/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
 45bfe5a990b8b5d5 crates/node/tests/console/apps/logs.rs a_controller_reads_what_an_app_logged_for_a_request
 ec2f67eb9b96aec0 crates/node/tests/console/apps/logs.rs only_a_controller_of_a_bft_space_reads_what_its_apps_logged
-a317c5c5041e6691 crates/node/tests/console/apps/migrations.rs an_app_changes_its_data_while_it_runs_and_goes_back
+7b5af4e7e8f1c9db crates/node/tests/console/apps/migrations.rs an_app_changes_its_data_while_it_runs_and_goes_back
 acf827d863bb8fd5 crates/node/tests/console/archive.rs a_bft_space_starts_again_as_a_new_one_as_of_a_moment
 c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it
 6cb64eea16353df2 crates/node/tests/console/archive.rs a_node_tells_how_its_archiving_goes
@@ -493,6 +504,7 @@ ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a
 7f15ad7a7a17a2c1 crates/replication/bft/src/replica/rules/apps/letters/tests.rs a_message_runs_once_on_the_shard_of_its_keys_and_its_reply_is_handed_on
 cf3c3477fdc1fe8e crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs a_version_goes_on_once_its_time_is_over_and_enough_members_say_so
 0315fbd83bfcda57 crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs a_version_that_enough_members_say_fails_goes_to_nobody
+ab2c4d184aae744f crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs an_app_goes_on_to_the_format_of_a_version_once_every_shard_has_it
 2d86a4cb910066c7 crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs one_that_everybody_has_goes_back_only_for_what_another_shard_did
 52d60bbe356c6cb8 crates/replication/bft/src/replica/rules/calls/tests.rs a_call_across_shards_burns_its_height_s_fuel
 e601f57525575e6e crates/replication/bft/src/replica/rules/calls/tests.rs a_call_is_whose_signed_request_it_carries_whoever_hands_it_over
@@ -623,6 +635,7 @@ b273b0083ae1138b specs/registry/registry.qnt seatedOnce
 bd5bac6f4c21f5d1 specs/restoring/restoring.qnt whole
 5c3725896dc14491 specs/rollout/ledgers.qnt careful
 086e70e38ccb27dc specs/rollout/ledgers.qnt grounded
+f7e146c42cc5de5a specs/rollout/ledgers.qnt lasting
 8380960465bf0b59 specs/rollout/ledgers.qnt told
 511392feebce7877 specs/rollout/rollout.qnt steady
 b0f54c7e40722853 specs/settle/settle.qnt helped
