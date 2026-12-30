@@ -7,14 +7,14 @@
 //! after the message may no longer be delivered. So a request that is
 //! delivered to the shard an area moved to is not run there again.
 //!
-//! [`Received`]: super::received::Received
+//! [`Received`]: crate::command::kept::received::Received
 
 use std::time::Duration;
 
 use oleaph_codec::Reader;
 
-use super::received::admitted;
 use crate::across::Deadline;
+use crate::command::kept::received::admitted;
 use crate::command::outcall::message::Delivery;
 use crate::command::txn::WriteBatch;
 use crate::group;
@@ -34,7 +34,7 @@ pub(crate) struct Receipts<'a>(&'a Prefix);
 
 impl<'a> Receipts<'a> {
     /// Those of `area`.
-    pub(super) const fn of(area: &'a Prefix) -> Self {
+    pub(crate) const fn of(area: &'a Prefix) -> Self {
         Self(area)
     }
 

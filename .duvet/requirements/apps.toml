@@ -465,3 +465,15 @@ quote = "Each may ask `times` at once."
 [[spec]]
 target = "docs/apps.md#limit-how-often-each-may-ask"
 quote = "One with a limit that makes no sense is not installed."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "its version waits until a controller makes it live, which signs for exactly that version."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "A quantum computer could forge the signature of such a service, so `live` is for"
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "reads the service's keys from the service"

@@ -31,9 +31,10 @@ use crate::command::body::{Digest, Release};
 use crate::command::call::{Call, Duty};
 use crate::command::install::{Allowance, Config, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Revision, Searchable};
+use crate::command::kept::area::receipts::Receipts;
+use crate::command::kept::area::timers::{Timer, Timers};
 use crate::command::kept::area::{Installed, guarded};
 use crate::command::kept::modules::Modules;
-use crate::command::kept::receipts::Receipts;
 use crate::command::kept::rewriting::Rewriting;
 use crate::command::kept::running::leaving::stays;
 use crate::command::kept::running::{Kept, Ran};
@@ -729,7 +730,10 @@ impl<M: Medium> KvStateOn<M> {
         }
         // What it asks for is awaited where its handler runs.
         let by_app = call.app_name();
-        if !by_app.is_none_or(|app| stays(app, &asked, graph.keys())) {
+        if !by_app.is_none_or(|app| {
+            // All of an area is on the shard that has it.
+            self.procedures.are_of_area() || stays(app, &asked, graph.keys())
+        }) {
             return Ok(Outcome::Aborted(Abort::Ungraphed));
         }
         // A call that failed changes nothing.
@@ -744,19 +748,20 @@ impl<M: Medium> KvStateOn<M> {
             (Some(Duty::Change), Interpreted::Replied(_)) => call.changes_to(),
             _ => None,
         };
-        let published = match self.procedures.ran(
+        let (published, timers) = match self.procedures.ran(
             (version, self.clock.now()),
             call,
             (&reply, &writes, touched),
             asked,
         ) {
-            Ok(published) => published,
+            Ok(left) => left,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         if let Some(app) = by_app {
             self.procedures.burned(app, burned);
         }
-        let writes = match self.noting(writes, by_app.zip(done), (call, &reply)) {
+        let done = by_app.zip(done);
+        let writes = match self.noting(writes, done, (call, &reply), (version, timers))? {
             Ok(written) => written,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
@@ -775,15 +780,17 @@ impl<M: Medium> KvStateOn<M> {
         })
     }
 
-    /// `writes` of `call`, which replied `reply`, with what the shard notes
-    /// among its keys: up to which format an app did now what each change does
-    /// once, if it `did`, and that one of an area took its message.
+    /// `writes`, of `call`, which replied `reply`, with what else the shard
+    /// notes among its keys: up to which format an app did now what each change
+    /// does once, if it `did`, and of one of an area that it took a message, and
+    /// the timers it set at a version.
     fn noting(
         &self,
         writes: WriteBatch,
         did: Option<(&AppName, Format)>,
         (call, reply): (&Call, &Interpreted),
-    ) -> Result<WriteBatch, Abort> {
+        timers: (Version, Vec<Sent>),
+    ) -> Result<Result<WriteBatch, Abort>, M::Error> {
         let writes = match did {
             Some((app, format)) => {
                 let mark = self.procedures.place(group::setup_of(app.as_str()));
@@ -791,10 +798,33 @@ impl<M: Medium> KvStateOn<M> {
             }
             None => writes,
         };
-        match self.procedures.receipts().zip(call.delivery()) {
+        let taken = match self.procedures.receipts().zip(call.delivery()) {
             Some((receipts, delivery)) => receipts.note(writes, (delivery, reply)),
             None => Ok(writes),
+        };
+        match (taken, self.procedures.timers()) {
+            (Ok(noted), Some(set)) => {
+                let is_held = |key: &[u8]| Ok(self.latest().get(key)?.is_some());
+                set.note(noted, timers, is_held)
+            }
+            (taken, _) => Ok(taken),
         }
+    }
+
+    /// The next `most` timers to fire of those that the apps of `area` set, in
+    /// their order.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn timers(&self, area: &Prefix, most: usize) -> Result<Vec<Timer>, M::Error> {
+        let (first, end) = Timers::of(area).span();
+        let held = self.range(Bound::Included(&first), end.bound());
+        let timers = held.filter_map(|entry| {
+            let read = entry.map(|(key, value)| Timer::read(area, (&key, &value)));
+            read.transpose()
+        });
+        timers.take(most).collect()
     }
 
     /// What is in the way of `call`, which only read, `ran` so, and `touched`
