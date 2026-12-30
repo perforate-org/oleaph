@@ -584,9 +584,12 @@ impl<V: Pack> Node<V> {
                     split,
                 } = Arc::make_mut(child).update(key, change);
                 // A split moves keys between children, not out of this one.
+                let next = at.saturating_add(1);
                 if let Some((low, right)) = split {
                     branch.lows.insert(at, &[&low]);
-                    branch.children.insert(at.saturating_add(1), right);
+                    branch.children.insert(next, right);
+                    // Few may have been split off, or one.
+                    branch.mend(next);
                 }
                 branch.weight = shift.applied(branch.weight);
                 Wrote {
@@ -774,7 +777,7 @@ impl<V: Pack> Node<V> {
             let mut node = Arc::unwrap_or_clone(left);
             node.absorb(&[], Arc::unwrap_or_clone(right));
             let split = match &mut node {
-                Self::Leaf(leaf) => leaf.split(),
+                Self::Leaf(leaf) => leaf.split(leaf.len() >> 1),
                 Self::Branch(branch) => branch.split(),
             };
             return (Arc::new(node), split);
@@ -931,12 +934,38 @@ impl<V: Pack> Leaf<V> {
         }
     }
 
-    /// Splits off its right half if it has too many entries.
-    fn split(&mut self) -> Option<Split<V>> {
+    /// Where it splits if the key added at `at` made it too large: in the
+    /// middle, or where the next key like that one comes last in what is
+    /// left of it.
+    ///
+    /// Keys of a kind often come in order, and those of another lie past
+    /// them. So the leaves they fill stay full, where halves would stay half
+    /// empty for good.
+    fn parting(&self, at: usize) -> usize {
+        let half = MOST >> 1;
+        let next = at.saturating_add(1);
+        let ends_kind = || {
+            let [first, key, after] = [0, at, next].map(|at| self.keys.get(at));
+            let (first, key, after) = (first?, key?, after?);
+            Some(alike(first, key) > alike(key, after))
+        };
+        if at < half {
+            half
+        } else if next > MOST {
+            MOST
+        } else if ends_kind() == Some(true) {
+            next
+        } else {
+            half
+        }
+    }
+
+    /// Splits off its entries from `at` on if it has too many.
+    fn split(&mut self, at: usize) -> Option<Split<V>> {
         if self.len() <= MOST {
             return None;
         }
-        let right = self.split_off(self.len() >> 1);
+        let right = self.split_off(at);
         let low = right.keys.get(0)?.to_vec();
         Some((low, Arc::new(Node::Leaf(right))))
     }
@@ -961,9 +990,9 @@ impl<V: Pack> Leaf<V> {
 
 impl<V: Pack + Default> Leaf<V> {
     /// Changes the value of `key`, as [`CowMap::update`] does, and splits
-    /// off its right half if it grew too large.
+    /// off part of it if it grew too large.
     fn update(&mut self, key: &[u8], change: impl FnOnce(&mut V)) -> Wrote<V> {
-        let now = match self.find(key) {
+        let (at, now) = match self.find(key) {
             Ok(at) => {
                 let was = self.values.weight(at, key);
                 let _changed = self.values.change(at, change);
@@ -980,7 +1009,7 @@ impl<V: Pack + Default> Leaf<V> {
                 let now = value.weight(key);
                 self.keys.insert(at, &[key]);
                 self.values.insert(at, value);
-                now
+                (at, now)
             }
         };
         let shift = Shift {
@@ -990,7 +1019,7 @@ impl<V: Pack + Default> Leaf<V> {
         Wrote {
             added: Added::Key,
             shift,
-            split: self.split(),
+            split: self.split(self.parting(at)),
         }
     }
 }
@@ -1074,6 +1103,7 @@ impl<V: Pack> Branch<V> {
         }
         let half = self.children.len() >> 1;
         let children = self.children.split_off(half);
+        self.children.shrink_to_fit();
         // The low of the right half's first child goes up.
         let mut lows = self.lows.split_off(half.checked_sub(1)?);
         let low = lows.remove(0)?;
@@ -1136,6 +1166,11 @@ impl<V: Pack> Branch<V> {
             self.children.push(child);
         }
     }
+}
+
+/// How many bytes `one` and `other` start with alike.
+fn alike(one: &[u8], other: &[u8]) -> usize {
+    one.iter().zip(other).take_while(|(a, b)| a == b).count()
 }
 
 /// A node that holds nothing.
