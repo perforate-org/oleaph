@@ -294,25 +294,18 @@ impl<M: Memory + Clone> TractGraph<M> {
         self
     }
 
-    /// Its partitions before `at`, and those from there on. Where both had
-    /// vertices, each goes on with its graph, and writes its own afresh; else
-    /// the one has it, and the other is none.
+    /// Those of its partitions that are of each of `sides`, the two that they
+    /// were cut in ([`Tract::cut`]). Where both had vertices, each goes on
+    /// with its graph, and writes its own afresh; else the one has it, and the
+    /// other is none.
     ///
     /// # Errors
     ///
     /// [`Error::Graph`] when there is no room for an empty graph.
-    pub(super) fn cut(self, at: Vgp) -> Result<[Option<Self>; 2], Error>
+    pub(super) fn cut(self, sides: [Tract; 2]) -> Result<[Option<Self>; 2], Error>
     where
         M: Default,
     {
-        let tract = self.tract();
-        let Some(sides) = tract.cut(at) else {
-            return Ok(if at <= tract.first() {
-                [None, Some(self)]
-            } else {
-                [Some(self), None]
-            });
-        };
         let [before, from] = sides;
         match sides.map(|side| self.names().has_any(&side.vgps())) {
             [true, true] => {}

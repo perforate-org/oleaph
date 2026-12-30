@@ -245,6 +245,21 @@ fn a_chunk_of_more_pages_than_its_partition_or_of_another_size_is_refused() {
     assert_eq!(last, Ok((alone(1), true)), "of the same");
 }
 
+#[test]
+fn a_graph_goes_with_all_of_its_partitions_or_not() {
+    let mut held = Partitions::default();
+    let _vertex = add(&mut held, 4);
+    held.cut(Vgp::new(3)).unwrap();
+    held.cut(Vgp::new(7)).unwrap();
+    let digests = |first, last| held.digests(Vgp::new(first)..=Vgp::new(last));
+    assert!(digests(3, 6).is_some_and(|chunks| !chunks.is_empty()));
+    assert_eq!(digests(0, 9), digests(3, 6), "and others that none has");
+    assert_eq!(digests(3, 5), None, "without its last");
+    assert_eq!(digests(4, 6), None, "without its first");
+    assert_eq!(digests(4, 5), None, "without either");
+    assert_eq!(digests(7, 9), Some(vec![]), "none of them");
+}
+
 /// Brings the partitions from 0 to 100 of `into` on their way in to the
 /// same as in `from`: only the chunks whose digests differ. How many that
 /// took.

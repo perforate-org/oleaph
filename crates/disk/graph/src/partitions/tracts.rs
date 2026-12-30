@@ -102,7 +102,7 @@ impl<M: Memory> Tracts<M> {
         let from = self.get(first).map_or(first, |held| held.tract().first());
         let held = self.held.range(from..=last.max(from));
         let held = held.map(|(_, held)| &**held);
-        held.filter(move |held| held.tract().last() >= first && held.tract().first() <= last)
+        held.filter(move |held| held.tract().first() <= last)
     }
 
     /// The most partitions around `vgp` that a new tract may have: those of
@@ -156,12 +156,15 @@ impl<M: Memory + Clone> Tracts<M> {
     where
         M: Default,
     {
-        let across = self.get(at).filter(|held| held.tract().first() < at);
-        let Some(whole) = across.cloned() else {
+        let across = self.get(at).and_then(|held| {
+            let sides = held.tract().cut(at)?;
+            Some((held.clone(), sides))
+        });
+        let Some((whole, sides)) = across else {
             return Ok(());
         };
         let first = whole.tract().first();
-        let sides = whole.cut(at)?;
+        let sides = whole.cut(sides)?;
         let _whole = self.held.remove(&first);
         for side in sides.into_iter().flatten() {
             let _none = self.held.insert(side.tract().first(), Arc::new(side));
@@ -174,6 +177,60 @@ impl<M: Memory + Clone> Tracts<M> {
         Self {
             held: self.held.split_off(&at),
             cover: self.cover.split_off(at),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::Graph;
+
+    use super::*;
+    use crate::partitions::memory::SharedMemory;
+
+    fn tract(first: u32, last: u32) -> Tract {
+        Tract::new(Vgp::new(first), Vgp::new(last)).unwrap()
+    }
+
+    #[test]
+    fn what_covers_the_partitions_is_cut_with_them() {
+        let runs = vec![tract(0, 3), tract(6, 9), tract(12, 15)];
+        for (at, before, from) in [
+            (
+                8,
+                vec![tract(0, 3), tract(6, 7)],
+                vec![tract(8, 9), tract(12, 15)],
+            ),
+            (12, vec![tract(0, 3), tract(6, 9)], vec![tract(12, 15)]),
+            (0, vec![], runs.clone()),
+        ] {
+            let mut cover = Cover::of(runs.clone());
+            let gone = cover.split_off(Vgp::new(at));
+            assert_eq!((cover.0, gone.0), (before, from), "at {at}");
+        }
+    }
+
+    #[test]
+    fn those_among_some_have_one_of_them() {
+        let mut held = Tracts::<SharedMemory>::default();
+        let tracts = [tract(0, 3), tract(6, 9), tract(12, 15)];
+        for tract in tracts {
+            let graph = Graph::init(SharedMemory::default()).unwrap();
+            held.insert(TractGraph::new(tract, graph).unwrap()).unwrap();
+        }
+        let [one, two, three] = tracts;
+        for (first, last, some) in [
+            (3, 6, vec![one, two]),
+            (4, 5, vec![]),
+            (4, 13, vec![two, three]),
+            (7, 8, vec![two]),
+            (10, 12, vec![three]),
+            (10, 11, vec![]),
+            (8, 1, vec![]),
+        ] {
+            let among = held.among(&(Vgp::new(first)..=Vgp::new(last)));
+            let among: Vec<_> = among.map(TractGraph::tract).collect();
+            assert_eq!(among, some, "{first} to {last}");
         }
     }
 }

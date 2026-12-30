@@ -216,15 +216,16 @@ pub(super) fn list_in<'a, M: Memory + 'a>(
                 let vertices = view.vertices_in(&ids).map(|(vertex, _)| vertex);
                 listed.extend(vertices.filter(|vertex| keeps(*vertex)).take(left));
             }
-            Some(label) if is_rare(view, roster, label) => {
-                let mut few = with_label(view, label);
-                few.retain(|vertex| ids.contains(vertex) && keeps(*vertex));
-                few.sort_unstable();
-                listed.extend(few.into_iter().take(left));
-            }
             Some(label) => {
-                let vertices = carrying(view, &ids, label);
-                listed.extend(vertices.filter(|vertex| keeps(*vertex)).take(left));
+                if is_rare(view, roster, label) {
+                    let mut few = with_label(view, label);
+                    few.retain(|vertex| ids.contains(vertex) && keeps(*vertex));
+                    few.sort_unstable();
+                    listed.extend(few.into_iter().take(left));
+                } else {
+                    let vertices = carrying(view, &ids, label);
+                    listed.extend(vertices.filter(|vertex| keeps(*vertex)).take(left));
+                }
             }
         }
     }
@@ -495,9 +496,13 @@ mod tests {
     #[test]
     fn a_label_of_few_is_rare() {
         let mut held: Partitions = Partitions::default();
-        let [few, many] = [1, 2].map(NodeLabel::new);
+        let [few, many, some] = [1, 2, 3].map(NodeLabel::new);
         for at in 0..100 {
-            let labels = if at == 7 { vec![few, many] } else { vec![many] };
+            let labels = match at {
+                7 => vec![few, many],
+                10..20 => vec![some, many],
+                _ => vec![many],
+            };
             let vgp = Vgp::new(0);
             let _added = held.apply(&Change::AddNode { vgp, labels }).unwrap();
         }
@@ -508,5 +513,7 @@ mod tests {
         };
         assert!(rare(few, 10), "one of a hundred");
         assert!(!rare(many, 10), "all of them");
+        assert!(rare(some, 2), "ten, sooner than two are found");
+        assert!(!rare(some, 1), "but not than one is");
     }
 }
