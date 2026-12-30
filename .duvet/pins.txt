@@ -281,8 +281,8 @@ f4a2c3f4651715f2 crates/meta/src/nodes/keepers/tests.rs a_region_holds_no_more_t
 571d632b58f761c2 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
 3d572f65d0d3209f crates/meta/src/space.rs names_follow_the_rule
 0ad994a43512897c crates/meta/src/space/tenants.rs a_directory_that_tags_names_gives_each_owner_their_own
-2c7754f791c7ab36 crates/meta/src/space/tenants.rs a_space_opened_for_another_is_theirs
-feef64ac8be19315 crates/meta/src/space/tenants.rs a_space_opens_where_the_fewest_are
+e5d622a46cd22cfc crates/meta/src/space/tenants.rs a_space_opened_for_another_is_theirs
+77e2fbe7e83aea43 crates/meta/src/space/tenants.rs a_space_opens_where_the_fewest_are
 f25ddc1ac6457523 crates/meta/src/space/tenants.rs a_steward_alone_says_which_shards_are_shared
 5b2cd9883ebd3ec8 crates/meta/src/space/tenants.rs only_its_owner_erases_a_space_and_once
 bc4c08888e804015 crates/meta/src/space/tenants.rs only_openers_open_where_there_are_some
@@ -421,7 +421,7 @@ eb8132528768a75f crates/node/tests/console/objects.rs a_node_that_offers_room_is
 abb3a56bbb57b394 crates/node/tests/console/objects/pieces.rs the_members_of_a_committee_keep_a_piece_each_of_a_large_object
 5b2e34cfe4cd9dba crates/node/tests/console/search.rs a_node_answers_searches_over_http
 3d9feff351bd57fa crates/node/tests/console/search.rs a_node_with_a_reranker_reads_what_a_reranked_search_found
-8cbde2da47aec1d4 crates/node/tests/console/tenants.rs a_guest_reads_and_writes_what_is_its_own_alone
+33b47915d4d8865b crates/node/tests/console/tenants.rs a_guest_reads_and_writes_what_is_its_own_alone
 5421a25da3f0b97d crates/node/tests/console/tenants.rs a_node_deletes_the_shard_it_founded_for_a_space_that_is_erased
 5c6c5ccdb7f4c333 crates/node/tests/console/tenants.rs a_node_erases_a_space_that_nobody_pays_for_by_itself
 2236767d9c5a2416 crates/node/tests/console/tenants.rs a_node_founds_a_shard_for_a_space_and_brings_it_there
@@ -429,6 +429,7 @@ abb3a56bbb57b394 crates/node/tests/console/objects/pieces.rs the_members_of_a_co
 90a5674d57a9ff0e crates/node/tests/console/tenants.rs a_space_that_is_not_paid_for_is_read_and_not_written
 17bcdaae0707dd08 crates/node/tests/console/tenants.rs a_steward_moves_a_space_and_its_owner_finds_it
 e00e79cad9cae471 crates/node/tests/console/tenants.rs a_value_that_expired_costs_its_space_nothing_more
+bb005ed78ea1feb1 crates/node/tests/console/tenants.rs an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is
 9937f4d373589b67 crates/node/tests/console/tenants.rs shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one
 64947331c59fb89d crates/node/tests/console/tenants.rs spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs
 2d2aaec5e5b1c975 crates/node/tests/console/tenants.rs the_directory_s_charter_leads_to_shards_whose_committees_changed
@@ -510,7 +511,7 @@ e601f57525575e6e crates/replication/bft/src/replica/rules/calls/tests.rs a_call_
 764ad144e42733d9 crates/replication/bft/src/replica/rules/calls/tests.rs a_controller_lets_no_request_be_larger_than_an_order_holds
 6b8c89eb4284d8a0 crates/replication/bft/src/replica/rules/calls/tests.rs a_daemon_calls_once_where_its_principal_is_let_in
 3e5cbb36a4149d90 crates/replication/bft/src/replica/rules/calls/tests.rs a_height_runs_calls_until_they_burned_its_fuel
-6ef547287400e34b crates/replication/bft/src/replica/rules/calls/tests.rs no_one_else_calls_as_a_daemon
+f0212b4da01b73b8 crates/replication/bft/src/replica/rules/calls/tests.rs no_one_else_calls_as_a_daemon
 5803456ff32a998b crates/replication/bft/src/replica/rules/shared.rs a_guest_reads_the_spaces_it_writes_to_alone
 be117a3b7284daba crates/replication/bft/src/replica/rules/shared.rs a_ledger_takes_what_was_paid_from_the_cashier_alone
 cb663aa853aefedf crates/replication/bft/src/replica/rules/shared/account.rs paying_as_much_again_pays_nothing
@@ -519,6 +520,7 @@ cfd99bb555ffbf2e crates/replication/bft/src/replica/rules/shared/arrears.rs one_
 233375c8ddb13496 crates/replication/bft/src/replica/rules/shared/arrears.rs one_that_nobody_pays_for_owes_and_ends_when_it_did_for_long_enough
 7e37000c11ad6048 crates/replication/bft/src/replica/rules/shared/arrears.rs one_that_pays_nothing_for_what_it_holds_owes_nothing
 0bf0e26b275b1337 crates/replication/bft/src/replica/rules/shared/arrears.rs what_is_paid_in_time_is_a_new_start
+138ea16a03e017ce crates/replication/bft/src/replica/rules/shared/housed.rs a_signed_request_is_to_the_space_by_its_name
 3a4f48eed785c826 crates/replication/bft/src/replica/rules/shared/meter.rs a_busy_space_leaves_another_its_share
 bdf23a1c6f794c82 crates/replication/bft/src/replica/rules/shared/meter.rs a_full_space_only_removes_until_it_made_room
 bac78cdeeae861dc crates/replication/bft/src/replica/rules/shared/meter.rs a_space_uses_what_the_page_says_unless_told_otherwise
@@ -568,19 +570,20 @@ d0f80488ce9e6122 crates/storage/src/command/install/daemons.rs a_space_lets_in_s
 9606db5c91d267b4 crates/storage/src/command/install/editions.rs whatever_is_asked_keeps_few_and_none_twice
 b152b908dd123c9c crates/storage/src/command/install/parts/tests.rs a_part_packs_over_the_one_it_replaces
 1d5584ffb22c2a05 crates/storage/src/command/install/parts/tests.rs apps_of_one_engine_share_its_parts_wherever_it_lies
-7c7cc509240f3969 crates/storage/src/command/kept/heard.rs a_turn_has_its_bytes
 16f1c3cd310dc14b crates/storage/src/command/kept/outbox.rs there_is_room_for_so_many_mails_and_bytes
 c45db34b0ae4bd18 crates/storage/src/command/kept/running/tests/ahead.rs a_shard_refuses_a_claim_its_keys_do_not_bear_out
 4832453203cae1be crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_runs_once_until_its_next_turn
 a8a353f95a6e1297 crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number
 2b2ce0a617c17355 crates/storage/src/command/kept/running/tests/apps.rs only_apps_write_a_guarded_shard_and_anyone_reads_it
+0784cd502e3a7955 crates/storage/src/command/kept/running/tests/area.rs an_app_of_an_area_reaches_no_key_outside_its_own
 de94477dc2deab7f crates/storage/src/command/kept/running/tests/rewriting.rs a_change_does_nothing_where_the_first_key_of_the_app_is_not
 23308845b5d7a13c crates/storage/src/command/kept/running/tests/rewriting.rs a_value_that_the_app_cannot_read_stops_it_until_another_version_runs
 5ef959b5b3276b54 crates/storage/src/command/kept/running/tests/rewriting.rs a_version_that_lacks_a_format_kept_here_is_not_taken
 0ec731677876f5ec crates/storage/src/command/kept/running/tests/setup.rs a_setup_runs_once_before_any_call
 33b46a4e29de403d crates/storage/src/command/kept/running/tests/setup.rs a_setup_that_fails_leaves_nothing
-cb46175bb6638258 crates/storage/src/command/kept/running/tests/web.rs a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads
+96e4853f9c56c431 crates/storage/src/command/kept/running/tests/web.rs a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads
 68bfafc9ce13ba6a crates/storage/src/command/kept/shadow.rs some_requests_are_taken_to_be_tried_on
+7c7cc509240f3969 crates/storage/src/command/outcall/heard.rs a_turn_has_its_bytes
 b7da9e5683cfb29a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned
 ef5b14dca84dc07a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_it_read_changed
 5c61044e826c5ad1 crates/storage/tests/logged.rs a_request_leaves_its_path_without_its_query

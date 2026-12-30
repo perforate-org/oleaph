@@ -33,6 +33,7 @@ mod credence;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub(crate) mod grounds;
+pub(crate) mod makeup;
 mod proofs;
 mod reaps;
 pub(crate) mod shared;
@@ -67,7 +68,8 @@ pub enum Sight {
 /// randomness and no I/O.
 pub trait Rules: fmt::Debug + Send + Sync {
     /// What `command` does to `kv`, by who `signed` it and the moment it is by
-    /// the shard's clock.
+    /// the shard's clock. Whether a call of an app tells the truth of who makes
+    /// it is checked after.
     ///
     /// # Errors
     ///
@@ -334,20 +336,25 @@ impl Wanted {
         (asker, now): (Asker, Deadline),
         proofs: &Proofs<'_>,
     ) -> Result<Command, Unread> {
+        let signed = (asker.principal(), now);
+        let vouched = |call: &Call| credence.takes(kv, call, signed);
         let wanted = match self {
             Self::Garbled => return Err(Unread::Garbled),
             Self::Ruled(rules, command) => {
                 let read = if proofs.is_empty() {
-                    rules.read(kv, (asker.principal(), now), &command)
+                    rules.read(kv, signed, &command)
                 } else {
                     rules.shown(kv, proofs, &command)
                 };
-                return read.map_err(Unread::from);
+                return match read.map_err(Unread::from)? {
+                    Command::Call(call) => {
+                        calls::call(call, asker.principal(), vouched).map_err(Unread::Disallowed)
+                    }
+                    other @ (Command::Kv(_) | _) => Ok(other),
+                };
             }
             Self::Own(wanted) => wanted,
         };
-        let signed = (asker.principal(), now);
-        let vouched = |call: &Call| credence.takes(kv, call, signed);
         match (wanted, asker) {
             (Command::Install(install), Asker::Controller(_)) => calls::install(install),
             (Command::Call(call), _) => calls::call(call, asker.principal(), vouched),
