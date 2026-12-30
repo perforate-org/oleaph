@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use oleaph_gql::{
-    Act, Allowed, Broken, Extent, Fault, Name, Permit, Refused, Right, Selected, Sharing, Text,
-    Unfit, Value,
+    Act, Allowed, Broken, Comparison, Extent, Fault, Name, Permit, Refused, Right, Selected,
+    Sharing, SubGraph, Test, Text, Unfit, Value,
 };
 
 use crate::graph::asked::Asked;
@@ -742,4 +742,40 @@ fn what_is_hidden_of_a_label_that_is_given_has_its_default() {
     let given = [Text::gql("MATCH (p:Person) SET p:member")];
     let _given = wrote(&mut held, &granted(&may, None), &given).unwrap();
     assert_eq!(all(&held, "MATCH (m:member) RETURN m.rank"), [3]);
+}
+
+#[test]
+fn what_is_written_in_a_part_stays_in_it() {
+    let name = |name| Name::new(name).unwrap();
+    let ada = Test::new(name("buyer"), Comparison::Equal, &text("ada")).unwrap();
+    let part = SubGraph::default().of_nodes([(name("Order"), vec![ada])]);
+    let whole = SubGraph::default();
+    let done = |of: &SubGraph, texts: &[&str]| {
+        let mut held = shop();
+        let texts: Vec<_> = texts.iter().copied().map(Text::gql).collect();
+        held.edits_in(&of.allowed(), &texts).map(|()| held)
+    };
+
+    let paid = done(&part, &["MATCH (o:Order {no: 1}) SET o.sum = 11"]).unwrap();
+    let sums = "MATCH (o:Order {buyer: 'ada'}) RETURN o.sum";
+    assert_eq!(all(&paid, sums), [11, 20]);
+    let made = "INSERT (:Order {no: 5, buyer: 'ada'})";
+    let undone = done(&part, &[made, "MATCH (o:Order {no: 5}) DELETE o"]).unwrap();
+    assert_eq!(all(&undone, "MATCH (o:Order {no: 5}) RETURN o.no"), [0; 0]);
+    // Of one without labels, too, all may be done where all is seen.
+    let bare = ["INSERT ({no: 8})", "MATCH (l {no: 8}) SET l.no = 9"];
+    let bared = done(&whole, &bare).unwrap();
+    assert_eq!(all(&bared, "MATCH (l {no: 9}) RETURN l.no"), [9]);
+
+    for (text, act) in [
+        ("MATCH (o:Order {no: 1}) SET o.buyer = 'bob'", Act::Update),
+        ("MATCH (o:Order {no: 1}) REMOVE o:Order", Act::Update),
+        ("INSERT (:Unheard {no: 6})", Act::Create),
+    ] {
+        let left = done(&part, &[text]);
+        assert!(
+            matches!(&left, Err(Failed::Broken(Broken::Fault(Fault::Outside(by)))) if *by == act),
+            "{text}: {left:?}"
+        );
+    }
 }

@@ -3,7 +3,8 @@
 use super::super::MOST_ERASED;
 use super::{KvState, Sure as _};
 use crate::command::Command;
-use crate::command::install::{AppName, Install};
+use crate::command::app::AppName;
+use crate::command::install::Install;
 use crate::command::txn::WriteBatch;
 use crate::outcome::Outcome;
 use crate::version::Version;
