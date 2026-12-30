@@ -84,7 +84,7 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
     let mut any: ShardStateOn<AnyMedium> = ShardStateOn::new(state.shard().clone(), kv);
     let all = any.kv().footprint().unwrap().bytes();
     assert!(all > 1, "{all} bytes");
-    assert_eq!(any.in_memory(), all, "in memory alone");
+    assert_eq!(any.in_memory().total(), all, "in memory alone");
     let copy = any.share_in_memory().unwrap();
     assert_eq!(
         copy.kv().get(b"apple").unwrap(),

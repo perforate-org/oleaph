@@ -105,8 +105,9 @@ on answering meanwhile.
 - A read or a write of a key that is on disk alone is slower.
 - The limit is half of the memory the node may use: that of the machine, or of its container if that
   has less. Set another with `--memory <MiB>`. Nodes may differ.
-- The limit counts keys with their values. The node takes memory for other things too, such as the
-  graph, and the meta shard stays in memory. Keep the limit well below what the machine has.
+- The limit counts keys with their values, and in a `cft` space the parts of its files that a node
+  keeps in memory to read keys from. The node takes memory for other things too, such as the graph,
+  and the meta shard stays in memory. Keep the limit well below what the machine has.
 - To keep a range of a `cft` space on disk alone whatever room there is, [move it to
   pages](commands.md#move-keys).
 
