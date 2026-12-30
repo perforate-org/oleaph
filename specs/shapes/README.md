@@ -31,10 +31,10 @@ controller takes the place of the records
 ([`Controller`](../../crates/access/client/src/direct/installs.rs)). It tells every shard to run the
 version, and only then tells each to write format 2. Where a CI job or a machine brings the version,
 the node that passes it on does the same with the job's token
-([`Bearer`](../../crates/access/client/src/direct/installs/bearer.rs)). A node that lies may tell one
-shard too early, and calls from the others to that one then wait. A shard itself refuses a version that cannot
-read what it keeps. Nobody waits for every shard to forget format 1, so a new version is first put on
-each shard as a candidate, and none runs it if one shard refuses.
+([`Bearer`](../../crates/access/client/src/direct/installs/bearer.rs)). A node that lies may tell
+one shard too early, and calls from the others to that one then wait. A shard itself refuses a
+version that cannot read what it keeps. Nobody waits for every shard to forget format 1, so a new
+version is first put on each shard as a candidate, and none runs it if one shard refuses.
 
 ## What it checks
 

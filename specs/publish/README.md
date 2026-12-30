@@ -81,8 +81,8 @@ of an administrator's installs, for itself. When the keys of the two come togeth
 - **An app in its own right on either is one from then on**, and no more a stand-in.
 - **A stand-in on both lasts as long as on the shard where it lasts longer.**
 
-Here `safety` says that no data is erased while an app in its own right has the name, and that what a
-stand-in left is never forgotten. The code is in
+Here `safety` says that no data is erased while an app in its own right has the name, and that what
+a stand-in left is never forgotten. The code is in
 `crates/replication/bft/src/replica/rules/apps/versions/publishing/stand_ins.rs`.
 
 ## What it assumes
