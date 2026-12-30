@@ -178,12 +178,12 @@ impl Past {
         &self,
         graph: &Partitions,
         read: &GraphRead,
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Finding {
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             return graph.read(read);
         }
-        self.then(read, graph.read(&whole(read)), (until, sees))
+        self.then(read, graph.read(&whole(read)), seen)
     }
 
     /// Whether nothing was done past the version `until`.
@@ -203,16 +203,16 @@ impl Past {
         graph: &Partitions,
         vertices: &[GlobalVertexId],
         (label, direction): (EdgeLabel, Direction),
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Result<Fans, Refusal> {
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             return graph.fans(vertices, label, direction);
         }
         let reads = vertices.iter();
         let reads = reads.map(|vertex| Neighbors::new(*vertex, label, direction));
         let reads: Vec<_> = reads.map(GraphRead::Neighbors).collect();
         let mut fans = Fans::of(vertices.len());
-        for found in self.read_each(graph, &reads, (until, sees)) {
+        for found in self.read_each(graph, &reads, seen) {
             if let Found::Neighbors(others) = found? {
                 fans.push(others);
             }
@@ -231,16 +231,16 @@ impl Past {
         graph: &Partitions,
         vertices: &[GlobalVertexId],
         (label, direction): (EdgeLabel, Direction),
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Result<Vec<u32>, Refusal> {
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             return graph.degrees(vertices, label, direction);
         }
         let reads = vertices.iter();
         let reads = reads.map(|vertex| Neighbors::new(*vertex, label, direction));
         let reads: Vec<_> = reads.map(GraphRead::Degree).collect();
         let mut degrees = Vec::with_capacity(vertices.len());
-        for found in self.read_each(graph, &reads, (until, sees)) {
+        for found in self.read_each(graph, &reads, seen) {
             if let Found::Degree(degree) = found? {
                 degrees.push(degree);
             }
@@ -256,16 +256,16 @@ impl Past {
         graph: &Partitions,
         vertices: &[GlobalVertexId],
         label: NodeLabel,
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Vec<bool> {
         let vertices = vertices.iter();
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             let carries = vertices.map(|vertex| graph.carries(*vertex, Some(label)));
             return carries.collect();
         }
         let labels = vertices.map(|vertex| {
             let read = GraphRead::Labels(*vertex);
-            self.then(&read, graph.read(&read), (until, &sees))
+            self.then(&read, graph.read(&read), seen)
         });
         let carries = |found| matches!(found, Ok(Found::Labels(those)) if those.contains(&label));
         labels.map(carries).collect()
@@ -278,15 +278,15 @@ impl Past {
         &self,
         graph: &Partitions,
         reads: &[GraphRead],
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Vec<Finding> {
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             return graph.read_each(reads);
         }
         let whole: Vec<_> = reads.iter().map(whole).collect();
         let found = reads.iter().zip(graph.read_each(&whole));
         found
-            .map(|(read, now)| self.then(read, now, (until, &sees)))
+            .map(|(read, now)| self.then(read, now, seen))
             .collect()
     }
 
@@ -300,36 +300,27 @@ impl Past {
         &self,
         graph: &Partitions,
         common: &Common,
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Result<Vec<GlobalVertexId>, Refusal> {
-        if common
-            .of()
-            .iter()
-            .all(|of| self.is_as_now(*of, (until, &sees)))
-        {
+        if common.of().iter().all(|of| self.is_as_now(*of, seen)) {
             return graph.common(common).map_err(Refusal::from);
         }
         let [one, other] = common.reads().map(|of| {
-            let found = self.read(graph, &of.read(), (until, &sees));
+            let found = self.read(graph, &of.read(), seen);
             found.map(|found| Neighbors::found(found).unwrap_or_default())
         });
         Ok(Common::among(one?, other?))
     }
 
-    /// Whether `sees`, which holds of every version up to `until`, holds of
-    /// each that did something at `vertex`.
-    fn is_as_now(
-        &self,
-        vertex: GlobalVertexId,
-        (until, sees): (u64, impl Fn(u64) -> bool),
-    ) -> bool {
-        let mut since = self.kept.at(vertex, until);
-        self.is_over_by(until) || since.all(|(version, _)| sees(version))
+    /// Whether each version that did something at `vertex` is `seen`.
+    fn is_as_now(&self, vertex: GlobalVertexId, seen: &(u64, impl Fn(u64) -> bool)) -> bool {
+        let mut since = self.kept.at(vertex, seen.0);
+        self.is_over_by(seen.0) || since.all(|(version, _)| (seen.1)(version))
     }
 
-    /// What `read` found once the changes of the versions `sees` holds of had
+    /// What `read` found once the changes of the versions that are `seen` had
     /// applied, and no others, where the [`whole`] of it finds `now`.
-    fn then(&self, read: &GraphRead, now: Finding, seen: (u64, impl Fn(u64) -> bool)) -> Finding {
+    fn then(&self, read: &GraphRead, now: Finding, seen: &(u64, impl Fn(u64) -> bool)) -> Finding {
         // How large a partition is, is told of now alone.
         let Some(vertex) = read.vertex() else {
             return now;
@@ -410,7 +401,8 @@ impl Past {
     }
 
     /// What was done at `vertex` by the versions `sees` does not hold of,
-    /// oldest first.
+    /// oldest first. It looks at none of those up to the version `until`, all
+    /// of which `sees` holds of.
     ///
     /// # Errors
     ///
@@ -418,9 +410,9 @@ impl Past {
     fn unseen(
         &self,
         vertex: GlobalVertexId,
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        (until, sees): &(u64, impl Fn(u64) -> bool),
     ) -> Result<Vec<Done>, Refusal> {
-        let since = self.kept.at(vertex, until);
+        let since = self.kept.at(vertex, *until);
         let unseen = since.filter(|(version, _)| !sees(*version));
         let unseen: Vec<Done> = unseen.map(|(_, done)| done).collect();
         if matches!(unseen.first(), Some(Done::Vertex)) {
@@ -607,7 +599,8 @@ mod tests {
         let mut past = Past::since(0);
         let link = EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(0), vertex(1)));
         past.note_edge(3, &link, &Effect::from(Applied::Linked));
-        let is_as_now = |node, at: u64| past.is_as_now(vertex(node), (at, |version| version <= at));
+        let is_as_now =
+            |node, at: u64| past.is_as_now(vertex(node), &(at, |version| version <= at));
         assert!(is_as_now(0, 3) && is_as_now(1, 3), "it is seen");
         assert!(!is_as_now(0, 2) && !is_as_now(1, 2), "at both ends");
         assert!(is_as_now(2, 2), "nothing was done there");

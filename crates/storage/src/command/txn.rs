@@ -29,7 +29,7 @@ use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
-use crate::span::{Reach, Span, Spans};
+use crate::span::{Prefix, Reach, Span, Spans};
 use crate::version::Version;
 
 const OP_PUT: u8 = 1;
@@ -61,6 +61,15 @@ impl KvOp {
     pub fn key(&self) -> &[u8] {
         match self {
             Self::Put { key, .. } | Self::Delete { key } => key,
+        }
+    }
+
+    /// The value it gives the key; `None` when it removes it.
+    #[must_use]
+    pub fn value(&self) -> Option<&[u8]> {
+        match self {
+            Self::Put { value, .. } => Some(value),
+            Self::Delete { .. } => None,
         }
     }
 }
@@ -161,6 +170,18 @@ impl WriteBatch {
         Self {
             ops: ops.cloned().collect(),
         }
+    }
+
+    /// Its changes, of the keys of `area`.
+    pub(crate) fn under(self, area: &Prefix) -> Self {
+        self.into_ops().fold(Self::new(), |batch, op| match op {
+            KvOp::Put {
+                key,
+                value,
+                lifetime,
+            } => batch.put_for(area.key(&key), value, lifetime),
+            KvOp::Delete { key } => batch.delete(area.key(&key)),
+        })
     }
 
     /// Consumes the batch, yielding its changes in order.
@@ -307,6 +328,15 @@ impl Transaction {
         self.reads.keys.contains(key) || self.reads.ranges.iter().any(|range| range.contains(key))
     }
 
+    /// The same, of the keys of `area`.
+    pub(crate) fn under(self, area: &Prefix) -> Option<Self> {
+        Some(Self::new(
+            self.read_at(),
+            self.reads().under(area)?,
+            self.into_writes().under(area),
+        ))
+    }
+
     pub(crate) fn into_writes(self) -> WriteBatch {
         self.writes
     }
@@ -407,6 +437,23 @@ impl ReadSet {
 
     pub(crate) fn ranges(&self) -> &[KeyRange] {
         &self.ranges
+    }
+
+    /// What was read, of the keys of `area`.
+    fn under(&self, area: &Prefix) -> Option<Self> {
+        let keys = self.keys.iter().map(|key| area.key(key)).collect();
+        // A range that holds no key says nothing, and needs no check.
+        let ranges = self
+            .ranges
+            .iter()
+            .filter_map(|range| Span::between(range.start(), range.end()))
+            .map(|range| {
+                let range = area.span(&range)?;
+                let start = Bound::Included(range.start());
+                Some(KeyRange::new(start, range.end().bound()))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self::new(keys, ranges))
     }
 
     pub(crate) fn add_key(&mut self, key: &[u8]) {
@@ -515,7 +562,14 @@ fn bound<'a>(reader: &mut Reader<'a>) -> Result<Bound<&'a [u8]>, DecodeError> {
 mod tests {
     use std::ops::Bound::{Excluded, Included, Unbounded};
 
-    use super::KeyRange;
+    use super::{KeyRange, WriteBatch};
+
+    #[test]
+    fn a_change_tells_the_value_it_writes() {
+        let batch = WriteBatch::new().put("a", "apple").delete("b");
+        let values: Vec<_> = batch.ops().iter().map(|op| op.value()).collect();
+        assert_eq!(values, [Some(b"apple".as_slice()), None]);
+    }
 
     #[test]
     fn ranges_hold_their_bounds() {

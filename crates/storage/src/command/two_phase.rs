@@ -81,8 +81,8 @@ use oleaph_cow::{Id, Lasting, Lasts};
 use oleaph_graph::EdgeIntents;
 
 use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::command::app::AppName;
 use crate::command::body::Release;
-use crate::command::install::AppName;
 use crate::command::kept::running::leaving::Leaving;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::Delivery;

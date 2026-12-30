@@ -200,6 +200,16 @@ impl Held {
         self.catalog = self.catalog.call(number, named).unwrap();
     }
 
+    /// Makes `change`, which a program does that numbers what it names itself.
+    pub(crate) fn number(&mut self, change: &Change) {
+        let _applied = self.partitions.apply(change).unwrap();
+    }
+
+    /// What there is where `ask` asks.
+    pub(crate) fn numbered<A: Ask>(&self, ask: A) -> A::Found {
+        A::found(self.partitions.read(&ask.read()).unwrap()).unwrap()
+    }
+
     /// Adds an edge that goes by the number of those of `label` that have
     /// properties, and carries nothing.
     pub(crate) fn link_unnumbered(&mut self, label: &str) {
@@ -436,6 +446,12 @@ impl Held {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<(Vec<Answer>, Changes), Failed> {
         edited::edit_as(self, allowed, texts, parameters)
+    }
+
+    /// Carries out the edits `texts` at once in the part of the graph where all
+    /// is `allowed`.
+    pub(crate) fn edits_in(&mut self, allowed: &Allowed, texts: &[Text]) -> Result<(), Failed> {
+        edited::edit_openly(self, allowed, texts).map(|_done| ())
     }
 
     /// What `outline` comes to over this graph.

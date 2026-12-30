@@ -108,6 +108,23 @@ const INDEXED: [u8; 3] = [MARK, 0xFF, b'X'];
 /// What the keys of every app's area begin with.
 pub(crate) const APPS: &[u8] = b"app/";
 
+/// The key of the apps installed in an area of a shard
+/// ([`Prefix`](crate::Prefix)), as the area knows it: before the areas of all
+/// of them.
+pub(crate) const INSTALLED: &[u8] = b"app.";
+
+/// The key of what the bodies of those apps are made of, right after it.
+pub(crate) const MADE_OF: &[u8] = b"app.parts";
+
+/// What the keys that say which messages those apps took begin with
+/// ([`Receipts`](crate::command::kept::Receipts)).
+pub(crate) const TAKEN: &[u8] = b"app.took/";
+
+/// Whether the shard alone writes `key`, one of an area, of its apps as a whole.
+pub(crate) fn is_of_all_apps(key: &[u8]) -> bool {
+    [INSTALLED, MADE_OF].contains(&key) || key.starts_with(TAKEN)
+}
+
 /// What ends the key that says that an app's setup ran, in place of the `/`
 /// that ends its area: the byte before that, which no app's name holds.
 const SET_UP: u8 = b'.';
@@ -603,6 +620,12 @@ pub(crate) fn is_set_up(key: &[u8]) -> bool {
     key.starts_with(APPS) && key.ends_with(&[SET_UP]) && area_end(key).is_none()
 }
 
+/// Whether `key` may be one that only an app writes, or the shard for one, if
+/// there is such an app: every such key is.
+pub(crate) fn is_near_apps(key: &[u8]) -> bool {
+    key.starts_with(APPS) || is_of_all_apps(key)
+}
+
 /// The prefix of the plot of `key` in an app's area, through its end.
 fn plotted(key: &[u8]) -> Option<&[u8]> {
     let area = area_end(key)?;
@@ -688,7 +711,9 @@ fn escaped_end(key: &[u8], mut at: usize) -> Option<usize> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{MARK, PLOT, Slot, Slots, end, key, plot, prefix, slot, split, start, whole};
+    use super::{
+        MARK, PLOT, Slot, Slots, end, is_near_apps, key, plot, prefix, slot, split, start, whole,
+    };
     use crate::{End, Span};
 
     /// The mark and the slot of `name`, as its keys start.
@@ -768,6 +793,16 @@ mod tests {
         ] {
             assert!(!super::is_beside_graph(&key), "{key:?}");
             assert_eq!(super::tells_of_graph(&key), key == super::grants());
+        }
+    }
+
+    #[test]
+    fn what_apps_alone_may_write_is_near_them() {
+        for key in ["app.", "app.parts", "app/shop", "app/shop/x"] {
+            assert!(is_near_apps(key.as_bytes()), "{key}");
+        }
+        for key in ["", "app", "apple", "x/app/shop/x"] {
+            assert!(!is_near_apps(key.as_bytes()), "{key}");
         }
     }
 

@@ -3,12 +3,15 @@
 //! signs, since its committee trusts no meta shard's record.
 
 use std::collections::BTreeSet;
+use std::iter::repeat_n;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
 use oleaph_meta::{Assurance, Left};
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Abort, AppName, Command, Debut, Digest, Editions, Install, Lacked, Outcome};
+use oleaph_storage::{
+    Abort, AppName, Barred, Command, Debut, Digest, Editions, Install, Lacked, Outcome,
+};
 
 use super::{Direct, pauses};
 use crate::remote::{Call, Reply};
@@ -20,6 +23,15 @@ mod shipment;
 mod steering;
 
 use self::shipment::Shipment;
+#[cfg(feature = "bft")]
+pub(crate) use self::shipment::part_held;
+
+/// How long a controller waits when a space used its share of its shard, which
+/// it has anew each second.
+const SHARE_AGAIN: Duration = Duration::from_millis(500);
+
+/// How many times it waits so for one step: for a minute.
+pub(super) const SHARES: usize = 120;
 
 /// How long a controller waits before it asks again how far the shards are.
 const LOOKED_EVERY: Duration = Duration::from_millis(500);
@@ -73,7 +85,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             ));
         }
         match install {
-            Install::App { app, body } => {
+            Install::App { app, body } | Install::Leaving { app, body, .. } => {
                 let kept = self.kept(space, app).await?;
                 if kept.iter().any(|(_, _, left)| *left != Left::Nothing) {
                     // One shard may have done with a format of before that
@@ -129,16 +141,11 @@ impl<'shards, S: Shards> Controller<'shards, S> {
 
     /// Has every shard of `space` install `install`.
     async fn on_each(&self, space: SpaceId, install: &Install) -> Result<(), Error> {
-        let mut shipment = match install {
-            Install::App { app, body } => Some(((app, Debut::Live), Shipment::of(body))),
-            Install::Trial { app, body } => Some(((app, Debut::Trial), Shipment::of(body))),
-            Install::Removal(_) | _ => None,
-        };
+        let version = install.version();
+        let mut shipment = version.map(|(app, body, debut)| ((app, debut), Shipment::of(body)));
         // An app is set up as it is installed on the shard of its first key.
-        let area = match install {
-            Install::App { app, .. } => Some(app.area()),
-            Install::Removal(_) | _ => None,
-        };
+        let begun = version.filter(|(_, _, debut)| debut.is_live());
+        let area = begun.map(|(app, _, _)| app.area());
         let mut told = BTreeSet::new();
         let mut set_up = None;
         // A shard that split meanwhile may have done so before it was told:
@@ -155,7 +162,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
                 break;
             };
             match &mut shipment {
-                Some((version, shipment)) => self.ship(shard, *version, shipment).await?,
+                Some((named, shipment)) => self.ship(shard, *named, shipment).await?,
                 None => self.tell(shard, install).await?,
             }
             let _first = told.insert(shard);
@@ -318,13 +325,24 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         self.propose(shard, preparation).await
     }
 
-    /// Has `shard` apply `step`.
+    /// Has `shard` apply `step`, once the space has some of its share of the
+    /// shard left for it: a body may take more than it has for a second.
     async fn propose(&self, shard: ShardId, step: Install) -> Result<(), Error> {
-        let command = Command::Install(step);
-        match self.shards.call(shard, Call::Propose(command)).await {
-            Some(Reply::Applied(Outcome::Committed(_))) => Ok(()),
-            Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
-            Some(other) => Err(Error::of(other)),
+        let mut shares = repeat_n(SHARE_AGAIN, SHARES);
+        loop {
+            let command = Command::Install(step.clone());
+            let ended = match self.shards.call(shard, Call::Propose(command)).await {
+                Some(Reply::Applied(Outcome::Committed(_))) => Ok(()),
+                Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
+                Some(other) => Err(Error::of(other)),
+            };
+            if ended != Err(Error::Refused(Abort::Barred(Barred::Spent))) {
+                return ended;
+            }
+            let Some(pause) = shares.next() else {
+                return ended;
+            };
+            self.shards.pause(pause).await;
         }
     }
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use lara_graph::{EdgeLabel, NodeId, NodeLabel};
 use oleaph_gql::{Broken, Changes, Fault, Outline};
-use oleaph_graph::{Ends, GlobalVertexId, Vgp};
+use oleaph_graph::{EdgeValue, Ends, GlobalVertexId, Vgp};
 
 use crate::graph::Held;
 use crate::written::people;
@@ -197,6 +197,23 @@ fn a_program_says_only_what_a_query_could() {
         to.linked[0].ends = Ends::new(nodes[0], EdgeLabel::new(7), nodes[1]);
     };
     assert_eq!(strange(&numbered), Some(Fault::EdgeProperties));
+
+    // What only a program knows of is under numbers that it gave.
+    let value = EdgeValue::of(&7_u32).ok();
+    let of_a_name = |to: &mut Changes| to.linked[0].valued = value;
+    assert_eq!(strange(&of_a_name), Some(Fault::EdgeProperties));
+    let valued = |label, from| {
+        strange(&|to: &mut Changes| {
+            to.linked[0].ends = Ends::new(from, EdgeLabel::new(label), nodes[1]);
+            to.linked[0].valued = value;
+        })
+    };
+    assert_eq!(
+        valued(7, nodes[0]),
+        None,
+        "one that it carries is no property"
+    );
+    assert_eq!(valued(7, new), Some(Fault::Gone));
 }
 
 #[test]

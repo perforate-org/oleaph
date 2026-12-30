@@ -15,7 +15,8 @@ use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
 use crate::command::Command;
-use crate::command::install::{AppName, Install};
+use crate::command::app::AppName;
+use crate::command::install::Install;
 use crate::command::kept::Procedures;
 use crate::command::script::Graphing;
 use crate::command::script::asked::Published;
@@ -583,16 +584,6 @@ impl<M: Keys> KvStateOn<M> {
             Command::Script(script) => return self.run(version, &script, noted),
             Command::Call(call) => return self.call(version, (&call, tried), graph, noted),
             Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
-            Command::Install(Install::Erasure(app)) => {
-                let batch = self.erased(&app)?;
-                if let Some(abort) = self.blocks(&batch) {
-                    return Ok(Outcome::Aborted(abort));
-                }
-                if batch.ops().len() <= MOST_ERASED {
-                    self.procedures.install(Install::Erasure(app));
-                }
-                batch
-            }
             Command::Install(install) => {
                 return self.change_apps(version, install, graph, noted);
             }
@@ -611,11 +602,33 @@ impl<M: Keys> KvStateOn<M> {
         self.write(version, writes, noted)
     }
 
+    /// Removes, at `version`, the first of the keys that `app` keeps its own,
+    /// and with the last of them the app.
+    fn erase(
+        &mut self,
+        version: Version,
+        app: AppName,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        let batch = self.erased(&app)?;
+        if let Some(abort) = self.blocks(&batch) {
+            return Ok(Outcome::Aborted(abort));
+        }
+        if batch.ops().len() <= MOST_ERASED {
+            self.procedures.install(Install::Erasure(app));
+        }
+        self.write(version, batch, noted)
+    }
+
     /// What removes the first of the keys that `app` keeps its own, and that it
     /// was set up: it will be again, over whatever is left.
     fn erased(&self, app: &AppName) -> Result<WriteBatch, M::Error> {
-        let area = app.area();
-        let batch = WriteBatch::new().delete(group::setup_of(app.as_str()));
+        let area = self.procedures.place(app.area());
+        let mark = self.procedures.place(group::setup_of(app.as_str()));
+        let batch = WriteBatch::new().delete(mark);
         self.range(Bound::Included(&area), Bound::Unbounded)
             .take_while(|entry| !matches!(entry, Ok((key, _)) if !key.starts_with(&area)))
             .take(MOST_ERASED)
