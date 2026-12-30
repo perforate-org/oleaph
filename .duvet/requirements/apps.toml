@@ -223,7 +223,7 @@ quote = "in a `bft` space on every member: `on n1,n2,n3,n4`"
 
 [[spec]]
 target = "docs/apps.md#read-its-logs"
-quote = "`oleaph logs` asks all of them, as a controller of the space"
+quote = "`oleaph logs` asks every node, as a controller of the space"
 
 [[spec]]
 target = "docs/apps.md#read-its-logs"
@@ -256,6 +256,10 @@ quote = "A call keeps its first and last 128 lines"
 [[spec]]
 target = "docs/apps.md#read-its-logs"
 quote = "`oleaph logs` says how many"
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
+quote = "Saying something costs a call a unit of fuel for each byte."
 
 [[spec]]
 target = "docs/apps.md#see-what-fails"

@@ -42,8 +42,8 @@ use wasmtime_wasi_http::{
     RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
 };
 
-use crate::host::printed::{Printed, Stream};
-use crate::host::{Host, Hosting, Procedures};
+use crate::host::printed::Stream;
+use crate::host::{Host, Hosting, Procedures, charge_log};
 use crate::mailbox::Mailbox;
 use crate::{Ran, Refused, done};
 
@@ -105,6 +105,7 @@ pub(crate) fn linker(engine: &Engine) -> Linker<Visitor> {
 /// Adds every import of a handler to `linker`.
 fn link(linker: &mut Linker<Visitor>) -> wasmtime::Result<()> {
     Procedures::add_to_linker::<Visitor, HasSelf<Host>>(linker, |visitor| &mut visitor.host)?;
+    charge_log(linker)?;
     wasmtime_wasi::p2::add_to_linker_async(linker)?;
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(linker)?;
     let _shadowing = linker.allow_shadowing(true);
@@ -238,8 +239,8 @@ impl WasiHttpHooks for Sealed {
 impl Visitor {
     /// A handler's store data for a call with `args`, its host's `host`:
     /// WASI that reads the call's moment and draws randomness seeded from
-    /// the call, and that writes what it prints to `printed`.
-    pub(crate) fn new(host: Host, args: &[Vec<u8>], printed: &Printed) -> Self {
+    /// the call, and that writes what it prints where the host says.
+    pub(crate) fn new(host: Host, args: &[Vec<u8>]) -> Self {
         let nanos = host.moment().nanos();
         let seed = seed(args, nanos);
         let mut wasi = WasiCtx::builder();
@@ -252,8 +253,8 @@ impl Visitor {
                 seed.first_chunk().copied().unwrap_or_default(),
             ))
             .max_random_size(MOST_RANDOM)
-            .stdout(printed.on(Stream::Out))
-            .stderr(printed.on(Stream::Err));
+            .stdout(host.prints(Stream::Out))
+            .stderr(host.prints(Stream::Err));
         Self {
             host,
             wasi: wasi.build(),
