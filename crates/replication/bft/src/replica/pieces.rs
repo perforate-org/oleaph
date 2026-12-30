@@ -478,7 +478,7 @@ mod tests {
         Command, Fielded, FieldedState, Housing as _, Retention, Stock, Version, WriteBatch,
     };
 
-    use super::{FAN, Grain, LOAD, Larder, Piece, Portion, Roll, halves, over};
+    use super::{FAN, Grain, LOAD, Larder, Piece, Portion, Roll, Room, halves, over};
     use crate::checkpoint::Tips;
 
     /// Keys, each with a value of so many bytes, kept in `dir`.
@@ -614,6 +614,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let larder = larder(dir.path(), &[], 1);
         assert_eq!(larder.help(&Path::TOP, &Tips::default()).unwrap(), None);
+    }
+
+    #[test]
+    fn an_answer_is_filled_further_while_more_than_half_of_it_is_left() {
+        const HALF: usize = LOAD.div_euclid(2);
+        assert!(Room::All.is_much() && Room::Some(LOAD).is_much());
+        assert!(Room::Some(HALF.saturating_add(1)).is_much());
+        assert!(!Room::Some(HALF).is_much() && !Room::None.is_much());
     }
 
     #[test]

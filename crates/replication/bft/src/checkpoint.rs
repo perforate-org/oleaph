@@ -624,7 +624,7 @@ mod tests {
     use oleaph_shard::FieldedShard;
     use oleaph_storage::{Version, WriteBatch};
 
-    use super::{Framed, Height, Interval, Manifest, Milestone, Succession, cut};
+    use super::{Framed, Height, Interval, Manifest, Milestone, Succession, Tips, cut};
     use crate::committee::{Domain, Endorsement, Signatures, Vouchers};
     use crate::fixture::{DOMAIN, change_to, closed_in, closed_to, committee, key, vouchers};
     use crate::rejection::Rejection;
@@ -641,6 +641,14 @@ mod tests {
     /// nodes 1 to 3 closed the one before with.
     fn succession_in(domain: Domain, epoch: u64, members: &[u64]) -> Succession {
         closed_in(domain, epoch, members, &[1, 2, 3])
+    }
+
+    #[test]
+    fn tips_tell_which_subtrees_they_are_and_whether_any() {
+        let [one, other] = [1, 2].map(|byte| Digest::new([byte; 32]));
+        let tips = Tips::of([one]);
+        assert!(tips.hold(one) && !tips.hold(other) && !tips.is_empty());
+        assert!(Tips::default().is_empty() && !Tips::default().hold(one));
     }
 
     #[test]

@@ -70,7 +70,8 @@ impl Near {
         let labels = of.and_then(|of| self.labels.get(of.clone()));
         labels.is_some_and(|labels| {
             let ends = labels.first().zip(labels.last());
-            ends.is_some_and(|(first, last)| first == twig.first() && last == twig.last())
+            let ends = ends.map(|(first, last)| (first.as_slice(), last.as_slice()));
+            ends == Some((twig.first(), twig.last()))
         })
     }
 
@@ -99,6 +100,7 @@ impl Near {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_codec::{Reader, put_bytes};
     use oleaph_crypto::merkle::{Digest, Twig};
 
     use super::{Between, Near};
@@ -123,6 +125,14 @@ mod tests {
         assert!(!near.holds(&twig(0..128)), "too large");
         assert!(!near.holds(&twig(5..7)), "none");
         assert!(!near.holds(&twig(128..130)), "elsewhere");
+        for (first, last) in [(4_u8, 6_u8), (3, 5)] {
+            let mut told = Vec::new();
+            put_bytes(&mut told, &[first]).unwrap();
+            put_bytes(&mut told, &[last]).unwrap();
+            told.extend(twig(4..6).hash().as_bytes());
+            let other = Twig::decode(&mut Reader::new(&told)).unwrap();
+            assert!(!near.holds(&other), "it ends elsewhere");
+        }
         // 2 of 64, 4 of 32 and so on, down to 64 of 2.
         assert_eq!(near.tips().count(), 126);
         assert!(near.tips().any(|hash| hash == twig(4..6).hash()));

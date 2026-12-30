@@ -432,6 +432,16 @@ struct Taking<'o, O> {
 impl<O: Owns> Taking<'_, O> {
     /// Has `mending` go on through `stretch`.
     fn take(&self, mending: &mut Mending, stretch: &Stretch<'_>) -> Result<(), Untaken> {
+        self.each(stretch, |part| Ok(mending.take(part)?))
+    }
+
+    /// Has `take` take what the keys of `stretch` are to become, a part at a
+    /// time, in order.
+    fn each(
+        &self,
+        stretch: &Stretch<'_>,
+        mut take: impl FnMut(Mend) -> Result<(), Untaken>,
+    ) -> Result<(), Untaken> {
         // What it took goes together: each time, the keys that are between
         // are looked for.
         let (mut taken, mut bytes) = (StateLeaves::new(), 0_usize);
@@ -461,10 +471,10 @@ impl<O: Owns> Taking<'_, O> {
             let are = together.mend(std::mem::take(&mut taken));
             together = Between::Nothing;
             for next in std::iter::once(are).chain(other) {
-                mending.take(next)?;
+                take(next)?;
             }
         }
-        Ok(mending.take(together.mend(taken))?)
+        take(together.mend(taken))
     }
 }
 
@@ -537,13 +547,15 @@ impl Relief {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_crypto::merkle::Twig;
+    use oleaph_crypto::merkle::{Digest, Twig};
     use oleaph_storage::{
         Command, Fielded, Housing as _, KvState, Mend, Mending, Retention, StateLeaves, Version,
         WriteBatch,
     };
 
-    use super::{Haul, Load, Relief, Spool, Spooled, StateTree, Stretch};
+    use super::{
+        Between, Haul, Height, Load, Owns, Relief, Spool, Spooled, StateTree, Stretch, Taking,
+    };
 
     /// The keys `keys`, each holding `len` bytes.
     fn held(keys: std::ops::Range<u16>, len: usize) -> StateLeaves {
@@ -557,9 +569,13 @@ mod tests {
         labels.map(|label| (label, content.clone())).collect()
     }
 
+    /// The subtree of the key `key` alone.
+    fn twig(key: u16) -> Twig {
+        Twig::over(&held(key..key.saturating_add(1), 1), Fielded::named).unwrap()
+    }
+
     #[test]
     fn keys_are_taken_in_stretches_of_some_bytes_or_some_subtrees() {
-        let twig = |key| Twig::over(&held(key..key + 1, 1), Fielded::named).unwrap();
         // Six of a MiB and a little each, some in a file, then those it has.
         let dir = tempfile::tempdir().unwrap();
         let mut spool = Spool {
@@ -589,6 +605,88 @@ mod tests {
             (prior(three), first(three)),
             (Some(label(last - 1)), label(last))
         );
+    }
+
+    /// One key, which is to weigh `weight` with its label.
+    fn taken(key: u16, weight: usize) -> Load {
+        let (label, _) = held(key..key.saturating_add(1), 0).remove(0);
+        let content = vec![0; weight.saturating_sub(label.len())];
+        Load::Taken(twig(key), Spooled::Here(vec![(label, content)]))
+    }
+
+    #[test]
+    fn a_stretch_is_of_as_many_bytes_as_it_may_be_and_no_more_after() {
+        let loads = (0..3).map(|key| taken(key, Stretch::BYTES));
+        let haul = Haul::new(Vec::new(), twig(0).hash(), loads.collect());
+        let sizes = haul.stretches().map(|stretch| stretch.loads.len());
+        assert_eq!(sizes.collect::<Vec<_>>(), [1, 1, 1]);
+    }
+
+    #[test]
+    fn what_came_is_taken_some_bytes_at_a_time() {
+        let loads = (0..5).map(|key| taken(key, Haul::BULK.div_euclid(2)));
+        let haul = Haul::new(Vec::new(), twig(0).hash(), loads.collect());
+        let before = StateTree::default();
+        let none = |_: &Twig| false;
+        let taking = Taking {
+            before: &before,
+            unsure: Some(&none),
+        };
+        let stretch = haul.stretches().next().unwrap();
+        let mut sizes = Vec::new();
+        let done = taking.each(&stretch, |part| {
+            if let Mend::Are(leaves) = part {
+                sizes.push(leaves.len());
+            }
+            Ok(())
+        });
+        assert!(done.is_ok());
+        assert_eq!(sizes, [2, 2, 1]);
+        assert!(Load::Own(twig(1)).part(none).is_err(), "it has it not");
+        assert!(Load::Own(twig(1)).part(|_| true).is_ok());
+    }
+
+    /// One that has all that it is asked for, at a height.
+    struct Having(Option<Height>);
+
+    impl Owns for Having {
+        fn holds(&self, _: &Twig) -> bool {
+            true
+        }
+
+        fn tips(&self, _: &Twig) -> Vec<Digest> {
+            Vec::new()
+        }
+
+        fn at(&self) -> Option<Height> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_state_goes_by_what_was_found_only_at_the_height_it_was_found_at() {
+        let mut mending = Mending::new(Fielded::default(), Version::new(1));
+        mending.take(Mend::Are(held(0..10, 1))).unwrap();
+        let mut before = StateTree::default();
+        before.write(&mending.written(), mending.fields()).unwrap();
+        let keys = mending.finish();
+        let label = |key: u16| Fielded::label(&key.to_be_bytes());
+        assert!(before.adjoins(&label(4), &label(5)));
+        assert!(!before.adjoins(&label(4), &label(6)));
+        // A state without the key 5, of which it is said that nothing goes.
+        let rest = [held(0..5, 1), held(6..10, 1)].concat();
+        let whole = Twig::over(&rest, Fielded::named).unwrap().hash();
+        let given = |by: Option<Height>, at: Option<Height>| {
+            let loads = (0..10).filter(|key| *key != 5);
+            let loads = loads.map(|key| (Between::Nothing, Load::Own(twig(key))));
+            let haul = Haul::placed((Vec::new(), whole), by, loads.collect());
+            haul.given(keys.clone(), (&before, &Having(at)), |_| false)
+                .is_ok()
+        };
+        let [third, fourth] = [3, 4].map(|at| Some(Height::new(at)));
+        assert!(!given(third, third), "it need not look");
+        assert!(given(third, fourth), "it went on");
+        assert!(given(None, None) && given(None, third) && given(third, None));
     }
 
     #[test]
