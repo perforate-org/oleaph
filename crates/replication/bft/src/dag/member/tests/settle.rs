@@ -374,12 +374,12 @@ fn a_state_goes_after_so_many_others_though_someone_takes_it() {
     let offered = table.members[0].lending.offered().cloned();
     let height = table.members[0].settled().unwrap();
     let mut lending = Lending::new(offered);
-    let mut lasted = 0;
-    while lending.part(height, Part::Manifest, Time::ZERO).is_some() {
+    let lasted = (0..100).take_while(|_| {
+        let part = lending.part(height, Part::Manifest, Time::ZERO);
         lending.settle(None, Time::ZERO);
-        lasted += 1;
-    }
-    assert_eq!(lasted, 64);
+        part.is_some()
+    });
+    assert_eq!(lasted.count(), 64);
 }
 
 #[test]

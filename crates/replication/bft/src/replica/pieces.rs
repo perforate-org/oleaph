@@ -518,6 +518,9 @@ mod tests {
             parts = parts.saturating_add(1);
             let portions = larder.help(&at, &Tips::default()).unwrap().unwrap();
             assert!(portions.len() <= FAN, "{}", portions.len());
+            let is_asked =
+                |part: &Portion| matches!(part, Portion::Twig(twig) if Some(twig.hash()) == hash);
+            assert!(!portions.iter().any(is_asked), "no nearer to its leaves");
             let twigs: Vec<Twig> = portions.iter().map(made).collect();
             let root = Twig::root(&twigs);
             assert!(
