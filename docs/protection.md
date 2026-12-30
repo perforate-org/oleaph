@@ -101,8 +101,8 @@ oleaph run … --http 127.0.0.1:8080 --proxies 127.0.0.1,10.0.0.0/8
   `X-Forwarded-For`, past those of proxies on the list, and takes the first that is not on it.
 - **What this page says of one address then holds for that one:** its share of the memory for
   requests, how often it asks, and the
-  [limits of an app](apps.md#limit-how-often-each-may-ask). An app then sees that one address in `x-forwarded-for`. Without
-  `--proxies`, a server at `--http` leaves the header as it came.
+  [limits of an app](apps.md#limit-how-often-each-may-ask). An app then sees that one address in
+  `x-forwarded-for`. Without `--proxies`, a server at `--http` leaves the header as it came.
 - The number of connections from one address is not limited for a proxy on the list. Let the proxy
   limit how many its own clients open.
 - List every proxy on the way, and only proxies: whoever is on the list can say to be anyone. For
