@@ -67,10 +67,13 @@ logs @node --since 1h
 - It asks every node, and takes the [options of `oleaph logs`](apps.md#read-its-logs) but
   `--follow`. `--level warn` shows only what is wrong.
 - These are told of: a shard without a leader for 3 seconds, a replica of a `bft` shard that is
-  behind for 10 seconds or holds another state than its committee signed, a disk with less than 10%
-  free (an error with less than 5%), a write to the disk that takes a second, a node that does not
-  answer for 20 seconds, and a clock more than half a second apart from another node's. Each is told
-  once, and once more when it is over.
+  behind for 10 seconds or holds another state than its committee signed, a replica of a `cft` shard
+  that stopped by itself, a disk with less than 10% free (an error with less than 5%), a write to the
+  disk that takes a second, a node that does not answer for 20 seconds, and a clock more than half a
+  second apart from another node's. Each is told once, and once more when it is over.
+- A replica of a `cft` shard stops by itself when it cannot do what the others do: its disk failed,
+  or the log holds what its release does not know. The others go on without it. Put right what the
+  log names, then start the node again.
 - What a node tells on its standard error while it runs is there too.
 - None of it holds data of a space. A node keeps it for 7 days, as the logs of apps.
 

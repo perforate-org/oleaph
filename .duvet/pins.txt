@@ -414,6 +414,7 @@ c31062542de4418f crates/node/src/console/senders.rs those_who_do_too_much_are_li
 ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forgotten
 dc1a79b635abdf31 crates/node/src/shown/noticing.rs a_disk_that_fills_up_is_told_of_until_there_is_room_to_spare
 95b67c30a573aa5a crates/node/src/shown/noticing.rs a_node_that_is_silent_or_whose_clock_goes_apart_is_told_of
+69f113e8c0b9f595 crates/node/src/shown/noticing.rs a_replica_that_broke_is_told_of_at_once_with_what_broke_it
 654dad8c5fc7830f crates/node/src/shown/noticing.rs a_replica_that_goes_astray_is_told_of_at_once
 aaeee2b5b309d1d9 crates/node/src/shown/noticing.rs what_passes_by_itself_is_not_told_and_what_lasts_is_told_once
 d94dfba57fc724e3 crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
@@ -587,6 +588,7 @@ a6645a7732cb0377 crates/replication/bft/src/replica/rules/shared/meter.rs a_unit
 ee824a75656876f7 crates/replication/bft/src/vertex/lanes.rs what_waited_for_too_long_goes_with_no_block
 2c7b178958c0bd65 crates/replication/cft/src/core/tests.rs the_leader_commits_with_two_follower_disks_before_its_own
 66e381ad2a011d9e crates/replication/cft/src/core/tests.rs the_leader_sends_before_its_disk_holds_the_entry
+dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
 b68974aba329af97 crates/replication/keeper/src/keeper/archiving/tests.rs a_file_that_is_gone_or_damaged_fails_the_copy
 332ab9b87fd52826 crates/replication/keeper/src/keeper/archiving/tests.rs an_archive_comes_back_as_far_as_places_hold_it
@@ -607,6 +609,7 @@ ad3ddd3439c828a0 crates/replication/keeper/src/tests.rs nothing_is_put_where_fil
 918a8f13f91e9139 crates/replication/keeper/src/tests.rs the_last_page_stays_however_old
 4d8fbc62c61d6781 crates/replication/keeper/src/tests.rs what_a_place_damaged_is_put_again
 7d2916642b69365a crates/replication/keeper/src/tests.rs what_all_places_damaged_is_copied_anew
+712f6985c4bedd72 crates/replication/raft/src/replica/cft/tests.rs a_replica_whose_log_holds_what_it_cannot_read_says_what_broke_it
 5c0476cdd4daad00 crates/search/follow/src/record.rs a_record_says_how_to_remove_what_was_made
 e4b58a1d8ec632f2 crates/search/follow/src/wire/address.rs the_password_is_not_shown
 cddbaa96db3c964f crates/search/follow/src/wire/address.rs what_goes_to_another_machine_is_private_unless_told

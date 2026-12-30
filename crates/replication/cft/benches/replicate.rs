@@ -140,14 +140,15 @@ impl Machine for Kv {
     type Stage = Vec<Vec<u8>>;
     type Imaging = Ready<Vec<Vec<u8>>>;
 
-    fn apply(&mut self, index: Index, command: &[u8]) {
+    fn apply(&mut self, index: Index, command: &[u8]) -> std::io::Result<()> {
         let (key, value) = command.split_at(16);
         let _former = self.map.insert(key.to_vec(), value.to_vec());
         self.at = index;
+        Ok(())
     }
 
-    fn apply_fast(&mut self, index: Index, fast: &Fast) {
-        self.apply(index, fast.command());
+    fn apply_fast(&mut self, index: Index, fast: &Fast) -> std::io::Result<()> {
+        self.apply(index, fast.command())
     }
 
     fn withhold(&mut self, _index: Index, _id: FastId) {}

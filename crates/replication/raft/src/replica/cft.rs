@@ -81,7 +81,7 @@ impl<T> Reach<T> {
 }
 
 /// What a replica's machine gives for an order.
-type Output = Result<Applied>;
+type Output = Applied;
 
 /// One node's replica of one shard, on `oleaph-cft`.
 #[derive(Debug)]
@@ -342,7 +342,7 @@ impl<C: Config> Replica<C> {
             Some(Outcome::Appended(at)) => at.index(),
             Some(Outcome::Applied(index, applied)) => {
                 self.commits.record(started.elapsed());
-                let _version = version(applied?)?;
+                let _version = version(applied)?;
                 index
             }
             other => return Err(self.failed(other.as_ref())),
@@ -543,7 +543,7 @@ impl<C: Config> Replica<C> {
             Some(Outcome::Applied(index, applied)) => {
                 self.commits.record(started.elapsed());
                 self.caught_up().await;
-                Ok((index, applied?))
+                Ok((index, applied))
             }
             other => Err(self.failed(other.as_ref())),
         }
@@ -927,6 +927,14 @@ impl<C: Config> Replica<C> {
         self.handle.dropped()
     }
 
+    /// What broke it, if it stopped by itself: its disk failed, say, or
+    /// its log holds what this release cannot read. It serves the shard
+    /// no more until its node starts again.
+    #[must_use]
+    pub fn broke(&self) -> Option<String> {
+        self.handle.broke()
+    }
+
     /// Whether the members had left it out as it opened.
     pub(crate) const fn left(&self) -> Left {
         self.left
@@ -1230,7 +1238,7 @@ impl<C: Config> FastPath for Replica<C> {
         }
         let ticket = self.at_a_stamp(None, |moment| Ok(self.handle.settle(fast(moment)?)))?;
         let accepted = match ticket.await {
-            Some(Outcome::Applied(_, applied)) => Accepted::Applied(data(applied?)?),
+            Some(Outcome::Applied(_, applied)) => Accepted::Applied(data(applied)?),
             other => return Err(self.failed(other.as_ref()).into()),
         };
         self.caught_up().await;
