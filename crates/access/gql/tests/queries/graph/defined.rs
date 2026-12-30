@@ -163,7 +163,7 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             (next, Otherwise::Fails)
         }
         // Rows are changed with the names, which only a site does.
-        TableChange::Rename(_) | TableChange::Empty(..) | TableChange::Blank(_) => {
+        TableChange::Empty(..) | TableChange::Blank(_) => {
             (Err(Failed::Undefined), Otherwise::Fails)
         }
         // It keeps no numbers.
@@ -193,6 +193,14 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         TableChange::Confine(name, domain) => {
             let next = turn(held, |catalog| catalog.confine(name, domain));
             (next, Otherwise::Fails)
+        }
+        TableChange::Rename(change) => {
+            let done = match change.moving(&held.catalog) {
+                Ok(None) => turn(held, |catalog| change.done(catalog)),
+                Ok(Some(_)) => Err(Failed::Undefined),
+                Err(why) => Err(why.into()),
+            };
+            (done, Otherwise::Fails)
         }
         TableChange::Relabel(change) => (relabel(held, change), change.otherwise()),
         TableChange::Unenumerate(name, _, otherwise) => (

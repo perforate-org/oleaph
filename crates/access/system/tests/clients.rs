@@ -915,6 +915,23 @@ fn a_domain_is_told_of_with_its_rules() {
 }
 
 #[test]
+fn a_remark_on_a_domain_is_of_that_alone() {
+    let mut catalog = Catalog::default();
+    for domain in ["few", "more", "most"] {
+        catalog = defined(&catalog, &format!("CREATE DOMAIN {domain} AS integer"));
+    }
+    let more = Subject::Type(Name::new("more").unwrap());
+    catalog = catalog.remark(&more, Some("than few")).unwrap();
+    let client = Client::of(catalog);
+    let asked = "SELECT typname, obj_description(oid, 'pg_type') FROM pg_type \
+                 WHERE typtype = 'd' ORDER BY 1";
+    assert_eq!(
+        rows(&client, asked),
+        ["few | -", "more | than few", "most | -"]
+    );
+}
+
+#[test]
 fn only_a_table_that_refers_or_is_referred_to_has_triggers() {
     let client = Client::of(town());
     let rows = client.ask("SELECT relname FROM pg_class WHERE relhastriggers ORDER BY 1");

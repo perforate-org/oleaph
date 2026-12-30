@@ -1232,6 +1232,7 @@ mod tests {
         Called, Carriers, Finds, Index, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing,
         Sought, Unindexed,
     };
+    use crate::Contents;
     use crate::catalog::by::{By, Direction, Sorted};
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
@@ -1636,5 +1637,39 @@ mod tests {
         }
         let alone = (Finds::Values(Sharing::Alone), Sought::One);
         assert_eq!(Index::use_of(6), Some(alone));
+    }
+
+    #[test]
+    fn the_contents_of_rows_are_told_by_their_own_indexes_that_are_ready() {
+        let [one, other] = [0x8000, 0x8001].map(|label| Carriers::Nodes(NodeLabel::new(label)));
+        let contents = Finds::Contents(Contents::Valued);
+        let made = [
+            (one, 0x8001, Finds::Values(Sharing::Many)),
+            (one, 0x8002, contents),
+            (other, 0x8003, contents),
+        ];
+        let mut indexes = Indexes::default();
+        let mut ids = Vec::new();
+        for (of, by, finds) in made {
+            let name = Name::new(&format!("i{by}")).unwrap();
+            let by = PropertyId::new(by);
+            let made = indexes.with((&name, Purpose::Asked), (of, by), finds);
+            let (next, id) = made.unwrap();
+            indexes = next;
+            ids.push(id);
+        }
+        let is_opened = |indexes: &Indexes, of| {
+            let opened: Vec<_> = indexes.opened(of).collect();
+            ids.iter()
+                .map(|id| indexes.get(*id).unwrap().by())
+                .map(|by| opened.iter().any(|index| index.by() == by))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(is_opened(&indexes, one), [false; 3], "none is ready");
+        for id in &ids {
+            indexes = indexes.advanced(*id, Phase::Ready).unwrap();
+        }
+        assert_eq!(is_opened(&indexes, one), [false, true, false]);
+        assert_eq!(is_opened(&indexes, other), [false, false, true]);
     }
 }

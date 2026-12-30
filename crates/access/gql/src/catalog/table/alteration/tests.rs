@@ -47,7 +47,7 @@ fn name(text: &str) -> Name {
 }
 
 /// What `sql` changes, and `catalog` with the names that it needs.
-fn defined(catalog: &Catalog, sql: &str) -> (TableChange, Catalog) {
+pub(crate) fn defined(catalog: &Catalog, sql: &str) -> (TableChange, Catalog) {
     let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(sql)) else {
         panic!("{sql} declares nothing");
     };

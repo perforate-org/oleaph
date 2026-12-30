@@ -269,3 +269,97 @@ pub(super) const fn dropped(name: Name, drop: &Dropped) -> TableChange {
     let dependents = dependents(drop.dependents());
     TableChange::Unenumerate(name, dependents, missing(drop.missing()))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::catalog::table::alteration::tests::{begun, defined, done};
+    use crate::catalog::table::{Rows, Undeclared};
+    use crate::{Catalog, Name, TableChange};
+
+    fn name(text: &str) -> Name {
+        Name::new(text).unwrap()
+    }
+
+    /// `catalog` once `sql` is begun, which is of a domain, and of how many columns the rows
+    /// are looked through then.
+    fn confined(catalog: &Catalog, sql: &str) -> (Catalog, usize) {
+        match defined(catalog, sql) {
+            (TableChange::Confine(called, domain), named) => {
+                (named.confine(&called, &domain).unwrap(), 0)
+            }
+            (TableChange::Relabel(change), named) => {
+                let next = change.begun(&named).unwrap();
+                let columns = change.columns(&next).len();
+                (next, columns)
+            }
+            (change, _) => panic!("{change:?} is of no domain"),
+        }
+    }
+
+    /// People, with an age of a domain and a size of another.
+    fn people() -> (Catalog, Rows) {
+        let domains = [
+            "CREATE DOMAIN positive AS INTEGER CHECK (VALUE > 0)",
+            "CREATE DOMAIN small AS positive CHECK (VALUE < 10)",
+            "CREATE DOMAIN size AS INTEGER NOT NULL",
+        ];
+        let catalog = domains
+            .iter()
+            .fold(Catalog::default(), |catalog, sql| confined(&catalog, sql).0);
+        done(
+            &catalog,
+            "CREATE TABLE person (id INTEGER PRIMARY KEY, age positive, size size, few small)",
+        )
+    }
+
+    #[test]
+    fn rows_are_looked_through_only_for_what_a_domain_holds_back_anew() {
+        let (people, _) = people();
+        for (change, columns) in [
+            ("positive SET DEFAULT 3", 0),
+            ("positive DROP CONSTRAINT positive_check", 0),
+            ("size DROP NOT NULL", 0),
+            ("size SET NOT NULL", 0),
+            ("positive ADD CHECK (VALUE < 90)", 2),
+            ("positive SET NOT NULL", 2),
+            ("small ADD CHECK (VALUE < 9)", 1),
+        ] {
+            let (_, looked) = confined(&people, &format!("ALTER DOMAIN {change}"));
+            assert_eq!(looked, columns, "{change}");
+        }
+    }
+
+    #[test]
+    fn a_domain_goes_by_itself_and_by_what_it_is_one_of() {
+        let (people, _) = people();
+        let goes_by = |of: &str, by: &str| people.domains().goes_by(&name(of), &name(by));
+        assert!(goes_by("positive", "POSITIVE") && goes_by("small", "positive"));
+        assert!(!goes_by("size", "positive") && !goes_by("positive", "small"));
+    }
+
+    #[test]
+    fn a_column_that_goes_by_what_a_domain_was_is_refused() {
+        let (people, _) = people();
+        let made = defined(&people, "CREATE TABLE other (age small)");
+        let (TableChange::Make(rows, table, _), named) = made else {
+            panic!("a table is made");
+        };
+        assert!(named.declare(rows, &table).is_ok());
+        let (after, _) = confined(&named, "ALTER DOMAIN positive ADD CHECK (VALUE < 90)");
+        assert_eq!(
+            after.declare(rows, &table).map(|_| ()),
+            Err(Undeclared::Busy(name("small")))
+        );
+    }
+
+    #[test]
+    fn a_default_of_a_column_of_a_domain_is_so_at_once() {
+        let (people, _) = people();
+        for sql in ["age SET DEFAULT 5", "age SET NOT NULL", "age DROP NOT NULL"] {
+            let (after, rows) = begun(&people, &format!("ALTER TABLE person ALTER {sql}"));
+            let after = after.unwrap();
+            let is_settled = after.table(rows).unwrap().is_settled();
+            assert_eq!(is_settled, !sql.ends_with("SET NOT NULL"), "{sql}");
+        }
+    }
+}

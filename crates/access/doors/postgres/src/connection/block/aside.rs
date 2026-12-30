@@ -423,7 +423,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
             };
             let telling = domain.told();
             let with = (self.company, self.entry);
-            let plain = Settings::plain();
+            let plain = Settings::default();
             let telling = (Verb::Select, &telling, Asks::Session);
             let told = self.block.asked(telling, &none, with, &plain);
             let told = Box::pin(told).await?;

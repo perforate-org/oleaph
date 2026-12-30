@@ -198,3 +198,50 @@ fn a_domain_of_labels_goes_by_what_they_are() {
     asked.agrees(&[("SELECT * FROM t ORDER BY id", "1 ; 2 ; 3")]);
     asked.query_fails("SELECT 'ok'::fine", "fine");
 }
+
+#[test]
+fn a_domain_goes_by_another_name_with_all_that_are_of_it() {
+    let mut asked = there();
+    asked.does("CREATE DOMAIN small AS positive CHECK (VALUE < 10)");
+    asked.does("CREATE TYPE mood AS ENUM ('ok')");
+    asked.does("CREATE TABLE t (n small)");
+    for taken in ["email", "mood", "\"Email\""] {
+        asked.sql_fails(
+            &format!("ALTER DOMAIN positive RENAME TO {taken}"),
+            "there is a type called",
+        );
+    }
+    asked.sql_fails(
+        "ALTER TYPE mood RENAME TO email",
+        "there is a type called email",
+    );
+    asked.does("ALTER DOMAIN positive RENAME TO \"Positive\"");
+    asked.does("ALTER DOMAIN \"Positive\" RENAME TO more");
+    let why = "value for domain small violates check constraint \"positive_check\"";
+    asked.change_fails("INSERT INTO t VALUES (0)", why);
+    let why = "value for domain more violates check constraint \"positive_check\"";
+    asked.change_fails("INSERT INTO person VALUES (0, 'a@b', 1)", why);
+    asked.query_fails("SELECT 0::positive", "positive");
+    // A rule says what it is of by its name.
+    asked.does("CREATE DOMAIN odd AS INT CHECK (VALUE::more <> 2)");
+    asked.sql_fails(
+        "ALTER DOMAIN more RENAME TO less",
+        "the domain odd goes by it",
+    );
+}
+
+#[test]
+fn what_says_something_by_a_domain_says_it_by_what_that_is_now() {
+    let mut asked = there();
+    asked.does(
+        "CREATE TABLE t (n INTEGER, m INTEGER GENERATED ALWAYS AS (n::positive + 1) STORED, \
+         o INTEGER, CHECK (o::positive < 90))",
+    );
+    asked.changes("INSERT INTO t (n, o) VALUES (6, 6)");
+    asked.changes("DELETE FROM t");
+    asked.does("ALTER DOMAIN positive ADD CONSTRAINT low CHECK (VALUE <> 6)");
+    let low = "value for domain positive violates check constraint \"low\"";
+    asked.change_fails("INSERT INTO t (n) VALUES (6)", low);
+    asked.change_fails("INSERT INTO t (o) VALUES (6)", low);
+    asked.changes("INSERT INTO t (n, o) VALUES (5, 5)");
+}

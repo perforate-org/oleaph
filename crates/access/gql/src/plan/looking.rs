@@ -140,3 +140,27 @@ impl From<&Reading> for Lookup {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use leaph_gql::ast::CmpOp;
+
+    use super::Reading;
+    use crate::Catalog;
+    use crate::catalog::table::alteration::tests::{PERSON, done, indexed};
+    use crate::plan::Expr;
+
+    #[test]
+    fn all_that_an_index_is_looked_into_for_is_of_it() {
+        let (people, rows) = done(&Catalog::default(), PERSON);
+        let (people, _) = indexed(&people, "ages", rows, "age");
+        let one = |number| Expr::Constant(Value::Int64(number));
+        let mut reading = Reading {
+            index: people.readable(rows.carriers()).next().unwrap(),
+            alike: vec![one(1), one(2)],
+            by: vec![(CmpOp::Gt, one(3))],
+        };
+        assert_eq!(reading.exprs(), [&one(1), &one(2), &one(3)]);
+    }
+}

@@ -138,7 +138,7 @@ fn turn(
     (values, sought): (Vec<Value>, Vec<Sought>),
 ) -> Option<Turn> {
     let vertex = row.held(from).vertex()?;
-    if values.contains(&Value::Null) || has_null(&sought) {
+    if has_null(&sought) {
         // Nothing compares with one.
         return None;
     }

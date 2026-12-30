@@ -530,4 +530,30 @@ mod tests {
             assert!(test.is_told_by(Contents::Keyed), "{says}");
         }
     }
+
+    #[test]
+    fn an_entry_a_value_and_a_key_are_never_alike() {
+        let of = |sort| Term::of(0, sort, b"x");
+        let all = [Sort::Entry, Sort::Value, Sort::Key].map(of);
+        assert_ne!(all[0], all[1]);
+        assert_ne!(all[0], all[2]);
+        assert_ne!(all[1], all[2]);
+    }
+
+    #[test]
+    fn a_word_begins_as_far_as_is_kept_of_it() {
+        let word = |length: usize| "a".repeat(length);
+        let long = Term::of_word(0, &word(LONGEST + 1), Reach::Whole);
+        let begins = |length, reach| {
+            let term = Term::of_word(0, &word(length), reach);
+            long.bytes().starts_with(term.bytes())
+        };
+        assert!(begins(LONGEST - 1, Reach::Prefix));
+        assert!(begins(LONGEST, Reach::Prefix), "a longer one begins so");
+        assert!(!begins(LONGEST - 1, Reach::Whole));
+        // What is not kept of a word is looked at in the row.
+        for reach in [Reach::Prefix, Reach::Whole] {
+            assert_eq!(Term::of_word(0, &word(LONGEST + 1), reach), long);
+        }
+    }
 }

@@ -629,3 +629,59 @@ Nested Loop
         Joined To: person_1
         Edges: 1..
         Shortest: one
+
+SELECT name FROM person WHERE id > ANY ('{1,2}'::int[])
+Seq Scan on person
+  Filter: (person.id > ANY (('{1, 2}')::integer[]))
+
+WITH RECURSIVE b(id) AS (SELECT 1 UNION ALL SELECT p.city FROM person p JOIN (SELECT id FROM b) x ON x.id = p.id) SELECT id FROM b
+Recursive Union
+  ->  Result
+  ->  Nested Loop
+        Filter: (newest.?column? = person.id)
+        ->  WorkTable Scan on newest
+        ->  Index Scan using person_pkey on person
+              Index Cond: (id = newest.?column?)
+
+WITH RECURSIVE b(id) AS (SELECT 1 UNION ALL SELECT p.city FROM person p, LATERAL (SELECT id FROM b WHERE b.id = p.id) x) SELECT id FROM b
+Recursive Union
+  ->  Result
+  ->  Nested Loop
+        ->  Seq Scan on person
+        ->  WorkTable Scan on newest
+              Filter: (newest.?column? = person.id)
+
+WITH RECURSIVE b(id) AS (SELECT 1 UNION ALL SELECT p.city FROM person p, city c, b WHERE b.id = p.id AND c.id = p.city) SELECT id FROM b
+Recursive Union
+  ->  Result
+  ->  Nested Loop
+        Filter: (city.id = person.city)
+        ->  Nested Loop
+              Filter: (newest.?column? = person.id)
+              ->  WorkTable Scan on newest
+              ->  Index Scan using person_pkey on person
+                    Index Cond: (id = newest.?column?)
+        ->  Index Scan using city_pkey on city
+              Index Cond: (id = person.city)
+
+WITH RECURSIVE b(id) AS (SELECT 1 UNION ALL SELECT p.city FROM person p LEFT JOIN city c ON c.id = p.city JOIN b ON b.id = p.id) SELECT id FROM b
+Recursive Union
+  ->  Result
+  ->  Hash Join
+        Hash Cond: (newest.?column? = person.id)
+        ->  WorkTable Scan on newest
+        ->  Nested Loop Left Join
+              ->  Seq Scan on person
+              ->  Index Scan using city_pkey on city
+                    Index Cond: (id = person.city)
+                    Filter: (city.id = person.city)
+
+WITH RECURSIVE b(id) AS (SELECT 1 UNION ALL SELECT p.city FROM (SELECT q.city, q.id FROM person q LIMIT 3) p JOIN b ON b.id = p.id) SELECT id FROM b
+Recursive Union
+  ->  Result
+  ->  Hash Join
+        Hash Cond: (newest.?column? = person.id)
+        ->  WorkTable Scan on newest
+        ->  Limit
+              Limit: 3
+              ->  Seq Scan on person

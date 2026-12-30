@@ -736,6 +736,7 @@ mod tests {
         value_to_index_key_bytes,
     };
     use crate::catalog::by::By;
+    use crate::catalog::index::entry::whom;
     use crate::catalog::index::part::tests::Nothing;
     use crate::catalog::index::{Carriers, Finds, Indexes, Phase, Purpose};
     use crate::catalog::mark::Mark;
@@ -1287,5 +1288,22 @@ mod tests {
             indexes.upkeep([seen, None], &Nothing),
             Ok(Upkeep::default())
         );
+    }
+
+    #[test]
+    fn what_an_entry_of_contents_is_of_is_the_end_of_its_key() {
+        let key: Vec<u8> = (0..40).collect();
+        let edges = EdgeLabel::new(0x8000);
+        for (carriers, value, begins) in [
+            (Carriers::Nodes(LABEL), &[][..], 32),
+            (Carriers::Edges(edges), &[], 16),
+            (Carriers::Edges(edges), &[1], 24),
+            (Carriers::EdgesAt(End::From, edges), &[], 16),
+            (Carriers::EdgesAt(End::From, edges), &[1], 24),
+        ] {
+            let told = whom(carriers, &key, value);
+            assert_eq!(told.first(), Some(&begins), "{carriers:?} {value:?}");
+            assert_eq!(told.last(), Some(&39));
+        }
     }
 }
