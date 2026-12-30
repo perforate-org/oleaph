@@ -33,8 +33,7 @@ use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, V
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
-pub use self::holding::{Trials, Tried};
-pub use self::lanes::Notes;
+pub use self::holding::{Notes, Trials, Tried};
 use self::locks::Locks;
 pub use self::medium::{
     Adopted, AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange,
@@ -55,7 +54,6 @@ pub use self::view::{Entry, View};
 mod chunks;
 mod clock;
 mod holding;
-mod lanes;
 mod layers;
 mod locks;
 mod medium;
