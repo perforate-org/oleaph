@@ -106,6 +106,10 @@ pub enum Error {
     /// [part of the graph](crate::GraphMut::sub_graph) that was to be changed.
     #[error("it would be outside of the part of the graph")]
     Outside,
+    /// More is taken at once than the [`Limit`](crate::Limit) ever lets
+    /// through.
+    #[error("more than the limit ever lets through")]
+    BeyondLimit,
 }
 
 /// Why a procedure failed: the caller gets its bytes, and none of the
