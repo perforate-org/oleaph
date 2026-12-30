@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{Backed, BadPart, Packed, Unpacked, digests, parts};
+use super::{Backed, BadPart, Exceeds, Measure, Packed, Sizes, Unpacked, digests, parts};
 use crate::command::body::Digest;
-use crate::command::install::{Exceeds, Measure, Sizes};
 use crate::error::{Error, Result};
 
 /// Why parts make no body of a manifest's.

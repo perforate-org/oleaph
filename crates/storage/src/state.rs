@@ -238,7 +238,8 @@ impl KvStateOn<Fielded> {
 impl KvStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys if they are in memory
     /// alone ([`AnyMedium::share`]): `None` for keys in pages. The copy
-    /// holds no version for a reader.
+    /// holds no version for a reader, and knows as this does which keys have
+    /// versions to forget: it need not look at all of them.
     #[must_use]
     pub fn share(&self) -> Option<Self> {
         Some(Self {
@@ -250,7 +251,7 @@ impl KvStateOn<AnyMedium> {
             procedures: self.procedures.clone(),
             transit: self.transit.clone(),
             held: None,
-            due: Due::Unknown,
+            due: self.due.clone(),
         })
     }
 }

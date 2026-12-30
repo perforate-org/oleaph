@@ -11,11 +11,11 @@
 //! question answers it when it lies near enough.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use glev_general_router::context::SCHEMA_VERSION;
 use glev_general_router::{GraphSchema, RoutingContext, rule_abstain};
-use glev_student::Hybrid;
+use glev_student::{Hybrid, frozen_hybrid};
 use oleaph_infer::Embedder;
 use sextant_index::F32Row;
 
@@ -38,11 +38,16 @@ pub const NEAR_ENOUGH: f32 = 0.30;
 /// again as questions meet them.
 const MOST_KEPT: usize = 4096;
 
+/// glev's routing hybrid, whose models take some fifteen megabytes: made of
+/// them once a question first needs it. They are part of the program, and a
+/// test rules out a program whose models do not check out.
+static HYBRID: LazyLock<Option<Hybrid<'static>>> = LazyLock::new(|| frozen_hybrid().ok());
+
 /// What chooses the card that answers a question.
 #[derive(Debug)]
 pub(crate) enum Judge {
     /// glev's routing hybrid and its rule.
-    Glev(Hybrid<'static>),
+    Glev,
     /// An embedding model, by how near a question lies to each card.
     Embedded(Embedded),
 }
@@ -55,7 +60,7 @@ impl Judge {
         offered: &[&'a Procedure],
     ) -> Option<&'a Procedure> {
         match self {
-            Self::Glev(hybrid) => by_glev(hybrid, question, offered),
+            Self::Glev => by_glev(question, offered),
             Self::Embedded(embedded) => embedded.choose(question, offered),
         }
     }
@@ -66,11 +71,7 @@ impl Judge {
 /// every card, or the top card's probability is at most
 /// [`ABSTAIN_AT_MOST`]. The probabilities are shared among the cards
 /// offered, so with one card only the first two can make it abstain.
-fn by_glev<'a>(
-    hybrid: &Hybrid<'_>,
-    question: &str,
-    offered: &[&'a Procedure],
-) -> Option<&'a Procedure> {
+fn by_glev<'a>(question: &str, offered: &[&'a Procedure]) -> Option<&'a Procedure> {
     let context = RoutingContext {
         schema_version: SCHEMA_VERSION,
         graph: GraphSchema::default(),
@@ -83,7 +84,7 @@ fn by_glev<'a>(
     if context.validate().is_err() || rule_abstain(question) {
         return None;
     }
-    let (probabilities, none_wins) = hybrid.route(question, &context);
+    let (probabilities, none_wins) = HYBRID.as_ref()?.route(question, &context);
     let ((_, probability), offer) = probabilities
         .iter()
         .zip(offered)
