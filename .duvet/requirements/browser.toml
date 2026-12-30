@@ -34,6 +34,10 @@ target = "docs/browser.md#who-can-sign-in"
 quote = "An operator reads the state of the whole cluster and the logs of its apps"
 
 [[spec]]
+target = "docs/browser.md#who-can-sign-in"
+quote = "An operator can move a new version of an app on to more people, or take it back."
+
+[[spec]]
 target = "docs/browser.md#from-another-machine"
 quote = "Browsers sign only on `localhost` or over HTTPS."
 
