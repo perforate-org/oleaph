@@ -8,7 +8,7 @@ use oleaph_query::Queries;
 
 use super::watch::statements;
 use crate::Net;
-use crate::args::looking::Shown;
+use crate::args::looking::Asks;
 
 /// What an operator asks of a space's data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,8 +16,9 @@ use crate::args::looking::Shown;
 pub enum Ask {
     /// What its graph answers to a statement in GQL.
     Gql(String),
-    /// How often each statement was asked of it, on every node.
-    Statements(Shown),
+    /// How often each statement was asked of it, on every node, or that they
+    /// are noted with their values.
+    Statements(Asks),
 }
 
 impl Ask {
@@ -27,7 +28,7 @@ impl Ask {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
             ["gql", _, ..] => statement(line).map(Self::Gql),
-            ["statements", _, options @ ..] => Shown::parse(options).map(Self::Statements),
+            ["statements", _, options @ ..] => Asks::parse(options).map(Self::Statements),
             _ => None,
         }
     }
@@ -51,8 +52,8 @@ impl Ask {
                     Err(error) => format!("error: {error}"),
                 }
             }
-            Self::Statements(shown) => {
-                statements::look(net.1.clone(), &client, (space, name), shown).await
+            Self::Statements(asks) => {
+                statements::look(net.1.clone(), &client, (space, name), asks).await
             }
         }
     }
@@ -71,7 +72,7 @@ fn statement(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{Ask, statement};
-    use crate::args::looking::Shown;
+    use crate::args::looking::Asks;
 
     #[test]
     fn a_statement_is_the_rest_of_its_line() {
@@ -88,9 +89,9 @@ mod tests {
     fn a_line_tells_what_is_asked() {
         let asked = Ask::parse("gql notes MATCH (n)  RETURN n");
         assert_eq!(asked, Some(Ask::Gql("MATCH (n)  RETURN n".to_owned())));
-        let shown = Shown::parse(&["--by", "count"]).unwrap();
+        let asks = Asks::parse(&["--by", "count"]).unwrap();
         let counted = Ask::parse("statements notes --by count");
-        assert_eq!(counted, Some(Ask::Statements(shown)));
+        assert_eq!(counted, Some(Ask::Statements(asks)));
         for line in [
             "gql notes",
             "statements",

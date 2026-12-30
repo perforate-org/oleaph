@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use oleaph_logs::{Condition, Level, Moment, Owner, Query, RequestId};
 use oleaph_shard::SpaceId;
+use oleaph_statements::Statements;
 use oleaph_storage::AppName;
 
 use crate::args::archival::moment::Moment as Written;
@@ -19,7 +20,7 @@ const MOST_STATEMENTS: usize = 20;
 /// How far back is looked unless told: a day.
 const BACK: Since = Since::Ago(Duration::from_secs(86_400));
 
-/// What of a space logs something.
+/// What logs something: something of a space, or a node.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Source {
@@ -27,14 +28,14 @@ pub enum Source {
     App(AppName),
     /// Its database, the statements that were slow or failed.
     Database,
+    /// The node itself, what happened to it: only its operators may know.
+    Node,
 }
 
 impl Source {
-    /// What `owner` is to its space.
+    /// What `owner` is to its space, or the node.
     pub(crate) fn of(owner: &Owner) -> Option<Self> {
-        owner
-            .app()
-            .map_or(Some(Self::Database), |app| app.parse().ok().map(Self::App))
+        owner.name().parse().ok()
     }
 
     /// Whose logs it has, in `space`.
@@ -43,16 +44,18 @@ impl Source {
         match self {
             Self::App(app) => Owner::new(space, app.as_str()),
             Self::Database => Some(Owner::database(space)),
+            Self::Node => Some(Owner::node()),
         }
     }
 }
 
-/// The name of the app, or [`Owner::DATABASE`].
+/// The name of the app, [`Owner::DATABASE`] or [`Owner::NODE`].
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::App(app) => app.fmt(f),
             Self::Database => f.write_str(Owner::DATABASE),
+            Self::Node => f.write_str(Owner::NODE),
         }
     }
 }
@@ -61,10 +64,11 @@ impl FromStr for Source {
     type Err = <AppName as FromStr>::Err;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        if name == Owner::DATABASE {
-            return Ok(Self::Database);
+        match name {
+            Owner::DATABASE => Ok(Self::Database),
+            Owner::NODE => Ok(Self::Node),
+            app => app.parse().map(Self::App),
         }
-        name.parse().map(Self::App)
     }
 }
 
@@ -213,7 +217,9 @@ impl Looking {
     /// Reads the arguments after `logs`.
     pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
         let source = args.next().ok_or(UsageError::Missing("logs <app>"))?;
-        let source = read("logs", &source, |source| source.parse().ok())?;
+        // Whoever controls a space sees nothing of the nodes.
+        let of_space = |name: &str| name.parse().ok().filter(|of| *of != Source::Node);
+        let source = read("logs", &source, of_space)?;
         let mut joins = Joins::default();
         let (mut wanted, mut going) = (Wanted::default(), Going::Once);
         while let Some(arg) = args.next() {
@@ -309,19 +315,6 @@ impl Default for Shown {
 }
 
 impl Shown {
-    /// Those that `words` tell: options, and their values.
-    #[must_use]
-    pub fn parse(words: &[&str]) -> Option<Self> {
-        let mut shown = Self::default();
-        let mut words = words.iter().map(|word| (*word).to_owned());
-        while let Some(option) = words.next() {
-            if shown.take(&option, &mut words).ok()? == Taken::Other {
-                return None;
-            }
-        }
-        Some(shown)
-    }
-
     /// Takes `arg`, with its value from `args`, if it is one of the options
     /// that tell.
     fn take(
@@ -360,12 +353,73 @@ impl Shown {
     }
 }
 
+/// What is asked of the statements of a space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Asks {
+    /// How often they were asked.
+    Shown(Shown),
+    /// That those which are noted are so with their values, for so long.
+    Values(Duration),
+}
+
+impl Default for Asks {
+    fn default() -> Self {
+        Self::Shown(Shown::default())
+    }
+}
+
+impl Asks {
+    /// What `words` ask: options, and their values.
+    #[must_use]
+    pub fn parse(words: &[&str]) -> Option<Self> {
+        let mut asks = Self::default();
+        let mut words = words.iter().map(|word| (*word).to_owned());
+        while let Some(option) = words.next() {
+            if asks.take(&option, &mut words).ok()? == Taken::Other {
+                return None;
+            }
+        }
+        Some(asks)
+    }
+
+    /// Takes `arg`, with its value from `args`, if it is an option of what it
+    /// asks: `--values` goes with no other.
+    fn take(
+        &mut self,
+        arg: &str,
+        args: &mut impl Iterator<Item = String>,
+    ) -> Result<Taken, UsageError> {
+        match self {
+            Self::Shown(shown) if arg != "--values" => shown.take(arg, args),
+            Self::Shown(shown) if *shown == Shown::default() => {
+                let value = args.next().ok_or(UsageError::Missing("--values"))?;
+                *self = Self::Values(read("--values", &value, lasting)?);
+                Ok(Taken::Taken)
+            }
+            Self::Shown(_) | Self::Values(_) => Ok(Taken::Other),
+        }
+    }
+}
+
+/// How long `text` says that values are to be noted: `30m` or the like, at
+/// most an hour, or `off`.
+fn lasting(text: &str) -> Option<Duration> {
+    match Since::read(text) {
+        None if text == "off" => Some(Duration::ZERO),
+        Some(Since::Ago(lasting)) if !lasting.is_zero() && lasting <= Statements::MOST_REVEALED => {
+            Some(lasting)
+        }
+        _ => None,
+    }
+}
+
 /// Which statements a controller of a space looks at, and how it joins the
 /// space's cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Counting {
     joining: Joining,
-    shown: Shown,
+    asks: Asks,
 }
 
 impl Counting {
@@ -373,17 +427,17 @@ impl Counting {
     pub(in crate::args) fn parse(
         mut args: impl Iterator<Item = String>,
     ) -> Result<Self, UsageError> {
-        let (mut joins, mut shown) = (Joins::default(), Shown::default());
+        let (mut joins, mut asks) = (Joins::default(), Asks::default());
         while let Some(arg) = args.next() {
             let taken = joins.take(&arg, &mut args)? == Taken::Taken
-                || shown.take(&arg, &mut args)? == Taken::Taken;
+                || asks.take(&arg, &mut args)? == Taken::Taken;
             if !taken {
                 return Err(UsageError::Option(arg));
             }
         }
         Ok(Self {
             joining: joins.joining()?,
-            shown,
+            asks,
         })
     }
 
@@ -393,19 +447,23 @@ impl Counting {
         &self.joining
     }
 
-    /// Which of the statements.
+    /// What it asks of the statements.
     #[must_use]
-    pub const fn shown(&self) -> Shown {
-        self.shown
+    pub const fn asks(&self) -> Asks {
+        self.asks
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use oleaph_logs::{Level, Moment, Query};
     use oleaph_shard::SpaceId;
 
-    use super::{Counting, Going, Looking, MOST, MOST_STATEMENTS, Order, Shown, Source, Wanted};
+    use super::{
+        Asks, Counting, Going, Looking, MOST, MOST_STATEMENTS, Order, Shown, Source, Wanted,
+    };
 
     const NOW: Moment = Moment::from_millis(1_798_000_000_000);
 
@@ -482,7 +540,13 @@ mod tests {
         assert_eq!(looking.wanted().most(), 3);
         assert_eq!(looking.going(), Going::On);
         assert_eq!(parse(&format!("shop {peer}")).unwrap().going(), Going::Once);
-        for line in ["", "Shop", "shop", &format!("shop {peer} --loud")] {
+        for line in [
+            "",
+            "Shop",
+            "shop",
+            &format!("@node {peer}"),
+            &format!("shop {peer} --loud"),
+        ] {
             assert!(parse(line).is_err(), "{line}");
         }
     }
@@ -490,18 +554,44 @@ mod tests {
     #[test]
     fn a_source_has_logs_in_each_space() {
         let space = SpaceId::new(7);
-        for name in ["shop", "@database"] {
+        for (name, of) in [("shop", Some(7)), ("@database", Some(7)), ("@node", None)] {
             let source: Source = name.parse().unwrap();
             assert_eq!(source.to_string(), name);
             let owner = source.owner(space).unwrap();
-            assert_eq!(owner.space(), 7);
+            assert_eq!(owner.space(), of);
             assert_eq!(Source::of(&owner), Some(source));
         }
         assert!("@else".parse::<Source>().is_err());
     }
 
+    fn asks(line: &str) -> Option<Asks> {
+        Asks::parse(&line.split_whitespace().collect::<Vec<_>>())
+    }
+
     fn shown(line: &str) -> Option<Shown> {
-        Shown::parse(&line.split_whitespace().collect::<Vec<_>>())
+        match asks(line)? {
+            Asks::Shown(shown) => Some(shown),
+            Asks::Values(_) => None,
+        }
+    }
+
+    #[test]
+    fn values_are_asked_for_by_themselves_and_for_an_hour_at_most() {
+        for (told, seconds) in [("90s", 90), ("30m", 1_800), ("1h", 3_600), ("off", 0)] {
+            let values = Asks::Values(Duration::from_secs(seconds));
+            assert_eq!(asks(&format!("--values {told}")), Some(values), "{told}");
+        }
+        for line in [
+            "--values",
+            "--values 0s",
+            "--values 61m",
+            "--values 2026-12-28T00:00:00Z",
+            "--values 5m --by count",
+            "--by count --values 5m",
+            "--values 5m --values 5m",
+        ] {
+            assert_eq!(asks(line), None, "{line}");
+        }
     }
 
     #[test]
@@ -537,7 +627,7 @@ mod tests {
         let peer = "--dir d --charter c.txt --space games";
         let counting = parse(&format!("{peer} --by count")).unwrap();
         assert_eq!(counting.joining().space().as_str(), "games");
-        assert_eq!(counting.shown().order(), Order::Count);
+        assert_eq!(Some(counting.asks()), asks("--by count"));
         for line in ["", "games", &format!("{peer} --loud")] {
             assert!(parse(line).is_err(), "{line}");
         }

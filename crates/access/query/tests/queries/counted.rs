@@ -6,10 +6,10 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use oleaph_client::Snapshot;
 use oleaph_gql::Parsed;
-use oleaph_logs::{Limits, Logs, Owner, Query};
+use oleaph_logs::{Entry as LogEntry, Limits, Logs, Owner, Query, RequestId};
 use oleaph_query::{Known, Queries, Text, Transaction};
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_statements::Statements;
+use oleaph_statements::{Noted, Statements};
 use openraft_rt_sim::SimRuntime;
 
 use crate::graph::{HERE, cluster};
@@ -36,6 +36,128 @@ fn told(logs: &Logs) -> BTreeSet<String> {
         Some(format!("{of}: {}", why.trim_end()))
     });
     failed.collect()
+}
+
+/// Notes every statement that is asked.
+pub(crate) struct Noting {
+    logs: Arc<Logs>,
+    statements: Arc<Statements>,
+    _dir: tempfile::TempDir,
+}
+
+impl Noting {
+    pub(crate) fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Arc::new(Logs::open(dir.path().join("logs"), Limits::default()).unwrap());
+        let statements = Statements::noting(Noted::Every, dir.path(), &logs).unwrap();
+        Self {
+            logs,
+            statements: Arc::new(statements),
+            _dir: dir,
+        }
+    }
+
+    pub(crate) fn known(&self) -> Arc<Known> {
+        Arc::new(Known::counting(Arc::clone(&self.statements)))
+    }
+
+    /// The newest one.
+    fn newest(&self) -> LogEntry {
+        let of_space = Owner::database(HERE.get().into());
+        let found = self.logs.find(&of_space, &Query::last(1)).unwrap();
+        found.entries()[0].clone()
+    }
+
+    /// What the newest one is told to have done.
+    pub(crate) fn last(&self) -> String {
+        let newest = self.newest();
+        let effort = newest.effort().map(ToString::to_string);
+        effort.unwrap_or_else(|| "nothing".to_owned())
+    }
+}
+
+//= docs/queries.md#see-each-one-that-is-slow-or-fails
+//# A slow SQL or GQL statement tells how many rows, or nodes and edges, it read and by which
+//# indexes.
+#[test]
+fn what_a_statement_read_is_told_however_it_is_asked() {
+    SimRuntime::with_seed(94).block_on(async {
+        let cluster = cluster(94).await;
+        let noting = Noting::new();
+        let queries = Queries::knowing(&cluster, noting.known());
+        let none = BTreeMap::new();
+        let ages = "CREATE INDEX ages FOR (n:Person) ON (n.age)";
+        let made = [
+            ages,
+            "INSERT (:Person {age: 1}), (:Person {age: 2}), (:Person {age: 3})",
+        ];
+        for text in made {
+            let _made = queries.gql(HERE, text, &none).await.unwrap();
+        }
+        let [all, two, change] = [
+            "MATCH (n:Person) RETURN n.name AS name",
+            "MATCH (n:Person) WHERE n.age >= 2 RETURN n.age AS age",
+            "MATCH (n:Person) WHERE n.age = 3 SET n.name = 'c'",
+        ]
+        .map(Text::gql);
+        let mut within = Transaction::new(&queries, HERE);
+        let mut own = Transaction::new(&queries, HERE);
+        let table = Text::sql("CREATE TABLE t (k INT)");
+        let _own = own.ask(table, &none).await.unwrap();
+        for (text, told) in [
+            (&all, "3 rows without an index"),
+            (&two, "2 rows by ages"),
+            (&change, "1 row by ages"),
+        ] {
+            let _answer = queries.ask(HERE, text.clone(), &none).await.unwrap();
+            assert_eq!(noting.last(), told, "asked {text:?}");
+            let _answers = queries.all(HERE, &[(text.clone(), &none)]).await.unwrap();
+            assert_eq!(noting.last(), told, "among others {text:?}");
+            for transaction in [&mut within, &mut own] {
+                let _inside = transaction.ask(text.clone(), &none).await.unwrap();
+                assert_eq!(noting.last(), told, "within {text:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn an_edge_that_leads_to_a_vertex_counts_as_read() {
+    SimRuntime::with_seed(96).block_on(async {
+        let cluster = cluster(96).await;
+        let noting = Noting::new();
+        let queries = Queries::knowing(&cluster, noting.known());
+        let none = BTreeMap::new();
+        for text in [
+            "INSERT (:Person {age: 1}), (:Person {age: 2}), (:Person {age: 3})",
+            "MATCH (a:Person {age: 1}), (b:Person) WHERE b.age > 1 INSERT (a)-[:LIKES]->(b)",
+        ] {
+            let _made = queries.gql(HERE, text, &none).await.unwrap();
+        }
+        let liked = Text::gql("MATCH (a:Person)-[:LIKES]->(b) RETURN b.age AS age");
+        let _answer = queries.ask(HERE, liked, &none).await.unwrap();
+        assert_eq!(noting.last(), "5 rows without an index");
+    });
+}
+
+//= docs/queries.md#see-each-one-that-is-slow-or-fails
+//# `oleaph logs @database --request <number>` finds what was noted of it.
+#[test]
+fn a_statement_has_the_number_of_the_request_that_asks_it() {
+    SimRuntime::with_seed(95).block_on(async {
+        let cluster = cluster(95).await;
+        let noting = Noting::new();
+        let number = RequestId::from_bytes([5; 16]);
+        let queries = Queries::knowing(&cluster, noting.known());
+        let queries = queries.by(None).numbered(Some(number));
+        let look = Text::gql("MATCH (n) RETURN n.age AS age");
+        let none = BTreeMap::new();
+        let _answer = queries.ask(HERE, look.clone(), &none).await.unwrap();
+        assert_eq!(noting.newest().request(), number);
+        let mut within = Transaction::new(&queries, HERE);
+        let _inside = within.ask(look, &none).await.unwrap();
+        assert_eq!(noting.newest().request(), number, "within a transaction");
+    });
 }
 
 #[test]

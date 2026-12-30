@@ -47,7 +47,9 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_consensus::NodeId;
-    use oleaph_logs::{Entry, Found, Level, Lines, Moment, Outcome, RequestId, Trigger, Work};
+    use oleaph_logs::{
+        Effort, Entry, Found, Level, Lines, Moment, Outcome, RequestId, Trigger, Work,
+    };
     use serde_json::json;
 
     use super::{Gathered, Paged};
@@ -79,7 +81,10 @@ mod tests {
             lost,
             Lines::NONE,
         );
-        let database = Found::from(vec![sql.of(number).times(7)]);
+        let read = Effort::reading(4)
+            .waiting(Duration::from_micros(3))
+            .by(["by_a"]);
+        let database = Found::from(vec![sql.of(number).after(read).times(7)]);
         let mut gathered = Gathered::default();
         let told = vec![
             ("@database".parse().unwrap(), database),
@@ -96,19 +101,21 @@ mod tests {
                     "at": 10, "app": "@database", "trigger": "sql", "asked": "SELECT ? / ?",
                     "status": null, "rows": null, "failed": "22012 division_by_zero", "level": "error",
                     "request": request, "shard": null, "version": null,
-                    "took": 0, "times": 7, "nodes": ["2"], "printed": 0, "lines": [],
+                    "took": 0,
+                    "effort": {"waited": 3, "read": 4, "indexes": ["by_a"]},
+                    "times": 7, "nodes": ["2"], "printed": 0, "lines": [],
                 },
                 {
                     "at": 9, "app": "shop", "trigger": "procedure", "asked": "sell",
                     "status": null, "rows": null, "failed": "no stock", "level": "error",
                     "request": request, "shard": "0", "version": "abababababab",
-                    "took": 0, "times": 1, "nodes": ["2"], "printed": 0, "lines": [],
+                    "took": 0, "effort": null, "times": 1, "nodes": ["2"], "printed": 0, "lines": [],
                 },
                 {
                     "at": 5, "app": "shop", "trigger": "http", "asked": "/pay",
                     "status": 500, "rows": null, "failed": null, "level": "error",
                     "request": request, "shard": "3", "version": "abababababab",
-                    "took": 7, "times": 1, "nodes": ["2"], "printed": 1,
+                    "took": 7, "effort": null, "times": 1, "nodes": ["2"], "printed": 1,
                     "lines": [{ "number": 0, "level": "warn", "text": "low" }],
                 },
             ],

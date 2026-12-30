@@ -2,7 +2,7 @@
 import { computed, host, signal, UrlScheme } from "nsh";
 
 import type { Answer, Apps, Linking, Logs, Overview, Sources, Steer, Steering, Track, Wish } from "./api";
-import { ALL, optionsOf, type Sought } from "./calls";
+import { ALL, EVENTS, optionsOf, type Sought } from "./calls";
 import { type Space, spacesOf } from "./spaces";
 
 /** How long the console waits before it asks the node again. */
@@ -41,8 +41,11 @@ export const spaces = computed(() => {
 });
 
 /** What the console may show. */
-export const PAGES = ["overview", "logs", "committee", "apps", "link", "nodes", "shards", "github"] as const;
+export const PAGES = ["overview", "logs", "committee", "apps", "link", "nodes", "shards", "events", "github"] as const;
 export type Page = (typeof PAGES)[number];
+
+/** Those that are about the cluster, whichever space is shown. */
+export const OF_CLUSTER: readonly Page[] = ["nodes", "shards", "events", "github"];
 
 /** The pages that only a space of one kind has. */
 const OF: { readonly [page in Page]?: Space["assurance"] } = { committee: "bft", apps: "cft", link: "cft" };
@@ -219,7 +222,7 @@ export function asked(): string {
 async function ask() {
   const now = page();
   await Promise.all([
-    now === "logs" ? read() : now === "apps" || now === "link" ? installed.ask() : history.ask(),
+    listed() !== null ? read() : now === "apps" || now === "link" ? installed.ask() : history.ask(),
     ...(now === "github" || now === "link" ? [refresh()] : []),
   ]);
 }
@@ -236,27 +239,32 @@ export async function steer(wanted: Steer): Promise<Steering> {
   return answer;
 }
 
-/** Which logs were asked for last, and of which space: another has other apps. */
+/** Whose logs the page that is open lists: those of the space, or of the nodes, which are of none. */
+const listed = computed<string | null>(() =>
+  page() === "events" ? "events" : page() === "logs" ? (space()?.id ?? null) : null,
+);
+
+/** Which logs were asked for last, and whose: another space has other apps. */
 const narrowed = signal<{ readonly of: string; readonly sought: Sought } | null>(null);
 /** Which logs the console shows. */
 export const sought = computed<Sought>(() => {
   const last = narrowed();
-  return last !== null && last.of === space()?.id ? last.sought : ALL;
+  return last !== null && last.of === listed() ? last.sought : page() === "events" ? EVENTS : ALL;
 });
 const gathered = signal<{ readonly of: string; readonly logs: Logs } | null>(null);
 
-/** Those of the space the console shows: nothing until the nodes told. */
+/** Those: nothing until the nodes told. */
 export const logs = computed<Logs | null>(() => {
   const seen = gathered();
-  return seen !== null && seen.of === space()?.id ? seen.logs : null;
+  return seen !== null && seen.of === listed() ? seen.logs : null;
 });
 
 let pause: number | undefined;
 
 /** Has the console show other logs, which are as before but for `change`. */
 export function seek(change: Partial<Sought>) {
-  const of = space()?.id;
-  if (of === undefined) {
+  const of = listed();
+  if (of === null) {
     return;
   }
   narrowed.set({ of, sought: { ...sought(), ...change } });
@@ -266,14 +274,15 @@ export function seek(change: Partial<Sought>) {
 
 /** Asks the node for the logs. */
 async function read() {
-  const of = space()?.id;
+  const of = listed();
   const asked = sought();
-  if (of === undefined) {
+  if (of === null) {
     return;
   }
-  const told = (await host.call("logs", { space: of, options: optionsOf(asked) })) as Logs | null;
+  // The nodes ask for a space in any case.
+  const told = (await host.call("logs", { space: of === "events" ? "0" : of, options: optionsOf(asked) })) as Logs | null;
   // Others may have been asked for since.
-  if (told !== null && of === space()?.id && asked === sought()) {
+  if (told !== null && of === listed() && asked === sought()) {
     gathered.set({ of, logs: told });
   }
 }

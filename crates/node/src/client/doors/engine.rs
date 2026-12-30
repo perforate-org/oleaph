@@ -33,9 +33,9 @@ use tokio::task::{JoinSet, spawn_blocking};
 
 use self::feed::Feed;
 use self::origins::{Origins, RECORDS};
+use crate::chores::balance::space::{self, Uncreated};
 use crate::chores::index::Indexes;
 use crate::chores::install::install;
-use crate::space::{self, Uncreated};
 
 /// How long a change that the node's own shards make by consensus is waited
 /// for before a look at whether it is there.

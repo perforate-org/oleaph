@@ -1,7 +1,7 @@
 //! A query that changes the graph, on its way from its text to what it
 //! changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
@@ -12,6 +12,7 @@ use super::heading::heading;
 use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::mark::Mark;
+use crate::catalog::name::Name;
 use crate::catalog::table::Rows;
 use crate::catalog::table::alteration::Moving;
 use crate::catalog::table::sequence::Sequence;
@@ -62,6 +63,12 @@ impl Edit {
     #[must_use]
     pub fn unknown(&self) -> &[String] {
         &self.lowered.unknown
+    }
+
+    /// As [`Query::indexes`](crate::Query::indexes).
+    #[must_use]
+    pub fn indexes(&self) -> BTreeSet<&Name> {
+        self.lowered.plan.indexes()
     }
 
     /// As [`Query::holds_by`](crate::Query::holds_by).

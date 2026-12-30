@@ -6,7 +6,7 @@ import { IconButton } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { about, clock } from "@/features/spaces";
-import { app, choose, has, leave, type Page, page, session, sidebarOpen, space, spaces, turnTo } from "@/features/state";
+import { app, choose, has, leave, OF_CLUSTER, type Page, page, session, sidebarOpen, space, spaces, turnTo } from "@/features/state";
 import { ChevronRight, Icon, type IconSource } from "@/lib/ui/icons";
 import { colors } from "@/lib/ui/theme";
 import * as glyphs from "./icons";
@@ -99,6 +99,7 @@ const PLACES: { readonly [page in Page]: { readonly title: string; readonly icon
   link: { title: "Link repository", icon: glyphs.boxes },
   nodes: { title: "Nodes", icon: glyphs.server },
   shards: { title: "Shards", icon: glyphs.columns },
+  events: { title: "Events", icon: glyphs.pulse },
   github: { title: "GitHub", icon: glyphs.branch },
 };
 
@@ -148,7 +149,7 @@ function SidebarBody() {
       </View>
       <Scroll class="min-h-0 flex-1">
         <Places title="Space" of={OF_SPACE.filter((to) => has(space(), to))} />
-        <Places title="Cluster" of={["nodes", "shards", "github"]} />
+        <Places title="Cluster" of={OF_CLUSTER} />
       </Scroll>
       <View class="p-2">
         <Operator />

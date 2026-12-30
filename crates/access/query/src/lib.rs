@@ -28,6 +28,6 @@ pub use oleaph_gql::{
     Way, Why, ZONE, frame, numbered,
 };
 pub use oleaph_grants::Mistaken;
-pub use queries::{Known, Queries};
+pub use queries::{Known, Locking, Queries};
 pub use transaction::{Saved, Transaction};
 pub use unanswered::{Broken, Denial, State, Unanswered};

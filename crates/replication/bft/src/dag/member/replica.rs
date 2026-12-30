@@ -454,6 +454,18 @@ impl<H: Host> Replica<H> {
         *self.hearing.lock() = standing;
     }
 
+    /// The height at which a quorum says that it applied another state than
+    /// this replica did, if it does of the last one that it spoke of: the
+    /// replica's memory or disk failed it, or it runs another program.
+    /// `None` too while it no longer keeps that height, or has yet to reach it.
+    #[must_use]
+    pub fn strays(&self) -> Option<Height> {
+        let applied = self.attested(Weight::Quorum)?.applied();
+        let own = self.holding.prove(applied.height(), &Claim::State).ok()??;
+        let is_same = own.state(applied.root()).is_ok();
+        (!is_same).then_some(applied.height())
+    }
+
     /// Learns from its transport that a message came, and is to be
     /// [handed](Replica::receive_all) to it after those that came before: it
     /// does not ask for what may be in there.

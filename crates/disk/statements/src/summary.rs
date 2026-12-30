@@ -68,6 +68,8 @@ pub struct Times {
     each: Duration,
     /// How many failed for each reason: seldom more than one.
     why: Vec<(Cow<'static, str>, u64)>,
+    /// What [`Self::said`] tells.
+    said: Option<String>,
 }
 
 impl Times {
@@ -79,7 +81,24 @@ impl Times {
             failed: 0,
             each,
             why: Vec::new(),
+            said: None,
         }
+    }
+
+    /// The words, values and all, of the first of them that failed, or else of
+    /// the first, if they are to be noted.
+    pub(crate) fn said(&self) -> Option<&str> {
+        self.said.as_deref()
+    }
+
+    /// One more, which ended as `ended` says and was `said` in these words,
+    /// values and all, if they are to be noted. Its rows are not counted.
+    pub fn add_said(&mut self, ended: Ended, said: Option<String>) {
+        let has_failed = !matches!(ended, Ended::Answered(_));
+        if self.count == 0 || (has_failed && self.failed == 0) {
+            self.said = said;
+        }
+        self.add(ended);
     }
 
     /// One more, which ended as `ended` says. Its rows are not counted.

@@ -14,6 +14,26 @@ target = "docs/cluster.md#the-console"
 quote = "or too busy (`--split-busier`)"
 
 [[spec]]
+target = "docs/cluster.md#what-happened-to-the-nodes"
+quote = "a shard without a leader for 3 seconds"
+
+[[spec]]
+target = "docs/cluster.md#what-happened-to-the-nodes"
+quote = "holds another state than its committee signed"
+
+[[spec]]
+target = "docs/cluster.md#what-happened-to-the-nodes"
+quote = "a disk with less than 10% free (an error with less than 5%), a write to the disk that takes a second"
+
+[[spec]]
+target = "docs/cluster.md#what-happened-to-the-nodes"
+quote = "a node that does not answer for 20 seconds, and a clock more than half a second apart from another node's."
+
+[[spec]]
+target = "docs/cluster.md#what-happened-to-the-nodes"
+quote = "Each is told once, and once more when it is over."
+
+[[spec]]
 target = "docs/cluster.md#add-and-remove-nodes"
 quote = "`cannot vote yet` until the node has caught up."
 

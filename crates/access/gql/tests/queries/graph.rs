@@ -22,8 +22,8 @@ use oleaph_gql::{
     Allowed, Answer, Answered, Apart, BadName, Bond, Broken, By, Carried, Carriers, Catalog,
     Changes, Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing, Mark, Name,
     Named, Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Scored, Scoring,
-    Seen, Sequence, Sharing, Sorted, Stretch, Text, Undeclared, Unfit, Unindexed, Unkept, Uuids,
-    Value, View, Viewed, places,
+    Seen, Sequence, Sharing, Sorted, Stretch, Tallied, Text, Undeclared, Unfit, Unindexed, Unkept,
+    Uuids, Value, View, Viewed, places,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, Found, GlobalVertexId, GraphRead,
@@ -378,6 +378,15 @@ impl Held {
     ) -> Result<Answer, Failed> {
         let query = Query::new(&Parsed::gql(text)?, &self.catalog, parameters)?;
         named(self.shown_by(&self.catalog, &query)?)
+    }
+
+    /// The answer to the GQL `text`, and how much of the graph was read for it.
+    pub(crate) fn tallied(&self, text: &str) -> (Answer, u64) {
+        let query = Query::new(&Parsed::gql(text).unwrap(), &self.catalog, &BTreeMap::new());
+        let (query, graph) = (query.unwrap(), Tallied::new(self));
+        let answered = async { query.run(&graph).await?.answer(&self.catalog).await };
+        let answer = named(answered.now_or_never().unwrap().unwrap()).unwrap();
+        (answer, graph.rows())
     }
 
     /// The answer to the SQL `text`, and that of two shards.
