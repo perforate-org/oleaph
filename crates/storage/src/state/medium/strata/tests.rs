@@ -629,6 +629,7 @@ fn pages_kept_in_memory_count_towards_the_room() {
     assert_eq!(in_memory(&strata).len(), 10, "all in memory");
     let back = strata.in_memory();
     assert_eq!(back.keys(), back.total(), "no page beside them");
+    assert_eq!(Room::All.for_pages(), 16 << 20, "while some are not");
 }
 
 /// Keys that changed go into pages as they are when their span does, and so
