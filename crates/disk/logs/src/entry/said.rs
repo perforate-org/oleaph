@@ -1,0 +1,145 @@
+//! How a call is shown to whoever looks after its app. Nothing in it moves the
+//! cursor of a terminal, whatever the app printed.
+
+use std::fmt::{self, Write as _};
+
+use super::{Entry, Outcome};
+use crate::lines::plain;
+
+/// How many digits of the digest of a version are shown.
+const DIGITS: usize = 12;
+
+/// The call, but for when it was and how long it took, in one line; then the
+/// lines that it printed, each after its level, and why it failed, set in:
+///
+/// ```text
+/// http /pay 500 request <number> shard 3 version 5f0c2ad1b9e4
+///     info   paying
+///     error  declined
+/// ```
+impl fmt::Display for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let came = match &self.outcome {
+            Outcome::Answered(status) => status.to_string(),
+            Outcome::Done => "ok".to_owned(),
+            Outcome::Failed(_) => "failed".to_owned(),
+        };
+        let asked = plain(self.work.asked()).replace('\n', " ");
+        let called = format!("{} {asked}", self.work.trigger().name());
+        writeln!(
+            f,
+            "{} {came} request {} shard {} version {}",
+            called.trim_end(),
+            self.request,
+            self.shard,
+            version(self.work.version()),
+        )?;
+        let mut next = 0_u32;
+        for line in self.lines.iter() {
+            passed(f, line.number().saturating_sub(next))?;
+            next = line.number().saturating_add(1);
+            set_in(f, line.level().name(), line.text())?;
+        }
+        passed(f, self.lines.count().saturating_sub(next))?;
+        let reason = self.outcome.reason();
+        reason.map_or(Ok(()), |reason| set_in(f, "failed", reason))
+    }
+}
+
+/// The first digits of a version's `digest`.
+fn version(digest: [u8; 32]) -> String {
+    let mut digits = String::new();
+    for byte in digest {
+        let _written = write!(digits, "{byte:02x}");
+    }
+    digits.truncate(DIGITS);
+    digits
+}
+
+/// Says that `count` lines are not shown, if there are any.
+fn passed(f: &mut fmt::Formatter<'_>, count: u32) -> fmt::Result {
+    if count == 0 {
+        return Ok(());
+    }
+    writeln!(f, "    … {count} more")
+}
+
+/// Adds the lines of `text`, each after `label`.
+fn set_in(f: &mut fmt::Formatter<'_>, label: &str, text: &str) -> fmt::Result {
+    let text = plain(text);
+    let mut lines = text.split('\n');
+    lines.try_for_each(|line| writeln!(f, "    {label:<6} {line}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Entry, Level, Lines, Moment, Outcome, RequestId, Trigger, Work};
+
+    fn entry((trigger, asked): (Trigger, &str), outcome: Outcome, lines: Lines) -> Entry {
+        let work = Work::new([0xAB; 32], trigger, asked);
+        let number = RequestId::hashed([1; 16]);
+        Entry::new(Moment::from_millis(1), work, outcome, lines)
+            .of(number)
+            .on(3)
+    }
+
+    /// What `entry` says after its first line.
+    fn set_in(entry: &Entry) -> String {
+        let said = entry.to_string();
+        let (_, rest) = said.split_once('\n').unwrap();
+        rest.to_owned()
+    }
+
+    #[test]
+    fn a_call_says_what_it_was_and_came_to() {
+        let number = RequestId::hashed([1; 16]);
+        let rest = format!("request {number} shard 3 version abababababab");
+        for (work, outcome, called) in [
+            (
+                (Trigger::Http, "/a\nb"),
+                Outcome::Answered(500),
+                "http /a b 500",
+            ),
+            ((Trigger::Message, "add"), Outcome::Done, "message add ok"),
+            ((Trigger::Setup, ""), Outcome::Done, "setup ok"),
+            (
+                (Trigger::Procedure, "add"),
+                Outcome::Failed("why".to_owned()),
+                "procedure add failed",
+            ),
+        ] {
+            let entry = entry(work, outcome, Lines::NONE);
+            let said = entry.to_string();
+            assert_eq!(said.lines().next(), Some(&*format!("{called} {rest}")));
+        }
+    }
+
+    #[test]
+    fn what_it_printed_is_set_in_and_moves_no_cursor() {
+        let mut lines = Lines::NONE;
+        lines.push(Level::Info, "a\x1b[2J");
+        lines.push(Level::Error, "b");
+        let failed = Outcome::Failed("out of\nfuel".to_owned());
+        let entry = entry((Trigger::Http, "/"), failed, lines);
+        let expected =
+            "    info   a\u{fffd}[2J\n    error  b\n    failed out of\n    failed fuel\n";
+        assert_eq!(set_in(&entry), expected);
+    }
+
+    #[test]
+    fn lines_that_are_not_kept_are_counted_where_they_were() {
+        let mut lines = Lines::NONE;
+        for number in 0..1000 {
+            lines.push(Level::Info, &format!("line {number}"));
+        }
+        let kept = lines.iter().count();
+        let all = entry((Trigger::Http, "/"), Outcome::Done, lines);
+        let said = set_in(&all);
+        let passed = format!("\n    … {} more\n", 1000 - kept);
+        assert!(said.contains(&passed), "{said}");
+        assert_eq!(said.lines().count(), kept + 1);
+        assert!(said.ends_with("line 999\n"), "{said}");
+        let first = set_in(&all.only(|line| line.number() == 0));
+        assert_eq!(first, "    info   line 0\n    … 999 more\n");
+    }
+}

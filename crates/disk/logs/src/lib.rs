@@ -32,7 +32,7 @@ mod writer;
 
 pub use entry::{Entry, Outcome, Trigger, Work};
 pub use limits::Limits;
-pub use lines::{Level, Line, Lines};
+pub use lines::{Level, Line, Lines, plain};
 pub use moment::Moment;
 pub use owner::Owner;
 pub use query::{BadCondition, Condition, Found, Query};
