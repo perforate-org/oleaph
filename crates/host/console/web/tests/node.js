@@ -84,7 +84,12 @@ const change = (back, what, version, by) => ({ at: overview.asOf - back * hour, 
 const storefront = {
   live: "3fa85f64a1b2",
   before: ["0b9c2d7e44f1", "71aa90e5c2d8"],
-  tried: ["9c1e4abf0d37"],
+  tried: ["e2407bb1956c"],
+  rollout: {
+    turn: 7, version: "9c1e4abf0d37", at: 1, over: overview.asOf + 6 * 60_000,
+    steps: [{ share: 0, lasts: 300 }, { share: 500, lasts: 600 }, { share: 2500, lasts: 600 }, { share: 5000, lasts: 600 }],
+    failed: { new: 2, old: 1, shadow: 0 }, others: "asBefore",
+  },
   publishers: [
     { id: "8d5e01", ...home, workflow: ".github/workflows/oleaph-storefront.yml", may: "live", code: main, bucket: "assets" },
     { id: "8d5e02", ...home, workflow: ".github/workflows/oleaph-storefront.yml", may: "pull", code: null, bucket: "assets" },
@@ -102,10 +107,19 @@ const storefront = {
 const apps = {
   storefront,
   "storefront-pr-12": {
-    live: "5b82fd3e07b1", before: [], tried: [], publishers: [],
+    live: "5b82fd3e07b1", before: [], tried: [], rollout: null, publishers: [],
     history: [change(5, "live", "5b82fd3e07b1", job("8d5e02", { kind: "pull", name: "12" }, "a91f0020d4c5f1b8d3310e07b1c944d0a87f20b7", "1301"))],
   },
-  mailer: { live: null, before: [], tried: [], publishers: [], history: [] },
+  mailer: { live: null, before: [], tried: [], rollout: null, publishers: [], history: [] },
+};
+// What becomes of the storefront's version on its way.
+const steer = ({ turn, word }) => {
+  const { rollout } = storefront;
+  if (rollout?.turn !== turn) return { state: "refused", why: "it is on its way no more" };
+  if (word === "abort") storefront.rollout = null;
+  else if (word === "hold" || word === "resume") storefront.rollout = { ...rollout, over: word === "hold" ? null : overview.asOf };
+  else storefront.rollout = { ...rollout, at: word.next + 1, over: overview.asOf + 10 * 60_000 };
+  return { state: "steered" };
 };
 const linked = {
   publishers: { branch: "8d5e04", pulls: "8d5e05" },
@@ -138,6 +152,7 @@ export function createHost() {
       if (name === "pick") return null;
       if (name === "disconnect") { github = { app: null, repositories: [] }; return { state: "told", ...github }; }
       if (name === "link") return link(data);
+      if (name === "steer") return steer(data);
       if (out) return { state: "out", why: "" };
       return { state: "in", operator: "abcde-fghij-klmno", overview };
     },

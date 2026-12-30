@@ -2,8 +2,8 @@
 //! procedure reaches them.
 
 use crate::__bindings::oleaph::db::objects::{self as host, Fault as Told};
+use crate::call::caller::Principal;
 use crate::call::{Query, Update};
-use crate::caller::Principal;
 
 /// A bucket of the space's objects, by name.
 ///
@@ -354,7 +354,7 @@ impl From<Fault> for crate::Failed {
 #[cfg(test)]
 mod tests {
     use super::{Fault, Object, Told, Upload, Voucher, host};
-    use crate::caller::Principal;
+    use crate::call::caller::Principal;
 
     #[test]
     fn an_object_tells_what_the_host_said_of_it() {

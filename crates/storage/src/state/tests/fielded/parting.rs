@@ -3,7 +3,7 @@
 use tempfile::TempDir;
 
 use super::*;
-use crate::command::kept::charge::Charge;
+use crate::command::kept::usage::charge::Charge;
 
 /// What a test does next.
 #[derive(Debug, Clone)]

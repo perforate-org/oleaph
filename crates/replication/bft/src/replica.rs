@@ -26,6 +26,7 @@ pub(crate) use self::rules::apps::{Sitting, given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};
+pub use self::rules::makeup::Makeup;
 pub use self::rules::shared::{
     Account, Awaited, Burden, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue, Prices,
     Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage,

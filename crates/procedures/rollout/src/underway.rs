@@ -87,6 +87,12 @@ impl Underway {
         format!("{next}, by {}", self.plan)
     }
 
+    /// The steps it takes, one after the other.
+    #[must_use]
+    pub fn steps(&self) -> &[Step] {
+        self.plan.steps()
+    }
+
     /// The number of the step it is at, from 0.
     #[must_use]
     pub const fn nth(&self) -> u8 {

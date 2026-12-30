@@ -120,7 +120,8 @@ below are covered so far.
 | in memory and in files that outlast a restart | Test: [`a_page_on_disk_outlasts_the_server`](../crates/access/http/src/pages/tests.rs) |
 | sends the best one that the browser reads | Test: [`an_object_goes_in_the_smallest_form_the_browser_reads`](../crates/access/http/src/tests/objects.rs) |
 | So a page that is open while a new version takes over still finds the scripts it loads later. | Test: [`a_version_that_ran_before_still_has_its_files`](../crates/access/http/src/tests/objects.rs) |
-| `oleaph logs` asks all of them, as a controller of the space | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs); Test: [`only_a_controller_of_a_bft_space_reads_what_its_apps_logged`](../crates/node/tests/console/apps/logs.rs) |
+| Saying something costs a call a unit of fuel for each byte. | Test: [`what_a_call_says_costs_it_fuel_for_each_byte`](../crates/procedures/wasm/src/tests/logs.rs) |
+| `oleaph logs` asks every node, as a controller of the space | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs); Test: [`only_a_controller_of_a_bft_space_reads_what_its_apps_logged`](../crates/node/tests/console/apps/logs.rs) |
 | `--follow` goes on with what comes. | Test: [`what_comes_later_is_shown_once`](../crates/node/src/client/watch/said.rs) |
 | `--level warn`, `--text declined` and `--where user=5`, for lines in JSON, pick calls. | Test: [`lines_are_found_by_level_and_text`](../crates/disk/logs/src/query.rs); Test: [`lines_of_json_are_found_by_their_fields`](../crates/disk/logs/src/query.rs) |
 | An answer over HTTP tells the number of its request in the header `oleaph-request` | Test: [`an_answer_tells_the_number_that_the_call_was_given`](../crates/access/http/src/tests/numbered.rs) |
@@ -256,6 +257,7 @@ below are covered so far.
 | Remove the file to shut the browser out at once. | Test: [`an_operator_whose_file_is_removed_is_none`](../crates/host/console/src/tests.rs) |
 | An operator reads the state of the whole cluster and the logs of its apps | Test: [`an_operator_s_browser_reads_what_apps_logged`](../crates/node/tests/console/browser.rs) |
 | An operator can link a repository to any app | Test: [`an_operator_links_a_repository_and_nobody_else`](../crates/host/console/src/tests.rs) |
+| An operator can move a new version of an app on to more people, or take it back. | Test: [`an_operator_steers_a_version_on_its_way`](../crates/host/console/src/tests.rs); Test: [`an_operator_steers_a_version_on_its_way`](../crates/node/tests/console/browser.rs) |
 | The page therefore opens on any node that runs, even when the others are gone. | Test: [`a_console_opens_while_no_shard_has_a_leader`](../crates/node/tests/console/browser.rs) |
 | Browsers sign only on `localhost` or over HTTPS. | Test: [`a_console_is_opened_where_a_browser_signs`](../crates/host/console/src/origin.rs) |
 
@@ -337,7 +339,7 @@ below are covered so far.
 | The app sees which daemon called | Test: [`a_request_reaches_an_app_as_over_http`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_hono_app_reads_who_called_and_the_calls_moment`](../crates/procedures/wasm/tests/js.rs) |
 | The app does not run it a second time: the program gets the first reply. | Test: [`a_call_whose_reply_the_runner_took_with_it_runs_once`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_daemon_s_call_runs_once_until_its_next_turn`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | A call that only reads is not kept, and reads again. | Test: [`a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number`](../crates/storage/src/command/kept/running/tests/apps.rs) |
-| The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/kept/heard.rs) |
+| The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/outcall/heard.rs) |
 | What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer. | **Nothing yet.** The tests check this for chat messages, whose turns run as those of requests do, and a trial that is run by hand kills the machines during requests. |
 | the app gets one answer | Test: [`a_mail_answered_unnoticed_is_forgotten_too`](../crates/access/lenticel/tests/plot/courier.rs) |
 | Requests come one at a time, those of one shard in the order the app sent them. | Test: [`many_mails_come_in_order_and_while_answers_are_lost`](../crates/access/lenticel/tests/plot/courier.rs) |
@@ -546,6 +548,10 @@ below are covered so far.
 | Only that key reads, writes and erases it. | Model: [`asOwnersAsked`](../specs/tenants/tenants.qnt); Test: [`only_its_owner_erases_a_space_and_once`](../crates/meta/src/space/tenants.rs); Test: [`whoever_opens_a_space_reads_and_writes_it_alone`](../crates/node/tests/console/tenants.rs) |
 | `erase` deletes everything in it for good. | Model: [`gone`](../specs/tenants/tenants.qnt) |
 | It counts as stored until the members delete it, and that deletion is free. | Test: [`a_value_that_expired_costs_its_space_nothing_more`](../crates/node/tests/console/tenants.rs) |
+| Anyone may call the apps of a space over HTTP, at a node that has the directory's charter, and need not sign. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs) |
+| An app reads and writes the keys of its own space only. | Test: [`an_app_of_an_area_reaches_no_key_outside_its_own`](../crates/storage/src/command/kept/running/tests/area.rs) |
+| A signed call that may write runs once, however often the request is sent. | Test: [`a_signed_request_is_to_the_space_by_its_name`](../crates/replication/bft/src/replica/rules/shared/housed.rs) |
+| When a space moves to another shard, its apps move with it. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs) |
 | Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
 | `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
 | No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |

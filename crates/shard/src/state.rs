@@ -633,7 +633,7 @@ impl<M: Keys> ShardStateOn<M> {
     /// comes to is not to be told before.
     pub fn try_call(&self, trials: &Trials<&KvStateOn<M>>, call: &Call) -> Option<Tried>
     where
-        M: Keys + Sync,
+        M: Medium + Sync,
         KvStateOn<M>: Sync,
     {
         let fits = call.fits(self.shard.keys());

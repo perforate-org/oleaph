@@ -69,6 +69,11 @@ declare module "oleaph:db/search@0.1.0" {
   export function find(query: string, start: Uint8Array, end: Uint8Array | undefined, limit: number): Hit[];
 }
 
+declare module "oleaph:db/log@0.1.0" {
+  export type Level = "debug" | "info" | "warn" | "error";
+  export function print(level: Level, text: string): void;
+}
+
 declare module "oleaph:db/channels@0.1.0" {
   export type Message = { tag: "text"; val: string } | { tag: "binary"; val: Uint8Array };
   export function publish(channel: string, message: Message): void;

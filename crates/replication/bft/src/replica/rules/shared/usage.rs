@@ -23,6 +23,16 @@ impl Spent {
         }
     }
 
+    /// As of `stretch`, where each later one takes as many as `each` off: what
+    /// a call burned past what was left is so made up for.
+    pub(super) const fn worn(self, stretch: u64, each: u64) -> Self {
+        let later = stretch.saturating_sub(self.stretch);
+        Self {
+            stretch: self.stretch.saturating_add(later),
+            units: self.units.saturating_sub(each.saturating_mul(later)),
+        }
+    }
+
     /// The same, with `units` more.
     pub(super) const fn plus(self, units: u64) -> Self {
         Self {
@@ -92,9 +102,10 @@ impl Usage {
         self.stored
     }
 
-    /// The units it used of its share in `second`.
-    pub(super) const fn spent(self, second: u64) -> Spent {
-        self.spent.at(second)
+    /// The units it used of its share, `each` a second, as of `second`: more
+    /// than that is still to be made up for.
+    pub(super) const fn spent(self, second: u64, each: u64) -> Spent {
+        self.spent.worn(second, each)
     }
 
     /// The units it used past its share in `minute`.
@@ -102,15 +113,15 @@ impl Usage {
         self.past.at(minute)
     }
 
-    /// The same, once a command used `own` units of its share in `second`,
-    /// and `past` more in `minute`.
+    /// The same, once a command used `own` units of its share, which leaves it
+    /// at `spent` before that, and `past` more in `minute`.
     pub(super) const fn spending(
         self,
-        (second, own): (u64, u64),
+        (spent, own): (Spent, u64),
         (minute, past): (u64, u64),
     ) -> Self {
         Self {
-            spent: self.spent.at(second).plus(own),
+            spent: spent.plus(own),
             past: self.past.at(minute).plus(past),
             total: self.total.saturating_add(own).saturating_add(past),
             ..self

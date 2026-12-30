@@ -1,6 +1,7 @@
-//! Copies of a state that share its keys.
+//! A state whose keys may lie in memory over pages: where they go, and copies
+//! that share them.
 
-use super::{AnyMedium, KvStateOn};
+use super::{AnyMedium, KvStateOn, Layering, Restrata, Stratified};
 
 impl KvStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys ([`AnyMedium::share`]).
@@ -31,5 +32,24 @@ impl KvStateOn<AnyMedium> {
             held: None,
             due: self.due.clone(),
         }
+    }
+}
+
+impl<M: Stratified> KvStateOn<M> {
+    /// How many bytes of keys it holds in memory, as
+    /// [`Footprint`](super::Footprint) counts them.
+    pub fn in_memory(&self) -> u64 {
+        self.keys.in_memory()
+    }
+
+    /// Moves keys a step towards where `layering` says they go; see
+    /// [`Stratified::restrata`]. What the state holds and how it reads do
+    /// not change.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails; the keys then read as they did.
+    pub fn restrata(&mut self, layering: Layering<'_>) -> Result<Restrata, M::Error> {
+        self.keys.restrata(layering, self.version)
     }
 }

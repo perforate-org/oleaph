@@ -4018,6 +4018,7 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "lara-graph",
+ "log",
  "oleaph-codec",
  "oleaph-data",
  "oleaph-gql",

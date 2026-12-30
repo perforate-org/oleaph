@@ -56,10 +56,10 @@ mod chunks;
 mod clock;
 mod holding;
 mod lanes;
+mod layers;
 mod locks;
 mod medium;
 mod parcel;
-mod sharing;
 mod standing;
 mod transit;
 mod view;
@@ -570,16 +570,6 @@ impl<M: Keys> KvStateOn<M> {
             Command::Script(script) => return self.run(version, &script, noted),
             Command::Call(call) => return self.call(version, (&call, tried), graph, noted),
             Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
-            Command::Install(Install::Erasure(app)) => {
-                let batch = self.erased(&app)?;
-                if let Some(abort) = self.blocks(&batch) {
-                    return Ok(Outcome::Aborted(abort));
-                }
-                if batch.ops().len() <= MOST_ERASED {
-                    self.procedures.install(Install::Erasure(app));
-                }
-                batch
-            }
             Command::Install(install) => {
                 return self.change_apps(version, install, graph, noted);
             }
@@ -598,11 +588,33 @@ impl<M: Keys> KvStateOn<M> {
         self.write(version, writes, noted)
     }
 
+    /// Removes, at `version`, the first of the keys that `app` keeps its own,
+    /// and with the last of them the app.
+    fn erase(
+        &mut self,
+        version: Version,
+        app: AppName,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        let batch = self.erased(&app)?;
+        if let Some(abort) = self.blocks(&batch) {
+            return Ok(Outcome::Aborted(abort));
+        }
+        if batch.ops().len() <= MOST_ERASED {
+            self.procedures.install(Install::Erasure(app));
+        }
+        self.write(version, batch, noted)
+    }
+
     /// What removes the first of the keys that `app` keeps its own, and that it
     /// was set up: it will be again, over whatever is left.
     fn erased(&self, app: &AppName) -> Result<WriteBatch, M::Error> {
-        let area = app.area();
-        let batch = WriteBatch::new().delete(group::setup_of(app.as_str()));
+        let area = self.procedures.place(app.area());
+        let mark = self.procedures.place(group::setup_of(app.as_str()));
+        let batch = WriteBatch::new().delete(mark);
         self.range(Bound::Included(&area), Bound::Unbounded)
             .take_while(|entry| !matches!(entry, Ok((key, _)) if !key.starts_with(&area)))
             .take(MOST_ERASED)
@@ -1824,29 +1836,6 @@ impl<M: Keys> KvStateOn<M> {
         M: Medium,
     {
         self.keys.adopt(refreshed)
-    }
-
-    /// How many bytes of keys it holds in memory, as [`Footprint`] counts
-    /// them.
-    pub fn in_memory(&self) -> u64
-    where
-        M: Stratified,
-    {
-        self.keys.in_memory()
-    }
-
-    /// Moves keys a step towards where `layering` says they go; see
-    /// [`Stratified::restrata`]. What the state holds and how it reads do
-    /// not change.
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails; the keys then read as they did.
-    pub fn restrata(&mut self, layering: Layering<'_>) -> Result<Restrata, M::Error>
-    where
-        M: Stratified,
-    {
-        self.keys.restrata(layering, self.version)
     }
 
     /// The owner's bytes of the newest checkpoint of the store the keys
