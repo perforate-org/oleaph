@@ -10,13 +10,14 @@ use super::modules::Held;
 use super::running::leaving::Leaving;
 use super::shadow::Shadowing;
 use super::usage::Usage;
+use crate::Incoming;
 use crate::across::Deadline;
 use crate::command::app::AppName;
-use crate::command::body::{Digest, Writing};
+use crate::command::body::{Access, Digest, Writing};
 use crate::command::call::Call;
 use crate::command::install::{
     Allowance, Bodies, Candidate, Config, Curb, Editions, Fuel, Heap, Install, Lineup, Listed,
-    ReadFuel, Reads, Revision, Searchable, Start,
+    Pausing, ReadFuel, Reads, Revision, Searchable, Start,
 };
 use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::{Delivery, MessageId, Took};
@@ -333,7 +334,7 @@ fn a_shard_allows_what_was_installed_last() {
         Vec::new(),
         Vec::new(),
     );
-    let kept = procedures.resolve(&call).unwrap();
+    let kept = procedures.resolve(&call, Deadline::from_millis(0)).unwrap();
     assert_eq!((kept.allowance(), kept.body()), (allowance, None));
 }
 
@@ -478,12 +479,12 @@ fn grants_decode_once_each_in_order_and_never_empty() {
     };
     let granted = entry(granting("read:users/"));
     // The grants, then no messages taken, no daemon heard of, nothing spent,
-    // none curbed, none configured, none rewritten and none that chose how
-    // it is read.
-    let head = out.len() - 4 - granted.len() - 28;
+    // none curbed, none paused, none configured, none rewritten and none that
+    // chose how it is read.
+    let head = out.len() - 4 - granted.len() - 32;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 28]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 32]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(Install::Grants {
@@ -572,12 +573,12 @@ fn curbs_decode_once_each_in_order_and_never_free() {
         entry
     };
     let full = entry(curbing("shop", Curb::Full));
-    // The curbs, then no app configured, none rewritten and none that chose
-    // how it is read.
-    let head = out.len() - 4 - full.len() - 12;
+    // The curbs, then no app paused, none configured, none rewritten and none
+    // that chose how it is read.
+    let head = out.len() - 4 - full.len() - 16;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 12]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 16]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(curbing("cart", Curb::Exhausted));
@@ -794,6 +795,70 @@ fn the_apps_of_a_shard_and_of_an_area_answer_their_own_calls_alone() {
     });
     let call = Call::app(app(), Vec::new(), Vec::new(), Vec::new());
     let within = call.clone().within(Prefix::new("a/"));
-    assert!(procedures.resolve(&call).is_ok());
-    assert_eq!(procedures.resolve(&within).err(), Some(Abort::Uninstalled));
+    assert!(procedures.resolve(&call, Deadline::from_millis(0)).is_ok());
+    assert_eq!(
+        procedures.resolve(&within, Deadline::from_millis(0)).err(),
+        Some(Abort::Uninstalled)
+    );
+}
+
+//= docs/apps.md#pause-an-app
+//# What the app does by itself goes on:** its timers, what it called out for,
+//# and what other apps ask of it.
+#[test]
+fn what_is_paused_is_not_done_for_those_who_ask_until_then() {
+    let shop = || "shop".parse::<AppName>().unwrap();
+    let at = Deadline::from_millis;
+    let mut procedures = Procedures::default();
+    let install = Install::App {
+        app: shop(),
+        body: b"a".to_vec(),
+    };
+    procedures.install(install);
+    let pausing = |change: &str| Install::Pause {
+        app: shop(),
+        pausing: change.parse::<Pausing>().unwrap(),
+    };
+    procedures.install(pausing("paused:POST+/buy@100"));
+    let buys = || Call::app(shop(), b"buy".to_vec(), Vec::new(), Vec::new());
+    let why = |held: &Procedures, call: &Call, now: u64| {
+        let resolved = held.resolve(call, at(now));
+        resolved.err()
+    };
+    let paused = Some(Abort::Paused(at(100)));
+    assert_eq!(why(&procedures, &buys(), 99), paused);
+    assert_eq!(why(&procedures, &buys(), 100), None, "over");
+    let looks = buys().with_access(Access::Read);
+    assert_eq!(why(&procedures, &looks, 0), None, "it only reads");
+    let web = |method: Method, target: &str| {
+        let incoming = Incoming::new(method, target, Vec::new(), Vec::new());
+        Call::web(shop(), &incoming).unwrap()
+    };
+    assert_eq!(why(&procedures, &web(Method::Post, "/buy?n=1"), 0), paused);
+    assert_eq!(why(&procedures, &web(Method::Get, "/buy"), 0), None);
+
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    let read = Procedures::decode(&mut Reader::new(&out));
+    assert_eq!(read, Ok(procedures.clone()));
+
+    procedures.install(pausing("paused:/*@200"));
+    let all = Some(Abort::Paused(at(200)));
+    assert_eq!(why(&procedures, &looks, 0), all);
+    let [by_shard, setup] = [
+        buys().delivering(Delivery::new(MessageId::new([1; 20]), at(9))),
+        Call::setup(shop(), &Config::default()),
+    ];
+    assert_eq!(why(&procedures, &by_shard, 0), None, "another app asks");
+    assert_eq!(why(&procedures, &setup, 0), None);
+    procedures.install(pausing("unpaused:/*"));
+    assert_eq!(why(&procedures, &looks, 0), None);
+    assert_eq!(procedures.pauses_of(&shop()).to_string(), "POST+/buy@100");
+    let kept: Vec<_> = procedures.pauses().collect();
+    assert_eq!(kept, [(&shop(), &"POST+/buy@100".parse().unwrap())]);
+    procedures.install(pausing("pauses:none"));
+    assert_eq!(procedures.pauses().count(), 0);
+    procedures.install(pausing("paused:/*@200"));
+    procedures.install(Install::Removal(shop()));
+    assert_eq!(procedures.pauses().count(), 0, "gone with the app");
 }

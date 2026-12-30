@@ -132,6 +132,11 @@ below are covered so far.
 | Each may ask while some of the fuel is left. | Test: [`whoever_burned_the_fuel_waits_and_nobody_else`](../crates/access/http/src/asked/rates.rs) |
 | When none is left, the next message closes the connection with the code `1008`. | Test: [`a_websocket_ends_once_whoever_opened_it_has_no_fuel_left`](../crates/access/http/src/tests/limited.rs) |
 | What it burns to draw one again counts for whoever asked when it was due. | Test: [`whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it`](../crates/access/http/src/pages/tests.rs) |
+| Whoever asks for it is answered `503 Service Unavailable`, with `retry-after`, and the app does not run for it. | Test: [`nobody_may_ask_for_what_is_paused_until_then`](../crates/access/http/src/tests/limited.rs) |
+| A pause ends by itself. | Test: [`one_ends_by_itself_and_of_two_about_the_same_the_last_counts`](../crates/storage/src/command/install/limits/pauses.rs) |
+| What the app does by itself goes on:** its timers, what it called out for, and what other apps ask of it. | Test: [`what_is_paused_is_not_done_for_those_who_ask_until_then`](../crates/storage/src/command/kept/tests.rs) |
+| With one more, the one that would end first ends. | Test: [`with_one_too_many_the_one_that_would_end_first_ends`](../crates/storage/src/command/install/limits/pauses.rs) |
+| The app's history tells who paused it, and when | Test: [`a_pause_is_told_with_who_asked_for_it`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/chronicle.rs) |
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
 | A call over prefixes on several shards runs as a transaction across them | Model: [`atomic`](../specs/ahead/ahead.qnt) |

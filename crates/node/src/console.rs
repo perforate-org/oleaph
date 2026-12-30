@@ -93,6 +93,14 @@
 //!                          calls burn at most <fuel> a day (UTC), either `none` for no limit; an app that stores more
 //!                          has its calls that write refused, one that burned more all its calls until the next day.
 //!                          `limit <name> <app> none` for no limits (the default)
+//! pause <name> <app> [<METHOD>] [<path>] for <time>
+//!                          have nobody ask the app for this until so long from now, such as `30m`, `2h` or `7d`,
+//!                          and 30 days at most: a path as in the app's own limits (`/login`, `/users/:id`,
+//!                          `/admin/*`), after a method if only that one counts, or everything. Its timers and what
+//!                          other apps ask of it go on. Said again, it lasts from then on
+//! unpause <name> <app> [<METHOD>] [<path>]
+//!                          let it be asked for this again, or for everything
+//! pauses <name> <app>      what nobody may ask the app for, and until when
 //! reads <name> <app> agreed|one-node
 //!                          have enough members of a bft space's committees that one at least is honest agree on what each
 //!                          call of the app that only reads replies (the default), or have the node that is asked run
@@ -438,7 +446,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | versions <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | migrations <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
+                    | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | versions <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | migrations <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none | pause <name> <app> [<METHOD>] [<path>] for <time> | unpause <name> <app> [<METHOD>] [<path>] | pauses <name> <app> \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | statements <name> [<option>…] | apps | logs <name> <app> [<option>…] | logs @node [<option>…] | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \

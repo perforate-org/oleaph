@@ -458,7 +458,10 @@ fn a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads() {
         Command::decode(encoded.payload()).unwrap(),
         Command::Call(call.clone())
     );
-    let digest = state.resolve(&call).unwrap().map(|kept| kept.digest());
+    let digest = state
+        .resolve(&call, state.now())
+        .unwrap()
+        .map(|kept| kept.digest());
     assert_eq!(
         digest,
         Ok(Some(Digest::component(b"set n v"))),
@@ -466,14 +469,20 @@ fn a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads() {
     );
     let running = Call::web(shop(), &incoming(Method::Get)).unwrap();
     assert_eq!(
-        state.resolve(&running).unwrap().map(|kept| kept.digest()),
+        state
+            .resolve(&running, state.now())
+            .unwrap()
+            .map(|kept| kept.digest()),
         Ok(Some(Digest::component(b"echo"))),
         "and the app the one it did"
     );
     let unkept = Shown::beside(shop(), Edition::of(Digest::component(b"lost")));
     let lost = Call::web(unkept, &incoming(Method::Get)).unwrap();
     assert_eq!(
-        state.resolve(&lost).unwrap().map(|kept| kept.digest()),
+        state
+            .resolve(&lost, state.now())
+            .unwrap()
+            .map(|kept| kept.digest()),
         Err(Abort::Uninstalled)
     );
 }

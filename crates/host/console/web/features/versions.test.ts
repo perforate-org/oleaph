@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 
 import type { App, Change, Code, Job, Publisher, Rollout } from "./api";
-import { ago, authorOf, codeOf, commitUrl, done, listed, suppliersOf, standing, versionsOf } from "./versions";
+import { ago, authorOf, codeOf, commitUrl, dated, done, listed, suppliersOf, standing, versionsOf } from "./versions";
 
 const OPERATOR = { kind: "operator" } as const;
 
@@ -137,4 +137,14 @@ test("a version that goes to more and more says to how many, and what made it st
     "Committee: failed too many people",
     "Committee: stopped on another shard",
   ]);
+});
+
+test("a pause says of what and until when, and puts no version", () => {
+  const until = Date.UTC(2026, 11, 30, 12);
+  const said = ([`paused:POST+/login@${until}`, "unpaused:/admin/*", "pauses:none"] as const).map((what) => change(9, what, "aa"));
+  expect(said.map(done)).toEqual([`Paused POST /login until ${dated(until)}`, "Unpaused /admin/*", "Unpaused"]);
+  const put = change(1, "live", "aa");
+  const paused = app({ live: "aa", history: [...said, put, ...said] });
+  expect(versionsOf(paused)[0]?.put).toEqual(put);
+  expect(listed({ shop: paused })[0]?.since).toEqual(put);
 });

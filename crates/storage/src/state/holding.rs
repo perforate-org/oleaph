@@ -33,7 +33,7 @@ use crate::command::body::{Digest, Release};
 use crate::command::call::{Call, Duty};
 use crate::command::install::{Allowance, Config, Grants, Reads, Writers};
 use crate::command::install::{
-    Curb, DaemonName, Daemons, Destinations, Editions, Install, Revision, Searchable,
+    Curb, DaemonName, Daemons, Destinations, Editions, Install, Pauses, Revision, Searchable,
 };
 use crate::command::kept::area::receipts::Receipts;
 use crate::command::kept::area::timers::{Timer, Timers};
@@ -388,6 +388,17 @@ impl<M> KvStateOn<M> {
         self.procedures.curbs()
     }
 
+    /// What nobody may ask each app for a while, for those with any such here.
+    pub fn pauses(&self) -> impl Iterator<Item = (&AppName, &Pauses)> {
+        self.procedures.pauses()
+    }
+
+    /// What nobody may ask `app` for a while.
+    #[must_use]
+    pub fn pauses_of(&self, app: &AppName) -> Pauses {
+        self.procedures.pauses_of(app)
+    }
+
     /// How many nodes answer the calls of `app` here that only read.
     #[must_use]
     pub fn reads(&self, app: &AppName) -> Reads {
@@ -489,12 +500,13 @@ impl<M: Medium> KvStateOn<M> {
     /// # Errors
     ///
     /// When the medium fails. The inner error is [`Abort::Uninstalled`] when
-    /// it calls an app not installed here, and [`Abort::Misdigested`] when it
+    /// it calls an app not installed here, [`Abort::Paused`] when nobody may
+    /// ask that of the app at `now`, and [`Abort::Misdigested`] when it
     /// calls an app and carries a body.
-    pub fn resolve(&self, call: &Call) -> Result<Result<Kept, Abort>, M::Error> {
+    pub fn resolve(&self, call: &Call, now: Deadline) -> Result<Result<Kept, Abort>, M::Error> {
         Ok(match call.place() {
-            Some(area) => self.installed(area)?.into_procedures().resolve(call),
-            None => self.procedures.resolve(call),
+            Some(area) => self.installed(area)?.into_procedures().resolve(call, now),
+            None => self.procedures.resolve(call, now),
         })
     }
 
@@ -717,12 +729,12 @@ impl<M: Medium> KvStateOn<M> {
             }
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         }
-        let kept = match self.procedures.resolve(call) {
+        let now = self.clock.now();
+        let kept = match self.procedures.resolve(call, now) {
             Ok(resolved) => resolved,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;
-        let now = self.clock.now();
         let known = match tried {
             Some(tried) => tried.come_to((call, now), &kept, (&mut holding, graph.keys()))?,
             None => None,
@@ -924,7 +936,8 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();
-        let mut founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
+        let now = self.clock.now();
+        let mut founded = ahead.run(now, |call| self.procedures.resolve(call, now));
         let burned = founded.burned();
         noted(Noted::Burned(burned));
         let logged = founded.take_logged();

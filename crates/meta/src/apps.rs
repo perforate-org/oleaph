@@ -28,7 +28,8 @@
 //! [`starting`] does, and which formats the apps' data may be in, as [`data`]
 //! does. Who gave an app which version is told as [`history`]
 //! keeps it, and how far a version is that some people get first as
-//! [`rollouts`] does.
+//! [`rollouts`] does, and what nobody may ask an app for a while as [`pauses`]
+//! does.
 //!
 //! A space without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
@@ -41,6 +42,7 @@
 //! one [`Install`] command at a time: the records are what the operator
 //! asked for, and the shards follow.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
@@ -53,7 +55,7 @@ use oleaph_data::Format;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Config, Curb, Debut, Destinations, Digest, Edition, Editions, Fuel,
-    Grants, Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, ReadFuel, Revision,
+    Grants, Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, Pauses, ReadFuel, Revision,
     Searchable, Sizes, Spent, Start, Unadmitted, Writers,
 };
 
@@ -61,6 +63,7 @@ use self::data::stand_ins::{Leaving, STANDS, STANDS_END};
 use self::data::starting::{CONFIGS, CONFIGS_END, FAILED, FAILED_END};
 use self::data::{DATA, DATA_END, Data, Misfit, stand_ins, starting};
 use self::history::Act;
+use self::history::pauses::{self, PAUSES, PAUSES_END};
 use self::spending::{
     SPENT, SPENT_END, WINDOWS, WINDOWS_END, Window, spent_by, spent_of, window_key,
 };
@@ -163,6 +166,8 @@ pub(crate) struct Apps {
     failed: BTreeMap<SpaceId, BTreeMap<AppName, String>>,
     /// The formats of the data of each app where they change.
     changing: BTreeMap<SpaceId, BTreeMap<AppName, Data>>,
+    /// What nobody may ask each app for a while, of those with any such.
+    pauses: BTreeMap<SpaceId, BTreeMap<AppName, Pauses>>,
 }
 
 impl Apps {
@@ -265,6 +270,12 @@ impl Apps {
             .into_iter()
             .flatten()
             .map(|(app, spent)| (app, *spent))
+    }
+
+    /// What nobody may ask each app of `space` for a while that has any such,
+    /// by name.
+    pub(crate) fn pauses(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Pauses)> {
+        self.pauses.get(&space).into_iter().flatten()
     }
 
     /// What each app of `space` with limits may spend, by name.
@@ -385,6 +396,7 @@ impl Apps {
             of.retain(|_, data| data.changes());
         }
         apps.changing.retain(|_, of| !of.is_empty());
+        apps.pauses = named_of(kv, (PAUSES, PAUSES_END), &installs, pauses::told)?;
         Ok(apps)
     }
 
@@ -398,7 +410,8 @@ impl Apps {
     /// day u64 | fuel u64)*)* | count u32 | (space u32 | count u32 | (name |
     /// until u64)*)* | count u32 | (space u32 | revision u64)* | (count u32 |
     /// (space u32 | count u32 | (name | text)*)*){2} | count u32 | (space u32 |
-    /// count u32 | (name | data)*)*`: the apps of each space that has any, then
+    /// count u32 | (name | data)*)* | count u32 | (space u32 | count u32 | (name |
+    /// pauses)*)*`: the apps of each space that has any, then
     /// the spaces only apps write, then the fuel, the fuel of reads, the
     /// memory, the bodies and the destinations of each space that records
     /// them, then the spaces indexed for search, then the grants of each
@@ -406,10 +419,10 @@ impl Apps {
     /// limits and the window of each app with limits, until when each
     /// stand-in for a pull request lasts, the revision of each space whose
     /// apps ever changed, what each app's setup is told and why each that
-    /// failed did, and the formats of the data of each app where they change,
-    /// all in order, the
-    /// records of reads, memory and bodies, the destinations, the grants and
-    /// the limits as text, length prefixed.
+    /// failed did, the formats of the data of each app where they change, and
+    /// what nobody may ask each app for a while, all in order, the
+    /// records of reads, memory and bodies, the destinations, the grants,
+    /// the limits and the pauses as text, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.installed.len())?;
         for (id, apps) in &self.installed {
@@ -454,15 +467,7 @@ impl Apps {
             out.extend_from_slice(&id.get().to_le_bytes());
             out.push(record_of(*searchable));
         }
-        put_count(out, self.grants.len())?;
-        for (id, apps) in &self.grants {
-            out.extend_from_slice(&id.get().to_le_bytes());
-            put_count(out, apps.len())?;
-            for (app, grants) in apps {
-                put_bytes(out, app.as_str().as_bytes())?;
-                put_bytes(out, grants.to_string().as_bytes())?;
-            }
-        }
+        put_named(out, &self.grants, spelt)?;
         put_count(out, self.spent.len())?;
         for (id, apps) in &self.spent {
             out.extend_from_slice(&id.get().to_le_bytes());
@@ -497,8 +502,8 @@ impl Apps {
             out.extend_from_slice(&id.get().to_le_bytes());
             out.extend_from_slice(&revision.get().to_le_bytes());
         }
-        put_named(out, &self.configs, |config| config.bytes())?;
-        put_named(out, &self.failed, |reason| reason.as_bytes())?;
+        put_named(out, &self.configs, |config| config.bytes().into())?;
+        put_named(out, &self.failed, |reason| reason.as_bytes().into())?;
         put_count(out, self.changing.len())?;
         for (id, apps) in &self.changing {
             out.extend_from_slice(&id.get().to_le_bytes());
@@ -508,6 +513,7 @@ impl Apps {
                 data.encode(out)?;
             }
         }
+        put_named(out, &self.pauses, spelt)?;
         Ok(())
     }
 
@@ -558,6 +564,9 @@ impl Apps {
             })?,
             changing: by_space(reader, &installs, |reader| {
                 filled(by_name(reader, Data::decode)?)
+            })?,
+            pauses: by_space(reader, &installs, |reader| {
+                filled(decode_named(reader, pauses::told)?)
             })?,
         })
     }
@@ -652,7 +661,7 @@ fn by_name<'bytes, V>(
 fn put_named<V>(
     out: &mut Vec<u8>,
     named: &BTreeMap<SpaceId, BTreeMap<AppName, V>>,
-    bytes: impl Fn(&V) -> &[u8],
+    bytes: impl Fn(&V) -> Cow<'_, [u8]>,
 ) -> io::Result<()> {
     put_count(out, named.len())?;
     for (id, apps) in named {
@@ -660,10 +669,15 @@ fn put_named<V>(
         put_count(out, apps.len())?;
         for (app, value) in apps {
             put_bytes(out, app.as_str().as_bytes())?;
-            put_bytes(out, bytes(value))?;
+            put_bytes(out, &bytes(value))?;
         }
     }
     Ok(())
+}
+
+/// `value` as text, for [`put_named`].
+fn spelt(value: &impl ToString) -> Cow<'_, [u8]> {
+    value.to_string().into_bytes().into()
 }
 
 /// Reads `count u32 | (name | versions)*` off the front of `reader`,
@@ -1139,8 +1153,9 @@ pub(crate) fn record(
             }
         }
         // What curbs an app is the meta shard's judgement, not the
-        // operator's record. How many nodes answer its reads is recorded for
-        // none: see [`Installing::Led`].
+        // operator's record, and a pause is recorded with who asked for it. How
+        // many nodes answer its reads is recorded for none: see
+        // [`Installing::Led`].
         Install::Curb { .. } | _ => {}
     }
     Ok(())

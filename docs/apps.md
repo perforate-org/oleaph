@@ -421,7 +421,8 @@ versions an app was given, the newest first:
 Each line says when, whether the version was put live, put to be `tried` or `switched` to, which one
 it is, and who did it. A version that goes to [some people
 first](#give-a-new-version-to-some-people-first) has a line for each share, such as `5%`, and for
-when it was `held`, `resumed` or `stopped`. What it did by itself says `rollout 12/0`: how many
+when it was `held`, `resumed` or `stopped`, and one that ran while the app was
+[`paused`](#pause-an-app) or `unpaused` says so. What it did by itself says `rollout 12/0`: how many
 people the new version had failed, and how many the old one. For a job that is the number of its
 publisher, then the service, the repository's number and name, the branch, tag or pull request, the
 commit, and the numbers of the run and of the account that started it. For a [machine with its own
@@ -753,6 +754,40 @@ set for the same path.
 - **A [kept page](#kept-pages)** burns nothing when it is shown. What it burns to draw one again counts
   for whoever asked when it was due.
 - What the app does by itself, and what other apps ask of it, counts for nobody.
+
+## Pause an app
+
+When something of an app is attacked, or goes wrong, nobody has to be let ask for it until it is
+seen to. At the console:
+
+```text
+pause games shop POST /login for 30m
+pause games shop /admin/* for 2h
+pause games shop for 1h
+```
+
+As a controller, it is `oleaph apps pause shop POST /login for 30m`. Whoever asks for it is
+answered `503 Service Unavailable`, with `retry-after`, and the app does not run for it.
+
+- **What is paused** is a path of the app, after a method if only that one counts, written as in a
+  [limit of the app itself](#limit-how-often-each-may-ask). A method alone is all of its paths, and
+  without either it is everything.
+- **A pause ends by itself.** It lasts as long as you say, 30 days at most (`30m`, `2h`, `7d`). Say
+  it again, and it lasts that long from then on.
+- **`unpause games shop POST /login`** ends one before that, and `unpause games shop` all of them.
+  `pauses games shop` lists them, with when each ends.
+- **It holds on every node:** the shards refuse such calls themselves, within some seconds, and at
+  once in a `bft` space. So it holds for procedures called without HTTP too, which count by their
+  name: `GET /stock` for one that only reads, `POST /buy` for one that may write.
+- **A [kept page](#kept-pages)** of what is paused is not shown either.
+- **A WebSocket** opens with `GET`, and what the app is told of it, from its opening on, counts as a
+  `POST` of the same path. The next message over one that is open closes it, and the app does not
+  hear of that.
+- **What the app does by itself goes on:** its timers, what it called out for, and what other apps
+  ask of it. To stop what comes by way of another app, pause that one.
+
+There may be 64 pauses of one app. With one more, the one that would end first ends. The
+app's history tells who paused it, and when: see [who published what](#see-who-published-what).
 
 ## Call an app over HTTP
 
