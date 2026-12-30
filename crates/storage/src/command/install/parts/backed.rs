@@ -31,8 +31,12 @@ impl Backed {
         }))
     }
 
-    /// How many bytes the part holds, as [`Packed::length`].
-    pub(super) fn length(&self) -> Result<usize, BadPart> {
+    /// How many bytes the part holds.
+    ///
+    /// # Errors
+    ///
+    /// When it says none, or more than a part may.
+    pub fn length(&self) -> Result<usize, BadPart> {
         self.packed.length()
     }
 

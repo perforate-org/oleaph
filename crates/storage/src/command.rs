@@ -29,7 +29,7 @@ use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
-use crate::span::{Reach, SpaceId, Spans};
+use crate::span::{Prefix, Reach, SpaceId, Spans};
 
 /// Everything that can be written to the log.
 ///
@@ -232,6 +232,53 @@ impl Command {
             Some(ahead.call())
         } else {
             None
+        }
+    }
+
+    /// What has the shard do in `area` what the command does to the
+    /// area's keys or its apps; `None` for one that does more: a change
+    /// to the graph, a part of a transaction across shards, a call that names
+    /// what it runs by its digest.
+    ///
+    /// A [transaction whole](crate::Whole) goes as a [`Command::Txn`]: the
+    /// shard keeps no decision of it, which would be of no key space.
+    #[must_use]
+    pub fn under(self, area: &Prefix) -> Option<Self> {
+        match self.undecided()? {
+            Self::Kv(batch) => Some(Self::Kv(batch.under(area))),
+            Self::Txn(transaction) => Some(Self::Txn(transaction.under(area)?)),
+            Self::Script(script) => Some(Self::Script(script.under(area))),
+            Self::Call(call) if call.app_name().is_some() && call.place().is_none() => {
+                Some(Self::Call(call.within(area.clone())))
+            }
+            Self::Install(install) if !matches!(install, Install::Within { .. }) => {
+                Some(Self::Install(Install::Within {
+                    area: area.clone(),
+                    install: Box::new(install),
+                }))
+            }
+            Self::Prepare(_)
+            | Self::Whole(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => None,
+        }
+    }
+
+    /// The area of the shard whose apps it calls or changes, if it does not
+    /// the shard's own.
+    #[must_use]
+    pub fn place(&self) -> Option<&Prefix> {
+        if let Self::Install(Install::Within { area, .. }) = self {
+            Some(area)
+        } else {
+            self.call().and_then(Call::place)
         }
     }
 

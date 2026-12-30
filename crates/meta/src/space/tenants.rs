@@ -1032,7 +1032,7 @@ impl Tenants {
         let given = self.naming.given(&name, tenant)?;
         let number = tenant.get().to_le_bytes();
         let tenancy = Tenancy::new([owner]).opened(second_of(now));
-        let errand = Errand::Open(tenant, tenancy);
+        let errand = Errand::Open(tenant, tenancy, given.as_str().into());
         let batch = load
             .ask(WriteBatch::new(), shard, &errand)?
             .put(OPENED, number)
@@ -1493,12 +1493,12 @@ mod tests {
         assert_eq!((listed.shard(), listed.phase()), (EAST, Phase::Open));
 
         let errands = [
-            (EAST, 0, FIRST, "ann"),
-            (WEST, 0, SECOND, "bob"),
-            (EAST, 1, Tenant::new(3), "ann"),
+            (EAST, 0, FIRST, "ann", "shop"),
+            (WEST, 0, SECOND, "bob", "game"),
+            (EAST, 1, Tenant::new(3), "ann", "blog"),
         ];
-        for (shard, place, tenant, owner) in errands {
-            let wanted = Errand::Open(tenant, held_by(owner));
+        for (shard, place, tenant, owner, name) in errands {
+            let wanted = Errand::Open(tenant, held_by(owner), name.into());
             let errand = Tenants::errand(&kv, shard, place).unwrap();
             assert_eq!(errand, Some(wanted), "{shard} {place}");
             let entry = Tenants::listed(&kv, tenant).unwrap().unwrap();
@@ -1580,7 +1580,7 @@ mod tests {
         let errand = Tenants::errand(&kv, EAST, 0).unwrap();
         assert_eq!(
             errand,
-            Some(Errand::Open(FIRST, held_by("ann"))),
+            Some(Errand::Open(FIRST, held_by("ann"), "shop".into())),
             "she writes to it"
         );
         refused(&mut kv, "bob", &Ask::Erase(FIRST), "not the owner");
