@@ -1,0 +1,162 @@
+//! Looks at what the calls of an app logged, on every node that may have run
+//! them.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::time::{Duration, SystemTime};
+
+use futures_util::future::join_all;
+use oleaph_client::Client;
+use oleaph_consensus::{NodeId, Peer};
+use oleaph_join::resolve;
+use oleaph_logs::{Moment, Query};
+use oleaph_meta::SpaceName;
+use oleaph_net::{Quic, Wall};
+use oleaph_shard::SpaceId;
+use oleaph_storage::AppName;
+use tokio::io::{AsyncWriteExt as _, stderr, stdout};
+
+use super::question::{Question, Told};
+use super::said::{Gathered, Seen};
+use crate::NodeError;
+use crate::args::looking::{Going, Looking, Wanted};
+use crate::chores::install::Unrecorded;
+
+/// How often what is new is asked for.
+const EVERY: Duration = Duration::from_secs(1);
+
+/// How far back what is new is looked for, in milliseconds: a call shows on a
+/// node some time after its moment, and the clocks of nodes differ.
+const BACK: u64 = 30_000;
+
+/// The most calls of a node that are new at once.
+const MOST_NEW: usize = 10_000;
+
+/// Shows what `looking` asks for on stdout, and what is missing from it on
+/// stderr, until there is no more to come.
+///
+/// # Errors
+///
+/// When it cannot join the cluster, the cluster has no such space, or
+/// this client controls it on none of its nodes.
+pub async fn show(looking: &Looking) -> Result<(), NodeError> {
+    let (entry, name) = (looking.joining().entry(), looking.joining().space());
+    let (endpoint, client) = entry.join().await?;
+    let space = resolve(&client, name).await?;
+    let quic = entry.introduced(&endpoint)?;
+    let named = (space, name.clone());
+    let nodes = client.keepers(space);
+    if nodes.is_empty() {
+        return Err(Unrecorded::Uncontrolled(name.clone()).into());
+    }
+    let asking = Asking::new(quic, nodes, (named, looking.app()));
+    let began = now();
+    let mut gathered = asking.gather(looking.wanted().query(began)).await;
+    if gathered.is_barred() {
+        return Err(Unrecorded::Uncontrolled(name.clone()).into());
+    }
+    let most = looking.wanted().most();
+    gathered.keep_last(most);
+    let mut told = BTreeSet::new();
+    tell(&gathered, &mut told).await?;
+    match looking.going() {
+        Going::Once => return Ok(()),
+        Going::On => {}
+    }
+    let mut seen = Seen::from(gathered.new_from(most, began), gathered);
+    loop {
+        tokio::time::sleep(EVERY).await;
+        let since = now().before(BACK);
+        let query = looking.wanted().query(began).up_to(MOST_NEW);
+        let query = query.between(since, Moment::from_millis(u64::MAX));
+        let new = seen.new_of(asking.gather(query).await, since);
+        tell(&new, &mut told).await?;
+    }
+}
+
+/// The calls of `app` of the space `named` by its id and name that `wanted`
+/// asks for, as every node that `client` knows of tells of them through
+/// `quic`, a node's own.
+pub(crate) async fn look(
+    quic: Quic,
+    client: &Client<Quic, Wall>,
+    (named, app): ((SpaceId, SpaceName), &AppName),
+    wanted: &Wanted,
+) -> String {
+    let nodes = client.keepers(named.0);
+    let asking = Asking::new(quic, nodes, (named, app));
+    let mut gathered = asking.gather(wanted.query(now())).await;
+    gathered.keep_last(wanted.most());
+    let mut lines = gathered.missing();
+    lines.insert(0, gathered.calls().trim_end().to_owned());
+    lines.retain(|line| !line.is_empty());
+    if lines.is_empty() {
+        return format!("ok: {app} logged nothing like that");
+    }
+    lines.join("\n")
+}
+
+/// Shows what was `gathered`, and what is missing from it that was not `told`
+/// before.
+async fn tell(gathered: &Gathered, told: &mut BTreeSet<String>) -> io::Result<()> {
+    let mut out = stdout();
+    out.write_all(gathered.calls().as_bytes()).await?;
+    out.flush().await?;
+    let missing: BTreeSet<String> = gathered.missing().into_iter().collect();
+    for line in missing.difference(told) {
+        stderr()
+            .write_all(format!("oleaph: {line}\n").as_bytes())
+            .await?;
+    }
+    *told = missing;
+    Ok(())
+}
+
+/// The moment it is.
+fn now() -> Moment {
+    let now = oleaph_storage::Deadline::of(SystemTime::now());
+    Moment::from_millis(now.millis())
+}
+
+/// What asks nodes for the logs of an app.
+struct Asking {
+    quic: Quic,
+    nodes: BTreeMap<NodeId, Peer>,
+    /// What each is asked, but for which calls.
+    question: Question,
+}
+
+impl Asking {
+    fn new(
+        quic: Quic,
+        nodes: BTreeMap<NodeId, Peer>,
+        (space, app): ((SpaceId, SpaceName), &AppName),
+    ) -> Self {
+        Self {
+            quic,
+            nodes,
+            question: Question::new(space, app.clone(), Query::last(0)),
+        }
+    }
+
+    /// What all of them tell of what `query` asks for, asked at once.
+    async fn gather(&self, query: Query) -> Gathered {
+        let question = self.question.asking(query);
+        let question = &question;
+        let asked = self.nodes.iter().map(|(node, peer)| async move {
+            let told = self.ask(*node, peer, question).await;
+            (*node, told.map_err(|error| error.to_string()))
+        });
+        let mut gathered = Gathered::default();
+        for (node, told) in join_all(asked).await {
+            gathered.take(node, told);
+        }
+        gathered
+    }
+
+    /// What `node`, reached as `peer`, answers to `question`.
+    async fn ask(&self, node: NodeId, peer: &Peer, question: &Question) -> io::Result<Told> {
+        let answer = self.quic.logs(node, peer, &question.encode()?).await?;
+        Told::decode(&answer).map_err(io::Error::other)
+    }
+}

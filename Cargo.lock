@@ -3492,6 +3492,7 @@ dependencies = [
  "oleaph-doors",
  "oleaph-edge",
  "oleaph-fetch",
+ "oleaph-logs",
  "oleaph-meta",
  "oleaph-objects",
  "oleaph-query",

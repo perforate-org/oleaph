@@ -46,7 +46,8 @@ impl Controllers {
     pub const NONE: Self = Self(Vec::new());
 
     /// Whether `key` is one's.
-    fn lists(&self, key: &VerifyingKey) -> bool {
+    #[must_use]
+    pub fn lists(&self, key: &VerifyingKey) -> bool {
         self.0.contains(key)
     }
 }
