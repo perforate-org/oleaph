@@ -5,7 +5,7 @@ use futures_util::FutureExt as _;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Digest, Fuel, Grants, Install, WriteBatch, Writers};
+use oleaph_storage::{AppName, Digest, Fuel, Grants, Install, Reads, WriteBatch, Writers};
 
 use super::{BadControllers, Controllers};
 use crate::alone::Alone;
@@ -82,6 +82,9 @@ fn installs(meta: &Alone, key: &VerifyingKey, within: &str, install: Install) ->
     installing
 }
 
+//= docs/apps.md#let-one-node-answer-reads
+//# A `cft` space has no such choice: the leader of a shard answers its reads
+//# alone.
 #[test]
 fn a_controller_installs_what_guards_no_machine() {
     let meta = controlled();
@@ -111,6 +114,19 @@ fn a_controller_installs_what_guards_no_machine() {
         installs(&meta, &key(1), "default", Install::Fuel(Fuel::new(1))),
         Installing::Reserved(founding),
         "the operator's to say"
+    );
+    let reads = || Install::Reads {
+        app: app(),
+        reads: Reads::OneNode,
+    };
+    assert_eq!(
+        installs(&meta, &key(1), "default", reads()),
+        Installing::Led(founding),
+        "one node answers each read already"
+    );
+    assert_eq!(
+        installs(&meta, &key(2), "default", reads()),
+        Installing::Uncontrolled(founding)
     );
     assert!(
         matches!(

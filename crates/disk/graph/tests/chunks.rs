@@ -9,7 +9,8 @@
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec::DecodeError;
 use oleaph_graph::{
-    Applied, Assembly, CHUNK_PAGES, Change, Ends, GlobalVertexId, Keeping, Partitions, Vgp,
+    Applied, Assembly, CHUNK_PAGES, Change, Ends, GlobalVertexId, Keeping, Partitions, Tract, Vgp,
+    Writing,
 };
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
@@ -25,6 +26,11 @@ fn add(partitions: &mut Partitions, vgp: u32) -> GlobalVertexId {
         panic!("a node change adds a vertex")
     };
     vertex
+}
+
+/// Partition `vgp`, in a graph of its own.
+const fn alone(vgp: u32) -> Tract {
+    Tract::of(Vgp::new(vgp))
 }
 
 fn link(partitions: &mut Partitions, from: GlobalVertexId, to: GlobalVertexId) {
@@ -59,6 +65,7 @@ fn assembled(chunks: &[Vec<u8>]) -> Result<(Partitions, bool), DecodeError> {
 #[test]
 fn partitions_come_back_from_their_chunks() {
     let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
     let hub = add(&mut partitions, 3);
     // Enough edges at one vertex that its partition takes several chunks.
     for i in 0..40_000_u32 {
@@ -85,8 +92,8 @@ fn partitions_come_back_from_their_chunks() {
         panic!("partition 3 takes several chunks")
     };
     let mut astray = second.clone();
-    if let Some(vgp) = astray.get_mut(0..4) {
-        vgp.copy_from_slice(&9_u32.to_le_bytes());
+    if let Some(tract) = astray.get_mut(0..8) {
+        tract.copy_from_slice(&[9_u32, 9].map(u32::to_le_bytes).concat());
     }
     let mut partial = Assembly::default();
     assert!(
@@ -97,7 +104,7 @@ fn partitions_come_back_from_their_chunks() {
     // The second chunk without the first, of a partition said to hold
     // more pages than it does, so that the chunk is not its last.
     let mut alone = second.clone();
-    if let Some(count) = alone.get_mut(4..8) {
+    if let Some(count) = alone.get_mut(9..13) {
         let held = u32::from_le_bytes(count.try_into().unwrap());
         count.copy_from_slice(&(held + 16).to_le_bytes());
     }
@@ -110,8 +117,8 @@ fn partitions_come_back_from_their_chunks() {
     );
     // The second chunk's header alone, carrying no page.
     let mut bare = second.clone();
-    bare.truncate(16);
-    if let Some(count) = bare.get_mut(12..16) {
+    bare.truncate(21);
+    if let Some(count) = bare.get_mut(17..21) {
         count.copy_from_slice(&0_u32.to_le_bytes());
     }
     let mut waiting = Assembly::default();
@@ -145,6 +152,7 @@ fn partitions_come_back_from_their_chunks() {
 #[test]
 fn an_unchanged_partition_cuts_the_same_chunks() {
     let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
     let (a, b) = (add(&mut partitions, 1), add(&mut partitions, 2));
     link(&mut partitions, a, b);
     let before = chunks(&partitions);
@@ -157,6 +165,7 @@ fn an_unchanged_partition_cuts_the_same_chunks() {
 #[test]
 fn chunks_out_of_order_or_damaged_are_refused() {
     let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
     let (a, b) = (add(&mut partitions, 1), add(&mut partitions, 2));
     link(&mut partitions, a, b);
     let chunks = chunks(&partitions);
@@ -183,9 +192,9 @@ fn chunks_out_of_order_or_damaged_are_refused() {
     cut.truncate(cut.len() - 1);
     assert!(partial.take(&cut).is_err(), "a chunk cut short");
     assert!(partial.is_idle());
-    // The header's magic, past the 16 bytes of the chunk's own header.
+    // The header's magic, past the 21 bytes of the chunk's own header.
     let mut damaged = chunks.first().unwrap().clone();
-    if let Some(byte) = damaged.get_mut(16) {
+    if let Some(byte) = damaged.get_mut(21) {
         *byte ^= 0xFF;
     }
     assert_eq!(
@@ -194,8 +203,8 @@ fn chunks_out_of_order_or_damaged_are_refused() {
         "a graph that does not open"
     );
     let mut empty = chunks.first().unwrap().clone();
-    empty.truncate(16);
-    if let Some(count) = empty.get_mut(12) {
+    empty.truncate(21);
+    if let Some(count) = empty.get_mut(17) {
         *count = 0;
     }
     assert_eq!(
@@ -208,31 +217,47 @@ fn chunks_out_of_order_or_damaged_are_refused() {
 }
 
 /// A chunk that says that it carries `count` pages from `first` on, of the
-/// `of` of partition 1: all zeros.
+/// `of` of partition 1's own graph: all zeros.
 fn raw(of: u32, first: u32, count: u32) -> Vec<u8> {
     let head = [of, first, count].map(u32::to_le_bytes).concat();
     let pages = vec![0_u8; 4096].repeat(usize::try_from(count).unwrap());
-    [1_u32.to_le_bytes().as_slice(), &head, &pages].concat()
+    let sheet = [1, 0, 0, 0, 1, 0, 0, 0, 2];
+    [sheet.as_slice(), &head, &pages].concat()
 }
 
 #[test]
 fn a_chunk_of_more_pages_than_its_partition_or_of_another_size_is_refused() {
     let take = |partial: &mut Assembly, chunk: Vec<u8>| {
         let taken = partial.take(&chunk);
-        taken.map(|(mark, whole)| (mark.vgp(), whole.is_some()))
+        taken.map(|(mark, whole)| (mark.tract(), whole.is_some()))
     };
     let mut partial = Assembly::default();
     assert_eq!(
         take(&mut partial, raw(16, 0, 17)),
         Err(DecodeError::Invalid)
     );
-    let first = Ok((Vgp::new(1), false));
+    let first = Ok((alone(1), false));
     assert_eq!(take(&mut partial, raw(32, 0, 16)), first);
     let other = take(&mut partial, raw(48, 16, 16));
     assert_eq!(other, Err(DecodeError::Invalid), "of another size");
     assert_eq!(take(&mut partial, raw(32, 0, 16)), first);
     let last = take(&mut partial, raw(32, 16, 16));
-    assert_eq!(last, Ok((Vgp::new(1), true)), "of the same");
+    assert_eq!(last, Ok((alone(1), true)), "of the same");
+}
+
+#[test]
+fn a_graph_goes_with_all_of_its_partitions_or_not() {
+    let mut held = Partitions::default();
+    let _vertex = add(&mut held, 4);
+    held.cut(Vgp::new(3)).unwrap();
+    held.cut(Vgp::new(7)).unwrap();
+    let digests = |first, last| held.digests(Vgp::new(first)..=Vgp::new(last));
+    assert!(digests(3, 6).is_some_and(|chunks| !chunks.is_empty()));
+    assert_eq!(digests(0, 9), digests(3, 6), "and others that none has");
+    assert_eq!(digests(3, 5), None, "without its last");
+    assert_eq!(digests(4, 6), None, "without its first");
+    assert_eq!(digests(4, 5), None, "without either");
+    assert_eq!(digests(7, 9), Some(vec![]), "none of them");
 }
 
 /// Brings the partitions from 0 to 100 of `into` on their way in to the
@@ -240,15 +265,17 @@ fn a_chunk_of_more_pages_than_its_partition_or_of_another_size_is_refused() {
 /// took.
 fn stage(into: &mut Partitions, from: &Partitions) -> usize {
     let all = Vgp::new(0)..=Vgp::new(100);
-    let staged = into.digests(all.clone());
+    let staged = into.digests(all.clone()).unwrap();
     let missing: Vec<_> = from
         .digests(all.clone())
+        .unwrap()
         .into_iter()
         .filter(|chunk| !staged.contains(chunk))
         .collect();
     for (from_page, _) in &missing {
         let chunk = from.chunk_from(*from_page).unwrap();
-        assert_eq!(into.stage(&chunk), Ok(from_page.vgp()), "staged");
+        assert_eq!(into.can_stage(&chunk), Some(from_page.tract()), "it can be");
+        assert_eq!(into.stage(&chunk), Ok(from_page.tract()), "staged");
     }
     assert_eq!(
         into.digests(all.clone()),
@@ -261,17 +288,19 @@ fn stage(into: &mut Partitions, from: &Partitions) -> usize {
 #[test]
 fn a_partition_on_its_way_in_is_no_graph_until_it_lands() {
     let mut giver = Partitions::default();
+    giver.cover(Vec::new());
     let hub = add(&mut giver, 3);
     for _ in 0..40_000 {
         let other = add(&mut giver, 9);
         link(&mut giver, hub, other);
     }
     let mut taker = Partitions::default();
+    taker.cover(Vec::new());
     let own = add(&mut taker, 5);
     let wanted = giver_and(&giver, &taker);
     let full = stage(&mut taker, &wanted);
     assert!(full > 3, "{full} chunks");
-    assert_eq!(taker.held().collect::<Vec<_>>(), [Vgp::new(5)], "not held");
+    assert_eq!(taker.held().collect::<Vec<_>>(), [alone(5)], "not held");
     assert!(taker.can_land());
 
     // The giver goes on changing, and what changed is all there is to send.
@@ -281,7 +310,7 @@ fn a_partition_on_its_way_in_is_no_graph_until_it_lands() {
     assert!(again < full, "{again} of {full} chunks sent again");
 
     // Its chunks and its footprint are those of any partition.
-    let kept = |vgp: Vgp| match vgp.get() {
+    let kept = |tract: Tract| match tract.first().get() {
         5 => Some(Keeping::Held),
         _ => Some(Keeping::Arriving),
     };
@@ -329,8 +358,9 @@ fn a_partition_on_its_way_in_is_no_graph_until_it_lands() {
 /// have once they are in.
 fn giver_and(giver: &Partitions, taker: &Partitions) -> Partitions {
     let mut all = giver.clone();
-    for vgp in taker.held() {
-        all.take(vgp, taker.graph(vgp).unwrap().clone()).unwrap();
+    for tract in taker.held() {
+        let graph = taker.graph(tract.first()).unwrap().clone();
+        all.take(tract, graph).unwrap();
     }
     all
 }
@@ -338,15 +368,17 @@ fn giver_and(giver: &Partitions, taker: &Partitions) -> Partitions {
 #[test]
 fn a_partition_staged_in_part_does_not_land() {
     let mut giver = Partitions::default();
+    giver.cover(Vec::new());
     let hub = add(&mut giver, 3);
     for _ in 0..40_000 {
         let other = add(&mut giver, 3);
         link(&mut giver, hub, other);
     }
     let mut taker = Partitions::default();
+    taker.cover(Vec::new());
     let (_, second) = giver.chunk_after(None).unwrap();
     let (rest, _) = giver.chunk_after(Some(second)).unwrap();
-    assert_eq!(taker.stage(&rest), Ok(Vgp::new(3)));
+    assert_eq!(taker.stage(&rest), Ok(alone(3)));
     assert!(!taker.can_land(), "its first pages are missing");
     taker.land();
     assert_eq!(taker.footprints().count(), 0, "nothing is left of it");
@@ -354,9 +386,59 @@ fn a_partition_staged_in_part_does_not_land() {
     // One staged before when it had more pages starts again.
     let _more = stage(&mut taker, &giver);
     let mut small = Partitions::default();
+    small.cover(Vec::new());
     let _one = add(&mut small, 3);
     let _less = stage(&mut taker, &small);
     assert!(taker.can_land());
     taker.land();
     assert!(taker.eq(&small), "the giver's last pages alone");
+}
+
+#[test]
+fn a_side_of_a_cut_moves_with_all_it_is_kept_as() {
+    let mut giver = Partitions::default();
+    let hub = add(&mut giver, 3);
+    for at in 0..3_000_u32 {
+        let other = add(&mut giver, 3 + at % 2);
+        link(&mut giver, hub, other);
+    }
+    let of = |of: &Partitions| of.footprints().map(|(_, bytes)| bytes).sum::<u64>();
+    let whole = of(&giver);
+    giver.cut(Vgp::new(4)).unwrap();
+    let sides: Vec<Tract> = giver.held().collect();
+    for side in &sides {
+        assert_eq!(giver.write(side.first(), 2_000), Ok(Writing::On));
+    }
+    assert!(of(&giver) * 2 < whole * 3, "neither side counts the other");
+    assert_eq!(
+        giver.digests(Vgp::new(0)..=Vgp::new(100)),
+        None,
+        "it does not go before it is written"
+    );
+
+    let mut taker = Partitions::default();
+    for chunk in chunks(&giver) {
+        let _staged = taker.stage(&chunk).unwrap();
+    }
+    assert!(taker.can_land());
+    let mut landed = taker.clone();
+    landed.land();
+    assert_eq!(landed, giver);
+    assert!(landed.writing().eq(sides.iter().copied()));
+    // Each of the memories is needed.
+    let all = chunks(&giver);
+    let sheet = |chunk: &[u8]| (chunk[0], chunk[8]);
+    for layer in 0..3 {
+        let mut fewer = Partitions::default();
+        for chunk in all.iter().filter(|chunk| sheet(chunk) != (0, layer)) {
+            let _staged = fewer.stage(chunk).unwrap();
+        }
+        assert!(!fewer.can_land(), "without {layer}");
+        fewer.land();
+        assert!(fewer.held().eq([sides[1]]), "the other alone");
+        let some = all.iter().filter(|chunk| sheet(chunk) != (0, layer));
+        let came: Vec<_> = some.cloned().collect();
+        let came = assembled(&came).map(|(_, is_whole)| is_whole);
+        assert_ne!(came, Ok(true), "without {layer}");
+    }
 }

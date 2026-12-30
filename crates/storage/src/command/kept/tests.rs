@@ -16,7 +16,7 @@ use crate::command::body::{Digest, Writing};
 use crate::command::call::Call;
 use crate::command::install::{
     Allowance, Bodies, Candidate, Config, Curb, Editions, Fuel, Heap, Install, Lineup, Listed,
-    ReadFuel, Revision, Searchable, Start,
+    ReadFuel, Reads, Revision, Searchable, Start,
 };
 use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::{Delivery, MessageId, Took};
@@ -478,11 +478,12 @@ fn grants_decode_once_each_in_order_and_never_empty() {
     };
     let granted = entry(granting("read:users/"));
     // The grants, then no messages taken, no daemon heard of, nothing spent,
-    // none curbed, none configured and none rewritten.
-    let head = out.len() - 4 - granted.len() - 24;
+    // none curbed, none configured, none rewritten and none that chose how
+    // it is read.
+    let head = out.len() - 4 - granted.len() - 28;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 24]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 28]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(Install::Grants {
@@ -571,11 +572,12 @@ fn curbs_decode_once_each_in_order_and_never_free() {
         entry
     };
     let full = entry(curbing("shop", Curb::Full));
-    // The curbs, then no app configured and none rewritten.
-    let head = out.len() - 4 - full.len() - 8;
+    // The curbs, then no app configured, none rewritten and none that chose
+    // how it is read.
+    let head = out.len() - 4 - full.len() - 12;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 8]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 12]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(curbing("cart", Curb::Exhausted));
@@ -605,6 +607,31 @@ fn curbs_decode_once_each_in_order_and_never_free() {
     );
     procedures.install(Install::Removal("shop".parse().unwrap()));
     assert_eq!(procedures.curbs().count(), 0, "gone with the app");
+}
+
+#[test]
+fn how_an_app_is_read_stays_with_the_shard_until_the_app_goes() {
+    let shop: AppName = "shop".parse().unwrap();
+    let mut procedures = Procedures::default();
+    let before = procedures.fingerprint().unwrap();
+    procedures.install(Install::Reads {
+        app: shop.clone(),
+        reads: Reads::OneNode,
+    });
+    assert_eq!(procedures.reads(&shop), Reads::OneNode);
+    assert_ne!(
+        procedures.fingerprint().unwrap(),
+        before,
+        "every shard of a space is to have it alike"
+    );
+    let mut out = Vec::new();
+    procedures.encode(&mut out).unwrap();
+    let read = Procedures::decode(&mut Reader::new(&out)).unwrap();
+    assert_eq!(read, procedures);
+    let half = procedures.split_off(b"m", Usage::default());
+    assert_eq!(half.reads(&shop), Reads::OneNode, "on both halves");
+    procedures.install(Install::Removal(shop.clone()));
+    assert_eq!(procedures.reads(&shop), Reads::Agreed, "gone with the app");
 }
 
 #[test]
@@ -737,11 +764,11 @@ fn configs_decode_once_each_in_order_and_never_empty() {
         entry
     };
     let shop = entry(telling("shop", b"{}"));
-    // The configs, then no app rewritten.
-    let head = out.len() - 4 - shop.len() - 4;
+    // The configs, then no app rewritten and none that chose how it is read.
+    let head = out.len() - 4 - shop.len() - 8;
     let read = |entries: &[&[u8]]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        let bytes = [&out[..head], &count, &entries.concat(), &[0; 4]].concat();
+        let bytes = [&out[..head], &count, &entries.concat(), &[0; 8]].concat();
         Procedures::decode(&mut Reader::new(&bytes))
     };
     let cart = entry(telling("cart", b"1"));

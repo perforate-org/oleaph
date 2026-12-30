@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! query = u64(at) u64(now) bytes(command)
-//! face  = (0 procedures | 1 handler) digest bodies bytes(rules)
+//! face  = (0 procedures | 1 handler) digest bodies bytes(rules) reads
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! rolled = 0 none | 1 rollout
 //! ```
@@ -19,7 +19,7 @@ use oleaph_rollout::Rollout;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions,
-    Face, KvStateOn, Language, Medium, Outcome, Prefix, Readiness, Searched, Shown, Stamp,
+    Face, KvStateOn, Language, Medium, Outcome, Prefix, Readiness, Reads, Searched, Shown, Stamp,
     Uncatalogued, Unreadable, Version,
 };
 
@@ -44,6 +44,7 @@ pub struct Faced {
     face: Face,
     bodies: Bodies,
     limits: Rules,
+    reads: Reads,
 }
 
 impl Faced {
@@ -55,6 +56,7 @@ impl Faced {
             face,
             bodies,
             limits: Rules::default(),
+            reads: Reads::Agreed,
         }
     }
 
@@ -71,6 +73,7 @@ impl Faced {
                 Err(Uncatalogued::Uninterpreted) => Rules::default(),
                 Err(Uncatalogued::Unread(_) | _) => Rules::Unreadable,
             },
+            reads: Reads::Agreed,
         }
     }
 
@@ -84,6 +87,18 @@ impl Faced {
     #[must_use]
     pub fn exchanging(self, bodies: Bodies) -> Self {
         Self { bodies, ..self }
+    }
+
+    /// The same, its calls that only read answered as `reads` says.
+    #[must_use]
+    pub fn read_by(self, reads: Reads) -> Self {
+        Self { reads, ..self }
+    }
+
+    /// How many nodes answer its calls that only read.
+    #[must_use]
+    pub const fn reads(&self) -> Reads {
+        self.reads
     }
 
     /// Whether it has an HTTP handler, or procedures alone.
@@ -266,19 +281,19 @@ pub(crate) fn is_told(call: &oleaph_storage::Call) -> bool {
 }
 
 /// The versions of `app` that `kv` keeps, one of those of `area` or of the
-/// shard's own, and what a call of one may use; `None` when none is installed.
+/// shard's own, what a call of one may use, and how its reads are answered; `None` when none is installed.
 fn kept<M: Medium>(
     kv: &KvStateOn<M>,
     area: Option<&Prefix>,
     app: &AppName,
-) -> Result<Option<(Editions, Allowance)>, M::Error> {
+) -> Result<Option<(Editions, Allowance, Reads)>, M::Error> {
     let Some(area) = area else {
         let kept = kv.apps().find(|(name, _)| *name == app);
-        return Ok(kept.map(|(_, kept)| (kept.clone(), kv.allowance())));
+        return Ok(kept.map(|(_, kept)| (kept.clone(), kv.allowance(), kv.reads(app))));
     };
     let installed = kv.installed(area)?;
     let kept = installed.apps().find(|(name, _)| *name == app);
-    Ok(kept.map(|(_, kept)| (kept.clone(), installed.allowance())))
+    Ok(kept.map(|(_, kept)| (kept.clone(), installed.allowance(), installed.reads(app))))
 }
 
 /// The answer of `replica` to how the version `shown` of an app of `area`, or
@@ -287,17 +302,18 @@ pub(crate) async fn face(replica: &impl Replicated, area: Option<&Prefix>, shown
     let installed = replica
         .read(|state| {
             kept(state.kv(), area, shown.app()).map(|kept| {
-                let (kept, most) = kept?;
+                let (kept, most, reads) = kept?;
                 let digest = kept.shown(shown.edition())?;
-                Some((digest, oleaph_storage::module(digest), most))
+                Some((digest, oleaph_storage::module(digest), (most, reads)))
             })
         })
         .await;
     told(installed.map(|installed| {
         installed.map(|installed| match installed {
-            Some((digest, Some(body), allowance)) => {
+            Some((digest, Some(body), (allowance, reads))) => {
                 let body = Body::new(digest, &body, allowance);
-                Reply::Face(digest, Faced::read(body, allowance.bodies()))
+                let faced = Faced::read(body, allowance.bodies()).read_by(reads);
+                Reply::Face(digest, faced)
             }
             Some((_, None, _)) => Reply::Refused(Abort::Unscripted),
             None => Reply::Refused(Abort::Uninstalled),
@@ -315,7 +331,7 @@ pub(crate) async fn editions(
 ) -> Reply {
     let kept = replica.read(|state| {
         let left = area.map_or_else(|| Left::of(state.kv(), &app), |_| Left::Nothing);
-        kept(state.kv(), area, &app).map(|kept| kept.map(|(editions, _)| (editions, left)))
+        kept(state.kv(), area, &app).map(|kept| kept.map(|(editions, ..)| (editions, left)))
     });
     told(kept.await.map(|kept| {
         kept.map(|kept| {
@@ -358,7 +374,9 @@ pub(in crate::remote) fn put_face(
     ]);
     digest.encode(out);
     faced.bodies.encode(out);
-    put_bytes(out, faced.limits.to_string().as_bytes())
+    put_bytes(out, faced.limits.to_string().as_bytes())?;
+    faced.reads.encode(out);
+    Ok(())
 }
 
 /// Appends the question how ready the body of `digest` is, tagged.
@@ -428,7 +446,8 @@ pub(in crate::remote) fn read_face(
     };
     let digest = Digest::decode(reader)?;
     let faced = Faced::new(face, Bodies::decode(reader)?);
-    Ok((digest, faced.limited(Rules::read(&utf8(reader)?))))
+    let faced = faced.limited(Rules::read(&utf8(reader)?));
+    Ok((digest, faced.read_by(Reads::decode(reader)?)))
 }
 
 #[cfg(test)]

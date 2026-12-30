@@ -46,6 +46,21 @@ pub enum Author {
     /// Nobody: a version on its way took its next step, was held or was
     /// stopped by itself, when it and the one before had failed so many.
     Rollout(Tally),
+    /// Nobody: enough members of a shard's committee found this of a version on
+    /// its way. Each knows only whom it answered itself, so no count is told.
+    Committee(Verdict),
+}
+
+/// What the members of a committee found of a version on its way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Verdict {
+    /// It may take its next step.
+    Onward,
+    /// It fails more people than the version before.
+    Failing,
+    /// Another shard of the space stopped it.
+    Elsewhere,
 }
 
 /// One change of an app's versions.
@@ -53,7 +68,8 @@ pub enum Author {
 /// Its text form is a line: when, in seconds since 1970, `live`, `tried`,
 /// `switched`, `stopped`, `held`, `resumed`, `shadow` or a share such as `5%`, the version,
 /// and `operator`, `controller <principal>`, `publisher <number>` and where
-/// the version [came from](Origin), or `rollout` and a [`Tally`].
+/// the version [came from](Origin), `rollout` and a [`Tally`], or `committee`
+/// and `onward`, `failing` or `elsewhere`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entry {
     at: u64,
@@ -116,6 +132,10 @@ const OPERATOR: &str = "operator";
 const CONTROLLER: &str = "controller";
 const PUBLISHER: &str = "publisher";
 const ROLLOUT: &str = "rollout";
+const COMMITTEE: &str = "committee";
+const ONWARD: &str = "onward";
+const FAILING: &str = "failing";
+const ELSEWHERE: &str = "elsewhere";
 
 impl fmt::Display for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -149,6 +169,29 @@ impl FromStr for Change {
     }
 }
 
+impl fmt::Display for Verdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Onward => ONWARD,
+            Self::Failing => FAILING,
+            Self::Elsewhere => ELSEWHERE,
+        })
+    }
+}
+
+impl FromStr for Verdict {
+    type Err = BadEntry;
+
+    fn from_str(text: &str) -> Result<Self, BadEntry> {
+        match text {
+            ONWARD => Ok(Self::Onward),
+            FAILING => Ok(Self::Failing),
+            ELSEWHERE => Ok(Self::Elsewhere),
+            _ => Err(BadEntry),
+        }
+    }
+}
+
 impl fmt::Display for Author {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -156,6 +199,7 @@ impl fmt::Display for Author {
             Self::Controller(principal) => write!(f, "{CONTROLLER} {principal}"),
             Self::Publisher(id, origin) => write!(f, "{PUBLISHER} {id} {origin}"),
             Self::Rollout(tally) => write!(f, "{ROLLOUT} {tally}"),
+            Self::Committee(verdict) => write!(f, "{COMMITTEE} {verdict}"),
         }
     }
 }
@@ -168,6 +212,7 @@ impl FromStr for Author {
             None => (text == OPERATOR).then_some(Self::Operator),
             Some((CONTROLLER, principal)) => principal.parse().ok().map(Self::Controller),
             Some((ROLLOUT, tally)) => tally.parse().ok().map(Self::Rollout),
+            Some((COMMITTEE, verdict)) => verdict.parse().ok().map(Self::Committee),
             Some((PUBLISHER, rest)) => {
                 let (id, origin) = rest.split_once(' ')?;
                 Some(Self::Publisher(id.parse().ok()?, origin.parse().ok()?))

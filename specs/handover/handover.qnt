@@ -19,6 +19,10 @@
 /// carrier: the giver prepares its part only if the span holds just what
 /// the part says, and the taker only if what it staged is that.
 ///
+/// The partitions of the graph that go with the span first go apart from
+/// those that stay, in a graph of their own at the giver, which takes writes
+/// meanwhile (`specs/halves`). Only then are there pieces of it to stage.
+///
 /// The model is at the level of one handover and the shards' states:
 ///
 /// - Each shard applies commands in one order, so an action is atomic at

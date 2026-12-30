@@ -11,7 +11,7 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::{Assurance, Gateway, Mix, Placement, Registry, Space, SpaceName};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 #[cfg(feature = "bft")]
-use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Settling, Unreadable};
+use oleaph_storage::{Abort, Barred, Draft, Outcome, Prepare, Primary, Settling, Unreadable};
 use oleaph_storage::{
     Access, Allowance, AppName, Bodies, Command, Deadline, Digest, Editions, End, Fuel, Heap,
     ReadFuel, Span, TxnId, Version, WriteBatch,
@@ -1304,6 +1304,9 @@ fn a_member_the_others_did_not_wait_for_is_missed_all_the_same() {
     assert_eq!([1, 2, 3].map(is_away), [false, true, false]);
 }
 
+//= docs/apps.md#let-one-node-answer-reads
+//# what a node tells of is at most 20 seconds behind what the committee vouches
+//# for
 #[cfg(feature = "bft")]
 #[test]
 fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
@@ -1324,6 +1327,45 @@ fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
     let stale = committee(&nodes).beside(NodeId::new(2));
     stale.time.move_on(Duration::from_secs(1_021));
     assert_eq!(applied(&stale), None, "the others may be further on");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_in_a_node_has_that_node_alone_answer_a_query() {
+    let done = Reply::Applied(Outcome::Committed(Version::new(4)));
+    let query = Call::Query(Box::new(
+        Query::new(
+            Version::new(4),
+            Deadline::ZERO,
+            crate::fixture::call("get", &["a"]).with_access(Access::Read),
+        )
+        .unwrap(),
+    ));
+    let shard = ledger().id();
+    let alone = |client: &Client<Nodes, Stopped>| {
+        let reply = ready(client.alone(shard, &query)).flatten();
+        (reply, client.reach.calls())
+    };
+    let nodes = |second: Reply| {
+        let said = |id| {
+            Node::says(if id == 2 {
+                second.clone()
+            } else {
+                done.clone()
+            })
+        };
+        committee(&(1..=4).map(|id| (id, said(id))).collect::<Vec<_>>())
+    };
+    let client = nodes(done.clone()).beside(NodeId::new(2));
+    assert_eq!(alone(&client), (Some(done.clone()), vec![2]));
+    assert_eq!(alone(&nodes(done.clone())), (None, vec![]), "in no node");
+    let elsewhere = nodes(done.clone()).beside(NodeId::new(5));
+    assert_eq!(alone(&elsewhere), (None, vec![]), "it keeps no replica");
+    let barred = Outcome::Aborted(Abort::Barred(Barred::Unallowed));
+    let left = nodes(Reply::Applied(barred)).beside(NodeId::new(2));
+    assert_eq!(alone(&left), (None, vec![2]), "the space may have moved");
+    let unable = nodes(Reply::NoReplica).beside(NodeId::new(2));
+    assert_eq!(alone(&unable), (None, vec![2]), "it cannot say");
 }
 
 #[cfg(feature = "bft")]

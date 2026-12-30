@@ -21,7 +21,7 @@ use oleaph_codec::Reader;
 use super::Procedures;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
-use crate::command::install::{Allowance, Editions, Fuel, Install};
+use crate::command::install::{Allowance, Editions, Fuel, Install, Reads};
 use crate::command::script::{Members, Script};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::command::{Command, OfKeys};
@@ -77,6 +77,12 @@ impl Installed {
     #[must_use]
     pub const fn allowance(&self) -> Allowance {
         self.0.allowance()
+    }
+
+    /// How the calls of `app` that only read are answered.
+    #[must_use]
+    pub fn reads(&self, app: &AppName) -> Reads {
+        self.0.reads(app)
     }
 
     /// Whether only a call of the app that `key` is of writes it, or the shard.

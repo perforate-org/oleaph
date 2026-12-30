@@ -12,7 +12,7 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 pub use self::any::{AnyMedium, AnyRange};
 use self::cache::Cache;
 use self::changed::{Changed, Held};
-pub use self::layering::{Budget, Layering, Restrata, Room, Stratified};
+pub use self::layering::{Budget, InMemory, Layering, Restrata, Room, Stratified};
 pub use self::range::StrataRange;
 use self::range::{Piece, bounds, pieces};
 use self::refresh::Ticket;
@@ -205,6 +205,16 @@ impl Strata {
     /// The bytes of the keys in memory.
     fn bytes(&self) -> u64 {
         self.memory.bytes().saturating_add(self.cache.bytes())
+    }
+
+    /// How many bytes of the pages may stay in memory in `room`: none while
+    /// memory holds every key, as no read comes to them.
+    fn for_pages(&self, room: Room) -> u64 {
+        if Spans::from(Span::FULL).without(&self.resident).is_empty() {
+            0
+        } else {
+            room.for_pages()
+        }
     }
 
     /// How many keys are in memory.
@@ -778,6 +788,7 @@ impl Stratified for Strata {
     ) -> Result<Restrata, PagedError> {
         let budget = layering.budget().get();
         self.paged.clone_from(layering.paged());
+        self.pages.cache_at_most(self.for_pages(layering.room()));
         if self.relieve(budget)? == Restrata::Going {
             return Ok(Restrata::Going);
         }
@@ -797,7 +808,7 @@ impl Stratified for Strata {
             self.evict(&leaving, budget)?;
             return Ok(Restrata::Going);
         }
-        if !layering.room().holds(self.bytes()) {
+        if !layering.room().holds(self.in_memory().total()) {
             return Ok(self.shed(budget));
         }
         if layering.room() == Room::All {
@@ -814,8 +825,8 @@ impl Stratified for Strata {
         Ok(promoted)
     }
 
-    fn in_memory(&self) -> u64 {
-        self.bytes()
+    fn in_memory(&self) -> InMemory {
+        InMemory::new(self.bytes(), self.pages.cached())
     }
 }
 
