@@ -93,6 +93,11 @@ export function healthOfAll(space: Space): Health {
   return each.find(({ tone }) => tone === "warn") ?? { tone: "ok", word: "Running" };
 }
 
+/** Whether the node that saw `seen` keeps the apps of `space`: a BFT space has them on its own shards. */
+export function keepsApps(seen: Overview, space: Space): boolean {
+  return space.assurance === "bft" ? space.held.length > 0 : seen.cluster !== null;
+}
+
 /** The CFT replicas of `space` here. */
 export function rafts(space: Space): readonly Cft[] {
   return space.held.flatMap(({ replica }) => (replica.assurance === "cft" ? [replica] : []));
