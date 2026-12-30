@@ -25,7 +25,9 @@ use crate::catalog::numbers::Named;
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::catalog::source::Clause;
 use crate::parsed::{Parsed, Unfit};
-use crate::{Definition, IndexChange, IndexExtent, Pace, Query, TableChange, Text};
+use crate::{
+    Defining, Definition, IndexChange, IndexExtent, Otherwise, Pace, Query, TableChange, Text,
+};
 
 /// When columns are added, and by whom.
 fn later() -> Occasion {
@@ -1132,4 +1134,70 @@ fn a_column_counts_by_no_sequence_that_may_not_come_to_be() {
     let wider = wider.unwrap();
     let copy = "CREATE TABLE copy (nr INT DEFAULT nextval('pet_no_seq'))";
     assert_eq!(begun(&wider, copy).0, Err(Undeclared::Unnumbered));
+}
+
+/// What `sql` declares.
+fn defining(sql: &str) -> Defining {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(sql)) else {
+        panic!("{sql} declares nothing");
+    };
+    defining
+}
+
+/// The first that `sql` changes in `catalog`, or why it may not.
+fn changed(catalog: &Catalog, sql: &str) -> Result<TableChange, String> {
+    let defining = defining(sql);
+    let definition = Definition::of(&defining, catalog).map_err(|unfit| unfit.to_string())?;
+    let piece = definition.pieces().next().ok_or("nothing")?;
+    piece.change(catalog).map_err(|refused| refused.to_string())
+}
+
+#[test]
+fn a_key_is_called_as_no_condition_of_its_table_is() {
+    let housed = Catalog::default().house(&name("shop")).unwrap();
+    let sql = "CREATE TABLE shop.t (a INT, CONSTRAINT c CHECK (a > 0))";
+    let (catalog, _) = done(&housed, sql);
+    let key = |called: &str| {
+        let added = format!("ALTER TABLE shop.t ADD CONSTRAINT {called} UNIQUE (a)");
+        changed(&catalog, &added)
+    };
+    assert!(matches!(key("d"), Ok(TableChange::Bind(..))));
+    let there = Undeclared::KeyExists(name("c"));
+    assert_eq!(key("c"), Ok(TableChange::Astray(there, Otherwise::Fails)));
+}
+
+#[test]
+fn a_type_and_an_index_go_by_their_schemas() {
+    let housed = Catalog::default().house(&name("shop")).unwrap();
+    let catalog = housed.enumerate(&name("mood"), &["ok".to_owned()]).unwrap();
+    let moved = changed(&catalog, "ALTER TYPE mood SET SCHEMA shop");
+    assert!(matches!(moved, Ok(TableChange::Rename(_))), "{moved:?}");
+    let (catalog, plain) = done(&catalog, "CREATE TABLE t (a INT)");
+    let (catalog, within) = done(&catalog, "CREATE TABLE shop.t (a INT)");
+    let (catalog, _) = indexed(&catalog, "i", plain, "a");
+    let (catalog, _) = indexed(&catalog, "shop.i", within, "a");
+    for (index, now) in [("i", "j"), ("shop.i", "shop.j")] {
+        let sql = format!("ALTER INDEX {index} RENAME TO j");
+        let Ok(TableChange::Rename(renaming)) = changed(&catalog, &sql) else {
+            panic!("{sql} calls nothing otherwise");
+        };
+        let next = renaming.done(&catalog).unwrap();
+        assert!(next.index_named(&name(now)).is_some(), "{sql}");
+    }
+}
+
+#[test]
+fn a_table_like_others_is_there_already_only_where_it_may_be() {
+    let (catalog, _) = done(&Catalog::default(), "CREATE TABLE t (a INT)");
+    for (sql, is_done) in [
+        ("CREATE TABLE IF NOT EXISTS t (LIKE u)", true),
+        ("CREATE TABLE IF NOT EXISTS v (LIKE u)", false),
+        ("CREATE TABLE t (LIKE u)", false),
+        ("CREATE TABLE v (LIKE u)", false),
+    ] {
+        let made = defining(sql);
+        assert_eq!(made.likened().unwrap().is_done(&catalog), is_done, "{sql}");
+        let refused = changed(&catalog, sql).unwrap_err();
+        assert!(refused.contains("something else at once"), "{refused}");
+    }
 }

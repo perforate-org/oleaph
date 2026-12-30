@@ -337,3 +337,24 @@ fn no_schema_is_made_around_what_is_there() {
     let since = housed.schemas().map(|(_, since)| since).next();
     assert_eq!(told, [(&store, since.unwrap())]);
 }
+
+#[test]
+fn a_schema_is_told_to_whoever_may_see_something_in_it() {
+    let mut catalog = Catalog::default();
+    for schema in ["seen", "typed", "hidden"] {
+        catalog = catalog.house(&name(schema)).unwrap();
+    }
+    let labels = ["ok".to_owned()];
+    let catalog = catalog.enumerate(&name("typed.mood"), &labels).unwrap();
+    let (catalog, _) = done(&catalog, "CREATE TABLE seen.item (id INT PRIMARY KEY)");
+    let (catalog, _) = done(&catalog, "CREATE TABLE hidden.item (no INT PRIMARY KEY)");
+    let item = || Selected::Nodes(name("seen.item"));
+    let rights = [Right::See, Right::Read(Extent::All)];
+    let allowed: Allowed = rights
+        .map(|right| Permit::new(item(), right))
+        .into_iter()
+        .collect();
+    let seen = catalog.seen(&catalog.visible(&allowed), None);
+    let told: Vec<_> = seen.schemas().map(|(schema, _)| schema.as_str()).collect();
+    assert_eq!(told, ["seen", "typed"]);
+}

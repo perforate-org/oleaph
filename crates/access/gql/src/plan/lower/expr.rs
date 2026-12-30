@@ -28,7 +28,6 @@ use super::{Refused, Speech, each_step};
 use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
-use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
@@ -238,11 +237,6 @@ impl<'q> Terms<'q> {
         self,
     ) -> (BTreeSet<Name>, Vec<String>, BTreeMap<String, Option<Value>>) {
         (self.known, self.unknown, self.settled)
-    }
-
-    /// Notes that `sequence` was looked up.
-    pub(super) fn counted_by(&mut self, sequence: Sequence) {
-        self.known.extend(self.catalog.counting(sequence));
     }
 
     /// Notes that `name` was looked up, and what for if the catalog has a
