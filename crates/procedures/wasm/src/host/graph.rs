@@ -235,6 +235,15 @@ impl graph::Host for Host {
         .await
     }
 
+    async fn merge_nodes(&mut self, keep: u64, other: u64) -> Result<(), Refusal> {
+        let outline = Outline::merging([vertex(keep)?, vertex(other)?]);
+        on(self.mailbox(), move |session, call| {
+            let changed = edit::change(session, call, (&outline, 0))?;
+            Ok(changed.map(|_none| ()))
+        })
+        .await
+    }
+
     async fn add_edge(
         &mut self,
         a: u64,
@@ -376,6 +385,36 @@ impl graph::Host for Host {
         let of = NodeLabels::new(vertex(node)?);
         let found = on(self.mailbox(), move |session, _| ask(session, of)).await?;
         Ok(found.into_iter().map(NodeLabel::id).collect())
+    }
+
+    async fn properties_each(
+        &mut self,
+        nodes: Vec<u64>,
+        property: u16,
+    ) -> Result<Vec<Option<Value>>, Refusal> {
+        let property = AnyProperty::new(property);
+        let each = nodes
+            .into_iter()
+            .map(|node| Ok(PropertyOf::new(vertex(node)?, property)));
+        let each = each.collect::<Result<Vec<_>, Refusal>>()?;
+        let found = on(self.mailbox(), move |session, _| {
+            ask_each(session, &each, MOST_READ)
+        })
+        .await?;
+        Ok(found.into_iter().map(|value| value.map(kept)).collect())
+    }
+
+    async fn node_labels_each(&mut self, nodes: Vec<u64>) -> Result<Vec<Vec<u16>>, Refusal> {
+        let each = nodes
+            .into_iter()
+            .map(|node| Ok(NodeLabels::new(vertex(node)?)));
+        let each = each.collect::<Result<Vec<_>, Refusal>>()?;
+        let found = on(self.mailbox(), move |session, _| {
+            ask_each(session, &each, MOST_READ)
+        })
+        .await?;
+        let ids = |labels: Vec<_>| labels.into_iter().map(NodeLabel::id).collect();
+        Ok(found.into_iter().map(ids).collect())
     }
 }
 
