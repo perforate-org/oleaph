@@ -106,8 +106,6 @@ impl Page {
 #[derive(Debug)]
 pub struct Direct<'shards, S> {
     shards: &'shards S,
-    /// How many nodes answer the calls of apps that only read.
-    reads: Reads,
 }
 
 impl<S> Clone for Direct<'_, S> {
@@ -122,20 +120,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Commands on `shards`.
     #[must_use]
     pub const fn new(shards: &'shards S) -> Self {
-        Self {
-            shards,
-            reads: Reads::Agreed,
-        }
-    }
-
-    /// The same commands, with the calls of an app that only read answered as
-    /// the app chose with `reads`.
-    ///
-    /// [`Reads::OneNode`] is only for one that runs in a node and answers
-    /// those that ask that node: everyone else has the members agree.
-    #[must_use]
-    pub const fn read_by(self, reads: Reads) -> Self {
-        Self { reads, ..self }
+        Self { shards }
     }
 
     /// The value of `key` of `space`, as of the newest version its
@@ -1268,7 +1253,25 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        let (reply, _at) = self.run_told(space, call).await?;
+        self.run_read_by(space, call, Reads::Agreed).await
+    }
+
+    /// Runs `call` as [`Direct::run_call`] does, with one of an app that only
+    /// reads a Byzantine fault tolerant space answered as `reads` says.
+    ///
+    /// [`Reads::OneNode`] is for a client in a node, on behalf of whoever asks
+    /// that node: any other has the members agree all the same.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Direct::run_call`].
+    pub async fn run_read_by(
+        self,
+        space: SpaceId,
+        call: &oleaph_storage::Call,
+        reads: Reads,
+    ) -> Result<Interpreted, Error> {
+        let (reply, _at) = self.run_told(space, call, reads).await?;
         Ok(reply)
     }
 
@@ -1285,7 +1288,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<(Interpreted, Deadline), Error> {
-        let (reply, at) = self.run_told(space, call).await?;
+        let (reply, at) = self.run_told(space, call, Reads::Agreed).await?;
         if let Some(at) = at {
             return Ok((reply, at));
         }
@@ -1299,6 +1302,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
+        reads: Reads,
     ) -> Result<(Interpreted, Option<Deadline>), Error> {
         // A Byzantine fault tolerant shard's members hold the bodies of
         // the apps it has installed, and run no other.
@@ -1319,7 +1323,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             && call.access() == Access::Read
             && is_told(call)
         {
-            return Ok((self.query(space, call).await?, None));
+            return Ok((self.query(space, call, reads).await?, None));
         }
         let mut pauses = pauses();
         loop {
@@ -1352,6 +1356,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
+        reads: Reads,
     ) -> Result<Interpreted, Error> {
         let key = call.home();
         let mut pauses = pauses();
@@ -1364,17 +1369,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             // newest at once, and the members agree on what it is, or it
             // answers alone.
             let told = match self.shards.applied(shard).await {
-                Some(newest) => match alone::alone(self, &newest, call).await {
-                    Some(reply) => Some(reply),
-                    None => self.replied(&newest, call).await.ok(),
-                },
+                Some(newest) => self.replied(&newest, call, reads).await.ok(),
                 None => None,
             };
             let reply = if let Some(reply) = told {
                 reply
             } else {
                 let begun = self.begin(shard, meets).await?;
-                self.replied(&begun, call).await?
+                self.replied(&begun, call, Reads::Agreed).await?
             };
             let error = if let Reply::Applied(Outcome::Called { reply: replied, .. }) = reply {
                 return Ok(replied);
@@ -1396,23 +1398,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     }
 
     /// What the members of the shard `held` agree that `call` of an app, which
-    /// only reads, comes to as of version `at`.
+    /// only reads, comes to as of version `at`, or what the node this client
+    /// runs in says, as `reads` has it.
     async fn replied(
         self,
         (held, at): &(Shard, Version),
         call: &oleaph_storage::Call,
+        reads: Reads,
     ) -> Result<Reply, Error> {
-        let query = self
-            .asking(*at, call)
+        let query = Query::new(*at, self.shards.now(), call.clone())
             .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
+        let query = Call::Query(Box::new(query));
+        if reads == Reads::OneNode
+            && let Some(reply) = self.shards.alone(held.id(), &query).await
+        {
+            return Ok(reply);
+        }
         self.call(held.id(), query).await
-    }
-
-    /// The question what `call` of an app comes to as of version `at`, if it
-    /// only reads.
-    fn asking(self, at: Version, call: &oleaph_storage::Call) -> Option<Call> {
-        let query = Query::new(at, self.shards.now(), call.clone())?;
-        Some(Call::Query(Box::new(query)))
     }
 
     /// The digest of the body of the version `shown` of an app that the
@@ -1977,7 +1979,6 @@ fn outrun(abort: Abort) -> Result<Error, Error> {
     }
 }
 
-mod alone;
 mod basis;
 mod fast;
 mod held;

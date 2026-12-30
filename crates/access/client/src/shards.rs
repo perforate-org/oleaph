@@ -152,10 +152,11 @@ pub trait Shards: Sync {
         BTreeSet::new()
     }
 
-    /// The node this client runs in, if any: whoever reaches the client
-    /// through that node takes its word already.
-    fn host(&self) -> Option<NodeId> {
-        None
+    /// What the replica of `shard` beside this client says that `query`, a
+    /// [`Call::Query`], comes to, which no other member confirms: `None` when
+    /// there is none beside it, or it has no reply to it.
+    fn alone(&self, _shard: ShardId, _query: &Call) -> impl Future<Output = Option<Reply>> + Send {
+        async { None }
     }
 
     /// The shard `shard` and the newest version of it that the replica beside
@@ -270,8 +271,8 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         S::nodes(self)
     }
 
-    fn host(&self) -> Option<NodeId> {
-        S::host(self)
+    fn alone(&self, shard: ShardId, query: &Call) -> impl Future<Output = Option<Reply>> + Send {
+        S::alone(self, shard, query)
     }
 
     fn applied(&self, shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {

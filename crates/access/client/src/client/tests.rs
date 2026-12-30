@@ -1315,9 +1315,7 @@ fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
     let applied = |client: &Client<Nodes, Stopped>| ready(client.applied(ledger().id())).flatten();
     let alone = committee(&nodes);
     assert_eq!(applied(&alone), None, "in no node");
-    assert_eq!(alone.host(), None);
     let client = alone.beside(NodeId::new(2));
-    assert_eq!(client.host(), Some(NodeId::new(2)));
     let newest = Some((ledger(), Version::new(4)));
     assert_eq!(applied(&client), newest);
     assert_eq!(client.reach.calls(), [2, 2], "no one else is asked");
@@ -1330,6 +1328,42 @@ fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
     let stale = committee(&nodes).beside(NodeId::new(2));
     stale.time.move_on(Duration::from_secs(1_021));
     assert_eq!(applied(&stale), None, "the others may be further on");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_in_a_node_has_that_node_alone_answer_a_query() {
+    let done = Reply::Applied(Outcome::Committed(Version::new(4)));
+    let query = Call::Query(Box::new(
+        Query::new(
+            Version::new(4),
+            Deadline::ZERO,
+            crate::fixture::call("get", &["a"]).with_access(Access::Read),
+        )
+        .unwrap(),
+    ));
+    let shard = ledger().id();
+    let alone = |client: &Client<Nodes, Stopped>| {
+        let reply = ready(client.alone(shard, &query)).flatten();
+        (reply, client.reach.calls())
+    };
+    let nodes = |second: Reply| {
+        let said = |id| {
+            Node::says(if id == 2 {
+                second.clone()
+            } else {
+                done.clone()
+            })
+        };
+        committee(&(1..=4).map(|id| (id, said(id))).collect::<Vec<_>>())
+    };
+    let client = nodes(done.clone()).beside(NodeId::new(2));
+    assert_eq!(alone(&client), (Some(done.clone()), vec![2]));
+    assert_eq!(alone(&nodes(done.clone())), (None, vec![]), "in no node");
+    let elsewhere = nodes(done.clone()).beside(NodeId::new(5));
+    assert_eq!(alone(&elsewhere), (None, vec![]), "it keeps no replica");
+    let unable = nodes(Reply::NoReplica).beside(NodeId::new(2));
+    assert_eq!(alone(&unable), (None, vec![2]), "it cannot say");
 }
 
 #[cfg(feature = "bft")]

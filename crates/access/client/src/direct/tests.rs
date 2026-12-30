@@ -73,8 +73,8 @@ struct Scripted {
     parts: BTreeMap<oleaph_storage::Digest, oleaph_storage::Packed>,
     /// What the replica beside this client applied, if there is one.
     applied: Option<(Shard, Version)>,
-    /// The node this client runs in, if any.
-    host: Option<NodeId>,
+    /// What the replica beside this client replies to a query, if anything.
+    alone: Option<Reply>,
     /// How often this client looks before it knows who holds a shard.
     unplaced: Mutex<usize>,
     /// The version of each app installed, and the fuel of a call.
@@ -181,8 +181,8 @@ impl Shards for Scripted {
         self.witnesses.as_ref()?.get(&node).cloned()
     }
 
-    fn host(&self) -> Option<NodeId> {
-        self.host
+    async fn alone(&self, _shard: ShardId, _query: &Call) -> Option<Reply> {
+        self.alone.clone()
     }
 
     async fn applied(&self, _shard: ShardId) -> Option<(Shard, Version)> {
