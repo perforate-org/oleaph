@@ -48,7 +48,7 @@ export type Page = (typeof PAGES)[number];
 export const OF_CLUSTER: readonly Page[] = ["nodes", "shards", "events", "github"];
 
 /** The pages that only a space of one kind has. */
-const OF: { readonly [page in Page]?: Space["assurance"] } = { committee: "bft", apps: "cft", link: "cft" };
+const OF: { readonly [page in Page]?: Space["assurance"] } = { committee: "bft", link: "cft" };
 
 /** A page, the space that is chosen by its name, and the app that the page is about, if it is about one. */
 interface Place {

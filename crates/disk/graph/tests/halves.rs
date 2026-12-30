@@ -10,8 +10,8 @@ use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    Applied, Change, EdgeIntent, Ends, Error, GlobalVertexId, MOST_EDGES, Partitions, Removal,
-    Removed, Vgp,
+    Applied, Change, EdgeIntent, Ends, Error, Found, GlobalVertexId, GraphRead, MOST_EDGES,
+    Partitions, Removal, Removed, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -34,6 +34,19 @@ fn vertices(graph: &mut Partitions) -> Vec<GlobalVertexId> {
         vertex
     };
     [0, 0, 1, 1, 2, 2, 3, 3].into_iter().map(add).collect()
+}
+
+/// The edges of each of `vertices` that `graph` holds, in order.
+fn edges(graph: &Partitions, vertices: &[GlobalVertexId]) -> Vec<Option<Vec<Ends>>> {
+    let of = |vertex: &GlobalVertexId| {
+        let Ok(Found::Incident(mut edges)) = graph.read(&GraphRead::Incident(*vertex, u32::MAX))
+        else {
+            return None;
+        };
+        edges.sort_unstable();
+        Some(edges)
+    };
+    vertices.iter().map(of).collect()
 }
 
 /// `intent` on the shards that hold its ends: the whole of it on one, or a
@@ -71,7 +84,7 @@ proptest! {
         let mut one = Partitions::default();
         let vertices = vertices(&mut one);
         let mut left = one.clone();
-        let right = left.split_off(MIDDLE);
+        let right = left.split_off(MIDDLE).unwrap();
         let mut two = [left, right];
         for op in ops {
             let (links, from, label, to) = match op {
@@ -101,8 +114,10 @@ proptest! {
                 prop_assert_eq!(shard.carry_out(&part), Ok(effect.clone()));
             }
         }
-        let far = one.split_off(MIDDLE);
-        prop_assert!(two == [one, far], "the same bytes");
+        let far = one.split_off(MIDDLE).unwrap();
+        for (shard, part) in two.iter().zip([one, far]) {
+            prop_assert_eq!(edges(shard, &vertices), edges(&part, &vertices));
+        }
     }
 }
 
@@ -122,7 +137,7 @@ fn a_vertex_is_not_removed_from_some_of_its_partitions_alone() {
     link(&mut graph, near, far);
     link(&mut graph, vertices[2], near);
     let whole = graph.removal_of(near).unwrap();
-    let right = graph.split_off(MIDDLE);
+    let right = graph.split_off(MIDDLE).unwrap();
     let before = graph.clone();
     let scattered = Err(Error::Scattered(near));
     assert_eq!(graph.apply(&Change::RemoveNode(near)), scattered);

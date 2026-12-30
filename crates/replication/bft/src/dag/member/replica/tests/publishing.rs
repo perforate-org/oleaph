@@ -89,6 +89,8 @@ fn a_replica_tells_who_may_put_versions_and_how_often_the_live_one_changed() {
         let turns = ["shop", "none"].map(|app| replica.turn(&app.parse().unwrap()));
         assert_eq!(turns, [1, 0], "{node}");
         assert_eq!(replica.lacked_for(Pass::new([9; 32])), None, "{node}");
+        let history = replica.history(&"shop".parse().unwrap());
+        assert_eq!(history.iter().len(), 1, "{node}");
     }
 }
 

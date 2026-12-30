@@ -9,7 +9,9 @@ use oleaph_cow::Packed;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
-use super::{Adopted, Layering, Refresh, Refreshed, Restrata, Strata, StrataRange, Stratified};
+use super::{
+    Adopted, InMemory, Layering, Refresh, Refreshed, Restrata, Strata, StrataRange, Stratified,
+};
 use crate::state::medium::{
     Checkpoints, Depth, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record, Sure as _, Swept,
 };
@@ -340,9 +342,9 @@ impl Stratified for AnyMedium {
         }
     }
 
-    fn in_memory(&self) -> u64 {
+    fn in_memory(&self) -> InMemory {
         match self {
-            Self::Memory(memory) => memory.bytes(),
+            Self::Memory(memory) => InMemory::new(memory.bytes(), 0),
             Self::Strata(strata) => strata.in_memory(),
         }
     }

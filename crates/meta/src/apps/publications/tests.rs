@@ -7,6 +7,7 @@ use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::FutureExt as _;
+use oleaph_changes::Change;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_jobs::{Contents, Grant, Issuer, Publisher, ServiceKey, Source, Token};
 use oleaph_storage::{Config, Digest, Edition, Install, Lacked};
@@ -16,9 +17,8 @@ use super::*;
 use crate::alone::Alone;
 use crate::apps::bodies::tests::{consignments, of_app, of_shop as consignment};
 use crate::apps::controllers::Installer;
-use crate::apps::data::stand_ins::{Leaving, stands_for};
+use crate::apps::data::stand_ins::Leaving;
 use crate::apps::data::starting::tests::set_up;
-use crate::apps::history::Change;
 use crate::apps::rollouts::{Rolling, Steering};
 use crate::remote::client::{deliver, history, publish, standing as stands, steer};
 use crate::{Answer, Call, Enrolling, SpaceName, answer_client, control, enrol, install, registry};
@@ -775,16 +775,6 @@ fn a_stand_in_that_closes_late_is_erased_no_longer_for_it() {
     let its = vec!["shop-pr-1".to_owned()];
     assert_eq!(closes(2, days(15) - 1), [vec![], its]);
     assert_eq!(closes(3, days(15)), [Vec::<String>::new(), vec![]]);
-}
-
-#[test]
-fn a_stand_in_is_known_by_its_name() {
-    let shop = "shop".parse().unwrap();
-    let stands = |name: &str| stands_for(&name.parse().unwrap(), &shop);
-    assert!(stands("shop-pr-12"));
-    for other in ["shop", "shop-pr-one", "shop-pr-012", "blog-pr-12"] {
-        assert!(!stands(other), "{other}");
-    }
 }
 
 //= docs/apps.md#show-a-pull-request

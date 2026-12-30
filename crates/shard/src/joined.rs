@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
+use oleaph_graph::{Error as GraphError, Partitions};
+use oleaph_storage::group::partitions;
 use oleaph_storage::{
     Abort, Command, Deadline, Decide, Decided, Decision, Draft, Hand, Handing, Medium, Outcome,
     Outline, Passage, Prepare, Primary, Span, TxnId, Version, Way,
@@ -41,6 +43,10 @@ pub enum Unjoined<E> {
     /// The shard does not take the keys.
     #[error("the shard does not take the keys: {0}")]
     Refused(Box<Abort>),
+    /// There is no room to write the graph of the keys apart, or it is
+    /// damaged.
+    #[error(transparent)]
+    Graph(#[from] GraphError),
     /// A key or a value is too long for its prefix.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -109,26 +115,32 @@ impl<M: Medium> ShardStateOn<M> {
             return Err(Unjoined::Locked);
         }
         for span in theirs.keys().iter() {
-            self.join_span(other, &span)?;
+            let graph = set_apart(other.graph(), &span)?;
+            self.join_span((other, &graph), &span)?;
         }
         self.inherit(other);
         Ok(())
     }
 
-    /// Takes over what `other` holds of `span`.
-    fn join_span(&mut self, other: &Self, span: &Span) -> Result<(), Unjoined<M::Error>> {
-        let given = other.holding(span)?;
+    /// Takes over what `other` holds of `span`, whose partitions `graph` has
+    /// in graphs of their own.
+    fn join_span(
+        &mut self,
+        (other, graph): (&Self, &Partitions),
+        span: &Span,
+    ) -> Result<(), Unjoined<M::Error>> {
+        let given = other.holding(graph, span)?;
         let now = self.kv().now().max(other.kv().now());
         let deadline = now.after(WHILE);
         let primary = Primary::new(self.shard().space(), span.start().to_vec());
         let id = joining(&given);
         let open = Passage::new(id, primary.clone(), deadline, span.clone());
         self.taken(now, Command::Hand(Hand::Open(open)))?;
-        for missing in given.missing(&self.holding(span)?) {
+        for missing in given.missing(&self.holding(self.graph(), span)?) {
             let piece = match missing {
                 Missing::Whole(piece) => Some(piece),
                 Missing::Cut(cutting) => cutting
-                    .read((other.kv(), other.graph()))
+                    .read((other.kv(), graph))
                     .map_err(Unjoined::Medium)?,
             };
             if let Some(piece) = piece {
@@ -137,7 +149,7 @@ impl<M: Medium> ShardStateOn<M> {
         }
         // As this shard has it: the contents name its apps too, which an
         // install that has not reached both may have made differ.
-        let contents = self.holding(span)?.contents();
+        let contents = self.holding(self.graph(), span)?.contents();
         let nothing = Draft::new(Version::ZERO).into_part(primary.space());
         let part = nothing.handing(Handing::new(Way::Take, span.clone(), contents));
         let digest = part.digest().map_err(io::Error::other)?;
@@ -148,10 +160,11 @@ impl<M: Medium> ShardStateOn<M> {
         self.taken(now, Command::Decide(decide))
     }
 
-    /// What it holds of `span`, or has of it on its way in.
-    fn holding(&self, span: &Span) -> Result<Manifest, Unjoined<M::Error>> {
-        let held = Manifest::of((self.kv(), self.graph()), span);
-        Ok(held.map_err(Unjoined::Medium)??)
+    /// What it holds of `span`, or has of it on its way in, with its graph
+    /// as `graph` has it.
+    fn holding(&self, graph: &Partitions, span: &Span) -> Result<Manifest, Unjoined<M::Error>> {
+        let held = Manifest::of((self.kv(), graph), span);
+        held.map_err(Unjoined::Medium)??.ok_or(Unjoined::Astray)
     }
 
     /// Decides each part prepared here that `decided` knows the end of.
@@ -186,6 +199,19 @@ impl<M: Medium> ShardStateOn<M> {
         let next = Version::new(self.kv().version().get().saturating_add(1));
         self.apply_noting(next, now, command, |_| {})
     }
+}
+
+/// `graph` with the partitions that go with `span` in graphs of their own,
+/// each whole.
+fn set_apart(graph: &Partitions, span: &Span) -> Result<Partitions, GraphError> {
+    let mut graph = graph.clone();
+    if let Some(vgps) = partitions(span) {
+        graph.cut_out(&vgps)?;
+    }
+    while let Some(tract) = { graph.writing().next() } {
+        let _writing = graph.write(tract.first(), u32::MAX)?;
+    }
+    Ok(graph)
 }
 
 /// The id of the handover that joins what `given` lists: no other shard ever

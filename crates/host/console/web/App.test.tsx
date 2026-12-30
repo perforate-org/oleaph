@@ -92,9 +92,7 @@ test("an operator reads what happened to the nodes, and what is wrong with them"
 test("an operator sees the apps of a space, and one of them", async () => {
   const app = await open("./App.tsx");
   await app.waitFor("text:ledger");
-  // A BFT space has none, so the sidebar does not lead to them.
   await app.press("label:Open the menu");
-  expect(app.texts()).not.toContain("Apps");
   await app.press("label:Space ledger, BFT · 4 members");
   await app.press("text:shop");
   await app.press("label:Open the menu");
@@ -112,6 +110,23 @@ test("an operator sees the apps of a space, and one of them", async () => {
   expect(app.texts()).not.toContain("Show all 14");
   await app.press("label:Back to Apps");
   await app.waitFor("text:3 apps");
+});
+
+test("an operator sees the apps of a BFT space, which no repository is linked to from here", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("text:ledger");
+  await app.press("label:Open the menu");
+  await app.press("label:Apps");
+  await app.waitFor("text:1 app");
+  await app.waitFor("label:Shards", { state: "gone" });
+  expect(app.texts()).toContain("Node 1");
+  expect(app.texts()).not.toContain("Link repository");
+  await app.press("label:accounts");
+  await app.waitFor("text:Versions");
+  for (const text of ["Node 1", "Candidate", "Previous", "Publishers", "Controller xkbqi-2qaaa…"]) {
+    expect(app.texts()).toContain(text);
+  }
+  expect(app.texts()).not.toContain("Link repository");
 });
 
 test("an operator links a repository to an app, and is told what to commit", async () => {

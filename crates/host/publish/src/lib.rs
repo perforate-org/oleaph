@@ -31,7 +31,7 @@
 //! ([`oleaph_rollout::Plan`]): its text in hexadecimal digits, for its commas
 //! and spaces. The version then comes as one to be tried. With `pr-12` the version goes to the app that
 //! stands in for the publisher's for the pull request 12, `shop-pr-12`
-//! ([`oleaph_meta::stand_in`]), which has data of its own, and for which `turn`
+//! ([`oleaph_storage::AppName::stand_in`]), which has data of its own, and for which `turn`
 //! says nothing. `close-12` removes that app with its data: the hashes are
 //! zeros, and the `POST` brings nothing.
 //!
