@@ -131,6 +131,12 @@ e1010edb149bc896 crates/access/http/src/tests/objects.rs an_object_goes_in_the_s
 ea9a7f9d78a3c524 crates/access/http/src/tests/rollout.rs where_only_the_caller_is_believed_a_signature_says_whom_a_call_is_of
 9eaae54851faa34d crates/access/lenticel/tests/plot/apps.rs a_call_whose_reply_the_runner_took_with_it_runs_once
 942af91f18b48856 crates/access/lenticel/tests/plot/apps.rs a_request_reaches_an_app_as_over_http
+35c368dcce09ea7a crates/access/lenticel/tests/plot/courier.rs a_call_that_asks_for_more_than_there_is_room_for_writes_nothing
+46e845502d886c10 crates/access/lenticel/tests/plot/courier.rs a_mail_answered_unnoticed_is_forgotten_too
+cb5433f7add26361 crates/access/lenticel/tests/plot/courier.rs a_mail_no_daemon_answers_in_time_is_given_up
+4712a085312614cf crates/access/lenticel/tests/plot/courier.rs an_app_learns_whether_the_program_answered_or_was_given_up_on
+a5516405fadd1e70 crates/access/lenticel/tests/plot/courier.rs another_leader_goes_on_wherever_one_stopped
+5c8963e9b5a49021 crates/access/lenticel/tests/plot/courier.rs many_mails_come_in_order_and_while_answers_are_lost
 2f51c7ed085b52ee crates/access/lenticel/tests/plot/main.rs a_lease_has_one_holder_at_a_time
 af22491effa0068e crates/access/lenticel/tests/plot/main.rs only_the_holder_of_the_lease_claims
 6e8c44c6a409b1b7 crates/access/lenticel/tests/plot/redis.rs a_turn_reaches_the_shard_as_it_ends
@@ -542,6 +548,7 @@ cb0427e663b8293f crates/storage/src/command/install/config.rs one_that_is_too_lo
 9606db5c91d267b4 crates/storage/src/command/install/editions.rs whatever_is_asked_keeps_few_and_none_twice
 b152b908dd123c9c crates/storage/src/command/install/parts/tests.rs a_part_packs_over_the_one_it_replaces
 1d5584ffb22c2a05 crates/storage/src/command/install/parts/tests.rs apps_of_one_engine_share_its_parts_wherever_it_lies
+16f1c3cd310dc14b crates/storage/src/command/kept/outbox.rs there_is_room_for_so_many_mails_and_bytes
 c45db34b0ae4bd18 crates/storage/src/command/kept/running/tests/ahead.rs a_shard_refuses_a_claim_its_keys_do_not_bear_out
 4832453203cae1be crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_runs_once_until_its_next_turn
 a8a353f95a6e1297 crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number
@@ -590,6 +597,8 @@ ecc2e1eecfeb7f80 specs/keeping/keeping.qnt whole
 83be64cbd11ccfd9 specs/letters/letters.qnt ranWasSent
 1875d161b6cb4723 specs/locks/locks.qnt nonePast
 beda9cb175aefbb0 specs/locks/locks.qnt oneAtATime
+7c316025349fcf1b specs/mailbox/mailbox.qnt inOrder
+4390d7e1b921c7d6 specs/mailbox/mailbox.qnt once
 301a75885afb48f0 specs/numbers/numbers.qnt inTurn
 0490d8fd613e5b76 specs/pages/pages.qnt current
 86eb0b1392344dec specs/pages/pages.qnt ofVersion

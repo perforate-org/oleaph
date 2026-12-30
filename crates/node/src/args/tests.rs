@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::args::Joining;
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::{Inquiry, Installation};
-use crate::args::platform::Platform;
+use crate::args::platform::{Platform, Work};
 use crate::args::project::deploying::{Deploying, Going, Way};
 use crate::args::project::job::{Doing, Job};
 use crate::args::project::keyed::Keyed;
@@ -964,7 +964,7 @@ fn a_daemon_line_parses() {
     assert_eq!(resident.redis(), redis, "redis");
     let apps: Vec<_> = resident.apps().map(ToString::to_string).collect();
     assert_eq!(apps, ["cart", "shop"], "each once");
-    let Platform::Discord(discord) = resident.platform() else {
+    let Work::Events(Platform::Discord(discord)) = resident.work() else {
         panic!("a Discord bot");
     };
     assert_eq!(discord.token(), Path::new("t"), "token");
@@ -975,7 +975,7 @@ fn a_daemon_line_parses() {
         panic!("parses");
     };
     assert!(
-        matches!(plain.platform(), Platform::Discord(bot) if bot.at().is_none()),
+        matches!(plain.work(), Work::Events(Platform::Discord(bot)) if bot.at().is_none()),
         "the real Discord"
     );
     assert_eq!(plain.redis(), None, "none");
@@ -997,7 +997,7 @@ fn a_daemon_line_parses() {
         (
             "daemon bot --dir c --charter r -- node".to_owned(),
             UsageError::Missing(
-                "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
+                "--discord-token, --slack-tokens, --telegram-token, --twitch-credentials or --serve",
             ),
         ),
         (
@@ -1020,6 +1020,23 @@ fn a_daemon_line_parses() {
 }
 
 #[test]
+fn a_daemon_serves_the_apps_of_its_space_beside_a_chat_or_alone() {
+    let line = "daemon mailer --dir c --charter r";
+    let work = |more: &str| {
+        let parsed = parse(args(&format!("{line} {more} -- node")));
+        let Ok(Invocation::Daemon(resident)) = parsed else {
+            panic!("parses: {parsed:?}");
+        };
+        resident.work().clone()
+    };
+    assert_eq!(work("--serve"), Work::Requests, "alone");
+    let Work::Events(chat) = work("--slack-tokens t") else {
+        panic!("only a chat");
+    };
+    assert_eq!(work("--slack-tokens t --serve"), Work::Both(chat), "both");
+}
+
+#[test]
 fn a_daemon_line_for_slack_parses() {
     let line = "daemon bot --dir c --charter r --slack-tokens t";
     for (more, at) in [("", None), ("--slack http://s", Some("http://s"))] {
@@ -1027,7 +1044,7 @@ fn a_daemon_line_for_slack_parses() {
         else {
             panic!("parses");
         };
-        let Platform::Slack(slack) = resident.platform() else {
+        let Work::Events(Platform::Slack(slack)) = resident.work() else {
             panic!("a Slack app");
         };
         assert_eq!(slack.tokens(), Path::new("t"), "tokens");
@@ -1062,7 +1079,7 @@ fn a_daemon_line_for_telegram_parses() {
         else {
             panic!("parses");
         };
-        let Platform::Telegram(telegram) = resident.platform() else {
+        let Work::Events(Platform::Telegram(telegram)) = resident.work() else {
             panic!("a bot on Telegram");
         };
         assert_eq!(telegram.token(), Path::new("t"), "token");
@@ -1084,7 +1101,7 @@ fn a_daemon_line_for_twitch_parses() {
         else {
             panic!("parses");
         };
-        let Platform::Twitch(twitch) = resident.platform() else {
+        let Work::Events(Platform::Twitch(twitch)) = resident.work() else {
             panic!("a bot on Twitch");
         };
         assert_eq!(twitch.credentials(), Path::new("t"), "credentials");

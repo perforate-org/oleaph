@@ -590,8 +590,10 @@ impl Call {
     }
 
     /// The call of the handler `sent` names, given nothing: where the
-    /// keys it touches lie. The shard makes it.
-    pub(crate) fn handling(sent: &Sent) -> Self {
+    /// keys it touches lie. The shard makes it, and the one that holds its
+    /// [`home`](Self::home) awaits the answer.
+    #[must_use]
+    pub fn handling(sent: &Sent) -> Self {
         let (app, handler, prefixes, args) = sent.handing();
         Self::app(app, handler, prefixes, args).by(Caller::Shard)
     }

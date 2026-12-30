@@ -543,7 +543,7 @@ const fn refused(abort: &Abort) -> StatusCode {
             StatusCode::INSUFFICIENT_STORAGE
         }
         Abort::Barred(Barred::Unpaid) => StatusCode::PAYMENT_REQUIRED,
-        Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
+        Abort::Exhausted | Abort::Crowded | Abort::Overposted | Abort::Barred(Barred::Spent) => {
             StatusCode::TOO_MANY_REQUESTS
         }
         Abort::Starting => StatusCode::SERVICE_UNAVAILABLE,

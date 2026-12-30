@@ -45,7 +45,7 @@ export { defineType, type Defined } from "./structure.ts";
 export { Call, Failed } from "./call.ts";
 export { Card, type Kind, type Parameter } from "./cards.ts";
 export { fired, answer, reply, type Answer, type Fired, type Reply, type Unanswered } from "./replies.ts";
-export type { Message, Method, Request, Timer } from "./outcalls.ts";
+export type { DaemonRequest, Message, Method, Request, Timer } from "./outcalls.ts";
 export { procedures, type Procedure } from "./procedures.ts";
 export { defineData } from "./data.ts";
 export { change, each, once, settled, type Data, type Migration, type Place, type Visit } from "./migrations.ts";
