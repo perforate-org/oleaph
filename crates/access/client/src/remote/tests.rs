@@ -1317,9 +1317,11 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
         app: crate::fixture::shop(),
         reads: Reads::OneNode,
     }));
+    let met = met.read_by(Reads::OneNode);
+    assert_eq!(met.reads(), Reads::OneNode);
     assert_eq!(
         faced(&handler),
-        Reply::Face(digest, met.read_by(Reads::OneNode)),
+        Reply::Face(digest, met),
         "and how many nodes answer its reads"
     );
 }
