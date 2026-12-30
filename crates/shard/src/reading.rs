@@ -1,7 +1,9 @@
 //! What a read sees of a shard's state, now and as of a moment.
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
-use oleaph_graph::{Fans, Finding, GlobalVertexId, GraphRead, Partitions, Past, Refusal, Roster};
+use oleaph_graph::{
+    Common, Fans, Finding, GlobalVertexId, GraphRead, Partitions, Past, Refusal, Roster,
+};
 use oleaph_storage::{Deadline, Footprint, Keys, KvStateOn, Medium, Unsettled, Version, View};
 
 use crate::shard::Shard;
@@ -260,6 +262,26 @@ impl<'s, M> Reading<'s, M> {
         let view = self.graph_view(moment)?;
         let seen = (view.at().get(), |version| view.sees(Version::new(version)));
         Ok(self.past.carry(self.graph, vertices, label, &seen))
+    }
+
+    /// The vertices `common` finds in the graph as of `moment`, as
+    /// [`Self::graph_as_of`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// The outer error as [`Self::graph_as_of`]'s, and the inner one as
+    /// [`Past::common`] says.
+    pub fn common_as_of(
+        self,
+        moment: Deadline,
+        common: &Common,
+    ) -> Result<Result<Vec<GlobalVertexId>, Refusal>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let seen = (view.at().get(), |version| view.sees(Version::new(version)));
+        Ok(self.past.common(self.graph, common, &seen))
     }
 
     /// The vertices `roster` finds in the graph as of `moment`, as
