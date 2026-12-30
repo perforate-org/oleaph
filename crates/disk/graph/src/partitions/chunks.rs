@@ -28,9 +28,6 @@ use crate::partitions::{Error, Partitions};
 /// The most pages a chunk carries: 1 MiB.
 pub const CHUNK_PAGES: u32 = 256;
 
-/// How many bytes a chunk has before its pages.
-const HEAD: usize = Sheet::LEN + 12;
-
 /// The context of a chunk's digest.
 const CHUNK: &str = "oleaph 2026-12 graph chunk";
 
@@ -231,11 +228,12 @@ impl Partitions<SharedMemory> {
             return None;
         }
         let bytes = usize::try_from(count).ok()?.checked_mul(PAGE)?;
-        let mut chunk = Vec::with_capacity(bytes.checked_add(HEAD)?);
+        let mut chunk = Vec::new();
         sheet.encode(&mut chunk);
         chunk.extend_from_slice(&pages.to_le_bytes());
         chunk.extend_from_slice(&first.to_le_bytes());
         chunk.extend_from_slice(&count.to_le_bytes());
+        chunk.reserve_exact(bytes);
         for page in first..first.checked_add(count)? {
             chunk.extend_from_slice(memory.page(usize::try_from(page).ok()?)?);
         }
@@ -609,7 +607,8 @@ impl Arriving {
 mod tests {
     use oleaph_codec::Reader;
 
-    use super::{Layer, Mark, Sheet, Tract, Vgp};
+    use super::{Layer, Mark, Partitions, SharedMemory, Sheet, Tract, Vgp};
+    use crate::change::Change;
 
     #[test]
     fn a_mark_is_read_as_it_was_written() {
@@ -620,5 +619,25 @@ mod tests {
         assert_eq!(written, [0x70, 0x11, 1, 0, 0x71, 0x11, 1, 0, 1, 9, 0, 0, 0]);
         assert_eq!(Mark::decode(&mut Reader::new(&written)), Ok(mark));
         assert!(Mark::decode(&mut Reader::new(&written[..12])).is_err());
+    }
+
+    #[test]
+    fn a_partition_takes_what_its_graph_does() {
+        let mut held = Partitions::default();
+        let add = |vgp| Change::AddNode {
+            vgp: Vgp::new(vgp),
+            labels: Vec::new(),
+        };
+        let _one = held.apply(&add(1)).unwrap();
+        let takes = |of: &Partitions| of.footprints().map(|(_, bytes)| bytes).sum::<u64>();
+        let pages = |of: &Partitions| {
+            let memories = of.memories();
+            memories.map(|(_, one)| SharedMemory::written(one)).sum()
+        };
+        assert_eq!(takes(&held), pages(&held));
+        let _other = held.apply(&add(5)).unwrap();
+        assert_eq!(takes(&held), pages(&held), "with others in it");
+        held.cut(Vgp::new(3)).unwrap();
+        assert!(takes(&held) < pages(&held), "not what goes with the other");
     }
 }

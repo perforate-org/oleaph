@@ -472,7 +472,7 @@ fn listed<M: Memory>(view: View<'_, M>, read: &Neighbors) -> Result<Vec<GlobalVe
 
 #[cfg(test)]
 mod tests {
-    use super::{Way, is_rare};
+    use super::{Way, count_in, is_rare};
     use crate::change::Change;
     use crate::id::Vgp;
     use crate::partitions::Partitions;
@@ -515,5 +515,25 @@ mod tests {
         assert!(!rare(many, 10), "all of them");
         assert!(rare(some, 2), "ten, sooner than two are found");
         assert!(!rare(some, 1), "but not than one is");
+    }
+
+    #[test]
+    fn those_of_some_partitions_are_counted_without_the_others() {
+        let mut held: Partitions = Partitions::default();
+        let label = NodeLabel::new(1);
+        for (vgp, count) in [(3, 1), (4, 2), (5, 4)] {
+            for _ in 0..count {
+                let (vgp, labels) = (Vgp::new(vgp), vec![label]);
+                let _added = held.apply(&Change::AddNode { vgp, labels }).unwrap();
+            }
+        }
+        held.cut(Vgp::new(3)).unwrap();
+        held.cut(Vgp::new(6)).unwrap();
+        let view = held.view(Vgp::new(3)).unwrap();
+        for (first, last, count) in [(3, 5, 7), (0, 9, 7), (3, 4, 3), (4, 5, 6), (4, 4, 2)] {
+            let vgps = Vgp::new(first)..=Vgp::new(last);
+            let roster = Roster::new(Some(label), vgps, 1);
+            assert_eq!(count_in(view, &roster), count, "{first} to {last}");
+        }
     }
 }

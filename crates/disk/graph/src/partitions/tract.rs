@@ -336,3 +336,29 @@ impl<M: Memory + Clone> TractGraph<M> {
         Ok(writing)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use lara_graph::EdgeLabel;
+
+    use super::*;
+    use crate::partitions::memory::SharedMemory;
+    use crate::partitions::tract::afresh::empty;
+
+    #[test]
+    fn an_edge_that_fails_keeps_no_other_from_the_fresh_graph() {
+        let tract = Tract::of(Vgp::new(0));
+        let now = Named::<SharedMemory>::new(tract, empty(tract).unwrap()).unwrap();
+        // All that comes from now on comes to both.
+        let afresh = Some(Arc::new(Afresh::begin(tract, 0).unwrap()));
+        let mut graph = TractGraph { now, afresh };
+        let [from, to] = [0; 2].map(|_| graph.add(tract.first(), &[]).unwrap());
+        let ends = Ends::new(from, EdgeLabel::new(1), to);
+        let (link, unlink) = (EdgeIntent::link(ends), EdgeIntent::unlink(ends));
+        let failed = graph.link_all(&[(0, &link), (1, &unlink)]);
+        assert_eq!(failed, [(1, &unlink)], "what adds none");
+        assert_eq!(graph.now.values(ends), [None]);
+        let fresh = graph.afresh.as_ref().unwrap().fresh();
+        assert_eq!(fresh.values(ends), [None]);
+    }
+}

@@ -844,10 +844,7 @@ impl<M: Keys> ShardStateOn<M> {
     /// Goes a little further with a graph written afresh that has some of
     /// `vgps`, if there is one, telling `touched` of it.
     fn write_on(&mut self, vgps: &RangeInclusive<Vgp>, mut touched: impl FnMut(Vgp)) {
-        let writing = self
-            .graph
-            .writing()
-            .find(|tract| tract.first() <= *vgps.end() && tract.last() >= *vgps.start());
+        let writing = self.graph.writing().find(|tract| tract.overlaps(vgps));
         if let Some(first) = writing.map(Tract::first) {
             // Only a graph that is damaged does not go on.
             let _writing: Option<Writing> = self.graph.write(first, WRITTEN).ok();
