@@ -175,6 +175,6 @@ async def test_a_graph_cannot_be_read_once_the_client_left(node: Node) -> None:
 
 
 def test_a_node_is_of_a_partition_and_a_number() -> None:
-    for partition, index in ((-1, 0), (1 << 16, 0), (0, -1), (0, 1 << 32)):
+    for partition, index in ((-1, 0), (1 << 21, 0), (0, -1), (0, 1 << 32)):
         with pytest.raises(ValueError, match="there is no node"):
             nodes.at(partition, index)
