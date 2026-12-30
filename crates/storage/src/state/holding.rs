@@ -26,7 +26,7 @@ use crate::command::Command;
 use crate::command::ahead::Ahead;
 use crate::command::body::{Digest, Release};
 use crate::command::call::{Call, Duty};
-use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
+use crate::command::install::{Allowance, AppName, Config, Grants, Reads, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Revision, Searchable};
 use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::modules::Modules;
@@ -375,6 +375,12 @@ impl<M> KvStateOn<M> {
     /// them, each with what curbs it.
     pub fn curbs(&self) -> impl Iterator<Item = (&AppName, Curb)> {
         self.procedures.curbs()
+    }
+
+    /// How many nodes answer the calls of `app` here that only read.
+    #[must_use]
+    pub fn reads(&self, app: &AppName) -> Reads {
+        self.procedures.reads(app)
     }
 
     /// What a call may use here.

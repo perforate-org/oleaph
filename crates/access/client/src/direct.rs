@@ -27,8 +27,8 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Settling, Shown, Span, Stamp,
-    Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Reads, Script, Settling, Shown, Span,
+    Stamp, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -106,6 +106,8 @@ impl Page {
 #[derive(Debug)]
 pub struct Direct<'shards, S> {
     shards: &'shards S,
+    /// How many nodes answer the calls of apps that only read.
+    reads: Reads,
 }
 
 impl<S> Clone for Direct<'_, S> {
@@ -120,7 +122,20 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Commands on `shards`.
     #[must_use]
     pub const fn new(shards: &'shards S) -> Self {
-        Self { shards }
+        Self {
+            shards,
+            reads: Reads::Agreed,
+        }
+    }
+
+    /// The same commands, with the calls of an app that only read answered as
+    /// the app chose with `reads`.
+    ///
+    /// [`Reads::OneNode`] is only for one that runs in a node and answers
+    /// those that ask that node: everyone else has the members agree.
+    #[must_use]
+    pub const fn read_by(self, reads: Reads) -> Self {
+        Self { reads, ..self }
     }
 
     /// The value of `key` of `space`, as of the newest version its
@@ -1346,9 +1361,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             caught_up_on(self.shards, shard, meets).await;
             // The committee vouches for a state a little later than its
             // members apply it. A replica beside the client tells of the
-            // newest at once, and the members agree on what it is.
+            // newest at once, and the members agree on what it is, or it
+            // answers alone.
             let told = match self.shards.applied(shard).await {
-                Some(newest) => self.replied(&newest, call).await.ok(),
+                Some(newest) => match alone::alone(self, &newest, call).await {
+                    Some(reply) => Some(reply),
+                    None => self.replied(&newest, call).await.ok(),
+                },
                 None => None,
             };
             let reply = if let Some(reply) = told {
@@ -1383,9 +1402,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         (held, at): &(Shard, Version),
         call: &oleaph_storage::Call,
     ) -> Result<Reply, Error> {
-        let query = Query::new(*at, self.shards.now(), call.clone())
+        let query = self
+            .asking(*at, call)
             .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
-        self.call(held.id(), Call::Query(Box::new(query))).await
+        self.call(held.id(), query).await
+    }
+
+    /// The question what `call` of an app comes to as of version `at`, if it
+    /// only reads.
+    fn asking(self, at: Version, call: &oleaph_storage::Call) -> Option<Call> {
+        let query = Query::new(at, self.shards.now(), call.clone())?;
+        Some(Call::Query(Box::new(query)))
     }
 
     /// The digest of the body of the version `shown` of an app that the
@@ -1950,6 +1977,7 @@ fn outrun(abort: Abort) -> Result<Error, Error> {
     }
 }
 
+mod alone;
 mod basis;
 mod fast;
 mod held;

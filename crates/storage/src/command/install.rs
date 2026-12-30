@@ -27,6 +27,7 @@ mod grants;
 mod limits;
 mod lineup;
 mod parts;
+mod reads;
 mod settings;
 mod steer;
 
@@ -40,6 +41,7 @@ pub use lineup::{Lineup, Listed, Revision};
 pub use parts::{
     Backed, BadPart, BadSizes, Exceeds, Lacked, Manifest, Measure, Packed, Sizes, Unmade, Unpacked,
 };
+pub use reads::{BadReads, Reads};
 pub(crate) use settings::Settings;
 pub use settings::{
     Allowance, BadBodies, BadDestination, BadHeap, BadSearchable, Bodies, Destination,
@@ -442,6 +444,15 @@ pub enum Install {
         /// What it may spend.
         limits: Limits,
     },
+    /// How many nodes answer the calls of the app that only read from now on.
+    /// A Byzantine fault tolerant shard keeps it for the nodes that ask: how
+    /// it applies calls does not change.
+    Reads {
+        /// The app.
+        app: AppName,
+        /// How many answer.
+        reads: Reads,
+    },
     /// How large the space lets the body of an app be from now on.
     /// The meta shard records it, and admits by it each app's version it
     /// is asked to install: a shard takes no notice.
@@ -624,6 +635,8 @@ const DISMISSAL: u8 = 25;
 const APPROVAL: u8 = 26;
 /// The tag of [`Install::Steer`].
 const STEER: u8 = 27;
+/// The tag of [`Install::Reads`].
+const READS: u8 = 28;
 
 /// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
@@ -668,6 +681,13 @@ fn put_approval(out: &mut Vec<u8>, version: (&AppName, &Digest), turn: u64) -> R
     Ok(())
 }
 
+/// Appends `tag | name | reads` for how many nodes answer the reads of `app`.
+fn put_reads(out: &mut Vec<u8>, app: &AppName, reads: Reads) -> Result<()> {
+    put_app(out, READS, app)?;
+    reads.encode(out);
+    Ok(())
+}
+
 /// Appends `tag | name | steer` for what becomes of the version of `app` on
 /// its way.
 fn put_steer(out: &mut Vec<u8>, app: &AppName, steer: &Steer) -> Result<()> {
@@ -703,8 +723,9 @@ impl Install {
     /// now, `23 | name | digest` for one that writes what that version
     /// knows, `24 | name | number | line` for a publisher, `25 | number` for
     /// one that is none any more, `26 | name | digest | turn u64` for a
-    /// version to switch to after so many changes, or `27 | name | steer` for
-    /// one on its way to everybody, the name, the body, the config and the
+    /// version to switch to after so many changes, `27 | name | steer` for
+    /// one on its way to everybody, or `28 | name | reads` for how many nodes
+    /// answer its reads, the name, the body, the config and the
     /// line length prefixed.
     ///
     /// # Errors
@@ -759,6 +780,7 @@ impl Install {
                 put_app(out, LIMITS, app)?;
                 limits.encode(out);
             }
+            Self::Reads { app, reads } => put_reads(out, app, *reads)?,
             Self::Sizes(sizes) => {
                 out.push(SIZES);
                 sizes.encode(out);
@@ -846,6 +868,10 @@ impl Install {
             LIMITS => Ok(Self::Limits {
                 app: AppName::decode(reader)?,
                 limits: Limits::decode(reader)?,
+            }),
+            READS => Ok(Self::Reads {
+                app: AppName::decode(reader)?,
+                reads: Reads::decode(reader)?,
             }),
             SIZES => Ok(Self::Sizes(Sizes::decode(reader)?)),
             PART => Ok(Self::Part(Packed::kept(reader.bytes()?))),

@@ -152,6 +152,12 @@ pub trait Shards: Sync {
         BTreeSet::new()
     }
 
+    /// The node this client runs in, if any: whoever reaches the client
+    /// through that node takes its word already.
+    fn host(&self) -> Option<NodeId> {
+        None
+    }
+
     /// The shard `shard` and the newest version of it that the replica beside
     /// this client applied, as it says: `None` when there is none beside it.
     fn applied(&self, _shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {
@@ -262,6 +268,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn nodes(&self) -> BTreeSet<NodeId> {
         S::nodes(self)
+    }
+
+    fn host(&self) -> Option<NodeId> {
+        S::host(self)
     }
 
     fn applied(&self, shard: ShardId) -> impl Future<Output = Option<(Shard, Version)>> + Send {

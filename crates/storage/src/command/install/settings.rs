@@ -65,6 +65,7 @@ impl Settings {
             | Install::Config { .. }
             | Install::Curb { .. }
             | Install::Limits { .. }
+            | Install::Reads { .. }
             | Install::Sizes(_)
             | Install::Part(_)
             | Install::Assembly { .. }

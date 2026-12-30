@@ -762,7 +762,12 @@ impl oleaph_http::Apps for Apps {
         space: SpaceId,
         call: oleaph_storage::Call,
     ) -> Result<oleaph_storage::Interpreted, oleaph_client::Error> {
-        Direct::new(&self.client).run_call(space, &call).await
+        // Only the shards of a Byzantine fault tolerant space tell of this:
+        // others' leaders answer alone.
+        let told = |shown| self.told.get(&(space, shown), Wall::default().now());
+        let reads = call.shown().and_then(told).map(Faced::reads);
+        let direct = Direct::new(&self.client).read_by(reads.unwrap_or_default());
+        direct.run_call(space, &call).await
     }
 
     async fn search(

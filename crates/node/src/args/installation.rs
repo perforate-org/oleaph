@@ -9,7 +9,7 @@ use oleaph_meta::{Enrolling, Enrolment};
 use oleaph_rollout::{Pace, Plan};
 use oleaph_storage::{
     AppName, BadConfig, Bodies, Config, Destinations, Edition, Editions, Fuel, Grants, Heap,
-    Install, Limits, ReadFuel, Role, Searchable, Sizes, Writers,
+    Install, Limits, ReadFuel, Reads, Role, Searchable, Sizes, Writers,
 };
 
 /// What to install could not be told from what an installation says.
@@ -91,6 +91,9 @@ pub enum Installation {
     Grants(AppName, Grants),
     /// What the app of this name may spend.
     Limits(AppName, Limits),
+    /// How many nodes answer the calls of the app of this name that only
+    /// read.
+    Reads(AppName, Reads),
     /// How large the space lets the body of an app be.
     Sizes(Sizes),
 }
@@ -118,6 +121,7 @@ impl Installation {
                 Self::Grants(app.parse().ok()?, granted(grants)?)
             }
             ("limit", [app, limits @ ..]) => Self::Limits(app.parse().ok()?, limited(limits)?),
+            ("reads", [app, reads]) => Self::Reads(app.parse().ok()?, reads.parse().ok()?),
             ("sizes", sizes) => Self::Sizes(sized(sizes)?),
             ("searchable", [searchable]) => Self::Searchable(searchable.parse().ok()?),
             _ => return None,
@@ -179,6 +183,7 @@ impl Installation {
             Self::Searchable(searchable) => Install::Searchable(searchable),
             Self::Grants(app, grants) => Install::Grants { app, grants },
             Self::Limits(app, limits) => Install::Limits { app, limits },
+            Self::Reads(app, reads) => Install::Reads { app, reads },
             Self::Sizes(sizes) => Install::Sizes(sizes),
         })
     }

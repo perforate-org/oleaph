@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! query = u64(at) u64(now) bytes(command)
-//! face  = (0 procedures | 1 handler) digest bodies
+//! face  = (0 procedures | 1 handler) digest bodies reads
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! rolled = 0 none | 1 rollout
 //! ```
@@ -18,7 +18,7 @@ use oleaph_rollout::Rollout;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions, Face,
-    Language, Medium, Outcome, Readiness, Searched, Shown, Stamp, Unreadable, Version,
+    Language, Medium, Outcome, Readiness, Reads, Searched, Shown, Stamp, Unreadable, Version,
 };
 
 use super::{answering, held_apart, logs};
@@ -41,6 +41,7 @@ const UNFIT: u8 = 3;
 pub struct Faced {
     face: Face,
     bodies: Bodies,
+    reads: Reads,
 }
 
 impl Faced {
@@ -48,7 +49,23 @@ impl Faced {
     /// as `bodies` lets them be.
     #[must_use]
     pub const fn new(face: Face, bodies: Bodies) -> Self {
-        Self { face, bodies }
+        Self {
+            face,
+            bodies,
+            reads: Reads::Agreed,
+        }
+    }
+
+    /// The same, its calls that only read answered as `reads` says.
+    #[must_use]
+    pub const fn read_by(self, reads: Reads) -> Self {
+        Self { reads, ..self }
+    }
+
+    /// How many nodes answer its calls that only read.
+    #[must_use]
+    pub const fn reads(self) -> Reads {
+        self.reads
     }
 
     /// Whether it has an HTTP handler, or procedures alone.
@@ -214,14 +231,16 @@ pub(in crate::remote) async fn face(replica: &impl Replicated, shown: &Shown) ->
             let kv = state.kv();
             let (_, editions) = kv.apps().find(|(name, _)| *name == shown.app())?;
             let digest = editions.shown(shown.edition())?;
-            Some((digest, kv.procedure(digest), kv.allowance()))
+            let faced = (kv.allowance(), kv.reads(shown.app()));
+            Some((digest, kv.procedure(digest), faced))
         })
         .await;
     match installed {
-        Ok(Some((digest, Some(body), allowance))) => {
+        Ok(Some((digest, Some(body), (allowance, reads)))) => {
             let body = Body::new(digest, &body, allowance);
             let face = oleaph_storage::face(Language::Wasm, body);
-            Reply::Face(digest, Faced::new(face, allowance.bodies()))
+            let faced = Faced::new(face, allowance.bodies()).read_by(reads);
+            Reply::Face(digest, faced)
         }
         Ok(Some((_, None, _))) => Reply::Refused(Abort::Unscripted),
         Ok(None) => Reply::Refused(Abort::Uninstalled),
@@ -273,6 +292,7 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Face
     ]);
     digest.encode(out);
     faced.bodies.encode(out);
+    faced.reads.encode(out);
 }
 
 /// Appends the question how ready the body of `digest` is, tagged.
@@ -341,7 +361,8 @@ pub(in crate::remote) fn read_face(
         other => return Err(DecodeError::Tag(other)),
     };
     let digest = Digest::decode(reader)?;
-    Ok((digest, Faced::new(face, Bodies::decode(reader)?)))
+    let faced = Faced::new(face, Bodies::decode(reader)?);
+    Ok((digest, faced.read_by(Reads::decode(reader)?)))
 }
 
 #[cfg(test)]

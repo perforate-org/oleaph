@@ -427,9 +427,13 @@ fn faced() -> impl Strategy<Value = crate::Faced> {
         Just(oleaph_storage::Face::Procedures),
         Just(oleaph_storage::Face::Handler)
     ];
-    (face, 1..=32_u16, 1..=32_u16).prop_map(|(face, request, response)| {
+    let reads = prop_oneof![
+        Just(oleaph_storage::Reads::Agreed),
+        Just(oleaph_storage::Reads::OneNode)
+    ];
+    (face, 1..=32_u16, 1..=32_u16, reads).prop_map(|(face, request, response, reads)| {
         let bodies = oleaph_storage::Bodies::new(request, response).unwrap();
-        crate::Faced::new(face, bodies)
+        crate::Faced::new(face, bodies).read_by(reads)
     })
 }
 

@@ -229,6 +229,7 @@ fn installings() -> impl Strategy<Value = Installing> {
         names().prop_map(Installing::Unknown),
         spaces().prop_map(Installing::Uncontrolled),
         spaces().prop_map(Installing::Reserved),
+        spaces().prop_map(Installing::Led),
         spaces().prop_map(Installing::Unkept),
         spaces().prop_map(Installing::Lent),
         crate::apps::bodies::tests::lacked().prop_map(Installing::Lacking),

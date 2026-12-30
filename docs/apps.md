@@ -768,6 +768,32 @@ connection closed is not signed: treat it as a hint.
 - A message to an app on another shard carries a proof that the sending committee sent it, and the
   receiving shard runs it once.
 
+### Let one node answer reads
+
+By default two of four members run each call that only reads, and their answers have to be alike. An
+app that is read a lot can do with one:
+
+```sh
+oleaph apps … reads shop one-node
+oleaph apps … reads shop agreed      # the default
+```
+
+With `one-node`, the node that is asked runs the call alone and passes on what it replied. That takes
+about half the CPU time.
+
+| | `agreed` | `one-node` |
+| --- | --- | --- |
+| Members that run the call | `f + 1` | the one that is asked |
+| A fault of that one, such as damaged data | is noticed: the answers differ | may give a wrong answer |
+| How old the answer may be | 20 seconds at most | the same |
+| Calls that write | consensus | the same |
+
+- Either way, whoever calls over HTTP trusts the node that they ask to pass the answer on. `agreed`
+  protects from its faults, not from its lies.
+- When the node cannot answer alone, the members agree after all. So they do for a node that keeps no
+  replica of the shard, and for a client that asks the committee itself.
+- A `cft` space has no such choice: the leader of a shard answers its reads alone.
+
 ## Call out over HTTP
 
 A procedure that writes can ask for an HTTP request to be sent. The request is stored together with

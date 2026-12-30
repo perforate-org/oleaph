@@ -196,6 +196,7 @@ may be larger than memory, or move a range to another space:
 | `controllers <name>` | lists or sets the keys that may change the apps from elsewhere |
 | `publishers <name>` | lists, adds or removes the [CI jobs](apps.md#let-a-ci-service-publish-an-app) that may |
 | `grant <name> <app> <grant>…` | what an app may reach beside its own keys: `read:<prefix>`, `write:<prefix>`, `read-graph`, `write-graph` or `none` |
+| `reads <name> <app> agreed\|one-node` | how many nodes [answer the reads](apps.md#let-one-node-answer-reads) of an app in a `bft` space |
 | `outcalls <name> <place>…` | where the apps may [call out to](apps.md#call-out-over-http) |
 | `writers <name> apps` | lets only apps write the space, or `anyone` |
 | `fuel`, `read-fuel`, `memory`, `http`, `sizes`, `limit` | set [limits](apps.md#limits) |
