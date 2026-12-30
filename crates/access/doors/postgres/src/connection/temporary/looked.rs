@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use leaph_gql::ast::Enumeration;
-use leaph_sql::catalog::{Namespace, tables};
+use leaph_sql::catalog::Namespace;
 use leaph_sql::{Fed, Naming, OnCommit, Parsed, Place, Placed, View, Views};
 use oleaph_query::{Catalog, Name, TEMPORARY, Text};
 
@@ -37,15 +37,6 @@ impl Named {
     /// Whether it is of the connection.
     fn is_own(&self) -> bool {
         self.schema.as_deref() == Some(TEMPORARY)
-    }
-
-    /// Whether a table is called so that every space has.
-    fn is_of_the_system(&self) -> bool {
-        let schema = self.schema.as_deref();
-        tables().iter().any(|table| {
-            let is_there = schema.is_none_or(|schema| schema == table.namespace().name());
-            is_there && table.name() == self.own
-        })
     }
 
     /// Its schema as SQL writes it, if that is not the usual one.
@@ -141,10 +132,9 @@ impl Looked {
     /// The tables that it reads of the others, which whoever does it is to be shown.
     pub(in crate::connection) fn shown(&self) -> impl Iterator<Item = &Named> {
         let read = self.read.iter();
-        // Those of the system are of the space, whichever side asks for them.
         read.filter(move |named| match self.side {
             Side::Own => !named.is_own(),
-            Side::Shared | Side::Both => named.is_own() && !named.is_of_the_system(),
+            Side::Shared | Side::Both => named.is_own(),
         })
     }
 

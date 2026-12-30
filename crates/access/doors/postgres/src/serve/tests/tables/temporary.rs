@@ -640,3 +640,86 @@ fn a_table_of_the_connection_meets_others_within_a_transaction() {
         assert_eq!(client.told(shared).await, "error 25006, failed");
     });
 }
+
+#[test]
+fn a_transaction_sees_what_it_wrote_beside_tables_of_the_connection() {
+    over(169, async |server| {
+        let mut client = Client::of(server).await;
+        let joined = "SELECT p.name, t.v FROM person p JOIN t ON t.id = p.id ORDER BY 1";
+        let script = [
+            (
+                "CREATE TABLE person (id INT, name TEXT)",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "CREATE TEMP TABLE t AS SELECT 1 AS id, 'mine' AS v",
+                "SELECT 1, idle",
+            ),
+            ("BEGIN", "BEGIN, within"),
+            ("INSERT INTO person VALUES (1, 'ann')", "INSERT 0 1, within"),
+            (joined, "gives [name:25 v:25], (ann mine), SELECT 1, within"),
+            (
+                "UPDATE t SET v = p.name FROM person p WHERE p.id = t.id RETURNING t.v",
+                "gives [v:25], (ann), UPDATE 1, within",
+            ),
+            ("ROLLBACK", "ROLLBACK, idle"),
+            (joined, "gives [name:25 v:25], SELECT 0, idle"),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+#[test]
+fn a_table_of_the_connection_goes_back_to_each_savepoint() {
+    over(170, async |server| {
+        let mut client = Client::of(server).await;
+        let all = "SELECT string_agg(id::text, ' ' ORDER BY id) AS s FROM t";
+        let script = [
+            ("CREATE TEMP TABLE t (id INT)", "CREATE TABLE, idle"),
+            ("BEGIN", "BEGIN, within"),
+            ("INSERT INTO t VALUES (1)", "INSERT 0 1, within"),
+            ("SAVEPOINT a; SAVEPOINT b", "SAVEPOINT, SAVEPOINT, within"),
+            ("INSERT INTO t VALUES (2)", "INSERT 0 1, within"),
+            ("RELEASE b", "RELEASE, within"),
+            ("INSERT INTO t VALUES (3)", "INSERT 0 1, within"),
+            (all, "gives [s:25], (1 2 3), SELECT 1, within"),
+            ("ROLLBACK TO a", "ROLLBACK, within"),
+            (all, "gives [s:25], (1), SELECT 1, within"),
+            ("COMMIT", "COMMIT, idle"),
+            (all, "gives [s:25], (1), SELECT 1, idle"),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+/// One row is in one of two tables of the space at any moment.
+#[test]
+fn tables_of_the_space_are_read_as_of_one_moment_beside_those_of_the_connection() {
+    over(171, async |server| {
+        let mut writer = Client::of(server).await;
+        let mut reader = Client::of(server).await;
+        let made = "CREATE TABLE here (id INT); CREATE TABLE there (id INT); INSERT INTO here \
+                    VALUES (1)";
+        let there = "CREATE TABLE, CREATE TABLE, INSERT 0 1, idle";
+        assert_eq!(writer.sql(made).await, there);
+        let own = "CREATE TEMP TABLE t AS SELECT 0 AS n";
+        assert_eq!(reader.sql(own).await, "SELECT 1, idle");
+        let changes = async {
+            for (from, to) in [("here", "there"), ("there", "here")].repeat(8) {
+                let change =
+                    format!("BEGIN; DELETE FROM {from}; INSERT INTO {to} VALUES (1); COMMIT");
+                let done = "BEGIN, DELETE 1, INSERT 0 1, COMMIT, idle";
+                assert_eq!(writer.sql(&change).await, done);
+            }
+        };
+        let queries = async {
+            for _ in 0..32 {
+                let counted = "UPDATE t SET n = (SELECT count(*) FROM here) + (SELECT count(*) \
+                               FROM there) RETURNING n";
+                let told = "gives [n:23], (1), UPDATE 1, idle";
+                assert_eq!(reader.sql(counted).await, told);
+            }
+        };
+        tokio::join!(changes, queries);
+    });
+}

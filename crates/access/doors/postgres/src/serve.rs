@@ -153,8 +153,7 @@ impl<'a, D: Databases> Meets<'a, D> {
         let known = Arc::clone(self.databases.known());
         let asked = (shards, known, Arc::clone(self.databases.channels()));
         let entry = self.running.enter(Key {
-            // Clients take it for a number with a sign, and PostgreSQL has none below zero.
-            process: getrandom::u32().map_err(io::Error::other)? >> 1,
+            process: process(getrandom::u32().map_err(io::Error::other)?),
             secret: getrandom::u32().map_err(io::Error::other)?,
         });
         let mut connection = Connection::new(asked, (space, &startup, rights), entry);
@@ -222,6 +221,12 @@ async fn answer<S: Shards>(mut line: Line, connection: &mut Connection<'_, S>) -
             (After::Close, _) => return line.send(&mut replies).await,
         }
     }
+}
+
+/// The number of a connection, of `random`. Clients take it for one with a sign, and
+/// `PostgreSQL` has none below zero.
+const fn process(random: u32) -> u32 {
+    random >> 1
 }
 
 #[cfg(test)]

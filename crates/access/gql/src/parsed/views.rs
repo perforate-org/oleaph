@@ -289,7 +289,7 @@ mod tests {
     use super::{Named, Unknown, opened, qualified, read};
     use crate::Text;
     use crate::catalog::Catalog;
-    use crate::catalog::name::{Name, Path};
+    use crate::catalog::name::{Name, Path, TEMPORARY};
     use crate::catalog::numbers::Named as Numbered;
     use crate::catalog::table::tests::{counting, done, indexed};
     use crate::catalog::table::view::{Instead, Virtual};
@@ -300,6 +300,15 @@ mod tests {
         let whole = "SELECT o.k FROM public.t AS o WHERE o.m = 'ok'::public.mood";
         assert_eq!(qualified(query), whole);
         assert_eq!(qualified("SELECT FROM WHERE"), "SELECT FROM WHERE");
+    }
+
+    #[test]
+    fn a_temporary_table_is_of_the_schema_of_those_before_anything_is_known() {
+        let text = Text::sql("SELECT 1");
+        let placed = |naming| Unknown(&text).placed(None, "t", naming);
+        let own = Place::Host(Placed::within(TEMPORARY, "t"));
+        assert_eq!(placed(Naming::Temporary), own);
+        assert_eq!(placed(Naming::There), Place::Host(Placed::own("t")));
     }
 
     #[test]
