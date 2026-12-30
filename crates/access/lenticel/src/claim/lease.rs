@@ -11,7 +11,7 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Answer, DaemonName, Ends, Failure, Lives, Op, Renew, Script, When};
 use tokio::runtime::Handle;
 
-use crate::guard::only_if;
+use super::guard::only_if;
 use crate::names::{Names, Single};
 use crate::reached::Reached;
 

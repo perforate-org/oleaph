@@ -69,6 +69,7 @@ fn said(error: Error) -> Vec<u8> {
         Error::Refused(Refusal::NotAnInteger) => "not an integer",
         Error::Refused(Refusal::Overflow) => "overflow",
         Error::Refused(Refusal::Misnamed) => "misnamed",
+        Error::Refused(Refusal::TooLarge) => "too large",
         Error::Refused(Refusal::Missing) => "missing",
         Error::Refused(Refusal::Full) => "full",
         Error::Refused(Refusal::Mistyped) => "mistyped",
@@ -515,6 +516,22 @@ impl Procedures for Guest {
                     .context(b"ctx".to_vec());
                 let mut update = call.update();
                 replied(update.call_out(request).map(|()| b"asked".to_vec()))
+            }
+            // Posts the third argument to the path that the second names of
+            // the program of the daemon that the first does; the answer goes
+            // to `fetched` with the call's prefixes and the context `ctx`. With
+            // a fourth it waits for so many milliseconds.
+            "mail" => {
+                let request = Request::new(Method::Post, &call.text(1)?, 1024, "fetched")
+                    .header("x-by", b"app")
+                    .body(call.arg(2)?.to_vec())
+                    .prefixes(call.prefixes().to_vec())
+                    .context(b"ctx".to_vec());
+                let daemon = call.text(0)?;
+                let within = call.text(3).ok().and_then(|text| text.parse().ok());
+                let within = within.map(core::time::Duration::from_millis);
+                let mut update = call.update();
+                replied(update.call_daemon(&daemon, request, within).map(|()| b"asked".to_vec()))
             }
             // Sends the procedure named by the second argument of the app
             // named by the first, on the call's prefixes, the rest of the
