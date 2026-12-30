@@ -5,9 +5,10 @@
 
 use std::io;
 
+use oleaph_changes::Author;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::Callers;
+use oleaph_crypto::{Callers, Principal};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
@@ -41,6 +42,7 @@ pub(crate) use self::posts::Logged;
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
 pub(crate) use self::sitting::Sitting;
+use self::versions::Act;
 pub use self::versions::{
     Commission, Delivered, Delivery, Enrolled, Finding, Pass, Report, Sighting,
 };
@@ -373,8 +375,8 @@ impl Apps {
             .collect()
     }
 
-    /// What the shard applies for `command` on `kv` at `now`, if it takes
-    /// `callers`: what becomes of a version on its way is as
+    /// What the shard applies for `command` on `kv` at `now`, which `sender`
+    /// signed, if it takes `callers`: what becomes of a version on its way is as
     /// [`Rollouts::steer`] says, and any other as [`Publishing::read`] and
     /// [`Bodies::read`]. To put a body together burns fuel, if a space that
     /// shares the shard has it done.
@@ -386,7 +388,7 @@ impl Apps {
         &mut self,
         kv: &FieldedState,
         command: Command,
-        (callers, now): (Callers, Time),
+        (sender, callers, now): (Principal, Callers, Time),
     ) -> Result<Command, Disallowed> {
         let command = match command {
             Command::Install(Install::Within { area, install }) => {
@@ -394,8 +396,11 @@ impl Apps {
                 Command::Install(Install::Within { area, install })
             }
             Command::Install(Install::Steer { app, steer }) => {
-                let steered = self.rollouts.steer(kv, (app, steer), moment(now));
-                return steered.map(Command::Install);
+                let named = (app.clone(), steer);
+                let (steered, steps) = self.rollouts.steer(kv, named, moment(now))?;
+                let by = Author::Controller(sender);
+                self.publishing.tell((&app, steps), &by, now);
+                return Ok(Command::Install(steered));
             }
             Command::Install(install) => self.publishing.read(install, callers)?,
             other @ (Command::Tick | _) => other,
@@ -413,12 +418,12 @@ impl Apps {
         &mut self,
         kv: &FieldedState,
         command: Command,
-        by: (Callers, Time),
+        by: (Principal, Callers, Time),
     ) -> Result<Command, Disallowed> {
         if let Command::Install(Install::Within { area, install }) = &command
             && let Install::Part(packed) = &**install
         {
-            self.bodies.land(packed.clone(), (area, by.1))?;
+            self.bodies.land(packed.clone(), (area, by.2))?;
             return Ok(Command::Tick);
         }
         self.read(kv, command, by)
@@ -438,14 +443,21 @@ impl Apps {
         self.rollouts.hear(member, report)
     }
 
-    /// As [`Rollouts::act`].
+    /// What the shard applies as [`Rollouts::act`] says, which it tells of.
     pub(crate) fn roll(
         &mut self,
         kv: &FieldedState,
         committee: &Committee,
-        now: Deadline,
+        now: Time,
     ) -> Vec<Install> {
-        self.rollouts.act(kv, committee, now)
+        let acts = self.rollouts.act(kv, committee, moment(now));
+        for act in &acts {
+            if let Some((step, verdict)) = act.step() {
+                let by = Author::Committee(verdict);
+                self.publishing.tell((act.app(), [step]), &by, now);
+            }
+        }
+        acts.into_iter().map(Act::into_install).collect()
     }
 
     /// As [`Publishing::awaits`].

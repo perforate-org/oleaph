@@ -131,4 +131,10 @@ test("a version that goes to more and more says to how many, and what made it st
   expect(said).toEqual(["Added candidate", "Tried in shadow", "Rolled out to 5%", "Rolled out", "Stopped"]);
   const failed = { new: 3, old: 0, shadow: 0 };
   expect(authorOf({ kind: "rollout", failed })).toBe("Failed 3 people, live version 0 people");
+  const found = (["onward", "failing", "elsewhere"] as const).map((what) => authorOf({ kind: "committee", found: what }));
+  expect(found).toEqual([
+    "Committee",
+    "Committee: failed too many people",
+    "Committee: stopped on another shard",
+  ]);
 });
