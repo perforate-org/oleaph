@@ -42,6 +42,7 @@ use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;
 use oleaph_http::{Channels, Door, Handed, Views};
 use oleaph_join::resolve;
+use oleaph_logs::RequestId;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, SpaceName};
 use oleaph_net::{
@@ -68,6 +69,7 @@ use self::faces::{Lately, Named};
 use self::publishing::Records;
 use crate::NodeError;
 use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
+use crate::complaints::complain;
 
 /// Runs `session` as one transaction and says what it read and how it
 /// came out.
@@ -304,12 +306,10 @@ impl Inside {
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move {
             let serving = inside(listener, client, clustering, numbered, publishing);
-            let said = match serving.await {
-                Ok(()) => return,
-                Err(error) => format!("not serving Redis clients: {error}\n"),
-            };
-            // Nothing is left to tell when the node cannot write either.
-            drop(tokio::io::stderr().write_all(said.as_bytes()).await);
+            if let Err(error) = serving.await {
+                // Nothing is left to tell when the node cannot write either.
+                drop(complain(&format!("not serving Redis clients: {error}")).await);
+            }
         });
         Ok(Self { task, addr })
     }
@@ -811,13 +811,14 @@ impl oleaph_http::Apps for Apps {
         &self,
         space: SpaceId,
         signed: Option<(Principal, Delivery)>,
-        query: oleaph_query::json::Request,
+        (query, request): (oleaph_query::json::Request, Option<RequestId>),
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         let queries = Queries::knowing(&self.client, Arc::clone(&self.known));
         let queries = match signed {
             Some((caller, delivery)) => queries.signed(caller, delivery),
             None => queries.by(None),
         };
+        let queries = queries.numbered(request);
         let asked = queries.ask(space, query.text().clone(), query.parameters());
         asked.await
     }

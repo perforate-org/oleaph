@@ -14,6 +14,8 @@ use crate::lines::plain;
 ///     info   paying
 ///     error  declined
 /// ```
+///
+/// What happened to the node is told in one line, `node warn  <what>`.
 impl fmt::Display for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let came = match &self.outcome {
@@ -22,6 +24,15 @@ impl fmt::Display for Entry {
             Outcome::Failed(_) => "failed".to_owned(),
             Outcome::Rows(1) => "1 row".to_owned(),
             Outcome::Rows(rows) => format!("{rows} rows"),
+            Outcome::Happened(level) => {
+                let what = plain(self.work.asked()).replace('\n', " ");
+                return writeln!(
+                    f,
+                    "{} {:<5} {what}",
+                    self.work.trigger().name(),
+                    level.name()
+                );
+            }
         };
         let asked = plain(self.work.asked()).replace('\n', " ");
         let called = format!("{} {asked}", self.work.trigger().name());
@@ -42,6 +53,9 @@ impl fmt::Display for Entry {
             set_in(f, line.level().name(), line.text())?;
         }
         passed(f, self.lines.count().saturating_sub(next))?;
+        if let Some(effort) = &self.effort {
+            set_in(f, "read", &effort.to_string())?;
+        }
         let reason = self.outcome.reason();
         reason.map_or(Ok(()), |reason| set_in(f, "failed", reason))
     }
@@ -64,7 +78,7 @@ fn set_in(f: &mut fmt::Formatter<'_>, label: &str, text: &str) -> fmt::Result {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Entry, Level, Lines, Moment, Outcome, RequestId, Trigger, Work};
+    use crate::{Effort, Entry, Level, Lines, Moment, Outcome, RequestId, Trigger, Work};
 
     fn entry((trigger, asked): (Trigger, &str), outcome: Outcome, lines: Lines) -> Entry {
         let work = Work::new([0xAB; 32], trigger, asked);
@@ -79,6 +93,15 @@ mod tests {
         let said = entry.to_string();
         let (_, rest) = said.split_once('\n').unwrap();
         rest.to_owned()
+    }
+
+    #[test]
+    fn a_statement_says_what_it_read() {
+        let work = (Trigger::Sql, "SELECT ?");
+        let entry = entry(work, Outcome::Rows(1), Lines::NONE);
+        assert_eq!(set_in(&entry), "");
+        let entry = entry.after(Effort::reading(9).by(["title"]));
+        assert_eq!(set_in(&entry), "    read   9 rows by title\n");
     }
 
     #[test]
@@ -149,5 +172,16 @@ mod tests {
         assert!(said.ends_with("line 999\n"), "{said}");
         let first = set_in(&all.only(|line| line.number() == 0));
         assert_eq!(first, "    info   line 0\n    … 999 more\n");
+    }
+
+    #[test]
+    fn what_happened_to_the_node_is_told_in_a_line() {
+        let work = Work::statement(Trigger::Node, "n2 leads\nshard 3");
+        let warned = Outcome::Happened(Level::Warn);
+        let entry = Entry::new(Moment::from_millis(1), work, warned, Lines::NONE);
+        assert_eq!(entry.to_string(), "node warn  n2 leads shard 3\n");
+        assert!(!entry.is_quiet());
+        assert!(entry.concerns(Level::Warn, "leads"));
+        assert!(!entry.concerns(Level::Error, "leads"));
     }
 }

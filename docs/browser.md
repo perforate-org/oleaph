@@ -49,6 +49,8 @@ it, so there is no password. Signing out has the browser forget the key.
 - **Nodes**: every node, the shards it holds and leads, how many entries it lacks, and how full its
   disk is.
 - **Shards**: which keys each shard holds, on which nodes, who leads it, and how busy and large it is.
+- **Events**: [what happened to the nodes](cluster.md#what-happened-to-the-nodes), and what is wrong
+  with them.
 - **GitHub**: the GitHub App of this node, if it has one, and the repositories that it may see.
 
 The node you opened asks the others how they fare every ten seconds. One that does not answer within

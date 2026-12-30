@@ -69,6 +69,26 @@ test("an operator reads the logs of a space, and narrows them down", async () =>
   await app.waitFor("text:No matches");
 });
 
+test("an operator reads what happened to the nodes, and what is wrong with them", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("text:ledger");
+  await app.press("label:Open the menu");
+  await app.press("label:Events");
+  await app.waitFor("text:n4 does not answer");
+  expect(app.texts()).toContain("leads s3 from now on, in term 4");
+  expect(app.texts()).not.toContain("/pay");
+  // The sidebar slides out over them first.
+  while (await app.press("text:Warnings").then(() => false, () => true)) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await app.waitUntil(() => !app.texts().includes("leads s3 from now on, in term 4"));
+  // What was looked for there is not looked for among the logs.
+  await app.press("label:Open the menu");
+  await app.press("label:Logs");
+  await app.waitFor("text:sent 1 receipt");
+  expect(app.texts()).not.toContain("n4 does not answer");
+});
+
 test("an operator sees the apps of a space, and one of them", async () => {
   const app = await open("./App.tsx");
   await app.waitFor("text:ledger");

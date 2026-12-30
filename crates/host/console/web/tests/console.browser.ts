@@ -72,6 +72,10 @@ test("a link lets a browser in, which stays signed in until it signs out", async
 
   await page.getByRole("link", { name: "Logs" }).click();
   await shown("No logs yet");
+  await page.getByRole("link", { name: "Events" }).click();
+  await page.getByText("starts at", { exact: false }).first().waitFor();
+  await page.goBack();
+  await shown("No logs yet");
   await page.goBack();
   await shown("Shard 1");
 

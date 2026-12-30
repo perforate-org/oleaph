@@ -14,6 +14,7 @@ use oleaph_codec::DecodeError;
 use oleaph_coding::Packed;
 use oleaph_crypto::Principal;
 use oleaph_doors::Network;
+use oleaph_logs::RequestId;
 use oleaph_query::json::Request as Query;
 use oleaph_rates::Rules;
 use oleaph_shard::SpaceId;
@@ -282,7 +283,7 @@ impl Apps for Shop {
         &self,
         _space: SpaceId,
         _signed: Option<(Principal, Delivery)>,
-        _query: Query,
+        _query: (Query, Option<RequestId>),
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Err(oleaph_query::Error::Client(Error::Unanswered).into())
     }

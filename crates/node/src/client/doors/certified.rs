@@ -4,9 +4,9 @@ use std::io;
 use std::time::Duration;
 
 use oleaph_tls::{Spoken, Tls};
-use tokio::io::AsyncWriteExt as _;
 
 use crate::args::{Certificate, Held};
+use crate::complaints::complain;
 
 /// How often the files of a certificate are looked at.
 const LOOK_AT_FILES_EVERY: Duration = Duration::from_secs(10);
@@ -49,12 +49,10 @@ impl Certified {
         loop {
             let _at = every.tick().await;
             if let Err(error) = self.look() {
-                let said = format!(
-                    "the certificate for {} stays as it was: {error}\n",
-                    self.whose
-                );
+                let whose = self.whose;
+                let said = format!("the certificate for {whose} stays as it was: {error}");
                 // Nothing is left to tell when the node cannot write either.
-                drop(tokio::io::stderr().write_all(said.as_bytes()).await);
+                drop(complain(&said).await);
             }
         }
     }

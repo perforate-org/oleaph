@@ -21,7 +21,7 @@
 //! oleaph radicle <app> --key <dir> --settings <file> [--branch <name>] [--preview] [--storage <dir>] -- <adapter>...
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph logs <app> [--follow] [--level <level>] [--since <15m|2h|7d|moment>] [--request <number>] [--where <field>=<value>]... [--text <text>] [--last <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
-//! oleaph statements [--since <15m|2h|7d|moment>] [--by total|count|mean|longest|failed] [--most <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph statements [--values <time>|off] [--since <15m|2h|7d|moment>] [--by total|count|mean|longest|failed] [--most <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
 //! oleaph mcp --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -78,7 +78,9 @@
 //! of the space, on all nodes together, how long it took and how often it
 //! failed, for the same controllers: those of the last day that took the
 //! longest all in all, unless told otherwise. Statements that differ in values
-//! alone are one, with a `?` for each value.
+//! alone are one, with a `?` for each value. `--values` has every node keep
+//! the values of those that it logs, for an hour at most or until it is told
+//! `off`.
 //!
 //! `oleaph deploy` puts an app in place with the files it answers from, as
 //! one of the space's controllers too: what a build left in a folder,

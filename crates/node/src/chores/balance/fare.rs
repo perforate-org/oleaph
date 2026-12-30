@@ -63,10 +63,29 @@ impl Witness {
         Fare {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             started: self.started.millis(),
+            now: Some(now().millis()),
             room: room(&self.dir),
             reserve: self.reserve,
             shards: shards.collect(),
         }
+    }
+
+    /// The directory it keeps its files in.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// How many hundredths of the disk its files are on are free, if the
+    /// system tells.
+    pub(crate) fn free(&self) -> Option<u64> {
+        room(&self.dir).map(Room::percent)
+    }
+
+    /// Its replicas that hold a state.
+    pub(crate) fn replicas(&self) -> (Vec<Arc<Replica>>, Vec<Arc<BftReplica>>) {
+        let mut held = self.inbox.replicas();
+        held.retain(|replica| replica.is_initialized());
+        (held, self.committees.all().into_values().collect())
     }
 
     /// The other nodes of the shards it holds replicas of, and where it
@@ -127,6 +146,9 @@ pub(crate) fn now() -> Deadline {
 pub struct Fare {
     version: String,
     started: u64,
+    /// The moment it is by its clock: nothing, if it is of a build that does
+    /// not tell.
+    now: Option<u64>,
     /// That of the disk it keeps its files on, if the system tells.
     room: Option<Room>,
     /// How much of that it keeps free.
@@ -150,6 +172,11 @@ pub(crate) struct Led {
 }
 
 impl Fare {
+    /// The moment it was by the clock of the node that told of it.
+    pub(crate) const fn now(&self) -> Option<u64> {
+        self.now
+    }
+
     /// What another node `told`, if it reads.
     pub(crate) fn told(told: &[u8]) -> Option<Self> {
         serde_json::from_slice(told).ok()
@@ -175,6 +202,30 @@ struct Room {
     free: u64,
     /// Those, and the ones that are filled.
     total: u64,
+}
+
+impl Room {
+    /// How many hundredths of the disk are free.
+    fn percent(self) -> u64 {
+        let free = self.free.saturating_mul(100);
+        free.checked_div(self.total).unwrap_or(0)
+    }
+
+    /// How many bytes are missing until [`SCARCE`] hundredths are free.
+    const fn lacks(self) -> u64 {
+        let least = self.total.div_ceil(100).saturating_mul(SCARCE);
+        least.saturating_sub(self.free)
+    }
+}
+
+/// How many hundredths of a disk are free at least, unless it is about to be
+/// full.
+pub(crate) const SCARCE: u64 = 5;
+
+/// How many bytes the disk that `dir` is on lacks to be no longer about to be
+/// full.
+pub(crate) fn lacks(dir: &Path) -> u64 {
+    room(dir).map_or(0, Room::lacks)
 }
 
 /// How many bytes the disk that `dir` is on has, if this is Unix.
@@ -428,13 +479,24 @@ mod tests {
     use oleaph_consensus::{NodeId, Role};
     use oleaph_shard::ShardId;
 
-    use super::{Fare, Led, serves, size_of_disk};
+    use super::{Fare, Led, Room, lacks, serves, size_of_disk};
 
     #[test]
     fn a_unix_tells_how_large_the_disk_of_a_directory_is() {
         let size = size_of_disk(&std::env::temp_dir());
         assert_eq!(size.is_some(), cfg!(unix));
         assert!(size.is_none_or(|bytes| bytes > 1 << 20), "{size:?}");
+    }
+
+    //= docs/apps.md#read-its-logs
+    //# When less than 5% of the disk is free, the oldest go first.
+    #[test]
+    fn a_disk_lacks_what_is_missing_until_a_twentieth_is_free() {
+        let of = |free| Room { free, total: 1_000 };
+        assert_eq!(of(50).lacks(), 0);
+        assert_eq!(of(49).lacks(), 1);
+        assert_eq!(of(0).lacks(), 50);
+        assert_eq!(lacks(std::path::Path::new("/no/such/directory")), 0);
     }
 
     #[test]

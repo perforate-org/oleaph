@@ -48,6 +48,32 @@ drain <id> | undrain <id> | remove <id> | collect | quit
 
 To see the cluster in a browser instead, serve [the console there](browser.md) with `--console`.
 
+### What happened to the nodes
+
+Each node notes what happens to it: that it started or stopped, that it took or lost the lead of a
+shard, which members came and went, and what is wrong with it.
+
+```text
+logs @node --since 1h
+```
+
+```text
+2026-12-28T08:03:13.120Z node info  leads s4 from now on, in term 7 on n1
+2026-12-28T08:41:02.004Z node warn  n3 does not answer on n1,n2
+2026-12-28T08:41:50.310Z node info  n3 answers again, after 48.3s on n1
+2026-12-28T08:55:31.870Z node warn  9% of the disk is free on n2
+```
+
+- It asks every node, and takes the [options of `oleaph logs`](apps.md#read-its-logs) but
+  `--follow`. `--level warn` shows only what is wrong.
+- These are told of: a shard without a leader for 3 seconds, a replica of a `bft` shard that is
+  behind for 10 seconds or holds another state than its committee signed, a disk with less than 10%
+  free (an error with less than 5%), a write to the disk that takes a second, a node that does not
+  answer for 20 seconds, and a clock more than half a second apart from another node's. Each is told
+  once, and once more when it is over.
+- What a node tells on its standard error while it runs is there too.
+- None of it holds data of a space. A node keeps it for 7 days, as the logs of apps.
+
 ## Add and remove nodes
 
 To add a fourth node, start it with the others as `--peer` and without `--found`. Then, on any
