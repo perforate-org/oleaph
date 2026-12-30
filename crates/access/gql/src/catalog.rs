@@ -466,24 +466,6 @@ impl Catalog {
         next.is_some() && columns.any(|column| column.filling() == next)
     }
 
-    /// What `sequence` is found by: the table whose column it numbers, and its own
-    /// name if it is there by itself.
-    pub(crate) fn counting(&self, sequence: Sequence) -> Vec<Name> {
-        let mut separate = self.separate();
-        let separate = separate.find(|(_, separate)| separate.sequence() == sequence);
-        let owner = separate.and_then(|(_, separate)| separate.owner());
-        let mut numbered = self.tables.iter().filter(|(rows, table)| {
-            let mut columns = table.columns().iter();
-            columns.any(|column| column.sequence(*rows) == Some(sequence))
-        });
-        let numbered = numbered.next().map(|(rows, _)| rows);
-        let rows = numbered.or_else(|| owner.map(|(rows, _)| rows));
-        let own = separate.map(|(name, _)| name.clone());
-        own.into_iter()
-            .chain(rows.map(|rows| self.called(rows)))
-            .collect()
-    }
-
     /// The error of whoever is to call something `name` that something else which
     /// SQL reads as a table is called, but for one of `own`.
     pub(crate) fn taken(&self, name: &Name, own: &[Subject]) -> Option<Undeclared> {
