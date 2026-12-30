@@ -2,22 +2,28 @@
 //! the apps it installs: each shard is told by commands the controller
 //! signs, since its committee trusts no meta shard's record.
 
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter::repeat_n;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use oleaph_meta::{Assurance, Left};
+use futures_util::future::join_all;
+use oleaph_consensus::Tolerance;
+use oleaph_jobs::PublisherId;
+use oleaph_meta::{Assurance, Left, Standing};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Debut, Digest, Editions, Install, Lacked, Outcome,
 };
 
-use super::{Direct, pauses};
-use crate::remote::{Call, Reply};
+use super::{Direct, misrouted, pauses};
+use crate::remote::{Call, Noted, Publishing, Reply, Request};
 use crate::shards::pauses::Pauses;
 use crate::shards::{Error, Shards};
 
+#[cfg(feature = "bft")]
+pub(crate) mod bearer;
 mod readying;
 mod shipment;
 mod steering;
@@ -99,8 +105,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             Install::Switch { app, digest } => {
                 let ended = self.on_each(space, install).await;
                 if matches!(ended, Err(Error::Refused(Abort::Outdated(_)))) {
-                    self.go_on(space, (app, *digest)).await?;
-                    self.rewritten(space, app).await?;
+                    self.written_for(space, (app, *digest)).await?;
                     self.on_each(space, install).await?;
                 } else {
                     ended?;
@@ -117,6 +122,17 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     async fn go_on(&self, space: SpaceId, (app, digest): (&AppName, Digest)) -> Result<(), Error> {
         let (app, with) = (app.clone(), digest);
         self.on_each(space, &Install::Format { app, with }).await
+    }
+
+    /// Has every shard of `space` write the data of `app` back, until the
+    /// version `digest`, which it keeps, reads all of it.
+    async fn written_for(
+        &self,
+        space: SpaceId,
+        (app, digest): (&AppName, Digest),
+    ) -> Result<(), Error> {
+        self.go_on(space, (app, digest)).await?;
+        self.rewritten(space, app).await
     }
 
     /// Waits until no shard of `space` has any of the data of `app` left in a
@@ -183,8 +199,8 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     /// have not installed it, and as [`Direct::get`].
     pub async fn versions(&self, space: SpaceId, app: &AppName) -> Result<Editions, Error> {
         let direct = Direct::new(self.shards);
-        let shard = direct.locate(space, &[])?;
-        let reply = direct.call(shard, Call::Editions(app.clone())).await?;
+        let call = Call::Editions(app.clone());
+        let reply = direct.call_holder(space, &[], &call).await?;
         if let Reply::Editions(editions, _) = reply {
             Ok(*editions)
         } else {
@@ -209,6 +225,26 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         space: SpaceId,
         app: &AppName,
     ) -> Result<Vec<(ShardId, Editions, Left)>, Error> {
+        let mut pauses = pauses();
+        loop {
+            let error = match self.kept_now(space, app).await {
+                Ok(kept) => return Ok(kept),
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// What [`Controller::kept`] says, unless a shard gave the space away
+    /// meanwhile.
+    async fn kept_now(
+        &self,
+        space: SpaceId,
+        app: &AppName,
+    ) -> Result<Vec<(ShardId, Editions, Left)>, Error> {
         let direct = Direct::new(self.shards);
         let mut kept = Vec::new();
         for shard in self.shards_of(space).await? {
@@ -221,6 +257,113 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             }
         }
         Ok(kept)
+    }
+
+    /// Makes the version `digest` of `app`, which `space` keeps, the live one, as
+    /// its controller approves it: unless the live version changes meanwhile.
+    ///
+    /// Shards that count its changes apart, as when an install reached some of
+    /// them only, count alike again after this.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Controller::install`].
+    pub async fn approve(&self, space: SpaceId, app: AppName, digest: Digest) -> Result<(), Error> {
+        let ended = self.approved(space, &app, digest).await;
+        if matches!(ended, Err(Error::Refused(Abort::Outdated(_)))) {
+            self.written_for(space, (&app, digest)).await?;
+            self.approved(space, &app, digest).await?;
+        } else {
+            ended?;
+        }
+        self.go_on(space, (&app, digest)).await
+    }
+
+    /// Has every shard of `space` take the approval of the version `digest` of
+    /// `app`, after as many changes of the live one as there were now.
+    async fn approved(&self, space: SpaceId, app: &AppName, digest: Digest) -> Result<(), Error> {
+        let (app, turn) = (app.clone(), self.turn(space, app).await?);
+        self.install(space, &Install::Approval { app, digest, turn })
+            .await
+    }
+
+    /// Who puts versions of the apps of `space` without a controller's key, each
+    /// by its number with how it stands, or the one called `which` alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`], and [`Error::Unmapped`] when no shard of the space is
+    /// known.
+    pub async fn publishers(
+        &self,
+        space: SpaceId,
+        which: Option<PublisherId>,
+    ) -> Result<BTreeMap<PublisherId, Standing>, Error> {
+        let mut publishers = BTreeMap::new();
+        for reply in self.noted(space, &Publishing::Publishers(which)).await? {
+            let Reply::Noted(Noted::Publishers(told)) = reply else {
+                return Err(Error::of(reply));
+            };
+            for (id, standing) in told {
+                let known = publishers.remove(&id).into_iter();
+                let latest = known.chain([standing]).max_by_key(Standing::turn);
+                publishers.extend(latest.map(|latest| (id, latest)));
+            }
+        }
+        Ok(publishers)
+    }
+
+    /// How often the live version of `app` has changed in `space`: as the shard
+    /// counts that knows of the most changes.
+    ///
+    /// An approval has every shard go on from here, so no member is believed
+    /// that says more than any honest one does.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Uncertain`] when too few members of a shard answer to know, and
+    /// [`Error::Unmapped`] when no shard of the space is known.
+    pub async fn turn(&self, space: SpaceId, app: &AppName) -> Result<u64, Error> {
+        let mut most = None;
+        let mut told = BTreeSet::new();
+        while let Some(shard) = untold(&self.shards_of(space).await?, &told) {
+            most = most.max(Some(self.counted(shard, app).await?));
+            let _first = told.insert(shard);
+        }
+        most.ok_or(Error::Unmapped(space))
+    }
+
+    /// How often the live version of `app` has changed on `shard`: the most that
+    /// so many of its members say, or more, that one of them is honest.
+    async fn counted(&self, shard: ShardId, app: &AppName) -> Result<u64, Error> {
+        let members = self.shards.holders(shard).unwrap_or_default();
+        let asked = members.iter().map(|&member| {
+            let asked = Call::Publish(Publishing::Turn(app.clone()));
+            self.shards.ask_one(member, Request::Shard(shard, asked))
+        });
+        let replies = join_all(asked).await.into_iter();
+        let mut turns: Vec<u64> = replies
+            .filter_map(|reply| match reply {
+                Some(Reply::Noted(Noted::Turn(turn))) => Some(turn),
+                Some(_) | None => None,
+            })
+            .collect();
+        turns.sort_unstable_by_key(|turn| Reverse(*turn));
+        let may_lie = Tolerance::of(members.len()).map_or(0, Tolerance::faults);
+        turns.get(may_lie).copied().ok_or(Error::Uncertain)
+    }
+
+    /// What each shard of `space` answers `asked`.
+    async fn noted(&self, space: SpaceId, asked: &Publishing) -> Result<Vec<Reply>, Error> {
+        let direct = Direct::new(self.shards);
+        let mut replies = Vec::new();
+        let mut told = BTreeSet::new();
+        while let Some(shard) = untold(&self.shards_of(space).await?, &told) {
+            let asked = Call::Publish(asked.clone());
+            replies.push(direct.call(shard, asked).await?);
+            let _first = told.insert(shard);
+        }
+        Ok(replies)
     }
 
     /// Has `shard` apply `install`, again when the client did not learn

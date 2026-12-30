@@ -9,7 +9,7 @@ use oleaph_keeper::{
 };
 
 use crate::NodeError;
-use crate::args::tending::{Carrying, Checking, Pruning};
+use crate::args::keeping::tending::{Carrying, Checking, Pruning};
 
 /// Carries the copies at one place to another, as `carrying` tells.
 ///

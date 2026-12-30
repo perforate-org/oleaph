@@ -52,7 +52,7 @@ use oleaph_graph::{
 };
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::group::Slot as KeySlot;
+use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, KeyValue, KvOp,
     Leaving, Lifetime, Limit, Lock, LogEntry, Missing, Outcome, Outline, Part as Piece, PartDigest,
@@ -1149,11 +1149,10 @@ type Placed = (ShardId, Piece);
 /// The command that prepares a part, as it goes to its shard.
 type Outgoing = (ShardId, Command);
 
-/// Where the keys of the slot of `vgp` begin, which tells its shard.
-pub(crate) fn partition_start(vgp: Vgp) -> Result<[u8; 3], Error> {
-    KeySlot::new(vgp.get())
-        .map(KeySlot::start)
-        .ok_or_else(|| Error::Failed("a partition beyond the slots".to_owned()))
+/// Where the keys beside `vgp` begin, which tells its shard.
+pub(crate) fn partition_start(vgp: Vgp) -> Result<[u8; 6], Error> {
+    let start = vgp.is_one().then(|| beside(vgp));
+    start.ok_or_else(|| Error::Failed("a partition beyond the last".to_owned()))
 }
 
 /// The outline of a transaction with `parts`, and each part as it goes

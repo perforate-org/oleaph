@@ -10,7 +10,7 @@
 //!      | 4 from u64 | label u16 | to u64   what each edge between carries
 //!      | 5 vertex u64 | property u16 | 6 vertex u64   its value; its labels
 //!      | 7 vertex u64 | most u32   its edges of every label
-//!      | 8 vgp u16                 what room a partition has
+//!      | 8 vgp u32                 what room a partition has
 //!      | 9 vertex u64              its value of each property it has one of
 //! common = vertex u64 | vertex u64 | step   where both lead
 //! roster = labeled u8 (0 any | 1 label u16) | from u64 | through u16 | most u32
@@ -171,7 +171,7 @@ impl GraphRead {
             }
             Self::Room(vgp) => {
                 out.push(ROOM);
-                out.extend_from_slice(&vgp.get().to_le_bytes());
+                vgp.encode(out);
             }
         }
     }
@@ -199,7 +199,7 @@ impl GraphRead {
                 let vertex = GlobalVertexId::decode(reader)?;
                 Self::Incident(vertex, reader.read::<u32>()?)
             }
-            ROOM => Self::Room(Vgp::new(reader.read::<u16>()?)),
+            ROOM => Self::Room(Vgp::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -428,7 +428,7 @@ impl Roster {
                 ..*self
             });
         }
-        let from = Vgp::new(page.through.get().checked_add(1)?).first();
+        let from = page.through.next()?.first();
         (from.vgp() <= self.through).then_some(Self { from, ..*self })
     }
 
@@ -490,7 +490,7 @@ impl Roster {
             other => return Err(DecodeError::Tag(other)),
         };
         let from = GlobalVertexId::decode(reader)?;
-        let through = Vgp::new(reader.read::<u16>()?);
+        let through = Vgp::decode(reader)?;
         let most = reader.read::<u32>()?;
         if most > Self::MOST {
             return Err(DecodeError::Invalid);
@@ -511,7 +511,7 @@ mod tests {
     use super::*;
 
     fn vertices() -> impl Strategy<Value = GlobalVertexId> {
-        (any::<u16>(), any::<u32>())
+        (0..Vgp::COUNT, any::<u32>())
             .prop_map(|(vgp, node)| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node)))
     }
 
@@ -538,7 +538,7 @@ mod tests {
             vertices().prop_map(GraphRead::Properties),
             vertices().prop_map(GraphRead::Labels),
             (vertices(), any::<u32>()).prop_map(|(vertex, most)| GraphRead::Incident(vertex, most)),
-            any::<u16>().prop_map(|vgp| GraphRead::Room(Vgp::new(vgp))),
+            (0..Vgp::COUNT).prop_map(|vgp| GraphRead::Room(Vgp::new(vgp))),
         ]
     }
 
@@ -633,11 +633,11 @@ mod tests {
 
     const LAST: u32 = u32::MAX;
 
-    fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+    fn vertex(vgp: u32, node: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
     }
 
-    fn partitions(first: u16, last: u16) -> RangeInclusive<Vgp> {
+    fn partitions(first: u32, last: u32) -> RangeInclusive<Vgp> {
         Vgp::new(first)..=Vgp::new(last)
     }
 
@@ -645,7 +645,7 @@ mod tests {
         #[test]
         fn a_roster_comes_back_as_it_went(
             label in proptest::option::of(any::<u16>()),
-            (first, last) in any::<(u16, u16)>(),
+            (first, last) in (0..Vgp::COUNT, 0..Vgp::COUNT),
             most in any::<u32>(),
         ) {
             let roster = Roster::new(label.map(NodeLabel::new), partitions(first, last), most);
@@ -673,8 +673,12 @@ mod tests {
         let next = two.rest(&[vertex(3, 1), vertex(3, LAST)]).unwrap_or(two);
         assert_eq!(next.partitions(), partitions(4, 4), "in the next partition");
         assert_eq!(two.rest(&[vertex(3, 1), vertex(4, LAST)]), None, "the last");
-        let end = Roster::new(None, partitions(3, u16::MAX), 1);
-        assert_eq!(end.rest(&[vertex(u16::MAX, LAST)]), None, "none past it");
+        let end = Roster::new(None, partitions(3, Vgp::LAST.get()), 1);
+        assert_eq!(
+            end.rest(&[vertex(Vgp::LAST.get(), LAST)]),
+            None,
+            "none past it"
+        );
         assert_eq!(Roster::new(None, partitions(3, 4), 0).rest(&[]), None);
     }
 
@@ -708,7 +712,7 @@ mod tests {
         let next = two.after(&page, &[vertex(3, 1)]);
         assert_eq!(next, Some(Roster::new(None, partitions(5, 9), 2)));
         assert_eq!(two.after(&two, &[vertex(3, 1)]), None, "the last page");
-        let end = Roster::new(None, partitions(3, u16::MAX), 2);
+        let end = Roster::new(None, partitions(3, Vgp::LAST.get()), 2);
         assert_eq!(end.after(&end, &[]), None, "none past it");
     }
 

@@ -9,7 +9,9 @@ use oleaph_node::{NodeError, client};
 
 /// The allocator. glibc's spent about a sixth of a leader's CPU under
 /// load (`malloc_consolidate` among it); with mimalloc a pipelined client
-/// gets 1.2 to 1.4 times the writes and about twice the reads.
+/// gets 1.2 to 1.4 times the writes and about twice the reads. It asks for
+/// no huge pages, of which a node with a graph of a million edges took some
+/// 50 MB more and, under load, up to 200, to answer no sooner.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

@@ -99,7 +99,10 @@ fn a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained() {
     drop(ask_for(&mut first, "split m", 1, "ok"));
     drop(ask_for(&mut first, "put melon green", 1, "ok"));
     let refused = first.ask("drain 2", 1);
-    assert!(refused.starts_with("error: a shard is kept by 3 nodes"));
+    assert!(
+        refused.starts_with("error: a shard is kept by 3 nodes"),
+        "{refused}"
+    );
     let add = format!("add 4 {}", nodes.reached(4, " "));
     assert_eq!(first.ask(&add, 1), "ok on s0", "the meta shard alone");
     until_on(&mut first, 2, " on n1 n2 n3");

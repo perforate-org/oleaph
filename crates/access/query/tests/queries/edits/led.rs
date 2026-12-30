@@ -1,14 +1,12 @@
 //! Changes that a leader's node runs for whoever asks for them.
 
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::join_all;
 use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
-use oleaph_graph::Vgp;
 use oleaph_logs::{Limits, Logs};
 use oleaph_meta::Assurance;
 use oleaph_query::{
@@ -134,8 +132,8 @@ impl Shards for Led<'_> {
         self.cluster.locate(space, key)
     }
 
-    fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        self.cluster.partitions(space)
+    fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
+        self.cluster.located(space, key)
     }
 
     fn assurance(&self, _: SpaceId) -> Option<Assurance> {

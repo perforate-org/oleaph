@@ -6,7 +6,8 @@ use std::collections::VecDeque;
 use futures_util::FutureExt as _;
 use oleaph_consensus::NodeId;
 use oleaph_data::Format;
-use oleaph_meta::{Assurance, Left};
+use oleaph_jobs::PublisherId;
+use oleaph_meta::{Assurance, Left, Standing};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Barred, Command, Debut, Digest, Editions, Fuel, Install, Lacked, Limits, Manifest,
@@ -14,9 +15,9 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
-use super::{Scripted, TRIES};
+use super::{Scripted, TRIES, misrouted};
 use crate::direct::installs::{Controller, SHARES};
-use crate::remote::{Call, Parted, Reply};
+use crate::remote::{Call, Noted, Parted, Publishing, Reply};
 use crate::shards::Error;
 
 /// What shards tell of the data of an app, apart from the other calls.
@@ -516,16 +517,55 @@ fn what_a_bft_shard_would_not_heed_is_not_told() {
     }
 }
 
+/// What the shards keep of the shop as they answer `replies` in turn, by a
+/// look each time that finds two, and how often the controller waited.
+fn keeping(replies: Vec<Reply>) -> (Result<Vec<Left>, Error>, usize) {
+    let shards = Scripted {
+        data: Some(Data {
+            kept: Mutex::new(replies.into()),
+            ..Data::default()
+        }),
+        ..committees(&[[1, 2].as_slice(); TRIES], Vec::new())
+    };
+    let kept = Controller::new(&shards)
+        .kept(SpaceId::DEFAULT, &crate::fixture::shop())
+        .now_or_never()
+        .expect("ready");
+    let left = kept.map(|kept| kept.into_iter().map(|(_, _, left)| left).collect());
+    (left, shards.pauses.into_inner().len())
+}
+
+#[test]
+fn a_controller_asks_every_shard_again_when_one_gave_the_space_away() {
+    let editions = Editions::new(Digest::component(b"shop 1"));
+    let told = || Reply::Editions(Box::new(editions.clone()), Left::Some);
+    assert_eq!(
+        keeping(vec![told(), misrouted(), told()]),
+        (Ok(vec![Left::Some; 2]), 1)
+    );
+    assert_eq!(
+        keeping(vec![misrouted()]),
+        (Err(Error::of(misrouted())), TRIES - 1),
+        "gives up"
+    );
+    assert_eq!(
+        keeping(vec![Reply::NoReplica]),
+        (Err(Error::of(Reply::NoReplica)), 0),
+        "no other shard would say more"
+    );
+}
+
 #[test]
 fn a_controller_learns_which_versions_of_an_app_are_kept() {
     let app = crate::fixture::shop();
+    // The space moved to another shard since.
     let kept = |reply: Reply| {
-        let shards = Scripted::new([reply]);
+        let shards = Scripted::new([misrouted(), reply]);
         let kept = Controller::new(&shards)
             .versions(SpaceId::DEFAULT, &app)
             .now_or_never()
             .expect("ready");
-        assert_eq!(*shards.calls.lock(), vec![Call::Editions(app.clone())]);
+        assert_eq!(*shards.calls.lock(), vec![Call::Editions(app.clone()); 2]);
         kept
     };
     let editions = Editions::new(Digest::component(b"shop 1"));
@@ -571,6 +611,44 @@ fn having(left: &[Left], replies: Vec<Reply>) -> Scripted {
             ..Data::default()
         }),
         ..committees(&[&[1, 2]], replies)
+    }
+}
+
+/// Two shards of a space, which answer a question each with `told`.
+fn noting(told: [Noted; 2]) -> Scripted {
+    let replies = told.into_iter().map(Reply::Noted);
+    committees(&[[1, 2].as_slice(); 3], replies.collect())
+}
+
+/// Shards of four members each, who say one after the other that the live
+/// version changed as often as `says` has it.
+fn counting(looks: &[&[u64]], says: &[Option<u64>]) -> Scripted {
+    let turn = |turn: &Option<u64>| Reply::Noted(turn.map_or(Noted::Taken, Noted::Turn));
+    let members = (1..=4).map(|id| (NodeId::new(id), Mutex::default()));
+    Scripted {
+        readiness: Some(members.collect()),
+        ..committees(looks, says.iter().map(turn).collect())
+    }
+}
+
+/// How often the live version changed, as those `shards` say.
+fn turn(shards: &Scripted) -> Result<u64, Error> {
+    let app = crate::fixture::shop();
+    let controller = Controller::new(shards);
+    let turn = controller.turn(SpaceId::DEFAULT, &app).now_or_never();
+    turn.unwrap_or(Err(Error::Uncertain))
+}
+
+#[test]
+fn no_member_alone_says_how_often_the_live_version_changed() {
+    let one = [[1].as_slice(); 2];
+    for (says, known) in [
+        ([Some(u64::MAX), Some(5), Some(5), Some(4)], Ok(5)),
+        ([Some(4), Some(5), Some(3), Some(3)], Ok(4)),
+        ([None, Some(5), None, Some(4)], Ok(4)),
+        ([None, None, Some(5), None], Err(Error::Uncertain)),
+    ] {
+        assert_eq!(turn(&counting(&one, &says)), known, "{says:?}");
     }
 }
 
@@ -671,3 +749,108 @@ fn a_switch_waits_for_the_data_to_be_as_the_version_reads_it() {
 }
 
 mod steering;
+
+#[test]
+fn a_client_gives_up_on_a_space_that_does_not_arrive() {
+    let shards = Scripted::new(std::iter::repeat_n(misrouted(), TRIES + 1));
+    let versions = Controller::new(&shards)
+        .versions(SpaceId::DEFAULT, &crate::fixture::shop())
+        .now_or_never();
+    assert_eq!(versions, Some(Err(Error::of(misrouted()))));
+    assert_eq!(shards.calls.lock().len(), TRIES);
+    assert_eq!(shards.pauses.lock().len(), TRIES - 1);
+}
+
+#[test]
+fn the_live_version_changed_as_often_as_the_shard_that_knows_of_most_says() {
+    let both = [[1, 2].as_slice(); 3];
+    for (first, second) in [(3, 5), (5, 3)] {
+        let says = [[Some(first); 4], [Some(second); 4]].concat();
+        let shards = counting(&both, &says);
+        assert_eq!(turn(&shards), Ok(5), "{first} and {second}");
+        let question = Call::Publish(Publishing::Turn(crate::fixture::shop()));
+        assert_eq!(*shards.calls.lock(), vec![question; 8]);
+        let asked = [[ShardId::new(1); 4], [ShardId::new(2); 4]].concat();
+        assert_eq!(*shards.asked.lock(), asked);
+    }
+    let none = turn(&counting(&[&[]], &[]));
+    assert_eq!(none, Err(Error::Unmapped(SpaceId::DEFAULT)));
+}
+
+#[test]
+fn an_approval_names_the_turn_that_every_shard_goes_on_from() {
+    let (app, digest) = (crate::fixture::shop(), Digest::component(b"shop 2"));
+    let says = [[Some(3); 4], [Some(5); 4]].concat();
+    let shards = counting(&[[1, 2].as_slice(); 6], &says);
+    shards.replies.lock().extend([applied(), applied()]);
+    let approved = Controller::new(&shards)
+        .approve(SpaceId::DEFAULT, app.clone(), digest)
+        .now_or_never();
+    assert_eq!(approved, Some(Ok(())));
+    let calls = std::mem::take(&mut *shards.calls.lock());
+    let turn = 5;
+    let approval = Install::Approval { app, digest, turn };
+    let signed = Call::Propose(Command::Install(approval));
+    assert_eq!(calls.get(8..), Some([signed.clone(), signed].as_slice()));
+    assert_eq!(of_data(&shards, digest), ["f1", "f2"], "it goes on");
+}
+
+#[test]
+fn an_approved_version_waits_for_the_data_to_be_as_it_reads_it() {
+    let (app, digest) = (crate::fixture::shop(), Digest::component(b"shop 2"));
+    let shards = counting(&[[1, 2].as_slice(); 14], &[Some(3); 8]);
+    let outdated = Abort::Outdated(Format::new(2));
+    {
+        let mut replies = shards.replies.lock();
+        replies.push_back(Reply::Applied(Outcome::Aborted(outdated)));
+        // The live version changes while the data is written back.
+        replies.extend(std::iter::repeat_n(Reply::Noted(Noted::Turn(4)), 8));
+        replies.extend([applied(), applied()]);
+    }
+    let approved = Controller::new(&shards)
+        .approve(SpaceId::DEFAULT, app, digest)
+        .now_or_never();
+    assert_eq!(approved, Some(Ok(())));
+    let calls = std::mem::take(&mut *shards.calls.lock());
+    let turns = calls.into_iter().filter_map(|call| match call {
+        Call::Propose(Command::Install(Install::Approval { turn, .. })) => Some(turn),
+        Call::Begin | _ => None,
+    });
+    assert_eq!(turns.collect::<Vec<_>>(), [3, 4, 4]);
+    let told = of_data(&shards, digest).concat();
+    assert_eq!(told, "f1f2k1k2f1f2", "written back, then on");
+}
+
+#[test]
+fn a_publisher_stands_as_the_shard_that_knows_of_most_changes_says() {
+    let standing = |right: &str, turn| {
+        let line = format!(
+            "shop github https://token.actions.githubusercontent.com 1 2 deploy.yml {right} \
+             branch:main"
+        );
+        Standing::new(line.parse().unwrap(), turn)
+    };
+    let (first, second) = (PublisherId::new([1; 16]), PublisherId::new([2; 16]));
+    let publishers = |told: [Vec<(PublisherId, Standing)>; 2], which| {
+        let shards = noting(told.map(Noted::Publishers));
+        let controller = Controller::new(&shards);
+        let listed = controller.publishers(SpaceId::DEFAULT, which);
+        let listed = listed.now_or_never().expect("ready");
+        let asked = Call::Publish(Publishing::Publishers(which));
+        assert_eq!(*shards.calls.lock(), [asked.clone(), asked]);
+        listed.map(|listed| listed.into_iter().collect::<Vec<_>>())
+    };
+    let (early, late) = (standing("candidate", 3), standing("live", 5));
+    for told in [[&early, &late], [&late, &early]] {
+        let told = told.map(|stands| vec![(first, stands.clone())]);
+        let listed = publishers(told, Some(first));
+        assert_eq!(listed, Ok(vec![(first, late.clone())]));
+    }
+    let apart = [vec![(second, early.clone())], vec![(first, late.clone())]];
+    let all = Ok(vec![(first, late), (second, early)]);
+    assert_eq!(publishers(apart, None), all, "of either shard");
+    let shards = noting([Noted::Taken, Noted::Taken]);
+    let controller = Controller::new(&shards);
+    let other = controller.publishers(SpaceId::DEFAULT, None).now_or_never();
+    assert!(matches!(other, Some(Err(_))), "{other:?}");
+}
