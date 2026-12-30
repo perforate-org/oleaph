@@ -67,6 +67,7 @@ const TRAIL: u64 = 1 << 20;
 const EXPIRY: u64 = 1_000_000_000;
 
 mod crowded;
+mod held;
 mod letters;
 
 /// What the replicas of a test share: the messages on their way, the

@@ -38,6 +38,7 @@ use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Trust;
+use oleaph_hands::Patience;
 use oleaph_shard::Shard;
 use oleaph_storage::{AppName, Deadline, LogEntry};
 use oleaph_wal::Options;
@@ -532,6 +533,13 @@ impl Member {
         let when = (applying, self.config.node());
         let applier = Applier::new(when, self.holding.clone(), audience);
         Self { applier, ..self }
+    }
+
+    /// The same member, before it is [`Member::applying`]: whoever reads what
+    /// it holds waits with `patience`.
+    fn read_with(self, patience: Patience) -> Self {
+        let holding = self.holding.with(patience);
+        Self { holding, ..self }
     }
 
     /// What its trail holds past `after` ([`Replica::trailed`]).
