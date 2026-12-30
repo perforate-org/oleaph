@@ -447,3 +447,64 @@ fn an_operator_links_a_repository_and_sees_what_it_deploys() {
     });
     assert_eq!(changed["by"], by);
 }
+
+//= docs/browser.md#who-can-sign-in
+//# An operator can move a new version of an app on to more people, or take it
+//# back.
+#[test]
+fn an_operator_steers_a_version_on_its_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr, web) = opened(&[], dir.path());
+    let said = &mut |line: &str, lines| console.ask(line, lines);
+    super::until_ok(said, "put a 1", "it leads");
+    let first = apps::unchanged(dir.path());
+    let version = |app: &str| apps::edition_of(app).to_string();
+    let (old, new) = (version(&first), version(apps::WEB_GUEST));
+    let live = format!("install default site {first}");
+    drop(super::ask_for(&mut console, &live, 1, "ok: "));
+    let web = web.strip_prefix("http://").unwrap();
+    let echo = (web, "GET", "/default/site/echo?arg=a");
+    drop(apps::http_until(&mut console, echo, "HTTP/1.1 200 "));
+    let tried = format!("try default site {}", apps::WEB_GUEST);
+    drop(super::ask_for(&mut console, &tried, 1, "ok: "));
+    sign_in(&addr, dir.path());
+    let site = || told_apps(&addr)["site"].clone();
+    assert_eq!(site()["rollout"], Value::Null);
+
+    let begins = format!("rollout default site begin {new} 5% 1h, 50% 2h");
+    drop(super::ask_for(&mut console, &begins, 3, "ok: 5% of"));
+    let way = &site()["rollout"];
+    let turn = way["turn"].clone();
+    assert!(way["over"].as_u64() > Some(1_577_836_800_000), "{way}");
+    let expected = json!({
+        "turn": turn, "version": new, "at": 0, "over": way["over"],
+        "steps": [{"share": 500, "lasts": 3600}, {"share": 5000, "lasts": 7200}],
+        "failed": {"new": 0, "old": 0, "shadow": 0}, "others": "asBefore",
+    });
+    assert_eq!(*way, expected);
+
+    let steer = |word: Value| {
+        let asked = json!({"space": "default", "app": "site", "turn": turn, "word": word});
+        let asked = asked.to_string();
+        let (status, told) = signed(&addr, OPERATOR, ("POST", "/api/rollouts"), &asked);
+        let told: Value = serde_json::from_str(&told).unwrap();
+        (status, told)
+    };
+    let (status, next) = steer(json!({"next": 0}));
+    assert_eq!((status.as_str(), &next["at"]), ("200", &json!(1)), "{next}");
+    let (twice, why) = steer(json!({"next": 0}));
+    assert_eq!(twice, "422", "it is there already: {why}");
+    assert_eq!(steer(json!("hold")).1["over"], Value::Null);
+    assert!(steer(json!("resume")).1["over"].is_u64());
+    assert_eq!(steer(json!("abort")), ("200".to_owned(), Value::Null));
+
+    let after = site();
+    assert_eq!(
+        (&after["live"], &after["rollout"]),
+        (&json!(old), &json!(null))
+    );
+    let history = after["history"].as_array().unwrap().iter();
+    let changes: Vec<_> = history.map(|change| change["change"].clone()).collect();
+    let told = ["stopped", "resumed", "held", "50%", "5%", "tried", "live"];
+    assert_eq!(changes, told.map(Value::from));
+}
