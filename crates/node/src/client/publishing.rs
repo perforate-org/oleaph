@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use oleaph_bft::{Commission, Pass};
 use oleaph_client::{Bearer, Brought, Cargo, Client, Controller, Error, Shards as _};
-use oleaph_jobs::{PublisherId, Right};
+use oleaph_jobs::PublisherId;
 use oleaph_meta::{Assurance, Meta, MetaError, Publication, SpaceName, Standing};
 use oleaph_net::{Inbox, Near, Quic, Replica, Wall};
 use oleaph_objects::{Catalog, Keys, Store};
@@ -102,12 +102,10 @@ impl Records {
             Brought::Refused(why) => why,
             _ => return Err(unasked("the shards answered something else")),
         };
-        if ask.right() == Right::Live {
-            let turn = self.controller().turn(space, version.app()).await;
-            let turn = turn.map_err(unasked)?;
-            if turn != ask.turn() {
-                return Ok(Came::Overtaken(turn));
-            }
+        let turn = self.controller().turn(space, version.app()).await;
+        let turn = turn.map_err(unasked)?;
+        if ask.is_overtaken(turn) {
+            return Ok(Came::Overtaken(turn));
         }
         Err(Unpublished::Refused(why))
     }
