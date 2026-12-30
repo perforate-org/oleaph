@@ -19,6 +19,7 @@
 //! or those of the subtrees it is made of, whatever parts the one that
 //! hands it over cut it into. It takes only what its own states lack.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
@@ -340,8 +341,62 @@ pub enum Part {
     Manifest,
     /// Its chunk of this index, from 0.
     Chunk(u32),
-    /// The subtree this leads to in the tree over its keys.
-    Keys(Path),
+    /// The subtree this leads to in the tree over its keys, but for the
+    /// subtrees of these that the asker has.
+    Keys(Path, Tips),
+}
+
+/// Subtrees that a replica has, by the starts of their hashes: enough to
+/// tell which it need not be sent. Should another start alike, it asks for
+/// that again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Tips(BTreeSet<[u8; Self::LEN]>);
+
+impl Tips {
+    /// How many bytes of a hash it goes by.
+    const LEN: usize = 8;
+
+    /// Those of these hashes.
+    #[must_use]
+    pub fn of(hashes: impl IntoIterator<Item = Digest>) -> Self {
+        Self(hashes.into_iter().filter_map(Self::start).collect())
+    }
+
+    const fn start(hash: Digest) -> Option<[u8; Self::LEN]> {
+        hash.as_bytes().first_chunk().copied()
+    }
+
+    /// Whether the subtree of hash `hash` is one of them.
+    #[must_use]
+    pub fn hold(&self, hash: Digest) -> bool {
+        Self::start(hash).is_some_and(|start| self.0.contains(&start))
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Writes how many there are, `u32`, then each.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or there are too many for their count.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_count(out, self.0.len())?;
+        self.0.iter().try_for_each(|start| out.write_all(start))
+    }
+
+    /// Reads what [`Tips::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let starts = (0..read_count(reader)?).map(|_| reader.read());
+        Ok(Self(starts.collect::<Result<_, _>>()?))
+    }
 }
 
 /// Names one chunk of a state: a hash of its bytes.
@@ -569,7 +624,7 @@ mod tests {
     use oleaph_shard::FieldedShard;
     use oleaph_storage::{Version, WriteBatch};
 
-    use super::{Framed, Height, Interval, Manifest, Milestone, Succession, cut};
+    use super::{Framed, Height, Interval, Manifest, Milestone, Succession, Tips, cut};
     use crate::committee::{Domain, Endorsement, Signatures, Vouchers};
     use crate::fixture::{DOMAIN, change_to, closed_in, closed_to, committee, key, vouchers};
     use crate::rejection::Rejection;
@@ -586,6 +641,14 @@ mod tests {
     /// nodes 1 to 3 closed the one before with.
     fn succession_in(domain: Domain, epoch: u64, members: &[u64]) -> Succession {
         closed_in(domain, epoch, members, &[1, 2, 3])
+    }
+
+    #[test]
+    fn tips_tell_which_subtrees_they_are_and_whether_any() {
+        let [one, other] = [1, 2].map(|byte| Digest::new([byte; 32]));
+        let tips = Tips::of([one]);
+        assert!(tips.hold(one) && !tips.hold(other) && !tips.is_empty());
+        assert!(Tips::default().is_empty() && !Tips::default().hold(one));
     }
 
     #[test]

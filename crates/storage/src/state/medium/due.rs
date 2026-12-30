@@ -71,6 +71,25 @@ impl Due {
         }
     }
 
+    /// Learns from `keys` which of them are due, if it does not know and they
+    /// can tell without a visit to each.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub(in crate::state) fn learn<M: Medium>(&mut self, keys: &M) -> Result<(), M::Error> {
+        if matches!(self, Self::Known(_)) {
+            return Ok(());
+        }
+        if let Some(listed) = keys.listed()? {
+            *self = Self::none();
+            for (key, at) in listed {
+                self.add(key, Some(at));
+            }
+        }
+        Ok(())
+    }
+
     /// Forgets the versions of `keys`, none newer than `newest`, behind the
     /// horizon of `forgetting`: of the keys it reached, or of every key when
     /// it is not known which those are. It tells `noted` of each key that
@@ -85,6 +104,7 @@ impl Due {
         forgetting: Forgetting,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<(), M::Error> {
+        self.learn(&*keys)?;
         match self.reached(forgetting.lax()) {
             Reached::Keys(reached) => {
                 for key in reached {

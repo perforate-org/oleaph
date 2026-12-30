@@ -15,11 +15,11 @@ use crate::page::Page;
 
 /// A key, with the digest of what it holds, or none for one that holds
 /// nothing.
-pub(crate) type Change<'k> = (&'k [u8], Option<Digest>);
+pub(super) type Change<'k> = (&'k [u8], Option<Digest>);
 
 /// Leaves of a page side by side, less some that are gone.
 #[derive(Debug, Clone)]
-pub(crate) struct Kept<'p, 'a> {
+pub(super) struct Kept<'p, 'a> {
     page: &'p Page,
     places: Range<usize>,
     /// The places of those gone, in order.
@@ -28,7 +28,7 @@ pub(crate) struct Kept<'p, 'a> {
 
 impl<'p, 'a> Kept<'p, 'a> {
     /// The leaves of `page` at `places`, less those at the places `gone`.
-    pub(crate) const fn new(page: &'p Page, places: Range<usize>, gone: &'a [usize]) -> Self {
+    pub(super) const fn new(page: &'p Page, places: Range<usize>, gone: &'a [usize]) -> Self {
         Self { page, places, gone }
     }
 
@@ -112,7 +112,7 @@ impl<'p, 'a> Kept<'p, 'a> {
 
 /// The parts of a plot drawn anew, as few as can be found without a hash.
 #[derive(Debug)]
-pub(crate) struct Drawing<'n, W: Iterator<Item = Change<'n>>> {
+pub(super) struct Drawing<'n, W: Iterator<Item = Change<'n>>> {
     /// What is written and still to be drawn, keys in order.
     written: Peekable<W>,
     parts: Vec<Drawn<'n>>,
@@ -123,7 +123,7 @@ pub(crate) struct Drawing<'n, W: Iterator<Item = Change<'n>>> {
 impl<'n, W: Iterator<Item = Change<'n>>> Drawing<'n, W> {
     /// Nothing yet, with `written`, keys in order, to go over all that
     /// comes.
-    pub(crate) fn new(written: W) -> Self {
+    pub(super) fn new(written: W) -> Self {
         Self {
             written: written.peekable(),
             parts: Vec::with_capacity(32),
@@ -132,7 +132,7 @@ impl<'n, W: Iterator<Item = Change<'n>>> Drawing<'n, W> {
     }
 
     /// All parts, with the rest of what is written.
-    pub(crate) fn finish(mut self) -> Vec<Drawn<'n>> {
+    pub(super) fn finish(mut self) -> Vec<Drawn<'n>> {
         self.write(|_| true);
         self.parts
     }
@@ -183,7 +183,7 @@ impl<'n, W: Iterator<Item = Change<'n>>> Drawing<'n, W> {
     }
 
     /// Draws `kept` next, by the groups of the page.
-    pub(crate) fn leaves(&mut self, kept: &Kept<'n, '_>) -> Result<(), FieldError> {
+    pub(super) fn leaves(&mut self, kept: &Kept<'n, '_>) -> Result<(), FieldError> {
         for (own, hash) in kept.groups() {
             let stand = hash.map(|hash| own.stand(hash).ok_or(FieldError::Note));
             let whole = stand.transpose()?.and_then(|stand| self.whole(stand));
@@ -221,7 +221,7 @@ impl<'n, W: Iterator<Item = Change<'n>>> Drawing<'n, W> {
 
     /// Draws all of `sketch`, the last one of a plot that has `kept` of its
     /// page. It says of which runs of leaves that tells the hash.
-    pub(crate) fn sketch(
+    pub(super) fn sketch(
         &mut self,
         sketch: &Sketch<'n>,
         kept: &mut Kept<'n, '_>,

@@ -16,6 +16,10 @@
 /// - A member keeps the state it goes by, the settled one, and all blocks
 ///   after it, until it holds a quorum's word for a later one.
 /// - Of the later ones it keeps the newest alone, to start again from.
+/// - One that takes a state may need longer for it than the others for the
+///   next: they keep that one too while it does. It goes on from there as
+///   whoever is that far does, with another state if need be. Nothing here
+///   counts on it.
 /// - The members that close an epoch sign the state it ended with, so that
 ///   a quorum's closings are its word for that state. In the next committee
 ///   members may sit that hold no state: they could speak for none.
@@ -169,6 +173,21 @@ module settling {
       }),
     }
 
+  /// `n` takes the state at `height`, on which `giver` settled in `epoch`,
+  /// before the one it holds now: it kept that for `n`, which was taking it.
+  /// Any that a quorum spoke for may be such a one.
+  action takeLent(giver: int, n: int, epoch: int, height: int): bool =
+    val held = members.get(giver)
+    val own = members.get(n)
+    all {
+      epoch <= held.epoch,
+      height < held.settled,
+      own.applied < height,
+      led(own.epoch, epoch),
+      shown(epoch, height),
+      becomes(n, { epoch: epoch, applied: height, newest: height, settled: height }),
+    }
+
   /// `n` says in a block that it applied the height it is at: not once its
   /// epoch ended there, as it makes no block of it then.
   action speak(n: int): bool =
@@ -243,7 +262,14 @@ module settling {
     {
       nondet giver = Honest.oneOf()
       nondet n = Honest.oneOf()
-      take(giver, n)
+      any {
+        take(giver, n),
+        {
+          nondet epoch = Committees.indices().oneOf()
+          nondet height = 1.to(MaxHeight).oneOf()
+          takeLent(giver, n, epoch, height)
+        },
+      }
     },
   }
 
@@ -343,6 +369,20 @@ module n4c1 {
       .expect(safety and members.get(1).settled == 1 and hands(1, 5) and not(sends(1, 5)))
       .then(take(1, 5))
       .expect(safety and members.get(5).applied == 1)
+
+  /// They settle on another state while one takes the first: it goes on with
+  /// that, and is helped from there.
+  run lendingTest =
+    init
+      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keep(1))
+      .then(catchUp(3)).then(speak(3)).then(settle(1))
+      .then(both(1, 2)).then(catchUp(3)).then(keep(1)).then(keep(2)).then(keep(3))
+      .then(close(1)).then(close(2)).then(close(3)).then(enter(1))
+      .expect(safety and members.get(1).settled == 2)
+      .then(takeLent(1, 5, 0, 1))
+      .expect(safety and members.get(5).applied == 1 and hands(1, 5))
+      .then(take(1, 5))
+      .expect(safety and members.get(5).applied == 2)
 
   /// All three close the first epoch, and two go on.
   run ended =

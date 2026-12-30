@@ -16,10 +16,12 @@ use crate::command::Command;
 use crate::command::txn::{ReadSet, WriteBatch};
 use crate::span::{End, Limit, Span, Window};
 use crate::state::medium::{
-    Fielded, Gathered, Gathering, Gathers as _, Housing as _, Mend, Shelf, Shelving, StateLeaves,
-    Stock,
+    Due, Fielded, Gathered, Gathering, Gathers as _, Housing as _, Mend, Mending, Shelf, Shelving,
+    StateLeaves, Stock,
 };
-use crate::state::{Depth, Entry, Keeping, Keys as _, KvState, KvStateOn, Memory, Noted, Sure};
+use crate::state::{
+    Depth, Entry, Keeping, Keys as _, KvState, KvStateOn, Medium as _, Memory, Noted, Sure,
+};
 use crate::version::Version;
 
 pub(super) mod parting;
@@ -108,9 +110,8 @@ impl Pair {
     /// Puts `gathered` in its place.
     fn put(&mut self, gathered: &Gathered) {
         self.fielded.keys.install(gathered).unwrap();
-        let keys = &self.fielded.keys;
-        let since = keys.written(gathered.merged().bounds());
-        let fields = (keys.fields().unwrap(), &since[..]);
+        let (fields, since) = self.fielded.since(gathered).unwrap();
+        let fields = (fields, &since[..]);
         replant(&mut self.tree, gathered.merged(), fields, HANDS).unwrap();
         assert!(self.fielded.keys.install(gathered).is_err(), "only once");
     }
@@ -125,7 +126,21 @@ impl Pair {
 
     fn check(&self) {
         assert_same(&self.fielded, &self.memory);
+        assert_listed(&self.fielded, &self.memory);
         assert_eq!(self.tree.root(), tree_over(&self.memory).root(), "the root");
+    }
+}
+
+/// Whether the keys of `fielded`, if some are in fields, list each that is
+/// due in `memory` for when it is.
+fn assert_listed(fielded: &KvStateOn<Fielded>, memory: &KvState) {
+    let listed = fielded.keys.listed().unwrap();
+    assert_eq!(listed.is_some(), fielded.keys.fields().is_some());
+    let Some(listed) = listed else { return };
+    for (key, versions) in memory.all_versions().map(Sure::sure) {
+        if let Some(at) = versions.into_owned().due() {
+            assert!(listed.contains(&(key.into_owned(), at)), "due at {at}");
+        }
     }
 }
 
@@ -323,6 +338,8 @@ proptest! {
         assert_same(&pair.fielded, &pair.memory);
         assert_same(&right, &right_memory);
         assert_same(&before, &whole);
+        assert_listed(&pair.fielded, &pair.memory);
+        assert_listed(&right, &right_memory);
     }
 }
 
@@ -599,6 +616,33 @@ fn an_opened_state_goes_on_from_its_layers() {
     assert_kept(dir.path(), &shelf, &pair.memory);
 }
 
+/// A state opened again finds the keys that are due without reading them
+/// all.
+#[test]
+fn an_opened_state_learns_from_its_files_which_keys_are_due() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    pair.apply(2, put(3..5, 2));
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    pair.fielded.due = Due::Unknown;
+    pair.fielded.due.learn(&pair.fielded.keys).unwrap();
+    let Due::Known(due) = &pair.fielded.due else {
+        panic!("it can tell");
+    };
+    let due: Vec<_> = due.iter().map(|(at, keys)| (at, keys.len())).collect();
+    assert_eq!(due, [(Version::new(2), 2)]);
+    pair.fielded.due = Due::Unknown;
+    pair.apply(9, put(200..201, 9));
+    pair.check();
+    let held = pair.fielded.keys.listed().unwrap().unwrap();
+    assert!(
+        held.iter().all(|(_, at)| *at == Version::new(2)),
+        "as gathered"
+    );
+}
+
 /// A state opened as it was kept before leaves the files of what was kept
 /// since, until that counts no more.
 #[test]
@@ -646,6 +690,8 @@ proptest! {
         behind in 0..20_u32,
         cuts in proptest::collection::btree_set(any::<u8>(), 0..6),
         home in prop_oneof![Just(Home::Memory), Just(Home::Fields)],
+        bulk in prop_oneof![Just(0), Just(200), Just(u64::MAX)],
+        lanes in 1..5_usize,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let mut pair = Pair::new((home == Home::Fields).then_some(dir.path()), 3);
@@ -669,7 +715,7 @@ proptest! {
         let labels: Vec<Vec<u8>> = pair.memory.all_versions()
             .map(|record| Fielded::label(&record.sure().0)).collect();
         let part = |label: &Vec<u8>| cuts.iter().filter(|cut| **cut <= label[1]).count();
-        let mut parts = Vec::new();
+        let (mut parts, mut before) = (Vec::new(), None);
         for labels in labels.chunk_by(|one, next| part(one) == part(next)) {
             let ends = (labels.first().unwrap().as_slice(), labels.last().unwrap().as_slice());
             let now = leaves_of(&pair.memory, ends);
@@ -678,24 +724,148 @@ proptest! {
                 prop_assert_eq!(&Stock::of(&shelved).leaves(ends.0, ends.1).unwrap(), &now);
                 let again = Stock::open(dir.path(), shelved.shelf()).unwrap();
                 prop_assert_eq!(&again.leaves(ends.0, ends.1).unwrap(), &now);
+                let named = now.iter().map(|(label, content)| {
+                    (label.clone(), Fielded::named(content).unwrap())
+                });
+                let named: Vec<_> = named.collect();
+                prop_assert_eq!(&again.digests(ends.0, ends.1).unwrap(), &named);
+                prop_assert_eq!(pair.fielded.digests(ends.0, ends.1).unwrap(), named);
             }
-            parts.push(if leaves_of(&old_memory, ends) == now {
-                Mend::Stay(ends.0.to_vec(), ends.1.to_vec())
+            // None of the old between the part before and this one.
+            let adjoins = before.replace(ends.1.to_vec()).is_some_and(|before| {
+                let between = leaves_of(&old_memory, (&before, ends.0));
+                between.iter().all(|(label, _)| *label == before || label == ends.0)
+            });
+            parts.push((ends.1.to_vec(), if leaves_of(&old_memory, ends) == now {
+                if adjoins {
+                    Mend::Further(ends.1.to_vec())
+                } else {
+                    Mend::Stay(ends.0.to_vec(), ends.1.to_vec())
+                }
+            } else if adjoins && {
+                let old = leaves_of(&old_memory, ends);
+                old.iter().all(|(label, _)| now.iter().any(|(held, _)| held == label))
+            } {
+                Mend::Hold(now)
             } else {
                 Mend::Are(now)
-            });
+            }));
         }
         let newest = pair.memory.version();
-        let changed = old.keys.mend(&parts, newest).unwrap();
+        let mut mending = Mending::new(old.keys, newest).of_at_most(bulk);
+        let mut told = Vec::new();
+        // So many at a time side by side, each after the last label before.
+        let mut parts = parts.into_iter();
+        while let Some((mut before, first)) = parts.next() {
+            let rest = parts.by_ref().take(lanes.saturating_sub(1));
+            let rest = rest.map(|(last, part)| (std::mem::replace(&mut before, last), part));
+            mending.split(first, rest.collect(), Mending::take).unwrap();
+            told.extend(mending.written());
+            let twice = bulk.saturating_mul(2);
+            prop_assert_eq!(mending.is_behind(), mending.changed().bytes() > twice);
+            // Each takes one key at least.
+            for _ in 0..=u8::MAX {
+                let Some(gathering) = mending.gathering() else {
+                    break;
+                };
+                mending.install(&gathering.write().unwrap()).unwrap();
+            }
+            let left = mending.changed().bytes();
+            prop_assert!(home == Home::Memory || left <= bulk, "{} bytes left", left);
+        }
+        mending.end().unwrap();
+        told.extend(mending.written());
+        let keys = mending.finish();
         let mut head = Vec::new();
         pair.memory.encode_head(&mut head).unwrap();
-        let mended = KvStateOn::reopen(&mut Reader::new(&head), old.keys).unwrap();
+        let mended = KvStateOn::reopen(&mut Reader::new(&head), keys).unwrap();
         assert_same(&mended, &pair.memory);
         for key in (0..=u8::MAX).map(|byte| vec![byte]) {
-            let same = old_memory.versions(&key).sure() == pair.memory.versions(&key).sure();
-            prop_assert!(same || changed.contains(&key), "{:?} changed", key);
+            let now = pair.memory.versions(&key).sure();
+            let changed = old_memory.versions(&key).sure() != now;
+            let label = Fielded::label(&key);
+            let mut of_key = told.iter().filter(|(told, _)| *told == label);
+            let digest = now.map(|now| now.digest());
+            // One held whether it changed or not may be told as it was.
+            let told = of_key.next().map(|(_, told)| *told);
+            prop_assert!(told == Some(digest) || !changed && told.is_none());
+            prop_assert_eq!(of_key.next(), None, "told once");
         }
     }
+}
+
+#[test]
+fn the_keys_of_a_state_are_mended_in_order() {
+    let mut pair = Pair::new(None, 3);
+    pair.apply(1, put(0..4, 1));
+    let all = leaves_of(&pair.memory, (b"k\0", b"k\xff"));
+    let mending = || Mending::new(Fielded::default(), Version::new(1));
+    let label = |at: usize| all[at].0.clone();
+    let one = |at: usize| Mend::Are(vec![all[at].clone()]);
+    let after = |first: Mend, second: Mend| {
+        let mut mending = mending();
+        mending.take(first).unwrap();
+        mending.take(second).is_ok()
+    };
+    assert!(after(one(0), one(1)));
+    assert!(!after(one(1), one(1)), "again");
+    assert!(!after(one(1), one(0)), "back");
+    let stay = |first: usize, last: usize| Mend::Stay(label(first), label(last));
+    assert!(after(stay(0, 2), one(3)));
+    assert!(!after(stay(0, 3), one(3)), "within");
+    assert!(!after(one(1), stay(1, 2)), "from it on");
+    let further = |last: usize| Mend::Further(label(last));
+    assert!(after(one(1), further(2)));
+    assert!(!after(one(1), further(1)) && !after(one(1), further(0)));
+    let mut backwards = all.clone();
+    backwards.swap(1, 2);
+    assert!(mending().take(Mend::Are(backwards.clone())).is_err());
+    assert!(mending().take(Mend::Hold(backwards)).is_err());
+    let twice = vec![all[0].clone(), all[0].clone()];
+    assert!(mending().take(Mend::Are(twice)).is_err(), "twice in one");
+    let hold = |at: usize| Mend::Hold(vec![all[at].clone()]);
+    assert!(after(hold(0), hold(1)) && !after(hold(1), hold(1)));
+    assert!(mending().take(stay(2, 1)).is_err(), "ends before it starts");
+    assert!(mending().take(stay(2, 2)).is_ok(), "one alone");
+    assert!(mending().take(Mend::Are(all)).is_ok());
+}
+
+#[test]
+fn few_keys_wait_in_memory_while_a_state_is_mended() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(None, 1);
+    pair.apply(1, put(0..9, 1));
+    let all = leaves_of(&pair.memory, (b"k\0", b"k\xff"));
+    let mut mending = Mending::new(medium(Some(dir.path())), Version::new(1));
+    assert_eq!((mending.waiting(), mending.changed().bytes()), (0, 0));
+    mending.take(Mend::Are(all.clone())).unwrap();
+    let everything = pair.memory.footprint().sure();
+    assert_eq!((mending.waiting(), mending.changed()), (9, everything));
+    assert!(mending.gathering().is_none(), "too few for a file");
+    let mending = mending.of_at_most(everything.bytes());
+    assert!(mending.gathering().is_none(), "as much as may wait");
+    let half = everything.bytes().div_euclid(2);
+    assert_eq!(half.saturating_mul(2), everything.bytes());
+    let mending = mending.of_at_most(half);
+    assert!(!mending.is_behind(), "one gathering makes room");
+    let mending = mending.of_at_most(half.saturating_sub(1));
+    assert!(mending.is_behind(), "more than that");
+    let mut mending = mending.of_at_most(0);
+    assert!(mending.fields().is_none(), "no file yet");
+    let mut tree = tree_over(&pair.memory);
+    for left in (0..9).rev() {
+        let gathered = mending.gathering().unwrap().write().unwrap();
+        mending.install(&gathered).unwrap();
+        let (fields, since) = mending.since(&gathered).unwrap();
+        replant(&mut tree, gathered.merged(), (fields, &since[..]), HANDS).unwrap();
+        assert_eq!(mending.waiting(), left, "one key at a time");
+    }
+    assert_eq!(tree.root(), tree_over(&pair.memory).root(), "the root");
+    assert!(mending.fields().is_some());
+    assert_eq!((mending.waiting(), mending.changed().bytes()), (0, 0));
+    let mut again = Mending::new(mending.finish(), Version::new(1));
+    again.take(Mend::Are(all)).unwrap();
+    assert_eq!((again.waiting(), again.written()), (0, Vec::new()), "alike");
 }
 
 /// How many keys each layer of `shelf` holds.
