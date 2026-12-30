@@ -210,7 +210,7 @@ unknown one is refused with `0A000`.
 | `CREATE INDEX CONCURRENTLY` | yes | `CREATE INDEX CONCURRENTLY ages ON person (age)` |
 | Indexes on expressions | yes | `CREATE INDEX ON person (lower(name))` `CREATE UNIQUE INDEX ON person (lower(mail))` |
 | Indexes on some of the rows | yes | `CREATE INDEX ON person (name) WHERE age > 30` `CREATE UNIQUE INDEX ON person (team) WHERE age > 30` |
-| `INCLUDE` | no | `CREATE INDEX ON person (age) INCLUDE (name)` |
+| `INCLUDE`, which has no effect but in an index of words: the other columns are read from the row | yes | `CREATE INDEX ON person (age) INCLUDE (name)` |
 | `USING btree` and `USING hash`, which make the same index | yes | `CREATE INDEX ON person USING btree (age)` `CREATE INDEX ON person USING hash (age)` |
 | `USING gin`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING brin (age)` |
 | `CREATE SEQUENCE`, `nextval`, `setval` | yes | `CREATE SEQUENCE nr; SELECT nextval('nr'), setval('nr', 10)` |

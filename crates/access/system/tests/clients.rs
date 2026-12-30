@@ -253,7 +253,7 @@ fn an_index_is_told_of_with_its_table_alone() {
 }
 
 #[test]
-fn an_index_of_words_is_told_from_the_others() {
+fn an_index_is_told_with_what_it_includes() {
     let (declared, person) = unindexed(
         &Catalog::default(),
         "CREATE TABLE person (name text, height int)",
@@ -262,13 +262,22 @@ fn an_index_of_words_is_told_from_the_others() {
         [0, 1].map(|nth| declared.table(person).unwrap().columns()[nth].property());
     let called = Name::new("words").unwrap();
     let by: By = By::from(name_of).keeping([height]).unwrap();
-    let index = declared.index(&called, (person.carriers(), by), Finds::Words);
-    let client = Client::of(index.unwrap().0);
-    let text = "SELECT pg_get_indexdef(c.oid), a.amname, i.indisunique FROM pg_class c \
-                JOIN pg_am a ON a.oid = c.relam JOIN pg_index i ON i.indexrelid = c.oid";
-    let told =
-        "CREATE INDEX words ON public.person USING bm25 (name) INCLUDE (height) | bm25 | false";
-    assert_eq!(rows(&client, text), [told]);
+    let text = "SELECT pg_get_indexdef(c.oid), a.amname, i.indisunique, i.indnkeyatts, i.indnatts, \
+                i.indkey FROM pg_class c JOIN pg_am a ON a.oid = c.relam \
+                JOIN pg_index i ON i.indexrelid = c.oid";
+    for (finds, unique, by_what, is_unique) in [
+        (Finds::Words, "", "bm25", false),
+        (Sharing::Alone.into(), "UNIQUE ", "btree", true),
+    ] {
+        let index = declared.index(&called, (person.carriers(), by.clone()), finds);
+        let client = Client::of(index.unwrap().0);
+        let nulls = if is_unique { " NULLS NOT DISTINCT" } else { "" };
+        let told = format!(
+            "CREATE {unique}INDEX words ON public.person USING {by_what} (name) INCLUDE \
+             (height){nulls} | {by_what} | {is_unique} | 1 | 2 | {{1,2}}"
+        );
+        assert_eq!(rows(&client, text), [told]);
+    }
 }
 
 /// The rows that answer `text`, the cells of each apart by bars.

@@ -69,7 +69,8 @@ CREATE UNIQUE INDEX ON person (lower(mail)) WHERE NOT gone;
 `CREATE INDEX ON note USING bm25 (says)` is an index of the words of a text, for
 `SELECT id FROM note ORDER BY text_score(says, 'red boat') DESC LIMIT 10`.
 `INCLUDE (owner)` after the text has it keep other columns, which speeds up searches by people who may
-[see only some rows](queries.md#words-in-texts). An index of values has no `INCLUDE`.
+[see only some rows](queries.md#words-in-texts). An index of values takes `INCLUDE` too, but it
+only says so: the other columns take no room there, and a query reads them from the row.
 
 ## Computed columns
 

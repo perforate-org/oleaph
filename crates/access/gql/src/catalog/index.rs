@@ -349,9 +349,16 @@ impl Index {
     pub(crate) fn properties(&self) -> BTreeSet<PropertyId> {
         let by = self.by().parts().flat_map(Part::properties);
         let only = self.only.iter().flat_map(Clause::properties);
-        by.chain(only)
-            .chain(self.by().beside().iter().copied())
-            .collect()
+        let beside = match self.finds {
+            Finds::Values(_) => &[],
+            Finds::Words => self.by().beside(),
+        };
+        by.chain(only).chain(beside.iter().copied()).collect()
+    }
+
+    /// Whether it was declared to say something of `property`.
+    pub(super) fn tells_of(&self, property: PropertyId) -> bool {
+        self.has(property) || self.by().beside().contains(&property)
     }
 
     /// What is computed for it.
@@ -397,7 +404,7 @@ impl Index {
     /// Whether it can find what it is of by what it says.
     fn is_sound(&self) -> bool {
         match self.finds {
-            Finds::Values(_) => self.by().beside().is_empty(),
+            Finds::Values(_) => true,
             Finds::Words => matches!(self.of, Carriers::Nodes(_)) && self.text().is_some(),
         }
     }
@@ -551,16 +558,16 @@ impl Index {
         let Carriers::Nodes(label) = self.carriers() else {
             return None;
         };
+        let showing =
+            |called: &Called| called.showing(|property| visible.nodes_may_show(label, property));
+        let seen = || Self {
+            called: showing(&self.called),
+            others: self.others.iter().map(showing).collect(),
+            ..self.clone()
+        };
         if let (Finds::Words, Some(text)) = (self.finds, self.text()) {
             let has_some = visible.has_nodes(label) && visible.nodes_may_show(label, text);
-            let showing = |called: &Called| {
-                called.showing(|property| visible.nodes_may_show(label, property))
-            };
-            return has_some.then(|| Self {
-                called: showing(&self.called),
-                others: self.others.iter().map(showing).collect(),
-                ..self.clone()
-            });
+            return has_some.then(seen);
         }
         let mut read = self.properties().into_iter();
         let is_read = read.all(|property| visible.nodes_show(label, property));
@@ -569,8 +576,7 @@ impl Index {
             Sharing::One | Sharing::Alone => Sought::One,
             Sharing::Many => return None,
         };
-        let seen = self.clone();
-        is_read.then_some(Self { sought, ..seen })
+        is_read.then(|| Self { sought, ..seen() })
     }
 
     /// How its entries lie.
@@ -867,6 +873,7 @@ impl Indexes {
                     Part::Property(property) => Part::Property(under(*property)),
                     Part::Computed(clause) => Part::Computed(clause.clone()),
                 });
+                let by = by.besides(&under);
                 *called = Called::new(called.number(), called.name().clone(), by);
             }
         }

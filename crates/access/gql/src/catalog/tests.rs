@@ -129,7 +129,12 @@ fn a_stretch_of_an_index_that_is_not_seen_is_none() {
 }
 
 #[test]
-fn an_index_of_words_shows_only_what_may_be_read() {
+fn an_index_shows_only_what_may_be_read() {
+    shows_only_what_may_be_read(Finds::Words);
+    shows_only_what_may_be_read(Sharing::Many.into());
+}
+
+fn shows_only_what_may_be_read(finds: Finds) {
     let names = ["says", "owner", "rank"].map(|property| Named::Property(name(property)));
     let catalog = Catalog::default().learn(&names).unwrap();
     let catalog = catalog.learn([&Named::NodeLabel(name("note"))]).unwrap();
@@ -138,7 +143,7 @@ fn an_index_of_words_shows_only_what_may_be_read() {
         ["says", "owner", "rank"].map(|property| catalog.property(&name(property)).unwrap());
     let by: By = By::from(says).keeping([owner, rank]).unwrap();
     let indexed = |held: &Catalog, called: &str| {
-        let index = held.index(&name(called), (note, by.clone()), Finds::Words);
+        let index = held.index(&name(called), (note, by.clone()), finds);
         index.unwrap()
     };
     let (made, id) = indexed(&catalog, "i");

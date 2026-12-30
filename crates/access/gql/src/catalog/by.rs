@@ -55,12 +55,13 @@ impl<P> From<P> for Sorted<P> {
 /// under the first lies in the order of the second, and so on. There is one at
 /// least, and none twice.
 ///
-/// An index of words may keep what is under some properties besides: it does
-/// not go by these, but tells some of what it finds from the rest by them.
+/// An index may be declared to keep what is under some properties besides: it does
+/// not go by these. One of words tells some of what it finds from the rest by them;
+/// one of values has nothing of them, and only says that they were asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct By<P = PropertyId> {
     sorted: Vec<Sorted<P>>,
-    /// The others, in ascending order.
+    /// The others, as they were declared.
     beside: Vec<PropertyId>,
 }
 
@@ -172,6 +173,15 @@ impl<P: PartialEq> By<P> {
         &self.beside
     }
 
+    /// It, where it keeps what `under` makes of each of them, which is never the same
+    /// of two.
+    pub(super) fn besides(mut self, under: impl Fn(PropertyId) -> PropertyId) -> Self {
+        for property in &mut self.beside {
+            *property = under(*property);
+        }
+        self
+    }
+
     /// It, where it keeps only those of them that `is_kept` says.
     pub(super) fn showing(mut self, is_kept: impl Fn(PropertyId) -> bool) -> Self {
         self.beside.retain(|property| is_kept(*property));
@@ -225,7 +235,9 @@ impl By {
 impl<P: Parted> By<P> {
     /// Whether an index by `other` has just what one by it has.
     pub(super) fn is_like(&self, other: &Self) -> bool {
-        self.is_as(other) && self.beside == other.beside
+        self.is_as(other)
+            && self.beside.len() == other.beside.len()
+            && self.beside.iter().all(|one| other.beside.contains(one))
     }
 
     /// It, of an index that keeps what is under `beside` as well.
@@ -242,7 +254,6 @@ impl<P: Parted> By<P> {
             }
             all.push(property);
         }
-        all.sort_unstable();
         Ok(Self {
             beside: all,
             ..self
@@ -291,9 +302,8 @@ impl<P: Parted> By<P> {
         let sorted = sorted.collect::<Result<Vec<_>, DecodeError>>()?;
         let beside = (0..reader.read::<u8>()?).map(|_| reader.read().map(PropertyId::new));
         let beside = beside.collect::<Result<Vec<_>, DecodeError>>()?;
-        let is_sorted = beside.is_sorted();
         let by = Self::new(sorted).and_then(|by| by.keeping(beside));
-        by.ok().filter(|_| is_sorted).ok_or(DecodeError::Invalid)
+        by.map_err(|_| DecodeError::Invalid)
     }
 }
 
@@ -331,7 +341,15 @@ mod tests {
         let numbers = |all: &[u16]| all.iter().copied().map(PropertyId::new).collect::<Vec<_>>();
         let keeping = |all: &[u16]| by([5]).unwrap().keeping(numbers(all));
         let kept = keeping(&[7, 2]).unwrap();
-        assert_eq!(kept.beside(), numbers(&[2, 7]));
+        assert_eq!(kept.beside(), numbers(&[7, 2]));
+        assert!(kept.is_like(&keeping(&[2, 7]).unwrap()));
+        assert!(
+            !kept.is_like(&keeping(&[2, 6]).unwrap()) && !kept.is_like(&keeping(&[2]).unwrap())
+        );
+        let elsewhere = kept
+            .clone()
+            .besides(|property| PropertyId::new(property.get() + 1));
+        assert_eq!(elsewhere.beside(), numbers(&[8, 3]));
         assert_eq!(
             kept.alone(),
             Some(PropertyId::new(5)),
@@ -340,7 +358,7 @@ mod tests {
         assert!(kept.has(PropertyId::new(7)) && !kept.has(PropertyId::new(6)));
         assert!(kept.is_as(&PropertyId::new(5).into()));
         let more = kept.clone().keeping(numbers(&[1])).unwrap();
-        assert_eq!(more.beside(), numbers(&[1, 2, 7]));
+        assert_eq!(more.beside(), numbers(&[7, 2, 1]));
         assert_eq!(kept.clone().keeping(numbers(&[2])), Err(Unsorted));
         let less = kept.showing(|property| property == PropertyId::new(7));
         assert_eq!(less.beside(), numbers(&[7]));
@@ -379,9 +397,9 @@ mod tests {
             unknown[place] = 9;
             assert_eq!(decoded(&unknown), Err(DecodeError::Invalid));
         }
-        let mut turned = bytes.clone();
-        turned.swap(10, 12);
-        assert_eq!(decoded(&turned), Err(DecodeError::Invalid), "out of order");
+        let mut twice = bytes.clone();
+        twice[10] = twice[12];
+        assert_eq!(decoded(&twice), Err(DecodeError::Invalid), "one twice");
         assert_eq!(decoded(&[0, 0]), Err(DecodeError::Invalid), "by nothing");
     }
 }

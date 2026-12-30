@@ -907,7 +907,7 @@ mod tests {
             let made = Indexes::default().with((&named, Purpose::Asked), of, finds);
             made.map(|(indexes, _)| indexes)
         };
-        assert!(of(by.clone(), Sharing::Many.into()).is_err());
+        let of_values = of(by.clone(), Sharing::Many.into()).unwrap();
         let indexes = of(by, Finds::Words).unwrap();
         let kept = |value: &Value| value.to_binary_bytes().unwrap();
         let text = |text: &str| kept(&Value::Text(text.to_owned()));
@@ -929,6 +929,12 @@ mod tests {
         let told = upkeep([one, one], [&bare, &tall]).unwrap();
         assert_eq!(told.beside, [(height, five)], "one is too long to tell by");
         assert_eq!(upkeep([one, one], [&tall, &tall]), None);
+        let both = [&bare, &tall].map(|record| Some(Seen::Node(one, record)));
+        let upkept = of_values.upkeep(both, &Nothing).unwrap();
+        assert!(
+            upkept.lost.is_empty() && upkept.gained.is_empty(),
+            "one of values keeps none"
+        );
         let more = upkeep([one, &[LABEL, other]], [&bare, &bare]).unwrap();
         assert_eq!(more.labels, [LABEL.id(), other.id()]);
     }

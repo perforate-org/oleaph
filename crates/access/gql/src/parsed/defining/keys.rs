@@ -180,7 +180,7 @@ pub(super) fn index(
             nulls,
         });
     }
-    let others = match included(create, (columns, &by), catalog)? {
+    let others = match included((create, finds), (columns, &by), catalog)? {
         Ok(others) => others,
         Err(undeclared) => return Ok(Err(undeclared)),
     };
@@ -190,9 +190,7 @@ pub(super) fn index(
         beside(&table, called, catalog)?
     } else {
         let named = create.columns().iter().map(called_by);
-        let named: Vec<_> = named
-            .chain(create.included().iter().map(String::as_str))
-            .collect();
+        let named = apart(named.chain(create.included().iter().map(String::as_str)));
         let among = |index: &Index| {
             let parts = index.by().parts().cloned().map(Some);
             let wanted = by.iter().map(|by| Some(by.sorted(catalog)?.part));
@@ -240,9 +238,11 @@ fn plain(
 }
 
 /// Those of `columns` that the index that `create` declares is to keep besides what
-/// it goes `by`, by their names.
+/// it goes `by`, by their names. One that `finds` values has nothing of them, as
+/// whoever finds a row reads the others there: they may be of any type, and one that is
+/// named again is left out.
 fn included(
-    create: &CreateIndex,
+    (create, finds): (&CreateIndex, Finds),
     (columns, by): (&[Column], &[Wanted]),
     catalog: &Catalog,
 ) -> Result<Result<Vec<Name>, Undeclared>, Refused> {
@@ -251,7 +251,7 @@ fn included(
         let property = name(written)?;
         match column(columns, &property, catalog) {
             None => return Ok(Err(Undeclared::NoColumn(property))),
-            Some(column) if has_documents(column.kind()) => {
+            Some(column) if finds == Finds::Words && has_documents(column.kind()) => {
                 return Err(refused("an index that includes a column of this type"));
             }
             Some(_) => {}
@@ -260,6 +260,9 @@ fn included(
             .iter()
             .any(|by| by.key == Part::Property(property.clone()));
         if is_by || beside.contains(&property) {
+            if finds != Finds::Words {
+                continue;
+            }
             return Err(refused("an index that includes a column twice"));
         }
         beside.push(property);
@@ -284,6 +287,18 @@ fn called_by(column: &IndexColumn) -> &str {
         IndexKey::Computed(formula) => called(formula.written()),
         _ => "expr",
     }
+}
+
+/// `names`, each that is there before with a number after it, as `PostgreSQL` tells
+/// them apart in the name of an index.
+fn apart<'n>(names: impl Iterator<Item = &'n str>) -> Vec<String> {
+    let mut apart: Vec<String> = Vec::new();
+    for name in names {
+        let numbered = (1..=u16::MAX).map(|number| format!("{name}{number}"));
+        let mut tried = std::iter::once(name.to_owned()).chain(numbered);
+        apart.extend(tried.find(|name| !apart.contains(name)));
+    }
+    apart
 }
 
 /// What an index of `columns` of the table of `rows`, called `table`, is of, and

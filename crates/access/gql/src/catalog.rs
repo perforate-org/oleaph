@@ -1533,7 +1533,7 @@ impl Catalog {
             };
             let is_new = |by| table.is_some_and(|table| table.is_new(by));
             rows.are(index.carriers())
-                && property.is_none_or(|property| index.has(property))
+                && property.is_none_or(|property| index.tells_of(property))
                 && (!index.properties().into_iter().any(is_new) || is_for_it())
         };
         self.indexes.left(goes)
