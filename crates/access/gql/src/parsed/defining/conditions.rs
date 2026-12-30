@@ -5,10 +5,10 @@ use leaph_sql::schema::{Constraint, Formula, Rule, SchemaChange, TableChange as 
 use oleaph_data::PropertyId;
 
 use super::free;
-use super::{Schema, name, refused};
+use super::{Schema, name, plain, refused};
 use crate::catalog::Catalog;
 use crate::catalog::index::Index;
-use crate::catalog::name::Name;
+use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
 use crate::catalog::source::Source;
 use crate::catalog::table::alteration::Alteration;
@@ -16,7 +16,8 @@ use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::{Column, More, Rows, Table};
-use crate::parsed::views::{self, by};
+use crate::parsed::text::Text;
+use crate::parsed::views::{self, by, spelt};
 use crate::plan::lower::{self, Refused};
 
 /// Someone who declares what the rows of a table meet.
@@ -40,10 +41,11 @@ impl<'c> Requiring<'c> {
         let names = keys.map(Key::name);
         let names = names.chain(references.map(Reference::name));
         let names = names.chain(conditions.map(Condition::name));
+        let names = names.map(|name| plain(name, catalog));
         Self {
             catalog,
             table: catalog.called(rows),
-            taken: names.cloned().collect(),
+            taken: names.collect(),
         }
     }
 
@@ -70,7 +72,8 @@ impl<'c> Requiring<'c> {
                 _ => "",
             };
             let is_taken = |name: &Name| self.taken.contains(name);
-            free(&[self.table.as_str(), of, "check"], is_taken)?
+            let table = plain(&self.table, self.catalog);
+            free(&[table.as_str(), of, "check"], is_taken)?
         };
         Ok(Condition::new(called, clause(check, self.catalog)?))
     }
@@ -88,9 +91,9 @@ pub(super) fn clause(formula: &Formula, catalog: &Catalog) -> Result<Clause, Ref
     });
     let reads = reads.collect::<Result<_, Refused>>()?;
     let written = formula.written().to_owned();
-    let named = views::read(&format!("SELECT {written}"));
+    let named = views::read(&Text::sql(format!("SELECT {written}")));
     let named = named.map_err(|_| unread())?;
-    let types = views::types(&named).into_iter().collect();
+    let types = views::types(&named, &Path::default()).into_iter().collect();
     let clause = Clause::new(says, written, reads).typed(types);
     // One that says when it is, or who asks, would be another each time.
     match lower::clause(&clause) {
@@ -171,7 +174,7 @@ pub(super) fn again(catalog: &Catalog, rows: Rows, before: &Clause) -> Option<Cl
 
 /// What `sql` changes, by what `catalog` has.
 fn change(sql: &str, catalog: &Catalog) -> Option<SchemaChange> {
-    let parsed = by(sql, catalog).ok()?;
+    let parsed = by(&Text::sql(sql), catalog).ok()?;
     let lowered = parsed.lower(&Schema::new(catalog)).ok()?;
     if let Lowered::Schema(change) = lowered {
         Some(change)
@@ -180,15 +183,13 @@ fn change(sql: &str, catalog: &Catalog) -> Option<SchemaChange> {
     }
 }
 
-/// `name` as SQL writes it, whatever it is.
-fn quoted(name: &Name) -> String {
-    format!("\"{}\"", name.as_str().replace('"', "\"\""))
-}
-
 /// What is `written` so, a condition or anything else, of a row of the table called
 /// `table` in `catalog`.
 fn checked(table: &Name, written: &str, catalog: &Catalog) -> Option<Formula> {
-    let sql = format!("ALTER TABLE {} ADD CHECK ({written}\n)", quoted(table));
+    let sql = format!(
+        "ALTER TABLE {} ADD CHECK ({written}\n)",
+        spelt(table, catalog)
+    );
     let SchemaChange::AlterTable(alter) = change(&sql, catalog)? else {
         return None;
     };

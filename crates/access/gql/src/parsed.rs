@@ -6,7 +6,6 @@ pub(crate) mod indexing;
 mod kept;
 pub(crate) mod permitting;
 pub(crate) mod prepared;
-mod returned;
 mod said;
 pub(crate) mod shape;
 mod tables;
@@ -35,16 +34,16 @@ use self::permitting::Permitting;
 use self::prepared::Prepared;
 use self::prepared::handed::Handed;
 use self::prepared::plans::Plans;
-use self::returned::Scales;
+use self::prepared::returned::Scales;
 use self::shape::Shape;
 use self::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
-use crate::catalog::system::names;
+use crate::catalog::system::{Lore, Untold, names};
 use crate::plan::SystemQuery;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::{Given, NOW, time};
-use crate::plan::lower::{self, Ending, Lowered, Nested, Purpose, Refused};
+use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused, Speech};
 
 /// Why a text cannot be asked. Nothing was read for it.
 #[derive(Debug, thiserror::Error)]
@@ -74,6 +73,9 @@ pub enum Unfit {
     /// are. That is no part of a transaction, nor of several queries at once.
     #[error("a text that asks the system goes by itself")]
     System(SystemQuery),
+    /// It calls a function of the system beside what it reads, and that says nothing.
+    #[error(transparent)]
+    Untold(#[from] Untold),
     /// It is no query: it says who sees what of the graph from now on, which
     /// is for one who may write to say, as of an [index](Self::Indexing).
     #[error("a text that grants or revokes goes by itself, from one who may write")]
@@ -83,6 +85,9 @@ pub enum Unfit {
     #[error("a text that explains access goes by itself, from one who may write")]
     Explaining(Explaining),
 }
+
+/// How many calls of functions of the system may be within one another.
+const DEEPEST: usize = 32;
 
 /// What is refused where a transaction is declared `READ ONLY`.
 const READ_ONLY: &str = "a change in a READ ONLY transaction";
@@ -153,7 +158,8 @@ impl Sql {
     fn shape(&self, text: &Text, catalog: &Catalog) -> Result<Shape, SqlError> {
         let opened = views::opened(text, &self.parsed, catalog)?;
         let shape = tables::shape(opened.as_ref().unwrap_or(&self.parsed), catalog)?;
-        Ok(Shape::new(shape, views::asks(text, &self.parsed, catalog)))
+        let asks = views::asks(text, &self.parsed, catalog);
+        Ok(Shape::new(shape, catalog, asks))
     }
 }
 
@@ -262,7 +268,13 @@ impl Parsed {
     pub(crate) fn mentioned(&self) -> [BTreeSet<Name>; 2] {
         match &self.0.body {
             Body::Planned(..) | Body::Keyed(..) => Default::default(),
-            Body::Sql(sql) => [views::sources(&sql.parsed), views::types(&sql.parsed)],
+            Body::Sql(sql) => {
+                let path = self.0.text.path();
+                [
+                    views::sources(&sql.parsed, path),
+                    views::types(&sql.parsed, path),
+                ]
+            }
         }
     }
 
@@ -280,6 +292,66 @@ impl Parsed {
         let mut timed = parameters.clone();
         let _own = timed.insert(NOW.to_owned(), time(now()));
         Cow::Owned(timed)
+    }
+
+    /// Its plan by the names in `catalog`, if it asks the system beside what that
+    /// declares: none for one that only asks the system.
+    fn beside(&self, catalog: &Catalog) -> Option<Arc<tables::Planned>> {
+        let Body::Sql(sql) = &self.0.body else {
+            return None;
+        };
+        // One without a plan is told why where it is asked.
+        let planned = sql.planned(&self.0.text, catalog).ok()?;
+        matches!(planned.source, Source::Both(_)).then_some(planned)
+    }
+
+    /// Whether it asks the system beside what `catalog` declares.
+    #[must_use]
+    pub fn asks_beside(&self, catalog: &Catalog) -> bool {
+        self.beside(catalog).is_some()
+    }
+
+    /// `parameters`, and what it [asks the system beside](Self::asks_beside) what
+    /// `catalog` declares, as the lore that `who` is asked for has it: the rows of
+    /// the tables, and what the functions say.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`], where a function says nothing.
+    pub fn given<'a, L: Lore>(
+        &self,
+        catalog: &Catalog,
+        parameters: &'a BTreeMap<String, Value>,
+        who: impl FnOnce() -> L,
+    ) -> Result<Cow<'a, BTreeMap<String, Value>>, Unfit> {
+        let beside = self.beside(catalog);
+        let Some((planned, Source::Both(tables))) = beside.as_ref().map(|by| (by, &by.source))
+        else {
+            return Ok(Cow::Borrowed(parameters));
+        };
+        let lore = who();
+        let rows = tables.iter();
+        let rows = rows.map(|table| (table.parameter(), lore.rows(table).into_value()));
+        let mut given = parameters.clone();
+        given.extend(rows);
+        let purpose = if self.is_edit() {
+            Purpose::Change(self.ending())
+        } else {
+            Purpose::Read(self.ending())
+        };
+        // A call within another is found once that has its answer.
+        for _ in 0..DEEPEST {
+            let calls = lower::calls(&planned.plan, purpose, catalog, &given)?;
+            if calls.is_empty() {
+                break;
+            }
+            for call in calls {
+                let (function, arguments) = call.parts();
+                let value = lore.tell(function, arguments)?;
+                call.say(value, &mut given);
+            }
+        }
+        Ok(Cow::Owned(given))
     }
 
     /// What it takes and gives, by what `catalog` declares: nothing is known
@@ -344,15 +416,14 @@ impl Parsed {
     ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
         Ok(match &self.0.body {
             Body::Planned(gql) => {
-                let lowered =
-                    lower::lower(&gql.plan, (purpose, Nested::Refused), catalog, parameters)?;
+                let lowered = lower::lower(&gql.plan, (purpose, Speech::Gql), catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
             }
             Body::Keyed(gql) => {
                 let plan = gql.planned(catalog)?;
-                let lowered = lower::lower(&plan, (purpose, Nested::Refused), catalog, parameters)?;
+                let lowered = lower::lower(&plan, (purpose, Speech::Gql), catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
@@ -375,8 +446,8 @@ impl Read {
     fn of(text: Text) -> Result<Self, Unfit> {
         let body = match text.language() {
             Language::Gql => Body::gql(text.as_str())?,
-            Language::Sql => Body::sql(text.as_str())?,
-            Language::Counted => Body::sql(text.as_str())?.by_row(),
+            Language::Sql => Body::sql(&text)?,
+            Language::Counted => Body::sql(&text)?.by_row(),
         };
         Ok(Self {
             text,
@@ -396,13 +467,13 @@ impl Body {
     }
 
     /// `text`, which is SQL.
-    fn sql(text: &str) -> Result<Self, Unfit> {
+    fn sql(text: &Text) -> Result<Self, Unfit> {
         let parsed = views::read(text)?;
         let effect = parsed.effect();
         if effect == Effect::Defines {
             Err(Unfit::Defining(Defining::new(text, Box::new(parsed))))
         } else if effect == Effect::Grants {
-            Err(Unfit::Granting(Permitting::sql(Box::new(parsed))))
+            Err(Unfit::Granting(Permitting::sql(text, Box::new(parsed))))
         } else {
             Ok(Self::over_tables(parsed))
         }
@@ -546,14 +617,19 @@ fn listed(
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Unfit> {
-    let (purpose, catalog) = match sql.source {
-        Source::Own => (purpose, catalog),
-        Source::System => (Purpose::Read(Ending::Result), names()),
+    let (lowering, catalog) = match &sql.source {
+        Source::Own | Source::Both(_) => ((purpose, Speech::Sql), Cow::Borrowed(catalog)),
+        // A statement may ask for the schemas in which it looks for names.
+        Source::System => {
+            let names = names().with_schemas_of(catalog);
+            let lowering = (Purpose::Read(Ending::Result), Speech::System);
+            (lowering, Cow::Owned(names))
+        }
     };
-    let mut lowered = lower::lower(&sql.plan, (purpose, Nested::Kept), catalog, parameters)?;
+    let mut lowered = lower::lower(&sql.plan, lowering, &catalog, parameters)?;
     lowered.plan = lowered.plan.enlisting();
-    match sql.source {
-        Source::Own => Ok(lowered),
+    match &sql.source {
+        Source::Own | Source::Both(_) => Ok(lowered),
         Source::System => {
             let columns = sql.columns.iter().cloned();
             let columns = columns.map(ResultColumn::new).collect();

@@ -4,13 +4,17 @@
 //! same.
 
 use std::collections::BTreeMap;
+use std::mem;
 
 use leaph_gql::{Value, value_to_index_key_bytes};
+use leaph_sql::Heeded;
 use oleaph_data::{PropertyId, Record};
 
 use crate::catalog::by::By;
 use crate::catalog::index::part::Unordered;
 use crate::catalog::table::Rows;
+use crate::catalog::table::reference::timing::Timed;
+use crate::catalog::table::reference::{Checked, Reference};
 
 /// Values as they compare: those that are alike have the same.
 type Told = Vec<Vec<u8>>;
@@ -51,6 +55,19 @@ impl Same {
     /// Whether `other` compares as the same.
     pub(crate) fn is_as(&self, other: &Self) -> bool {
         self.told == other.told
+    }
+
+    /// What a row keeps of it that has it under `by`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unordered`] when a value cannot be kept.
+    pub(crate) fn kept(&self, by: &By) -> Result<Record, Unordered> {
+        let kept = self.under(by).map(|(property, value)| {
+            let value = value.to_binary_bytes();
+            value.map(|value| (property, value)).map_err(|_| Unordered)
+        });
+        Record::of(kept.collect::<Result<Vec<_>, _>>()?).map_err(|_| Unordered)
     }
 
     /// The values, each with the property of `by` that it is under.
@@ -101,6 +118,76 @@ impl Owed {
             let all = all.into_iter();
             all.map(move |(told, (side, values))| (through, side, Same { told, values }))
         })
+    }
+}
+
+/// What is owed until a transaction is over, and which references wait for that.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Waiting {
+    owed: Owed,
+    /// What is said of all that may wait, if anything is.
+    all: Option<Heeded>,
+    /// What was said of some since.
+    each: BTreeMap<Through, Heeded>,
+}
+
+impl Waiting {
+    /// Whether what goes `through` that `reference` waits.
+    pub(crate) fn is_put_off(&self, through: Through, reference: &Reference) -> bool {
+        let said = self.each.get(&through).copied().or(self.all);
+        match (reference.checked(), said) {
+            (Checked::Each, _) | (Checked::EachUnlessDeferred, None) => false,
+            (Checked::Commit, None) => true,
+            (_, Some(said)) => said == Heeded::Commit,
+        }
+    }
+
+    /// As [`Owed::owe`], until it is [due](Self::due).
+    pub(crate) fn owe(&mut self, through: Through, same: Same, side: Party) {
+        self.owed.owe(through, same, side);
+    }
+
+    /// All that is owed, which waits no longer.
+    pub(crate) fn due(&mut self) -> Vec<(Through, Party, Same)> {
+        mem::take(&mut self.owed).all().collect()
+    }
+
+    /// Has `references` wait as `timed` says from here on: what is owed through
+    /// those that do not any more.
+    pub(crate) fn heed(
+        &mut self,
+        timed: &Timed,
+        references: &[(Through, Reference)],
+    ) -> Vec<(Through, Party, Same)> {
+        if let Some(when) = timed.of_all() {
+            self.all = Some(when);
+            self.each.clear();
+        } else {
+            let meant = references.iter().filter_map(|(through, reference)| {
+                Some((*through, timed.of(through.0, reference.name())?))
+            });
+            self.each.extend(meant);
+        }
+        let mut due = mem::take(&mut self.owed);
+        for (through, reference) in references {
+            if self.is_put_off(*through, reference) {
+                let owed = due.0.remove_entry(through);
+                self.owed.0.extend(owed);
+            }
+        }
+        due.all().collect()
+    }
+
+    /// The same where each reference is `now` in another place, or in none.
+    pub(crate) fn moved(self, now: impl Fn(Through) -> Option<Through>) -> Self {
+        let each = self.each.into_iter();
+        Self {
+            each: each
+                .filter_map(|(at, when)| Some((now(at)?, when)))
+                .collect(),
+            owed: self.owed.moved(now),
+            all: self.all,
+        }
     }
 }
 

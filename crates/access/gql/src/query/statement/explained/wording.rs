@@ -8,6 +8,7 @@ use leaph_gql::postgres::PostgresFunction;
 use leaph_sql::type_name;
 
 use crate::catalog::Catalog;
+use crate::catalog::name::Name;
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order};
 use crate::plan::given::{NOW, USER};
 use crate::plan::window::Made;
@@ -53,6 +54,11 @@ impl<'c> Wording<'c> {
     /// `slot` holds what `words` tell from now on.
     pub(super) fn hold(&mut self, slot: Slot, words: String) {
         let _before = self.held.insert(slot, shortened(words));
+    }
+
+    /// What something is called in its schema that goes by `name` as a whole.
+    pub(super) fn own(&self, name: &Name) -> String {
+        self.catalog.parts(name).1.to_string()
     }
 
     /// A name that no place has yet: `wanted`, or that with a number.
@@ -206,7 +212,7 @@ impl<'c> Wording<'c> {
                 let node = node.and_then(|label| self.catalog.node_label_name(label));
                 let edge = || edge.and_then(|label| self.catalog.edge_label_name(label));
                 let name = node.or_else(edge);
-                name.map_or_else(|| "?".to_owned(), ToString::to_string)
+                name.map_or_else(|| "?".to_owned(), |name| self.own(name))
             }
             Labels::Any => "%".to_owned(),
             Labels::Both(both) => between(both, "&"),
@@ -311,10 +317,11 @@ fn constant(value: &Value) -> String {
         | Value::Float64(_)
         | Value::Decimal(_) => value.to_string(),
         Value::Text(text) => format!("'{}'", text.replace('\'', "''")),
-        value => format!(
-            "'{}'",
-            value.to_string().trim_matches('\'').replace('\'', "''")
-        ),
+        value => {
+            let words = value.to_string();
+            let words = words.trim_matches('\'').replace('\'', "''");
+            format!("'{}'", shortened(words))
+        }
     }
 }
 

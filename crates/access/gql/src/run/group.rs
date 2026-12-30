@@ -15,7 +15,7 @@ use leaph_gql::{GroupKey, Value, hash_value_for_join};
 use leaph_gql_eval::aggregate::{Accumulator, Duplicates, Operands};
 
 use super::eval::Sight;
-use super::eval::function::known;
+use super::eval::function::{comparable, known};
 use super::fault::Fault;
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::{Repeats, Sets, Slot};
@@ -425,11 +425,8 @@ impl Operands for Operand<'_> {
 
     fn sort_keys(&self) -> Result<Vec<Value>, Fault> {
         let keys = self.fold.order.iter();
-        let keys: Vec<_> = keys
-            .map(|(key, _)| self.sight.eval(key, self.row))
-            .collect::<Result<_, _>>()?;
-        known(&keys)?;
-        Ok(keys)
+        keys.map(|(key, _)| Ok(comparable(self.sight.eval(key, self.row)?)))
+            .collect()
     }
 }
 

@@ -16,7 +16,8 @@ use super::seek::{Sought, check, find};
 use super::{Assigned, Doomed, assign_all, kept};
 use crate::catalog::Catalog;
 use crate::catalog::table::Rows;
-use crate::catalog::table::reference::{Action, Checked, Reference};
+use crate::catalog::table::reference::timing::Timed;
+use crate::catalog::table::reference::{Action, Reference};
 use crate::catalog::table::rules::{Breach, Why};
 use crate::plan::lower;
 use crate::run::Broken;
@@ -94,6 +95,16 @@ pub(in crate::run) fn conclude<'k, G: Graph>(
     Box::pin(check(known, owed))
 }
 
+/// Has references wait as `timed` says from here on. Those that do not any more
+/// are held against what was written now.
+pub(crate) async fn heed<G: Graph>(
+    known: &mut Known<'_, G>,
+    timed: &Timed,
+) -> Result<(), Broken<G::Error>> {
+    let owed = known.facts_mut().heed_timed(timed);
+    check(known, owed).await
+}
+
 /// Nothing, unless one of `vertices`, which were there before what is declared of
 /// them, names something by a new reference of the table of `rows` that is not
 /// there.
@@ -129,9 +140,13 @@ fn lost(
     let mut lost = Vec::new();
     for (through, reference) in facts.references() {
         let mut left = Vec::new();
-        let mut owe = |same, side| match reference.checked() {
-            Checked::Each | Checked::EachUnlessDeferred => owed.owe(through, same, side),
-            Checked::Commit => facts.owe(through, same, side),
+        let is_put_off = facts.is_put_off(through, &reference);
+        let mut owe = |same, side| {
+            if is_put_off {
+                facts.owe(through, same, side);
+            } else {
+                owed.owe(through, same, side);
+            }
         };
         for one in turned {
             if let Some(same) = one.names(through.0, &reference)? {
@@ -263,7 +278,9 @@ async fn carry_on<G: Graph>(
         match &one.then {
             Then::Stop if rows.is_empty() => {}
             Then::Stop => {
-                return Err(Fault::Breach(Breach::new(table, Why::Named(place))).into());
+                let held = one.same.kept(one.reference.key()).map_err(Fault::from)?;
+                let breach = Breach::new(table, Why::Named(place)).of(held);
+                return Err(Fault::Breach(breach).into());
             }
             Then::Go => going.extend(rows),
             Then::Have(assigned) => {

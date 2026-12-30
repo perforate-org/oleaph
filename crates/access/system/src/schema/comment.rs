@@ -72,6 +72,11 @@ impl Comment {
         Self { shelf, on, text }
     }
 
+    /// What it is on, and which column of that, or 0.
+    pub(crate) const fn on(&self) -> (Oid, i16) {
+        self.on
+    }
+
     /// What it says, if it is on this column, or 0, of what is known by this
     /// number in the table called `among`, or in any without one.
     pub(crate) fn says(&self, on: (Oid, i64), among: Option<&str>) -> Option<&str> {

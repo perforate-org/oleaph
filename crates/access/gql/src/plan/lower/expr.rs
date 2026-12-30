@@ -1,5 +1,6 @@
 //! From the expressions of a query to those a row is asked.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::sync::Arc;
@@ -13,21 +14,24 @@ use leaph_gql::ast::{
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::spelling;
+use leaph_gql::spelling::IntervalStyle;
 use leaph_gql::types::LabelExpr;
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_gql_planner::plan::{AggregateSpec, TextMatch};
+use leaph_sql::Setting;
 use oleaph_data::PropertyId;
 
 use super::names::Scope;
-use super::{Nested, Refused, each_step};
-use crate::catalog::name::Name;
+use super::told::{Call, SAID};
+use super::{Refused, Speech, each_step};
+use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::{Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
-use crate::plan::given::{NOW, USER, ZONE};
+use crate::plan::given::{INTERVALS, NOW, USER, ZONE};
 use crate::plan::{Repeats, Score, Slot, Step};
 
 /// The parts of an aggregate, whether the planner found it or it stands
@@ -80,13 +84,36 @@ pub(super) struct Terms<'q> {
     heard: Hearing,
     /// The parameters whose values were asked for, and those.
     settled: BTreeMap<String, Option<Value>>,
-    /// The zone that the clocks are set to; `None` when that is UTC.
+    /// The zone that the clocks are set to, and how intervals are written;
+    /// `None` when that is UTC, and as they are at first.
     zone: Option<Arc<SessionZone>>,
-    nested: Nested,
+    speech: Speech,
     known: BTreeSet<Name>,
     unknown: Vec<String>,
     /// What is to be written and has no number yet.
     unlearned: BTreeSet<Named>,
+    /// The functions of the system whose answers are not given.
+    calls: Vec<Call>,
+}
+
+/// The zone that `parameters` set the clocks to, and how intervals are written
+/// there; `None` where both are as for one who sets nothing.
+fn zone_of(parameters: &BTreeMap<String, Value>) -> Result<Option<SessionZone>, Refused> {
+    let said = |name| {
+        parameters.get(name).map(|said| {
+            if let Value::Text(said) = said {
+                said.as_str()
+            } else {
+                ""
+            }
+        })
+    };
+    let zone = said(ZONE).map_or_else(|| Some(SessionZone::default()), SessionZone::named);
+    let zone = zone.ok_or_else(|| Refused::unsupported("a time zone of this name"))?;
+    let style =
+        said(INTERVALS).map_or_else(|| Some(IntervalStyle::default()), IntervalStyle::named);
+    let style = style.ok_or_else(|| Refused::unsupported("a style of intervals of this name"))?;
+    Ok(Some(zone.writing(style)).filter(|zone| !zone.is_usual()))
 }
 
 impl<'q> Terms<'q> {
@@ -95,26 +122,20 @@ impl<'q> Terms<'q> {
         catalog: &'q Catalog,
         parameters: &'q BTreeMap<String, Value>,
     ) -> Result<Self, Refused> {
-        let zone = parameters.get(ZONE).map(|name| {
-            let name = if let Value::Text(name) = name {
-                name.as_str()
-            } else {
-                ""
-            };
-            let zone = SessionZone::named(name);
-            zone.ok_or_else(|| Refused::unsupported("a time zone of this name"))
-        });
-        let zone = zone.transpose()?.filter(|zone| !zone.is_utc());
+        let zone = zone_of(parameters)?;
         Ok(Self {
             catalog,
             parameters,
             heard: Hearing::Now,
-            settled: BTreeMap::from([(ZONE.to_owned(), parameters.get(ZONE).cloned())]),
+            settled: [ZONE, INTERVALS]
+                .map(|name| (name.to_owned(), parameters.get(name).cloned()))
+                .into(),
             zone: zone.map(Arc::new),
-            nested: Nested::Refused,
+            speech: Speech::Gql,
             known: BTreeSet::new(),
             unknown: Vec::new(),
             unlearned: BTreeSet::new(),
+            calls: Vec::new(),
         })
     }
 
@@ -128,7 +149,7 @@ impl<'q> Terms<'q> {
     pub(super) fn settle(&mut self, expr: &mut Expr) {
         if let Expr::Given(name) = expr {
             if let Some(value) = self.parameters.get(&**name).cloned() {
-                let _known = self.settled.insert(name.to_string(), Some(value.clone()));
+                self.go_by(name);
                 *expr = Expr::Constant(value);
             }
             return;
@@ -176,9 +197,33 @@ impl<'q> Terms<'q> {
         }
     }
 
-    /// The same, where a cast has what `nested` says of lists in lists.
-    pub(super) fn nesting(self, nested: Nested) -> Self {
-        Self { nested, ..self }
+    /// The same, of a query in `speech`.
+    pub(super) fn speaking(self, speech: Speech) -> Self {
+        Self { speech, ..self }
+    }
+
+    /// The functions of the system whose answers are not given.
+    pub(super) fn into_calls(self) -> Vec<Call> {
+        self.calls
+    }
+
+    /// What `function` says of `arguments`, as was given; anything at all if it
+    /// was not: the query is refused then.
+    fn said(
+        &mut self,
+        function: CatalogFunction,
+        mut arguments: Vec<Expr>,
+    ) -> Result<Expr, Refused> {
+        for argument in &mut arguments {
+            self.settle(argument);
+        }
+        self.go_by(SAID);
+        let call = Call::new(function, &arguments)?;
+        let said = call.said(self.parameters).cloned();
+        if said.is_none() && !self.calls.contains(&call) {
+            self.calls.push(call);
+        }
+        Ok(Expr::Constant(said.unwrap_or(Value::Null)))
     }
 
     /// The catalog that names are read in.
@@ -207,8 +252,14 @@ impl<'q> Terms<'q> {
         found
     }
 
-    /// Nothing, if everything to be written has a number.
+    /// Nothing, if everything to be written has a number, and every function of
+    /// the system has its answer.
     pub(super) fn learned(&mut self) -> Result<(), Refused> {
+        if let Some(call) = self.calls.first() {
+            let (function, _) = call.parts();
+            let name = function.name();
+            return Err(Refused::unsupported(format!("{name} beside a graph")));
+        }
         let unlearned = std::mem::take(&mut self.unlearned);
         if unlearned.is_empty() {
             Ok(())
@@ -256,24 +307,50 @@ impl<'q> Terms<'q> {
     }
 
     /// The parameter `name`.
-    fn parameter(&self, name: &str) -> Result<Expr, Refused> {
+    fn parameter(&mut self, name: &str) -> Result<Expr, Refused> {
         let value = self.given(name)?;
-        Ok(match self.heard {
-            Hearing::Now => Expr::Constant(value.clone()),
-            Hearing::Later => Expr::Given(Arc::from(name)),
-        })
+        let is_as_given = matches!(value, Cow::Borrowed(_));
+        if self.heard == Hearing::Later && is_as_given {
+            return Ok(Expr::Given(Arc::from(name)));
+        }
+        let value = value.into_owned();
+        self.go_by(name);
+        Ok(Expr::Constant(value))
+    }
+
+    /// Notes that this is for the value of the parameter `name` alone.
+    fn go_by(&mut self, name: &str) {
+        // One that is made while they are known is for no others anyway.
+        if self.heard == Hearing::Later {
+            let value = self.parameters.get(name).cloned();
+            let _known = self.settled.insert(name.to_owned(), value);
+        }
     }
 
     /// What the parameter `name` was given.
-    fn given(&self, name: &str) -> Result<&'q Value, Refused> {
+    fn given(&self, name: &str) -> Result<Cow<'q, Value>, Refused> {
         let given = self.parameters.get(name);
-        given.ok_or_else(|| Refused::Parameter(name.to_owned()))
+        let given = given.ok_or_else(|| Refused::Parameter(name.to_owned()))?;
+        let told = |schema: &Name| Value::Text(schema.to_string());
+        let Value::Text(path) = given else {
+            return Ok(Cow::Borrowed(given));
+        };
+        // Which schemas there are is for the catalog to say.
+        let path = Path::of(path);
+        let mut schemas = self.catalog.searched(&path).map(told);
+        Ok(if name == Setting::Schema.parameter() {
+            Cow::Owned(schemas.next().unwrap_or(Value::Null))
+        } else if name == Setting::Schemas.parameter() {
+            Cow::Owned(Value::List(schemas.collect()))
+        } else {
+            Cow::Borrowed(given)
+        })
     }
 
     /// What time it is, as a `target`.
     fn now(&mut self, target: &ValueType) -> Result<Expr, Refused> {
-        let now = self.given(NOW)?;
-        let _known = self.settled.insert(NOW.to_owned(), Some(now.clone()));
+        let now = self.given(NOW)?.into_owned();
+        self.go_by(NOW);
         let now = self.zone.as_ref().map_or_else(
             || eval_cast_expr(now.clone(), target),
             |zone| zone.cast(now.clone(), target),
@@ -407,13 +484,15 @@ impl<'q> Terms<'q> {
             ExprKind::Or(left, right) => self.pair(left, right, scope).map(Expr::Or),
             ExprKind::Cast { expr: of, target } => {
                 let of = self.expr(of, scope)?;
-                let target = match (&of, self.nested) {
-                    (Expr::Constant(value), Nested::Kept) => spelling::as_deep(target, value),
-                    // It is a plan for values as deep as this one alone.
-                    (Expr::Given(name), Nested::Kept) => {
-                        spelling::as_deep(target, self.given(name)?)
+                let target = match (&of, self.speech) {
+                    (Expr::Constant(value), Speech::Sql | Speech::System) => {
+                        spelling::as_deep(target, value)
                     }
-                    (_, Nested::Kept | Nested::Refused) => target.clone(),
+                    // It is a plan for values as deep as this one alone.
+                    (Expr::Given(name), Speech::Sql | Speech::System) => {
+                        spelling::as_deep(target, &*self.given(name)?)
+                    }
+                    (_, Speech::Gql | Speech::Sql | Speech::System) => target.clone(),
                 };
                 Ok(self.local(Expr::Cast(Box::new(of), target)))
             }
@@ -506,9 +585,11 @@ impl<'q> Terms<'q> {
             ExprKind::CurrentDate => self.now(&ValueType::Date),
             ExprKind::CurrentTime => self.now(&ValueType::ZonedTime {
                 keyword: Keyword::new("ZONED TIME"),
+                precision: None,
             }),
             ExprKind::CurrentLocalTime => self.now(&ValueType::LocalTime {
                 keyword: Keyword::new("LOCAL TIME"),
+                precision: None,
             }),
             other => Err(refused(other)),
         }
@@ -581,6 +662,9 @@ impl<'q> Terms<'q> {
         let mut values = Vec::with_capacity(arguments.len());
         for argument in arguments {
             values.push(self.expr(argument, scope)?);
+        }
+        if let (Function::System(function), Speech::Sql) = (function, self.speech) {
+            return self.said(function, values);
         }
         let made = Expr::Apply(function, values);
         let is_by_clocks = matches!(
@@ -953,4 +1037,40 @@ fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
         ExprKind::Radians(of) => (F::Radians, vec![of]),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use leaph_gql::Value;
+    use leaph_gql::postgres::CatalogFunction;
+
+    use super::{Terms, zone_of};
+    use crate::catalog::Catalog;
+    use crate::plan::expr::Expr;
+    use crate::plan::given::ZONE;
+
+    #[test]
+    fn a_zone_is_the_one_that_is_set() {
+        let zone = |set: &[&str]| {
+            let set = set.iter().map(|zone| Value::Text((*zone).to_owned()));
+            zone_of(&set.map(|zone| (ZONE.to_owned(), zone)).collect())
+        };
+        assert!(zone(&["Asia/Tokyo"]).unwrap().is_some());
+        assert!(zone(&["Asia/Nowhere"]).is_err());
+        assert!(zone(&[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_function_of_the_system_is_called_once_for_the_same() {
+        let (catalog, parameters) = (Catalog::default(), BTreeMap::new());
+        let mut terms = Terms::new(&catalog, &parameters).unwrap();
+        let function = CatalogFunction::named("pg_get_viewdef").unwrap();
+        for of in [1, 1, 2] {
+            let said = terms.said(function, vec![Expr::Constant(Value::Int64(of))]);
+            assert!(matches!(said, Ok(Expr::Constant(Value::Null))));
+        }
+        assert_eq!(terms.into_calls().len(), 2);
+    }
 }

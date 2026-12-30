@@ -36,7 +36,7 @@ fn rows_go_out_as_lines() {
                 "SELECT 1 AS a; COPY (SELECT 2 AS b) TO STDOUT; SELECT 3 AS c",
                 r#"gives [a:23], (1), SELECT 1, out 0 [0], "2\n", all, COPY 1, gives [c:23], (3), SELECT 1, idle"#,
             ),
-            ("COPY nowhere TO STDOUT", "error 42601, idle"),
+            ("COPY nowhere TO STDOUT", "error 42P01, idle"),
             ("COPY t TO '/tmp/t'", "error 22023, idle"),
             ("COPY t TO STDOUT (DELIMITER 'ab')", "error 22023, idle"),
         ];

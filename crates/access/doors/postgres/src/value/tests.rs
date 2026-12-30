@@ -1,8 +1,11 @@
+use leaph_gql::spelling::IntervalStyle;
 use leaph_gql::value::json::Json;
 use leaph_gql::value::uuid::Uuid;
+use leaph_gql_eval::postgres::SessionZone;
 use proptest::prelude::*;
 
 use oleaph_gql::store;
+use oleaph_system::Labelled;
 
 use super::{Filled, Format, Kind, Value, declared, read, write};
 use crate::kind::Scalar;
@@ -11,7 +14,7 @@ use crate::refusal::Refusal;
 /// `value` as `kind` in `format`, and back.
 fn there_and_back(kind: Kind, format: Format, value: &Value) -> Value {
     let mut bytes = Vec::new();
-    let filled = write(kind, format, (value, 0), &mut bytes).unwrap();
+    let filled = write(kind, format, (value, 0), None, &mut bytes).unwrap();
     assert_eq!(filled, Filled::Value);
     read((kind, None), format, &bytes, None).unwrap()
 }
@@ -19,7 +22,7 @@ fn there_and_back(kind: Kind, format: Format, value: &Value) -> Value {
 /// `value` as `kind`, as a text.
 fn shown(kind: Kind, value: &Value) -> String {
     let mut bytes = Vec::new();
-    let _filled = write(kind, Format::Text, (value, 0), &mut bytes).unwrap();
+    let _filled = write(kind, Format::Text, (value, 0), None, &mut bytes).unwrap();
     String::from_utf8(bytes).unwrap()
 }
 
@@ -66,7 +69,7 @@ fn values_are_laid_out_as_postgresql_does() {
         ),
         (
             Scalar::TimestampTz,
-            Value::DateTime(946_684_799, 0),
+            Value::ZonedDateTime(946_684_799, 0, 0),
             "1999-12-31 23:59:59+00",
             (-1_000_000_i64).to_be_bytes().to_vec(),
         ),
@@ -86,7 +89,7 @@ fn values_are_laid_out_as_postgresql_does() {
         let kind = Kind::One(kind);
         assert_eq!(shown(kind, &value), spelt);
         let mut written = Vec::new();
-        let _filled = write(kind, Format::Binary, (&value, 0), &mut written).unwrap();
+        let _filled = write(kind, Format::Binary, (&value, 0), None, &mut written).unwrap();
         assert_eq!(written, bytes, "{spelt}");
     }
 }
@@ -156,8 +159,8 @@ fn an_instant_may_say_more_than_is_wanted() {
     assert_eq!(meant(Scalar::Time, instant), Some(Value::LocalTime(of_day)));
     let bare = Value::LocalDateTime(946_782_245, 500_000_000);
     assert_eq!(meant(Scalar::Timestamp, instant), Some(bare));
-    let utc = Value::DateTime(946_782_245 - 9 * 3600, 500_000_000);
-    assert_eq!(meant(Scalar::TimestampTz, instant), Some(utc));
+    let there = Value::ZonedDateTime(946_782_245 - 9 * 3600, 500_000_000, 9 * 3600);
+    assert_eq!(meant(Scalar::TimestampTz, instant), Some(there));
     for word in ["t", "true", "1", "on"] {
         assert_eq!(meant(Scalar::Bool, word), Some(Value::Bool(true)), "{word}");
     }
@@ -216,12 +219,13 @@ fn a_column_of_text_holds_any_value() {
     let large = Value::Int64(1);
     let text = Value::Text(String::new());
     let mut bytes = Vec::new();
-    let filled = write(Kind::TEXT, Format::Binary, (&large, 0), &mut bytes);
+    let filled = write(Kind::TEXT, Format::Binary, (&large, 0), None, &mut bytes);
     assert_eq!((filled, bytes), (Ok(Filled::Value), b"1".to_vec()));
     let refused = write(
         Kind::One(Scalar::Int8),
         Format::Binary,
         (&text, 0),
+        None,
         &mut Vec::new(),
     );
     assert!(refused.is_err());
@@ -229,6 +233,7 @@ fn a_column_of_text_holds_any_value() {
         Kind::TEXT,
         Format::Binary,
         (&Value::Null, 0),
+        None,
         &mut Vec::new(),
     );
     assert_eq!(null, Ok(Filled::Null));
@@ -251,10 +256,10 @@ fn a_vector_is_counted_from_nothing() {
     ] {
         let kind = Kind::One(scalar);
         let mut spelt = Vec::new();
-        assert!(write(kind, Format::Text, (&value, 0), &mut spelt).is_ok());
+        assert!(write(kind, Format::Text, (&value, 0), None, &mut spelt).is_ok());
         assert_eq!(spelt, b"3 1", "{scalar:?}");
         let mut bytes = Vec::new();
-        assert!(write(kind, Format::Binary, (&value, 0), &mut bytes).is_ok());
+        assert!(write(kind, Format::Binary, (&value, 0), None, &mut bytes).is_ok());
         let head = [1, 0, element, 2, 0].map(u32::to_be_bytes).concat();
         assert_eq!(bytes.get(..20), Some(head.as_slice()), "{scalar:?}");
         assert_eq!(
@@ -299,7 +304,7 @@ fn of_a_type() -> impl Strategy<Value = (Scalar, Value)> {
             (Scalar::Timestamp, Value::LocalDateTime(seconds, nanos))
         }),
         instant().prop_map(|(seconds, nanos)| {
-            (Scalar::TimestampTz, Value::DateTime(seconds, nanos))
+            (Scalar::TimestampTz, Value::ZonedDateTime(seconds, nanos, 0))
         }),
         (
             -9999..9999,
@@ -348,7 +353,7 @@ fn a_decimal_has_the_digits_of_its_column() {
     let half = store(Value::Text("2.5".to_owned()), &declared(Scalar::Numeric)).unwrap();
     let as_told = |format, scale| {
         let mut bytes = Vec::new();
-        let _filled = write(kind, format, (&half, scale), &mut bytes).unwrap();
+        let _filled = write(kind, format, (&half, scale), None, &mut bytes).unwrap();
         bytes
     };
     assert_eq!(as_told(Format::Text, 0), b"2.5");
@@ -369,7 +374,7 @@ fn an_array_is_laid_out_as_postgresql_does() {
     assert_eq!(shown(texts, &entries), r#"{a,"","two words","Null"}"#);
     let laid = |kind, value: &Value| {
         let mut bytes = Vec::new();
-        let _filled = write(kind, Format::Binary, (value, 0), &mut bytes).unwrap();
+        let _filled = write(kind, Format::Binary, (value, 0), None, &mut bytes).unwrap();
         bytes
     };
     let none = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25];
@@ -387,12 +392,19 @@ fn an_array_is_laid_out_as_postgresql_does() {
     let mut two = laid(texts, &rows);
     let head = [0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 25, 0, 0, 0, 2, 0, 0, 0, 1];
     assert!(two.starts_with(&head), "{two:?}");
-    assert_eq!(read(&two), Some(rows));
+    assert_eq!(read(&two), Some(rows.clone()));
     two[15] = 3;
     assert_eq!(read(&two), None, "it has fewer entries");
     let hollow = Value::List(vec![list(&[]), list(&[])]);
     assert_eq!(shown(texts, &hollow), "{}");
     assert_eq!(laid(texts, &hollow), none);
+    let of = Labelled::since(7).unwrap();
+    let labels = laid(Kind::Labels(of), &list(&["a"]));
+    assert_eq!(labels[8..12], of.one().to_be_bytes());
+    assert_eq!(labels[12..], laid(texts, &list(&["a"]))[12..]);
+    assert_eq!(read(&labels), Some(list(&["a"])), "it says what they are");
+    let nested = laid(Kind::Labels(of), &rows);
+    assert_eq!(read(&nested), Some(rows));
     let half = store(Value::Text("2.5".to_owned()), &declared(Scalar::Numeric)).unwrap();
     let halves = laid(Kind::Many(Scalar::Numeric), &Value::List(vec![half]));
     let digits = [0, 0, 0, 12, 0, 2, 0, 0, 0, 0, 0, 1, 0, 2, 0x13, 0x88];
@@ -423,11 +435,11 @@ fn an_array_may_be_of_arrays_as_long_as_each_other() {
     };
     assert_eq!(there_and_back(integers, Format::Binary, &deep(6)), deep(6));
     let mut bytes = Vec::new();
-    let _filled = write(integers, Format::Binary, (&deep(7), 0), &mut bytes).unwrap();
+    let _filled = write(integers, Format::Binary, (&deep(7), 0), None, &mut bytes).unwrap();
     assert!(read((integers, None), Format::Binary, &bytes, None).is_err());
     for spelt in ["{{1,2},{3}}", "{{1},NULL}", "{NULL,{1}}"] {
         for format in [Format::Text, Format::Binary] {
-            let refused = write(integers, format, (&of(spelt), 0), &mut Vec::new());
+            let refused = write(integers, format, (&of(spelt), 0), None, &mut Vec::new());
             assert!(is_for(&refused, "2202E"), "{spelt}");
         }
     }
@@ -440,7 +452,7 @@ fn an_integer_has_room_in_its_column() {
     for (scalar, most) in [(Scalar::Int2, 32_767), (Scalar::Int4, 2_147_483_647)] {
         for (kind, of) in [(Kind::One(scalar), one), (Kind::Many(scalar), several)] {
             for format in [Format::Text, Format::Binary] {
-                let written = |number| write(kind, format, (&of(number), 0), &mut Vec::new());
+                let written = |number| write(kind, format, (&of(number), 0), None, &mut Vec::new());
                 assert_eq!(written(most), Ok(Filled::Value));
                 assert!(is_for(&written(most + 1), "22003"));
                 assert!(is_for(&written(-most - 2), "22003"));
@@ -452,6 +464,7 @@ fn an_integer_has_room_in_its_column() {
         short,
         Format::Text,
         (&Value::Int32(40_000), 0),
+        None,
         &mut Vec::new(),
     );
     assert!(is_for(&long, "22003"));
@@ -476,4 +489,51 @@ fn a_value_becomes_what_it_is_used_as() {
     assert_eq!(used(Scalar::Jsonb, "[1, 2]", Scalar::Json), two);
     // What may be anything stays what it is.
     assert_eq!(used(Scalar::Date, "2000-01-02", Scalar::Json), day);
+}
+
+#[test]
+fn an_interval_is_written_and_read_in_the_style_of_the_session() {
+    let session = SessionZone::default().writing(IntervalStyle::Iso8601);
+    let span = Value::Duration(14, 86_400_000_000_000);
+    let many = Value::List(vec![span.clone(), Value::Null]);
+    let written = |of, format, value: &Value, zone| {
+        let mut out = Vec::new();
+        let filled = write(of, format, (value, 0), zone, &mut out).unwrap();
+        assert_eq!(filled, Filled::Value);
+        out
+    };
+    let texts = [
+        (
+            Kind::One(Scalar::Interval),
+            &span,
+            "1 year 2 mons 1 day",
+            "P1Y2M1D",
+        ),
+        (
+            Kind::Many(Scalar::Interval),
+            &many,
+            "{\"1 year 2 mons 1 day\",NULL}",
+            "{P1Y2M1D,NULL}",
+        ),
+    ];
+    for (kind, value, usual, styled) in texts {
+        assert_eq!(written(kind, Format::Text, value, None), usual.as_bytes());
+        let spelt = written(kind, Format::Text, value, Some(&session));
+        assert_eq!(spelt, styled.as_bytes());
+        // There is one way in binary.
+        let [plain, same] =
+            [None, Some(&session)].map(|zone| written(kind, Format::Binary, value, zone));
+        assert_eq!(plain, same);
+    }
+    let standard = SessionZone::default().writing(IntervalStyle::Standard);
+    let hour = 3_600_000_000_000;
+    for (zone, nanos) in [(None, -23 * hour), (Some(&standard), -25 * hour)] {
+        let read = read(
+            (Kind::One(Scalar::Interval), None),
+            Format::Text,
+            b"-1 1:00",
+            zone,
+        );
+        assert_eq!(read.unwrap(), Value::Duration(0, nanos));
+    }
 }

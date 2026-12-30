@@ -91,7 +91,7 @@ impl Explaining {
 pub(super) const fn is_planned(verb: Verb) -> bool {
     matches!(
         verb,
-        Verb::Select | Verb::Insert | Verb::Update | Verb::Delete
+        Verb::Select | Verb::Insert | Verb::Update | Verb::Delete | Verb::Merge
     )
 }
 

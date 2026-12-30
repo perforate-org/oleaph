@@ -3,11 +3,13 @@
 use leaph_sql::schema::{AlterType, CreateType, Dropped, LabelPlace, TypeChange};
 
 use super::conditions::again;
-use super::{TableChange, Unmade, column, dependents, existing, missing, name, refused};
+use super::renames::moved;
+use super::{TableChange, Unmade, beside, column, dependents, existing, missing, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::alteration::Alteration;
-use crate::catalog::table::renaming;
+use crate::catalog::table::alteration::renaming;
+use crate::catalog::table::comment::Subject;
 use crate::catalog::table::{Column, Rows, Undeclared};
 use crate::parsed::indexing::Otherwise;
 use crate::parsed::views::quotes;
@@ -31,6 +33,9 @@ enum Change {
     Reword([String; 2]),
     /// It is called this.
     Rename(Name),
+    /// It is as it was: its labels are texts already where one is asked for, and
+    /// read from them.
+    Cast,
 }
 
 /// Where a label is among the others.
@@ -47,7 +52,7 @@ impl Relabelling {
     pub const fn otherwise(&self) -> Otherwise {
         match self.change {
             Change::Add(_, _, otherwise) => otherwise,
-            Change::Reword(_) | Change::Rename(_) => Otherwise::Fails,
+            Change::Reword(_) | Change::Rename(_) | Change::Cast => Otherwise::Fails,
         }
     }
 
@@ -66,6 +71,7 @@ impl Relabelling {
                 self.with(held, now, &Place::After(before.clone()))
             }
             Change::Rename(now) => renaming::retitled(held, &self.name, now),
+            Change::Cast => self.labels(held).map(|_| held.clone()),
         }
     }
 
@@ -161,7 +167,8 @@ pub(super) fn made(create: &CreateType) -> Result<TableChange, Unmade> {
 }
 
 /// What `alter` makes.
-pub(super) fn altered(alter: &AlterType) -> Result<TableChange, Unmade> {
+pub(super) fn altered(alter: &AlterType, catalog: &Catalog) -> Result<TableChange, Unmade> {
+    let name = name(alter.name())?;
     let change = match alter.change() {
         TypeChange::Add {
             label,
@@ -177,10 +184,15 @@ pub(super) fn altered(alter: &AlterType) -> Result<TableChange, Unmade> {
             Change::Add(label.clone(), place, existing(*there))
         }
         TypeChange::RenameLabel { label, to } => Change::Reword([label.clone(), to.clone()]),
-        TypeChange::Rename(now) => Change::Rename(name(now)?),
+        TypeChange::Rename(now) => Change::Rename(beside(&name, now, catalog)?),
+        TypeChange::Cast => Change::Cast,
+        TypeChange::Move(to) => {
+            let there = catalog.enumerated(&name).map(|(name, _)| name.clone());
+            let there = there.ok_or(Undeclared::NoType(name))?;
+            return Ok(TableChange::Rename(moved(Subject::Type(there), to)?));
+        }
         _ => return Err(refused("this change of a type").into()),
     };
-    let name = name(alter.name())?;
     Ok(TableChange::Relabel(Relabelling { name, change }))
 }
 
