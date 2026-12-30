@@ -12,18 +12,25 @@ use crate::view::Height;
 pub struct Posted {
     height: Height,
     place: u32,
+    /// The part of the shard whose app it is, if it is not the shard's own.
+    area: Option<Prefix>,
     app: AppName,
     published: Published,
 }
 
 impl Posted {
-    /// The message `published` that `app` published, the `place`-th that
-    /// was at `height`.
+    /// The message `published` that `app` published, one of `area` if that is
+    /// a part of the shard, the `place`-th that was at `height`.
     #[must_use]
-    pub const fn new(height: Height, place: u32, app: AppName, published: Published) -> Self {
+    pub fn new(
+        (height, place): (Height, u32),
+        (area, app): (Option<Prefix>, AppName),
+        published: Published,
+    ) -> Self {
         Self {
             height,
             place,
+            area,
             app,
             published,
         }
@@ -35,6 +42,13 @@ impl Posted {
     #[must_use]
     pub const fn order(&self) -> (Height, u32) {
         (self.height, self.place)
+    }
+
+    /// The part of the shard whose app published it, if it is not the
+    /// shard's own.
+    #[must_use]
+    pub const fn area(&self) -> Option<&Prefix> {
+        self.area.as_ref()
     }
 
     /// The app that published it.
@@ -61,12 +75,21 @@ impl Posts {
         Self(Vec::new())
     }
 
-    /// Adds the message `published` that `app` published at `height`,
-    /// the one applied now.
-    pub(super) fn add(&mut self, height: Height, app: &AppName, published: &Published) {
+    /// Adds the message `published` that `app`, one of `area` if that is a
+    /// part of the shard, published at `height`, the one applied now.
+    pub(super) fn add(
+        &mut self,
+        height: Height,
+        (area, app): (Option<&Prefix>, &AppName),
+        published: &Published,
+    ) {
         // No height's fuel publishes that many.
         let place = u32::try_from(self.0.len()).unwrap_or(u32::MAX);
-        let posted = Posted::new(height, place, app.clone(), published.clone());
+        let posted = Posted::new(
+            (height, place),
+            (area.cloned(), app.clone()),
+            published.clone(),
+        );
         self.0.push(posted);
     }
 

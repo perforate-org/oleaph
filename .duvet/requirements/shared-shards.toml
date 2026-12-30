@@ -87,6 +87,14 @@ quote = "A message waits like a timer, for an hour at most, and costs what the t
 
 [[spec]]
 target = "docs/shared-shards.md#run-apps"
+quote = "What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes on to after the space moved."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A message costs 3 units, and 10 more for each KiB of it."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
 quote = "One that comes due while the space has no units left, holds as much as it may, or has not been paid for waits until it may run."
 
 [[spec]]

@@ -17,13 +17,14 @@ use crate::command::kept::area::timers::Timer;
 use crate::command::kept::rewriting::Snag;
 use crate::command::outcall::caller::Caller;
 use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::script::asked::{Published, Said};
 use crate::command::script::{Script, When};
 use crate::command::two_phase::{Decide, Decision};
 use crate::command::txn::WriteBatch;
 use crate::group;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{Prefix, SpaceId};
-use crate::state::KvState;
+use crate::state::{KvState, Noted};
 use crate::version::Version;
 
 /// Two areas side by side.
@@ -147,7 +148,7 @@ fn an_app_of_an_area_reaches_no_key_outside_its_own() {
 fn an_app_of_an_area_asks_for_nothing_the_shard_would_keep() {
     let [area, _] = areas();
     {
-        let asking = "say hello";
+        let asking = "fetch b";
         let mut state = having(asking);
         assert_eq!(
             ask(&mut state, 2, of(&area)),
@@ -155,6 +156,26 @@ fn an_app_of_an_area_asks_for_nothing_the_shard_would_keep() {
             "{asking}"
         );
     }
+}
+
+#[test]
+fn an_app_of_an_area_publishes_as_its_call_applies() {
+    let [area, _] = areas();
+    let mut state = having("say hello\nsay bye");
+    let mut told = Vec::new();
+    let asked = Command::Call(of(&area));
+    let outcome = state.apply_noting(Version::new(2), Deadline::ZERO, asked, |noted| {
+        if let Noted::Published(app, message) = noted {
+            told.push((app.clone(), message.clone()));
+        }
+    });
+    assert_eq!(outcome.unwrap(), called(2, ""));
+    let said = |text: &str| Published::new("room", Said::Text(text.into()));
+    assert_eq!(told, [(shop(), said("hello")), (shop(), said("bye"))]);
+    let sizes = told.iter().map(|(_, message)| message.size());
+    assert_eq!(sizes.collect::<Vec<_>>(), [9, 7], "with the channel's name");
+    let bytes = Published::new("a", Said::Bytes(vec![0; 5].into()));
+    assert_eq!(bytes.size(), 6);
 }
 
 #[test]

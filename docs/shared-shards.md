@@ -79,7 +79,10 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   paid for waits until it may run.
 - An app may send messages to the other apps of its space, and is told what they replied. A message
   waits like a timer, for an hour at most, and costs what the two calls do that it makes.
-- Calling out over HTTP and publishing do not work yet.
+- What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes
+  on to after the space moved. What is published within seconds of the move may be missed. A message
+  costs 3 units, and 10 more for each KiB of it.
+- Calling out over HTTP does not work yet.
 - [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet.
 - [CI services](apps.md#let-a-ci-service-publish-an-app) cannot publish the apps yet.
 - The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`

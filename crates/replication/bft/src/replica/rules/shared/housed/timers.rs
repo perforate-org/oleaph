@@ -149,6 +149,24 @@ fn a_message_costs_what_the_two_calls_it_makes_do() {
     assert_eq!(more, less + 3);
 }
 
+/// The same ledger tells whose app published what, and one more message of a
+/// call costs its space alone.
+//= docs/shared-shards.md#run-apps
+//# A message costs 3 units, and 10 more for each KiB of it.
+#[test]
+fn what_an_app_of_a_space_publishes_is_told_as_the_space_s_and_costs_it() {
+    let burns = |messages: &str| {
+        let mut ledger = shops();
+        let before = tenancy_units(&ledger);
+        done(&mut ledger, vec![called(SHOP, "post", messages)]);
+        let posted = ledger.take_posted();
+        assert!(posted.iter().all(|one| one.area() == Some(&SHOP.prefix())));
+        (posted.len(), tenancy_units(&ledger) - before)
+    };
+    let ((none, idle), (two, busy)) = (burns("0"), burns("2"));
+    assert_eq!((none, two, busy), (0, 2, idle + 6));
+}
+
 #[test]
 fn timers_due_at_one_moment_all_fire() {
     let mut ledger = shops();

@@ -1226,7 +1226,7 @@ fn a_node_answers_the_queries_of_a_space_it_is_told_to() {
 
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the
 /// node said that it opened.
-fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
+pub(super) fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
     websocket_with(addr, target, "")
 }
 
@@ -1252,7 +1252,7 @@ fn websocket_with(addr: &str, target: &str, headers: &str) -> std::net::TcpStrea
 }
 
 /// The next message of text on `stream`, of less than 64 KiB.
-fn heard(stream: &mut std::net::TcpStream) -> String {
+pub(super) fn heard(stream: &mut std::net::TcpStream) -> String {
     let mut head = [0; 2];
     stream.read_exact(&mut head).unwrap();
     let [kind, length] = head;

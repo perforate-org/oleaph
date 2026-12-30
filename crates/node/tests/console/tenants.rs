@@ -1,10 +1,14 @@
 //! Spaces that share a shard, opened and erased from the console.
 
+use std::net::TcpStream;
 use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
+use std::time::Duration;
 
-use super::apps::{GUEST, WEB_GUEST, edition_of, http, http_signed, unchanged, waits_of};
+use super::apps::{
+    GUEST, WEB_GUEST, edition_of, heard, http, http_signed, unchanged, waits_of, websocket,
+};
 use super::archive::{rewind, shard_past, tells};
 use super::{
     Console, alone, apart, awaited, client, key_of, once, principal_of, redis, renewal, talk,
@@ -605,6 +609,113 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     says(&http(&addr, "POST", "/shop/web/count", ""), "3");
     says(&get("/shop/till/echo?arg=a"), "a");
     rings(&mut console, &addr, "z");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A free place of this host to listen at over TCP.
+fn free_door() -> String {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    free.local_addr().unwrap().to_string()
+}
+
+/// Has the site of the shop say `text` at `door` until `room` hears it, and
+/// checks that it hears nothing of the others.
+fn reaches(console: &mut Console, (door, text): (&str, &str), room: &mut TcpStream) {
+    let briefly = Duration::from_millis(500);
+    room.set_read_timeout(Some(briefly)).unwrap();
+    let is_there = console.rounds_within("errand", BRINGS, |_| {
+        let said = http(door, "POST", "/shop/site/say", text);
+        assert!(said.ends_with("\r\n\r\nsaid"), "{said}");
+        room.peek(&mut [0]).is_ok()
+    });
+    assert!(is_there, "{text}");
+    while room.peek(&mut [0]).is_ok() {
+        assert_eq!(heard(room), text, "of its own space alone");
+    }
+}
+
+//= docs/shared-shards.md#run-apps
+//# What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes
+//# on to after the space moved.
+#[test]
+fn what_an_app_of_a_space_that_shares_a_shard_publishes_reaches_its_space_alone() {
+    let [node, gate_dir, ann, bob] = [(); 4].map(|()| tempfile::tempdir().unwrap());
+    let doors = [(); 2].map(|()| free_door());
+    let [near, far] = doors.each_ref().map(String::as_str);
+    let lines = ("steward OWN", "100 1000");
+    let more = ["--http", near, "--found"];
+    let (mut console, charters, args) = hosting(node.path(), &[], lines, &more);
+    for shard in [91, 92] {
+        let shared = console.ask(&format!("tenant 90 share {shard}"), 1);
+        assert_eq!(shared, "ok", "{shard}");
+    }
+    for (who, name) in [(&ann, "shop"), (&bob, "game")] {
+        assert!(lodge(who.path(), &charters, &["open", name]).0, "{name}");
+        installs(who.path(), &charters, (name, "site", WEB_GUEST));
+    }
+
+    let listen = args.iter().skip_while(|arg| *arg != "--listen").nth(1);
+    let peer = format!("1={},{}", listen.unwrap(), key_of(node.path()));
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let gate_listen = socket.local_addr().unwrap().to_string();
+    drop(socket);
+    let known = ["--id", "2", "--listen", &gate_listen, "--peer", &peer];
+    let known = [&known[..], &["--charter", &charters[0], "--http", far]].concat();
+    let mut gate = Console::start(&known, gate_dir.path());
+    assert!(gate.read(1).starts_with("calling apps over HTTP"));
+    let added = format!("add 2 {gate_listen} {}", key_of(gate_dir.path()));
+    let mut told = String::new();
+    let is_added = console.rounds_until("send", |console| {
+        told = console.ask(&added, 1);
+        told.starts_with("ok")
+    });
+    assert!(is_added, "{told}");
+
+    // The gateway learns of the game first, and so knows neither space by the
+    // number that the other node does.
+    let mut strange = Vec::new();
+    for name in ["game", "shop"] {
+        let is_served = gate.rounds_until("send", |_| {
+            http(far, "GET", &format!("/{name}/site/"), "").starts_with("HTTP/1.1 200 ")
+        });
+        assert!(is_served, "{name}");
+    }
+    for door in [near, far] {
+        strange.push(websocket(door, "/game/site/room"));
+    }
+    let mut rooms = [near, far].map(|door| websocket(door, "/shop/site/room"));
+    for room in &mut rooms {
+        reaches(&mut console, (near, "here"), room);
+    }
+
+    let home = console.ask("tenants 90", 2);
+    let to = if home.contains("shop s91") { 92 } else { 91 };
+    let of_shop = home.lines().find(|line| line.contains(" shop ")).unwrap();
+    let number = of_shop.split_whitespace().next().unwrap();
+    let moves = format!("tenant 90 move {} {to}", number.trim_start_matches('t'));
+    assert_eq!(console.ask(&moves, 1), "ok");
+    let is_moved = console.rounds_within("errand", BRINGS, |console| {
+        let shown = console.ask("tenants 90", 2);
+        shown.contains(&format!("shop s{to} open"))
+    });
+    assert!(is_moved);
+    for room in &mut rooms {
+        // What it heard for the other's sake.
+        room.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        while room.peek(&mut [0]).is_ok() {
+            assert_eq!(heard(room), "here");
+        }
+    }
+    for room in &mut rooms {
+        reaches(&mut console, (far, "there"), room);
+    }
+    for room in &mut strange {
+        room.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        assert!(room.peek(&mut [0]).is_err(), "another space's");
+    }
+    assert!(gate.quit().is_empty(), "nothing more");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

@@ -840,6 +840,27 @@ fn learn(town: &Arc<Town>, tenant: Tenant) {
 
 const SHOP: Tenant = Tenant::new(1);
 
+/// Where in a shard a space is tells what its apps say from what another's do.
+#[test]
+fn a_client_tells_the_spaces_it_knows_of_the_shards_they_share() {
+    let town = Town::new();
+    shares(&town, WEST);
+    let ann = client(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    let occupants = |shard| {
+        let committees = ann.committees();
+        let (occupants, committee) = committees.get(&shard)?;
+        assert!(!committee.is_empty());
+        assert_eq!(occupants.of(None), None, "whose shard it is");
+        occupants.of(Some(&SHOP.prefix()))
+    };
+    assert_eq!([EAST, WEST].map(occupants), [Some(shop), None]);
+    let steward = steward(&town);
+    ready(steward.lodging().rehouse(&name("shop"), WEST)).unwrap();
+    ready(ann.learn_committees());
+    assert_eq!([EAST, WEST].map(occupants), [None, Some(shop)]);
+}
+
 #[test]
 fn a_client_follows_a_space_that_moves() {
     let town = Town::new();

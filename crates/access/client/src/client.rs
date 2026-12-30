@@ -83,7 +83,7 @@ mod signs;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
-pub use self::tenant::{Lodging, Unopened, Unresolved};
+pub use self::tenant::{Lodging, Occupants, Unopened, Unresolved};
 
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;
@@ -315,17 +315,23 @@ impl Known {
         Some(id)
     }
 
-    /// The Byzantine fault tolerant shards mapped: the space of each,
-    /// and its committee.
+    /// The Byzantine fault tolerant shards mapped, those that many spaces
+    /// share too: the spaces of each, and its committee.
     #[cfg(feature = "bft")]
-    fn committees(&self) -> BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)> {
-        let shards = self.maps.values().flat_map(ShardMap::iter);
-        shards
-            .filter_map(|shard| {
-                let committee = self.anchors.get(&shard.id())?.committee();
-                Some((shard.id(), (shard.space(), committee)))
-            })
-            .collect()
+    fn committees(&self) -> BTreeMap<ShardId, (Occupants, BTreeSet<NodeId>)> {
+        let mut committees = BTreeMap::new();
+        for shard in self.maps.values().flat_map(ShardMap::iter) {
+            let home = self.homes.of(shard.id());
+            let id = home.map_or_else(|| shard.id(), Home::shard);
+            let Some(anchor) = self.anchors.get(&id) else {
+                continue;
+            };
+            let (occupants, _) = committees
+                .entry(id)
+                .or_insert_with(|| (Occupants::default(), anchor.committee()));
+            *occupants = std::mem::take(occupants).and(home.map(Home::area), shard.space());
+        }
+        committees
     }
 
     /// The names of the spaces a charter or the global meta shard
@@ -927,11 +933,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
-    /// The Byzantine fault tolerant shards this client routes to: the
-    /// space of each, and the committee it believes keeps it.
+    /// The Byzantine fault tolerant shards this client routes to, those
+    /// that many spaces share too: the spaces of each that it routes to, and
+    /// the committee it believes keeps it.
     #[cfg(feature = "bft")]
     #[must_use]
-    pub fn committees(&self) -> BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)> {
+    pub fn committees(&self) -> BTreeMap<ShardId, (Occupants, BTreeSet<NodeId>)> {
         self.known.lock().committees()
     }
 

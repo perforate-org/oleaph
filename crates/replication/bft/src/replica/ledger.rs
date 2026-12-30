@@ -1841,7 +1841,9 @@ impl Ledger {
             self.state
                 .apply_tried((next, now), (command, tried), |change| match change {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
-                    Noted::Published(app, published) => apps.publish(*height, app, published),
+                    Noted::Published(app, published) => {
+                        apps.publish(*height, (area.as_ref(), app), published);
+                    }
                     Noted::Logged(app, entry) => apps.log((area.as_ref(), app), entry),
                     Noted::Took(..) => spaces.note(change),
                     Noted::Key(..)

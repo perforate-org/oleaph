@@ -21,7 +21,7 @@ use crate::command::call::{Call, Callee, Duty, Language};
 use crate::command::install::{Allowance, Sizes};
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::message::Message;
-use crate::command::outcall::{Outcall, Recipient, Response};
+use crate::command::outcall::{Method, Outcall, Recipient, Request, Response};
 use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::graphing::Graphless;
 use crate::command::script::library::{Library, Registered, Writes};
@@ -92,6 +92,10 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
             return true;
         }
         [b"after", prefix] => (Recipient::Later(Deadline::ZERO), prefix),
+        [b"fetch", prefix] => {
+            let request = Request::new(Method::Get, "https://web.test/", 1);
+            (Recipient::Web(request), prefix)
+        }
         [b"tell", prefix] => {
             let app = call.app_name().unwrap().clone();
             let message = Message::new(app, b"told", Vec::new(), Vec::new());

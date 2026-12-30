@@ -438,6 +438,7 @@ bea5ae4e9f5eec28 crates/node/tests/console/tenants.rs an_app_of_a_space_that_sha
 64947331c59fb89d crates/node/tests/console/tenants.rs spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs
 2d2aaec5e5b1c975 crates/node/tests/console/tenants.rs the_directory_s_charter_leads_to_shards_whose_committees_changed
 62e68429542a7cfc crates/node/tests/console/tenants.rs the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged
+4079509042417cfe crates/node/tests/console/tenants.rs what_an_app_of_a_space_that_shares_a_shard_publishes_reaches_its_space_alone
 317e72e1d942aa0e crates/node/tests/console/tenants.rs where_openers_are_named_only_they_open_spaces
 4faab1429170455b crates/node/tests/console/tenants.rs whoever_opens_a_space_reads_and_writes_it_alone
 2baf1408bff51afa crates/procedures/cohort/src/cohort.rs another_rollout_starts_with_other_people
@@ -541,6 +542,7 @@ c6708d7268fe1154 crates/replication/bft/src/replica/rules/shared/housed/timers.r
 86832e1e69ac5ea8 crates/replication/bft/src/replica/rules/shared/housed/timers.rs a_timer_of_a_space_fires_once_at_the_first_height_after_its_moment
 9fd91c537d27aba8 crates/replication/bft/src/replica/rules/shared/housed/timers.rs a_timer_waits_for_the_share_of_its_space
 0dd70b90d2953886 crates/replication/bft/src/replica/rules/shared/housed/timers.rs an_app_hears_what_another_of_its_space_replied
+ccce24345e86592e crates/replication/bft/src/replica/rules/shared/housed/timers.rs what_an_app_of_a_space_publishes_is_told_as_the_space_s_and_costs_it
 3a4f48eed785c826 crates/replication/bft/src/replica/rules/shared/meter.rs a_busy_space_leaves_another_its_share
 bdf23a1c6f794c82 crates/replication/bft/src/replica/rules/shared/meter.rs a_full_space_only_removes_until_it_made_room
 bac78cdeeae861dc crates/replication/bft/src/replica/rules/shared/meter.rs a_space_uses_what_the_page_says_unless_told_otherwise

@@ -29,6 +29,16 @@ const MOST_REQUEST: usize = 3 << 20;
 /// MiB of them.
 const REPLY_FUEL: u64 = 100_000;
 
+/// The fuel a message that an app of a space that shares the shard publishes
+/// counts for: every member tells it to every node. A height takes some three
+/// thousand of them, fewer than a node may have waiting for another, where one
+/// space's would push out those of others.
+const PUBLISHING_FUEL: u64 = 300_000;
+
+/// The fuel each whole KiB of one counts for besides: many times what a reply
+/// does, which every member tells only one.
+const PUBLISHED_FUEL: u64 = 1_000_000;
+
 /// The fuel that each KiB of a body put together for a space that shares the
 /// shard counts for: every member unpacks it, and compiles it beside the
 /// heights.
@@ -78,6 +88,12 @@ impl Burned {
     /// Counts a reply of `bytes` bytes.
     pub(super) fn reply(&mut self, area: Option<&Prefix>, bytes: usize) {
         self.burn(area, for_each_kib(bytes, REPLY_FUEL));
+    }
+
+    /// Counts a message of `bytes` bytes that an app of `area` published.
+    pub(super) fn publish(&mut self, area: &Prefix, bytes: usize) {
+        let fuel = for_each_kib(bytes, PUBLISHED_FUEL).saturating_add(PUBLISHING_FUEL);
+        self.burn(Some(area), fuel);
     }
 
     /// Counts a body of `bytes` bytes put together: beside the heights, so

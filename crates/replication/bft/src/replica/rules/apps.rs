@@ -225,10 +225,19 @@ impl Apps {
         self.letters.contents()
     }
 
-    /// Adds the message `published` that `app` published at `height`, the
-    /// one applied now.
-    pub(crate) fn publish(&mut self, height: Height, app: &AppName, published: &Published) {
-        self.posts.add(height, app, published);
+    /// Adds the message `published` that `app`, one of `area` if that is a
+    /// space's, published at `height`, the one applied now, and counts it as
+    /// fuel that the space burned.
+    pub(crate) fn publish(
+        &mut self,
+        height: Height,
+        (area, app): (Option<&Prefix>, &AppName),
+        published: &Published,
+    ) {
+        if let Some(area) = area {
+            self.burned.publish(area, published.size());
+        }
+        self.posts.add(height, (area, app), published);
     }
 
     /// What they published at the height applied last, unless it was
