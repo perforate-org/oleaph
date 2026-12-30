@@ -515,4 +515,20 @@ mod tests {
         ];
         assert_eq!(types, [Some(ValueType::Date), Some(ValueType::Date)]);
     }
+
+    #[test]
+    fn a_query_that_says_a_schema_or_has_a_path_is_opened() {
+        let shop = Name::new("shop").unwrap();
+        let housed = Catalog::default().house(&shop).unwrap();
+        let (catalog, _) = done(&housed, "CREATE TABLE shop.t (id INT)");
+        let is_opened = |text: Text| {
+            let parsed = read(&text).unwrap();
+            opened(&text, &parsed, &catalog).unwrap().is_some()
+        };
+        assert!(!is_opened(Text::sql("SELECT * FROM t")));
+        assert!(is_opened(Text::sql("SELECT * FROM shop.t")));
+        assert!(is_opened(
+            Text::sql("SELECT * FROM t").within(Path::of("shop"))
+        ));
+    }
 }
