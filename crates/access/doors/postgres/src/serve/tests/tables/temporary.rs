@@ -578,3 +578,65 @@ fn rows_are_copied_to_and_from_a_table_of_the_connection() {
         follow(&mut client, &script).await;
     });
 }
+
+#[test]
+fn a_table_of_the_connection_meets_others_within_a_transaction() {
+    over(168, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            (
+                "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+                "CREATE TYPE, idle",
+            ),
+            ("CREATE TABLE a (id INT, v TEXT)", "CREATE TABLE, idle"),
+            ("CREATE UNIQUE INDEX apart ON a (v)", "CREATE INDEX, idle"),
+            (
+                "CREATE TEMP TABLE t (LIKE a INCLUDING ALL)",
+                "CREATE TABLE, idle",
+            ),
+            ("INSERT INTO t VALUES (1, 'x')", "INSERT 0 1, idle"),
+            ("INSERT INTO t VALUES (2, 'x')", "error 23505, idle"),
+            (
+                "CREATE TEMP TABLE m AS SELECT 1 AS id, 'ok'::mood AS m",
+                "SELECT 1, idle",
+            ),
+            (
+                "DELETE FROM m WHERE m = 'ok'::mood RETURNING id",
+                "gives [id:23], (1), DELETE 1, idle",
+            ),
+            // What the transaction wrote is read, and one savepoint may stand where another does.
+            ("BEGIN", "BEGIN, within"),
+            ("INSERT INTO a VALUES (7, 'new')", "INSERT 0 1, within"),
+            ("INSERT INTO t SELECT * FROM a", "INSERT 0 1, within"),
+            ("SAVEPOINT one", "SAVEPOINT, within"),
+            ("SAVEPOINT two", "SAVEPOINT, within"),
+            ("RELEASE two", "RELEASE, within"),
+            ("INSERT INTO t VALUES (8, 'later')", "INSERT 0 1, within"),
+            ("ROLLBACK TO one", "ROLLBACK, within"),
+            (
+                "SELECT id FROM t ORDER BY id",
+                "gives [id:23], (1), (7), SELECT 2, within",
+            ),
+            ("COMMIT", "COMMIT, idle"),
+            // The tables of the system are those of the space.
+            (
+                "INSERT INTO t VALUES (9, 'a'), (10, 'm')",
+                "INSERT 0 2, idle",
+            ),
+            (
+                "SELECT t.v FROM t JOIN pg_class c ON c.relname = t.v",
+                "gives [v:25], (a), SELECT 1, idle",
+            ),
+            (
+                "UPDATE t SET id = 0 FROM pg_class c WHERE c.relname = t.v RETURNING v",
+                "gives [v:25], (a), UPDATE 1, idle",
+            ),
+            ("BEGIN READ ONLY", "BEGIN, within"),
+        ];
+        follow(&mut client, &script).await;
+        let own = Asks::default().copy("COPY t (id) FROM STDIN", "11\n");
+        assert_eq!(client.told(own).await, "in 0 [0], COPY 1, within");
+        let shared = Asks::default().copy("COPY a (id) FROM STDIN", "11\n");
+        assert_eq!(client.told(shared).await, "error 25006, failed");
+    });
+}
