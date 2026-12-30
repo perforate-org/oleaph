@@ -8,7 +8,7 @@
 pub use self::account::{Account, Credits, Deposit, Prices, Till};
 pub use self::arrears::Overdue;
 pub use self::errand::Errand;
-pub(crate) use self::meter::Grown;
+pub(crate) use self::meter::{Grown, Remade};
 pub use self::meter::{Meter, Quota};
 pub use self::moves::Move;
 pub use self::residence::{Awaited, Residence};
@@ -22,6 +22,8 @@ pub use self::usage::{Stored, Usage};
 mod account;
 mod arrears;
 mod errand;
+#[cfg(test)]
+mod housed;
 mod meter;
 mod moves;
 mod residence;
@@ -39,10 +41,12 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Command, Deadline, FieldedState, Span, WriteBatch};
+use oleaph_storage::{Command, Deadline, FieldedState, Install, Span, WriteBatch};
 
-use super::{Disallowed, Proofs, Reaps, Rules, Sight};
-use crate::rejection::Undone;
+#[cfg(doc)]
+use super::makeup::Makeup;
+use super::{Disallowed, Proofs, Reaps, Rules, Sight, calls};
+use crate::rejection::{Faulty as _, Undone};
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
 /// The second of a shard's clock that `now` is in.
@@ -224,6 +228,8 @@ impl Tenancy {
 /// A command is a [`Command`] as it encodes, and reads and writes the keys
 /// of one [`Tenant`] alone, under the keys the shard holds them by: so its
 /// signature covers which tenant it is for, and it does nothing to another.
+/// Or it installs an app of one, which its writers do, or calls one, which
+/// anyone may: the app says what it lets whom do.
 ///
 /// What the spaces use counts against a [`Quota`], so that a busy one
 /// leaves the others their shares, and one that holds much leaves them
@@ -239,7 +245,9 @@ impl Tenancy {
 /// a space on its way to the shard, with a proof of the next
 /// [chunk](Awaited::chunk) of it, brings that: anyone's to send, too. So is
 /// the number of one that [leaves](Leaving) the shard, with a proof that the
-/// other shard has nearly all of it: the shard lets it go then.
+/// other shard has nearly all of it: the shard lets it go then. The parts of
+/// the bodies of its apps go before what names them ([`Makeup`]): anyone brings
+/// each with a proof that the giver's apps are made of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shared {
     directory: ShardId,
@@ -375,10 +383,22 @@ impl Rules for Shared {
         let tenant = Tenant::of(&command)
             .ok_or_else(|| Disallowed::new("it is not of the keys of one space"))?;
         let tenancy = here(kv, tenant)?;
+        lasting(&tenancy, tenant)?;
+        if matches!(command, Command::Call(_)) {
+            // An app asks who calls it, if it is to matter.
+            return Ok(command);
+        }
         if !tenancy.admits(sender) {
             return Err(Disallowed::new(format_args!("{sender} may not write to {tenant}")).into());
         }
-        lasting(&tenancy, tenant)?;
+        if let Command::Install(Install::Within { area, install }) = command {
+            let install = Box::new(calls::install_within(*install)?);
+            return Ok(Command::Install(Install::Within { area, install }));
+        }
+        if !kv.lets(&tenant.prefix(), &command).faulty()? {
+            let why = format_args!("only the calls of an app write its keys in {tenant}");
+            return Err(Disallowed::new(why).into());
+        }
         Ok(command)
     }
 
@@ -389,9 +409,16 @@ impl Rules for Shared {
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
         if !command.is_empty() {
-            let tenant = Tenant::landed(command)
-                .ok_or_else(|| Disallowed::new("an errand comes with no command of its own"))?;
-            return residence::go_on(kv, proofs, tenant);
+            if let Some(tenant) = Tenant::landed(command) {
+                return residence::go_on(kv, proofs, tenant);
+            }
+            if let Ok(Command::Install(Install::Within { area, install })) =
+                Command::decode(command)
+                && let Install::Part(packed) = *install
+            {
+                return residence::part(kv, proofs, (area, packed));
+            }
+            return Err(Disallowed::new("an errand comes with no command of its own").into());
         }
         let place = Errand::ran(kv)?;
         let shown = proofs.value(self.directory, &Errand::key(proofs.here(), place));
@@ -439,8 +466,8 @@ impl Rules for Shared {
         Some(self.till.map_or(self.quota, priced))
     }
 
-    /// Who may write to a space, as its record says, which no write of a
-    /// [`Tenant`]'s reaches. A [`Deposit`] and a [`Overdue`] are read by what was
+    /// Who may write to a space, as its record says, and which apps are
+    /// installed there: no write of a [`Tenant`]'s reaches either. A [`Deposit`] and a [`Overdue`] are read by what was
     /// paid before them.
     fn sight(&self, command: &[u8]) -> Sight {
         if Deposit::from_bytes(command).is_some() || Overdue::from_bytes(command).is_some() {
@@ -879,7 +906,11 @@ mod tests {
     #[test]
     fn a_space_opened_anew_owes_nothing_for_the_one_before() {
         let key = caller();
-        let open = Errand::Open(SHOP, Tenancy::new([Principal::of(&key.verifying_key())]));
+        let open = Errand::Open(
+            SHOP,
+            Tenancy::new([Principal::of(&key.verifying_key())]),
+            "shop".into(),
+        );
         let errands = [open.clone(), Errand::Erase(SHOP), open].map(|errand| bytes(&errand));
         let directory = directory(&errands);
         let mut nonces = 0..;
@@ -956,7 +987,11 @@ mod tests {
     #[test]
     fn a_shard_runs_the_errands_the_directory_is_proved_to_ask() {
         let key = caller();
-        let open = Errand::Open(SHOP, Tenancy::new([Principal::of(&key.verifying_key())]));
+        let open = Errand::Open(
+            SHOP,
+            Tenancy::new([Principal::of(&key.verifying_key())]),
+            "shop".into(),
+        );
         let directory = directory(&[open, Errand::Erase(SHOP)].map(|errand| bytes(&errand)));
         let mut here = empty();
         let mut nonces = 0..;
