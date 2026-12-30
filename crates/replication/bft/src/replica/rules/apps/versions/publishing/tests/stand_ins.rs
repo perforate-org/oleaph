@@ -236,6 +236,22 @@ fn it_is_set_up_with_the_config_of_the_app_itself() {
 }
 
 #[test]
+fn an_app_in_its_own_right_that_a_job_installs_keeps_its_config() {
+    let mut desk = Desk::trusting(Trust::keys_only().with(Callers::AnyAlgorithm));
+    let _gone = desk.asks(Install::Removal(shop()));
+    desk.enrols(CI, &jobs(Grant::Live(main())));
+    for member in 1..=3 {
+        assert_eq!(desk.sees(member, "k", modulus()), Settled::Seen);
+    }
+    tells(&mut desk, "shop", "yen");
+    let pass = desk.sends("a", (Right::Live, 0), b"two");
+    let _placed = desk.brings(&Delivery::Version(pass));
+    assert_eq!(desk.live(), Digest::component(b"two"));
+    let mut told = desk.ledger.kv().configs();
+    assert_eq!(told.next().map(|(_, told)| told.bytes()), Some(&b"yen"[..]));
+}
+
+#[test]
 fn one_whose_setup_fails_is_as_if_it_never_came() {
     let mut desk = Desk::showing();
     tells(&mut desk, "shop", "fails");
