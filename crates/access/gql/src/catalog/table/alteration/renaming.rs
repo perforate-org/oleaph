@@ -311,7 +311,7 @@ fn told(held: &Catalog, teller: Teller) -> Name {
 /// # Errors
 ///
 /// [`Undeclared::Confined`] when a domain comes to nothing.
-pub(crate) fn reconfined(
+fn reconfined(
     next: &Catalog,
     [name, now]: [&Name; 2],
     confine: impl Confine,
@@ -331,21 +331,25 @@ pub(crate) fn reconfined(
 }
 
 /// The next catalog after `held`, in which the domain called `name` is `domain`, and what
-/// `restate` makes in it of each clause that goes by that. Its columns go by what it was
-/// until they are [`reconfined`].
+/// `restate` makes in it of each clause that goes by that: where its columns go by what it
+/// was, and where they go by what it is, as `confine` says.
 ///
 /// # Errors
 ///
-/// [`Undeclared::NoType`], and [`Undeclared::Referred`] when a clause comes to nothing.
+/// [`Undeclared::NoType`], [`Undeclared::Referred`] when a clause comes to nothing, and
+/// [`Undeclared::Confined`] when a domain does.
 pub(crate) fn turned(
     held: &Catalog,
     (name, domain): (&Name, &Domain),
     restate: impl Restate,
-) -> Result<Catalog, Undeclared> {
+    confine: impl Confine,
+) -> Result<[Catalog; 2], Undeclared> {
     let version = held.version().saturating_add(1);
     let next = held.retyped(|tables| tables.turned(name, domain, version))?;
     let is_it = |_, clause: &_| is_typed_by(&next, clause, name);
-    restated(&next, is_it, restate)
+    let next = restated(&next, is_it, restate)?;
+    let after = reconfined(&next, [name, name], confine)?;
+    Ok([next, after])
 }
 
 /// Nothing, unless a clause of `held` names the type called `name`.

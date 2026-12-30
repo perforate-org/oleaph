@@ -97,10 +97,17 @@ impl<'c> Keys<'c> {
         });
         let by = By::new(sorted.collect::<Result<Vec<_>, _>>()?);
         let by = by.map_err(|error| refused(&error.to_string()))?;
+        // What is beside the key saves a look at the row where keys are kept without
+        // it. Here they are looked up as others are, so that it only has to be there.
+        for named in constraint.included() {
+            let beside = column(self.columns, &name(named)?, self.catalog);
+            let _: &Column = beside.ok_or_else(|| refused("a key beside no column"))?;
+        }
+        let of_all = || [columns, constraint.included()].concat().join("_");
         let called = match (constraint.name(), rank) {
             (Some(called), _) => beside(&self.table, called, self.catalog)?,
             (None, Rank::Primary) => self.free("", "pkey", &by)?,
-            (None, Rank::Unique | Rank::Alone) => self.free(&columns.join("_"), "key", &by)?,
+            (None, Rank::Unique | Rank::Alone) => self.free(&of_all(), "key", &by)?,
         };
         Ok(Key::new(called, by, rank))
     }

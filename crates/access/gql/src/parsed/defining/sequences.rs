@@ -1,15 +1,17 @@
 //! Sequences as statements declare them, change them and drop them.
 
+use leaph_sql::SqlError;
 use leaph_sql::schema::{
-    AlterSequence, ColumnChange, CreateSequence, Dropped, Owner as Written, SequenceChange,
+    AlterSequence, ColumnChange, CreateSequence, Dropped, Owner as Written, Recount, SequenceChange,
 };
 
-use super::{TableChange, Unmade, column, dependents, existing, missing, name, refused};
+use super::{TableChange, Unfit, Unmade, column, dependents, existing, missing, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::source::Source;
+use crate::catalog::table::alteration::recounting::Recounting;
 use crate::catalog::table::rows::Owner;
-use crate::catalog::table::sequence::Separate;
+use crate::catalog::table::sequence::{Separate, Sequence};
 use crate::catalog::table::{Column, Rows, Undeclared};
 
 /// What `create` makes.
@@ -45,6 +47,7 @@ pub(super) fn altered(
             let first = first.unwrap_or_else(|| sequence.steps().start());
             Ok(TableChange::Restart(sequence, first))
         }
+        Some(SequenceChange::Count(count)) => recounted((name, sequence), count, catalog),
         Some(SequenceChange::Owner(_)) if !sequence.is_kept() => {
             Err(refused("another owner of the sequence that a column has of its own").into())
         }
@@ -75,23 +78,52 @@ pub(super) fn dropped(
     ))
 }
 
-/// What the sequence of `column` of the table of `rows` goes on with as
-/// `change` says, if that is all it does.
+/// What becomes of the sequence of `column` of the table of `rows`, if what `change` says is
+/// of that alone.
 pub(super) fn restarted(
     (rows, column): (Rows, &Column),
     change: &ColumnChange,
+    catalog: &Catalog,
 ) -> Option<Result<TableChange, Unmade>> {
-    let ColumnChange::Restart(first) = change else {
+    let own = || {
+        let own = column.sequence_name().zip(column.sequence(rows));
+        let own = own.filter(|_| column::is_identity(column));
+        own.ok_or_else(|| Unmade::from(refused(column::NO_IDENTITY)))
+    };
+    if let ColumnChange::Restart(first) = change {
+        return Some(own().map(|(_, sequence)| {
+            let first = first.unwrap_or_else(|| sequence.steps().start());
+            TableChange::Restart(sequence, first)
+        }));
+    }
+    let ColumnChange::Count(count) = change else {
         return None;
     };
-    let sequence = column
-        .sequence(rows)
-        .filter(|_| column::is_identity(column));
-    let sequence = sequence.ok_or_else(|| refused(column::NO_IDENTITY).into());
-    Some(sequence.map(|sequence| {
-        let first = first.unwrap_or_else(|| sequence.steps().start());
-        TableChange::Restart(sequence, first)
-    }))
+    Some(own().and_then(|(name, sequence)| recounted((name.clone(), sequence), count, catalog)))
+}
+
+/// How the sequence called `name` counts from now on as `count` says.
+fn recounted(
+    (name, sequence): (Name, Sequence),
+    count: &Recount,
+    catalog: &Catalog,
+) -> Result<TableChange, Unmade> {
+    let mut separate = catalog.separate();
+    let separate = separate.find(|(_, separate)| separate.sequence() == sequence);
+    let of = sequence.column();
+    let own = of.and_then(|(rows, property)| catalog.table(rows)?.column(property));
+    let kind = separate.map(|(_, separate)| separate.kind());
+    let kind = kind.or_else(|| own.map(Column::kind));
+    let kind = kind.ok_or_else(|| Undeclared::NoSequence(name.clone()))?;
+    let steps = count.steps(sequence.steps(), kind);
+    let steps = steps.map_err(|why| Unfit::from(SqlError::Sequence(why)))?;
+    let now = count.value_type().map(|now| {
+        let now = Source::new(now);
+        now.ok_or_else(|| refused("a sequence of this type"))
+    });
+    let now = now.transpose()?;
+    let recounting = Recounting::new((name, now), steps, count.restart(steps));
+    Ok(TableChange::Recount(Box::new(recounting)))
 }
 
 /// The column that `owner` names.

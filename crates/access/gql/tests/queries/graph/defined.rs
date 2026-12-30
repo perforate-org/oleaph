@@ -7,9 +7,9 @@ use std::time::Duration;
 use oleaph_gql::{
     Alteration, Binds, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
     Finds, IndexChange, IndexExtent, IndexId, IndexPart, Key, Labeled, Mark, More, Name, Occasion,
-    Otherwise, Parsed, Part, Phase, Reference, Relabelling, Renaming, Rows, Table, TableChange,
-    Text, Undeclared, Unfit, Unindexed, Value, Wanted, adapt, adopted, ends_from, fill, fill_edges,
-    numbered_edges, unenumerated,
+    Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling, Renaming, Rows, Table,
+    TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted, adapt, adopted, ends_from,
+    fill, fill_edges, numbered_edges, unenumerated,
 };
 
 use super::edited::{changed, edit, learn, now};
@@ -117,6 +117,11 @@ fn one(held: &mut Held, change: &TableChange, together: &[TableChange]) -> Resul
     }
 }
 
+/// Has the sequence that `recounting` is of count as that says.
+fn recount(held: &mut Held, recounting: &Recounting) -> Result<(), Failed> {
+    turn(held, |catalog| Ok(recounting.done(catalog)?.0))
+}
+
 /// Makes `change`, unless something else is in its way.
 fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
     let before = held.clone();
@@ -170,6 +175,7 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         TableChange::Empty(..) | TableChange::Blank(_) => {
             (Err(Failed::Undefined), Otherwise::Fails)
         }
+        TableChange::Recount(recounting) => (recount(held, recounting), Otherwise::Fails),
         // It keeps no numbers.
         TableChange::Restart(..) => (Ok(()), Otherwise::Fails),
         TableChange::Uncount(name, _, otherwise) => {

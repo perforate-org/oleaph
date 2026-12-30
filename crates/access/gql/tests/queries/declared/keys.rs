@@ -511,3 +511,25 @@ fn an_index_comes_to_be_of_a_key() {
     asked.changes("INSERT INTO page (a) VALUES (4)");
     asked.change_fails("INSERT INTO page VALUES (5, 5, 'x')", "only one may");
 }
+
+#[test]
+fn a_key_is_named_after_what_its_index_keeps_beside_it() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE t (a INTEGER, b TEXT, c TEXT, UNIQUE (a) INCLUDE (b, c), PRIMARY KEY (b) INCLUDE (a))");
+    asked.does("ALTER TABLE t ADD CONSTRAINT own UNIQUE (c) INCLUDE (a)");
+    let catalog = asked.held().catalog();
+    let (_, table) = catalog.standing().next().unwrap();
+    let names: Vec<_> = table.keys().iter().map(|key| key.name().as_str()).collect();
+    assert_eq!(names, ["t_pkey", "t_a_b_c_key", "own"]);
+    let widths = table.keys().iter().map(|key| key.by().sorted().len());
+    assert!(
+        widths.into_iter().all(|width| width == 1),
+        "only the key has to differ"
+    );
+    for (key, why) in [
+        ("(a) INCLUDE (z)", "beside no column"),
+        ("(z)", "of no column"),
+    ] {
+        asked.sql_fails(&format!("ALTER TABLE t ADD UNIQUE {key}"), why);
+    }
+}

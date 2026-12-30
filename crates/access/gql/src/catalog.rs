@@ -1291,7 +1291,7 @@ impl Catalog {
     pub fn alter(&self, rows: Rows, alteration: &Alteration) -> Result<Self, Undeclared> {
         let name = self.property_called(alteration.after().property());
         self.is_uncalled(rows, [alteration.after()])?;
-        if alteration.before().kind() != alteration.after().kind() {
+        if alteration.is_worked() || alteration.before().kind() != alteration.after().kind() {
             self.is_unread(&self.called(rows), Some(&name))?;
         }
         let tables = self.after(rows, Step::Alter(alteration, &name))?;

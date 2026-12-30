@@ -119,7 +119,7 @@ impl Sequence {
     }
 
     /// The column that it is the own one of.
-    pub(super) const fn column(&self) -> Option<Owner> {
+    pub(crate) const fn column(&self) -> Option<Owner> {
         match self.of {
             Of::Itself(_) => None,
             Of::Column(rows, property, _) => Some((rows, property)),
@@ -201,6 +201,25 @@ impl Sequence {
         let is_ahead = ahead.signum() == by.signum() || ahead == 0;
         let given = whole.saturating_add(if is_between { 2 } else { 1 });
         is_ahead.then(|| narrowed(given.saturating_mul(by)))
+    }
+
+    /// What is to be kept of it where this was `kept`, for the numbers after the last that was
+    /// given to go on by the steps of `now` instead. The number that `kept` has last, when `now`
+    /// never has that.
+    pub(crate) fn onto(&self, now: &Self, kept: i64) -> Result<i64, i64> {
+        let next = i128::from(kept).saturating_add(self.steps.start().into());
+        let last = next.saturating_sub(self.steps.by().into());
+        let (last, next) = if kept == 0 || !self.admits(narrowed(last)) {
+            // None was given yet, or it began anew.
+            (next, next)
+        } else {
+            (last, last.saturating_add(now.steps.by().into()))
+        };
+        let last = narrowed(last);
+        if !now.admits(last) {
+            return Err(last);
+        }
+        Ok(narrowed(next.saturating_sub(now.steps.start().into())))
     }
 
     /// The one of `numbers` that it comes to last.
@@ -302,6 +321,12 @@ impl Separate {
             sequence: Sequence { of, steps },
             owner,
         }
+    }
+
+    /// It, where it counts by `steps`, numbers of the type `kind` if that is given.
+    pub(super) fn stepping(&self, kind: Option<&Source<ValueType>>, steps: Steps) -> Self {
+        let kind = kind.unwrap_or(&self.kind);
+        Self::new(kind.clone(), steps, self.owner)
     }
 
     /// The type of its numbers.
@@ -525,6 +550,28 @@ mod tests {
         ] {
             let past = counting(start, by).past(number);
             assert_eq!(past, wanted, "{start} by {by} past {number}");
+        }
+    }
+
+    #[test]
+    fn a_sequence_of_other_steps_goes_on_from_the_last_number() {
+        let given = |of: Sequence, number| of.kept(number, Resume::With) + of.steps().by();
+        for (before, now, last, wanted) in [
+            ((1, 1), (1, 5), Some(3), Ok(8)),
+            ((1, 1), (50, 5), Some(3), Ok(8)),
+            ((7, -2), (7, 3), Some(1), Ok(4)),
+            ((1, 1), (1, 5), None, Ok(1)),
+            ((4, 1), (50, 5), None, Ok(4)),
+            ((1, 50), (1, 5), Some(101), Err(101)),
+            ((1, 1), (1, 1), Some(100), Ok(101)),
+            // As if it had given the one before the least.
+            ((1, 7), (1, 5), Some(-105), Ok(-98)),
+        ] {
+            let [before, now] = [before, now].map(|(start, by)| counting(start, by));
+            let kept = last.map_or(0, |last| given(before, last));
+            let onto = before.onto(&now, kept);
+            let next = onto.map(|goes_on| goes_on + now.steps().start());
+            assert_eq!(next, wanted, "{before:?} to {now:?} after {last:?}");
         }
     }
 

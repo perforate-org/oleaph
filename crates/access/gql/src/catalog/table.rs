@@ -1103,7 +1103,7 @@ impl Tables {
         let there = held.column(property);
         let there = there.ok_or_else(|| Undeclared::NoColumn(name.clone()))?;
         let is_begun = held.stage == Stage::Altered(property);
-        if *there == after.clone().begun(held.since) {
+        if !alteration.is_worked() && *there == after.clone().begun(held.since) {
             return Ok(self.clone());
         }
         self.has_sequences([after])?;
@@ -1115,7 +1115,7 @@ impl Tables {
         if after.need() == Need::Optional && is_keyed {
             return Err(Undeclared::Nullable(table.clone()));
         }
-        let is_retyped = !after.is_of_kind_of(there);
+        let is_retyped = !after.is_of_kind_of(there) || alteration.is_worked();
         if is_retyped {
             self.is_unnamed(rows, property)?;
         }

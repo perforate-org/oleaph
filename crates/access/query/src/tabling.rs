@@ -228,6 +228,10 @@ impl<L: Site> Tabling<L> {
                 }
                 self.site().go_on(*sequence, Onward::With(*number)).await
             }
+            TableChange::Recount(recounting) => {
+                let work = Whole::Recounted(recounting.as_ref().clone());
+                self.site().whole(work).await
+            }
             TableChange::Uncount(name, _, otherwise) => {
                 let before = self.read().await?;
                 let gone = self.with(|held| held.uncount(name)).await;
@@ -369,6 +373,10 @@ impl<L: Site> Tabling<L> {
     /// looked at that there are.
     async fn alter(&mut self, rows: Rows, altered: &Alteration) -> Result<(), Unanswered> {
         let before = self.read().await?;
+        if altered.is_worked() {
+            let work = Whole::Worked(rows, Box::new(altered.clone()));
+            self.site().whole(work).await?;
+        }
         let catalog = self.with(|held| held.alter(rows, altered)).await?;
         let begun = since(&catalog, rows);
         let done = if catalog.table(rows).is_some_and(Table::is_settled) {

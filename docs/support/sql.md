@@ -111,7 +111,8 @@ on `SKIP LOCKED` still hands each job out once, but its workers get in each othe
 | Numbers: `sin`, `atan2`, `degrees`, `pi` | yes | `SELECT sin(1), atan2(1, 2), degrees(1), pi()` |
 | `random` | yes | `SELECT random()` |
 | `setseed` | no | `SELECT setseed(0.5)` |
-| `random` between two numbers | no | `SELECT random(1, 6)` |
+| `random` between two whole numbers that are written out | yes | `SELECT random(1, 6)` |
+| `random` between others | no | `SELECT random(0.5, 2.5)` |
 | `width_bucket` | yes | `SELECT width_bucket(5.3, 0, 10, 5)` |
 | `gcd`, `lcm`, `factorial` | yes | `SELECT gcd(12, 18)` `SELECT lcm(4, 6)` `SELECT factorial(5)` |
 | Texts: `length`, `upper`, `lower`, `trim`, `substring`, `left`, `right`, `lpad`, `rpad`, `replace`, `position`, `strpos`, `reverse`, `repeat` | yes | `SELECT length('ab'), upper('a'), lower('A'), trim(' a '), substring('abc' FROM 2 FOR 1), left('abc', 2), right('abc', 2), lpad('1', 3, '0'), rpad('1', 3, '0'), replace('aa', 'a', 'b'), position('b' IN 'abc'), strpos('abc', 'b'), reverse('abc'), repeat('a', 3)` |
@@ -200,13 +201,14 @@ unknown one is refused with `0A000`.
 | `ALTER TABLE`: adding and dropping columns | yes | `ALTER TABLE person ADD COLUMN phone TEXT` `ALTER TABLE person DROP COLUMN age` |
 | Renaming a column, a table, a constraint or an index | yes | `ALTER TABLE person RENAME COLUMN age TO years` `ALTER TABLE person RENAME TO people` `ALTER TABLE person RENAME CONSTRAINT person_mail_key TO mails` `CREATE INDEX ages ON person (age); ALTER INDEX ages RENAME TO years` |
 | `ALTER COLUMN`: type, `NOT NULL` and `DEFAULT` | yes | `ALTER TABLE person ALTER COLUMN age TYPE BIGINT` `ALTER TABLE person ALTER COLUMN name DROP NOT NULL` `ALTER TABLE person ALTER COLUMN age SET DEFAULT 1` |
-| `ALTER COLUMN … TYPE … USING`, with a plain cast | yes | `ALTER TABLE person ALTER COLUMN age TYPE TEXT USING age::text` |
-| `ALTER COLUMN … TYPE … USING`, with anything else | no | `ALTER TABLE person ALTER COLUMN age TYPE BIGINT USING age * 2` |
+| `ALTER COLUMN … TYPE … USING` | yes | `ALTER TABLE person ALTER COLUMN age TYPE TEXT USING age::text` `ALTER TABLE person ALTER COLUMN age TYPE BIGINT USING age * 2` |
+| `USING` with `gen_random_uuid()`, `random()` or `now()` | no | `ALTER TABLE person ALTER COLUMN age TYPE UUID USING gen_random_uuid()` |
+| `USING` that reads a column which the same statement gave another type before | no | `ALTER TABLE person ALTER COLUMN age TYPE TEXT, ALTER COLUMN name TYPE TEXT USING name \|\| age` |
 | `ADD CONSTRAINT` and `DROP CONSTRAINT` | yes | `ALTER TABLE person ADD CONSTRAINT grown CHECK (age > 0)` `ALTER TABLE person ADD CONSTRAINT names UNIQUE (name)` `ALTER TABLE person DROP CONSTRAINT person_mail_key` |
 | `ADD CONSTRAINT … NOT VALID` and [`VALIDATE CONSTRAINT`](../tables.md#changing-a-table-that-is-in-use), of checks and foreign keys | yes | `ALTER TABLE person ADD CONSTRAINT old CHECK (age > 30) NOT VALID` `ALTER TABLE person ADD CONSTRAINT grown CHECK (age > 0) NOT VALID; ALTER TABLE person VALIDATE CONSTRAINT grown` |
 | `ADD … UNIQUE USING INDEX` and `PRIMARY KEY USING INDEX` | yes | `CREATE UNIQUE INDEX one ON person (name); ALTER TABLE person ADD CONSTRAINT names UNIQUE USING INDEX one` |
 | `SET (fillfactor = …)`, `SET STATISTICS`, `SET STORAGE` and `CLUSTER ON`, which change nothing | yes | `ALTER TABLE person SET (fillfactor = 70)` `ALTER TABLE person ALTER COLUMN name SET STATISTICS 100` |
-| `UNIQUE (…) INCLUDE (…)` | no | `CREATE TABLE a (id INT, says TEXT, UNIQUE (id) INCLUDE (says))` |
+| `UNIQUE (…) INCLUDE (…)` and `PRIMARY KEY (…) INCLUDE (…)`, where `INCLUDE` has no effect | yes | `CREATE TABLE a (id INT, says TEXT, UNIQUE (id) INCLUDE (says))` |
 | `DROP TABLE` of an empty table | yes | `CREATE TABLE a (id INT PRIMARY KEY); DROP TABLE a` |
 | `DROP TABLE` of a table with rows | no | `DROP TABLE knows` `DROP TABLE person CASCADE` |
 | `CREATE EDGE TABLE` | yes | `CREATE EDGE TABLE likes (FROM person TO team, since DATE)` |
@@ -219,6 +221,8 @@ unknown one is refused with `0A000`.
 | [`USING gin`](../tables.md#indexes) of arrays, `jsonb` and `tsvector`, also with `jsonb_path_ops` | yes | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING gin (doc jsonb_path_ops)` `CREATE INDEX ON person USING gin (to_tsvector('english', name))` |
 | `USING gin` with `gin_trgm_ops`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (name gin_trgm_ops)` `CREATE INDEX ON person USING brin (age)` |
 | `CREATE SEQUENCE`, `nextval`, `setval` | yes | `CREATE SEQUENCE nr; SELECT nextval('nr'), setval('nr', 10)` |
+| `ALTER SEQUENCE`, and `SET INCREMENT` and the like of an identity column | yes | `CREATE SEQUENCE nr; ALTER SEQUENCE nr INCREMENT BY 5 MAXVALUE 100 RESTART WITH 10` `CREATE TABLE a (id INT GENERATED ALWAYS AS IDENTITY); ALTER TABLE a ALTER COLUMN id SET INCREMENT BY 5 RESTART` |
+| `CYCLE` | no | `CREATE SEQUENCE nr CYCLE` |
 | `CREATE VIEW` | yes | `CREATE VIEW old AS SELECT * FROM person WHERE age > 30; SELECT name FROM old` `CREATE OR REPLACE VIEW old AS SELECT name FROM person; DROP VIEW old` |
 | `CREATE MATERIALIZED VIEW` and [`REFRESH`](../tables.md#materialized-views) | yes | `CREATE MATERIALIZED VIEW old AS SELECT * FROM person; REFRESH MATERIALIZED VIEW old` `CREATE MATERIALIZED VIEW ages AS SELECT age FROM person WITH NO DATA; DROP MATERIALIZED VIEW ages` |
 | `CREATE TYPE … AS ENUM` | yes | `CREATE TYPE mood AS ENUM ('ok', 'bad'); CREATE TABLE day (at DATE PRIMARY KEY, how mood)` `CREATE TYPE mood AS ENUM ('ok'); ALTER TYPE mood ADD VALUE 'bad'` |

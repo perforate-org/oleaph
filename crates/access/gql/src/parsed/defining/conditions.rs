@@ -138,7 +138,7 @@ pub(super) fn retyped(
     catalog: &Catalog,
 ) -> Result<Alteration, Refused> {
     let property = alteration.after().property();
-    if alteration.before().kind() == alteration.after().kind() {
+    if !alteration.is_worked() && alteration.before().kind() == alteration.after().kind() {
         return Ok(alteration);
     }
     is_computed_of(property, (rows, table), catalog)?;

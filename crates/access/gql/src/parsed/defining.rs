@@ -40,6 +40,7 @@ use super::views::by;
 use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::{Name, PUBLIC};
 use crate::catalog::table::alteration::Alteration;
+use crate::catalog::table::alteration::recounting::Recounting;
 use crate::catalog::table::comment::Subject;
 use crate::catalog::table::condition::Condition;
 use crate::catalog::table::domain::Domain;
@@ -120,6 +121,8 @@ pub enum TableChange {
     Own(Name, Option<Owner>),
     /// The sequence is to go on with this number.
     Restart(Sequence, i64),
+    /// A sequence is to count otherwise.
+    Recount(Box<Recounting>),
     /// There is to be no sequence of this name any more.
     Uncount(Name, Dependents, Otherwise),
     /// There is to be a view of this name, and one that is there does that.
@@ -225,6 +228,7 @@ impl TableChange {
             | Self::Count(..)
             | Self::Own(..)
             | Self::Restart(..)
+            | Self::Recount(_)
             | Self::Show(..)
             | Self::Fill(..)
             | Self::Blank(_)
@@ -347,7 +351,11 @@ impl Definition {
             let said = column.said();
             matches!(
                 said,
-                ColumnChange::Type(_) | ColumnChange::Domain { .. } | ColumnChange::Restart(_)
+                ColumnChange::Type(_)
+                    | ColumnChange::Work { .. }
+                    | ColumnChange::Domain { .. }
+                    | ColumnChange::Restart(_)
+                    | ColumnChange::Count(_)
             )
         };
         // A table that goes with it may have to lose its rows first.
@@ -653,7 +661,7 @@ fn altered(
                     Otherwise::Fails,
                 ));
             };
-            if let Some(restarted) = sequences::restarted((rows, was), change.said()) {
+            if let Some(restarted) = sequences::restarted((rows, was), change.said(), catalog) {
                 return restarted;
             }
             let now = column::altered((rows, was), change.said(), catalog)?;
@@ -661,7 +669,13 @@ fn altered(
             if is_keyed && column::has_documents(now.kind()) {
                 return Err(refused("an index of a column of this type").into());
             }
-            let alteration = Alteration::new([was.clone(), now]);
+            let mut alteration = Alteration::new([was.clone(), now]);
+            if let ColumnChange::Work { by, .. } = change.said() {
+                if was.computed().is_some() {
+                    return Err(refused("USING for a column that is computed").into());
+                }
+                alteration = alteration.worked(conditions::clause(by, catalog)?);
+            }
             let alteration = conditions::retyped(alteration, (rows, table), catalog)?;
             Ok(TableChange::Alter(rows, Box::new(alteration)))
         }

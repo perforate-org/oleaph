@@ -1,14 +1,14 @@
 //! Changes that a leader's node runs for whoever asks for them.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::join_all;
 use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
 use oleaph_meta::Assurance;
-use oleaph_query::{Answer, Broken, Denial, Queries, Statement, Text, Unanswered, Value};
+use oleaph_query::{Answer, Broken, Denial, Known, Queries, Statement, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
@@ -52,6 +52,8 @@ impl Way {
 /// it.
 struct Led<'cluster> {
     cluster: &'cluster Cluster,
+    /// What the nodes know when they run queries.
+    known: Arc<Known>,
     way: Way,
     assurance: Option<Assurance>,
     /// How many calls the clients made.
@@ -64,6 +66,7 @@ impl<'cluster> Led<'cluster> {
     fn new(cluster: &'cluster Cluster, way: Way) -> Self {
         Self {
             cluster,
+            known: Arc::new(Known::nothing()),
             way,
             assurance: cluster.assurance(HERE),
             calls: AtomicUsize::new(0),
@@ -86,7 +89,10 @@ impl<'cluster> Led<'cluster> {
     }
 
     async fn ran(&self, queries: &[u8]) -> Vec<u8> {
-        Queries::new(self.cluster).run_sent(queries).await
+        let known = Arc::clone(&self.known);
+        Queries::knowing(self.cluster, known)
+            .run_sent(queries)
+            .await
     }
 }
 
@@ -485,5 +491,39 @@ fn notices_are_only_of_a_space_that_one_operator_keeps() {
         let refused = Queries::new(&led).heeded().may_notify(HERE);
         let unheard = matches!(refused, Err(Unanswered::Broken(Broken::Unheard)));
         assert!(unheard, "{refused:?}");
+    });
+}
+
+#[test]
+fn whoever_sets_a_sequence_gets_no_number_that_a_node_took_before() {
+    SimRuntime::with_seed(790).block_on(async {
+        let cluster = cluster(790).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let ask = async |text: &str| {
+            let answer = queries.sql(HERE, text, &[]).await;
+            answer.unwrap_or_else(|why| panic!("{text}: {why}"))
+        };
+        let next = "INSERT INTO t (a) VALUES (1) RETURNING id";
+        let _made = ask("CREATE TABLE t (id SERIAL, a INT)").await;
+        for (change, wanted) in [
+            ("ALTER SEQUENCE t_id_seq RESTART WITH 40", 40),
+            (
+                "ALTER SEQUENCE t_id_seq INCREMENT BY 10 RESTART WITH 50",
+                50,
+            ),
+            ("SELECT setval('t_id_seq', 60, false)", 60),
+            ("SELECT setval('t_id_seq', 60)", 70),
+            ("TRUNCATE t RESTART IDENTITY", 1),
+        ] {
+            // The nodes take some ahead of who asks, which are there to be used then.
+            led.cluster.pause(Duration::from_millis(1100)).await;
+            for _ in 0..5 {
+                let _some = ask(next).await;
+            }
+            let _changed = ask(change).await;
+            let answer = ask(next).await;
+            assert_eq!(answer.rows(), [[Value::Int32(wanted)]], "{change}");
+        }
     });
 }

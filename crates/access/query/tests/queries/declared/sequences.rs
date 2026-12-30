@@ -462,3 +462,100 @@ fn two_tables_count_by_the_numbers_of_one() {
         assert_eq!(counts_kept(cluster).await, 0);
     });
 }
+
+#[test]
+fn a_sequence_that_counts_otherwise_goes_on_from_the_last_number() {
+    over(787, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE SEQUENCE s").await;
+        let queries = Queries::new(cluster);
+        let next = async || {
+            let none = BTreeMap::new();
+            let next = Text::sql("SELECT nextval('s')");
+            numbers(queries.ask(HERE, next, &none).await.unwrap().rows())
+        };
+        for wanted in 1..=6 {
+            assert_eq!(next().await, [wanted], "some are taken ahead");
+        }
+        asked.does("ALTER SEQUENCE s INCREMENT BY 5").await;
+        let from = number_of(&asked, "SELECT nextval('s')").await;
+        assert!(from >= 11, "{from} was given before");
+        // Whoever took some ahead gives them for a while.
+        SimRuntime::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(next().await, [from.checked_add(5).unwrap()]);
+        for (text, wanted) in [
+            ("ALTER SEQUENCE s INCREMENT BY 2 RESTART WITH 70", 70),
+            ("ALTER SEQUENCE s INCREMENT BY -10", 60),
+            ("ALTER SEQUENCE s MAXVALUE 60 START 20 RESTART", 20),
+        ] {
+            asked.does(text).await;
+            assert_eq!(
+                number_of(&asked, "SELECT nextval('s')").await,
+                wanted,
+                "{text}"
+            );
+            assert_eq!(counts_kept(cluster).await, 1, "{text}");
+        }
+        // None was given of this one, so that it is still to begin.
+        asked.does("CREATE SEQUENCE r START 8").await;
+        asked.does("ALTER SEQUENCE r INCREMENT BY 3 START 1").await;
+        assert_eq!(number_of(&asked, "SELECT nextval('r')").await, 8);
+        let beyond = "ALTER SEQUENCE r MAXVALUE 7";
+        asked.sql_fails(beyond, "out of bounds").await;
+        assert_eq!(number_of(&asked, "SELECT nextval('r')").await, 11);
+    });
+}
+
+#[test]
+fn rows_are_numbered_as_their_column_counts_now() {
+    over(788, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY, a INT)")
+            .await;
+        let made = "INSERT INTO t (a) VALUES (1), (2) RETURNING id";
+        assert_eq!(numbers(&asked.sql(made).await), [1, 2]);
+        let queries = Queries::new(cluster);
+        // Nothing comes of what is taken back.
+        let mut within = Within::new(&queries);
+        let twice = "ALTER TABLE t ALTER COLUMN id SET INCREMENT BY 10";
+        within.does(&[twice]).await;
+        assert_eq!(numbers(&within.all(&[made]).await[0]), [12, 22]);
+        drop(within);
+        assert_eq!(numbers(&asked.sql(made).await), [3, 4]);
+        let mut later = Within::new(&queries);
+        later.does(&[made, twice, made]).await;
+        later
+            .does(&["ALTER TABLE t ALTER COLUMN id SET INCREMENT BY 1 RESTART WITH 100"])
+            .await;
+        assert_eq!(numbers(&later.all(&[made]).await[0]), [100, 101]);
+        later.commit().await;
+        assert_eq!(numbers(&asked.sql(made).await), [102, 103]);
+        assert_eq!(counts_kept(cluster).await, 1);
+    });
+}
+
+#[test]
+fn whoever_has_a_sequence_begin_anew_gives_none_of_before() {
+    over(789, async |cluster| {
+        let queries = Queries::new(cluster);
+        let ask = async |text: &str| {
+            let none = BTreeMap::new();
+            let answer = queries.ask(HERE, Text::sql(text), &none).await;
+            numbers(answer.unwrap().rows())
+        };
+        for (change, wanted) in [
+            ("ALTER SEQUENCE s RESTART WITH 40", 40),
+            ("ALTER SEQUENCE s INCREMENT BY 100 RESTART WITH 50", 50),
+            ("SELECT setval('s', 60, false)", 60),
+        ] {
+            let _made = ask("CREATE SEQUENCE s").await;
+            for _ in 0..5 {
+                let _some = ask("SELECT nextval('s')").await;
+            }
+            let _changed = ask(change).await;
+            assert_eq!(ask("SELECT nextval('s')").await, [wanted], "{change}");
+            let _gone = ask("DROP SEQUENCE s").await;
+        }
+    });
+}

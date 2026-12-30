@@ -157,6 +157,7 @@ impl Within<'_> {
             | TableChange::Count(..)
             | TableChange::Own(..)
             | TableChange::Restart(..)
+            | TableChange::Recount(..)
             | TableChange::Remark(..)
             | TableChange::Uncount(..)
             | TableChange::Narrow(..)

@@ -63,7 +63,10 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         let mut is_sent = self.access.shards().assurance(space) == Some(Assurance::Cft);
         let mut tries = Tries::default();
         loop {
-            let elsewhere = if is_sent {
+            // Whoever sets a sequence goes on from there with the next query.
+            let sets = fitted.edits.iter().any(Edit::sets_numbers);
+            let is_here = sets || self.access.is_apart(space);
+            let elsewhere = if is_sent && !is_here {
                 Box::pin(self.send(space, (asked, &fitted), &tries)).await?
             } else {
                 None

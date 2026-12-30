@@ -13,7 +13,7 @@ use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::mark::Mark;
 use crate::catalog::table::Rows;
-use crate::catalog::table::alteration::Moving;
+use crate::catalog::table::alteration::{Alteration, Moving};
 use crate::catalog::table::reference::timing::Timed;
 use crate::catalog::table::sequence::Sequence;
 use crate::parsed::{Parsed, Unfit};
@@ -85,9 +85,19 @@ impl Edit {
     /// Whether it may have [others told](crate::Answer::notices) of something.
     #[must_use]
     pub fn notifies(&self) -> bool {
-        let is_notice = |drawing: &Drawing| matches!(drawing, Drawing::Notice(_));
+        self.draws_any(|drawing| matches!(drawing, Drawing::Notice(_)))
+    }
+
+    /// Whether it may set a sequence to a number.
+    #[must_use]
+    pub fn sets_numbers(&self) -> bool {
+        self.draws_any(|drawing| matches!(drawing, Drawing::Set(..)))
+    }
+
+    /// Whether it draws what `is_so`.
+    fn draws_any(&self, is_so: fn(&Drawing) -> bool) -> bool {
         let mut steps = self.lowered.plan.steps.iter();
-        steps.any(|step| step.draws_any(is_notice))
+        steps.any(|step| step.draws_any(is_so))
     }
 
     /// The first vertex that it finds by its id, as far as that is known
@@ -220,6 +230,20 @@ impl<'q, G: Graph> Draft<'q, G> {
         moving: Option<(Moving, Whereabouts)>,
     ) -> Result<(), Broken<G::Error>> {
         within::recalled(self.run.known(), catalog, moving).await
+    }
+
+    /// Has each row of the table of `rows`, which may be in `extent`, have in a column what
+    /// `altered` says of what it has now, before the table is altered so.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`]: with [`Fault::Breach`] when what that says is nothing for the column.
+    pub async fn work(
+        &mut self,
+        (rows, altered): (Rows, &Alteration),
+        extent: Whereabouts,
+    ) -> Result<(), Broken<G::Error>> {
+        within::worked(self.run.known(), (rows, altered), extent).await
     }
 
     /// Has everything go that has a label of one of `tables`, each with where that

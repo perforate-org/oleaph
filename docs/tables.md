@@ -110,8 +110,12 @@ it is filled in for each. A column that it reads is dropped only with `CASCADE`.
   the writes. A `GENERATED ALWAYS` column takes a value only from `COPY` and from
   `INSERT … OVERRIDING SYSTEM VALUE`, as in PostgreSQL, so that a dump can be read back.
 - `CREATE SEQUENCE` counts by itself, and `nextval`, `setval`, `currval` and `lastval` work as in
-  PostgreSQL. A rollback gives no number back and takes no `setval` back. Writers may use numbers
-  that they took before for up to a second after a `setval` or a `RESTART`.
+  PostgreSQL. A rollback gives no number back and takes no `setval` back. Others may use numbers
+  that they took before for up to a second after a `setval`, a `RESTART` or another
+  change of how it counts.
+- `ALTER SEQUENCE nr INCREMENT BY 5`, and `ALTER COLUMN id SET INCREMENT BY 5` of an identity
+  column, go on from the last number that anyone took. A limit that this number is beyond is
+  refused.
 - `UUID` takes 16 bytes. As a default, `gen_random_uuid()` (or `uuidv4()`) spreads new rows over
   the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
   order of time. In GQL write `CAST('…' AS UUID)`.
