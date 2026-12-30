@@ -583,6 +583,22 @@ interface objects {
   close: func(bucket: string, key: string) -> result<_, fault>;
 }
 
+/// What a call says to whoever looks after its app, kept on the nodes that
+/// ran it with what it prints.
+interface log {
+  /// How much what is said matters.
+  enum level {
+    debug,
+    info,
+    warn,
+    error,
+  }
+
+  /// Logs the lines of `text`. It costs fuel for each byte, as the node
+  /// takes all of it before it cuts what is too long.
+  print: func(level: level, text: string);
+}
+
 /// The shard's clock.
 interface clock {
   /// The moment the call runs at, in milliseconds since the Unix epoch:
@@ -794,6 +810,7 @@ world procedures {
   import formats;
   import outcalls;
   import channels;
+  import log;
   use cards.{card};
 
   /// Runs the procedure `name` with the prefixes it declares and its
@@ -812,8 +829,8 @@ world procedures {
 /// replica alike, a `GET` or `HEAD` as a query and the rest as updates,
 /// and reaches the whole of the app's area. Its clocks read the moment
 /// the call runs at and do not move, `wasi:random` is seeded from the
-/// call, it sends no HTTP requests of its own, and what it prints goes
-/// nowhere. It reads who called as procedures do. To take the replies
+/// call, it sends no HTTP requests of its own, and what it prints is
+/// logged. It reads who called as procedures do. To take the replies
 /// of what it sends and the firing of its timers, it exports the
 /// procedures of the `procedures` world too: they run with the same WASI
 /// as the handler.
@@ -829,6 +846,7 @@ world handler {
   import formats;
   import outcalls;
   import channels;
+  import log;
 }
 
 /// An engine that answers GQL in the calls of the app that carries it.

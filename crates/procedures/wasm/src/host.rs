@@ -13,13 +13,15 @@ mod serve;
 use std::time::Duration;
 
 use oleaph_data::Format;
-use oleaph_storage::{Body, Caller, Deadline, Ends, Order};
+use oleaph_storage::{Body, Caller, Deadline, Ends, Level, Order};
 use wasmtime::ResourceLimiter;
-use wasmtime::component::Instance;
+use wasmtime::component::{Instance, Linker};
+use wasmtime::{StoreContextMut, Trap};
 
 use crate::heap::Held;
 use crate::mailbox::Mailbox;
 use objects::Objects;
+use printed::{Printed, Printer, Stream};
 use serve::{Naming, Within};
 
 wasmtime::component::bindgen!({
@@ -32,6 +34,7 @@ wasmtime::component::bindgen!({
         "oleaph:db/shared.entries-packed": async | trappable,
         "oleaph:db/shared.get-packed": async | trappable,
         "oleaph:db/shared.put-packed": async | trappable,
+        "oleaph:db/log.print": trappable,
         default: async,
     },
     exports: { default: async },
@@ -40,11 +43,15 @@ wasmtime::component::bindgen!({
 pub(crate) use oleaph::db::channels::{Message as Said, Refusal as Unpublished};
 use oleaph::db::keys::Order as Sorted;
 pub(crate) use oleaph::db::keys::Refusal;
+use oleaph::db::log::Level as Told;
 use oleaph::db::objects::{Fault, Object, Upload, Voucher, When};
 pub(crate) use oleaph::db::outcalls::{
     Message, Method as Asked, Refusal as Unsent, Request, Timer, Unsent as Untold,
 };
 pub(crate) use oleaph::db::search::{Hit as Found, Refusal as Unfound};
+
+/// Where a call finds the log.
+const LOG: &str = "oleaph:db/log@0.1.0";
 
 /// What a store holds while a call runs.
 pub(crate) struct Host {
@@ -58,6 +65,8 @@ pub(crate) struct Host {
     engine: Option<Instance>,
     /// How often an engine had something drawn.
     draws: u64,
+    /// Where what the call prints and says goes.
+    printed: Printed,
 }
 
 /// What a store holds while a component runs, whichever world it is of.
@@ -89,6 +98,7 @@ impl Host {
             writing: body.writing(),
             engine: None,
             draws: 0,
+            printed: Printed::default(),
         }
     }
 
@@ -114,6 +124,16 @@ impl Host {
     /// What limits the store's memory.
     pub(crate) fn limits(&mut self) -> &mut dyn ResourceLimiter {
         &mut self.held
+    }
+
+    /// Where what the call prints and says goes.
+    pub(crate) const fn printed(&self) -> &Printed {
+        &self.printed
+    }
+
+    /// Where what the call prints on `stream` goes.
+    pub(crate) fn prints(&self, stream: Stream) -> Printer {
+        self.printed.on(stream)
     }
 
     /// Where its host calls leave what they ask of the session.
@@ -496,6 +516,48 @@ impl oleaph::db::channels::Host for Host {
         self.mailbox
             .ask(move |session, call| Ok(serve::publish(session, call, &channel, message)))
             .await
+    }
+}
+
+impl oleaph::db::log::Host for Host {
+    fn print(&mut self, level: Told, text: String) -> wasmtime::Result<()> {
+        self.printed.say(level.into(), &text);
+        Ok(())
+    }
+}
+
+/// Has what a call says to the log through `linker`, which has the imports of
+/// the world, cost it a unit of fuel for each byte: the host reads it, which
+/// costs the call nothing otherwise.
+pub(crate) fn charge_log<T: Hosting>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
+    let _shadowing = linker.allow_shadowing(true);
+    linker.instance(LOG)?.func_wrap("print", say::<T>)?;
+    let _defined = linker.allow_shadowing(false);
+    Ok(())
+}
+
+/// Says `text` to the log, once the call paid for it.
+fn say<T: Hosting>(
+    mut store: StoreContextMut<'_, T>,
+    (level, text): (Told, String),
+) -> wasmtime::Result<()> {
+    let cost = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    let left = store.get_fuel()?.checked_sub(cost);
+    store.set_fuel(left.unwrap_or_default())?;
+    if left.is_none() {
+        return Err(Trap::OutOfFuel.into());
+    }
+    oleaph::db::log::Host::print(store.data_mut().host(), level, text)
+}
+
+impl From<Told> for Level {
+    fn from(level: Told) -> Self {
+        match level {
+            Told::Debug => Self::Debug,
+            Told::Info => Self::Info,
+            Told::Warn => Self::Warn,
+            Told::Error => Self::Error,
+        }
     }
 }
 
