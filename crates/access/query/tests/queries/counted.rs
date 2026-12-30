@@ -182,6 +182,9 @@ fn what_waits_for_locks_is_counted_only_if_it_gets_none() {
         queries.locking(HERE, &text).done();
         assert_eq!(counted(&noting.statements), BTreeMap::new());
         queries.locking(HERE, &text).failed(State::Deadlock);
+        let failed = told(&noting.logs);
+        assert!(failed.iter().all(|why| why.contains("40P01")), "{failed:?}");
+        assert_eq!(failed.len(), 1);
         drop(queries.locking(HERE, &text));
         let counts: Vec<_> = counted(&noting.statements).into_values().collect();
         assert_eq!(counts, [(2, 2)], "one that is dropped was given up");
