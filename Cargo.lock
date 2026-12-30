@@ -2313,12 +2313,12 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leaph-decimal"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=c8ffbad68623bfa6c178c369d640983b578d3c78#c8ffbad68623bfa6c178c369d640983b578d3c78"
+source = "git+https://github.com/perforate-org/leaph?rev=fbf149bd980bbbe09aa90932aec78145da4c8784#fbf149bd980bbbe09aa90932aec78145da4c8784"
 
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=c8ffbad68623bfa6c178c369d640983b578d3c78#c8ffbad68623bfa6c178c369d640983b578d3c78"
+source = "git+https://github.com/perforate-org/leaph?rev=fbf149bd980bbbe09aa90932aec78145da4c8784#fbf149bd980bbbe09aa90932aec78145da4c8784"
 dependencies = [
  "ethnum",
  "half",
@@ -2335,7 +2335,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=c8ffbad68623bfa6c178c369d640983b578d3c78#c8ffbad68623bfa6c178c369d640983b578d3c78"
+source = "git+https://github.com/perforate-org/leaph?rev=fbf149bd980bbbe09aa90932aec78145da4c8784#fbf149bd980bbbe09aa90932aec78145da4c8784"
 dependencies = [
  "base64 0.23.1",
  "half",
@@ -2349,12 +2349,12 @@ dependencies = [
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=c8ffbad68623bfa6c178c369d640983b578d3c78#c8ffbad68623bfa6c178c369d640983b578d3c78"
+source = "git+https://github.com/perforate-org/leaph?rev=fbf149bd980bbbe09aa90932aec78145da4c8784#fbf149bd980bbbe09aa90932aec78145da4c8784"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=c8ffbad68623bfa6c178c369d640983b578d3c78#c8ffbad68623bfa6c178c369d640983b578d3c78"
+source = "git+https://github.com/perforate-org/leaph?rev=fbf149bd980bbbe09aa90932aec78145da4c8784#fbf149bd980bbbe09aa90932aec78145da4c8784"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -2365,7 +2365,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=c8ffbad68623bfa6c178c369d640983b578d3c78#c8ffbad68623bfa6c178c369d640983b578d3c78"
+source = "git+https://github.com/perforate-org/leaph?rev=fbf149bd980bbbe09aa90932aec78145da4c8784#fbf149bd980bbbe09aa90932aec78145da4c8784"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -2374,7 +2374,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=c8ffbad68623bfa6c178c369d640983b578d3c78#c8ffbad68623bfa6c178c369d640983b578d3c78"
+source = "git+https://github.com/perforate-org/leaph?rev=fbf149bd980bbbe09aa90932aec78145da4c8784#fbf149bd980bbbe09aa90932aec78145da4c8784"
 dependencies = [
  "ethnum",
  "half",
@@ -2388,7 +2388,7 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=c8ffbad68623bfa6c178c369d640983b578d3c78#c8ffbad68623bfa6c178c369d640983b578d3c78"
+source = "git+https://github.com/perforate-org/leaph?rev=fbf149bd980bbbe09aa90932aec78145da4c8784#fbf149bd980bbbe09aa90932aec78145da4c8784"
 dependencies = [
  "leaph-decimal",
  "leaph-gql",
@@ -2405,7 +2405,7 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 [[package]]
 name = "lenticel-conformance"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
+source = "git+https://github.com/wiyota/lenticel?rev=5c769c2a4d2039056c5cf4663c6226c9010bd2c9#5c769c2a4d2039056c5cf4663c6226c9010bd2c9"
 dependencies = [
  "lenticel-core",
  "proptest",
@@ -2414,7 +2414,7 @@ dependencies = [
 [[package]]
 name = "lenticel-core"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
+source = "git+https://github.com/wiyota/lenticel?rev=5c769c2a4d2039056c5cf4663c6226c9010bd2c9#5c769c2a4d2039056c5cf4663c6226c9010bd2c9"
 dependencies = [
  "jiff",
  "serde",
@@ -2423,7 +2423,7 @@ dependencies = [
 [[package]]
 name = "lenticel-http"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
+source = "git+https://github.com/wiyota/lenticel?rev=5c769c2a4d2039056c5cf4663c6226c9010bd2c9#5c769c2a4d2039056c5cf4663c6226c9010bd2c9"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -2442,7 +2442,7 @@ dependencies = [
 [[package]]
 name = "lenticel-runner"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
+source = "git+https://github.com/wiyota/lenticel?rev=5c769c2a4d2039056c5cf4663c6226c9010bd2c9#5c769c2a4d2039056c5cf4663c6226c9010bd2c9"
 dependencies = [
  "jiff",
  "lenticel-core",
@@ -2459,7 +2459,7 @@ dependencies = [
 [[package]]
 name = "lenticel-tls"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
+source = "git+https://github.com/wiyota/lenticel?rev=5c769c2a4d2039056c5cf4663c6226c9010bd2c9#5c769c2a4d2039056c5cf4663c6226c9010bd2c9"
 dependencies = [
  "rustls",
  "webpki-roots 1.0.12",
@@ -2468,7 +2468,7 @@ dependencies = [
 [[package]]
 name = "lenticel-ws"
 version = "0.0.1"
-source = "git+https://github.com/wiyota/lenticel?rev=a9c00a6b6a025e5c86c946d6c9ef7b9da5921013#a9c00a6b6a025e5c86c946d6c9ef7b9da5921013"
+source = "git+https://github.com/wiyota/lenticel?rev=5c769c2a4d2039056c5cf4663c6226c9010bd2c9#5c769c2a4d2039056c5cf4663c6226c9010bd2c9"
 dependencies = [
  "fastrand",
  "futures-util",
@@ -3232,6 +3232,7 @@ name = "oleaph-console"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "form_urlencoded",
  "getrandom 0.4.3",
  "http-body-util",
  "hyper",
@@ -3520,6 +3521,7 @@ dependencies = [
  "oleaph-doors",
  "oleaph-edge",
  "oleaph-fetch",
+ "oleaph-logs",
  "oleaph-meta",
  "oleaph-objects",
  "oleaph-query",
@@ -3675,6 +3677,7 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
+ "thiserror",
  "tokio",
 ]
 
@@ -3705,6 +3708,7 @@ dependencies = [
  "oleaph-codec",
  "parking_lot",
  "proptest",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

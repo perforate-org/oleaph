@@ -5,7 +5,7 @@
 
 import { forget, keep, recall, SessionKey, Signer } from "@oleaph/signer";
 
-import type { Answer, Apps, GitHub, Linked, Linking, Overview, Sources, Track, Wish } from "../features/api.ts";
+import type { Answer, Apps, GitHub, Linked, Linking, Logs, Overview, Sources, Track, Wish } from "../features/api.ts";
 
 /** What this browser's key is kept as. */
 const OPERATOR = "operator";
@@ -85,6 +85,12 @@ function returned(): Made | undefined {
   }
   const made = taken(MADE);
   return made === null ? undefined : (JSON.parse(made) as Made);
+}
+
+/** Which logs the app asks for. */
+interface LogsAsked {
+  readonly space: string;
+  readonly options: Record<string, string>;
 }
 
 /** This browser's dealings with the node that serves the page. */
@@ -234,6 +240,14 @@ export function createHost(): { call(name: string, data?: unknown): Promise<unkn
     ["history", (space) => session.read<Track>(`/api/history/${encodeURIComponent(String(space))}`)],
     ["apps", (space) => session.read<Apps>(`/api/apps/${encodeURIComponent(String(space))}`)],
     ["link", (wish) => session.link(wish as Wish)],
+    // What the apps of a space logged.
+    [
+      "logs",
+      (asked) => {
+        const { space, options } = asked as LogsAsked;
+        return session.read<Logs>(`/api/logs/${encodeURIComponent(space)}?${new URLSearchParams(options)}`);
+      },
+    ],
     ["github", () => session.github()],
     ["connect", (organization) => session.connect(organization as string | null)],
     ["pick", (url) => pick(String(url))],

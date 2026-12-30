@@ -3,7 +3,16 @@ mod clients;
 use hyper::Request;
 use hyper::header::{COOKIE, HOST, HeaderMap, HeaderValue};
 
-use super::{Moved, settled};
+use oleaph_doors::{Network, Proxies};
+
+use super::Moved;
+use super::coming::{Coming, Way};
+
+/// `request` as an answer is to see it, from `192.0.2.7` over TLS.
+fn settled(request: Request<()>) -> Request<()> {
+    let coming = Coming::from([192, 0, 2, 7].into(), Way::Edge, Proxies::default());
+    coming.settled(request).0
+}
 
 fn header<'request>(request: &'request Request<()>, name: &str) -> Vec<&'request str> {
     let values = request.headers().get_all(name);
@@ -19,7 +28,7 @@ fn a_request_in_http_2_has_the_shape_of_one_in_http_1() {
         .header("cookie", "d=4")
         .body(())
         .unwrap();
-    let settled = settled(request, Some([192, 0, 2, 7].into()));
+    let settled = settled(request);
     assert_eq!(settled.uri(), "/a%20b?c=d");
     assert_eq!(
         header(&settled, HOST.as_str()),
@@ -27,7 +36,7 @@ fn a_request_in_http_2_has_the_shape_of_one_in_http_1() {
     );
     assert_eq!(header(&settled, COOKIE.as_str()), ["a=1; b=2; c=3; d=4"]);
 
-    let without = super::settled(Request::get("/").body(()).unwrap(), None);
+    let without = self::settled(Request::get("/").body(()).unwrap());
     assert_eq!(header(&without, COOKIE.as_str()), [""; 0]);
 }
 
@@ -36,27 +45,71 @@ fn a_request_in_http_2_has_the_shape_of_one_in_http_1() {
 //# node saw them. What a client writes there itself is dropped.
 #[test]
 fn a_request_says_whom_it_comes_from_as_the_server_saw_and_not_as_it_claims() {
-    let claiming = || {
-        let request = Request::get("/a").header("host", "apps.example");
-        let request = request.header("cookie", "a=1");
-        let request = request.header("forwarded", "for=10.0.0.1");
-        let request = request.header("x-forwarded-for", "10.0.0.1");
-        let request = request.header("x-forwarded-for", "10.0.0.2");
-        let request = request.header("x-forwarded-proto", "http");
-        request.header("x-real-ip", "10.0.0.1").body(()).unwrap()
-    };
-    let known = settled(claiming(), Some([192, 0, 2, 7].into()));
-    assert_eq!(header(&known, "x-forwarded-for"), ["192.0.2.7"]);
-    let gone = settled(claiming(), None);
-    assert_eq!(header(&gone, "x-forwarded-for"), [""; 0]);
-    for request in [known, gone] {
-        assert_eq!(request.uri(), "/a");
-        assert_eq!(header(&request, "host"), ["apps.example"]);
-        assert_eq!(header(&request, "cookie"), ["a=1"]);
-        assert_eq!(header(&request, "forwarded"), [""; 0]);
-        assert_eq!(header(&request, "x-real-ip"), [""; 0]);
-        assert_eq!(header(&request, "x-forwarded-proto"), ["https"]);
-    }
+    let request = settled(claiming());
+    assert_eq!(header(&request, "x-forwarded-for"), ["192.0.2.7"]);
+    assert_eq!(request.uri(), "/a");
+    assert_eq!(header(&request, "host"), ["apps.example"]);
+    assert_eq!(header(&request, "cookie"), ["a=1"]);
+    assert_eq!(header(&request, "forwarded"), [""; 0]);
+    assert_eq!(header(&request, "x-real-ip"), [""; 0]);
+    assert_eq!(header(&request, "x-forwarded-proto"), ["https"]);
+}
+
+/// A request that says all there is to say of whom it comes from.
+fn claiming() -> Request<()> {
+    let request = Request::get("/a").header("host", "apps.example");
+    let request = request.header("cookie", "a=1");
+    let request = request.header("forwarded", "for=10.0.0.1");
+    let request = request.header("x-forwarded-for", "198.51.100.1");
+    let request = request.header("x-forwarded-for", "203.0.113.7, 10.0.0.2");
+    let request = request.header("x-forwarded-proto", "http");
+    request.header("x-real-ip", "10.0.0.1").body(()).unwrap()
+}
+
+/// What `claiming` says once it came from `peer`, where `10.0.0.0/8` are
+/// proxies, and the network that it is taken to come from.
+fn passed(peer: [u8; 4], way: Way) -> (Vec<String>, Option<Network>) {
+    let coming = Coming::from(peer.into(), way, "10.0.0.0/8".parse().unwrap());
+    let (request, network) = coming.settled(claiming());
+    let names = [
+        "x-forwarded-for",
+        "x-forwarded-proto",
+        "forwarded",
+        "x-real-ip",
+    ];
+    let said = names.iter().flat_map(|name| header(&request, name));
+    (said.map(str::to_owned).collect(), network)
+}
+
+//= docs/protection.md#behind-a-proxy
+//# An app then sees that one address in `x-forwarded-for`.
+#[test]
+fn only_a_known_proxy_is_believed() {
+    let network = |address: [u8; 4]| Network::of(address.into());
+    let known = network([203, 0, 113, 7]);
+    let said = |said: &[&str]| said.iter().map(|&said| said.to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        passed([10, 0, 0, 1], Way::Plain),
+        (said(&["203.0.113.7", "http"]), known)
+    );
+    assert_eq!(
+        passed([10, 0, 0, 1], Way::Edge),
+        (said(&["203.0.113.7", "https"]), known)
+    );
+    let other = network([192, 0, 2, 7]);
+    assert_eq!(
+        passed([192, 0, 2, 7], Way::Plain),
+        (said(&["192.0.2.7"]), other),
+        "it is no proxy"
+    );
+}
+
+#[test]
+fn what_a_proxy_may_have_said_is_let_be_where_none_is_known() {
+    let coming = Coming::from([192, 0, 2, 7].into(), Way::Plain, Proxies::default());
+    let (request, network) = coming.settled(claiming());
+    assert_eq!(request.headers(), claiming().headers());
+    assert_eq!(network, Network::of([192, 0, 2, 7].into()));
 }
 
 /// Where a server whose edge is `moved` sends a request for `/a?b` of `host`.

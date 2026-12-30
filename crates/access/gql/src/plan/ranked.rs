@@ -20,6 +20,7 @@ use super::{
 };
 use crate::catalog::Catalog;
 use crate::catalog::index::readable::Readable;
+use crate::catalog::source::Clause;
 
 /// The most rows that are looked for so: more take more than one page of an
 /// index for a vertex that has as many edges.
@@ -104,18 +105,21 @@ struct Found {
 /// is the better help, for it leaves edges out that this does not.
 fn turned(index: Readable, lookup: Option<&Lookup>, key: PropertyId) -> Option<Lookup> {
     let (known, by) = lookup.map_or_else(Default::default, |lookup| {
-        let properties = lookup.index.by().properties();
-        let known: Vec<_> = properties.zip(&lookup.alike).collect();
+        let parts = lookup.index.by().parts();
+        let known: Vec<_> = parts.zip(&lookup.alike).collect();
         (known, lookup.by.clone())
     });
-    let next = |of: &Readable| of.by().properties().nth(known.len());
+    // What is only of some has none of the others in any order.
+    let is_whole =
+        index.among(Clause::clone) == lookup.and_then(|lookup| lookup.index.among(Clause::clone));
+    let next = |of: &Readable| of.by().parts().nth(known.len())?.property();
     let is_by_key = lookup.is_none_or(|lookup| next(&lookup.index) == Some(key));
-    if next(&index) != Some(key) || !(by.is_empty() || is_by_key) {
+    if !is_whole || next(&index) != Some(key) || !(by.is_empty() || is_by_key) {
         return None;
     }
-    let first = index.by().properties().take(known.len());
-    let first = first.map(|property| {
-        let value = known.iter().find(|(of, _)| *of == property);
+    let first = index.by().parts().take(known.len());
+    let first = first.map(|part| {
+        let value = known.iter().find(|(of, _)| *of == part);
         value.map(|(_, value)| (*value).clone())
     });
     let alike = first.collect::<Option<Vec<_>>>()?;

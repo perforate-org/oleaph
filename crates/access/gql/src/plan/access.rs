@@ -1,18 +1,27 @@
 //! Ways to find the vertices of a place in a row, by what is true of them.
 
+pub(crate) mod implied;
+pub(super) mod seek;
+mod start;
+pub(super) mod toward;
+
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use lara_graph::NodeLabel;
 use leaph_gql::ast::CmpOp;
 use oleaph_data::PropertyId;
 
+use self::implied::is_implied;
 use super::early::reads;
-use super::expr::{Expr, Function, Labels};
+use super::expr::{Expr, Function, Labels, Property};
 use super::{Along, Hop, Landing, Listed, Lookup, Reach, Score, Slot, Step, Taken};
 use crate::catalog::Catalog;
+use crate::catalog::index::part::Part;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::index::{Carriers, End, Sharing, Sought};
+use crate::catalog::source::Clause;
 
 /// A way to find vertices.
 #[derive(Debug, Clone)]
@@ -80,10 +89,14 @@ pub(super) fn extent(lookup: &Lookup) -> Extent {
     }
 }
 
+/// What says what a clause is of a row that has the value of each of its columns in
+/// the place beside the property of that, if anything can.
+pub(super) type Reads = fn(&Clause) -> Option<(Expr, Vec<(PropertyId, Slot)>)>;
+
 /// What there is to find a vertex by.
 pub(super) struct Clues<'c> {
-    /// What there is an index of.
-    pub catalog: &'c Catalog,
+    /// What there is an index of, and what reads what indexes go by.
+    pub indexes: (&'c Catalog, Reads),
     /// The places that a row has something in by then.
     pub held: &'c BTreeSet<Slot>,
     /// What is true of each row that is kept in the end.
@@ -151,14 +164,56 @@ impl Clues<'_> {
 
     /// The best look into an index of `carriers` for what is in `slot`.
     pub(super) fn lookup(&self, slot: Slot, carriers: Carriers) -> Option<Lookup> {
-        let compared = self.compared(|expr| property_of(expr, slot));
-        let indexes = self.catalog.readable(carriers);
-        let lookups = indexes.filter_map(|index| look(index, &compared));
+        let compared = self.compared(|expr| Some(expr.clone()));
+        let (catalog, _) = self.indexes;
+        let indexes = catalog.readable(carriers);
+        let indexes = indexes.filter(|index| {
+            let is_known = index.among(|only| self.is_true(only, slot));
+            is_known.unwrap_or(true)
+        });
+        let lookups =
+            indexes.filter_map(|index| look(index, |part| self.said(part, slot, &compared)));
         lookups.min_by_key(|lookup| {
             let told = lookup.alike.len().saturating_add(lookup.by.len().min(1));
             let all = lookup.index.by().sorted().len();
             (extent(lookup), Reverse(told), all)
         })
+    }
+
+    /// Whether `clause` is true of what is in `slot`.
+    fn is_true(&self, clause: &Clause, slot: Slot) -> bool {
+        let facts: Vec<_> = self.facts().into_iter().map(unnamed).collect();
+        let wanted = self.of(clause, slot);
+        wanted.is_some_and(|wanted| is_implied(&facts, &wanted))
+    }
+
+    /// What `clause` says of what is in `slot`.
+    fn of(&self, clause: &Clause, slot: Slot) -> Option<Expr> {
+        let (_, reads) = self.indexes;
+        let (mut says, reads) = reads(clause)?;
+        put(&mut says, &reads, slot);
+        Some(says)
+    }
+
+    /// Those of what is `compared` that are of `part` of what is in `slot`.
+    fn said(
+        &self,
+        part: &Part,
+        slot: Slot,
+        compared: &[(Expr, CmpOp, Expr)],
+    ) -> Vec<(CmpOp, Expr)> {
+        let computed = match part {
+            Part::Property(_) => None,
+            Part::Computed(clause) => self.of(clause, slot),
+        };
+        let is_it = |expr: &Expr| {
+            part.property().map_or_else(
+                || computed.as_ref() == Some(&unnamed(expr)),
+                |property| property_of(expr, slot) == Some(property),
+            )
+        };
+        let said = compared.iter().filter(|(of, ..)| is_it(of));
+        said.map(|(_, op, value)| (*op, value.clone())).collect()
     }
 
     /// The best look into what an index has of the edges of each vertex, for
@@ -214,14 +269,46 @@ fn is_more(op: CmpOp, with: &Expr) -> bool {
     }
 }
 
-/// The look into `index` for what is `compared` so, by the properties that are;
-/// `None` when that says nothing of the first.
-fn look(index: Readable, compared: &[(PropertyId, CmpOp, Expr)]) -> Option<Lookup> {
+/// `expr`, where no property goes by its name if it has a number.
+fn unnamed(expr: &Expr) -> Expr {
+    fn within(expr: &mut Expr) {
+        if let Expr::Property(_, property) = expr
+            && property.number.is_some()
+        {
+            property.name = Arc::from("");
+        }
+        expr.children().into_iter().for_each(within);
+    }
+    let mut expr = expr.clone();
+    within(&mut expr);
+    expr
+}
+
+/// Has `expr` read from what is in `slot` what it reads from the places in `reads`,
+/// each the property beside it.
+fn put(expr: &mut Expr, reads: &[(PropertyId, Slot)], slot: Slot) {
+    if let Expr::Bound(place) = expr
+        && let Some((property, _)) = reads.iter().find(|(_, of)| of == place)
+    {
+        let property = Property {
+            name: Arc::from(""),
+            number: Some(*property),
+        };
+        *expr = Expr::Property(Box::new(Expr::Bound(slot)), property);
+        return;
+    }
+    for child in expr.children() {
+        put(child, reads, slot);
+    }
+}
+
+/// The look into `index` for what compares as `said` says of each part of what it
+/// goes by; `None` when that is nothing of the first.
+fn look(index: Readable, said: impl Fn(&Part) -> Vec<(CmpOp, Expr)>) -> Option<Lookup> {
     let mut alike = Vec::new();
     let mut by = Vec::new();
-    for property in index.by().properties() {
-        let said = compared.iter().filter(|(of, ..)| *of == property);
-        by = said.map(|(_, op, value)| (*op, value.clone())).collect();
+    for part in index.by().parts() {
+        by = said(part);
         by.retain(|(op, _)| *op != CmpOp::Ne);
         let Some(at) = by.iter().position(|(op, _)| *op == CmpOp::Eq) else {
             break;
@@ -334,7 +421,7 @@ pub(super) mod tests {
         let known = known.unwrap();
         let label = known.node_label(&"Person".parse().unwrap()).unwrap();
         let sorted = properties.iter().copied().map(PropertyId::new);
-        let by = By::new(sorted.map(Sorted::from)).unwrap();
+        let by: By = By::new(sorted.map(Sorted::from)).unwrap();
         let made = known.index(&"i".parse().unwrap(), (label, by), sharing);
         let (building, id) = made.unwrap();
         let ready = building.advance(id, Phase::Ready).unwrap();

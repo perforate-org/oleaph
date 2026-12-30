@@ -25,7 +25,7 @@ use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Answer, Bounds, Deadline, Failure, Script, When, group};
 
-use crate::unanswered::Unanswered;
+use crate::unanswered::{Broken, Unanswered};
 
 /// How long numbers that were taken are there to be used.
 const WHILE: Duration = Duration::from_secs(1);
@@ -380,6 +380,16 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
             Some(()) => Ok(()),
             None => go_on(self.home(), sequence, onward).await,
         }
+    }
+
+    /// Has the second sequence, which nobody else knows of, go on from where the
+    /// first came to.
+    pub(crate) async fn hand_on(&self, [before, now]: [Sequence; 2]) -> Result<(), Unanswered> {
+        let kept = self.reached(before).await.map_err(Broken::Unread)?;
+        if let Some(own) = &self.own {
+            own.begin(now, kept.unwrap_or_default());
+        }
+        Ok(())
     }
 
     /// The space, and where it is.
