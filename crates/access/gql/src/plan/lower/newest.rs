@@ -135,7 +135,7 @@ mod tests {
             left: vec![left.clone()],
             right: vec![right.clone()],
         };
-        let first = |product: PlanOp| format!("{:?}", sooner(&[scan.clone(), op], "t").first());
+        let first = |op: PlanOp| format!("{:?}", sooner(&[scan.clone(), op], "t").first());
         let told = format!("{:?}", Some(product(newest, scan)));
         assert_eq!(first(product(scan, newest)), told);
         assert_eq!(first(product(newest, scan)), told);

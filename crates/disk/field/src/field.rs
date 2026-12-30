@@ -7,6 +7,7 @@
 //!        last key bytes | hash [32] | leaves u32 | page len u32 |
 //!        len of the long contents u64
 //! then:  each plot, its page and its long contents, in the same order
+//! last:  the dates of its leaves, as `dates` writes them
 //! ```
 
 use std::borrow::Cow;
@@ -22,8 +23,9 @@ use oleaph_wal::{At as _, disk};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
+use crate::dates::{self, Dated};
 use crate::naming::Naming;
-use crate::page::{Held, Page, encode, find, long, plots};
+use crate::page::{Held, Long, Page, encode, find, long, plots};
 
 const FIELD: Format = Format::new(*b"OLFD", 1);
 
@@ -116,6 +118,8 @@ struct Index {
     spots: Box<[Spot]>,
     /// The first key of each page, one after another.
     firsts: Box<[u8]>,
+    /// Where the last plot ends, and the dates start.
+    end: u64,
 }
 
 impl Index {
@@ -144,6 +148,7 @@ impl Index {
         let index = Self {
             spots: spots.into_boxed_slice(),
             firsts: firsts.into_boxed_slice(),
+            end: at,
         };
         Ok((index, bounds, plots))
     }
@@ -243,6 +248,7 @@ impl Field {
             pages.push(page);
         }
         let index = FIELD.write(Vec::new(), |out| out.write_all(&index))?;
+        let dates = dates::encode(&leaves, naming)?;
         let file = disk::create(path, |file| {
             let mut out = BufWriter::new(file);
             out.write_all(&size(index.len()).to_le_bytes())?;
@@ -251,6 +257,7 @@ impl Field {
                 out.write_all(page)?;
                 long(plot).try_for_each(|content| out.write_all(content))?;
             }
+            out.write_all(&dates)?;
             out.flush()
         })?;
         let (field, _, named) = Self::with(file, (path, id), &index, naming)?;
@@ -286,6 +293,20 @@ impl Field {
             error,
         })?;
         Ok(plots)
+    }
+
+    /// The keys of its leaves that `naming` gave a date as it was written, in
+    /// order, each with its date: it reads no page.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read or is damaged there.
+    pub fn dated(&self) -> Result<Vec<Dated>, FieldError> {
+        let len = self.file.metadata()?.len().checked_sub(self.index.end);
+        let len = len.ok_or_else(|| self.damaged(DecodeError::Truncated))?;
+        let mut framed = vec![0; usize::try_from(len).map_err(io::Error::other)?];
+        self.file.read_exact_at(&mut framed, self.index.end)?;
+        dates::decode(&framed).map_err(|error| self.damaged(error))
     }
 
     /// Has the same file at `path`, under its number: linked from `from`, or
@@ -337,9 +358,46 @@ impl Field {
     pub(crate) fn leaves(&self, plot: usize) -> Result<Vec<Leaf>, FieldError> {
         let plot = u32::try_from(plot).map_err(io::Error::other)?;
         let page = self.read(self.id.place(plot))?;
+        // The long contents of a page lie after it, one after another: they
+        // are read at once.
+        let aside = || page.leaves().filter_map(|(_, held)| held.long());
+        let from = aside().map(|long| long.at()).min().unwrap_or_default();
+        let mut contents = vec![0; aside().map(|long| long.size()).sum()];
+        self.file.read_exact_at(&mut contents, from)?;
+        let content = |held: Held<'_>| {
+            let long = match held {
+                Held::Short(content) => return Ok(content.to_vec()),
+                Held::Long(long) => long,
+            };
+            let start = long.at().checked_sub(from);
+            let start = start.and_then(|start| usize::try_from(start).ok());
+            let rest = start.and_then(|start| contents.get(start..));
+            let content = rest.and_then(|rest| rest.get(..long.size()));
+            let content = content.filter(|content| self.is_named(&long, content));
+            content.map_or_else(
+                || Err(self.damaged(DecodeError::Checksum)),
+                |it| Ok(it.to_vec()),
+            )
+        };
         page.leaves()
-            .map(|(key, held)| Ok((key.to_vec(), self.content(held)?.into_owned())))
+            .map(|(key, held)| Ok((key.to_vec(), content(held)?)))
             .collect()
+    }
+
+    /// The leaves of its plot `plot`, counted from 0, each a key with the
+    /// digest of what it holds.
+    pub(crate) fn digests(&self, plot: usize) -> Result<Vec<(Vec<u8>, Digest)>, FieldError> {
+        let plot = u32::try_from(plot).map_err(io::Error::other)?;
+        let page = self.read(self.id.place(plot))?;
+        let leaves = page.leaves();
+        Ok(leaves
+            .map(|(key, held)| (key.to_vec(), held.digest(self.naming)))
+            .collect())
+    }
+
+    /// Whether `content` is the one that `long` names.
+    fn is_named(&self, long: &Long, content: &[u8]) -> bool {
+        self.naming.digest(content) == Some(long.digest())
     }
 
     /// About how many bytes its plots `plots` take in the file, what long
@@ -440,7 +498,7 @@ impl Field {
         };
         let mut content = vec![0; long.size()];
         self.file.read_exact_at(&mut content, long.at())?;
-        if self.naming.digest(&content) != Some(held.digest(self.naming)) {
+        if !self.is_named(&long, &content) {
             return Err(self.damaged(DecodeError::Checksum));
         }
         Ok(Cow::Owned(content))

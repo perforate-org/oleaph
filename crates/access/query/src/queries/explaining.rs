@@ -101,7 +101,7 @@ impl<S: Shards> Look<'_, '_, S> {
         let query = Query::new(query, sight.names(), parameters)?;
         let (space, moment) = self.at;
         let graph = Moment::at(self.access.shards(), space, moment);
-        let answer = Box::pin(self.access.run((space, graph), &query, &sight)).await?;
+        let answer = Box::pin(self.access.run((space, &graph), &query, &sight)).await?;
         Ok(answer.ok_or(Broken::Unread(Contended))?)
     }
 

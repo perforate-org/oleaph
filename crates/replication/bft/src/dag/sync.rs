@@ -24,12 +24,18 @@
 //! ([`Waits::to_ask`]). Nor does a member that is slower than the others ask
 //! for what came to its node and waits for it to take in: it asks for what
 //! it lacks once it took in all that had come when it first lacked it.
+//! One further behind asks for none of the blocks of now, nor for those they
+//! refer to one round after another back to where it is: these come to it in
+//! bursts, from the earliest on. It asks by name for what it lacks next when
+//! no burst brings it on.
 //!
 //! A member far behind lacks more than a message carries, and the others
 //! make more meanwhile. Once it took in a whole burst of one's blocks it
 //! asks that one for the next at once ([`Message::More`],
 //! [`Reach::onward`]): it comes nearer by a burst of each author's a
-//! round trip, however fast the rounds go by.
+//! round trip, however fast the rounds go by. One that starts again at a
+//! state it took asks every other so for the first: what it says it holds
+//! would bring it none before it said so twice.
 //!
 //! The commands a block names and does not carry go apart from it
 //! ([`Message::Parcel`]): their author sends them before the block,
@@ -57,15 +63,14 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::merkle::{Digest, Path, Twig};
-use oleaph_storage::StateLeaves;
+use oleaph_crypto::merkle::{Digest, Path};
 
 use super::core::{Core, Step};
 use super::{Block, Carried, Lean, Parcel, Section, Vertex};
 use super::{BlockId, Cited, Nonce, Round, Stay};
 use crate::Time;
-use crate::checkpoint::{Height, Manifest, Part, Succession};
-use crate::replica::FAN;
+use crate::checkpoint::{Height, Manifest, Part, Succession, Tips};
+use crate::replica::Portion;
 use crate::vertex::BlockHeader;
 use crate::view::Epoch;
 use crate::wire::{put_count, put_node, read_count, read_node};
@@ -87,14 +92,13 @@ const CHUNK_TAG: u8 = 10;
 const SITS_TAG: u8 = 11;
 const SUCCEEDED_TAG: u8 = 12;
 const AWAITS_TAG: u8 = 13;
-const TWIGS_TAG: u8 = 14;
-const LEAVES_TAG: u8 = 15;
-const MORE_TAG: u8 = 16;
-const SECTION_TAG: u8 = 17;
-const LEAN_TAG: u8 = 18;
-const ASKS_TAG: u8 = 19;
-const STAYS_TAG: u8 = 20;
-const POST_TAG: u8 = 21;
+const PORTIONS_TAG: u8 = 14;
+const MORE_TAG: u8 = 15;
+const SECTION_TAG: u8 = 16;
+const LEAN_TAG: u8 = 17;
+const ASKS_TAG: u8 = 18;
+const STAYS_TAG: u8 = 19;
+const POST_TAG: u8 = 20;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, for a chunk, and for some of the keys.
@@ -120,8 +124,9 @@ pub enum Message {
     /// each author's: up to which round, of each it holds any of. The
     /// receiver sends what it holds beyond ([`Reach::told`]).
     Holds(Round, BTreeMap<NodeId, Round>),
-    /// The same, once the sender took in a whole burst of the receiver's:
-    /// it asks for the next ([`Reach::onward`]).
+    /// The same, once the sender took in a whole burst of the receiver's, or
+    /// starts again at a state it took: it asks for the next at once
+    /// ([`Reach::onward`]).
     More(Round, BTreeMap<NodeId, Round>),
     /// Some of the commands that a block the sender is to make next, or
     /// makes now, carries.
@@ -144,12 +149,9 @@ pub enum Message {
     Manifest(Height, Manifest),
     /// The chunk of this index of the state kept at this height.
     Chunk(Height, u32, Vec<u8>),
-    /// What the subtree this leads to is made of, in the tree over the
-    /// keys of the state kept at this height: subtrees side by side.
-    Twigs(Height, Path, Vec<Twig>),
-    /// The leaves of the subtree this leads to, in the tree over the keys
-    /// of the state kept at this height: each a label with its content.
-    Leaves(Height, Path, StateLeaves),
+    /// What makes the subtree this leads to, in the tree over the keys of
+    /// the state kept at this height: subtrees side by side, or itself.
+    Portions(Height, Path, Vec<Portion>),
     /// The epoch the sender sits in. A receiver in a later one shows it
     /// how its epoch ended ([`Message::Succeeded`]).
     Sits(Epoch),
@@ -183,6 +185,13 @@ impl Message {
         Self::Holds(core.first_kept(), core.holds())
     }
 
+    /// The message that asks for the next burst of blocks beyond those
+    /// `core`'s member holds.
+    #[must_use]
+    pub fn more(core: &Core) -> Self {
+        Self::More(core.first_kept(), core.holds())
+    }
+
     /// The blocks, the section or the parcel it brings, or else the message as it is.
     ///
     /// # Errors
@@ -204,8 +213,7 @@ impl Message {
             | Self::Part(..)
             | Self::Manifest(..)
             | Self::Chunk(..)
-            | Self::Twigs(..)
-            | Self::Leaves(..)
+            | Self::Portions(..)
             | Self::Sits(_)
             | Self::Asks(..)
             | Self::Stays(_)
@@ -247,7 +255,7 @@ impl Message {
     /// the way to which subtree, and for a manifest or a chunk the height,
     /// then the manifest, or the index and the bytes with their count; for
     /// a subtree the height and the way to it, then the count of the
-    /// subtrees in it and each ([`Twig::encode`]), or of its leaves and
+    /// subtrees in it and each ([`Twig::encode`](oleaph_crypto::merkle::Twig::encode)), or of its leaves and
     /// each label and content with its length.
     ///
     /// # Errors
@@ -288,9 +296,10 @@ impl Message {
                         out.write_all(&index.to_le_bytes())
                     }
                     Part::Manifest => out.write_all(&[OF_MANIFEST]),
-                    Part::Keys(way) => {
+                    Part::Keys(way, tips) => {
                         out.write_all(&[OF_KEYS])?;
-                        way.encode(out)
+                        way.encode(out)?;
+                        tips.encode(out)
                     }
                 }
             }
@@ -303,20 +312,11 @@ impl Message {
                 out.write_all(&index.to_le_bytes())?;
                 put_bytes(out, bytes)
             }
-            Self::Twigs(height, way, twigs) => {
+            Self::Portions(height, way, portions) => {
                 out.write_all(&height.get().to_le_bytes())?;
                 way.encode(out)?;
-                put_count(out, twigs.len())?;
-                twigs.iter().try_for_each(|twig| twig.encode(out))
-            }
-            Self::Leaves(height, way, leaves) => {
-                out.write_all(&height.get().to_le_bytes())?;
-                way.encode(out)?;
-                put_count(out, leaves.len())?;
-                leaves.iter().try_for_each(|(label, content)| {
-                    put_bytes(out, label)?;
-                    put_bytes(out, content)
-                })
+                put_count(out, portions.len())?;
+                portions.iter().try_for_each(|portion| portion.encode(out))
             }
             Self::Sits(epoch) => out.write_all(&epoch.get().to_le_bytes()),
             Self::Asks(epoch, nonce) => {
@@ -350,8 +350,7 @@ impl Message {
             Self::Post(_) => POST_TAG,
             Self::Succeeded(_) => SUCCEEDED_TAG,
             Self::Awaits => AWAITS_TAG,
-            Self::Twigs(..) => TWIGS_TAG,
-            Self::Leaves(..) => LEAVES_TAG,
+            Self::Portions(..) => PORTIONS_TAG,
             Self::More(..) => MORE_TAG,
             Self::Section(_) => SECTION_TAG,
             Self::Lean(_) => LEAN_TAG,
@@ -364,8 +363,7 @@ impl Message {
     ///
     /// When the bytes end early or go on, a part is none, it carries or
     /// asks for more than [`BURST`], it names more than [`AUTHORS`] or
-    /// not each once, in order, its bytes are no parcel or section, or it
-    /// names more subtrees than one that keeps the state puts in a message.
+    /// not each once, in order, or its bytes are no parcel or section.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let tag: u8 = reader.read()?;
@@ -404,7 +402,7 @@ impl Message {
                 let part = match reader.read::<u8>()? {
                     OF_MANIFEST => Part::Manifest,
                     OF_CHUNK => Part::Chunk(reader.read()?),
-                    OF_KEYS => Part::Keys(Path::decode(&mut reader)?),
+                    OF_KEYS => Part::Keys(Path::decode(&mut reader)?, Tips::decode(&mut reader)?),
                     _ => return Err(DecodeError::Invalid),
                 };
                 Self::Part(height, part)
@@ -417,20 +415,12 @@ impl Message {
                 let height = Height::new(reader.read()?);
                 Self::Chunk(height, reader.read()?, reader.bytes()?.to_vec())
             }
-            TWIGS_TAG => {
-                let height = Height::new(reader.read()?);
-                let way = Path::decode(&mut reader)?;
-                let count = counted(&mut reader, FAN)?;
-                let twigs = (0..count).map(|_| Twig::decode(&mut reader));
-                Self::Twigs(height, way, twigs.collect::<Result<_, _>>()?)
-            }
-            LEAVES_TAG => {
+            PORTIONS_TAG => {
                 let height = Height::new(reader.read()?);
                 let way = Path::decode(&mut reader)?;
                 let count = read_count(&mut reader)?;
-                let leaves =
-                    (0..count).map(|_| Ok((reader.bytes()?.to_vec(), reader.bytes()?.to_vec())));
-                Self::Leaves(height, way, leaves.collect::<Result<_, DecodeError>>()?)
+                let portions = (0..count).map(|_| Portion::decode(&mut reader));
+                Self::Portions(height, way, portions.collect::<Result<_, _>>()?)
             }
             SITS_TAG => Self::Sits(Epoch::new(reader.read()?)),
             ASKS_TAG => Self::Asks(Epoch::new(reader.read()?), Nonce::new(reader.read()?)),
@@ -607,8 +597,7 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
         | Message::Part(..)
         | Message::Manifest(..)
         | Message::Chunk(..)
-        | Message::Twigs(..)
-        | Message::Leaves(..)
+        | Message::Portions(..)
         | Message::Sits(_)
         | Message::Asks(..)
         | Message::Stays(_)
@@ -711,6 +700,12 @@ pub struct Waits {
     flows: BTreeSet<NodeId>,
     /// How many beats on end it caught up while such blocks came.
     beats: u8,
+    /// How far its DAG took blocks in at the beat before the last.
+    stood: Option<Round>,
+    /// The same, at the last beat.
+    stands: Option<Round>,
+    /// How many beats it was far behind while its DAG took more in.
+    climbs: u8,
 }
 
 /// How many beats on end a member that catches up lets others send what is
@@ -718,7 +713,26 @@ pub struct Waits {
 /// blocks come ever later, and hold up what refers to them.
 const PATIENCE: u8 = 10;
 
+/// How many beats a member far behind goes by the blocks it is sent alone, as
+/// long as they bring it on: faulty members may send it those that the others
+/// let go, a few at a time, and it would never be abreast.
+const CLIMB: u8 = 60;
+
+/// How many rounds on from those its DAG takes in a member far behind asks
+/// for blocks by name: as many as a burst of one author's may bring.
+const NEXT: u64 = 64;
+
 impl Waits {
+    /// Those of a member that starts again at a state it took: the blocks
+    /// after it are to come.
+    pub(super) fn leapt() -> Self {
+        Self {
+            stood: Some(Round::FIRST),
+            stands: Some(Round::FIRST),
+            ..Self::default()
+        }
+    }
+
     /// Notes that `from` sent the block of `header`: if it is the first of a
     /// round after all those that came, the member asks at `due` for the
     /// blocks of the round it then lacks.
@@ -772,6 +786,12 @@ impl Waits {
     /// Notes whose blocks came since the last beat, and whether `core`'s
     /// member still catches up on them.
     fn beat(&mut self, core: &Core) {
+        self.climbs = match (core.lags(), self.goes_on(core)) {
+            (true, true) => self.climbs.saturating_add(1),
+            (true, false) => self.climbs,
+            (false, _) => 0,
+        };
+        self.stood = self.stands.replace(core.reach());
         let before = std::mem::replace(&mut self.before, self.came.clone());
         let flows = |(author, round): &(&NodeId, &Round)| {
             before.get(author).is_none_or(|then| then.lt(round))
@@ -802,12 +822,38 @@ impl Waits {
         core.catches_up() && !self.flows.is_empty() && self.beats.lt(&PATIENCE)
     }
 
+    /// Whether the DAG of `core`'s member took more in since the beat before
+    /// the last.
+    fn goes_on(&self, core: &Core) -> bool {
+        self.stood.is_some_and(|stood| stood.lt(&core.reach()))
+    }
+
+    /// Whether the blocks that `core`'s member is sent bring it on, so that
+    /// it needs no state of the others.
+    pub(super) fn is_brought_on(&self, core: &Core) -> bool {
+        self.climbs.lt(&CLIMB) && self.goes_on(core)
+    }
+
+    /// Whether the block `to`, which `core`'s member lacks, comes with the
+    /// bursts it is sent while it is far behind: they still bring it on, or
+    /// the block is further on than the next of them.
+    ///
+    /// The others say what they made last as well, and those blocks name the
+    /// ones before them. To ask for these leads back from the last round one
+    /// round a time, and keeps those that answer from sending the bursts.
+    fn follows(&self, core: &Core, to: Cited) -> bool {
+        let reach = core.reach();
+        let next = reach.get().saturating_add(NEXT);
+        core.lags() && (self.goes_on(core) || next.lt(&to.round().get()))
+    }
+
     /// Those of the blocks `wanted` that `core`'s member is to ask for.
     pub(super) fn to_ask(&self, core: &Core, wanted: &BTreeSet<Cited>) -> BTreeSet<BlockId> {
         let takes_in = self.takes_in(core);
         let asked = wanted
             .iter()
-            .filter(|to| !(takes_in && self.nears(to.author(), to.round())));
+            .filter(|to| !(takes_in && self.nears(to.author(), to.round())))
+            .filter(|to| !self.follows(core, **to));
         asked.map(|to| to.id()).collect()
     }
 }

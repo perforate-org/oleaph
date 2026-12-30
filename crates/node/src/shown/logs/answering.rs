@@ -18,7 +18,7 @@ use oleaph_statements::{Statement, Statements, Summary};
 use oleaph_storage::Deadline;
 
 use crate::args::looking::Source;
-use crate::client::watch::question::{Counting, Inquiry, Of, Question, Told};
+use crate::client::watch::question::{Counting, Inquiry, Of, Question, Revealing, Told};
 
 /// The most calls told of at once.
 const MOST: usize = 10_000;
@@ -62,6 +62,7 @@ impl Answering {
         match Inquiry::decode(inquiry) {
             Ok(Inquiry::Logs(question)) => self.logged(asker, question).await.encode(),
             Ok(Inquiry::Statements(counting)) => self.counted(asker, counting).await.encode(),
+            Ok(Inquiry::Values(revealing)) => self.revealed(asker, revealing).await.encode(),
             Err(error) => Told::<(Source, Found)>::Failed(error.to_string()).encode(),
         }
     }
@@ -70,8 +71,9 @@ impl Answering {
     async fn logged(&self, asker: Asker, question: Question) -> Told<(Source, Found)> {
         let (space, of, query) = question.into_parts();
         let name = match &of {
+            // Whoever controls a space has no say over the nodes that keep it.
+            Of::Named(_, Source::Node) | Of::Any(_) => None,
             Of::Named(name, _) => Some(name),
-            Of::Any(_) => None,
         };
         if let Err(refused) = self.lets(asker, (space, name)).await {
             return refused;
@@ -92,6 +94,25 @@ impl Answering {
         let period = since.unwrap_or(now)..=now;
         look(self.statements.upgrade(), move |statements| {
             statements.asked(space.get().into(), period)
+        })
+        .await
+    }
+
+    /// Has the values noted that `revealing` asks for, if `asker` may see them.
+    async fn revealed(&self, asker: Asker, revealing: Revealing) -> Told<(Statement, Summary)> {
+        let ((space, name), lasting) = revealing.into_parts();
+        let who = if let Asker::Client(key, chain) = &asker {
+            let sender = chain.as_ref().map(|chain| chain.sender());
+            sender.unwrap_or_else(|| Principal::of(key)).to_string()
+        } else {
+            "an operator".to_owned()
+        };
+        if let Err(refused) = self.lets(asker, (space, name.as_ref())).await {
+            return refused;
+        }
+        look(self.statements.upgrade(), move |statements| {
+            statements.reveal(space.get().into(), lasting, &who);
+            Ok(Vec::new())
         })
         .await
     }
@@ -185,12 +206,13 @@ fn find(
         let owners = logs.owners()?;
         let here = owners
             .iter()
-            .filter(|owner| owner.space() == u64::from(space.get()));
+            .filter(|owner| owner.space() == Some(space.get().into()));
         Ok(here.filter_map(Source::of).collect())
     };
     let (wanted, others) = match of {
         Of::Named(_, source) => (vec![source], Vec::new()),
         Of::Any(None) => (logged()?, Vec::new()),
+        Of::Any(Some(Source::Node)) => (vec![Source::Node], Vec::new()),
         Of::Any(Some(one)) => logged()?.into_iter().partition(|source| *source == one),
     };
     let each = u64::try_from(wanted.len()).ok();

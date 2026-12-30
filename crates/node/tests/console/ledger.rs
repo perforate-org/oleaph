@@ -27,7 +27,7 @@ pub(super) fn split_ledger(console: &mut Console, dir: &Path, (file, half): (&st
         terms.contains("follow s90")
     });
     assert!(followed.contains("follow s90"), "{followed}");
-    assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
+    assert_eq!(console.ask("divide 40", 1), "none to split", "small yet");
     // The node endorses splits on its own, too, every ten seconds: right
     // after such a round, so that this one does not find it done.
     console.after("endorse");

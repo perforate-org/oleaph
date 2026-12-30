@@ -229,7 +229,7 @@ where
             return None;
         }
         let state = self.holding();
-        let kept = state.resolve(call).ok()?.ok()?;
+        let kept = state.resolve(call, state.now()).ok()?.ok()?;
         let opened = state.opened(call, held).into_owned();
         self.run((opened, kept), held)
     }

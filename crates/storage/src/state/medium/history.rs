@@ -313,6 +313,7 @@ mod tests {
             }
             prop_assert_eq!(stored.value(), whole.value());
             prop_assert_eq!(stored.newest(), whole.newest());
+            prop_assert_eq!(Stored::due(&encoded), versions.due());
             prop_assert_eq!(stored.count(), whole.count());
             prop_assert_eq!(stored.footprint(b"key"), whole.footprint(b"key"));
             prop_assert_eq!(stored.digest(), whole.digest());

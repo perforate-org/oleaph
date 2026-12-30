@@ -53,7 +53,7 @@ pub use dense::{Branches, Dense};
 pub use hash::{Content, Digest};
 pub use plot::Plot;
 pub use sketch::{Drawn, Known, Part, Sketch};
-pub use stand::{Reach, Stand, between, parting};
+pub use stand::{Reach, Stand, between, cut, parting};
 pub use tree::{Batch, Sealed, Tree, Written, tend, write};
 pub use twig::{Path, Twig};
 pub use witness::{Invalid, Witness};

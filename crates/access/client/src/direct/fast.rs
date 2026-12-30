@@ -20,7 +20,7 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Outcome, WriteBatch};
 
 use crate::remote::{Call, Reply, Request};
-use crate::shards::{Shards, Witnesses};
+use crate::shards::{Ended, Shards, Witnesses};
 
 /// What became of a write on the fast path, as far as the client heard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +35,108 @@ pub(super) enum Sent {
     /// Too few recorded it, or the leader did not say: it may or may not
     /// apply.
     Unsure,
+}
+
+/// A write on the fast path under way, which tells the shards how it
+/// ended once it is dropped: it is given up on unless it applied, as when
+/// the caller drops it.
+pub(super) struct Finishing<'a, S: Shards> {
+    shards: &'a S,
+    shard: ShardId,
+    write: Witnesses,
+    end: Ended,
+}
+
+impl<'a, S: Shards> Finishing<'a, S> {
+    /// `write`, on its way to `shard`, one of `shards`.
+    pub(super) const fn new(shards: &'a S, shard: ShardId, write: Witnesses) -> Self {
+        Self {
+            shards,
+            shard,
+            write,
+            end: Ended::GaveUp,
+        }
+    }
+
+    /// Sends it, of `batch`, to the shard's leader and, as a witness, to
+    /// each of its replicas, and counts what they answer.
+    pub(super) async fn send(&self, batch: &WriteBatch) -> Sent {
+        let (shards, shard, write) = (self.shards, self.shard, &self.write);
+        let id = write.id();
+        let accept = Call::Accept {
+            id,
+            given_up: write.given_up().clone(),
+            batch: batch.clone(),
+            wait: Wait::Appended,
+        };
+        let mut heard = FuturesUnordered::new();
+        heard.push(Either::Left(async move {
+            Heard::Leader(shards.call(shard, accept).await)
+        }));
+        for &node in write.replicas() {
+            let witness = Call::Witness {
+                id,
+                batch: batch.clone(),
+            };
+            heard.push(Either::Right(async move {
+                Heard::Witness(
+                    node,
+                    shards.ask_one(node, Request::Shard(shard, witness)).await,
+                )
+            }));
+        }
+        let mut count = Count::default();
+        while let Some(one) = heard.next().await {
+            match one {
+                Heard::Leader(Some(Reply::Appended {
+                    term,
+                    voters,
+                    needed,
+                    ..
+                })) => {
+                    count.appended = Some(Appended {
+                        term,
+                        voters,
+                        needed,
+                    });
+                }
+                Heard::Leader(Some(reply)) => return settled(reply),
+                Heard::Leader(None) => return Sent::Unsure,
+                Heard::Witness(node, Some(Reply::Witnessed(Witnessed::Recorded(term)))) => {
+                    let _earlier = count.records.insert(node, term);
+                }
+                Heard::Witness(..) => {}
+            }
+            if count.done() {
+                return Sent::Done;
+            }
+        }
+        Sent::Unsure
+    }
+
+    /// Asks the shard's leader to append it, of `batch`, again, and to
+    /// answer once it applied it.
+    pub(super) async fn settle(&self, batch: &WriteBatch) -> Sent {
+        let (shards, shard, write) = (self.shards, self.shard, &self.write);
+        let call = Call::Accept {
+            id: write.id(),
+            given_up: write.given_up().clone(),
+            batch: batch.clone(),
+            wait: Wait::Applied,
+        };
+        shards.call(shard, call).await.map_or(Sent::Unsure, settled)
+    }
+
+    /// Tells the shards that it applied.
+    pub(super) fn applied(mut self) {
+        self.end = Ended::Applied;
+    }
+}
+
+impl<S: Shards> Drop for Finishing<'_, S> {
+    fn drop(&mut self) {
+        self.shards.finished(&self.write, self.end);
+    }
 }
 
 /// What one replica answered.
@@ -80,83 +182,6 @@ impl Count {
             .count();
         recorded.saturating_add(1) >= appended.needed
     }
-}
-
-/// Sends `write` of `batch` to `shard`'s leader and, as a witness, to
-/// each of its replicas, and counts what they answer.
-pub(super) async fn send<S: Shards>(
-    shards: &S,
-    shard: ShardId,
-    write: &Witnesses,
-    batch: &WriteBatch,
-) -> Sent {
-    let id = write.id();
-    let accept = Call::Accept {
-        id,
-        given_up: write.given_up().clone(),
-        batch: batch.clone(),
-        wait: Wait::Appended,
-    };
-    let mut heard = FuturesUnordered::new();
-    heard.push(Either::Left(async move {
-        Heard::Leader(shards.call(shard, accept).await)
-    }));
-    for &node in write.replicas() {
-        let witness = Call::Witness {
-            id,
-            batch: batch.clone(),
-        };
-        heard.push(Either::Right(async move {
-            Heard::Witness(
-                node,
-                shards.ask_one(node, Request::Shard(shard, witness)).await,
-            )
-        }));
-    }
-    let mut count = Count::default();
-    while let Some(one) = heard.next().await {
-        match one {
-            Heard::Leader(Some(Reply::Appended {
-                term,
-                voters,
-                needed,
-                ..
-            })) => {
-                count.appended = Some(Appended {
-                    term,
-                    voters,
-                    needed,
-                });
-            }
-            Heard::Leader(Some(reply)) => return settled(reply),
-            Heard::Leader(None) => return Sent::Unsure,
-            Heard::Witness(node, Some(Reply::Witnessed(Witnessed::Recorded(term)))) => {
-                let _earlier = count.records.insert(node, term);
-            }
-            Heard::Witness(..) => {}
-        }
-        if count.done() {
-            return Sent::Done;
-        }
-    }
-    Sent::Unsure
-}
-
-/// Asks `shard`'s leader to append `write` of `batch` again, and to
-/// answer once it applied it.
-pub(super) async fn settle<S: Shards>(
-    shards: &S,
-    shard: ShardId,
-    write: &Witnesses,
-    batch: &WriteBatch,
-) -> Sent {
-    let call = Call::Accept {
-        id: write.id(),
-        given_up: write.given_up().clone(),
-        batch: batch.clone(),
-        wait: Wait::Applied,
-    };
-    shards.call(shard, call).await.map_or(Sent::Unsure, settled)
 }
 
 /// What the leader's `reply`, other than that it appended the write,
