@@ -407,9 +407,10 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
         Call::Rollout(app) => Reply::Rollout(replica.rollout(&app).map(Box::new)),
-        apps @ (Call::Query(_) | Call::Within(..) | Call::Parting(_)) => {
-            told_of(replica, apps).await
-        }
+        apps @ (Call::Query(_)
+        | Call::Within(..)
+        | Call::Parting(_)
+        | Call::Propose(Command::Call(_) | Command::Script(_))) => told_of(replica, apps).await,
         Call::Publish(asked) => publishing::answer(replica, asked).await,
         other @ (Call::Begin
         | Call::AsOf(_)

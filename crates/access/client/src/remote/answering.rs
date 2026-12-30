@@ -199,7 +199,7 @@ async fn digested(replica: &impl Replicated, span: &Span) -> Reply {
 }
 
 /// What `replica` did with `command`.
-async fn propose(replica: &impl Replicated, command: Command) -> Reply {
+pub(crate) async fn propose(replica: &impl Replicated, command: Command) -> Reply {
     match replica.propose(command).await {
         Ok(outcome) => Reply::Applied(outcome),
         Err(error) => failed(error),

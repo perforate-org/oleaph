@@ -5,7 +5,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use futures_util::FutureExt as _;
-use oleaph_bft::{Disallowed, Ledger};
+use oleaph_bft::{Disallowed, Ledger, Tenant};
 use oleaph_consensus::{Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction};
 use oleaph_shard::{Reading, Shard, SpaceId};
 use oleaph_storage::{
@@ -110,7 +110,10 @@ impl Replicated for Member {
     }
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
-        panic!("a client signs what it writes: {command:?}")
+        let is_of_a_space = Tenant::of(&command).is_some();
+        assert!(is_of_a_space, "a client signs what it writes: {command:?}");
+        // The shard says so of one that is not there.
+        Ok(Outcome::Aborted(UNALLOWED))
     }
 }
 
@@ -266,6 +269,32 @@ fn a_space_takes_its_apps_along_as_it_moves() {
 }
 
 #[test]
+fn a_member_runs_nothing_on_what_a_space_that_moved_left_there() {
+    let town = Town::new();
+    shares(&town, WEST);
+    let ann = guest(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    installs(&ann, shop, b"counts").unwrap();
+    let _added = adds(&ann, shop, "1").unwrap();
+    let runs = |shard| {
+        let call = oleaph_storage::Call::app(counter(), b"tell".to_vec(), Vec::new(), Vec::new());
+        let area = Tenant::new(1).prefix();
+        let placed = Command::Call(call).under(&area).unwrap();
+        told(&town.as_it_is(shard), Call::Propose(placed))
+    };
+    let tells = |shard| matches!(runs(shard), Reply::Applied(Outcome::Called { .. }));
+    let barred = Reply::Applied(Outcome::Aborted(UNALLOWED));
+    assert!(tells(EAST), "{:?}", runs(EAST));
+
+    let moved = ready(steward(&town).lodging().rehouse(&name("shop"), WEST));
+    assert_eq!(moved, Ok(()));
+    assert_eq!(runs(EAST), barred, "it is another's by now");
+    assert!(tells(WEST), "{:?}", runs(WEST));
+    super::run_errands(&town);
+    assert_eq!(runs(EAST), barred, "nor once nothing is left");
+}
+
+#[test]
 fn an_app_installed_while_its_space_moves_goes_along() {
     let town = Town::new();
     shares(&town, WEST);
@@ -333,7 +362,7 @@ fn a_member_tells_of_no_app_of_a_space_that_is_not_there() {
         told(&ledger, Call::Within(area, Box::new(asked)))
     };
     assert!(matches!(face(SHOP.prefix()), Reply::Face(..)));
-    let absent = face(oleaph_bft::Tenant::new(9).prefix());
+    let absent = face(Tenant::new(9).prefix());
     assert_eq!(absent, Reply::Refused(UNALLOWED));
     let whole = face(Prefix::new(b""));
     assert_eq!(whole, Reply::Refused(UNALLOWED), "of no space");

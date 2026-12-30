@@ -75,8 +75,6 @@ mod search;
 
 pub use self::answering::parting::{Parted, Parting};
 pub use self::answering::publishing::{Noted, Publishing};
-#[cfg(feature = "bft")]
-pub(crate) use self::answering::query;
 #[cfg(not(feature = "bft"))]
 use self::answering::query;
 pub(crate) use self::answering::query::is_told;
@@ -84,6 +82,8 @@ pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::answering::status::Status;
 pub use self::answering::{answer, answer_indexed};
+#[cfg(feature = "bft")]
+pub(crate) use self::answering::{propose, query};
 pub(crate) use self::as_of::Reached;
 pub use self::as_of::{AsOf, Look, Sight, Walk, Walked};
 pub use self::chunk::sample::{Leaf, Proof};
