@@ -133,6 +133,7 @@ fn what_is_of_one_thing_alone_is_done_in_steps() {
     let (people, _) = done(&Catalog::default(), PERSON);
     for (sql, pace) in [
         ("ALTER TABLE person DROP COLUMN age", Pace::Staged),
+        ("ALTER TABLE person DROP COLUMN age CASCADE", Pace::AtOnce),
         (
             "ALTER TABLE person ALTER COLUMN age SET NOT NULL",
             Pace::Staged,
@@ -976,6 +977,11 @@ fn a_view_called_otherwise_leaves_all_else() {
     let TableChange::Show(called, view, instead) = change else {
         panic!("no view");
     };
+    let unread = |of: &Catalog| of.show(&called, &view, instead).map(drop);
+    let missing = Err(Undeclared::Missing(name("letter")));
+    assert_eq!(unread(&Catalog::default()), missing);
+    let (other, _) = done(&Catalog::default(), "CREATE TABLE letter (id INT)");
+    assert_eq!(unread(&other), Err(Undeclared::NoColumn(name("post"))));
     let catalog = catalog.show(&called, &view, instead).unwrap();
     let restate = |_: &Catalog, _, _: &Clause| None;
     let subject = Subject::View(name("sent"));
@@ -1252,8 +1258,13 @@ fn a_key_that_another_sees_to_is_none_of_its_own() {
 
 #[test]
 fn a_table_like_another_is_told_of_after_it_is_there() {
-    let more = |sql: &str| defining(sql).likened().unwrap().more().len();
-    assert_ne!(more("CREATE TABLE t (LIKE u INCLUDING ALL)"), 0);
+    let made = defining("CREATE TABLE t (LIKE u INCLUDING ALL)");
+    let more = made.likened().unwrap().more();
+    let [(like, queries)] = more.as_slice() else {
+        panic!("{more:?}");
+    };
+    assert_eq!(*like, "u");
+    assert!(!queries.is_empty(), "{more:?}");
 }
 
 #[test]

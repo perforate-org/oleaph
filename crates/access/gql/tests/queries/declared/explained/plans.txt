@@ -605,3 +605,27 @@ Index Scan using had on city
 SELECT name FROM city WHERE doc ->> 'a' = 'b' AND doc #>> '{a,b}' IS NULL
 Seq Scan on city
   Filter: (((city.doc ->> 'a') = 'b') AND ((city.doc #>> '{a, b}') IS NULL))
+
+SELECT a, b FROM GRAPH_TABLE (MATCH ANY SHORTEST (p:person)-[k:knows]->+(q:person) WHERE p.name = 'x' AND q.age > 3 COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  Filter: ((knows.to IS LABELED person) AND (knows.to.age > 3))
+  ->  Seq Scan on person
+        Filter: (person.name = 'x')
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+        Edges: 1..
+        Shortest: one
+
+SELECT a, b FROM GRAPH_TABLE (MATCH ANY SHORTEST (p:person)-[k:knows]->+(q:person) WHERE q.name = 'x' COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  ->  Nested Loop
+        ->  Seq Scan on person
+        ->  Seq Scan on person person_1
+              Filter: ((person_1 IS LABELED person) AND (person_1.name = 'x'))
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+        Joined To: person_1
+        Edges: 1..
+        Shortest: one

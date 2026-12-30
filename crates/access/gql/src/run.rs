@@ -945,8 +945,7 @@ fn apart_nodes(rows: Cow<'_, [Row]>, start: Slot, edges: &[Slot], ends: PathEnds
 
 /// Whether `walk` comes to no vertex twice, but for its two ends as `ends` say.
 fn are_apart(walk: &Walk, ends: PathEnds) -> bool {
-    let is_round =
-        ends == PathEnds::MayMeet && walk.len() > 0 && walk.vertices().next() == Some(walk.end());
+    let is_round = ends == PathEnds::MayMeet && walk.vertices().next() == Some(walk.end());
     let mut met = BTreeSet::new();
     let mut vertices = walk.vertices().skip(usize::from(is_round));
     vertices.all(|vertex| met.insert(vertex))
