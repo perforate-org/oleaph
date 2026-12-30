@@ -437,6 +437,14 @@ below are covered so far.
 | A change commits on all of its shards or on none. | Model: [`atomic`](../specs/txn/txn.qnt) |
 | so a node answers `403` for the other spaces | Test: [`a_node_answers_the_queries_of_a_space_it_is_told_to`](../crates/node/tests/console/apps.rs) |
 | Such a request takes effect once, however often it arrives. | Model: [`once`](../specs/grants/edits.qnt); Test: [`what_is_signed_is_done_once`](../crates/access/query/tests/queries/granted/written.rs) |
+| `ANY SHORTEST` finds one shortest path between two nodes, and `ALL SHORTEST` every path of that length. | Test: [`made_up_shortest_paths_are_the_shortest_there_are`](../crates/access/gql/tests/queries/made_up/shortest.rs) |
+| moves those of a larger node too, some at a time | Test: [`a_node_with_too_many_edges_becomes_another_too`](../crates/access/query/tests/queries/statements.rs) |
+| It holds when two people add edges at once: if both together would close a cycle, one of them fails. | Test: [`edges_that_are_to_close_no_cycle_close_none`](../crates/access/query/tests/queries/statements.rs) |
+| `MATCH (f:Folder {name: 'Photos'}), (g:Folder {name: 'Trips'}) OPTIONAL MATCH back = ANY SHORTEST (g)-[:CONTAINS]->*(f) FILTER back IS NULL INSERT (f)-[:CONTAINS]->(g)` | Test: [`a_query_adds_no_edge_where_there_is_a_way_back`](../crates/access/query/tests/queries/statements.rs) |
+| Counts, paths and queries see nothing else. | Test: [`the_rest_of_a_graph_is_not_there`](../crates/access/query/tests/queries/granted/sub_graph.rs) |
+| `subGraph` of a part gives what both of them choose. | Test: [`a_part_of_a_part_is_in_both`](../crates/access/query/tests/queries/granted/sub_graph.rs) |
+| A change fails if it would leave what it writes outside of the part | Test: [`only_what_is_in_a_part_is_changed`](../crates/access/query/tests/queries/granted/sub_graph.rs) |
+| Someone with permissions finds in a part only what they may see. | Test: [`nobody_does_in_a_part_what_they_may_not`](../crates/access/query/tests/queries/granted/sub_graph.rs) |
 | Table names ignore case. | Test: [`a_table_keeps_its_name_whatever_the_case_it_is_written_in`](../crates/access/query/tests/queries/tables.rs) |
 | Others read and write the graph meanwhile. | Model: [`asIfEveryVertexWereRead`](../specs/indexes/indexes.qnt); Test: [`an_index_is_made_and_dropped_while_others_write`](../crates/access/query/tests/queries/indexes.rs) |
 | An index on edges finds the edges and both of their ends | Test: [`edges_of_a_value_are_found_in_their_index_with_both_ends`](../crates/access/gql/tests/queries/lookups.rs) |
