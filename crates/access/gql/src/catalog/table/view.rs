@@ -497,8 +497,7 @@ mod tests {
             let is_view = |table: &Name| ["v", "V", "w", "x"].contains(&table.as_str());
             let is_there =
                 |table: &Name, column: Option<&Name>| !is_view(table) && !is_gone(table, column);
-            let left = views.only(is_there, |_| true);
-            names(&left).join(" ")
+            names(&views.only(is_there, |_| true)).join(" ")
         };
         assert_eq!(left(("z", None)), "v w x");
         assert_eq!(left(("t", None)), "x");

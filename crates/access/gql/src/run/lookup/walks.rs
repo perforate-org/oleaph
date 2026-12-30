@@ -428,9 +428,9 @@ mod tests {
         search.taken = BTreeMap::from([((0, near), taken)]);
         search.leave(&mut origins);
         assert_eq!(origins[0].aims, Some(BTreeSet::from([far])));
-        let mut taken = Taken::default();
-        assert!(taken.takes(&many, 1));
-        let _none = search.taken.insert((0, far), taken);
+        let mut further = Taken::default();
+        assert!(further.takes(&many, 1));
+        let _none = search.taken.insert((0, far), further);
         search.leave(&mut origins);
         assert_eq!(origins.each_ref().map(Origin::goes_on), [false, true]);
     }
