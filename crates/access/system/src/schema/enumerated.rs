@@ -2,19 +2,19 @@
 
 use leaph_gql::ast::{Enumeration, ValueType};
 use leaph_gql::type_check::Type;
-use oleaph_gql::{Enumerated as Declared, Name, Value};
+use oleaph_gql::{Catalog, Enumerated as Declared, Name, Value};
 
 use crate::cell::Cell as _;
-use crate::home::Home;
-use crate::home::Searched;
+use crate::home::{Home, Placed, Searched};
 use crate::kind::Kind;
 use crate::object::Oid;
-use crate::said::quoted;
 
 /// An enumerated type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Enumerated {
-    name: String,
+    /// What the catalog calls it.
+    called: Name,
+    placed: Placed,
     /// The same as a statement has it.
     spoken: String,
     /// What it is known by, and what the type of its arrays is.
@@ -26,7 +26,7 @@ pub(crate) struct Enumerated {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Labels {
     id: Oid,
-    name: String,
+    placed: Placed,
     spoken: String,
     /// How long a value is, and how it is aligned and stored, and its category.
     size: i16,
@@ -34,22 +34,27 @@ pub(crate) struct Labels {
 }
 
 impl Enumerated {
-    /// The one that is called `name`, as `declared`; `None` when there have been
+    /// The one of `catalog` that is called `name`, as `declared`; `None` when there have been
     /// too many changes to tell it from others. Names are looked for where
     /// `searched` says.
-    pub(super) fn new((name, declared): (&Name, &Declared), searched: &Searched) -> Option<Self> {
+    pub(super) fn new(
+        (name, declared): (&Name, &Declared),
+        (catalog, searched): (&Catalog, &Searched),
+    ) -> Option<Self> {
         let since = declared.since();
+        let placed = Placed::of(name, catalog);
         Some(Self {
-            name: name.as_str().to_owned(),
-            spoken: searched.spoken(Labels::home(), &quoted(name.as_str())),
+            called: name.clone(),
+            spoken: searched.spoken(&placed),
+            placed,
             ids: (Oid::since(since)?, Oid::arrays(since)?),
             labels: declared.says().labels().to_vec(),
         })
     }
 
-    /// Its name.
-    pub(crate) fn name(&self) -> &str {
-        &self.name
+    /// Whether the catalog calls it `name`.
+    pub(crate) fn is_called(&self, name: &Name) -> bool {
+        self.called == *name
     }
 
     /// What it is known by, and what the type of its arrays is.
@@ -62,14 +67,17 @@ impl Enumerated {
         let spoken = &self.spoken;
         let one = Labels {
             id: self.ids.0,
-            name: self.name.clone(),
+            placed: self.placed.clone(),
             spoken: spoken.clone(),
             size: 4,
             letters: ['i', 'p', 'E'],
         };
         let many = Labels {
             id: self.ids.1,
-            name: format!("_{}", self.name),
+            placed: Placed::new(
+                self.placed.home().clone(),
+                format!("_{}", self.placed.name()),
+            ),
             spoken: format!("{spoken}[]"),
             size: -1,
             letters: ['i', 'x', 'A'],
@@ -100,7 +108,7 @@ impl Labels {
     pub(super) fn of(declared: &ValueType, types: &[Enumerated]) -> Option<Self> {
         let of = labels(declared)?;
         let mut types = types.iter();
-        let [one, many] = types.find(|one| one.name == of.name())?.each();
+        let [one, many] = types.find(|one| one.called.as_str() == of.name())?.each();
         let is_array = Kind::of(declared).element().is_some();
         Some(if is_array { many } else { one })
     }
@@ -126,7 +134,7 @@ impl Labels {
 
     /// Its name.
     pub(crate) fn name(&self) -> &str {
-        &self.name
+        self.placed.name()
     }
 
     /// The same as a statement has it.
@@ -145,8 +153,8 @@ impl Labels {
     }
 
     /// The schema that it is in.
-    pub(crate) const fn home() -> Home {
-        Home::Public
+    pub(crate) const fn home(&self) -> &Home {
+        self.placed.home()
     }
 }
 

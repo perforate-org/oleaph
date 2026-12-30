@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use oleaph_gql::{
-    By, Carriers, Catalog, Clause, Finds, IndexChange, IndexExtent, IndexId, IndexKey, Labeled,
-    Name, Named, Otherwise, Phase, Refused, Sharing, Unfit, Unindexed, Unsorted, Wanted,
+    By, Carriers, Catalog, Clause, Finds, IndexChange, IndexExtent, IndexId, IndexKey, Key,
+    Labeled, Name, Named, Otherwise, Phase, Refused, Unfit, Unindexed, Unsorted, Wanted,
 };
 
 use crate::catalogs::Error;
@@ -114,23 +114,20 @@ impl<L: Site> Indexing<L> {
         self.begin(name, (carriers, extent), finds).await
     }
 
-    /// Has only one of what carries a label have the same under some
-    /// properties, `by` both, which an index `name` sees to.
+    /// Has only one of what `carriers` carry have the same under the properties of
+    /// `key`, which an index sees to that is called as it is.
     ///
     /// # Errors
     ///
     /// As [`Self::make`].
-    pub(crate) async fn keep(
-        &mut self,
-        name: &Name,
-        by: (Carriers, &By),
-    ) -> Result<(), Unanswered> {
+    pub(crate) async fn keep(&mut self, carriers: Carriers, key: &Key) -> Result<(), Unanswered> {
         let catalog = self.site.read().await?;
-        if catalog.is_unique(by.0, by.1) {
+        if catalog.is_unique(carriers, key.by(), key.sharing()) {
             return Ok(());
         }
-        let extent = IndexExtent::from(by.1.clone());
-        self.begin(name, (by.0, extent), Sharing::One.into()).await
+        let extent = IndexExtent::from(key.by().clone());
+        self.begin(key.name(), (carriers, extent), key.sharing().into())
+            .await
     }
 
     /// As [`Self::make`], of `carriers`.

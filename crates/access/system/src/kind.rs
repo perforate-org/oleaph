@@ -57,6 +57,10 @@ fn said(declared: &ValueType) -> Option<i32> {
             let scale = i32::from(i16::try_from(scale.unwrap_or(0)).ok()?);
             (precision << 16).checked_add(scale)?
         }
+        ValueType::LocalTime { precision, .. }
+        | ValueType::ZonedTime { precision, .. }
+        | ValueType::LocalDateTime { precision, .. }
+        | ValueType::ZonedDateTime { precision, .. } => return precision.map(i32::from),
         _ => return None,
     };
     modifier.checked_add(SAID)
@@ -229,6 +233,15 @@ impl Kind {
         is_said.then_some((digits >> 16, digits & 0xffff))
     }
 
+    /// How many digits of a second a time has, if it says.
+    pub(crate) fn seconds(self) -> Option<i32> {
+        let is_timed = matches!(
+            self.element,
+            Scalar::Time | Scalar::TimeTz | Scalar::Timestamp | Scalar::TimestampTz
+        );
+        (is_timed && self.modifier >= 0).then_some(self.modifier)
+    }
+
     /// Its name in the catalog.
     pub(crate) fn name(self) -> String {
         let (name, _) = self.element.names();
@@ -238,14 +251,21 @@ impl Kind {
         }
     }
 
-    /// The moment or the while that `text` says, as is written of it; `None` of
+    /// The moment, the while, the integer or the truth that `text` says, as is written of it; `None` of
     /// other types, whose texts are all that is known of them.
     pub(crate) fn settled(self, text: &str) -> Option<String> {
         let declared = match (self.form, self.element) {
             (Form::One, Scalar::TimestampTz) => ValueType::ZonedDateTime {
                 keyword: Keyword::new("TIMESTAMP WITH TIME ZONE"),
+                precision: None,
             },
             (Form::One, Scalar::Interval) => ValueType::Duration,
+            (Form::One, Scalar::Bool) => ValueType::Bool {
+                keyword: Keyword::new("BOOLEAN"),
+            },
+            (Form::One, Scalar::Int2 | Scalar::Int4 | Scalar::Int8) => ValueType::Int64 {
+                keyword: Keyword::new("BIGINT"),
+            },
             _ => return None,
         };
         write(&eval_cast_expr(Value::Text(text.to_owned()), &declared).ok()?)
@@ -275,7 +295,11 @@ impl Kind {
             Form::One => "",
             Form::Many => "[]",
         };
-        format!("{name}{}{arrays}", says.unwrap_or_default())
+        let says = says.or_else(|| self.seconds().map(|after| format!("({after})")));
+        // Whether a time has a zone is said last.
+        let zone = name.find(' ').filter(|_| self.seconds().is_some());
+        let (first, rest) = name.split_at(zone.unwrap_or(name.len()));
+        format!("{first}{}{rest}{arrays}", says.unwrap_or_default())
     }
 
     /// How many bytes a value takes, -1 where that differs.
@@ -358,6 +382,26 @@ mod tests {
             ("LIST<STRING>", "text[]", "_text", -1),
             ("LIST<DECIMAL(5)>", "numeric(5,0)[]", "_numeric", 327_684),
             ("LIST<LIST<STRING>>", "json", "json", -1),
+            (
+                "TIMESTAMP(3)",
+                "timestamp(3) without time zone",
+                "timestamp",
+                3,
+            ),
+            (
+                "TIMESTAMP(0) WITH TIME ZONE NOT NULL",
+                "timestamp(0) with time zone",
+                "timestamptz",
+                0,
+            ),
+            (
+                "LIST<LOCAL TIME(1)>",
+                "time(1) without time zone[]",
+                "_time",
+                1,
+            ),
+            ("ZONED TIME(2)", "time(2) with time zone", "timetz", 2),
+            ("TIMESTAMP", "timestamp without time zone", "timestamp", -1),
         ] {
             let kind = of(declared);
             assert_eq!(kind.full(), full, "{declared}");
@@ -367,6 +411,7 @@ mod tests {
         }
         assert_eq!(of("VARCHAR(40)").longest(), Some(40));
         assert_eq!(of("VARCHAR").longest(), None);
+        assert_eq!(of("VARCHAR(40)").seconds(), None);
         assert_eq!(of("DECIMAL(10, 2)").digits(), Some((10, 2)));
     }
 

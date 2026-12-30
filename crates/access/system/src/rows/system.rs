@@ -11,7 +11,7 @@ use crate::schema::comment::{Comment, Shelf};
 use crate::schema::constraint::Constraint;
 use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::{Company, Relation, Shape};
-use crate::schema::roles::{OWNER, Roles};
+use crate::schema::roles::{KEEPER, KEEPER_NAME, OWNER, Roles};
 use crate::schema::view::View;
 
 /// What reads an array.
@@ -65,6 +65,7 @@ pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet>
             })
             .collect(),
         "pg_sequence" => sequences(schema, |id, sequence| Some(sequence.row(id))),
+        "pg_namespace" => namespaces(schema.homes()),
         "pg_depend" => depend(schema),
         "pg_rewrite" => {
             let shown = views(relations);
@@ -87,6 +88,30 @@ pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet>
         }
         _ => return None,
     })
+}
+
+/// What may be done in the schema `public`: all may see it.
+pub(super) fn public() -> Value {
+    let whom = [format!("{KEEPER_NAME}=UC"), "=U".to_owned()];
+    let granted = whom.map(|whom| Value::Text(format!("{whom}/{KEEPER_NAME}")));
+    Value::List(granted.into())
+}
+
+/// The rows of `pg_namespace` for `homes`.
+fn namespaces(homes: &[Home]) -> Sheet {
+    let homes = homes.iter().map(|home| {
+        let (owner, granted) = match home {
+            Home::Public => (KEEPER, public()),
+            Home::System | Home::Information | Home::Toast | Home::Made(..) => (OWNER, Value::Null),
+        };
+        [
+            ("oid", home.oid().cell()),
+            ("nspname", home.name().cell()),
+            ("nspowner", owner.cell()),
+            ("nspacl", granted),
+        ]
+    });
+    homes.collect()
 }
 
 /// Whether `relation` has indexes, and ties to other tables, and how many
@@ -149,7 +174,7 @@ fn fillings(table: &Relation, schema: &Schema) -> Vec<[(&'static str, Value); 7]
     let drawing = table.columns().iter();
     let drawing = drawing.filter_map(|column| Some((column.number(), column.drawing()?)));
     let rows = drawing.flat_map(|(column, (id, sequence))| {
-        let sequence = sequence.and_then(|name| schema.named(Some(Home::Public), name));
+        let sequence = sequence.and_then(|placed| schema.placed(placed));
         let needs = sequence.map(|sequence| row(id, (sequence.id(), 0), 'n'));
         std::iter::once(row(id, (table.id(), column), 'a')).chain(needs)
     });
@@ -234,7 +259,7 @@ impl Told {
         let one = Self {
             id: row,
             name: relation.name().to_owned(),
-            home: Home::Public,
+            home: relation.home().clone(),
             made: 'c',
             size: -1,
             letters: ['d', 'x', 'C'],
@@ -247,6 +272,7 @@ impl Told {
         let many = Self {
             id: rows,
             name: format!("_{}", relation.name()),
+            home: one.home.clone(),
             made: 'b',
             letters: ['d', 'x', 'A'],
             relation: Oid::NONE,
@@ -264,7 +290,7 @@ impl Told {
         let told = |of: &Labels, made, others, input| Self {
             id: of.oid(),
             name: of.name().to_owned(),
-            home: Labels::home(),
+            home: of.home().clone(),
             made,
             size: of.size(),
             letters: of.letters(),

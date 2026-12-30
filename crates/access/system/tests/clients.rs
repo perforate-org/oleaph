@@ -23,7 +23,7 @@ use std::sync::Arc;
 use futures_util::FutureExt as _;
 use oleaph_gql::{
     By, Carriers, Catalog, Column, Definition, Direction, End, Finds, Name, Nulls, Parsed, Phase,
-    Query, Rows, Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
+    Query, Rows, Sharing, Sorted, Subject, TableChange, Text, Unfit, Value, tell,
 };
 use oleaph_system::{SETTINGS, Standing, Told};
 
@@ -81,7 +81,7 @@ fn declared(catalog: &Catalog, text: &str) -> Catalog {
     let keys = catalog.table(rows).unwrap().keys().to_vec();
     for key in keys {
         let by = (rows.carriers(), key.by().clone());
-        let (indexed, id) = catalog.index(key.name(), by, Sharing::One).unwrap();
+        let (indexed, id) = catalog.index(key.name(), by, key.sharing()).unwrap();
         catalog = indexed.advance(id, Phase::Ready).unwrap();
     }
     catalog
@@ -169,6 +169,7 @@ impl Client {
             ("session.version", text("PostgreSQL 16.0")),
             ("session.database", text("shop")),
             ("session.schema", text("public")),
+            ("session.schemas", text("public")),
             ("session.user", text("ann")),
             (SETTINGS, Value::Record(settings.into())),
         ];
@@ -313,6 +314,37 @@ fn a_key_is_seen_to_by_the_index_that_holds_its_columns_to_one() {
     let text = "SELECT c.relname FROM pg_constraint k \
                 JOIN pg_class c ON c.oid = k.conindid WHERE k.contype = 'u'";
     assert_eq!(rows(&Client::of(catalog), text), ["falling"]);
+}
+
+#[test]
+fn keys_whose_nulls_are_alike_are_told_apart() {
+    let seat = "CREATE TABLE seat (a integer, b integer, CONSTRAINT alike \
+                UNIQUE NULLS NOT DISTINCT (a, b), CONSTRAINT apart UNIQUE (a, b))";
+    let client = Client::of(declared(&Catalog::default(), seat));
+    for (text, wanted) in [
+        (
+            "SELECT indexdef FROM pg_indexes ORDER BY indexname",
+            &[
+                "CREATE UNIQUE INDEX alike ON public.seat USING btree (a, b) NULLS NOT DISTINCT",
+                "CREATE UNIQUE INDEX apart ON public.seat USING btree (a, b)",
+            ][..],
+        ),
+        (
+            "SELECT conname, pg_get_constraintdef(k.oid), indnullsnotdistinct \
+             FROM pg_constraint k JOIN pg_index ON indexrelid = conindid ORDER BY conname",
+            &[
+                "alike | UNIQUE NULLS NOT DISTINCT (a, b) | true",
+                "apart | UNIQUE (a, b) | false",
+            ],
+        ),
+        (
+            "SELECT constraint_name, nulls_distinct \
+             FROM information_schema.table_constraints ORDER BY 1",
+            &["alike | NO", "apart | YES"],
+        ),
+    ] {
+        assert_eq!(rows(&client, text), wanted, "{text}");
+    }
 }
 
 #[test]
@@ -564,6 +596,21 @@ fn a_view_and_a_computed_column_are_told_of() {
             "SELECT viewname FROM pg_views WHERE schemaname = 'public'",
             "seen",
         ),
+        (
+            "SELECT pg_get_ruledef(oid) FROM pg_rewrite WHERE ev_class = 'seen'::regclass",
+            "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.seen DO INSTEAD  \
+             SELECT id, twice AS double FROM item;",
+        ),
+        (
+            "SELECT refobjid::regclass, refobjsubid FROM pg_depend \
+             WHERE classid = 'pg_rewrite'::regclass AND refobjsubid > 0 ORDER BY 1, 2",
+            "item | 1; item | 2",
+        ),
+        (
+            "SELECT table_name, is_insertable_into FROM information_schema.tables \
+             WHERE table_schema = 'public' ORDER BY 1",
+            "item | YES; seen | NO",
+        ),
     ] {
         assert_eq!(rows(&client, text).join("; "), wanted, "{text}");
     }
@@ -679,5 +726,46 @@ fn what_rows_meet_is_told_as_postgresql_does() {
         ),
     ] {
         assert_eq!(rows(&client, text), wanted, "{text}");
+    }
+}
+
+#[test]
+fn a_schema_has_what_is_said_of_it_and_its_types() {
+    let shop = Name::new("shop").unwrap();
+    let mut catalog = Catalog::default().house(&shop).unwrap();
+    let [grade, mood] = ["shop.grade", "shop.mood"].map(|of| Name::new(of).unwrap());
+    for of in [&grade, &mood] {
+        catalog = catalog.enumerate(of, &["ok".to_owned()]).unwrap();
+    }
+    let public = Subject::Schema(Name::new("public").unwrap());
+    let shop = Subject::Schema(shop);
+    let of_type = Subject::Type(mood);
+    let standing = "2615 standard public schema";
+    for (subject, wanted) in [
+        (None, vec![standing]),
+        (Some(&public), vec!["2615 mine"]),
+        (Some(&shop), vec!["2615 mine", standing]),
+        (Some(&of_type), vec!["1247 mine", standing]),
+    ] {
+        let said = subject.map(|subject| catalog.remark(subject, Some("mine")).unwrap());
+        let mut client = Client::of(said.unwrap_or_else(|| catalog.clone()));
+        let told = "SELECT classoid::int || ' ' || description FROM pg_description ORDER BY 1";
+        assert_eq!(rows(&client, told), wanted);
+        if subject == Some(&of_type) {
+            let of = "SELECT objoid = 'shop.mood'::regtype FROM pg_description WHERE objsubid = 0 \
+                      AND description = 'mine'";
+            assert_eq!(rows(&client, of), ["true"]);
+        }
+        let types = "SELECT 'shop.mood'::regtype, 'shop.mood[]'::regtype, 'shop.grade'::regtype";
+        assert_eq!(
+            rows(&client, types),
+            ["shop.mood | shop.mood[] | shop.grade"]
+        );
+        let path = ("search_path".to_owned(), Value::Text("shop".to_owned()));
+        let settings = Value::Record(vec![path]);
+        let _before = client.session.insert(SETTINGS.to_owned(), settings);
+        assert_eq!(rows(&client, types), ["mood | mood[] | grade"]);
+        let short = "SELECT 'mood'::regtype, 'mood[]'::regtype";
+        assert_eq!(rows(&client, short), ["mood | mood[]"]);
     }
 }

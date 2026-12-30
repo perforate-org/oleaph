@@ -16,7 +16,7 @@ pub(crate) mod view;
 use std::sync::LazyLock;
 
 use leaph_sql::catalog::{Namespace, SystemTable, tables};
-use oleaph_gql::{Catalog, Rows, Subject};
+use oleaph_gql::{Catalog, Path, Rows, Subject};
 
 use self::column::Column;
 use self::comment::{Comment, Shelf};
@@ -26,7 +26,7 @@ use self::privilege::Privileges;
 use self::relation::{Relation, Shape};
 use self::roles::{Roles, Standing};
 use self::view::View;
-use crate::home::{Home, Searched};
+use crate::home::{Home, Placed, Searched};
 use crate::kind::Kind;
 use crate::object::{Oid, Sort};
 
@@ -155,13 +155,14 @@ fn own(number: u32, table: &SystemTable) -> Relation {
         || (number, Shape::View(View::default())),
         |(_, id)| (*id, Shape::Table(Oid::NONE, Oid::NONE)),
     );
-    let known = (Oid::new(id), table.name().to_owned());
-    Relation::new(known, home, columns.collect(), shape)
+    let known = (Oid::new(id), Placed::new(home, table.name().to_owned()));
+    Relation::new(known, columns.collect(), shape)
 }
 
 /// What there is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Schema {
+    homes: Vec<Home>,
     enumerated: Vec<Enumerated>,
     declared: Vec<Relation>,
     constraints: Vec<Constraint>,
@@ -172,18 +173,21 @@ pub(crate) struct Schema {
 
 impl Schema {
     /// What `catalog` declares, and who of `roles` may do what with it by
-    /// `standing`, where names are looked for as `searched` says.
+    /// `standing`, where names are looked for in `path`.
     pub(crate) fn of(
         catalog: &Catalog,
-        searched: Searched,
+        path: &Path,
         (standing, roles): (&Standing, &Roles),
     ) -> Self {
+        let homes = Home::all(catalog);
+        let searched = Searched::of(path, &homes);
         let types = catalog.types();
-        let types = types.filter_map(|declared| Enumerated::new(declared, &searched));
+        let types = types.filter_map(|declared| Enumerated::new(declared, (catalog, &searched)));
         let enumerated: Vec<_> = types.collect();
         let (declared, constraints) =
             made::made(made::Ground::new(catalog, &enumerated, &searched));
         let mut made = Self {
+            homes,
             enumerated,
             declared,
             constraints,
@@ -196,9 +200,11 @@ impl Schema {
             let (shelf, on) = made.place(subject, catalog)?;
             Some(Comment::new(shelf, on, text))
         });
-        made.comments = std::iter::once(Comment::standing())
-            .chain(comments)
-            .collect();
+        made.comments = comments.collect();
+        let is_public = |comment: &Comment| comment.on() == Comment::standing().on();
+        if !made.comments.iter().any(is_public) {
+            made.comments.push(Comment::standing());
+        }
         made
     }
 
@@ -217,20 +223,23 @@ impl Schema {
                 Some((Shelf::Relations, (table.id(), column.number())))
             }
             Subject::Rule(rows, name) => {
-                let table = table(*rows)?;
+                let (table, (_, name)) = (table(*rows)?, catalog.parts(name));
                 let mut constraints = self.constraints.iter();
                 let id = constraints.find_map(|one| one.found(table, name.as_str()))?;
                 Some((Shelf::Constraints, (id, 0)))
             }
             Subject::Index(id) => relation(Oid::of_index(*id)),
             Subject::Sequence(name) | Subject::View(name) => {
-                let found = self.named(Some(Home::Public), name.as_str());
-                relation(found.map(Relation::id))
+                relation(self.placed(&Placed::of(name, catalog)).map(Relation::id))
             }
             Subject::Type(name) => {
                 let mut types = self.enumerated.iter();
-                let found = types.find(|one| one.name() == name.as_str())?;
+                let found = types.find(|one| one.is_called(name))?;
                 Some((Shelf::Types, (found.ids().0, 0)))
+            }
+            Subject::Schema(name) => {
+                let home = self.home(name.as_str())?;
+                Some((Shelf::Homes, (home.oid(), 0)))
             }
         }
     }
@@ -272,12 +281,27 @@ impl Schema {
 
     /// The one called `name`, in `place` or, without that, where names are
     /// looked for that do not say.
-    pub(crate) fn named(&self, place: Option<Home>, name: &str) -> Option<&Relation> {
-        let homes = place.map_or_else(|| vec![Home::System, Home::Public], |home| vec![home]);
-        homes.into_iter().find_map(|home| {
+    pub(crate) fn named(&self, place: Option<&Home>, name: &str) -> Option<&Relation> {
+        let find = |home: &Home| {
             let mut relations = self.relations();
             relations.find(|relation| relation.home() == home && relation.name() == name)
-        })
+        };
+        place.map_or_else(|| self.searched.homes().find_map(find), find)
+    }
+
+    /// The one that is `placed` so.
+    pub(crate) fn placed(&self, placed: &Placed) -> Option<&Relation> {
+        self.named(Some(placed.home()), placed.name())
+    }
+
+    /// The schemas that there are.
+    pub(crate) fn homes(&self) -> &[Home] {
+        &self.homes
+    }
+
+    /// The one called `name`.
+    pub(crate) fn home(&self, name: &str) -> Option<&Home> {
+        self.homes.iter().find(|home| home.name() == name)
     }
 
     /// What the rows of its tables keep to.

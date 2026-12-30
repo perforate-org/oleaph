@@ -4,10 +4,11 @@
 
 use std::collections::BTreeMap;
 
+use leaph_sql::Session;
 use oleaph_gql::{
     Answer, Answered, Carriers, Catalog, Definition, Draft, Edit, Finds, IndexChange, IndexExtent,
-    Key, Name, Named, Parsed, Phase, Piece, Refused, Rows, Sharing, TableChange, Text, Undeclared,
-    Unfit, Whereabouts, Written,
+    Key, Name, Named, Parsed, Path, Phase, Piece, Refused, Rows, TableChange, Text, Timing,
+    Undeclared, Unfit, Whereabouts, Written,
 };
 
 use super::defined::{numbered, occasion, since};
@@ -32,6 +33,10 @@ pub(super) fn within(held: &mut Held, texts: &[&str]) -> Result<Vec<Answer>, Fai
     };
     let mut answers = Vec::new();
     for text in texts {
+        if let Ok(Some(Session::Constraints { named, checked })) = Session::of(text) {
+            within.heed(&Timing::new(named, Path::default(), checked))?;
+            continue;
+        }
         let text = if text.starts_with("MATCH") {
             Text::gql(*text)
         } else {
@@ -56,6 +61,14 @@ pub(super) fn within(held: &mut Held, texts: &[&str]) -> Result<Vec<Answer>, Fai
 }
 
 impl Within<'_> {
+    fn heed(&mut self, timing: &Timing) -> Result<(), Failed> {
+        let timed = timing.among(&self.catalog);
+        let mut draft = self.draft();
+        now(draft.heed(&timed.map_err(Refused::Untimed).map_err(Unfit::from)?))?;
+        self.written = draft.into_written();
+        Ok(())
+    }
+
     fn learn(&mut self, names: &[Named]) {
         self.catalog = self.catalog.learn(names).unwrap();
     }
@@ -131,6 +144,8 @@ impl Within<'_> {
             }
             TableChange::Relabel(_)
             | TableChange::Rename(_)
+            | TableChange::House(..)
+            | TableChange::Unhouse(..)
             | TableChange::Empty(..)
             | TableChange::Unenumerate(..)
             | TableChange::Count(..)
@@ -163,7 +178,7 @@ impl Within<'_> {
             self.index(
                 key.name(),
                 (rows.carriers(), key.by().clone()),
-                Sharing::One,
+                key.sharing(),
             )?;
         }
         while let Some((names, reference)) = self.unserved() {

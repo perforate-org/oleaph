@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use leaph_gql_eval::postgres::SessionZone;
+use leaph_sql::schema::Filling;
 use leaph_sql::{Held, Motion, Passed, Verb};
 use oleaph_gql::{Answer, ResultColumn, numbered};
 use oleaph_query::Value;
@@ -315,13 +317,18 @@ impl Portal {
     }
 
     /// Sends `replies` the next rows of what it came to, `limit` at most
-    /// unless that is zero, and that it is done if those are all. One that
-    /// came to nothing is of an empty text.
+    /// unless that is zero, to a session that goes by `zone`, and that it is
+    /// done if those are all. One that came to nothing is of an empty text.
     ///
     /// # Errors
     ///
     /// When a value is none of the type that its column was said to be of.
-    pub(super) fn send(&mut self, limit: usize, replies: &mut Replies) -> Result<(), Refusal> {
+    pub(super) fn send(
+        &mut self,
+        limit: usize,
+        zone: Option<&SessionZone>,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
         let Some(outcome) = &mut self.outcome else {
             replies.empty();
             return Ok(());
@@ -342,7 +349,7 @@ impl Portal {
                 let given = row.get(place).unwrap_or(&Value::Null);
                 let kind = columns.get(place).map_or(Kind::TEXT, |column| column.kind);
                 let scale = answered.get(place).map_or(0, ResultColumn::scale);
-                value::write(kind, self.results.at(place), (given, scale), out)
+                value::write(kind, self.results.at(place), (given, scale), zone, out)
             })?;
         }
         outcome.sent = outcome.sent.saturating_add(count);
@@ -358,9 +365,10 @@ impl Portal {
         replies.done(&match &outcome.done {
             Done::Said(said) => said.clone().into_owned(),
             Done::Data(Verb::Insert) => format!("INSERT 0 {count}"),
-            Done::Data(verb @ (Verb::Select | Verb::Update | Verb::Delete)) => {
+            Done::Data(verb @ (Verb::Select | Verb::Update | Verb::Delete | Verb::Merge)) => {
                 format!("{verb} {count}")
             }
+            Done::Data(Verb::CreateTableAs(Filling::Queried)) => format!("SELECT {count}"),
             Done::Data(verb) => verb.to_string(),
         });
         Ok(())

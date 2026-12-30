@@ -164,3 +164,23 @@ fn views_and_types_are_told_to_whoever_sees_what_they_are_of() {
         )
     );
 }
+
+#[test]
+fn what_is_said_of_a_schema_goes_with_that_one() {
+    let mut asked = Asked::default();
+    for statement in [
+        "CREATE SCHEMA shop",
+        "CREATE SCHEMA back",
+        "COMMENT ON SCHEMA public IS 'of all'",
+        "COMMENT ON SCHEMA shop IS 'of one'",
+        "CREATE TABLE t (id INT PRIMARY KEY)",
+    ] {
+        asked.does(statement);
+    }
+    assert_eq!(said(asked.held().catalog()), ["of all", "of one"]);
+    asked.sql_fails("COMMENT ON SCHEMA none IS 'x'", "none");
+    asked.does("DROP SCHEMA back");
+    assert_eq!(said(asked.held().catalog()), ["of all", "of one"]);
+    asked.does("DROP SCHEMA shop");
+    assert_eq!(said(asked.held().catalog()), ["of all"]);
+}

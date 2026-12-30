@@ -7,17 +7,23 @@ use leaph_sql::schema::{CreateView, Dropped, OnView};
 
 use super::{TableChange, Unmade, dependents, missing, name};
 use crate::catalog::Catalog;
-use crate::catalog::name::Name;
+use crate::catalog::name::{Name, Path};
 use crate::catalog::table::view::{Instead, Regard, Virtual};
 use crate::catalog::table::{Table, Undeclared};
 use crate::parsed::views::{read, sources, types};
-use crate::parsed::{Parsed, Unfit};
+use crate::parsed::{Parsed, Text, Unfit};
+use crate::plan::lower::Refused;
 
 /// What `create` makes.
 pub(super) fn made(create: &CreateView, catalog: &Catalog) -> Result<TableChange, Unmade> {
     let called = name(create.name())?;
     let query = create.query();
-    let shape = Parsed::sql(query)?.shape(catalog)?;
+    let parsed = Parsed::sql(query)?;
+    let shape = parsed.shape(catalog)?;
+    if parsed.asks_beside(catalog) {
+        let what = "a view that asks the system beside its tables".to_owned();
+        return Err(Unfit::from(Refused::Unsupported(what)).into());
+    }
     let (given, all) = (create.columns(), shape.columns.len());
     if given.len() > all {
         let names = given.len();
@@ -32,7 +38,10 @@ pub(super) fn made(create: &CreateView, catalog: &Catalog) -> Result<TableChange
     if let Some(twice) = columns.iter().find(|column| !names.insert(*column)) {
         return Err(Unfit::from(SqlError::DuplicateColumn(twice.to_string())).into());
     }
-    let types = types(&read(query).map_err(Unfit::from)?);
+    let types = types(
+        &read(&Text::sql(query)).map_err(Unfit::from)?,
+        &Path::default(),
+    );
     let sources = known(query, catalog)?;
     let instead = if create.there() == OnView::Replace {
         Instead::Goes
@@ -54,7 +63,7 @@ pub(super) fn made(create: &CreateView, catalog: &Catalog) -> Result<TableChange
 
 /// What `query` names, with the columns that each has by `catalog`.
 fn known(query: &str, catalog: &Catalog) -> Result<BTreeMap<Name, Vec<(Name, Regard)>>, Unmade> {
-    let parsed = read(query).map_err(Unfit::from)?;
+    let parsed = read(&Text::sql(query)).map_err(Unfit::from)?;
     let regarded = |column: Name| {
         let is_read = parsed.mentions().has_column(column.as_str());
         let regard = if is_read {
@@ -65,7 +74,7 @@ fn known(query: &str, catalog: &Catalog) -> Result<BTreeMap<Name, Vec<(Name, Reg
         (column, regard)
     };
     let mut known = BTreeMap::new();
-    for source in sources(&parsed) {
+    for source in sources(&parsed, &Path::default()) {
         let view = catalog.view(&source).map(|(_, view)| view.columns());
         let table = catalog.rows_called(&source);
         let table = table.and_then(|rows| catalog.table(rows));

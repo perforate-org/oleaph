@@ -147,9 +147,6 @@ fn is_null(value: &Expr) -> bool {
 fn next(text: &str, kind: &ValueType, catalog: &Catalog) -> Result<Preset, Unmade> {
     let sequence = catalog.sequence(text);
     let sequence = sequence.ok_or(Undeclared::NoSequence(name(text)?))?;
-    if !sequence.is_kept() {
-        return Err(refused("a default by the sequence that another column has").into());
-    }
     is_numbered(kind)?;
     Ok(Preset::Next(sequence))
 }
