@@ -82,8 +82,8 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
 - What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes
   on to after the space moved. What is published within seconds of the move may be missed. A message
   costs 3 units, and 10 more for each KiB of it.
-- An app may call out over HTTP, and gets the response that `f + 1` members agree on. The rest is as in
-  [other `bft` spaces](apps.md#call-out-over-http), and the owner lists the places with `oleaph apps
+- An app may call out over HTTP, and gets the response that `f + 1` members agree on. The rest is as
+  in [other `bft` spaces](apps.md#call-out-over-http), and the owner lists the places with `oleaph apps
   --space shop outcalls api.example.com`. Besides:
   - An address inside a private network is refused even if you list it, and so is a port below 1024
     other than 80 and 443.
