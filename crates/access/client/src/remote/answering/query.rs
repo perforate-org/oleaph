@@ -256,7 +256,7 @@ impl Query {
             Ok(ran) => ran,
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
-        let logged = ran.logged().cloned();
+        let (logged, burned) = (ran.logged().cloned(), ran.burned());
         let (reply, _nothing, asked, stopped) = ran.into_parts();
         Ok(Ok(match stopped {
             Some(abort) => Some(Outcome::Aborted(abort)),
@@ -266,6 +266,7 @@ impl Query {
                 Some(Outcome::Called {
                     at: Stamp::new(self.at, now),
                     reply,
+                    burned,
                 })
             }
             None => None,

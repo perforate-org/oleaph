@@ -1,11 +1,12 @@
-//! How often each of those who use an app may ask it for something, as its
-//! author says.
+//! How often each of those who use an app may ask it for something, and how much
+//! fuel the answers may burn, as its author says.
 //!
 //! An app says its [`Rules`] in text:
 //!
 //! ```text
 //! rules:   rule {"\n" rule}
-//! rule:    <times> " " <milliseconds> " " <each> " " <asked>
+//! rule:    <most> " " <milliseconds> " " <each> " " <asked>
+//! most:    <times> | <fuel> "fuel"
 //! each:    "address" | "caller"
 //! asked:   [<method> " "] <path>
 //! ```
@@ -21,7 +22,7 @@
 mod asked;
 
 use std::fmt;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,10 +55,45 @@ impl Each {
     }
 }
 
+/// How much a [`Rule`] lets each have in its time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "whoever counts has to know each")]
+pub enum Most {
+    /// So many answers.
+    Times(NonZeroU32),
+    /// Answers that burn so much fuel. How much one burns is known once it is
+    /// there, so each may ask while some is left.
+    Fuel(NonZeroU64),
+}
+
+/// What says that a [`Most`] is one of fuel.
+const FUEL: &str = "fuel";
+
+impl FromStr for Most {
+    type Err = Unread;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let most = text.strip_suffix(FUEL).map_or_else(
+            || text.parse().map(Self::Times),
+            |fuel| fuel.parse().map(Self::Fuel),
+        );
+        most.map_err(|_| Unread)
+    }
+}
+
+impl fmt::Display for Most {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Times(times) => write!(f, "{times}"),
+            Self::Fuel(fuel) => write!(f, "{fuel}{FUEL}"),
+        }
+    }
+}
+
 /// How often each may ask for something.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rule {
-    times: NonZeroU32,
+    most: Most,
     per: Duration,
     each: Each,
     asked: Asked,
@@ -69,14 +105,14 @@ pub struct Rule {
 pub struct Unread;
 
 impl Rule {
-    /// How often: so many times at once after a rest, and as many in
+    /// How much: all of it at once after a rest, and as much in
     /// [`Self::per`] for good.
     #[must_use]
-    pub const fn times(&self) -> NonZeroU32 {
-        self.times
+    pub const fn most(&self) -> Most {
+        self.most
     }
 
-    /// See [`Self::times`].
+    /// See [`Self::most`].
     #[must_use]
     pub const fn per(&self) -> Duration {
         self.per
@@ -103,7 +139,7 @@ impl FromStr for Rule {
         }
         let mut parts = text.splitn(4, ' ');
         let mut next = || parts.next().ok_or(Unread);
-        let times = next()?.parse().map_err(|_| Unread)?;
+        let most = next()?.parse()?;
         let per = Duration::from_millis(next()?.parse().map_err(|_| Unread)?);
         let each = next()?;
         let each = [Each::Address, Each::Caller]
@@ -113,7 +149,7 @@ impl FromStr for Rule {
             return Err(Unread);
         }
         Ok(Self {
-            times,
+            most,
             per,
             each: each.ok_or(Unread)?,
             asked: next()?.parse()?,
@@ -123,8 +159,8 @@ impl FromStr for Rule {
 
 impl fmt::Display for Rule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (times, per, each) = (self.times, self.per.as_millis(), self.each.name());
-        write!(f, "{times} {per} {each} {}", self.asked)
+        let (most, per, each) = (self.most, self.per.as_millis(), self.each.name());
+        write!(f, "{most} {per} {each} {}", self.asked)
     }
 }
 
