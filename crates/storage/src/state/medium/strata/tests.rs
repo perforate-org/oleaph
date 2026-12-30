@@ -620,6 +620,8 @@ fn keys_of_paged_spans_lie_in_pages_alone() {
     assert_eq!(in_memory(&strata), [0, 1, 8, 9], "key 4 left too");
     assert_eq!(read(&strata, 4), one_version(8), "as it was written");
     assert!(is_read(&strata, 4), "again");
+    assert_eq!(step(&mut strata, moving()), Restrata::Going, "looked at");
+    assert_eq!(in_memory(&strata), [0, 1, 8, 9], "and left there");
     assert_eq!(come_to_rest(&mut strata, moving), Restrata::Settled);
     assert_eq!(in_memory(&strata), [0, 1, 8, 9], "it does not come back");
 }

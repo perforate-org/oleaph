@@ -2,19 +2,20 @@
 //! cluster's nodes, and the controllers of the apps' spaces.
 
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::SystemTime;
 
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{Chain, Principal, Trust, VerifyingKey};
-use oleaph_logs::{Logs, Owner, Query};
+use oleaph_logs::{Found, Logs, Owner, Query};
 use oleaph_meta::{Controlling, Outside, SpaceName};
 use oleaph_net::{Asker, Inbox, Logging, Quic, Replicas};
 use oleaph_shard::SpaceId;
-use oleaph_storage::Deadline;
+use oleaph_storage::{AppName, Deadline};
 
-use crate::client::watch::question::{Question, Told};
+use crate::client::watch::question::{Of, Question, Told};
 
 /// The most calls told of at once.
 const MOST: usize = 10_000;
@@ -53,42 +54,33 @@ impl Answering {
             Ok(question) => question,
             Err(error) => return Told::Failed(error.to_string()),
         };
-        let ((space, name), owner, query) = question.into_parts();
-        match self.lets(asker, (space, &name)).await {
+        let (space, of, query) = question.into_parts();
+        match self.lets(asker, (space, &of)).await {
             Ok(Standing::Controller) => {}
             Ok(Standing::Stranger) => return Told::Barred,
             Err(why) => return Told::Failed(why),
         }
-        let Some(owner) = owner else {
-            return Told::Failed("no app has such a name".to_owned());
-        };
-        self.find(owner, query).await
-    }
-
-    /// What there is of what `query` asks for of the logs of `owner`.
-    async fn find(&self, owner: Owner, query: Query) -> Told {
         let Some(logs) = self.logs.upgrade() else {
             return Told::Failed("the node stops".to_owned());
         };
         let query = query.at_most(MOST);
-        let found = tokio::task::spawn_blocking(move || logs.find(&owner, &query)).await;
+        let found = tokio::task::spawn_blocking(move || find(&logs, (space, of), &query)).await;
         match found {
-            Ok(Ok(found)) => Told::Found(found.within(MOST_BYTES)),
+            Ok(Ok(found)) => Told::Found(found),
             Ok(Err(error)) => Told::Failed(error.to_string()),
             Err(error) => Told::Failed(error.to_string()),
         }
     }
 
-    /// What `asker` is to the space with this id and name.
-    async fn lets(
-        &self,
-        asker: Asker,
-        (space, name): (SpaceId, &SpaceName),
-    ) -> Result<Standing, String> {
+    /// What `asker` is to `space`, the logs `of` whose apps it asks for.
+    async fn lets(&self, asker: Asker, (space, of): (SpaceId, &Of)) -> Result<Standing, String> {
         let (key, chain) = match asker {
             Asker::Node => return Ok(Standing::Controller),
             Asker::Client(key, chain) => (key, chain),
             _ => return Ok(Standing::Stranger),
+        };
+        let Of::App(name, _) = of else {
+            return Ok(Standing::Stranger);
         };
         match self.chartered(space, chain.as_deref()) {
             Some(standing) => Ok(standing),
@@ -135,6 +127,38 @@ impl Answering {
             Err(error) => Err(error.to_string()),
         }
     }
+}
+
+/// What `logs` has of what `query` asks for of the logs `of` apps of `space`.
+fn find(
+    logs: &Logs,
+    (space, of): (SpaceId, Of),
+    query: &Query,
+) -> io::Result<Vec<(AppName, Found)>> {
+    let space = u64::from(space.get());
+    let logged = || -> io::Result<Vec<AppName>> {
+        let owners = logs.owners()?.into_iter();
+        let here = owners.filter(|owner| owner.space() == space);
+        Ok(here.filter_map(|owner| owner.app().parse().ok()).collect())
+    };
+    let (apps, others) = match of {
+        Of::App(_, app) => (vec![app], Vec::new()),
+        Of::Any(None) => (logged()?, Vec::new()),
+        Of::Any(Some(one)) => logged()?.into_iter().partition(|app| *app == one),
+    };
+    let each = u64::try_from(apps.len()).ok();
+    let each = each.and_then(|count| MOST_BYTES.checked_div(count));
+    let nothing = |app| (app, Found::default());
+    let mut all: Vec<_> = others.into_iter().map(nothing).collect();
+    for app in apps {
+        // No app has a name that names no folder.
+        let Some(owner) = Owner::new(space, app.as_str()) else {
+            continue;
+        };
+        let found = logs.find(&owner, query)?;
+        all.push((app, found.within(each.unwrap_or(MOST_BYTES))));
+    }
+    Ok(all)
 }
 
 /// Whom `chain` speaks for now, if it still does.

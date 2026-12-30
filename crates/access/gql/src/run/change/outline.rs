@@ -22,6 +22,7 @@ use crate::run::Broken;
 use crate::catalog::Catalog;
 use crate::catalog::numbers::{as_named, is_given};
 use crate::row::element::{Edge, Owner};
+use crate::run::change::reckon::Reckoner;
 use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::facts::changed::{Changes, Unlinked, is_new, new_vertex};
@@ -180,9 +181,9 @@ impl Outline {
         Doomed::these(removed, unlinked).delete(&mut known).await?;
         self.link(known.facts_mut())?;
         // No program is believed that what it wrote keeps to the tables.
-        known.facts_mut().retype().map_err(Fault::from)?;
+        known.facts_mut().retype(&Reckoner::default())?;
         confirm(&mut known).await?;
-        let changes = known.facts().changes()?;
+        let changes = known.facts().changes(&Reckoner::default())?;
         are_named(&changes, catalog)?;
         Ok(changes)
     }

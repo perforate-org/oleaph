@@ -402,6 +402,9 @@ exclude_re = [
     # A search by halves that goes on where there is nothing left between never
     # ends: a timeout, not a failure.
     "strata/tally.rs.*replace < with <= in Layers<'a>::reaching",
+    # Whoever wants a change done as a whole has a transaction for it, so a
+    # site outside of one is never asked for that: it is there to refuse.
+    "replace <impl Site for Live<.*>>::whole",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

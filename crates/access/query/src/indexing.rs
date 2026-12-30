@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use oleaph_gql::{
-    By, Carriers, Catalog, Finds, IndexChange, IndexId, Labeled, Name, Named, Otherwise, Phase,
-    Refused, Sharing, Unfit, Unindexed, Unsorted, Wanted,
+    By, Carriers, Catalog, Clause, Finds, IndexChange, IndexExtent, IndexId, IndexKey, Labeled,
+    Name, Named, Otherwise, Phase, Refused, Sharing, Unfit, Unindexed, Unsorted, Wanted,
 };
 
 use crate::catalogs::Error;
@@ -21,9 +21,9 @@ pub(crate) struct Indexing<L> {
     site: L,
 }
 
-/// What an index is to be of: what carries a label, by some properties and with
-/// some besides.
-type Of<'n> = (&'n Labeled, &'n [Wanted], &'n [Name]);
+/// What an index is to be of: what carries a label, by what, with which
+/// properties besides, and only of what something is true of.
+type Of<'n> = (&'n Labeled, &'n [Wanted], &'n [Name], Option<&'n Clause>);
 
 impl<L: Site> Indexing<L> {
     /// Those of `site`.
@@ -53,9 +53,13 @@ impl<L: Site> Indexing<L> {
                 of,
                 by,
                 beside,
+                only,
                 finds,
                 otherwise,
-            } => (self.make(name, (of, by, beside), *finds).await, otherwise),
+            } => {
+                let of = (of, by.as_slice(), beside.as_slice(), only.as_ref());
+                (self.make(name, of, *finds).await, otherwise)
+            }
             IndexChange::Drop {
                 name,
                 finds,
@@ -65,7 +69,7 @@ impl<L: Site> Indexing<L> {
         match (done, otherwise) {
             (
                 Err(Unanswered::Catalog(Error::Unindexed(
-                    Unindexed::Named(_) | Unindexed::Alike(_) | Unindexed::Unknown(_),
+                    Unindexed::Named(_) | Unindexed::Unknown(_),
                 ))),
                 Otherwise::Holds,
             ) => Ok(()),
@@ -83,12 +87,14 @@ impl<L: Site> Indexing<L> {
     async fn make(
         &mut self,
         name: &Name,
-        (of, wanted, beside): Of<'_>,
+        (of, wanted, beside, only): Of<'_>,
         finds: Finds,
     ) -> Result<(), Unanswered> {
-        let properties = wanted
-            .iter()
-            .map(|one| Named::Property(one.property.clone()));
+        // What is computed reads the columns of a table, which have numbers.
+        let properties = wanted.iter().filter_map(|one| match &one.key {
+            IndexKey::Property(property) => Some(Named::Property(property.clone())),
+            IndexKey::Computed(_) => None,
+        });
         let others = beside.iter().cloned().map(Named::Property);
         let names = std::iter::once(of.named()).chain(properties);
         let names: Vec<_> = names.chain(others).collect();
@@ -103,10 +109,9 @@ impl<L: Site> Indexing<L> {
             return Err(Unindexed::Unknown(name.clone()).into());
         };
         let refuse = |error: Unsorted| Unfit::Refused(Refused::Unsupported(error.to_string()));
-        let by = By::new(by)
-            .and_then(|by| by.keeping(beside))
-            .map_err(refuse)?;
-        self.begin(name, (carriers, &by), finds).await
+        let by = By::new(by).and_then(|by| by.keeping(beside));
+        let extent = IndexExtent::from(by.map_err(refuse)?).only(only.cloned());
+        self.begin(name, (carriers, extent), finds).await
     }
 
     /// Has only one of what carries a label have the same under some
@@ -124,18 +129,19 @@ impl<L: Site> Indexing<L> {
         if catalog.is_unique(by.0, by.1) {
             return Ok(());
         }
-        self.begin(name, by, Sharing::One.into()).await
+        let extent = IndexExtent::from(by.1.clone());
+        self.begin(name, (by.0, extent), Sharing::One.into()).await
     }
 
     /// As [`Self::make`], of `carriers`.
     async fn begin(
         &mut self,
         name: &Name,
-        (carriers, by): (Carriers, &By),
+        (carriers, extent): (Carriers, IndexExtent),
         finds: Finds,
     ) -> Result<(), Unanswered> {
         let begin = |catalog: &Catalog| {
-            let (begun, _) = catalog.index(name, (carriers, by.clone()), finds)?;
+            let (begun, _) = catalog.index(name, (carriers, extent.clone()), finds)?;
             Ok::<_, Unindexed>(begun)
         };
         let catalog = self.site.change(begin).await?;
@@ -145,9 +151,9 @@ impl<L: Site> Indexing<L> {
             return Ok(());
         }
         match self.build(id, carriers, &catalog).await {
-            Err(Unanswered::Broken(Broken::Fault(fault))) => {
+            Err(why @ (Unanswered::Broken(Broken::Fault(_)) | Unanswered::Taken(_))) => {
                 self.site.end(id).await?;
-                Err(Broken::Fault(fault).into())
+                Err(why.told(&catalog))
             }
             built => built,
         }
@@ -164,14 +170,14 @@ impl<L: Site> Indexing<L> {
     async fn drop(&mut self, name: &Name, finds: Option<Finds>) -> Result<(), Unanswered> {
         let catalog = self.site.read().await?;
         let id = called(&catalog, name, finds)?;
-        catalog.is_free(id)?;
-        let release = |latest: &Catalog| match latest.release(id) {
+        catalog.is_free(id, name)?;
+        let release = |latest: &Catalog| match latest.release(id, name) {
             Err(Unindexed::Missing(_)) => Ok(latest.clone()),
             released => released,
         };
         let released = self.site.change(release).await?;
         if released.building(id).is_ok() {
-            // It stays for a reference.
+            // It stays by another name, or for a reference.
             return Ok(());
         }
         self.site.end(id).await?;
