@@ -10,13 +10,12 @@ use std::time::{Duration, Instant};
 
 use http_body_util::Full;
 use hyper::body::Bytes;
-use hyper::header::RETRY_AFTER;
 use hyper::{Method, Response};
 use oleaph_crypto::Principal;
 use oleaph_doors::{Allowance, Budgets, Moment, Network, Pace, Spent};
 use oleaph_rates::{Each, Most, Rule, Rules};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Interpreted, Metered};
+use oleaph_storage::{AppName, Deadline, Interpreted, Metered, Pauses};
 use parking_lot::Mutex;
 
 use crate::answer::Answer;
@@ -42,22 +41,19 @@ pub(crate) enum Refusal {
     Often(Spent),
     /// Nobody knows how often they may.
     Unreadable,
+    /// Nobody may ask for this for so long.
+    Paused(Duration),
 }
 
 impl Refusal {
     /// The response that says so, and when to ask again.
     pub(crate) fn into_response(self) -> Response<Full<Bytes>> {
-        let spent = match self {
-            Self::Often(spent) => spent,
-            Self::Unreadable => return Answer::unlimited().into_response(),
+        let answer = match self {
+            Self::Often(spent) => Answer::too_often(spent.again()),
+            Self::Unreadable => Answer::unlimited(),
+            Self::Paused(again) => Answer::paused(again),
         };
-        // Whole seconds, after which it is let through for sure.
-        let again = spent.again();
-        let part = u64::from(again.subsec_nanos() > 0);
-        let seconds = again.as_secs().saturating_add(part);
-        let mut response = Answer::too_often(seconds).into_response();
-        let _none = response.headers_mut().insert(RETRY_AFTER, seconds.into());
-        response
+        answer.into_response()
     }
 }
 
@@ -101,6 +97,18 @@ impl<'request> Wish<'request> {
             target,
             from,
         }
+    }
+
+    /// Looks whether it is for something that nobody may ask the app for at
+    /// `now`, as `pauses` say. Each replica of the app's shards does as well:
+    /// here it costs less.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Paused`], when it is.
+    pub(crate) fn pause(self, pauses: &Pauses, now: Deadline) -> Result<(), Refusal> {
+        let until = pauses.until((self.method.as_str(), self.target), now);
+        until.map_or(Ok(()), |until| Err(Refusal::Paused(until.since(now))))
     }
 }
 

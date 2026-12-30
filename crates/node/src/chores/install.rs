@@ -35,9 +35,9 @@ pub mod discard;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use oleaph_changes::{Entry, History};
+use oleaph_changes::{Change, Entry, History};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{
     Came, Day, Enrolled, Installing, Leaving, Meta, Misfit, Publishers, Registry, SpaceName,
@@ -48,8 +48,8 @@ use oleaph_raft::Deadline;
 use oleaph_shard::{ShardId, ShardStateOn, SpaceId};
 use oleaph_storage::{
     Abort, Allowance, AppName, Command, Config, Curb, Destinations, Digest, Editions, Grants,
-    Install, Lineup, Listed, Medium, Outcome, Readiness, Revision, Searchable, Start, Unadmitted,
-    Writers,
+    Install, Lineup, Listed, Medium, Outcome, Pauses, Pausing, Readiness, Revision, Searchable,
+    Start, Unadmitted, Writers,
 };
 
 use crate::args::archival::moment::Moment;
@@ -197,25 +197,59 @@ fn publishers_told(name: &SpaceName, publishers: &Publishers) -> String {
         lines => lines.to_owned(),
     }
 }
+
 /// The changes of the versions of `app` as whoever asked is told.
 ///
-/// There is a line for each, the newest first: when, `live`, `tried` or
-/// `switched`, the version, who did it, and for a job where the version came
-/// from.
+/// There is a line for each, the newest first: when, `live`, `tried`,
+/// `switched` or what was paused, the version, who did it, and for a job where
+/// the version came from.
 #[must_use]
 pub fn recounted(app: &AppName, history: &History) -> String {
     let line = |entry: &Entry| {
-        let at = Duration::from_secs(entry.at());
-        let at = u64::try_from(at.as_nanos()).unwrap_or(u64::MAX);
-        let at = Moment::at(Deadline::from_nanos(at)).to_string();
-        // They are counted in whole seconds.
-        let at = at.split_once('.').map_or(&*at, |(whole, _none)| whole);
-        let (change, version, by) = (entry.change(), entry.version(), entry.by());
-        format!("{at}Z {change} {version} {by}")
+        let at = Deadline::from_millis(entry.at().saturating_mul(1000));
+        let change = if let Change::Pausing(pausing) = entry.change() {
+            pausing_told(pausing)
+        } else {
+            entry.change().to_string()
+        };
+        let (version, by) = (entry.version(), entry.by());
+        format!("{} {change} {version} {by}", second(at))
     };
     let lines: Vec<String> = history.iter().map(line).collect();
     if lines.is_empty() {
         format!("ok: {app} has no history")
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// The second that `at` is in, such as `2027-01-15T08:00:00Z`.
+fn second(at: Deadline) -> String {
+    let at = Moment::at(at).to_string();
+    let whole = at.split_once('.').map_or(&*at, |(whole, _part)| whole);
+    format!("{whole}Z")
+}
+
+/// How what nobody may ask an app changed, in the words of a history.
+fn pausing_told(pausing: &Pausing) -> String {
+    match pausing {
+        Pausing::Also(pause) => {
+            format!("paused {} until {}", pause.asked(), second(pause.until()))
+        }
+        Pausing::Lift(asked) => format!("unpaused {asked}"),
+        Pausing::Only(_) | _ => "unpaused".to_owned(),
+    }
+}
+
+/// What nobody may ask `app` for at `now`, by its `pauses`: a line each, with
+/// when it may be asked again.
+pub(crate) fn paused(app: &AppName, pauses: &Pauses, now: Deadline) -> String {
+    let each = pauses.at(now);
+    let lines: Vec<_> = each
+        .map(|(asked, until)| format!("{asked} until {}", second(until)))
+        .collect();
+    if lines.is_empty() {
+        format!("ok: {app} is not paused")
     } else {
         lines.join("\n")
     }
@@ -441,6 +475,10 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
             .curbs(space, Day::today())
             .map(|(app, curb)| (app.clone(), curb))
             .collect(),
+        pauses: registry
+            .pauses(space)
+            .map(|(app, pauses)| (app.clone(), pauses.clone()))
+            .collect(),
         configs: registry
             .configs(space)
             .map(|(app, config)| (app.clone(), config.clone()))
@@ -471,6 +509,8 @@ struct Shape {
     grants: BTreeMap<AppName, Grants>,
     /// What curbs each app that spent more than its limits let it.
     curbs: BTreeMap<AppName, Curb>,
+    /// What nobody may ask each app for a while, of those with any such.
+    pauses: BTreeMap<AppName, Pauses>,
     /// What the setup of each app told anything is told.
     configs: BTreeMap<AppName, Config>,
     /// The apps that stood in for others, and are none of those above.
@@ -520,6 +560,10 @@ impl Shape {
                 .map(|(app, grants)| (app.clone(), grants.clone()))
                 .collect(),
             curbs: kv.curbs().map(|(app, curb)| (app.clone(), curb)).collect(),
+            pauses: kv
+                .pauses()
+                .map(|(app, pauses)| (app.clone(), pauses.clone()))
+                .collect(),
             configs: kv
                 .configs()
                 .map(|(app, config)| (app.clone(), config.clone()))
@@ -634,10 +678,16 @@ fn versions(recorded: &Shape, installed: &Shape, ready: impl Fn(Digest) -> bool)
 /// What makes a shard that is as `installed` says as `recorded` says,
 /// with each version that is `ready`.
 fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -> Vec<Install> {
-    // A setup is told the one, and reaches what the other opens to it.
-    let mut changes: Vec<Install> = differing(&recorded.configs, &installed.configs)
-        .map(|(app, config)| Install::Config { app, config })
+    // An attack goes on while it waits for the rest.
+    let mut changes: Vec<Install> = differing(&recorded.pauses, &installed.pauses)
+        .map(|(app, pauses)| {
+            let pausing = Pausing::Only(pauses);
+            Install::Pause { app, pausing }
+        })
         .collect();
+    // A setup is told the one, and reaches what the other opens to it.
+    let told = differing(&recorded.configs, &installed.configs);
+    changes.extend(told.map(|(app, config)| Install::Config { app, config }));
     let granted = differing(&recorded.grants, &installed.grants);
     changes.extend(granted.map(|(app, grants)| Install::Grants { app, grants }));
     changes.extend(versions(&recorded, installed, ready));
