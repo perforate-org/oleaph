@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 
 use lara_graph::OpenError;
@@ -238,9 +239,9 @@ impl Partitions<SharedMemory> {
     pub(crate) fn head_from(&self, from: Mark) -> Option<(Head, &SharedMemory)> {
         let memory = self.memory(from.sheet)?;
         let of = u32::try_from(memory.pages()).ok()?;
-        let count = of.checked_sub(from.page)?.min(CHUNK_PAGES);
-        let head = Head { from, of, count };
-        (count > 0).then_some((head, memory))
+        let left = NonZeroU32::new(of.checked_sub(from.page)?)?;
+        let count = left.get().min(CHUNK_PAGES);
+        Some((Head { from, of, count }, memory))
     }
 
     /// Writes the pages of `chunk`, as [`Self::chunk_after`] cut it at the
