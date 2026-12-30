@@ -255,6 +255,16 @@ mod tests {
             ("-9999999999", Scalar::Int8, "'-9999999999'::bigint"),
             ("CAST(5 AS STRING)", Scalar::Text, "(5)::text"),
             ("[1, 2]", Scalar::Int4, "ARRAY[1, 2]"),
+            (
+                "CAST([1] AS LIST<INT32>)",
+                Scalar::Int4,
+                "(ARRAY[1])::integer[]",
+            ),
+            (
+                "CAST([] AS LIST<INT32>)",
+                Scalar::Int4,
+                "ARRAY[]::integer[]",
+            ),
             ("[]", Scalar::Int4, "[]"),
             (
                 "CAST('P1D' AS DURATION)",
