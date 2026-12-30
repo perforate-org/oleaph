@@ -15,6 +15,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::{Echo, Entrance, serve};
 use crate::asked::Visit;
+use crate::asked::rates::Tab;
 use crate::socket::Opening;
 use crate::{CONNECTION_ID, Channels, Keeping, Relay, serve_with};
 
@@ -390,7 +391,11 @@ async fn a_connection_listens_before_its_client_knows_that_it_is_open() {
     let visit = Visit::of(request.uri()).unwrap();
     let asked = (request.method(), request.uri(), request.headers());
     let upgrade = hyper::upgrade::on(Request::new(()));
-    let link = (upgrade, oleaph_edge::Asker::of(request.extensions()));
+    let link = (
+        upgrade,
+        oleaph_edge::Asker::of(request.extensions()),
+        Tab::default(),
+    );
     let opening = Opening::of(asked, (SpaceId::new(1), &visit), link).unwrap();
     let channels = Arc::new(Channels::default());
     let answer = opening.open(Arc::new(Echo::default()), &channels).await;

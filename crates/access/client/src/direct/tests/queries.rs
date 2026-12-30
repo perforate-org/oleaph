@@ -37,6 +37,7 @@ fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(7), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
+            burned: 0,
         })
     };
     let query = crate::remote::Query::new(
@@ -73,6 +74,7 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(9), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
+            burned: 0,
         })
     };
     let query = |at| {
