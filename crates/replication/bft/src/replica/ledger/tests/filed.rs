@@ -10,7 +10,7 @@ use proptest::prelude::*;
 use crate::checkpoint::Height;
 use crate::fixture::{Tick, ingress, order, vouchers};
 use crate::replica::certified::{Claim, Touched};
-use crate::replica::ledger::part;
+use crate::replica::ledger::parting::part;
 use crate::replica::{KeysIn, Ledger, Slack};
 
 /// Files for whatever changed, but for a sixteenth of the keys.

@@ -51,6 +51,8 @@ test("an operator reads the logs of a space, and narrows them down", async () =>
   await app.press("label:Open the menu");
   await app.press("label:Logs");
   await app.waitFor("text:card declined: insufficient funds");
+  // The sidebar no longer covers them.
+  await app.waitFor("label:Shards", { state: "gone" });
   expect(app.texts()).toContain("n4 did not answer: timed out");
   expect(app.texts()).toContain("no supplier for item 77");
   await app.press("text:/pay");
@@ -116,6 +118,33 @@ test("an operator links a repository to an app, and is told what to commit", asy
   expect(app.texts()).toContain("New file");
   await app.press("text:Open mailer");
   await app.waitFor("text:Publishers");
+});
+
+test("an operator steers a version on its way", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("text:ledger");
+  await app.press("label:Open the menu");
+  await app.press("label:Space ledger, BFT · 4 members");
+  await app.press("text:shop");
+  await app.press("label:Open the menu");
+  await app.press("label:Apps");
+  await app.waitFor("label:Shards", { state: "gone" });
+  await app.press("label:storefront");
+  await app.waitFor("text:Rollout");
+  expect(app.texts()).toContain("In 6 minutes");
+  expect(app.texts()).toContain("2 people");
+  await app.press("text:Go to 25%");
+  await app.waitFor("text:Go to 50%");
+  await app.press("text:Hold");
+  await app.waitFor("text:When resumed");
+  await app.press("text:Resume");
+  await app.waitFor("text:Hold");
+  // Nothing is stopped by one press.
+  await app.press("text:Abort");
+  await app.press("text:Cancel");
+  await app.press("text:Abort");
+  await app.press("text:Abort 9c1e4abf0d37");
+  await app.waitFor("text:Rollout", { state: "gone" });
 });
 
 test("an operator links a repository that GitHub was told to show, and disconnects it", async () => {

@@ -21,6 +21,7 @@ use crate::command::script::{Holding, Overlay};
 use crate::command::script::{Left, When, read_when, when_tag};
 use crate::error::{Error, Result};
 use crate::outcome::{Answer, Failure};
+use crate::span::Prefix;
 
 /// What follows the members' prefix in the key that holds a score.
 const BY_NAME: u8 = b'm';
@@ -156,6 +157,12 @@ impl Scored {
     #[must_use]
     pub const fn members(&self) -> &Members {
         self.member.members()
+    }
+
+    /// The same, of `area`.
+    pub(in crate::command::script) fn under(&self, area: &Prefix) -> Self {
+        let scores = Scores::new(area.key(self.members().head()));
+        scores.scored(self.name())
     }
 
     /// Appends the head and the name, length prefixed.
