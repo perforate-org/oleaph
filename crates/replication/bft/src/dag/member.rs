@@ -1281,7 +1281,7 @@ impl Member {
             trail.leap(state.height(), self.reached.time());
         }
         done.leapt = Some(state.height());
-        done.sends.extend(self.says());
+        done.sends.extend(self.resumes());
         Ok(())
     }
 
@@ -1465,14 +1465,28 @@ impl Member {
         says
     }
 
+    /// What it tells the others as it starts again at a state of its epoch
+    /// that it took: it asks for the blocks after that.
+    fn resumes(&self) -> Vec<(NodeId, Message)> {
+        let more = self.takes_blocks().then(|| Message::more(&self.core));
+        let mut says = self.to_others(more);
+        says.extend(self.sits());
+        says
+    }
+
     /// How far it holds blocks, if it is to be sent those it lacks.
     fn holds(&self) -> Option<Message> {
+        self.takes_blocks().then(|| Message::holds(&self.core))
+    }
+
+    /// Whether it is to be sent the blocks it lacks.
+    fn takes_blocks(&self) -> bool {
         // One that closed its epoch lacks no block of it, and one that
         // awaits its state, or the word that its committee decides still,
         // takes none.
         let checked = self.staying.is_checked(self.now);
         let blocks = self.closing.is_none() && !self.awaits() && checked;
-        (blocks && !self.waits.takes_in(&self.core)).then(|| Message::holds(&self.core))
+        blocks && !self.waits.takes_in(&self.core)
     }
 
     /// Asks how the last epoch it knows of ended, and for the state it

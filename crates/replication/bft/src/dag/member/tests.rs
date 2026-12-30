@@ -276,6 +276,12 @@ impl Table {
         self.words
             .extend(done.certified().of(Weight::Quorum).cloned());
         self.leapt[seat] = done.leapt().or(self.leapt[seat]);
+        if done.leapt().is_some() && done.succeeded().is_none() {
+            // It does not wait to be sent what comes after the state.
+            let asks = |(_, sent): &&(NodeId, Message)| matches!(sent, Message::More(..));
+            let asked = done.sends().iter().filter(asks).count();
+            assert_eq!(asked, self.members[seat].others.len());
+        }
         self.succeeded[seat] = done.succeeded().or(self.succeeded[seat]);
     }
 

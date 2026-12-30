@@ -33,7 +33,9 @@
 //! make more meanwhile. Once it took in a whole burst of one's blocks it
 //! asks that one for the next at once ([`Message::More`],
 //! [`Reach::onward`]): it comes nearer by a burst of each author's a
-//! round trip, however fast the rounds go by.
+//! round trip, however fast the rounds go by. One that starts again at a
+//! state it took asks every other so for the first: what it says it holds
+//! would bring it none before it said so twice.
 //!
 //! The commands a block names and does not carry go apart from it
 //! ([`Message::Parcel`]): their author sends them before the block,
@@ -122,8 +124,9 @@ pub enum Message {
     /// each author's: up to which round, of each it holds any of. The
     /// receiver sends what it holds beyond ([`Reach::told`]).
     Holds(Round, BTreeMap<NodeId, Round>),
-    /// The same, once the sender took in a whole burst of the receiver's:
-    /// it asks for the next ([`Reach::onward`]).
+    /// The same, once the sender took in a whole burst of the receiver's, or
+    /// starts again at a state it took: it asks for the next at once
+    /// ([`Reach::onward`]).
     More(Round, BTreeMap<NodeId, Round>),
     /// Some of the commands that a block the sender is to make next, or
     /// makes now, carries.
@@ -180,6 +183,13 @@ impl Message {
     #[must_use]
     pub fn holds(core: &Core) -> Self {
         Self::Holds(core.first_kept(), core.holds())
+    }
+
+    /// The message that asks for the next burst of blocks beyond those
+    /// `core`'s member holds.
+    #[must_use]
+    pub fn more(core: &Core) -> Self {
+        Self::More(core.first_kept(), core.holds())
     }
 
     /// The blocks, the section or the parcel it brings, or else the message as it is.
