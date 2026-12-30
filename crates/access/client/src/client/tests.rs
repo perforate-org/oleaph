@@ -1305,6 +1305,9 @@ fn a_member_the_others_did_not_wait_for_is_missed_all_the_same() {
     assert_eq!([1, 2, 3].map(is_away), [false, true, false]);
 }
 
+//= docs/apps.md#let-one-node-answer-reads
+//# what a node tells of is at most 20 seconds behind what the committee vouches
+//# for
 #[cfg(feature = "bft")]
 #[test]
 fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {

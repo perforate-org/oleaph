@@ -756,7 +756,7 @@ connection closed is not signed: treat it as a hint.
 
 - A call that may write goes through consensus, and every member runs it at the same height. One
   that only reads does not: it is answered once `f + 1` members give the same answer at the same
-  version.
+  version, or by [one node](#let-one-node-answer-reads) if the app lets it.
 - An app is changed by a controller's client alone, so `oleaph apps` has to run until it says `ok`:
   it tells each shard to run the version, and then to write the
   [new format](#change-the-data-an-app-keeps). Run the same command again if it was interrupted.
@@ -785,9 +785,9 @@ about half the CPU time.
 | --- | --- | --- |
 | Members that run the call | `f + 1` | the one that is asked |
 | A fault of that one, such as damaged data | is noticed: the answers differ | may give a wrong answer |
-| How old the answer may be | 20 seconds at most | the same |
 | Calls that write | consensus | the same |
 
+- Either way, what a node tells of is at most 20 seconds behind what the committee vouches for.
 - Either way, whoever calls over HTTP trusts the node that they ask to pass the answer on. `agreed`
   protects from its faults, not from its lies.
 - When the node cannot answer alone, the members agree after all. So they do for a node that keeps no

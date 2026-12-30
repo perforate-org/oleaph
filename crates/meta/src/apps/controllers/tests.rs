@@ -82,6 +82,9 @@ fn installs(meta: &Alone, key: &VerifyingKey, within: &str, install: Install) ->
     installing
 }
 
+//= docs/apps.md#let-one-node-answer-reads
+//# A `cft` space has no such choice: the leader of a shard answers its reads
+//# alone.
 #[test]
 fn a_controller_installs_what_guards_no_machine() {
     let meta = controlled();
