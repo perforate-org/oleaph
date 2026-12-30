@@ -72,7 +72,7 @@ impl Owns for super::Ledger {
     }
 
     fn near(&self, twig: &Twig) -> Option<Near> {
-        if self.tips(twig).len() > FEW {
+        if self.tips(twig).get(FEW).is_some() {
             return None;
         }
         let leaves = self.state.kv().digests(twig.first(), twig.last());

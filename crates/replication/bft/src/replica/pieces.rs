@@ -338,10 +338,7 @@ impl Larder {
                 portions.extend(over(part).map(Portion::Twig));
                 continue;
             };
-            let halves = parting(part, Twig::first).and_then(|left| part.split_at_checked(left));
-            if let Some((left, right)) = halves
-                && part.len() > block
-            {
+            if let Some((left, right)) = halves(part, block) {
                 pending.extend([right, left]);
                 continue;
             }
@@ -349,7 +346,7 @@ impl Larder {
             if let Some(left) = room.after(&leaves) {
                 *room = left;
                 portions.push(Portion::Leaves(leaves));
-            } else if let Some((left, right)) = halves.filter(|_| room.is_much()) {
+            } else if let Some((left, right)) = halves(part, 1).filter(|_| room.is_much()) {
                 pending.extend([right, left]);
             } else {
                 *room = Room::None;
@@ -358,6 +355,13 @@ impl Larder {
         }
         Ok(whole(portions))
     }
+}
+
+/// The two subtrees that make the one over `part`, each a leaf of it, when they
+/// are more than `most`.
+fn halves(part: &[Twig], most: usize) -> Option<(&[Twig], &[Twig])> {
+    let left = parting(part, Twig::first).filter(|_| part.len() > most)?;
+    part.split_at_checked(left)
 }
 
 /// How many blocks of leaves are read for a subtree at most, about, and how
@@ -474,7 +478,7 @@ mod tests {
         Command, Fielded, FieldedState, Housing as _, Retention, Stock, Version, WriteBatch,
     };
 
-    use super::{FAN, Grain, LOAD, Larder, Piece, Portion, Roll};
+    use super::{FAN, Grain, LOAD, Larder, Piece, Portion, Roll, halves, over};
     use crate::checkpoint::Tips;
 
     /// Keys, each with a value of so many bytes, kept in `dir`.
@@ -588,6 +592,21 @@ mod tests {
             None,
             "past it"
         );
+    }
+
+    #[test]
+    fn a_run_is_halved_where_its_tree_parts_while_it_is_too_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let larder = larder(dir.path(), &[8; 40], 1);
+        let run = &larder.twigs;
+        assert_eq!(run.len(), 40);
+        let (left, right) = halves(run, 39).unwrap();
+        assert!(!left.is_empty() && !right.is_empty());
+        assert_eq!([left, right].concat(), *run);
+        let two = [left, right].map(|half| over(half).unwrap());
+        assert_eq!(Twig::root(&two), Twig::root(run), "each a subtree");
+        assert!(halves(run, 40).is_none(), "no longer than that");
+        assert!(halves(&run[..1], 0).is_none(), "one is no two");
     }
 
     #[test]
