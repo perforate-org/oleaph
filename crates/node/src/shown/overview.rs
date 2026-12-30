@@ -123,7 +123,9 @@ impl Watched for View {
     type Apps = Apps;
 
     fn apps(&self, space: u64) -> Option<Apps> {
-        apps::seen(&*self.witness.meta()?, space)
+        let space = SpaceId::new(space.try_into().ok()?);
+        let held = apps::held(&self.witness.of_space(space));
+        held.or_else(|| apps::seen(&*self.witness.meta()?, space))
     }
 
     type Link = Link;

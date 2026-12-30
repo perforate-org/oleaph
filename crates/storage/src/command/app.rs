@@ -3,6 +3,7 @@
 use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -14,6 +15,10 @@ const MAX_NAME: usize = 63;
 
 /// What the keys of every app's area begin with: [`AppName::area`].
 const AREA: &[u8] = crate::group::APPS;
+
+/// What the name of an app that stands in for another one for a pull request
+/// has between the name of that and the number of the request.
+const STEAD: &str = "-pr-";
 
 /// Whether `bytes` spell a DNS label.
 ///
@@ -52,6 +57,43 @@ impl AppName {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// For how long an app that stands in for another one for a pull request
+    /// lasts after its last version was put.
+    pub const STANDS: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+    /// The most that stand in for an app at once.
+    pub const STAND_INS: usize = 10;
+
+    /// What the name of the app begins with that stands in for this one,
+    /// before the number of the pull request.
+    fn stead(&self) -> String {
+        format!("{}{STEAD}", self.0)
+    }
+
+    /// The app that stands in for this one for the pull request `number`, if
+    /// its name is not too long for one: `shop-pr-12` does for `shop`.
+    #[must_use]
+    pub fn stand_in(&self, number: u64) -> Option<Self> {
+        format!("{}{number}", self.stead()).parse().ok()
+    }
+
+    /// Whether this is the name of an app that stands in for `app`, unless it
+    /// is one in its own right.
+    #[must_use]
+    pub fn stands_for(&self, app: &Self) -> bool {
+        let number = self.0.strip_prefix(&app.stead());
+        let number = number.and_then(|number| number.parse().ok());
+        number.and_then(|number| app.stand_in(number)).as_ref() == Some(self)
+    }
+
+    /// The app that this one [stands in for](Self::stands_for), unless it is
+    /// one in its own right.
+    #[must_use]
+    pub fn stood_for(&self) -> Option<Self> {
+        let (app, _) = self.0.rsplit_once(STEAD)?;
+        let app = app.parse().ok()?;
+        self.stands_for(&app).then_some(app)
     }
 
     /// The keys the app keeps its own: those that begin with
@@ -151,5 +193,27 @@ mod tests {
             assert_eq!(bad.parse::<AppName>(), Err(BadAppName), "{bad:?}");
             assert!(!is_label(bad.as_bytes()), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_stand_in_is_known_by_its_name() {
+        let app = |name: &str| name.parse::<AppName>().unwrap();
+        let shop = app("shop");
+        assert_eq!(shop.stand_in(12), Some(app("shop-pr-12")));
+        assert!(app("shop-pr-12").stands_for(&shop));
+        assert_eq!(app("shop-pr-12").stood_for(), Some(shop.clone()));
+        let nested = app("shop-pr-12-pr-3");
+        assert_eq!(nested.stood_for(), Some(app("shop-pr-12")));
+        for other in ["shop", "shop-pr-one", "shop-pr-012", "blog-pr-12"] {
+            assert!(!app(other).stands_for(&shop), "{other}");
+        }
+        for own in ["shop", "shop-pr-one", "shop-pr-012", "shop-pr-"] {
+            let stood_for = own.parse::<AppName>().ok().and_then(|own| own.stood_for());
+            assert_eq!(stood_for, None, "{own}");
+        }
+        let long = app(&"a".repeat(58));
+        assert!(long.stand_in(1).is_some());
+        assert_eq!(long.stand_in(10), None);
+        assert_eq!(AppName::STANDS.as_secs(), 1_209_600, "two weeks");
     }
 }

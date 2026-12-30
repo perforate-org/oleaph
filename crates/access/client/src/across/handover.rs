@@ -46,6 +46,11 @@ const ROUNDS: u32 = 8;
 /// a round trip that writes wait for.
 const FEW: usize = 4;
 
+/// How many steps the giver may take to have the graph of the span in pages
+/// of its own: each writes some thousand vertices and edges, so that no
+/// shard's graph takes as many.
+const APARTS: u32 = 1 << 20;
+
 /// How often a step is tried that another transaction is in the way of.
 const TRIES: u32 = 50;
 
@@ -263,14 +268,32 @@ impl<S: Shards> Carrier<'_, S> {
     /// What the giver holds of the span now, and what the taker misses of
     /// it.
     async fn compare(&self) -> Result<(Contents, Vec<Missing>), Error> {
-        let given = self.manifest(&self.giver).await?;
+        let given = self.given().await?;
         let staged = self.manifest(&self.taker).await?;
+        // Its graphs of the span are those staged, which are whole.
+        let staged = staged.ok_or_else(|| Error::Failed("not staged whole".to_owned()))?;
         Ok((given.contents(), given.missing(&staged)))
     }
 
-    async fn manifest(&self, of: &Shard) -> Result<Manifest, Error> {
+    /// What the giver holds of the span now. Partitions that are in a graph
+    /// with others it has it put in one of their own first, a step at a
+    /// time, for its other work goes on beside.
+    async fn given(&self) -> Result<Manifest, Error> {
+        for _ in 0..APARTS {
+            if let Some(manifest) = self.manifest(&self.giver).await? {
+                return Ok(manifest);
+            }
+            let apart = Hand::Apart(self.passage(self.held()));
+            self.hand(&self.giver, apart).await??;
+        }
+        Err(Error::Failed("the span's graph is not cut out".to_owned()))
+    }
+
+    /// What `of` has of the span: `None` while it cannot tell.
+    async fn manifest(&self, of: &Shard) -> Result<Option<Manifest>, Error> {
         match self.ask(of, Moving::Manifest(self.span.clone())).await? {
-            Moved::Manifest(manifest) => Ok(manifest),
+            Moved::Manifest(manifest) => Ok(Some(manifest)),
+            Moved::Unready => Ok(None),
             Moved::Piece(_) => Err(Error::Failed("not a manifest".to_owned())),
         }
     }
@@ -282,7 +305,9 @@ impl<S: Shards> Carrier<'_, S> {
             Missing::Whole(piece) => Some(piece),
             Missing::Cut(cutting) => match self.ask(&self.giver, Moving::Piece(cutting)).await? {
                 Moved::Piece(piece) => piece,
-                Moved::Manifest(_) => return Err(Error::Failed("not a piece".to_owned())),
+                Moved::Manifest(_) | Moved::Unready => {
+                    return Err(Error::Failed("not a piece".to_owned()));
+                }
             },
         };
         let Some(piece): Option<Piece> = piece else {

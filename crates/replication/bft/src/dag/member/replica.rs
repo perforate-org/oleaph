@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
+use oleaph_changes::History;
 use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
@@ -1364,6 +1365,12 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn turn(&self, app: &AppName) -> u64 {
         self.holding.ledger().apps().publishing().turn(app)
+    }
+
+    /// The newest changes of the versions of `app`, by that state.
+    #[must_use]
+    pub fn history(&self, app: &AppName) -> History {
+        self.holding.ledger().apps().publishing().history(app)
     }
 
     /// Which of `parts` the shard does not hold, each with one it holds to pack

@@ -1,6 +1,8 @@
 //! What goes with a vertex as it is removed: its labels, its properties and
 //! every edge at it, each at both its ends.
 
+use std::collections::BTreeSet;
+
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 
 use crate::id::{Ends, GlobalVertexId, Step, Vgp};
@@ -111,7 +113,7 @@ impl Side {
 pub(crate) struct Vanished {
     lost: Vec<(GlobalVertexId, Lost)>,
     /// The partitions changed.
-    vgps: Vec<Vgp>,
+    vgps: BTreeSet<Vgp>,
 }
 
 /// What a vertex lost, the one removed or a neighbor of it.
@@ -128,10 +130,16 @@ pub(crate) enum Lost {
 }
 
 impl Vanished {
-    /// Notes what the vertices of `vgp` lost.
-    pub(super) fn add(&mut self, vgp: Vgp, lost: Vec<(GlobalVertexId, Lost)>) {
+    /// Notes what vertices lost, and `removed`, the one removed, where it
+    /// lived.
+    pub(super) fn add(
+        &mut self,
+        removed: Option<GlobalVertexId>,
+        lost: Vec<(GlobalVertexId, Lost)>,
+    ) {
+        let changed = lost.iter().map(|(vertex, _)| *vertex).chain(removed);
+        self.vgps.extend(changed.map(GlobalVertexId::vgp));
         self.lost.extend(lost);
-        self.vgps.push(vgp);
     }
 
     /// What each vertex held here lost.

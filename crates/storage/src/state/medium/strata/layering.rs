@@ -25,8 +25,8 @@ pub struct Layering<'a> {
 pub enum Room {
     /// As much as all its keys take: they all come back into memory.
     All,
-    /// This many bytes at most, as [`Footprint`](crate::Footprint) counts
-    /// them. Past that, the keys not read of late leave it.
+    /// This many bytes at most, as [`InMemory::total`] counts them. Past
+    /// that, the keys not read of late leave it.
     Bytes(u64),
 }
 
@@ -37,6 +37,17 @@ impl Room {
         match self {
             Self::All => true,
             Self::Bytes(most) => bytes <= most,
+        }
+    }
+
+    /// How many bytes of the pages that keys were read from may stay in
+    /// memory in it, to read others there. A key that is read often comes
+    /// into memory by itself, for a fraction of its page: so the pages take
+    /// the smaller part, which holds the branches above the keys.
+    pub(super) const fn for_pages(self) -> u64 {
+        match self {
+            Self::All => 16 << 20,
+            Self::Bytes(most) => most >> 2,
         }
     }
 }
@@ -179,7 +190,34 @@ pub trait Stratified: Medium {
         newest: Version,
     ) -> Result<Restrata, Self::Error>;
 
-    /// How many bytes of keys it holds in memory, as
-    /// [`Footprint`](crate::Footprint) counts them.
-    fn in_memory(&self) -> u64;
+    /// What it holds in memory.
+    fn in_memory(&self) -> InMemory;
+}
+
+/// How many bytes a medium holds in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InMemory {
+    keys: u64,
+    pages: u64,
+}
+
+impl InMemory {
+    /// `keys` bytes of keys, and `pages` of pages.
+    #[must_use]
+    pub const fn new(keys: u64, pages: u64) -> Self {
+        Self { keys, pages }
+    }
+
+    /// Of keys and what they hold, as [`Footprint`](crate::Footprint)
+    /// counts them.
+    #[must_use]
+    pub const fn keys(self) -> u64 {
+        self.keys
+    }
+
+    /// Of them, and of pages on disk kept to read others from.
+    #[must_use]
+    pub const fn total(self) -> u64 {
+        self.keys.saturating_add(self.pages)
+    }
 }

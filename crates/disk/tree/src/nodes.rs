@@ -1,5 +1,6 @@
 //! Nodes kept decoded, so that changing the tree a key at a time does not
-//! decode the same branches and leaves again for every key.
+//! decode the same branches and leaves again for every key. Reading it
+//! decodes none: see [`crate::view`].
 //!
 //! The tree writes every node through [`Nodes`], which keeps what it
 //! wrote, and forgets a page the tree frees; so a node kept is always
@@ -11,9 +12,9 @@ use oleaph_pages::PageId;
 
 use crate::node::Node;
 
-/// How many nodes stay decoded: some 4 KiB of pages each, and about as
-/// much again decoded.
-const KEPT: usize = 2048;
+/// How many nodes stay decoded: the branches above the keys that change
+/// together, and the last leaves. Decoded, one takes about twice its page.
+const KEPT: usize = 256;
 
 /// Decoded nodes by page, each with when it was last kept.
 #[derive(Debug, Default)]
@@ -31,11 +32,6 @@ struct Kept {
 }
 
 impl Nodes {
-    /// The node on page `id`, if it is kept.
-    pub(crate) fn get(&self, id: PageId) -> Option<&Node> {
-        self.kept.get(&id).map(|kept| &kept.node)
-    }
-
     /// Takes the node on page `id` out, to change it and keep it again.
     pub(crate) fn take(&mut self, id: PageId) -> Option<Node> {
         self.kept.remove(&id).map(|kept| kept.node)
@@ -80,12 +76,11 @@ mod tests {
         let mut nodes = Nodes::default();
         let page = PageId::new;
         nodes.keep(page(1), Node::empty());
-        assert_eq!(nodes.get(page(1)), Some(&Node::empty()));
         assert_eq!(nodes.take(page(1)), Some(Node::empty()), "taken");
-        assert_eq!(nodes.get(page(1)), None, "taken out");
+        assert_eq!(nodes.take(page(1)), None, "taken out");
         nodes.keep(page(1), Node::empty());
         nodes.forget(page(1));
-        assert_eq!(nodes.get(page(1)), None, "forgotten");
+        assert_eq!(nodes.take(page(1)), None, "forgotten");
         let kept = u64::try_from(KEPT).unwrap();
         for id in 1..=kept {
             nodes.keep(page(id), Node::empty());
@@ -98,9 +93,9 @@ mod tests {
             (KEPT >> 1) + 1,
             "the older half crowded out"
         );
-        assert!(nodes.get(page(0)).is_some(), "the newest stays");
-        assert!(nodes.get(page(1)).is_some(), "one kept again lately stays");
-        assert!(nodes.get(page(2)).is_none(), "one kept long ago goes");
-        assert!(nodes.get(page(kept)).is_some(), "one kept lately stays");
+        assert!(nodes.take(page(0)).is_some(), "the newest stays");
+        assert!(nodes.take(page(1)).is_some(), "one kept again lately stays");
+        assert!(nodes.take(page(2)).is_none(), "one kept long ago goes");
+        assert!(nodes.take(page(kept)).is_some(), "one kept lately stays");
     }
 }

@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 
+use oleaph_changes::Change;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_data::{Format, Formats};
@@ -38,7 +39,7 @@ use oleaph_storage::{
 };
 
 use self::looked::{Far, Look, Looked};
-use super::history::{Act, Change};
+use super::history::Act;
 use super::{app_key, editions, keep, named_key, spelled, turn, versions};
 use crate::{Result, Unread};
 
