@@ -8,7 +8,7 @@ use crate::value::{EdgeType, EdgeValue};
 
 /// The nodes an edge joins, and its label.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Joined {
+pub(in crate::partitions) struct Joined {
     from: NodeId,
     label: EdgeLabel,
     to: NodeId,
@@ -16,7 +16,7 @@ pub(super) struct Joined {
 
 impl Joined {
     /// `from` and `to`, by edges of `label` from the one to the other.
-    pub(super) const fn new(from: NodeId, label: EdgeLabel, to: NodeId) -> Self {
+    pub(in crate::partitions) const fn new(from: NodeId, label: EdgeLabel, to: NodeId) -> Self {
         Self { from, label, to }
     }
 }
@@ -27,7 +27,7 @@ impl Joined {
 /// # Errors
 ///
 /// How they differ, as lara-graph says.
-pub(super) fn check_value<M: Memory>(
+pub(in crate::partitions) fn check_value<M: Memory>(
     graph: &Graph<M>,
     label: EdgeLabel,
     value: Option<&EdgeValue>,
@@ -41,7 +41,7 @@ pub(super) fn check_value<M: Memory>(
 /// # Errors
 ///
 /// As [`check_value`].
-pub(super) fn check_type<M: Memory>(
+pub(in crate::partitions) fn check_type<M: Memory>(
     graph: &Graph<M>,
     label: EdgeLabel,
     of: Option<EdgeType>,
@@ -52,7 +52,7 @@ pub(super) fn check_type<M: Memory>(
 
 /// Adds an edge that carries `value`, or none. When it fails for want of
 /// room, the label may be left with the value's type.
-pub(super) fn add<M: Memory>(
+pub(in crate::partitions) fn add<M: Memory>(
     graph: &mut Graph<M>,
     joined: Joined,
     value: Option<&EdgeValue>,
@@ -67,7 +67,7 @@ pub(super) fn add<M: Memory>(
 
 /// Adds each of `edges` as [`add`] does, all at once where they are many:
 /// the places in `edges` of those the graph refused.
-pub(super) fn add_all<M: Memory>(
+pub(in crate::partitions) fn add_all<M: Memory>(
     graph: &mut Graph<M>,
     edges: &[(Joined, Option<EdgeValue>)],
 ) -> Vec<usize> {
@@ -107,7 +107,7 @@ pub(super) fn add_all<M: Memory>(
 
 /// Removes an edge for each of `values`, that carries it, or none; whether
 /// there was one for each.
-pub(super) fn remove<M: Memory>(
+pub(in crate::partitions) fn remove<M: Memory>(
     graph: &mut Graph<M>,
     joined: Joined,
     values: &[Option<EdgeValue>],
@@ -127,7 +127,10 @@ pub(super) fn remove<M: Memory>(
 }
 
 /// What each edge that joins them carries, the least first.
-pub(super) fn values<M: Memory>(graph: &Graph<M>, joined: Joined) -> Vec<Option<EdgeValue>> {
+pub(in crate::partitions) fn values<M: Memory>(
+    graph: &Graph<M>,
+    joined: Joined,
+) -> Vec<Option<EdgeValue>> {
     let Joined { from, label, to } = joined;
     let graph = LowLevel::new(graph);
     let mut bytes = Vec::new();
@@ -147,7 +150,10 @@ pub(super) fn values<M: Memory>(graph: &Graph<M>, joined: Joined) -> Vec<Option<
 
 /// The label of each of `node`'s edges, and which way they lie at it, each
 /// pair once.
-pub(super) fn kinds<M: Memory>(graph: &Graph<M>, node: NodeId) -> Vec<(EdgeLabel, Direction)> {
+pub(in crate::partitions) fn kinds<M: Memory>(
+    graph: &Graph<M>,
+    node: NodeId,
+) -> Vec<(EdgeLabel, Direction)> {
     let directions = [
         Direction::Outgoing,
         Direction::Incoming,
@@ -165,7 +171,7 @@ pub(super) fn kinds<M: Memory>(graph: &Graph<M>, node: NodeId) -> Vec<(EdgeLabel
 /// What `each` makes of the node at the other end of each of `node`'s edges
 /// of `label` in `direction` and of what the edge carries, in `graph`'s
 /// order; or the first error it makes.
-pub(super) fn directed<M: Memory, T, E>(
+pub(in crate::partitions) fn directed<M: Memory, T, E>(
     graph: &Graph<M>,
     node: NodeId,
     label: EdgeLabel,

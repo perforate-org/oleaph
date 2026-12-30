@@ -1,19 +1,19 @@
-//! A shard's graph kept on disk: the pages of its partitions in a page
+//! A shard's graph kept on disk: the pages of its tracts in a page
 //! space of their own, written at each checkpoint.
 //!
-//! The partitions stay in memory, where they are read and changed; a
+//! The graphs stay in memory, where they are read and changed; a
 //! checkpoint writes the pages that changed since the last one, which
 //! [`SharedMemory::shares`] tells without reading them, and opening reads
 //! them all back. The space is cut into regions of [`REGION_PAGES`]
-//! pages; a partition holds as many as its pages fill, in order, and the
-//! regions of a partition let go are used again. Where each partition's
+//! pages; a tract holds as many as its pages fill, in order, and the
+//! regions of a tract let go are used again. Where each tract's
 //! pages lie is the checkpoint's meta:
 //!
 //! ```text
-//! "OLGD" framed: count u32 | (vgp u32 | held u8 | pages u32 | regions u32 | region u32 * regions) * count
+//! "OLGD" framed: count u32 | (first vgp u32 | last vgp u32 | layer u8 | held u8 | pages u32 | regions u32 | region u32 * regions) * count
 //! ```
 //!
-//! where `held` is 1 for a partition the shard holds, and 0 for one on its
+//! where `held` is 1 for a tract the shard holds, and 0 for one on its
 //! way in from another.
 //!
 //! The space checkpoints with the shard's keys as one, by
@@ -22,14 +22,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use lara_graph::OpenError;
 use lara_graph::memory::Memory as _;
-use lara_graph::{Graph, OpenError};
 use oleaph_codec::{DecodeError, Format};
 use oleaph_pages::{Freezing, Merged, Merging, PageId, Pages, PagesError, Written};
 
-use crate::id::Vgp;
+use crate::id::Tract;
 use crate::partitions::chunks::Keeping;
 use crate::partitions::memory::{PAGE, SharedMemory};
+use crate::partitions::sheet::{Layers, Sheet};
 use crate::partitions::{Error, Partitions};
 
 /// Pages a region holds: 1 MiB.
@@ -50,15 +51,15 @@ pub enum StoredError {
     /// The checkpoint's meta does not decode.
     #[error("the graph's directory does not decode: {0}")]
     Directory(DecodeError),
-    /// A partition's pages do not open as a graph.
-    #[error("the pages of partition {vgp} do not open: {source}")]
+    /// The pages of a tract do not open as one.
+    #[error("the pages of {tract} do not open: {source}")]
     Graph {
-        /// The partition.
-        vgp: Vgp,
+        /// The tract.
+        tract: Tract,
         /// Why.
         source: OpenError,
     },
-    /// A partition was read twice.
+    /// A tract was read twice.
     #[error(transparent)]
     Partitions(#[from] Error),
     /// The space has no room for another region.
@@ -66,7 +67,7 @@ pub enum StoredError {
     Full,
 }
 
-/// Where a partition's pages lie.
+/// Where a tract's pages lie.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Placed {
     pages: u32,
@@ -75,7 +76,7 @@ struct Placed {
 }
 
 impl Placed {
-    /// The page in the space that page `page` of the partition is.
+    /// The page in the space that page `page` of the tract is.
     fn page(&self, page: u32) -> Option<PageId> {
         let region = self
             .regions
@@ -91,8 +92,8 @@ impl Placed {
 #[derive(Debug)]
 pub struct Stored {
     pages: Pages,
-    placed: BTreeMap<Vgp, (Keeping, Placed)>,
-    /// Regions no partition holds, below `end`.
+    placed: BTreeMap<Sheet, (Keeping, Placed)>,
+    /// Regions no tract holds, below `end`.
     free: BTreeSet<u32>,
     /// One past the highest region ever held.
     end: u32,
@@ -151,16 +152,17 @@ impl Stored {
     /// When a page cannot be read, or a partition's pages do not open.
     pub fn read(&mut self) -> Result<Partitions, StoredError> {
         let mut partitions = Partitions::default();
-        for (&vgp, (keeping, place)) in &self.placed {
+        let mut held = Vec::new();
+        for (&sheet, (keeping, place)) in &self.placed {
             let memory = read(&self.pages, place)?;
             match keeping {
-                Keeping::Held => {
-                    let graph = Graph::open_checked(memory)
-                        .map_err(|source| StoredError::Graph { vgp, source })?;
-                    partitions.take(vgp, graph)?;
-                }
-                Keeping::Arriving => partitions.expect_in(vgp, memory)?,
+                Keeping::Held => held.push((sheet, memory)),
+                Keeping::Arriving => partitions.expect_in(sheet, memory)?,
             }
+        }
+        for (tract, layers) in Layers::of(held) {
+            let opened = partitions.open(tract, layers);
+            opened.map_err(|source| StoredError::Graph { tract, source })?;
         }
         self.checkpointed = partitions.clone();
         Ok(partitions)
@@ -173,7 +175,7 @@ impl Stored {
     }
 
     /// Writes the pages of `partitions` that changed since the last
-    /// checkpoint into the space, lets go of the regions of partitions no
+    /// checkpoint into the space, lets go of the regions of tracts no
     /// longer held, and sets them aside as the next checkpoint, to be
     /// written outside the lock. `None` while the last one frozen is not
     /// settled.
@@ -183,23 +185,33 @@ impl Stored {
     /// [`StoredError::Full`] when there is no room for a region, or when a
     /// page cannot be read to be written.
     pub fn freeze(&mut self, partitions: &Partitions) -> Result<Option<Freezing>, StoredError> {
-        let gone: Vec<Vgp> = self
+        let gone: Vec<Sheet> = self
             .placed
             .keys()
             .copied()
-            .filter(|vgp| partitions.memory(*vgp).is_none())
+            .filter(|sheet| partitions.memory(*sheet).is_none())
             .collect();
-        for vgp in gone {
-            if let Some((_, place)) = self.placed.remove(&vgp) {
-                self.free.extend(place.regions);
-            }
-        }
-        for (vgp, memory) in partitions.memories() {
-            let keeping = match partitions.graph(vgp) {
+        let mut gone: BTreeMap<_, _> = gone
+            .into_iter()
+            .filter_map(|sheet| Some((sheet, self.placed.remove(&sheet)?.1)))
+            .collect();
+        for (sheet, memory) in partitions.memories() {
+            let keeping = match partitions.tract(sheet.tract().first()) {
                 Some(_) => Keeping::Held,
                 None => Keeping::Arriving,
             };
-            self.write(vgp, keeping, memory)?;
+            // One that a tract was cut from lies there already, all but what
+            // changed since.
+            let place = self.placed.remove(&sheet).map(|(_, place)| (sheet, place));
+            let place = place.or_else(|| {
+                let was = |of: &Sheet| Some((*of, self.checkpointed.memory(*of)?));
+                let from = memory.nearest(gone.keys().filter_map(was))?;
+                Some((from, gone.remove(&from)?))
+            });
+            self.write((sheet, keeping), memory, place)?;
+        }
+        for place in gone.into_values() {
+            self.free.extend(place.regions);
         }
         self.checkpointed = partitions.clone();
         Ok(self.pages.freeze(encode(&self.placed)))
@@ -240,39 +252,38 @@ impl Stored {
         Ok(self.pages.install_merge(merged)?)
     }
 
-    /// Writes the pages of `memory`, partition `vgp`'s, that differ from
-    /// what the last checkpoint wrote, holding regions as it grew.
+    /// Writes the pages of `memory`, those of `sheet`, that differ from what
+    /// the last checkpoint wrote at `placed` of another or of itself, holding
+    /// regions as it grew.
     fn write(
         &mut self,
-        vgp: Vgp,
-        keeping: Keeping,
+        (sheet, keeping): (Sheet, Keeping),
         memory: &SharedMemory,
+        placed: Option<(Sheet, Placed)>,
     ) -> Result<(), StoredError> {
         let count = u32::try_from(memory.pages()).map_err(|_| StoredError::Full)?;
-        let mut place = self
-            .placed
-            .remove(&vgp)
-            .map_or_else(Placed::default, |(_, place)| place);
+        let (last, place) = placed.unzip();
+        let mut place = place.unwrap_or_default();
         let needed =
             usize::try_from(count.div_ceil(REGION_PAGES)).map_err(|_| StoredError::Full)?;
+        let spare = needed.min(place.regions.len());
+        self.free.extend(place.regions.drain(spare..));
         while place.regions.len() < needed {
             let region = self.hold_region()?;
             place.regions.push(region);
         }
-        let last = self.checkpointed.memory(vgp);
-        let result = (0..count).try_for_each(|page| {
-            let index = usize::try_from(page).map_err(|_| StoredError::Full)?;
-            if last.is_some_and(|last| last.shares(memory, index)) {
-                return Ok(());
+        let none = SharedMemory::default();
+        let last = last.and_then(|last| self.checkpointed.memory(last));
+        let last = last.unwrap_or(&none);
+        let result = memory.unshared(last).try_for_each(|index| {
+            let page = u32::try_from(index).map_err(|_| StoredError::Full)?;
+            if let (Some(bytes), Some(id)) = (memory.page(index), place.page(page)) {
+                self.pages.write(id)?.copy_from_slice(bytes);
             }
-            let (Some(bytes), Some(id)) = (memory.page(index), place.page(page)) else {
-                return Ok(());
-            };
-            self.pages.write(id)?.copy_from_slice(bytes);
             Ok(())
         });
         place.pages = count;
-        drop(self.placed.insert(vgp, (keeping, place)));
+        drop(self.placed.insert(sheet, (keeping, place)));
         result
     }
 
@@ -287,7 +298,7 @@ impl Stored {
     }
 }
 
-/// The memory of a partition placed as `place`, read from `pages`.
+/// The memory of a tract placed as `place`, read from `pages`.
 fn read(pages: &Pages, place: &Placed) -> Result<SharedMemory, StoredError> {
     let mut memory = SharedMemory::default();
     if place.pages.checked_rem(PAGES_PER_GROWTH) != Some(0) {
@@ -307,12 +318,12 @@ fn read(pages: &Pages, place: &Placed) -> Result<SharedMemory, StoredError> {
     Ok(memory)
 }
 
-fn encode(placed: &BTreeMap<Vgp, (Keeping, Placed)>) -> Vec<u8> {
+fn encode(placed: &BTreeMap<Sheet, (Keeping, Placed)>) -> Vec<u8> {
     let mut out = Vec::new();
     let count = u32::try_from(placed.len()).unwrap_or(u32::MAX);
     out.extend_from_slice(&count.to_le_bytes());
-    for (vgp, (keeping, place)) in placed {
-        vgp.encode(&mut out);
+    for (sheet, (keeping, place)) in placed {
+        sheet.encode(&mut out);
         out.push(match keeping {
             Keeping::Arriving => 0,
             Keeping::Held => 1,
@@ -329,13 +340,13 @@ fn encode(placed: &BTreeMap<Vgp, (Keeping, Placed)>) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-fn decode(meta: &[u8]) -> Result<BTreeMap<Vgp, (Keeping, Placed)>, DecodeError> {
+fn decode(meta: &[u8]) -> Result<BTreeMap<Sheet, (Keeping, Placed)>, DecodeError> {
     let mut reader = DIRECTORY.read(meta)?;
     let count: u32 = reader.read()?;
     let mut placed = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for _ in 0..count {
-        let vgp = Vgp::decode(&mut reader)?;
+        let sheet = Sheet::decode(&mut reader)?;
         let keeping = match reader.read::<u8>()? {
             0 => Keeping::Arriving,
             1 => Keeping::Held,
@@ -355,7 +366,7 @@ fn decode(meta: &[u8]) -> Result<BTreeMap<Vgp, (Keeping, Placed)>, DecodeError> 
             return Err(DecodeError::Invalid);
         }
         let place = Placed { pages, regions };
-        if placed.insert(vgp, (keeping, place)).is_some() {
+        if placed.insert(sheet, (keeping, place)).is_some() {
             return Err(DecodeError::Invalid);
         }
     }

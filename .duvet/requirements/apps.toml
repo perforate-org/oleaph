@@ -302,6 +302,22 @@ target = "docs/apps.md#byzantine-fault-tolerant-spaces"
 quote = "A message to an app on another shard carries a proof that the sending committee sent it, and the receiving shard runs it once."
 
 [[spec]]
+target = "docs/apps.md#let-one-node-answer-reads"
+quote = "the node that is asked runs the call alone and passes on what it replied"
+
+[[spec]]
+target = "docs/apps.md#let-one-node-answer-reads"
+quote = "When the node cannot answer alone, the members agree after all."
+
+[[spec]]
+target = "docs/apps.md#let-one-node-answer-reads"
+quote = "what a node tells of is at most 20 seconds behind what the committee vouches for"
+
+[[spec]]
+target = "docs/apps.md#let-one-node-answer-reads"
+quote = "A `cft` space has no such choice: the leader of a shard answers its reads alone."
+
+[[spec]]
 target = "docs/apps.md#call-out-over-http"
 quote = "A name that resolves to a private address is refused; to call one, list the address itself."
 

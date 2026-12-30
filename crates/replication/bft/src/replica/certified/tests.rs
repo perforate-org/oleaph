@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use std::ops::Bound;
 
 use oleaph_codec::{Order, Reader};
-use oleaph_shard::{Epoch, ShardId, ShardState, Split};
+use oleaph_shard::{Epoch, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
     Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, Lifetime, Limit,
     Prepare, Primary, Retention, SpaceId, Span, Stage, Stamp, Standing, TxnId, Unreadable, Version,
@@ -544,7 +544,11 @@ fn graphed(change: oleaph_graph::Change, nonce: u8) -> Vec<u8> {
 /// to `edges` others, one in three of them in partition 4, and that
 /// vertex.
 fn graph_ledger(edges: u8) -> (Ledger, oleaph_graph::GlobalVertexId) {
-    let mut ledger = Ledger::new(ShardState::default());
+    // Those before partition 8.
+    let middle = oleaph_storage::group::beside(oleaph_graph::Vgp::new(8));
+    let own = Span::new("", End::Before(middle.to_vec())).unwrap();
+    let shard = Shard::new(SpaceId::DEFAULT, ShardId::FIRST, own, Epoch::new(1));
+    let mut ledger = Ledger::new(ShardState::new(shard, KvState::default()));
     let mut added = Vec::new();
     for nonce in 0..=edges {
         let vgp = if nonce % 3 == 2 { 4 } else { 1 };
@@ -637,6 +641,15 @@ fn a_partition_a_shard_does_not_hold_is_proved_absent() {
         "not held"
     );
     assert_eq!(absent.paged().shown(), 0, "no page to show");
+    // No page shows that a vertex is not there, so members are to agree on it.
+    let gone =
+        oleaph_graph::GlobalVertexId::new(oleaph_graph::Vgp::new(5), lara_graph::NodeId::new(0));
+    let untold = ledger.prove(&Claim::Graph(out_of(gone))).unwrap();
+    assert_eq!(
+        untold.graph(root, &out_of(gone)),
+        Err(Unproved::Content),
+        "not there"
+    );
     // Nor does that proof say a held partition is absent.
     assert!(
         absent.graph(root, &out_of(hub)).is_err(),

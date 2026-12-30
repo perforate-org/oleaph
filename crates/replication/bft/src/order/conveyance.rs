@@ -222,7 +222,9 @@ impl<'held> Passing<'held> {
         };
         match command {
             Command::Hand(Hand::Open(passage)) => passes(Way::Take, passage),
-            Command::Hand(Hand::Still(passage)) => passes(Way::Give, passage),
+            Command::Hand(Hand::Apart(passage) | Hand::Still(passage)) => {
+                passes(Way::Give, passage)
+            }
             // Its span and deadline are the passage's it was opened with.
             Command::Hand(Hand::Stage(id, _)) => {
                 self.way == Way::Take && *id == self.conveyance.id()

@@ -1,5 +1,5 @@
 //! What names a vertex across a space, the partition it lives in and
-//! its number there, an edge, its ends and its label, and a hop: the edges
+//! its number there, the partitions that one graph has, an edge, its ends and its label, and a hop: the edges
 //! of a label that lead one way.
 //!
 //! A graph knows a label or a property by its number alone. The numbers below
@@ -9,6 +9,7 @@
 //! the graph: only who keeps those too changes what has one.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_codec::{DecodeError, Reader};
@@ -31,10 +32,12 @@ pub const fn is_named(number: u16) -> bool {
 /// those of its node, as many as a JavaScript number holds exactly.
 const BITS: u32 = 21;
 
-/// A virtual graph partition: one lara-graph, which a shard holds whole.
+/// A virtual graph partition: some of the vertices of a space, which a shard
+/// holds whole.
 ///
 /// A shard never splits a partition. Each has a place among the keys of its
-/// space, by its number, and is on the shard that holds that place.
+/// space, by its number, and is on the shard that holds that place. Those of
+/// a shard that lie together are in one graph ([`Tract`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Vgp(u32);
 
@@ -91,6 +94,11 @@ impl Vgp {
         self.0.checked_add(1).map(Self).filter(|next| next.is_one())
     }
 
+    /// The partition before it, if there is one.
+    pub(crate) fn before(self) -> Option<Self> {
+        self.0.checked_sub(1).map(Self)
+    }
+
     /// Appends its number, `u32`.
     pub fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.0.to_le_bytes());
@@ -123,17 +131,117 @@ impl fmt::Display for Vgp {
     }
 }
 
-/// A vertex anywhere in a space: its partition and its node there.
+/// Partitions one after another, whose vertices are in one lara-graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tract {
+    first: Vgp,
+    last: Vgp,
+}
+
+impl Tract {
+    /// How many bytes it is written as.
+    pub(crate) const LEN: usize = 8;
+
+    /// Every partition there may be.
+    pub const EVERY: Self = Self {
+        first: Vgp::FIRST,
+        last: Vgp::LAST,
+    };
+
+    /// The partitions from `first` to `last`, if there are any.
+    #[must_use]
+    pub fn new(first: Vgp, last: Vgp) -> Option<Self> {
+        (first <= last).then_some(Self { first, last })
+    }
+
+    /// `vgp` alone.
+    #[must_use]
+    pub const fn of(vgp: Vgp) -> Self {
+        Self {
+            first: vgp,
+            last: vgp,
+        }
+    }
+
+    /// Its first partition.
+    #[must_use]
+    pub const fn first(self) -> Vgp {
+        self.first
+    }
+
+    /// Its last partition.
+    #[must_use]
+    pub const fn last(self) -> Vgp {
+        self.last
+    }
+
+    /// Its partitions.
+    #[must_use]
+    pub const fn vgps(self) -> RangeInclusive<Vgp> {
+        self.first..=self.last
+    }
+
+    /// Whether `vgp` is one of its partitions.
+    #[must_use]
+    pub const fn contains(self, vgp: Vgp) -> bool {
+        self.first.0 <= vgp.0 && vgp.0 <= self.last.0
+    }
+
+    /// Whether it has a partition that `other` has too.
+    pub(crate) fn meets(self, other: Self) -> bool {
+        self.overlaps(&other.vgps())
+    }
+
+    /// Those of its partitions that are among `vgps`: a range that ends
+    /// before it starts, if none is.
+    pub(crate) fn among(self, vgps: &RangeInclusive<Vgp>) -> RangeInclusive<Vgp> {
+        self.first.max(*vgps.start())..=self.last.min(*vgps.end())
+    }
+
+    /// Whether any of its partitions is among `vgps`.
+    #[must_use]
+    pub fn overlaps(self, vgps: &RangeInclusive<Vgp>) -> bool {
+        !self.among(vgps).is_empty()
+    }
+
+    /// Its partitions before `at`, and those from there on; `None` when there
+    /// are none of either.
+    pub(crate) fn cut(self, at: Vgp) -> Option<[Self; 2]> {
+        let before = Self::new(self.first, at.before()?)?;
+        let from = Self::new(at, self.last)?;
+        Some([before, from])
+    }
+
+    /// Appends the numbers of its first and last partition, `u32` each.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        self.first.encode(out);
+        self.last.encode(out);
+    }
+
+    /// Takes one, as [`Self::encode`] wrote it, off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let (first, last) = (Vgp::decode(reader)?, Vgp::decode(reader)?);
+        Self::new(first, last).ok_or(DecodeError::Invalid)
+    }
+}
+
+impl fmt::Display for Tract {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} to {}", self.first, self.last.0)
+    }
+}
+
+/// A vertex anywhere in a space: its partition and its number there.
 ///
-/// It is the node's own number, so no table maps one
-/// to the other, and it never changes while the vertex lives, wherever
-/// its partition moves.
+/// It never changes while the vertex lives, wherever its partition moves. It
+/// does not say which node of a graph the vertex is: that is the graph's own
+/// business, and changes as a shard splits.
 ///
 /// As 64 bits, most significant first:
 ///
 /// ```text
 /// 63     53 52             32 31                    0
-/// | reserved | partition     | node in its graph     |
+/// | reserved | partition     | number there          |
 /// ```
 ///
 /// The reserved bits are zero; [`Self::from_bits`] refuses others, so that
@@ -145,7 +253,13 @@ pub struct GlobalVertexId {
 }
 
 impl GlobalVertexId {
-    /// The vertex `node` of partition `vgp`.
+    /// None: no partition is where it would be.
+    pub(crate) const NOWHERE: Self = Self {
+        vgp: Vgp::NOWHERE,
+        node: 0,
+    };
+
+    /// The vertex that partition `vgp` numbered `node`.
     #[must_use]
     pub fn new(vgp: Vgp, node: NodeId) -> Self {
         Self {
@@ -160,7 +274,7 @@ impl GlobalVertexId {
         self.vgp
     }
 
-    /// The vertex's node in its partition's graph.
+    /// The vertex's number in its partition.
     #[must_use]
     pub const fn node(self) -> NodeId {
         NodeId::new(self.node)
@@ -317,7 +431,7 @@ impl Step {
     }
 }
 
-/// A node's number. A graph numbers its nodes with `u32`s, and hands
+/// The number of a node, or of a vertex in its partition. A graph numbers its nodes with `u32`s, and hands
 /// them out as indices, which are at least as wide on every target this
 /// builds for.
 pub(crate) fn number(node: NodeId) -> u32 {
@@ -380,10 +494,38 @@ mod tests {
     }
 
     #[test]
+    fn a_tract_meets_those_that_have_a_partition_of_it() {
+        let tract = |first, last| Tract::new(Vgp::new(first), Vgp::new(last)).unwrap();
+        let of = tract(4, 6);
+        for other in [tract(0, 4), tract(6, 9), tract(5, 5), Tract::EVERY] {
+            assert!(of.meets(other) && other.meets(of), "{other}");
+        }
+        for other in [tract(0, 3), tract(7, 9)] {
+            assert!(!of.meets(other) && !other.meets(of), "{other}");
+        }
+        assert_eq!(of.to_string(), "vgp 4 to 6");
+    }
+
+    #[test]
     fn bits_order_by_partition_then_node() {
         let a = GlobalVertexId::new(Vgp::new(1), NodeId::new(u32::MAX));
         let b = GlobalVertexId::new(Vgp::new(2), NodeId::new(0));
         assert!(a < b, "partition first");
         assert!(a.to_bits() < b.to_bits(), "the bits order as the ids do");
+    }
+
+    #[test]
+    fn a_tract_overlaps_partitions_that_it_has_one_of() {
+        let tract = Tract::new(Vgp::new(3), Vgp::new(5)).unwrap();
+        for (first, last, overlaps) in [
+            (0, 2, false),
+            (0, 3, true),
+            (4, 4, true),
+            (5, 9, true),
+            (6, 9, false),
+        ] {
+            let vgps = Vgp::new(first)..=Vgp::new(last);
+            assert_eq!(tract.overlaps(&vgps), overlaps, "{first} to {last}");
+        }
     }
 }

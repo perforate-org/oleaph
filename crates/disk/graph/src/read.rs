@@ -120,16 +120,14 @@ impl GraphRead {
         )
     }
 
-    /// Whether it and `next` read the neighbors of vertices of one partition
+    /// Whether it and `next` read the neighbors of vertices
     /// along one step, or both the edges, or both all their properties, which
-    /// are found faster together.
+    /// are found faster together where they are of one graph.
     pub(crate) fn goes_with(&self, next: &Self) -> bool {
         match (self, next) {
             (Self::Neighbors(one), Self::Neighbors(other))
-            | (Self::Edges(one), Self::Edges(other)) => {
-                one.vertex.vgp() == other.vertex.vgp() && one.step == other.step
-            }
-            (Self::Properties(one), Self::Properties(other)) => one.vgp() == other.vgp(),
+            | (Self::Edges(one), Self::Edges(other)) => one.step == other.step,
+            (Self::Properties(_), Self::Properties(_)) => true,
             _ => false,
         }
     }
@@ -586,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_of_a_kind_of_one_partition_along_one_step_go_together() {
+    fn reads_of_a_kind_along_one_step_go_together() {
         let step =
             |vertex, label, direction| Neighbors::new(vertex, EdgeLabel::new(label), direction);
         let of = step(vertex(1, 2), 3, Direction::Outgoing);
@@ -595,8 +593,9 @@ mod tests {
         for (kind, another) in kinds.into_iter().zip(kinds.into_iter().rev()) {
             let one = kind(of);
             assert!(one.goes_with(&kind(near)), "{one:?}");
+            let far = step(vertex(2, 2), 3, Direction::Outgoing);
+            assert!(one.goes_with(&kind(far)), "of another partition");
             for other in [
-                kind(step(vertex(2, 2), 3, Direction::Outgoing)),
                 kind(step(vertex(1, 2), 4, Direction::Outgoing)),
                 kind(step(vertex(1, 2), 3, Direction::Incoming)),
                 another(near),
@@ -609,15 +608,11 @@ mod tests {
     }
 
     #[test]
-    fn reads_of_all_properties_in_one_partition_go_together() {
+    fn reads_of_all_properties_go_together() {
         let one = GraphRead::Properties(vertex(1, 2));
         assert!(one.goes_with(&GraphRead::Properties(vertex(1, 9))));
-        for other in [
-            GraphRead::Properties(vertex(2, 2)),
-            GraphRead::Labels(vertex(1, 2)),
-        ] {
-            assert!(!one.goes_with(&other), "{other:?}");
-        }
+        assert!(one.goes_with(&GraphRead::Properties(vertex(2, 2))));
+        assert!(!one.goes_with(&GraphRead::Labels(vertex(1, 2))));
     }
 
     #[test]

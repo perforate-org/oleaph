@@ -464,10 +464,11 @@ fn a_leader_reads_a_vertexs_neighbors_as_the_graph_is_now() {
     );
     assert_eq!(
         ask(&replica, read(vertex(8, 0))),
-        Reply::Graph(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
-            8
-        )))),
-        "a partition the replica does not hold"
+        Reply::Graph(Err(oleaph_graph::Refusal::Failed {
+            vgp: oleaph_graph::Vgp::new(8),
+            failure: oleaph_graph::Failure::Missing,
+        })),
+        "a partition without vertices"
     );
     // The left half holds no slot: every slot's keys start past it.
     let half = Fake::new(Route::Here);
@@ -1299,7 +1300,7 @@ fn a_query_asks_for_nothing_and_strays_nowhere() {
 #[test]
 fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
     use crate::Faced;
-    use oleaph_storage::{Bodies, Face};
+    use oleaph_storage::{Bodies, Face, Install, Reads};
     // The process knows how to run the app from here on.
     let _known = crate::fixture::call("get", &[]);
     let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop().into()));
@@ -1313,12 +1314,19 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
         )
     );
     let handler = with_app(Fake::whole(Route::Here), b"handler");
+    let met = Faced::new(Face::Handler, Bodies::DEFAULT);
+    let digest = oleaph_storage::Digest::component(b"handler");
+    assert_eq!(faced(&handler), Reply::Face(digest, met.clone()));
+    let _chosen = handler.apply(Command::Install(Install::Reads {
+        app: crate::fixture::shop(),
+        reads: Reads::OneNode,
+    }));
+    let met = met.read_by(Reads::OneNode);
+    assert_eq!(met.reads(), Reads::OneNode);
     assert_eq!(
         faced(&handler),
-        Reply::Face(
-            oleaph_storage::Digest::component(b"handler"),
-            Faced::new(Face::Handler, Bodies::DEFAULT)
-        )
+        Reply::Face(digest, met),
+        "and how many nodes answer its reads"
     );
 }
 
@@ -1470,7 +1478,7 @@ fn what_a_carrier_asks_and_hears_reads_back() {
     };
     let none = Manifest::of((&KvState::default(), &Partitions::default()), &span);
     let cuttings: Vec<_> = manifest
-        .missing(&none.sure().unwrap())
+        .missing(&none.sure().unwrap().unwrap())
         .into_iter()
         .filter_map(|missing| match missing {
             Missing::Cut(cutting) => Some(cutting),
@@ -1482,8 +1490,10 @@ fn what_a_carrier_asks_and_hears_reads_back() {
         let moved = back(Call::Moving(Moving::Piece(cutting.clone())));
         assert!(matches!(moved, Moved::Piece(Some(_))), "{moved:?}");
     }
-    let gone = Reply::Moved(Box::new(Moved::Piece(None)));
-    assert_eq!(Reply::decode(&gone.encode().unwrap()), Ok(gone));
+    for moved in [Moved::Piece(None), Moved::Unready] {
+        let reply = Reply::Moved(Box::new(moved));
+        assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
+    }
 }
 
 #[test]

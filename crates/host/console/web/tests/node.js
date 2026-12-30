@@ -114,6 +114,17 @@ const apps = {
   },
   mailer: { live: null, before: [], tried: [], rollout: null, publishers: [], history: [] },
 };
+// Those of the space that a committee keeps, whose controllers alone let others in.
+const accounts = {
+  accounts: {
+    live: "c41d09be7f52", before: ["1f6e83d0a975"], tried: ["aa07d5e3b618"], rollout: null, publishers: [],
+    history: [
+      change(2, "tried", "aa07d5e3b618", { kind: "controller", principal: "xkbqi-2qaaa-aaaah-qbpqq-cai" }),
+      change(30, "live", "c41d09be7f52", { kind: "controller", principal: "xkbqi-2qaaa-aaaah-qbpqq-cai" }),
+    ],
+  },
+};
+const APPS = { 1: apps, 2: accounts };
 // What becomes of the storefront's version on its way.
 const steer = ({ turn, word }) => {
   const { rollout } = storefront;
@@ -148,7 +159,7 @@ export function createHost() {
       if (name === "leave") { out = true; return null; }
       if (name === "history") return track;
       if (name === "logs") return logged(data.options);
-      if (name === "apps") return data === "1" ? apps : null;
+      if (name === "apps") return APPS[data] ?? null;
       if (name === "github") return { state: "told", ...github };
       if (name === "connect") return `${data}: no such organization`;
       if (name === "pick") return null;

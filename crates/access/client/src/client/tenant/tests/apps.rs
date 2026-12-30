@@ -304,3 +304,25 @@ fn a_member_tells_of_no_app_of_a_space_that_is_not_there() {
     let whole = face(Prefix::new(b""));
     assert_eq!(whole, Reply::Refused(UNALLOWED), "of no space");
 }
+
+#[test]
+fn an_app_of_a_shared_shard_has_its_reads_answered_by_one_node() {
+    use oleaph_storage::Reads as Readers;
+    let town = Town::new();
+    let ann = guest(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    installs(&ann, shop, b"counts").unwrap();
+    let _added = adds(&ann, shop, "1").unwrap();
+    let readers = || {
+        let shown = Shown::from(counter());
+        let (_digest, faced) = ready(Direct::new(&ann).face(shop, &shown)).unwrap();
+        faced.reads()
+    };
+    assert_eq!(readers(), Readers::Agreed, "unless the owner says");
+    let install = Install::Reads {
+        app: counter(),
+        reads: Readers::OneNode,
+    };
+    assert_eq!(ready(Controller::new(&ann).install(shop, &install)), Ok(()));
+    assert_eq!(readers(), Readers::OneNode);
+}
