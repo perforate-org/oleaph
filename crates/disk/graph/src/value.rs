@@ -368,6 +368,75 @@ impl EdgeValue {
     }
 }
 
+/// The values under a property that are of use: from one to another, both
+/// among them, as their bytes sort.
+///
+/// A vertex that has none under the property is not ruled out: what it has may
+/// be kept elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    property: AnyProperty,
+    low: PropertyValue,
+    high: PropertyValue,
+}
+
+impl Bounds {
+    /// Those of `property` from `low` to `high`: none, if `low` comes after
+    /// `high`.
+    #[must_use]
+    pub const fn new(property: AnyProperty, low: PropertyValue, high: PropertyValue) -> Self {
+        Self {
+            property,
+            low,
+            high,
+        }
+    }
+
+    /// The property they are of.
+    pub(crate) const fn property(&self) -> AnyProperty {
+        self.property
+    }
+
+    /// Whether `value` is of their type and none of them.
+    pub(crate) fn rule_out(&self, value: &PropertyValue) -> bool {
+        let is_between = self.low.bytes() <= value.bytes() && value.bytes() <= self.high.bytes();
+        value.bytes().len() == self.low.bytes().len() && !is_between
+    }
+
+    /// The first and the last of the values before them, and of those after
+    /// them, where there are any.
+    pub(crate) fn others(&self) -> impl Iterator<Item = (PropertyValue, PropertyValue)> {
+        let before = beside(self.low, |byte| byte.checked_sub(1), u8::MAX);
+        let before = before.map(|last| (filled(last, u8::MIN), last));
+        let after = beside(self.high, |byte| byte.checked_add(1), u8::MIN);
+        let after = after.map(|first| (first, filled(first, u8::MAX)));
+        before.into_iter().chain(after)
+    }
+}
+
+/// A value as wide as `like`, each of whose bytes is `byte`.
+fn filled(mut like: PropertyValue, byte: u8) -> PropertyValue {
+    like.bytes_mut().fill(byte);
+    like
+}
+
+/// The value beside `value`, on the side that `step` takes a byte to; those it
+/// takes no further begin anew at `anew`. `None` past the last one.
+fn beside(
+    mut value: PropertyValue,
+    step: impl Fn(u8) -> Option<u8>,
+    anew: u8,
+) -> Option<PropertyValue> {
+    for byte in value.bytes_mut().iter_mut().rev() {
+        if let Some(next) = step(*byte) {
+            *byte = next;
+            return Some(value);
+        }
+        *byte = anew;
+    }
+    None
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use proptest::prelude::*;
@@ -499,5 +568,34 @@ pub(crate) mod tests {
         let edge = |bytes: [u8; 2]| EdgeType::decode(&mut Reader::new(&bytes));
         assert_eq!(edge([RAW, 17]), Err(DecodeError::Invalid), "a property's");
         assert_eq!(decode([9, 1]), Err(DecodeError::Tag(9)));
+    }
+
+    fn value(bytes: &[u8]) -> PropertyValue {
+        PropertyValue::kept(ValueKind::RawBytes, bytes).unwrap()
+    }
+
+    proptest! {
+        /// Bytes at either end of what there are, and few enough of them for
+        /// the ends to meet.
+        #[test]
+        fn the_others_are_those_that_are_ruled_out(
+            low in proptest::array::uniform2(prop_oneof![0_u8..3, 253_u8..]),
+            high in proptest::array::uniform2(prop_oneof![0_u8..3, 253_u8..]),
+            one in proptest::array::uniform2(prop_oneof![0_u8..4, 252_u8..]),
+        ) {
+            let bounds = Bounds::new(AnyProperty::new(3), value(&low), value(&high));
+            let is_other = bounds
+                .others()
+                .any(|(first, last)| first.bytes() <= &one[..] && &one[..] <= last.bytes());
+            prop_assert_eq!(is_other, !(low..=high).contains(&one));
+            prop_assert_eq!(bounds.rule_out(&value(&one)), is_other);
+        }
+    }
+
+    #[test]
+    fn a_value_of_another_width_is_not_ruled_out() {
+        let bounds = Bounds::new(AnyProperty::new(3), value(&[2, 0]), value(&[3, 0]));
+        assert!(bounds.rule_out(&value(&[1, 0])));
+        assert!(!bounds.rule_out(&value(&[1])) && !bounds.rule_out(&value(&[1, 0, 0])));
     }
 }

@@ -410,6 +410,14 @@ exclude_re = [
     # A search by halves that goes on where there is nothing left between never
     # ends: a timeout, not a failure.
     "strata/tally.rs.*replace < with <= in Layers<'a>::reaching",
+    # So does one for the first number that a condition holds of.
+    "catalog/columns.rs.*replace < with <= in first_of",
+    # Vertices are sifted alike whether they are looked at one by one or by
+    # their column: only slower.
+    "partitions/sifted.rs.*replace <= with > in sifted_in",
+    # Nor is it told but by time that they are sifted where nothing rules any
+    # out.
+    "run/batch.rs.*replace match guard !bounds.is_empty\\(\\) with true in .*::scanned",
     # A node whose other edges are not for whoever asks to remove is thinned of
     # none of them forever: a timeout, not a failure.
     "replace match guard thinned.is_none\\(\\) with false in Queries",

@@ -13,11 +13,12 @@
 
 use lara_graph::ValueKind;
 use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{CmpOp, ValueType};
 use leaph_gql::value::moment::Moment;
+use leaph_gql_eval::scalar::eval_compare_expr;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::{PropertyId, Record};
-use oleaph_graph::{AnyProperty, Change, FIRST_NAMED, GlobalVertexId, PropertyValue};
+use oleaph_graph::{AnyProperty, Bounds, Change, FIRST_NAMED, GlobalVertexId, PropertyValue};
 
 /// The columns, each at the place that its number says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -148,6 +149,27 @@ impl Columns {
     pub(super) fn of(&self, property: PropertyId) -> impl Iterator<Item = AnyProperty> {
         let own = self.numbered().filter(move |(_, of, _)| *of == property);
         own.map(|(number, ..)| number)
+    }
+
+    /// For each that a value of `property` may be in, where it has those that
+    /// compare with others as each of `compared` says, as far as that is a
+    /// stretch of them.
+    pub(super) fn bounds(
+        &self,
+        property: PropertyId,
+        compared: &[(CmpOp, Value)],
+    ) -> impl Iterator<Item = Bounds> {
+        let own = self.numbered().filter(move |(_, of, _)| *of == property);
+        own.filter_map(|(column, _, fixed)| {
+            let mut spans = compared
+                .iter()
+                .filter_map(|(op, with)| fixed.span(*op, with));
+            let first = spans.next()?;
+            let (low, high) = spans.fold(first, |(low, high), (from, to)| {
+                (low.max(from), high.min(to))
+            });
+            Some(Bounds::new(column, fixed.kept(low)?, fixed.kept(high)?))
+        })
     }
 
     /// Whether something in `record` is of a property that one of these is for.
@@ -464,6 +486,62 @@ impl Fixed {
         })
     }
 
+    /// The first and the last number that a value goes by which compares with
+    /// others: of the floats, those that are finite.
+    fn ends(self) -> Option<(u64, u64)> {
+        let floats = |least, most| Some((self.pack(&least)?, self.pack(&most)?));
+        match self {
+            Self::Float32 => floats(Value::Float32(f32::MIN), Value::Float32(f32::MAX)),
+            Self::Float64 => floats(Value::Float64(f64::MIN), Value::Float64(f64::MAX)),
+            Self::Bool => Some((0, 1)),
+            Self::Int8
+            | Self::Int16
+            | Self::Int32
+            | Self::Int64
+            | Self::Uint8
+            | Self::Uint16
+            | Self::Uint32
+            | Self::Uint64
+            | Self::Date
+            | Self::Time
+            | Self::LocalTime
+            | Self::DateTime
+            | Self::LocalDateTime
+            | Self::ZonedDateTime => {
+                let bits = u32::from(self.width()).saturating_mul(8);
+                Some((0, u64::MAX.unbounded_shr(64_u32.saturating_sub(bits))))
+            }
+        }
+    }
+
+    /// The numbers, from one to another, of the values that compare `with` one
+    /// as `op` says; the first is after the last when there are none. `None`
+    /// where they are no stretch, or do not compare.
+    fn span(self, op: CmpOp, with: &Value) -> Option<(u64, u64)> {
+        let (least, most) = self.ends()?;
+        let all = (u128::from(least), u128::from(most).saturating_add(1));
+        let first = |of| {
+            first_of(all, |packed| {
+                let value = self.unpack(packed)?;
+                match eval_compare_expr(value, of, with.clone()) {
+                    Ok(Value::Bool(is)) => Some(is),
+                    _ => None,
+                }
+            })
+        };
+        let (from, to) = match op {
+            CmpOp::Gt | CmpOp::Ge => (first(op)?, all.1),
+            CmpOp::Lt => (all.0, first(CmpOp::Ge)?),
+            CmpOp::Le => (all.0, first(CmpOp::Gt)?),
+            CmpOp::Eq => (first(CmpOp::Ge)?, first(CmpOp::Gt)?),
+            CmpOp::Ne => return None,
+        };
+        if from == to {
+            return Some((1, 0));
+        }
+        Some((from.try_into().ok()?, to.checked_sub(1)?.try_into().ok()?))
+    }
+
     /// What the graph keeps as `packed`, a number that [`Self::pack`] made.
     pub(super) fn kept(self, packed: u64) -> Option<PropertyValue> {
         let bytes = packed.to_be_bytes();
@@ -481,6 +559,21 @@ impl Fixed {
         (own.len() == usize::from(self.width())).then_some(())?;
         self.unpack(u64::from_be_bytes(bytes))
     }
+}
+
+/// The first of the numbers `from` one on and before `to` another of which
+/// `is` holds, as it then does of each after that; `to` when it holds of none.
+/// `None` where it does not tell.
+fn first_of((mut from, mut to): (u128, u128), is: impl Fn(u64) -> Option<bool>) -> Option<u128> {
+    while from < to {
+        let middle = from.midpoint(to);
+        if is(middle.try_into().ok()?)? {
+            to = middle;
+        } else {
+            from = middle.checked_add(1)?;
+        }
+    }
+    Some(from)
 }
 
 /// `value` so that the order stays as it is.
@@ -729,6 +822,81 @@ pub(super) mod tests {
             let read = fixed.read(&kept).unwrap();
             prop_assert_eq!(read.to_binary_bytes(), one.to_binary_bytes());
         }
+    }
+
+    /// Values that others compare with: also of other types, and at the ends.
+    fn compared(fixed: Fixed) -> BoxedStrategy<Value> {
+        let numbers = prop_oneof![
+            any::<i8>().prop_map(|value| Value::Int64(value.into())),
+            any::<i64>().prop_map(Value::Int64),
+            any::<u64>().prop_map(Value::Uint64),
+            (-300_i16..300).prop_map(|whole| Value::Float64(whole.into())),
+            Just(Value::Float64(-1.5)),
+            Just(Value::Float64(99.5)),
+            any::<f64>().prop_map(Value::Float64),
+            Just(Value::Float64(-0.0)),
+            Just(Value::Null),
+            Just(Value::Text("1".into())),
+        ];
+        prop_oneof![values(fixed), numbers].boxed()
+    }
+
+    proptest! {
+        #[test]
+        fn a_span_has_the_values_that_compare_so(
+            (fixed, one, with) in proptest::sample::select(Fixed::ALL.to_vec())
+                .prop_flat_map(|fixed| (Just(fixed), values(fixed), compared(fixed))),
+            near in any::<bool>(),
+        ) {
+            // Often the very same, as that is where a span ends.
+            let one = if near && fixed.pack(&with).is_some() { with.clone() } else { one };
+            let packed = fixed.pack(&one).unwrap();
+            for op in [CmpOp::Eq, CmpOp::Lt, CmpOp::Le, CmpOp::Gt, CmpOp::Ge] {
+                let is = eval_compare_expr(one.clone(), op, with.clone());
+                match (fixed.span(op, &with), is) {
+                    (Some((low, high)), Ok(is)) => {
+                        let is_within = low <= packed && packed <= high;
+                        prop_assert_eq!(Value::Bool(is_within), is, "{:?}", op);
+                    }
+                    (Some((low, high)), Err(_)) => {
+                        prop_assert!(packed < low || high < packed, "{one:?} compares with none");
+                    }
+                    (None, is) => prop_assert!(!matches!(is, Ok(Value::Bool(_))), "{op:?}: {is:?}"),
+                }
+            }
+            prop_assert_eq!(fixed.span(CmpOp::Ne, &with), None);
+        }
+    }
+
+    #[test]
+    fn the_bounds_of_a_property_are_of_each_of_its_columns() {
+        let columns = columns();
+        let of = |compared: &[(CmpOp, i64)]| {
+            let compared = compared.iter().map(|(op, with)| (*op, Value::Int64(*with)));
+            let compared: Vec<_> = compared.collect();
+            columns.bounds(AGE, &compared).collect::<Vec<_>>()
+        };
+        let bounds = |place, low: &[u8], high: &[u8]| {
+            let (low, high) = (cell(place, low), cell(place, high));
+            Bounds::new(low.column, low.value, high.value)
+        };
+        assert_eq!(
+            of(&[
+                (CmpOp::Gt, 1),
+                (CmpOp::Ge, 1),
+                (CmpOp::Le, 9),
+                (CmpOp::Ne, 5)
+            ]),
+            [
+                bounds(0, &[0x80, 2], &[0x80, 9]),
+                bounds(1, &[0x80, 0, 0, 2], &[0x80, 0, 0, 9]),
+            ]
+        );
+        assert_eq!(of(&[(CmpOp::Ne, 5)]), []);
+        let nothing = bounds(0, &[0, 1], &[0, 0]);
+        assert_eq!(of(&[(CmpOp::Gt, 40_000)])[0], nothing, "none is as large");
+        assert_eq!(of(&[(CmpOp::Lt, -40_000)])[0], nothing, "nor as small");
+        assert_eq!(columns.bounds(PropertyId::new(9), &[]).count(), 0);
     }
 
     #[test]

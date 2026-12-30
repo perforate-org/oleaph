@@ -2,7 +2,7 @@
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_graph::{
-    Common, Fans, Finding, GlobalVertexId, GraphRead, Partitions, Past, Refusal, Roster,
+    Bounds, Common, Fans, Finding, GlobalVertexId, GraphRead, Partitions, Past, Refusal, Roster,
 };
 use oleaph_storage::{Deadline, Footprint, Keys, KvStateOn, Medium, Unsettled, Version, View};
 
@@ -301,6 +301,28 @@ impl<'s, M> Reading<'s, M> {
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
         Ok(self.past.list(self.graph, roster, (view.at().get(), sees)))
+    }
+
+    /// The vertices that carried `label` as of `moment`, but for some of those
+    /// that had a value that one of `bounds` rules out, as [`Past::sifted`]
+    /// tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::graph_as_of`]'s outer error.
+    pub fn sifted_as_of(
+        self,
+        moment: Deadline,
+        (label, bounds): (NodeLabel, &[Bounds]),
+    ) -> Result<Vec<GlobalVertexId>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let sees = |version| view.sees(Version::new(version));
+        let until = view.at().get();
+        let sifted = self.past.sifted(self.graph, (label, bounds), (until, sees));
+        Ok(sifted)
     }
 
     /// How many vertices `roster`, which begins with a partition, finds as

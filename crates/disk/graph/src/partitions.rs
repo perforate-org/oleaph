@@ -12,13 +12,13 @@ pub(crate) mod chunks;
 mod contents;
 pub(crate) mod draft;
 mod edges;
-pub(crate) mod gathered;
 pub(crate) mod ghosts;
 pub(crate) mod memory;
 pub(crate) mod reads;
 pub(crate) mod removal;
 mod reserved;
 mod room;
+mod sifted;
 #[cfg(feature = "replica")]
 pub(crate) mod stored;
 mod table;
@@ -41,7 +41,7 @@ use crate::read::Roster;
 use crate::read::{Common, GraphRead, Neighbors};
 use crate::refusal::Refusal;
 use crate::removal::{MOST_EDGES, Removal};
-use crate::value::{AnyProperty, EdgeValue, PropertyValue};
+use crate::value::{AnyProperty, Bounds, EdgeValue, PropertyValue};
 
 /// The label of a ghost: a node that stands in its partition for a vertex
 /// of another partition, so that an edge between the two is an edge
@@ -952,6 +952,21 @@ impl<M: Memory + Clone> Partitions<M> {
                 break;
             }
             reads::list_in(&partition.graph, vgp, roster, &keeps, &mut listed);
+        }
+        listed
+    }
+
+    /// The vertices with `label` that `keeps` holds of, ascending, but for
+    /// those that have a value that one of `bounds` rules out.
+    pub(crate) fn sifted(
+        &self,
+        label: NodeLabel,
+        bounds: &[Bounds],
+        keeps: impl Fn(GlobalVertexId) -> bool,
+    ) -> Vec<GlobalVertexId> {
+        let mut listed = Vec::new();
+        for (vgp, partition) in self.held.iter() {
+            sifted::sifted_in(&partition.graph, (vgp, label), bounds, &keeps, &mut listed);
         }
         listed
     }

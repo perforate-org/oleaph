@@ -16,9 +16,10 @@ use std::collections::BTreeMap;
 
 use lara_graph::{EdgeLabel, ValueKind};
 use leaph_gql::Value;
+use leaph_gql::ast::CmpOp;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::{NodeId, PropertyId, Record};
-use oleaph_graph::{AnyProperty, Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId};
+use oleaph_graph::{AnyProperty, Bounds, Change, EdgeIntent, EdgeValue, Ends, GlobalVertexId};
 
 use super::columns::{Cell, Columns, Fixed, Laying, decode_column, encode_column};
 use super::mark::Mark;
@@ -160,6 +161,16 @@ impl Layouts {
     /// The columns that a value of `property` may be in.
     pub(crate) fn columns_of(&self, property: PropertyId) -> impl Iterator<Item = AnyProperty> {
         self.columns.of(property)
+    }
+
+    /// Where the columns for `property` have what compares as `compared` says,
+    /// as [`Columns::bounds`] tells.
+    pub(crate) fn bounds(
+        &self,
+        property: PropertyId,
+        compared: &[(CmpOp, Value)],
+    ) -> impl Iterator<Item = Bounds> {
+        self.columns.bounds(property, compared)
     }
 
     /// Whether something in `record` is of a property that a column is for.
