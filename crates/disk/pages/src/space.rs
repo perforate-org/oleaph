@@ -409,6 +409,22 @@ impl Pages {
         }
     }
 
+    /// Reads as `copy` does, a [copy](Self::share) of it that went on apart,
+    /// and lets go of what it changed itself since: the pages the copy
+    /// changed are then its own, to be checkpointed.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Stale`] when a checkpoint of it was frozen, installed
+    /// or merged since the copy was taken: it then stays as it is.
+    pub fn take_over(&mut self, copy: Self) -> Result<(), PagesError> {
+        if (copy.next, copy.checkpoint.seq) != (self.next, self.checkpoint.seq) {
+            return Err(PagesError::Stale);
+        }
+        self.delta = copy.delta;
+        Ok(())
+    }
+
     /// Sets the pages changed since the last freeze aside, to be written
     /// as the next checkpoint with `meta`, while writes go on. `None` in a
     /// [copy](Pages::share), while the last one frozen is not installed yet, or the newest is

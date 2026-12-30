@@ -25,7 +25,8 @@ pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 use self::strata::Measure;
 pub use self::strata::{
-    AnyMedium, AnyRange, Budget, Layering, Restrata, Room, Strata, StrataRange, Stratified,
+    Adopted, AnyMedium, AnyRange, Budget, Layering, Refresh, Refreshed, Restrata, Room, Strata,
+    StrataRange, Stratified,
 };
 pub use self::versions::{Footprint, Versions};
 use super::Version;
@@ -552,15 +553,21 @@ pub trait Medium: Keys {
         Ok(())
     }
 
-    /// Has the store it keeps its keys in, if it keeps them in one, hold
-    /// at most `most` more of those that changed as they are now. A
-    /// checkpoint of the store holds the keys as they were last settled.
+    /// A copy of its keys to put into the store it keeps them in, if it
+    /// keeps them in one and changes them in memory: a checkpoint of the
+    /// store holds the keys of the last refresh it
+    /// [adopted](Self::adopt). The one before is stale from now on.
+    fn refresh(&mut self) -> Option<Refresh> {
+        None
+    }
+
+    /// Has the store hold what `refreshed` put into it, unless that is stale.
     ///
     /// # Errors
     ///
-    /// When it cannot keep a key in the store.
-    fn settle(&mut self, _most: Budget) -> Result<Settled, Self::Error> {
-        Ok(Settled::All)
+    /// When the store took a checkpoint since the refresh began.
+    fn adopt(&mut self, _refreshed: Refreshed) -> Result<Adopted, Self::Error> {
+        Ok(Adopted::Stale)
     }
 
     /// The checkpoints of the store it keeps its keys in, if it keeps them
@@ -630,16 +637,6 @@ pub enum Laid {
     /// It put the version over the others. The key has versions to forget
     /// at another horizon than before, if this is one.
     Over(Option<Version>),
-}
-
-/// How far [`Medium::settle`] came.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Settled {
-    /// The store holds every key as it is.
-    All,
-    /// About so many keys changed that it does not hold as they are.
-    Left(usize),
 }
 
 /// What sweeping did to a key.

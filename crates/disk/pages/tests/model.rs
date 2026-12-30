@@ -47,6 +47,12 @@ enum Op {
     Fork {
         byte: u8,
     },
+    /// Copies it, writes `byte` to `page` of the copy, and has it take over
+    /// the copy.
+    TakeOver {
+        page: u64,
+        byte: u8,
+    },
     /// Copies it, then writes `byte` to `page` of the copy.
     Share {
         page: u64,
@@ -65,6 +71,7 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         1 => Just(Op::PowerLoss),
         1 => any::<u8>().prop_map(|byte| Op::Fork { byte }),
         2 => (0..SPAN, any::<u8>()).prop_map(|(page, byte)| Op::Share { page, byte }),
+        2 => (0..SPAN, any::<u8>()).prop_map(|(page, byte)| Op::TakeOver { page, byte }),
     ];
     proptest::collection::vec(op, 1..120)
 }
@@ -170,6 +177,12 @@ impl Run<'_> {
                 self.restart()?;
             }
             Op::Fork { byte } => self.fork(byte)?,
+            Op::TakeOver { page, byte } => {
+                let mut copy = self.pages.share();
+                write((&mut copy, &mut self.model), page, byte)?;
+                self.pages.write(PageId::new(page))?.fill(!byte);
+                self.pages.take_over(copy)?;
+            }
             Op::Share { page, byte } => {
                 let (mut copy, mut model) = (self.pages.share(), self.model.clone());
                 write((&mut copy, &mut model), page, byte)?;
@@ -318,6 +331,27 @@ fn a_damaged_page_is_told() {
         [0; PAGE],
         "absent"
     );
+}
+
+/// A copy of pages checkpointed since is not taken over.
+#[test]
+fn a_copy_older_than_a_checkpoint_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    let before = pages.share();
+    pages.write(PageId::new(1)).unwrap()[0] = 7;
+    let freezing = pages.freeze(Vec::new()).unwrap();
+    let frozen = pages.share();
+    assert!(
+        matches!(pages.take_over(before), Err(PagesError::Stale)),
+        "frozen since"
+    );
+    pages.install(freezing.write().unwrap()).unwrap();
+    assert!(
+        matches!(pages.take_over(frozen), Err(PagesError::Stale)),
+        "installed since"
+    );
+    assert_eq!(pages.read(PageId::new(1)).unwrap()[0], 7, "as it was");
 }
 
 #[test]

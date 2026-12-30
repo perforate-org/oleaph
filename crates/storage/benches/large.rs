@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use criterion as _;
 use oleaph_codec as _;
 use oleaph_crypto as _;
-use oleaph_storage::{Budget, Command, Cut, KvStateOn, Paged, Retention, Version, WriteBatch};
+use oleaph_storage::{Command, Cut, KvStateOn, Paged, Retention, Version, WriteBatch};
 use proptest as _;
 
 /// Keys per batch.
@@ -36,7 +36,6 @@ fn checkpoint(state: &mut KvStateOn<Paged>) -> (Duration, Duration) {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
     let start = Instant::now();
-    let _settled = state.settle_keys(Budget::ALL).unwrap();
     let mut checkpoints = state.checkpoints().unwrap();
     let written = checkpoints
         .freeze(head, &oleaph_graph::Partitions::default())

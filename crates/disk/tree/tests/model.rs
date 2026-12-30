@@ -41,6 +41,12 @@ enum Op {
         from: Bound<Vec<u8>>,
         to: Bound<Vec<u8>>,
     },
+    /// Copies the tree, inserts into the copy, and has the tree take over
+    /// the copy in place of what it removed itself.
+    TakeOver {
+        key: Vec<u8>,
+        value: Vec<u8>,
+    },
     /// Checkpoints the store and opens the tree from it again.
     Reopen,
     /// Splits the tree at `at` into a new store, and goes on with the
@@ -90,6 +96,7 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         1 => (key(), key()).prop_map(|(from, to)| Op::Bury { from, to }),
         5 => key().prop_map(|key| Op::Remove { key }),
         2 => (bound(), bound()).prop_map(|(from, to)| Op::Range { from, to }),
+        1 => (key(), value()).prop_map(|(key, value)| Op::TakeOver { key, value }),
         1 => Just(Op::Reopen),
         1 => (key(), any::<bool>()).prop_map(|(at, above)| Op::Split { at, above }),
     ];
@@ -297,6 +304,16 @@ proptest! {
                         back.reverse();
                         prop_assert_eq!(back, want, "from the last back");
                     }
+                }
+                Op::TakeOver { key, value } => {
+                    let mut copy = tree.share();
+                    let _stored = copy.insert(&key, &value).unwrap();
+                    for gone in model.keys() {
+                        let _removed = tree.remove(gone).unwrap();
+                    }
+                    tree.take_over(copy).unwrap();
+                    let _was = dead.remove(&key);
+                    let _old = model.insert(key, value);
                 }
                 Op::Reopen => tree = reopen(tree, &path),
                 Op::Split { at, above } => {
@@ -595,6 +612,12 @@ proptest! {
                 Op::Remove { key } => {
                     let _removed = tree.remove(&key).unwrap();
                     let _old = model.remove(&key);
+                }
+                Op::TakeOver { key, value } => {
+                    let mut copy = tree.share();
+                    let _stored = copy.insert(&key, &value).unwrap();
+                    tree.take_over(copy).unwrap();
+                    let _old = model.insert(key, value);
                 }
                 Op::Range { .. } | Op::Bury { .. } | Op::Reopen | Op::Split { .. } => {
                     checkpoint(&mut tree);

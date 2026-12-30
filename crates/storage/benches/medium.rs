@@ -15,8 +15,7 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use oleaph_codec::Reader;
 use oleaph_crypto as _;
 use oleaph_storage::{
-    Budget, Command, Cut, KvState, KvStateOn, Medium, Paged, Retention, Sure as _, Version,
-    WriteBatch,
+    Command, Cut, KvState, KvStateOn, Medium, Paged, Retention, Sure as _, Version, WriteBatch,
 };
 use proptest as _;
 
@@ -59,7 +58,6 @@ fn checkpoint(state: &mut KvStateOn<Paged>) -> Duration {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
     let start = Instant::now();
-    let _settled = state.settle_keys(Budget::ALL).unwrap();
     let mut checkpoints = state.checkpoints().unwrap();
     let written = checkpoints
         .freeze(head, &oleaph_graph::Partitions::default())

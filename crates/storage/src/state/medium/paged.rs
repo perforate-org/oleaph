@@ -70,6 +70,12 @@ impl Paged {
         }
     }
 
+    /// Holds the keys of `copy`, a [copy](Self::share) of it taken since it
+    /// last changed or was checkpointed, as `copy` went on; its graph stays.
+    pub(super) fn take_over(&mut self, copy: Self) -> Result<(), PagedError> {
+        Ok(self.tree.take_over(copy.tree)?)
+    }
+
     /// Keeps `versions` as the versions of `key`.
     fn put(&mut self, key: &[u8], versions: &Versions) -> Result<(), PagedError> {
         let _stored = self.tree.update(key, |_| whole(versions))?;

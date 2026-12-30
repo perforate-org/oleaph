@@ -129,9 +129,6 @@ impl Budget {
         None => Self(NonZeroUsize::MIN),
     };
 
-    /// Every key at once.
-    pub const ALL: Self = Self(NonZeroUsize::MAX);
-
     /// `keys` keys a step.
     #[must_use]
     pub const fn new(keys: NonZeroUsize) -> Self {
@@ -142,13 +139,6 @@ impl Budget {
     #[must_use]
     pub const fn get(self) -> usize {
         self.0.get()
-    }
-
-    /// This many, or twice `keys` if that is more: a step that goes on at
-    /// this pace while `keys` more come with each comes to an end.
-    #[must_use]
-    pub fn at_least_twice(self, keys: usize) -> Self {
-        NonZeroUsize::new(keys.saturating_mul(2)).map_or(self, |twice| Self(self.0.max(twice)))
     }
 }
 

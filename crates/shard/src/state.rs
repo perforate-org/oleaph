@@ -16,11 +16,12 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Budget, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered,
-    Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes, Layering,
-    Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError, PagesError,
-    Passage, Piece, Restrata, Settled, Shelf, Shelved, Shelving, Span, Spans, Stratified,
-    Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way, WriteBatch, Writers,
+    Abort, Adopted, AnyMedium, Call, Checkpoints, Command, Cut, Deadline, Fielded, Footprint,
+    Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn,
+    Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError,
+    PagesError, Passage, Piece, Refresh, Restrata, Shelf, Shelved, Shelving, Span, Spans,
+    Stratified, Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way,
+    WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -1081,11 +1082,11 @@ impl<M: Keys> ShardStateOn<M> {
     /// Takes the state as it is, to be sent while entries go on applying.
     ///
     /// When its keys are kept in pages, they are checkpointed, and the
-    /// checkpoint is what comes back: the pages take what changed of the
-    /// keys a few at a time, each time under the lock that `lock` takes on
-    /// what keeps the state, so that entries apply between; the last few
-    /// and `taken` go under it together, the pages are written outside
-    /// it, and the checkpoint is made the newest under it. Else the state is held
+    /// checkpoint is what comes back: a copy of what changed of the keys and
+    /// `taken` go together under the lock that `lock` takes on what keeps
+    /// the state; the copy goes into the pages outside it, which are set
+    /// aside under it, written outside it, and made the newest checkpoint
+    /// under it, so that entries apply meanwhile. Else the state is held
     /// as it is and cut into the chunks [`ShardState::chunks_after`] cuts, a
     /// chunk at a time, each under the lock alone, so entries apply
     /// between chunks; when the shard splits or the state is replaced
@@ -1110,63 +1111,63 @@ impl<M: Keys> ShardStateOn<M> {
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
-        Self::settle(&mut lock)?;
         loop {
             let mut guard = lock();
             let (kept, meta) = taken(&guard);
             let most = guard.as_mut().most_chunks();
             let start = guard.as_mut().start(meta)?;
             drop(guard);
-            let cursor = match start {
-                Start::Frozen(freezing, head, graph) => {
-                    let mut checkpoint = Self::checkpoint(&mut lock, freezing, &head)?;
-                    checkpoint.graph = *graph;
-                    return Ok((kept, Taken::Checkpoint(Box::new(checkpoint))));
+            let (freezing, paged) = match start {
+                Start::Frozen(freezing, paged) => (freezing, paged),
+                Start::Refreshing(refresh, paged) => {
+                    let Some(freezing) = Self::freeze(&mut lock, refresh, &paged)? else {
+                        continue;
+                    };
+                    (freezing, paged)
                 }
-                Start::Held(cursor) => cursor,
+                Start::Held(cursor) => {
+                    let mut chunks = Vec::new();
+                    let keep = |chunk| {
+                        chunks.push(chunk);
+                        Ok(())
+                    };
+                    if Self::drain(cursor, &mut lock, most, keep)?.is_break() {
+                        return Ok((kept, Taken::Chunks(chunks)));
+                    }
+                    continue;
+                }
             };
-            let mut chunks = Vec::new();
-            let keep = |chunk| {
-                chunks.push(chunk);
-                Ok(())
-            };
-            if Self::drain(cursor, &mut lock, most, keep)?.is_break() {
-                return Ok((kept, Taken::Chunks(chunks)));
-            }
+            let mut checkpoint = Self::checkpoint(&mut lock, freezing, &paged.head)?;
+            checkpoint.graph = paged.graph;
+            return Ok((kept, Taken::Checkpoint(Box::new(checkpoint))));
         }
     }
 
-    /// Has the pages of its keys, if they are kept in pages, hold all that
-    /// changed but a few, a few at a time, each time under the lock that
-    /// `lock` takes.
-    ///
-    /// However fast keys change meanwhile, it comes to an end: each time
-    /// takes twice as many as changed since the one before.
+    /// Puts the keys of `refresh` into the pages, outside the lock that
+    /// `lock` takes, and sets those aside to be written as the checkpoint
+    /// of `paged`. `None` when the state was split or replaced since the
+    /// refresh began.
     ///
     /// # Errors
     ///
-    /// When the pages cannot keep a key.
-    fn settle<G>(lock: &mut impl FnMut() -> G) -> io::Result<()>
+    /// When the pages cannot keep a key, or as
+    /// [`KvStateOn::checkpoints`] fail to be frozen.
+    fn freeze<G>(
+        lock: &mut impl FnMut() -> G,
+        refresh: Refresh,
+        paged: &PagedState,
+    ) -> Result<Option<Freezing>, Unheld>
     where
         M: Medium,
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
-        let mut most = Budget::STEP;
-        let mut before: Option<usize> = None;
-        loop {
-            let settled = lock().as_mut().kv.settle_keys(most);
-            let Settled::Left(left) = settled.map_err(io::Error::other)? else {
-                return Ok(());
-            };
-            if left <= Budget::STEP.get() {
-                return Ok(());
-            }
-            let came = before.map_or(0, |before| {
-                left.saturating_add(most.get()).saturating_sub(before)
-            });
-            most = Budget::STEP.at_least_twice(came);
-            before = Some(left);
+        let refreshed = refresh.run().map_err(io::Error::other)?;
+        let mut guard = lock();
+        let kv = &mut guard.as_mut().kv;
+        match kv.adopt(refreshed).map_err(io::Error::other)? {
+            Adopted::Taken => Ok(Some(paged.freeze(kv.checkpoints())?)),
+            _ => Ok(None),
         }
     }
 
@@ -1254,9 +1255,9 @@ impl<M: Keys> ShardStateOn<M> {
             .saturating_add(2)
     }
 
-    /// Starts taking the state as it is: sets the pages of its keys
-    /// aside, if they are kept in pages, as a checkpoint whose meta is
-    /// `meta` then the head; else holds it.
+    /// Starts taking the state as it is: holds it, or when its keys are
+    /// kept in pages takes what a checkpoint of them needs, whose meta is
+    /// `meta` then the head.
     ///
     /// # Errors
     ///
@@ -1266,16 +1267,18 @@ impl<M: Keys> ShardStateOn<M> {
     where
         M: Medium,
     {
-        let head = self.head()?;
-        let _settled = self.kv.settle_keys(Budget::ALL).map_err(io::Error::other)?;
-        let Some(mut checkpoints) = self.kv.checkpoints() else {
+        if self.kv.checkpoints().is_none() {
             return Ok(Start::Held(self.hold()?));
-        };
+        }
+        let head = self.head()?;
         meta.extend_from_slice(&head);
-        let freezing = checkpoints
-            .freeze(meta, &self.graph)?
-            .ok_or(PagesError::Stale)?;
-        Ok(Start::Frozen(freezing, head, Box::new(self.graph.clone())))
+        let graph = self.graph.clone();
+        let paged = Box::new(PagedState { meta, head, graph });
+        if let Some(refresh) = self.kv.refresh() {
+            return Ok(Start::Refreshing(refresh, paged));
+        }
+        let freezing = paged.freeze(self.kv.checkpoints())?;
+        Ok(Start::Frozen(freezing, paged))
     }
 
     /// Writes `freezing` outside the lock and makes it the newest
@@ -1543,10 +1546,35 @@ impl<M: Keys> ShardStateOn<M> {
 /// How taking a state began: see [`ShardStateOn::cut`].
 #[derive(Debug)]
 enum Start {
-    /// Its pages set aside, with its head chunk and its graph as of then.
-    Frozen(Freezing, Vec<u8>, Box<Partitions>),
+    /// Its pages set aside, as they hold its keys.
+    Frozen(Freezing, Box<PagedState>),
+    /// Its keys go on changing in memory: they go into its pages first.
+    Refreshing(Refresh, Box<PagedState>),
     /// Held in memory, to be cut.
     Held(Cursor),
+}
+
+/// What a checkpoint of the pages of a state's keys holds besides them.
+#[derive(Debug)]
+struct PagedState {
+    meta: Vec<u8>,
+    /// The head chunk.
+    head: Vec<u8>,
+    graph: Partitions,
+}
+
+impl PagedState {
+    /// Sets the pages of `checkpoints` aside, to be written with this.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Stale`] when there are none, or the last ones frozen
+    /// were never made the newest; or when the graph cannot be stored.
+    fn freeze(&self, checkpoints: Option<Checkpoints<'_>>) -> Result<Freezing, Unheld> {
+        let mut checkpoints = checkpoints.ok_or(PagesError::Stale)?;
+        let freezing = checkpoints.freeze(self.meta.clone(), &self.graph)?;
+        Ok(freezing.ok_or(PagesError::Stale)?)
+    }
 }
 
 #[cfg(test)]

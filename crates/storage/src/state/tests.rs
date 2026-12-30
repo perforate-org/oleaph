@@ -11,8 +11,8 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use proptest::prelude::*;
 
 use super::{
-    AnyMedium, Budget, Cut, Entry, HistoryLimit, Keeping, KvState, KvStateOn, Layering, Medium,
-    Memory, Noted, Paged, PagedCheckpoint, PagedState, Spans, Sure, Versions, View,
+    Adopted, AnyMedium, Budget, Cut, Entry, HistoryLimit, Keeping, KvState, KvStateOn, Layering,
+    Medium, Memory, Noted, Paged, PagedCheckpoint, PagedState, Spans, Sure, Versions, View,
 };
 use super::{History, Record};
 use crate::across::{Deadline, Stamp};
@@ -1595,7 +1595,10 @@ where
 {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
-    let _settled = state.settle_keys(Budget::ALL).unwrap();
+    if let Some(refresh) = state.refresh() {
+        let adopted = state.adopt(refresh.run().unwrap()).unwrap();
+        assert_eq!(adopted, Adopted::Taken, "nothing came between");
+    }
     let mut checkpoints = state.checkpoints().unwrap();
     let written = checkpoints
         .freeze(head, &oleaph_graph::Partitions::default())

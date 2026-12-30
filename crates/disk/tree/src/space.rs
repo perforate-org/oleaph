@@ -221,6 +221,14 @@ impl Space {
         }
     }
 
+    /// Takes over the pages of `copy`; see [`Pages::take_over`].
+    pub(crate) fn take_over(&mut self, copy: Self) -> Result<(), PagesError> {
+        self.pages.take_over(copy.pages)?;
+        self.head = copy.head;
+        self.written = copy.written;
+        Ok(())
+    }
+
     /// The pages, their head written.
     pub(crate) fn into_pages(mut self) -> Result<Pages, PagesError> {
         self.save()?;

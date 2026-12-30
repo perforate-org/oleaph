@@ -102,14 +102,20 @@ const _: () = assert!(HEAD == size_of::<u64>(), "a count of bytes is a head");
 pub(super) struct Changed {
     keys: CowMap<Held>,
     from: Option<Vec<u8>>,
+    /// Those of the keys that the pages do hold as they are, since they
+    /// took them with the last refresh.
+    kept: CowMap<Held>,
+    /// The keys that changed since the next refresh began, each with what
+    /// its pages will hold.
+    since: Option<CowMap<Held>>,
 }
 
 impl Changed {
     /// Every key there is: the pages hold none.
     pub(super) fn all() -> Self {
         Self {
-            keys: CowMap::default(),
             from: Some(Vec::new()),
+            ..Self::default()
         }
     }
 
@@ -117,12 +123,44 @@ impl Changed {
     /// not before.
     pub(super) fn mark(&mut self, key: &[u8], held: Held) {
         if !self.is_past(key) {
-            self.keys.update(key, |kept| {
-                if *kept == Held::Unsaid {
-                    *kept = held;
-                }
-            });
+            first(&mut self.keys, key, held);
         }
+        if !self.kept.is_empty() {
+            let _changed_again = self.kept.remove(key);
+        }
+        if let Some(since) = &mut self.since {
+            first(since, key, held);
+        }
+    }
+
+    /// A refresh of the pages begins: tells what changes from now on apart.
+    pub(super) fn refresh(&mut self) {
+        self.since = Some(CowMap::default());
+    }
+
+    /// The pages are those of the last refresh now: they hold the keys as
+    /// they were when it was taken, of those that had changed what `kept`
+    /// says.
+    pub(super) fn adopt(&mut self, kept: CowMap<Held>) {
+        self.from = None;
+        self.keys = kept.clone();
+        self.kept = kept;
+        for (key, held) in self.since.take().unwrap_or_default().into_entries() {
+            first(&mut self.keys, &key, held);
+            let _changed_again = self.kept.remove(&key);
+        }
+    }
+
+    /// Whether the pages hold `key` as it is, though it is among those that
+    /// changed.
+    pub(super) fn is_kept(&self, key: &[u8]) -> bool {
+        self.kept.get(key).is_some()
+    }
+
+    /// The first `most` such keys.
+    pub(super) fn kept(&self, most: usize) -> Vec<Vec<u8>> {
+        let kept = self.kept.range(Bound::Unbounded, Bound::Unbounded);
+        kept.take(most).map(|(key, _)| key.to_vec()).collect()
     }
 
     /// Whether `key` is among those of which the pages hold none yet.
@@ -138,6 +176,9 @@ impl Changed {
     /// The pages hold `key` as it is.
     pub(super) fn settled(&mut self, key: &[u8]) {
         let _held = self.keys.remove(key);
+        if !self.kept.is_empty() {
+            let _kept = self.kept.remove(key);
+        }
     }
 
     /// Where the keys start of which the pages hold none, while there are
@@ -146,13 +187,8 @@ impl Changed {
         self.from.as_deref()
     }
 
-    /// The pages hold the keys before `from`, or with `None` every one.
-    pub(super) fn seeded(&mut self, from: Option<Vec<u8>>) {
-        self.from = from;
-    }
-
-    /// About how many keys changed, besides those of which the pages hold
-    /// none.
+    /// About how many keys changed, those [kept](Self::kept) too, besides
+    /// those from [`Self::from`] on.
     pub(super) const fn len(&self) -> usize {
         self.keys.len()
     }
@@ -177,11 +213,24 @@ impl Changed {
         let from = self.from.as_ref().map(|from| from.clone().max(at.to_vec()));
         // The keys past the first half's end are none of its own.
         self.from = self.from.take().filter(|from| from.as_slice() < at);
+        self.since = None;
         Self {
             keys: self.keys.split_off(at),
             from,
+            kept: self.kept.split_off(at),
+            since: None,
         }
     }
+}
+
+/// Notes in `keys` that the pages hold `held` of `key`, unless they say
+/// already.
+fn first(keys: &mut CowMap<Held>, key: &[u8], held: Held) {
+    keys.update(key, |kept| {
+        if *kept == Held::Unsaid {
+            *kept = held;
+        }
+    });
 }
 
 #[cfg(test)]

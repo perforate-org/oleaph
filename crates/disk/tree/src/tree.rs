@@ -156,6 +156,21 @@ impl Tree {
         }
     }
 
+    /// Holds what `copy` does, a [copy](Self::share) of it taken since it
+    /// last changed: what the copy went on to in memory is then the
+    /// tree's own, to be checkpointed; see [`Pages::take_over`].
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Stale`](oleaph_pages::PagesError::Stale) when a
+    /// checkpoint was frozen, installed or merged since: it then stays as it
+    /// is.
+    pub fn take_over(&mut self, copy: Self) -> Result<(), TreeError> {
+        self.space.take_over(copy.space)?;
+        self.nodes = copy.nodes;
+        Ok(())
+    }
+
     /// The store the tree is kept in, its head written, to checkpoint
     /// it.
     ///

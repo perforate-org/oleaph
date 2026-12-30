@@ -37,12 +37,12 @@ pub use self::holding::{Trials, Tried};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange, Footprint,
-    Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys,
-    Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged,
-    PagedCheckpoint, PagedError, PagedRange, Past, Record, Restrata, Room, Settled, Shelf, Shelved,
-    Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Unshown, Versions,
-    Written,
+    Adopted, AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange,
+    Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping,
+    KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Merged, Merging,
+    Older, Paged, PagedCheckpoint, PagedError, PagedRange, Past, Record, Refresh, Refreshed,
+    Restrata, Room, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified,
+    Sure, Swept, Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::parcel::Export;
@@ -1822,7 +1822,7 @@ impl<M: Keys> KvStateOn<M> {
 
     /// The checkpoints of the store the keys are kept in, if they are
     /// kept in one; see [`Medium::checkpoints`]. One holds the keys as they
-    /// were last [settled](Self::settle_keys).
+    /// were in the last refresh it [adopted](Self::adopt).
     pub fn checkpoints(&mut self) -> Option<Checkpoints<'_>>
     where
         M: Medium,
@@ -1830,18 +1830,26 @@ impl<M: Keys> KvStateOn<M> {
         self.keys.checkpoints()
     }
 
-    /// Has the store the keys are kept in, if they are kept in one, hold at
-    /// most `most` more of those that changed as they are now; see
-    /// [`Medium::settle`].
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails to keep a key in the store.
-    pub fn settle_keys(&mut self, most: Budget) -> Result<Settled, M::Error>
+    /// A copy of its keys to put into the store they are kept in, outside
+    /// any lock on the state; see [`Medium::refresh`].
+    pub fn refresh(&mut self) -> Option<Refresh>
     where
         M: Medium,
     {
-        self.keys.settle(most)
+        self.keys.refresh()
+    }
+
+    /// Has the store hold what `refreshed` put into it: the keys as they were
+    /// when the refresh began; see [`Medium::adopt`].
+    ///
+    /// # Errors
+    ///
+    /// When the store took a checkpoint since the refresh began.
+    pub fn adopt(&mut self, refreshed: Refreshed) -> Result<Adopted, M::Error>
+    where
+        M: Medium,
+    {
+        self.keys.adopt(refreshed)
     }
 
     /// How many bytes of keys it holds in memory, as [`Footprint`] counts
