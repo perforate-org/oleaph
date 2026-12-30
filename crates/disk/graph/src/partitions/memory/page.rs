@@ -161,3 +161,19 @@ impl Page {
         self.bytes = OnceLock::from(page.freeze());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Away, Page};
+
+    #[test]
+    fn a_page_is_warm_once_it_is_looked_at() {
+        let (page, away) = (Page::zeros(), Away::default());
+        let twice = || [(); 2].map(|()| page.was_warm());
+        assert_eq!(twice(), [true, false], "when it is new");
+        let _glanced = page.glance();
+        assert!(!page.was_warm(), "a glance is no look");
+        let _bytes = page.bytes(&away);
+        assert_eq!(twice(), [true, false], "and then no more");
+    }
+}

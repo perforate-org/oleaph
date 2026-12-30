@@ -479,6 +479,16 @@ mod tests {
     }
 
     #[test]
+    fn what_is_written_after_a_copy_is_not_shared_with_it() {
+        let mut memory = SharedMemory::default();
+        memory.resize(1);
+        memory.write(0, &[1]);
+        let copy = memory.clone();
+        memory.write(0, &[2]);
+        assert_eq!(memory.since(&copy.marks()).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
     fn one_with_more_pages_does_not_share_those() {
         let mut one = SharedMemory::default();
         one.resize(1);

@@ -1986,6 +1986,7 @@ impl Fence {
 fn tick<L: Link, M: Machine>(bell: &Receiver<()>, pulse: Duration, shared: &Shared<L, M>) {
     while bell.recv_timeout(pulse) == Err(RecvTimeoutError::Timeout) {
         shared.work(Driver::tick);
+        oleaph_idle::tidy();
     }
 }
 

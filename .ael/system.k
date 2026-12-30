@@ -68,7 +68,12 @@ ael.Component("shares") {
 
 ael.Component("allowance") {
     title = "Memory that shards share"
-    statement = "How much of a node's memory the keys of all its shards take together, and which shard lets some go to disk first."
+    statement = "How much of a node's memory the keys and graphs of all its shards take together, and which shard lets some go to disk first."
+}
+
+ael.Component("idle") {
+    title = "What a thread does before it waits"
+    statement = "Has a thread let go of memory that others freed in the pages the allocator gave it, before it waits for more to do."
 }
 
 ael.Component("cow") {
@@ -498,6 +503,7 @@ impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
 impl.Bind(ref.component("rates")) { owns = [impl.glob("crates/procedures/rates/**")] }
 impl.Bind(ref.component("shares")) { owns = [impl.glob("crates/host/shares/**")] }
 impl.Bind(ref.component("allowance")) { owns = [impl.glob("crates/host/allowance/**")] }
+impl.Bind(ref.component("idle")) { owns = [impl.glob("crates/host/idle/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("aside")) { owns = [impl.glob("crates/host/aside/**")] }
 impl.Bind(ref.component("coding")) { owns = [impl.glob("crates/host/coding/**")] }

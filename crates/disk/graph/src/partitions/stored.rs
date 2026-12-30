@@ -436,3 +436,35 @@ fn decode(meta: &[u8]) -> Result<BTreeMap<Sheet, (Keeping, Placed)>, DecodeError
     reader.finish()?;
     Ok(placed)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::Stored;
+    use crate::id::Vgp;
+    use crate::partitions::memory::Swap;
+    use crate::partitions::{Change, Partitions};
+
+    #[test]
+    fn what_a_checkpoint_has_is_written_nowhere_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stored = Stored::open(dir.path()).unwrap();
+        let mut graph = Partitions::default();
+        let (vgp, labels) = (Vgp::new(0), Vec::new());
+        let _added = graph.apply(&Change::AddNode { vgp, labels }).unwrap();
+        let freezing = stored.freeze(&graph).unwrap().unwrap();
+        stored.stage(freezing.write().unwrap()).unwrap();
+        for (rests, written) in [(true, false), (false, true)] {
+            let swap = Arc::new(Swap::new(dir.path()).unwrap());
+            let mut graph = graph.clone();
+            if rests {
+                stored.rest(&mut graph).unwrap();
+            }
+            // Those looked at of late stay the first time.
+            let shed = [(); 2].map(|()| graph.shed(&swap, 0, usize::MAX).unwrap());
+            assert!(shed.iter().any(|bytes| *bytes > 0), "some leave memory");
+            assert_eq!(swap.len() > 0, written, "to a file of the node");
+        }
+    }
+}

@@ -102,6 +102,12 @@ impl Swap {
         }
     }
 
+    /// How long its file is.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> u64 {
+        self.file.metadata().unwrap().len()
+    }
+
     fn read(&self, place: &Place) -> io::Result<Bytes> {
         let mut page = vec![0; PAGE];
         self.file.read_exact_at(&mut page, Self::offset(place.at))?;
@@ -166,13 +172,12 @@ mod tests {
         drop(first);
         let more = write(&[5, 6]);
         // One lies before those kept, and one after.
-        let len = || swap.file.metadata().unwrap().len();
-        assert_eq!(len(), 5 * 4096);
+        assert_eq!(swap.len(), 5 * 4096);
         let slots = [&[other][..], &kept, &more].concat();
         let read: Vec<Bytes> = slots.iter().map(|slot| slot.read().unwrap()).collect();
         assert_eq!(read, [2, 3, 4, 5, 6].map(page));
         drop((slots, kept, more));
         let _again = write(&[7; 5]);
-        assert_eq!(len(), 5 * 4096, "no more than there was");
+        assert_eq!(swap.len(), 5 * 4096, "no more than there was");
     }
 }

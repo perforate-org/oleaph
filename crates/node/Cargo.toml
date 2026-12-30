@@ -23,6 +23,7 @@ base64.workspace = true
 getrandom.workspace = true
 hickory-resolver.workspace = true
 oleaph-allowance.workspace = true
+oleaph-idle.workspace = true
 oleaph-bft.workspace = true
 oleaph-charter.workspace = true
 oleaph-changes.workspace = true

@@ -58,8 +58,7 @@ impl TractGraph<SharedMemory> {
     /// [`SharedMemory::shed`]: how many.
     pub(super) fn shed(&mut self, swap: &Arc<Swap>, most: usize) -> io::Result<usize> {
         let shed = self.now.moved(|memory| memory.shed(swap, most))?;
-        let left = most.saturating_sub(shed);
-        let Some(afresh) = self.afresh.as_mut().filter(|_| left > 0) else {
+        let (left @ 1.., Some(afresh)) = (most.saturating_sub(shed), &mut self.afresh) else {
             return Ok(shed);
         };
         let fresh = Arc::make_mut(afresh).fresh_mut();
@@ -403,5 +402,40 @@ mod tests {
         assert_eq!(graph.now.values(ends), [None]);
         let fresh = graph.afresh.as_ref().unwrap().fresh();
         assert_eq!(fresh.values(ends), [None]);
+    }
+
+    #[cfg(feature = "replica")]
+    #[test]
+    fn the_fresh_graph_leaves_memory_too_once_the_other_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let swap = Arc::new(Swap::new(dir.path()).unwrap());
+        let tract = Tract::of(Vgp::new(0));
+        let now = Named::<SharedMemory>::new(tract, empty(tract).unwrap()).unwrap();
+        let afresh = Some(Arc::new(Afresh::begin(tract, 0).unwrap()));
+        let mut graph = TractGraph { now, afresh };
+        for _ in 0..1_000 {
+            let _added = graph.add(tract.first(), &[]).unwrap();
+        }
+        let held = |of: &TractGraph<SharedMemory>| {
+            // What tells how far it got is small, and stays.
+            let layers = of.layers().filter(|(layer, _)| *layer != Layer::Reached);
+            layers
+                .map(|(_, memory)| memory.resident())
+                .collect::<Vec<_>>()
+        };
+        let whole = held(&graph);
+        // Those looked at of late stay the first time, and those that a graph
+        // opens with always.
+        let shed = [1, usize::MAX].map(|most| {
+            let _none = graph.shed(&swap, most).unwrap();
+            graph.shed(&swap, most).unwrap()
+        });
+        assert_eq!(shed[0], 1, "no more than asked");
+        let left = held(&graph);
+        assert_eq!(left.len(), 2, "both graphs");
+        assert!(
+            left.iter().zip(&whole).all(|(left, whole)| left < whole),
+            "{left:?} of {whole:?}"
+        );
     }
 }

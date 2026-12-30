@@ -13,7 +13,7 @@ categories.workspace = true
 [features]
 # BFT replicas on the same transport. Off by default: a Raft-only build
 # does not depend on the BFT crate.
-bft = ["dep:oleaph-bft", "oleaph-client/bft"]
+bft = ["dep:oleaph-bft", "dep:oleaph-idle", "oleaph-client/bft"]
 
 [dependencies]
 oleaph-bft = { workspace = true, optional = true }
@@ -24,6 +24,7 @@ oleaph-meta.workspace = true
 oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
 oleaph-doors.workspace = true
+oleaph-idle = { workspace = true, optional = true }
 oleaph-raft.workspace = true
 oleaph-shard.workspace = true
 oleaph-shares.workspace = true
