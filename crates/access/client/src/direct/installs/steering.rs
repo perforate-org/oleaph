@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
 use futures_util::future::join_all;
-use oleaph_rollout::{Plan, Rollout};
+use oleaph_rollout::{Phase, Plan, Rollout};
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{AppName, Digest, Install, Steer};
+use oleaph_storage::{Abort, AppName, Digest, Install, Steer};
 
 use super::super::{Direct, pauses};
 use super::{Controller, untold};
@@ -60,11 +60,15 @@ impl<S: Shards> Controller<'_, S> {
 
     /// Has the version `digest` of `app`, which every shard of `space` keeps,
     /// set out by `plan`, instead of another that was on its way: its number,
-    /// by which it is steered.
+    /// by which it is steered. It sets out from the version that everybody has,
+    /// or from the one that the other set out from, where some shards gave that
+    /// other to everybody already.
     ///
     /// # Errors
     ///
-    /// As [`Controller::rollouts`] and [`Controller::steer`].
+    /// [`Error::Failed`] when the shards give everybody different versions, for
+    /// another reason than that, and as [`Controller::rollouts`],
+    /// [`Controller::kept`] and [`Controller::steer`].
     pub async fn begin(
         &self,
         space: SpaceId,
@@ -74,7 +78,18 @@ impl<S: Shards> Controller<'_, S> {
         let had = self.rollouts(space, app).await?;
         let last = had.iter().flatten().map(Rollout::turn).max();
         let turn = last.unwrap_or_default().saturating_add(1);
-        let begin = Steer::Begin { turn, digest, plan };
+        let kept = self.kept(space, app).await?;
+        let lives: Vec<Digest> = kept
+            .iter()
+            .map(|(_, editions, _)| editions.live())
+            .collect();
+        let base = base(&lives, &had)?;
+        let begin = Steer::Begin {
+            turn,
+            digest,
+            base,
+            plan,
+        };
         self.steer(space, app, &begin).await?;
         Ok(turn)
     }
@@ -139,5 +154,114 @@ impl<S: Shards> Controller<'_, S> {
             return Err(Error::of(reply));
         };
         Ok(rollout.map(|rollout| *rollout))
+    }
+}
+
+/// The version that the next one of an app sets out from, where everybody gets
+/// `lives`, one on each shard that has the app, and the last one that set out is
+/// as far as `rollouts` say.
+fn base(lives: &[Digest], rollouts: &[Option<Rollout>]) -> Result<Digest, Error> {
+    let first = *lives.first().ok_or(Error::Refused(Abort::Uninstalled))?;
+    if lives.iter().all(|live| *live == first) {
+        return Ok(first);
+    }
+    // Some gave the last one to everybody already, while others have yet to, or
+    // stopped it.
+    let last = rollouts.iter().flatten().max_by_key(|had| had.turn());
+    let is_of = |rollout: &Rollout| {
+        let versions = [rollout.base(), rollout.version()];
+        lives.iter().all(|live| versions.contains(live))
+    };
+    let gave = |had: &Option<Rollout>| {
+        let phase = had.as_ref().map(Rollout::phase);
+        phase == Some(&Phase::Through)
+    };
+    let is_over = rollouts.iter().all(gave);
+    last.filter(|last| is_of(last) && !is_over)
+        .map(Rollout::base)
+        .ok_or_else(|| {
+            Error::Failed(
+                "the shards of the space give everybody different versions of the app: \
+                 choose one for everybody first"
+                    .to_owned(),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_rollout::Underway;
+    use oleaph_storage::Deadline;
+
+    use super::*;
+
+    fn digest() -> Digest {
+        Digest::component(b"new")
+    }
+
+    fn old() -> Digest {
+        Digest::component(b"old")
+    }
+
+    /// The version of the number `turn`, at the step `nth`.
+    fn at(turn: u64, nth: u8) -> Rollout {
+        let plan = "5% 1m, 50% 1m".parse().unwrap();
+        let underway = Underway::new(plan, Deadline::ZERO).unwrap();
+        let mut rollout = Rollout::new(turn, (digest(), old()), underway);
+        for before in 0..nth {
+            assert!(rollout.go_on(before, Deadline::ZERO).is_ok());
+        }
+        rollout
+    }
+
+    #[test]
+    fn a_version_sets_out_from_the_one_that_all_shards_come_to() {
+        let other = Digest::component(b"other");
+        let mut stopped = at(3, 1);
+        let _was = stopped.stop();
+        let differ = Err(Error::Failed(
+            "the shards of the space give everybody different versions of the app: \
+             choose one for everybody first"
+                .to_owned(),
+        ));
+        let through = || Some(at(3, 2));
+        for (lives, rollouts, from) in [
+            (vec![other, other], vec![None, None], Ok(other)),
+            (
+                vec![digest(), digest()],
+                vec![through(), through()],
+                Ok(digest()),
+            ),
+            (
+                vec![digest(), old()],
+                vec![through(), Some(at(3, 1))],
+                Ok(old()),
+            ),
+            (
+                vec![old(), digest()],
+                vec![Some(stopped), through()],
+                Ok(old()),
+            ),
+            (vec![digest(), old()], vec![through(), None], Ok(old())),
+            // A controller chose one for some shards alone.
+            (
+                vec![digest(), old()],
+                vec![through(), through()],
+                differ.clone(),
+            ),
+            (
+                vec![digest(), other],
+                vec![through(), Some(at(3, 1))],
+                differ.clone(),
+            ),
+            (vec![digest(), old()], vec![None, None], differ),
+            (
+                Vec::new(),
+                vec![None],
+                Err(Error::Refused(Abort::Uninstalled)),
+            ),
+        ] {
+            assert_eq!(base(&lives, &rollouts), from, "{lives:?}");
+        }
     }
 }
