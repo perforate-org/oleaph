@@ -167,6 +167,8 @@ export interface App {
   readonly before: readonly string[];
   /** Those that are kept to be tried. */
   readonly tried: readonly string[];
+  /** How far the version is that some people get before everybody does: nothing if none is on its way. */
+  readonly rollout: Rollout | null;
   readonly publishers: readonly Publisher[];
   /** The changes of its versions, the newest first. */
   readonly history: readonly Change[];
@@ -206,13 +208,64 @@ export interface Code {
 export interface Change {
   /** When, in milliseconds since the Unix epoch. */
   readonly at: number;
-  readonly change: "live" | "tried" | "switched";
+  /** What was done with the version: from a percentage on, so many of the people get it. */
+  readonly change: "live" | "tried" | "switched" | "shadow" | `${number}%` | "stopped" | "held" | "resumed";
   readonly version: string;
   readonly by: Author;
 }
 
 /** Who made a change. */
-export type Author = { readonly kind: "operator" } | { readonly kind: "controller"; readonly principal: string } | Job;
+export type Author =
+  | { readonly kind: "operator" }
+  | { readonly kind: "controller"; readonly principal: string }
+  /** Nobody: a version on its way moved by itself. */
+  | { readonly kind: "rollout"; readonly failed: Failed }
+  | Job;
+
+/** A version of an app on its way to everybody: `oleaph_node::shown::steering`. */
+export interface Rollout {
+  /** Its number, which no other of the app has. */
+  readonly turn: number;
+  readonly version: string;
+  /** The steps that it takes, before everybody gets it. */
+  readonly steps: readonly Step[];
+  /** Which of them it is at, from 0. */
+  readonly at: number;
+  /** When that one is over, in milliseconds since the Unix epoch: never, while it is held. */
+  readonly over: number | null;
+  readonly failed: Failed;
+  /** How those fare who get the version before. */
+  readonly others: "asBefore" | "worse";
+}
+
+export interface Step {
+  /** How many of the people get the version, in hundredths of a percent: nobody while it is tried in the shadow. */
+  readonly share: number;
+  /** For how many seconds. */
+  readonly lasts: number;
+}
+
+/** How many people were failed. */
+export interface Failed {
+  readonly new: number;
+  readonly old: number;
+  /** By the new version alone, in the shadow. */
+  readonly shadow: number;
+}
+
+/** What is to become of a version on its way. */
+export interface Steer {
+  readonly space: string;
+  readonly app: string;
+  readonly turn: number;
+  readonly word: Word;
+}
+
+/** `next` names the step that the version was seen at. */
+export type Word = { readonly next: number } | "hold" | "resume" | "abort";
+
+/** What the host answers to `steer`. */
+export type Steering = { readonly state: "steered" } | Refused;
 
 /** A CI job of a publisher, or what its machine says of one. */
 export interface Job extends Home {
@@ -251,10 +304,16 @@ export interface Linked {
   }[];
 }
 
+/** Why the node did not do what an operator wanted. */
+export interface Refused {
+  readonly state: "refused";
+  readonly why: string;
+}
+
 /** What the host answers to `link`. */
 export type Linking =
   | { readonly state: "linked"; readonly linked: Linked }
-  | { readonly state: "refused"; readonly why: string };
+  | Refused;
 
 /** A repository at GitHub that the node's app was given to read. */
 export interface Picked {
