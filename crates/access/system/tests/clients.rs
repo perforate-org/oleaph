@@ -601,6 +601,16 @@ fn a_view_and_a_computed_column_are_told_of() {
             "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.seen DO INSTEAD  \
              SELECT id, twice AS double FROM item;",
         ),
+        (
+            "SELECT refobjid::regclass, refobjsubid FROM pg_depend \
+             WHERE classid = 'pg_rewrite'::regclass AND refobjsubid > 0 ORDER BY 1, 2",
+            "item | 1; item | 2",
+        ),
+        (
+            "SELECT table_name, is_insertable_into FROM information_schema.tables \
+             WHERE table_schema = 'public' ORDER BY 1",
+            "item | YES; seen | NO",
+        ),
     ] {
         assert_eq!(rows(&client, text).join("; "), wanted, "{text}");
     }
@@ -823,6 +833,11 @@ fn a_schema_has_what_is_said_of_it_and_its_types() {
         let mut client = Client::of(said.unwrap_or_else(|| catalog.clone()));
         let told = "SELECT classoid::int || ' ' || description FROM pg_description ORDER BY 1";
         assert_eq!(rows(&client, told), wanted);
+        if subject == Some(&of_type) {
+            let of = "SELECT objoid = 'shop.mood'::regtype FROM pg_description WHERE objsubid = 0 \
+                      AND description = 'mine'";
+            assert_eq!(rows(&client, of), ["true"]);
+        }
         let types = "SELECT 'shop.mood'::regtype, 'shop.mood[]'::regtype, 'shop.grade'::regtype";
         assert_eq!(
             rows(&client, types),
@@ -832,5 +847,7 @@ fn a_schema_has_what_is_said_of_it_and_its_types() {
         let settings = Value::Record(vec![path]);
         let _before = client.session.insert(SETTINGS.to_owned(), settings);
         assert_eq!(rows(&client, types), ["mood | mood[] | grade"]);
+        let short = "SELECT 'mood'::regtype, 'mood[]'::regtype";
+        assert_eq!(rows(&client, short), ["mood | mood[]"]);
     }
 }

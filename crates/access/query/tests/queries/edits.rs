@@ -16,6 +16,7 @@ use crate::moved::hand_over;
 mod derived;
 mod led;
 mod sought;
+mod transaction;
 
 /// The rows that `text` comes to.
 pub(crate) async fn ask(cluster: &Cluster, text: &str) -> Vec<Vec<Value>> {

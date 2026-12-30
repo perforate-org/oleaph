@@ -463,6 +463,11 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         self.protocol
     }
 
+    /// The keys of the database it selected.
+    pub(crate) const fn keyspace(&self) -> &'server K {
+        self.keyspace
+    }
+
     /// Runs `command`: its reply, and whether the connection goes on.
     pub async fn run(&mut self, command: Command) -> (Reply, After) {
         let mut replies = self.run_all(vec![Ok(command)]).await;

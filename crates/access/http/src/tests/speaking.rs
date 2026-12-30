@@ -50,7 +50,7 @@ async fn welcomed(apps: &Arc<Echo>) -> (WebSocketStream<TcpStream>, Speaking) {
 }
 
 /// The code and the reason `socket` is closed with next.
-async fn closed(socket: &mut WebSocketStream<TcpStream>) -> (CloseCode, String) {
+pub(super) async fn closed(socket: &mut WebSocketStream<TcpStream>) -> (CloseCode, String) {
     match socket.next().await {
         Some(Ok(Message::Close(Some(frame)))) => (frame.code, frame.reason.as_str().to_owned()),
         other => panic!("not closed: {other:?}"),

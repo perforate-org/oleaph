@@ -126,3 +126,44 @@ impl Timed {
             .then_some(self.when)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+    use crate::catalog::table::tests::done;
+
+    fn named(schema: Option<&str>, when: Heeded) -> Timing {
+        let named = vec![(schema.map(str::to_owned), "theirs".to_owned())];
+        Timing::new(Some(named), Path::default(), when)
+    }
+
+    #[test]
+    fn only_what_names_none_is_told_without_a_catalog() {
+        for when in [Heeded::Each, Heeded::Commit] {
+            let all = Timing::new(None, Path::default(), when);
+            assert_eq!(all.of_all().unwrap().of_all(), Some(when));
+            assert!(named(None, when).of_all().is_none());
+        }
+    }
+
+    #[test]
+    fn a_constraint_is_looked_for_in_its_schema() {
+        let mut catalog = Catalog::default();
+        for schema in ["shop", "back"] {
+            catalog = catalog.house(&Name::new(schema).unwrap()).unwrap();
+        }
+        let (catalog, _) = done(&catalog, "CREATE TABLE team (id INT PRIMARY KEY)");
+        let seat = "CREATE TABLE shop.seat (id INT PRIMARY KEY, team INT, \
+                    CONSTRAINT theirs FOREIGN KEY (team) REFERENCES team DEFERRABLE)";
+        let (catalog, rows) = done(&catalog, seat);
+        let theirs = Name::new("theirs").unwrap();
+        let found = named(Some("shop"), Heeded::Commit).among(&catalog).unwrap();
+        assert_eq!(found.of(rows, &theirs), Some(Heeded::Commit));
+        for schema in [None, Some("back"), Some("public")] {
+            let found = named(schema, Heeded::Commit).among(&catalog);
+            assert_eq!(found.unwrap_err(), Untimed::Unknown("theirs".to_owned()));
+        }
+    }
+}

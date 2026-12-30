@@ -54,10 +54,11 @@ use oleaph_query::{Known, Queries};
 use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, OneSpace, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
+use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face,
-    Language, Person, Published, Release, Shown,
+    Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face, Person,
+    Published, Release, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -287,14 +288,15 @@ impl Inside {
     /// through `client`, as one Redis server, or as a node of a Redis
     /// Cluster when `clustering` says how to see it, with what they
     /// publish spread as `publishing` says. Besides the default space,
-    /// database 0, they reach each `numbered` one by its number.
+    /// database 0, they reach each `numbered` one by its number. What they
+    /// ask is counted in `statements`.
     ///
     /// # Errors
     ///
     /// When the listener has no address.
     pub fn start(
         listener: TcpListener,
-        client: Client<Near, Wall>,
+        client: (Client<Near, Wall>, Arc<Statements>),
         clustering: Option<Clustering>,
         numbered: Numbered,
         publishing: Publishing,
@@ -461,6 +463,8 @@ pub struct Serving {
     intake: Intake<Records, oleaph_publish::Web>,
     /// Where it counts how it answers the requests for the apps' pages.
     views: Arc<Views>,
+    /// Where it counts what statements it is asked.
+    statements: Arc<Statements>,
 }
 
 impl Serving {
@@ -479,7 +483,7 @@ impl Serving {
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, SpaceName)>,
         (records, services): (Records, oleaph_publish::Web),
-        views: Arc<Views>,
+        (views, statements): (Arc<Views>, Arc<Statements>),
     ) -> std::io::Result<Self> {
         Ok(Self {
             trust,
@@ -488,6 +492,7 @@ impl Serving {
             open,
             intake: Intake::new(records, services),
             views,
+            statements,
         })
     }
 }
@@ -501,7 +506,7 @@ struct Apps {
     known: Arc<Known>,
     /// How the body of each digest meets the web, once read: a body never
     /// changes, so neither does its face.
-    faces: Mutex<BTreeMap<Digest, Face>>,
+    faces: Mutex<BTreeMap<Digest, Faced>>,
     /// How the apps meet the web whose digests the registry does not tell.
     told: Lately<Faced>,
     /// Which version of an app some people get first.
@@ -517,9 +522,14 @@ pub(crate) struct Runs {
 }
 
 impl Runs {
-    /// Runs those sent to `server` as `client`, for as long as it is kept.
-    pub(crate) fn on(server: &oleaph_net::Server, client: Client<Near, Wall>) -> Arc<Self> {
-        let known = Arc::new(Known::nothing());
+    /// Runs those sent to `server` as `client`, for as long as it is kept, and
+    /// counts them in `statements`.
+    pub(crate) fn on(
+        server: &oleaph_net::Server,
+        client: Client<Near, Wall>,
+        statements: Arc<Statements>,
+    ) -> Arc<Self> {
+        let known = Arc::new(Known::counting(statements));
         let runs = Arc::new(Self { client, known });
         server.run_with(Arc::<Self>::downgrade(&runs));
         runs
@@ -539,10 +549,11 @@ impl Running for Runs {
 impl Apps {
     /// The apps `client` reaches, served as `serving` says.
     fn new(client: Arc<Client<Near, Wall>>, serving: Serving) -> Self {
+        let known = Arc::new(Known::counting(Arc::clone(&serving.statements)));
         Self {
             client,
             serving,
-            known: Arc::new(Known::nothing()),
+            known,
             faces: Mutex::new(BTreeMap::new()),
             told: Lately::default(),
             first: Lately::default(),
@@ -559,7 +570,7 @@ impl Apps {
         let now = Wall::default().now();
         let told = Direct::new(&self.client).face(app.0, &app.1).await;
         let (_digest, faced) = told.ok()?;
-        self.told.tell(app, faced, now);
+        self.told.tell(app, faced.clone(), now);
         Some(faced)
     }
 
@@ -576,35 +587,33 @@ impl Apps {
 
     /// How the body of `digest` meets the web, read with `allowance`: by its
     /// procedures while the body is not to be had.
-    async fn read_face(&self, digest: Digest, allowance: Allowance) -> Face {
+    async fn read_face(&self, digest: Digest, allowance: Allowance) -> Faced {
         let known = self
             .faces
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&digest)
-            .copied();
-        if let Some(face) = known {
-            return face;
+            .cloned();
+        if let Some(faced) = known {
+            return faced.exchanging(allowance.bodies());
         }
         // Fetching the body, and compiling it, may take a while.
         let read = tokio::task::spawn_blocking(move || {
             let body = oleaph_storage::module(digest)?;
-            Some(oleaph_storage::face(
-                Language::Wasm,
-                Body::new(digest, &body, allowance),
-            ))
+            let body = Body::new(digest, &body, allowance);
+            Some(Faced::read(body, allowance.bodies()))
         })
         .await;
         // A body not to be had yet is read again by the next request.
-        let Ok(Some(face)) = read else {
-            return Face::Procedures;
+        let Ok(Some(faced)) = read else {
+            return Faced::new(Face::Procedures, allowance.bodies());
         };
         let _first = self
             .faces
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(digest, face);
-        face
+            .insert(digest, faced.clone());
+        faced
     }
 
     /// Asks the shards of the apps requests come for how they meet the web,
@@ -694,8 +703,7 @@ impl oleaph_http::Apps for Apps {
         let Some(digest) = editions.shown(shown.edition()) else {
             return unknown;
         };
-        let face = self.read_face(digest, allowance).await;
-        Faced::new(face, allowance.bodies())
+        self.read_face(digest, allowance).await
     }
 
     async fn candidate(&self, space: SpaceId, app: &AppName) -> Option<Candidate> {
@@ -761,8 +769,8 @@ impl oleaph_http::Apps for Apps {
         &self,
         space: SpaceId,
         call: oleaph_storage::Call,
-    ) -> Result<oleaph_storage::Interpreted, oleaph_client::Error> {
-        Direct::new(&self.client).run_call(space, &call).await
+    ) -> Result<oleaph_storage::Metered, oleaph_client::Error> {
+        Direct::new(&self.client).run_metered(space, &call).await
     }
 
     async fn search(
@@ -882,12 +890,12 @@ impl Drop for Inside {
 
 /// Serves the default space to Redis clients of `listener` as
 /// database 0, and each `numbered` one as its number, through `client`,
-/// once the cluster names them, as a node of a Redis Cluster when
+/// once the cluster names them, counted in `statements`, as a node of a Redis Cluster when
 /// `clustering` says how to see it, with what they publish spread as
 /// `publishing` says.
 async fn inside(
     listener: TcpListener,
-    client: Client<Near, Wall>,
+    (client, statements): (Client<Near, Wall>, Arc<Statements>),
     clustering: Option<Clustering>,
     numbered: Numbered,
     publishing: Publishing,
@@ -906,13 +914,17 @@ async fn inside(
     let topology = clustering
         .as_ref()
         .map(|clustering| Arc::new(Topology::new(clustering.look(&client, space))));
-    let keys = OneSpace::new(Arc::clone(&client), space);
+    let of = |id| {
+        let keys = OneSpace::new(Arc::clone(&client), id);
+        keys.counted(Arc::clone(&statements))
+    };
+    let keys = of(space);
     let mut databases = Databases::new(match &topology {
         Some(topology) => keys.clustered(Arc::clone(topology)),
         None => keys,
     });
     for ((number, _), id) in numbered.iter().zip(found) {
-        databases = databases.numbered(number, OneSpace::new(Arc::clone(&client), id));
+        databases = databases.numbered(number, of(id));
     }
     let mut looks = tokio::time::interval(LOOK_EVERY);
     let look = async move {

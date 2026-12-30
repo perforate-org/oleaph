@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Watched};
 use oleaph_shard::ShardId;
+use oleaph_statements::Times;
 use oleaph_storage::{
     Abort, Allowance, Answer, Call, Deadline, Kept, KeyValue, KvOp, Lifetime, Script, Span, Stale,
     Version, Watch, WriteBatch,
@@ -50,9 +51,16 @@ pub(crate) struct Memory {
     cluster: Option<std::sync::Arc<Cluster>>,
     /// What comes before the next script that watches keys, once.
     crossing: Mutex<Option<Crossing>>,
+    /// What commands ran on the keys, together with those of the same name.
+    ran: Mutex<Vec<(&'static str, Times)>>,
 }
 
 impl Memory {
+    /// What commands ran since this was last asked.
+    pub(crate) fn counted(&self) -> Vec<(&'static str, Times)> {
+        std::mem::take(&mut *self.ran.lock())
+    }
+
     /// Keys on two shards, the second from the Redis key named `at` on.
     pub(crate) fn split(at: &[u8]) -> Self {
         Self {
@@ -178,6 +186,10 @@ impl Memory {
 }
 
 impl Keyspace for Memory {
+    fn ran(&self, name: &'static str, times: &Times) {
+        self.ran.lock().push((name, times.clone()));
+    }
+
     fn shard(&self, key: &[u8]) -> Option<ShardId> {
         Some(self.side(key))
     }

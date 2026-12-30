@@ -105,6 +105,8 @@ below are covered so far.
 | A shard takes a step, or goes back, once `f + 1` of its members say so. | Model: [`grounded`](../specs/rollout/ledgers.qnt); Test: [`a_version_goes_on_once_its_time_is_over_and_enough_members_say_so`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs); Test: [`a_version_that_enough_members_say_fails_goes_to_nobody`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
 | No shard is more than one step ahead of another. | Model: [`careful`](../specs/rollout/ledgers.qnt); Test: [`it_goes_on_only_once_every_other_shard_is_as_far`](../crates/procedures/rollout/src/record.rs) |
 | also those that gave the version to everybody already | Model: [`told`](../specs/rollout/ledgers.qnt); Test: [`one_that_everybody_has_goes_back_only_for_what_another_shard_did`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
+| also when `begin` puts another version on its way before this one is over | Test: [`a_later_one_elsewhere_tells_how_this_one_ended_there`](../crates/procedures/rollout/src/record.rs); Test: [`a_shard_goes_back_when_the_next_version_cut_this_one_short_elsewhere`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
+| All go back to the same version, however far each was. | Model: [`alike`](../specs/rollout/ledgers.qnt); Test: [`shards_go_back_to_the_same_version_after_the_next_one`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
 | a shard writes the new format only once every shard gave the version to everybody. | Model: [`lasting`](../specs/rollout/ledgers.qnt); Test: [`an_app_goes_on_to_the_format_of_a_version_once_every_shard_has_it`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
 | `rollout` tells how far the hindmost shard is. | Test: [`a_version_is_as_far_as_the_shard_that_is_behind`](../crates/node/src/client/installing/committee.rs) |
 | Of each app a space keeps the version that runs, the last three that ran before it, and the last three that were tried. | Test: [`those_it_ran_last_are_kept`](../crates/storage/src/command/install/editions.rs); Test: [`whatever_is_asked_keeps_few_and_none_twice`](../crates/storage/src/command/install/editions.rs) |
@@ -116,6 +118,15 @@ below are covered so far.
 | One that burns more than it has stops, and none of its writes apply. | Test: [`a_call_stops_at_the_read_that_takes_it_past_its_fuel`](../crates/procedures/wasm/src/tests/fuel.rs) |
 | A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for the next height. | Test: [`a_call_across_shards_burns_its_height_s_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_height_runs_calls_until_they_burned_its_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB. | Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_request_be_larger_than_an_order_holds`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
+| Each may ask `times` at once. | Test: [`as_many_go_at_once_as_in_all_of_the_time`](../crates/host/doors/src/budgets.rs) |
+| A request beyond a limit is answered `429 Too Many Requests`, with `retry-after`, and the app does not run for it. | Test: [`a_caller_who_asks_too_often_is_turned_away_and_nobody_else`](../crates/access/http/src/tests/limited.rs) |
+| A path that is written another way counts too,** such as `/Login/` or `/%6Cogin`, as some apps take these for `/login`. | Test: [`a_path_that_is_written_another_way_is_the_same`](../crates/procedures/rates/src/tests.rs) |
+| Where nobody signed it, its address counts. | Test: [`a_caller_is_counted_wherever_from_and_an_address_where_nobody_signed`](../crates/access/http/src/asked/rates.rs) |
+| A new version of the app that has the same limit goes on counting. | Test: [`a_limit_lasts_from_one_version_to_the_next`](../crates/access/http/src/asked/rates.rs) |
+| One with a limit that makes no sense is not installed. | Test: [`limits_that_make_no_sense_are_said_to`](../crates/procedures/wasm/src/own.rs) |
+| Each may ask while some of the fuel is left. | Test: [`whoever_burned_the_fuel_waits_and_nobody_else`](../crates/access/http/src/asked/rates.rs) |
+| When none is left, the next message closes the connection with the code `1008`. | Test: [`a_websocket_ends_once_whoever_opened_it_has_no_fuel_left`](../crates/access/http/src/tests/limited.rs) |
+| What it burns to draw one again counts for whoever asked when it was due. | Test: [`whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it`](../crates/access/http/src/pages/tests.rs) |
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
 | A call over prefixes on several shards runs as a transaction across them | Model: [`atomic`](../specs/ahead/ahead.qnt) |
@@ -435,9 +446,9 @@ below are covered so far.
 | and so is a key, a token or a password that does not hold | Test: [`who_shows_nobody_is_told_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`nobody_is_answered_without_a_key_that_holds`](../crates/access/doors/search/src/tests/keys.rs); Test: [`a_fault_of_who_asks_is_told_from_one_of_what_it_asks`](../crates/access/objects/src/s3/tests.rs) |
 | as a node or client connects over QUIC | Test: [`that_a_key_is_not_trusted_goes_on_record`](../crates/net/src/endpoint/knocks.rs) |
 | `senders` in the node's console lists who did, how many times and when. | Test: [`those_who_do_too_much_are_listed`](../crates/node/src/console/senders.rs) |
-| The node counts for 16,384 senders at once, and remembers the last 256 who did too much, until it stops. | Test: [`a_crowd_takes_no_more_room`](../crates/host/doors/src/senders.rs) |
+| The node counts for 16,384 senders at once, and remembers the last 256 who did too much, until it stops. | Test: [`a_crowd_takes_no_more_room`](../crates/host/doors/src/budgets.rs); Test: [`whoever_went_beyond_longest_ago_is_forgotten_first`](../crates/host/doors/src/senders.rs) |
 | It goes back from the last address in `X-Forwarded-For`, past those of proxies on the list, and takes the first that is not on it. | Test: [`a_request_is_from_the_last_who_is_no_proxy`](../crates/host/doors/src/proxies.rs) |
-| its share of the memory for requests, and how often it asks. | Test: [`a_request_that_a_proxy_passes_on_is_of_whom_it_says`](../crates/host/edge/src/tests/clients.rs) |
+| its share of the memory for requests, how often it asks, and the [limits of an app](apps.md#limit-how-often-each-may-ask). | Test: [`a_request_that_a_proxy_passes_on_is_of_whom_it_says`](../crates/host/edge/src/tests/clients.rs) |
 | An app then sees that one address in `x-forwarded-for`. | Test: [`only_a_known_proxy_is_believed`](../crates/host/edge/src/tests.rs) |
 | The number of connections from one address is not limited for a proxy on the list. | Test: [`a_proxy_is_of_no_network`](../crates/host/doors/src/proxies.rs) |
 
@@ -464,6 +475,14 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | A value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |
+| Statements that differ in values alone are one, with a `?` for each value. | Test: [`statements_that_differ_in_values_alone_are_the_same`](../crates/disk/statements/src/shape.rs) |
+| Those of a pipeline share its time evenly | Test: [`commands_are_counted_by_name_with_an_even_share_of_the_time`](../crates/access/doors/resp/src/serve/tests.rs) |
+| Each node tells 5,000 statements apart in an hour, and counts all others as `(others)`. | Test: [`those_past_the_room_are_counted_together_until_the_hour_ends`](../crates/disk/statements/src/statements.rs) |
+| SQL and GQL are slow from 100 ms on, and a Redis command from 10 ms on. | Test: [`a_slow_one_is_noted_without_its_values`](../crates/disk/statements/src/remarks.rs) |
+| Those of the same statement for the same reason that follow within a minute show as one, with their number and the time of the longest. | Test: [`those_that_fail_alike_are_noted_together`](../crates/disk/statements/src/remarks.rs) |
+| It holds no value | Test: [`a_log_tells_why_without_what_the_client_gave`](../crates/access/doors/resp/src/refusal.rs) |
+| A statement that is misspelt is not shown here. | Test: [`what_is_slow_or_fails_is_in_the_logs_of_the_database`](../crates/disk/statements/src/statements.rs) |
 | What someone may not see is answered as if it did not exist | Test: [`what_is_hidden_is_as_if_it_were_gone`](../crates/access/gql/tests/queries/made_up/viewed.rs); Test: [`one_is_answered_as_if_there_were_what_they_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | A node is seen by anyone who may see one of its labels, and shows only those labels. | Test: [`a_vertex_shows_only_the_labels_that_are_seen`](../crates/access/gql/tests/queries/made_up/viewed.rs) |
 | An edge is seen when its label and both of its ends are. | Test: [`an_edge_is_seen_with_both_of_its_ends`](../crates/access/gql/tests/queries/made_up/viewed.rs) |

@@ -220,6 +220,60 @@ MATCH (n:note)-[:BY]->(p) WHERE text_score(n.says, 'red boat') > 0 RETURN n.id, 
 - An app and a BFT space have no such index to ask.
 - Only nodes have scores, not edges. The score cannot be used inside `SET`.
 
+## See what costs time
+
+`oleaph statements` tells, as a controller of the space, how often each statement was asked on all
+nodes together and how long it took:
+
+```sh
+oleaph statements --dir ./me --peer 1=10.0.0.1:7000,<key> --space notes --since 2h
+```
+
+```text
+COUNT  FAILED   ROWS  TOTAL    MEAN    P95  LONGEST     IN  STATEMENT
+ 1204       0  24080  48.2s  40.0ms  97ms    310ms    sql  SELECT title FROM post WHERE owner = ? ORDER BY at LIMIT ?
+90412       3  90409  27.1s   300µs  639µs  21.4ms  redis  get
+```
+
+- Statements that differ in values alone are one, with a `?` for each value. No value is kept.
+- It shows the 20 of the last day that took the longest all in all. `--by count`, `mean`, `longest`
+  or `failed` sorts them otherwise, `--most` shows more, and `--since` goes back 7 days at most, by
+  whole hours.
+- It counts what [PostgreSQL clients](postgresql.md), [Redis clients](redis.md) and requests over
+  HTTP ask. The TypeScript and Python clients run their reads themselves, so nodes only count the
+  statements with which those change something. What an [app](apps.md) asks is not counted.
+- Redis commands are counted by name. Those of a pipeline share its time evenly, and one that waits
+  for others, such as `BLPOP`, counts without its time.
+- Each node tells 5,000 statements apart in an hour, and counts all others as `(others)`. A node
+  that crashes loses what it counted within the last minute.
+- The operator reads the same at the console of a node, with `statements notes` and the same
+  options.
+
+### See each one that is slow or fails
+
+Each node keeps the statements that took long or failed one by one, in the logs of `@database`:
+
+```sh
+oleaph logs @database --dir ./me --peer 1=10.0.0.1:7000,<key> --space notes --since 1h
+```
+
+```text
+2026-12-28T08:03:13.120Z sql SELECT title FROM post WHERE body LIKE ? 212 rows request 019b6417-… 310ms on n2
+2026-12-28T08:03:14.007Z sql INSERT INTO post (id) VALUES (?) failed request 019b6418-… 4ms on n1
+    failed 23505 unique_violation
+2026-12-28T08:04:13.552Z sql INSERT INTO post (id) VALUES (?) failed 41 times request 019b6419-… 9ms on n1
+    failed 23505 unique_violation
+```
+
+- SQL and GQL are slow from 100 ms on, and a Redis command from 10 ms on.
+- The first failure shows at once. Those of the same statement for the same reason that follow
+  within a minute show as one, with their number and the time of the longest.
+- The reason is the code and the name that PostgreSQL has for it. It holds no value: only who asked
+  is told more. A statement that is misspelt is not shown here.
+- The [options of `oleaph logs`](apps.md#read-its-logs) pick some of them, and they are kept as
+  long as the logs of an app. The Logs page of [the console in a browser](browser.md) shows them as
+  Database.
+
 ## Permissions
 
 `GRANT` decides what each person sees. What someone may not see is answered as if it did not exist:

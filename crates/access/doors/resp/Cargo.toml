@@ -15,6 +15,7 @@ futures-util.workspace = true
 oleaph-client.workspace = true
 oleaph-doors.workspace = true
 oleaph-shard.workspace = true
+oleaph-statements.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
