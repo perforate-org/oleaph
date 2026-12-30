@@ -20,7 +20,7 @@ const LISTED: u8 = 0x80;
 
 /// Those that may be said, but for texts: what a client says is one may be anything
 /// that is written.
-fn types() -> [ValueType; 20] {
+fn types() -> [ValueType; 22] {
     let keyword = || Keyword::new("");
     [
         ValueType::Bool { keyword: keyword() },
@@ -59,6 +59,8 @@ fn types() -> [ValueType; 20] {
         ValueType::Cidr,
         ValueType::Bytes { max_length: None },
         ValueType::Json,
+        ValueType::TsVector,
+        ValueType::TsQuery,
     ]
 }
 

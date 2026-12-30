@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use leaph_gql::spelling::IntervalStyle;
 use leaph_gql::value::network::Network;
+use leaph_gql::value::search::Language;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Access, Setting};
 use oleaph_query::{INTERVALS, Path, USER, Value, ZONE, time};
@@ -98,6 +99,16 @@ fn searched(path: &str) -> [(String, Value); 2] {
     settings.map(|setting| (setting.parameter().to_owned(), Value::Text(path.to_owned())))
 }
 
+/// The parameter that tells of the language `name`, in which a text is searched where none is said.
+fn language(name: &str) -> (String, Value) {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_prefix("pg_catalog.").unwrap_or(&name);
+    (
+        Setting::Search.parameter().to_owned(),
+        Value::Text(name.to_owned()),
+    )
+}
+
 /// The settings that a client is told as it connects.
 const TOLD: [(&str, &str); 11] = [
     ("server_version", VERSION),
@@ -141,6 +152,9 @@ const PATIENCE: (&str, &str) = ("lock_timeout", "0");
 /// Where names are looked for that do not say their schema.
 const SEARCHED: (&str, &str) = ("search_path", "\"$user\", public");
 
+/// The language in which a text is searched where none is said.
+const LANGUAGE: (&str, &str) = ("default_text_search_config", "pg_catalog.english");
+
 /// The settings of a connection.
 #[derive(Debug, Default)]
 pub(super) struct Settings {
@@ -182,7 +196,7 @@ impl Settings {
         let fixed = TOLD.into_iter().chain(ASKED);
         let first = fixed
             .chain(IDLE.map(|name| (name, "")))
-            .chain([PATIENCE, SEARCHED]);
+            .chain([PATIENCE, SEARCHED, LANGUAGE]);
         let mut all: BTreeMap<_, _> = first
             .map(|(name, value)| (name.to_ascii_lowercase(), value))
             .collect();
@@ -203,7 +217,10 @@ impl Settings {
         if let Some(value) = self.set.get(&name.to_ascii_lowercase()) {
             return Ok(value);
         }
-        let mut fixed = TOLD.iter().chain(&ASKED).chain([&PATIENCE, &SEARCHED]);
+        let mut fixed = TOLD
+            .iter()
+            .chain(&ASKED)
+            .chain([&PATIENCE, &SEARCHED, &LANGUAGE]);
         let fixed = fixed.find(|(known, _)| is_called(known));
         if let Some((_, value)) = fixed {
             return Ok(value);
@@ -277,6 +294,17 @@ impl Settings {
             let _was = self.set.insert(name, value);
             return Ok(Heard::Quiet);
         }
+        if name == LANGUAGE.0 {
+            let Value::Text(called) = language(&value).1 else {
+                return Ok(Heard::Quiet);
+            };
+            if Language::named(&called).is_none() {
+                let said = format!("invalid value for parameter \"{name}\": \"{value}\"");
+                return Err(Refusal::new(State::BadSetting, said));
+            }
+            let _was = self.set.insert(name, format!("pg_catalog.{called}"));
+            return Ok(Heard::Quiet);
+        }
         let mut fixed = TOLD.iter().chain(&ASKED);
         if let Some((called, only)) = fixed.find(|(known, _)| known.eq_ignore_ascii_case(&name)) {
             if is_same(&name, &value, only) {
@@ -340,7 +368,8 @@ impl Settings {
         parameters: Cow<'p, BTreeMap<String, Value>>,
     ) -> Cow<'p, BTreeMap<String, Value>> {
         let path = self.set.get(SEARCHED.0);
-        if self.zone.is_none() && path.is_none() {
+        let searched_in = self.set.get(LANGUAGE.0);
+        if self.zone.is_none() && path.is_none() && searched_in.is_none() {
             return parameters;
         }
         let mut placed = parameters.into_owned();
@@ -353,6 +382,9 @@ impl Settings {
         }
         if let Some(path) = path {
             placed.extend(searched(path));
+        }
+        if let Some(name) = searched_in {
+            placed.extend([language(name)]);
         }
         Cow::Owned(placed)
     }

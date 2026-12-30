@@ -96,13 +96,14 @@ impl Gathered {
     }
 
     /// What `read` makes of all that is in each of `whole` and of what is within each of
-    /// `every`.
+    /// `every`, where `whom` tells whose an entry is.
     pub(super) fn at<T>(
         &self,
         (whole, every): (&[Stretch], &[Every]),
+        whom: impl Fn(&Entry) -> Vec<u8>,
         read: impl FnOnce(&[&Entries]) -> T,
     ) -> T {
-        let some = every.iter().map(|sets| self.within(sets));
+        let some = every.iter().map(|sets| self.within(sets, &whom));
         let some: Vec<_> = some.collect();
         let mut entries = self.all(whole).unwrap_or_default();
         entries.extend(some.iter().map(Vec::as_slice));
@@ -111,17 +112,10 @@ impl Gathered {
 
     /// An entry for each that has one in each set of `every`, as far as is known: maybe
     /// for a few others.
-    fn within(&self, every: &Every) -> Vec<Entry> {
+    fn within(&self, every: &Every, whom: impl Fn(&Entry) -> Vec<u8>) -> Vec<Entry> {
         let sets = every.iter().filter_map(|set| {
-            let entries = set.iter().zip(self.all(set)?);
-            let of_whom = |stretch: &Stretch, key: &[u8]| {
-                // They have what they are of behind what all of these begin with.
-                key.get(stretch.start.len()..).unwrap_or_default().to_vec()
-            };
-            let entries = entries.flat_map(|(stretch, entries)| {
-                let each = entries.iter();
-                each.map(move |entry| (of_whom(stretch, &entry.0), entry))
-            });
+            let entries = self.all(set)?.into_iter().flatten();
+            let entries = entries.map(|entry| (whom(entry), entry));
             Some(entries.collect::<BTreeMap<_, _>>())
         });
         let mut sets: Vec<_> = sets.collect();
@@ -130,7 +124,7 @@ impl Gathered {
             return Vec::new();
         };
         let found = fewest.iter();
-        let found = found.filter(|(whom, _)| others.iter().all(|other| other.contains_key(*whom)));
+        let found = found.filter(|(who, _)| others.iter().all(|other| other.contains_key(*who)));
         found.map(|(_, entry)| (*entry).clone()).collect()
     }
 }

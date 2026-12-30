@@ -36,7 +36,7 @@
 //! the vertex: whatever is asked of one is one look at one shard.
 //!
 //! An index of [contents](super::Finds::Contents) has one for each [`Term`] of what
-//! something has, the 8 bytes of which are the `value`, as many have the same.
+//! something has, the bytes of which are the `value`, as many have the same.
 //!
 //! Those of [words](super::Finds::Words) say only which vertices have a text
 //! there. Each replica of a shard makes of the texts what a search needs, by
@@ -137,7 +137,7 @@ impl Place {
     }
 
     /// That of `term`, in an index of contents whose number is `id`.
-    pub(super) fn of_term(id: IndexId, term: Term) -> Self {
+    pub(super) fn of_term(id: IndexId, term: &Term) -> Self {
         Self {
             id,
             value: term.bytes().to_vec(),
@@ -349,8 +349,8 @@ impl Shelf {
     }
 
     /// Where those lie that have `term`, in an index of contents.
-    pub(crate) fn of_term(&self, term: Term) -> Option<Stretch> {
-        beginning(&self.key(&term.bytes()))
+    pub(crate) fn of_term(&self, term: &Term) -> Option<Stretch> {
+        beginning(&self.key(term.bytes()))
     }
 
     /// What the entry at `key`, which keeps `kept` and is of the edges of a
@@ -561,6 +561,19 @@ pub(super) fn vertex(key: &[u8], value: &[u8]) -> Option<GlobalVertexId> {
         vertex => vertex.first_chunk::<8>(),
     };
     GlobalVertexId::from_bits(u64::from_be_bytes(*vertex?))
+}
+
+/// What of the entry at `key`, which keeps `value`, tells of which of the `carriers` it is
+/// in an index of contents: it is behind what all have that have the same there.
+pub(super) fn whom<'k>(carriers: Carriers, key: &'k [u8], value: &[u8]) -> &'k [u8] {
+    let length = match carriers {
+        Carriers::Nodes(_) => 8,
+        // Where the other end is not kept, it is in the key.
+        Carriers::Edges(_) | Carriers::EdgesAt(..) if value.is_empty() => 24,
+        Carriers::Edges(_) | Carriers::EdgesAt(..) => 16,
+    };
+    let before = key.len().saturating_sub(length);
+    key.get(before..).unwrap_or_default()
 }
 
 /// The edge, of those of `label` that have properties, that the entry at `key`,

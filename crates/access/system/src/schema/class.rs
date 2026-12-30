@@ -65,11 +65,16 @@ const OF_ENTRIES: Class = class(10064, "array_ops", 2745, 2277);
 const OF_KEYS: Class = class(10090, "jsonb_ops", 4036, 3802);
 const OF_PATHS: Class = class(10091, "jsonb_path_ops", 4037, 3802);
 
+/// The ones of what of a text is searched: sorted, and by its words.
+const OF_VECTORS: Class = class(10071, "tsvector_ops", 3626, 3614);
+const OF_WORDS: Class = class(10073, "tsvector_ops", 3659, 3614);
+
 /// The class of an index of such `contents` of values of `kind`.
 fn holding(kind: Kind, contents: Contents) -> Class {
     match (kind.scalar(), kind.element(), contents) {
         (Scalar::Jsonb, None, Contents::Keyed) => OF_KEYS,
         (Scalar::Jsonb, None, Contents::Valued) => OF_PATHS,
+        (Scalar::TsVector, None, _) => OF_WORDS,
         (_, None | Some(_), Contents::Keyed | Contents::Valued) => OF_ENTRIES,
     }
 }
@@ -96,6 +101,9 @@ fn of(kind: Kind) -> Oid {
     if kind.scalar() == Scalar::Jsonb {
         return OF_DOCUMENTS.id;
     }
+    if kind.scalar() == Scalar::TsVector {
+        return OF_VECTORS.id;
+    }
     if matches!(kind.scalar(), Scalar::Inet | Scalar::Cidr) {
         return OF_ADDRESSES.id;
     }
@@ -107,10 +115,15 @@ fn of(kind: Kind) -> Oid {
 /// The rows of `pg_opclass`: each is what an index has that says nothing.
 pub(crate) fn rows(owner: Oid) -> Sheet {
     let classes = CLASSES.into_iter();
-    let classes = classes.chain([OF_ADDRESSES, OF_ARRAYS, OF_TEXTS, OF_DOCUMENTS]);
+    let classes = classes.chain([OF_ADDRESSES, OF_ARRAYS, OF_TEXTS, OF_DOCUMENTS, OF_VECTORS]);
     let sorted = classes.map(|class| (class, super::Method::Btree, Oid::NONE));
     // What they keep: any element, a text, or the number that one is hashed to.
-    let opened = [(OF_ENTRIES, 2283), (OF_KEYS, 25), (OF_PATHS, 23)];
+    let opened = [
+        (OF_ENTRIES, 2283),
+        (OF_KEYS, 25),
+        (OF_PATHS, 23),
+        (OF_WORDS, 25),
+    ];
     let opened = opened.map(|(class, keeps)| (class, super::Method::Gin, Oid::new(keeps)));
     let row = |(class, method, keeps): (Class, super::Method, Oid)| -> [(&'static str, Value); 9] {
         [

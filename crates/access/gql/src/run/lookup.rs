@@ -148,8 +148,11 @@ impl<T> Told<T> {
             });
         }
         let facts = known.facts();
-        let its =
-            |at: &Where| gathered.at((at.whole(), at.every()), |entries| read(facts, entries));
+        let whom = |entry: &Entry| lookup.index.whom(entry).to_vec();
+        let its = |at: &Where| {
+            let read = |entries: &[&Entries]| read(facts, entries);
+            gathered.at((at.whole(), at.every()), whom, read)
+        };
         let found = all.iter().map(|place| (place.clone(), its(place)));
         let found = found.collect();
         Ok(Self { wanted, found })

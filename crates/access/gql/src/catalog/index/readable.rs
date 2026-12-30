@@ -2,7 +2,7 @@
 
 use oleaph_graph::GlobalVertexId;
 
-use super::entry::Shelf;
+use super::entry::{self, Shelf};
 use super::part::Part;
 use super::{Finds, Index, IndexId, Sharing, Sought};
 use crate::catalog::by::By;
@@ -98,6 +98,11 @@ impl Readable {
     ) -> impl Iterator<Item = Numbered> + use<'_, 'e> {
         let entries = entries.iter();
         entries.filter_map(|(key, value)| self.index.edge(key, value))
+    }
+
+    /// What of an entry of it, which has the contents of values, tells of whose they are.
+    pub(crate) fn whom<'e>(&self, (key, value): &'e (Vec<u8>, Vec<u8>)) -> &'e [u8] {
+        entry::whom(self.index.carriers(), key, value)
     }
 }
 

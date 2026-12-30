@@ -212,7 +212,7 @@ unknown one is refused with `0A000`.
 | Indexes on some of the rows | yes | `CREATE INDEX ON person (name) WHERE age > 30` `CREATE UNIQUE INDEX ON person (team) WHERE age > 30` |
 | `INCLUDE`, which has no effect but in an index of words: the other columns are read from the row | yes | `CREATE INDEX ON person (age) INCLUDE (name)` |
 | `USING btree` and `USING hash`, which make the same index | yes | `CREATE INDEX ON person USING btree (age)` `CREATE INDEX ON person USING hash (age)` |
-| [`USING gin`](../tables.md#indexes) of arrays and `jsonb`, also with `jsonb_path_ops` | yes | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING gin (doc jsonb_path_ops)` |
+| [`USING gin`](../tables.md#indexes) of arrays, `jsonb` and `tsvector`, also with `jsonb_path_ops` | yes | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING gin (doc jsonb_path_ops)` `CREATE INDEX ON person USING gin (to_tsvector('english', name))` |
 | `USING gin` with `gin_trgm_ops`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (name gin_trgm_ops)` `CREATE INDEX ON person USING brin (age)` |
 | `CREATE SEQUENCE`, `nextval`, `setval` | yes | `CREATE SEQUENCE nr; SELECT nextval('nr'), setval('nr', 10)` |
 | `CREATE VIEW` | yes | `CREATE VIEW old AS SELECT * FROM person WHERE age > 30; SELECT name FROM old` `CREATE OR REPLACE VIEW old AS SELECT name FROM person; DROP VIEW old` |
@@ -261,7 +261,11 @@ unknown one is refused with `0A000`.
 | `xml` | no | `SELECT '<a/>'::xml` |
 | `point` and other shapes | no | `SELECT '(1,2)'::point` |
 | `bit` | no | `SELECT B'101'` |
-| `tsvector`, `tsquery` | no | `SELECT to_tsvector('a b')` `to_tsquery('a')` |
+| [`tsvector`, `tsquery`](../queries.md#words-as-postgresql-finds-them) and `@@`, `\|\|`, `&&`, `!!`, `<->`, `@>`, `<@` | yes | `SELECT 'cat:1A sat:2'::tsvector, 'cat & !dog'::tsquery` `SELECT 'the fat cats' @@ to_tsquery('cat'), 'a'::tsquery <-> 'b' && !!'c'` |
+| `to_tsvector`, `to_tsquery`, `plainto_tsquery`, `phraseto_tsquery`, `websearch_to_tsquery`, for 29 languages | yes | `SELECT to_tsvector('english', 'The cats'), websearch_to_tsquery('german', '"zwei Katzen" -hund')` `SELECT jsonb_to_tsvector('{"a": "cats"}', '"all"')` |
+| `ts_rank`, `ts_rank_cd`, `ts_headline`, `setweight`, `strip`, `ts_delete`, `ts_filter`, `numnode`, `querytree`, `ts_lexize` | yes | `SELECT ts_rank(setweight(to_tsvector('cats'), 'A'), 'cat'), ts_headline('fat cats', 'cat'), numnode('a & b'), ts_lexize('english_stem', 'cats')` |
+| `ts_parse`, `ts_token_type`, `ts_debug`, `ts_stat`, `ts_rewrite`, `unnest` of a `tsvector` | no | `SELECT ts_rewrite('a & b', 'a', 'c')` `SELECT * FROM ts_parse('default', 'a b')` |
+| `CREATE TEXT SEARCH CONFIGURATION` and the like | no | `CREATE TEXT SEARCH CONFIGURATION mine (COPY = english)` |
 | `citext`, `hstore`, `vector` | no | `SELECT 'a'::citext` `SELECT 'a=>1'::hstore` `SELECT '[1,2]'::vector` |
 
 ## Transactions and sessions

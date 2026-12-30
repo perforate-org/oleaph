@@ -76,6 +76,8 @@ only says so: the other columns take no room there, and a query reads them from 
 A query reads it for `tags @> '{red,new}'`, `tags && '{red,new}'`, `'red' = ANY (tags)`,
 `doc @> '{"state": "open"}'` and `doc ? 'state'` (`?|` and `?&` as well), and for `AND` and `OR` of
 these. `jsonb_path_ops` after `doc` leaves out what only `?` needs, so that the index is smaller.
+Of a `tsvector`, such an index has the words, and a query reads it for
+[`@@`](queries.md#words-as-postgresql-finds-them).
 
 ## Computed columns
 

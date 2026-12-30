@@ -3,6 +3,7 @@
 mod beside;
 mod contents;
 mod either;
+mod searched;
 pub(crate) mod sought;
 mod toward;
 

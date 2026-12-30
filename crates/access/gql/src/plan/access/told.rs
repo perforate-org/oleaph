@@ -124,6 +124,10 @@ fn holding(fact: &Expr) -> Vec<(&Expr, Test, &Expr)> {
             postgres(PostgresFunction::Contained),
             (other, Test::Each, one),
         ),
+        (
+            postgres(PostgresFunction::VectorQueried),
+            (one, Test::Words, other),
+        ),
     ];
     let told = told.into_iter().filter_map(|(is, told)| is.then_some(told));
     told.collect()

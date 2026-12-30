@@ -308,7 +308,7 @@ pub(super) fn has_documents(kind: &ValueType) -> bool {
 }
 
 /// Whether something is in values of `kind` that an index can tell of: they are documents,
-/// or arrays of what is none.
+/// texts that are searched, or arrays of what is none.
 pub(super) fn has_contents(kind: &ValueType) -> bool {
     if let ValueType::NotNull(inner) = kind {
         return has_contents(inner);
@@ -316,7 +316,7 @@ pub(super) fn has_contents(kind: &ValueType) -> bool {
     if let ValueType::List { element_type, .. } = kind {
         return !has_documents(element_type);
     }
-    *kind == ValueType::Json
+    matches!(kind, ValueType::Json | ValueType::TsVector)
 }
 
 /// Whether values of `kind` are texts, which have words.

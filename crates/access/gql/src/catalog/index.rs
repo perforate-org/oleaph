@@ -661,7 +661,7 @@ impl Index {
             for (part, bytes) in parts {
                 let value = Value::from_binary_bytes(bytes).map_err(|_| Unordered)?;
                 let terms = terms(part, &value, contents)?.into_iter();
-                places.extend(terms.map(|term| Place::of_term(id, term)));
+                places.extend(terms.map(|term| Place::of_term(id, &term)));
             }
             return Ok(places);
         }

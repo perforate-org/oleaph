@@ -1,6 +1,7 @@
 //! Which state each reason is.
 
 use leaph_gql_eval::aggregate::AggregateError;
+use leaph_gql_eval::postgres::NotSearched;
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::window::WindowError;
 use leaph_gql_planner::PlannerError;
@@ -307,6 +308,15 @@ impl From<ExprEvaluationError> for State {
             ExprEvaluationError::OutsideDomain => Self::Check,
             ExprEvaluationError::NullInDomain => Self::NullValue,
             ExprEvaluationError::UnknownTimeZone => Self::BadSetting,
+            ExprEvaluationError::Search(why) => match why {
+                NotSearched::Vector | NotSearched::Query => Self::Syntax,
+                NotSearched::Configuration => Self::NoSetting,
+                NotSearched::TooLong => Self::TooLarge,
+                NotSearched::Word => Self::NoValue,
+                NotSearched::Letter | NotSearched::Weights | NotSearched::Option => {
+                    Self::BadSetting
+                }
+            },
             ExprEvaluationError::Misspelt => Self::Unreadable,
             ExprEvaluationError::MisspeltTime => Self::UnreadableTime,
             ExprEvaluationError::InvalidValue

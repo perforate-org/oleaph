@@ -104,6 +104,32 @@ MATCH (n:note)-[:BY]->(p) WHERE text_score(n.says, 'red boat') > 0 RETURN n.id, 
 - An app and a BFT space have no such index to ask.
 - Only nodes have scores, not edges. The score cannot be used inside `SET`.
 
+### Words as PostgreSQL finds them
+
+SQL also has the full-text search of PostgreSQL: `to_tsvector` makes a `tsvector` of a text, the
+words by which it is found, and `@@` tells whether a `tsquery` matches it.
+
+```sql
+CREATE TABLE post (id INT PRIMARY KEY, says TEXT, found TSVECTOR
+  GENERATED ALWAYS AS (to_tsvector('english', says)) STORED);
+CREATE INDEX ON post USING gin (found);
+
+SELECT id, ts_headline('english', says, q)
+  FROM post, websearch_to_tsquery('english', 'red boats -sail') q
+ WHERE found @@ q ORDER BY ts_rank(found, q) DESC LIMIT 10;
+```
+
+- The index can be of `to_tsvector('english', says)` itself, which saves the column. A query then
+  reads it where it says just the same.
+- It is read for the words that a text needs to match, also for the start of one, as in `boa:*`. A
+  query that only rules out words, such as `!sail`, looks at every row.
+- The index is part of the transaction, unlike [one of `bm25`](#words-in-texts): a row is found as
+  soon as it is written, also by the transaction that writes it. `ts_rank` goes by the text alone,
+  not by how rare a word is, and every match is ranked before the first few are taken.
+- `SET default_text_search_config = 'german'` names the language of whatever says none. There are
+  those of PostgreSQL 18, and `simple`, which takes words as they are. Japanese is none of them:
+  use `bm25` for it.
+
 ## Permissions
 
 `GRANT` decides what each person sees. What someone may not see is answered as if it did not exist:

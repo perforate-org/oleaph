@@ -353,6 +353,10 @@ impl<'q> Terms<'q> {
     /// What the parameter `name` was given.
     fn given(&self, name: &str) -> Result<Cow<'q, Value>, Refused> {
         let given = self.parameters.get(name);
+        if given.is_none() && name == Setting::Search.parameter() {
+            // Whoever sets none is answered as by a PostgreSQL that is set to nothing.
+            return Ok(Cow::Owned(Value::Text("english".to_owned())));
+        }
         let given = given.ok_or_else(|| Refused::Parameter(name.to_owned()))?;
         let told = |schema: &Name| Value::Text(schema.to_string());
         let Value::Text(path) = given else {

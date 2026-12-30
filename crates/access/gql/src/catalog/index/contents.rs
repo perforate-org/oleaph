@@ -1,20 +1,25 @@
-//! What is in the arrays and documents that an index of contents goes by.
+//! What is in the arrays, documents and searched texts that an index of contents goes by.
 //!
 //! Such an index has an entry for each [`Term`] of a value: for each entry of an
-//! array, and for each value of a document with the keys that lead to it. Which place
-//! it has in an array is no part of that, as whatever is asked of an array goes for any
-//! place. So several values may have the terms that are looked for and not be what is
+//! array, for each value of a document with the keys that lead to it, and for each word
+//! of a text that is searched. Which place it has there is no part of that: whatever is
+//! asked of an array goes for any place, and of most texts what words they have is enough
+//! to know. So several values may have the terms that are looked for and not be what is
 //! wanted: whoever finds one asks it again.
 
 use std::collections::BTreeSet;
 
 use leaph_gql::value::json::{Json, JsonRef, Node};
+use leaph_gql::value::search::{Needed, Reach, Term as Word};
 use leaph_gql::{Value, value_to_index_key_bytes};
 
 use super::part::Unordered;
 
 /// What the hash is of.
 const TERM: &str = "oleaph 2026-12 a term of what an index has the contents of";
+
+/// How many bytes of a word an entry has: those that begin alike so far have one.
+const LONGEST: usize = 255;
 
 /// What of a document an index of contents has besides its values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -27,9 +32,11 @@ pub enum Contents {
     Valued,
 }
 
-/// Something that a value may have in it, as an index tells it from others.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Term([u8; 8]);
+/// Something that a value may have in it, as an index tells it from others: the first
+/// bytes of a hash, or `place u8 | word | 0` of a word, which none has a 0 in. Without
+/// the 0, it is any word that begins so.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Term(Box<[u8]>);
 
 /// What a term may be.
 #[derive(Clone, Copy)]
@@ -59,6 +66,8 @@ pub(crate) enum Test {
     Some,
     /// That something is an entry of it (`= ANY`).
     Entry,
+    /// That it has the words that are searched for (`@@`).
+    Words,
 }
 
 impl Test {
@@ -66,7 +75,7 @@ impl Test {
     pub(crate) fn is_told_by(self, contents: Contents) -> bool {
         match self {
             Self::Key | Self::SomeKey | Self::EachKey => contents == Contents::Keyed,
-            Self::Document | Self::Each | Self::Some | Self::Entry => true,
+            Self::Document | Self::Each | Self::Some | Self::Entry | Self::Words => true,
         }
     }
 
@@ -78,6 +87,7 @@ impl Test {
             Self::SomeKey => "?|",
             Self::EachKey => "?&",
             Self::Some => "&&",
+            Self::Words => "@@",
             Self::Entry => return format!("({with} = ANY ({of}))"),
         };
         format!("({of} {operator} {with})")
@@ -92,15 +102,20 @@ impl Term {
     /// from the others.
     fn of(place: u8, sort: Sort, rest: &[u8]) -> Self {
         let whole = [&[place, sort.code()], rest].concat();
-        let mut term = [0; 8];
         let hash = blake3::derive_key(TERM, &whole);
-        term.iter_mut().zip(hash).for_each(|(of, is)| *of = is);
-        Self(term)
+        Self(hash.into_iter().take(8).collect())
+    }
+
+    /// `word` in the value of the part at `place`, or any that begins so.
+    fn of_word(place: u8, word: &str, reach: Reach) -> Self {
+        let begun = word.bytes().take(LONGEST);
+        let end = (reach == Reach::Whole || word.len() > LONGEST).then_some(0);
+        Self(std::iter::once(place).chain(begun).chain(end).collect())
     }
 
     /// As an entry has it.
-    pub(super) const fn bytes(self) -> [u8; 8] {
-        self.0
+    pub(super) const fn bytes(&self) -> &[u8] {
+        &self.0
     }
 }
 
@@ -127,6 +142,11 @@ pub(super) fn terms(
 ) -> Result<BTreeSet<Term>, Unordered> {
     if let Value::List(entries) = value {
         return entry_terms(place, entries);
+    }
+    if let Value::TsVector(text) = value {
+        let words = text.words();
+        let words = words.map(|lexeme| Term::of_word(place, lexeme.word(), Reach::Whole));
+        return Ok(words.collect());
     }
     let Value::Json(whole) = value else {
         // Nothing is in any other.
@@ -172,7 +192,40 @@ pub(crate) fn wanted(place: u8, test: Test, with: &Value) -> Option<Terms> {
             let key = value_to_index_key_bytes(with).ok()??;
             Some(vec![[Term::of(place, Sort::Entry, &key)].into()])
         }
+        Test::Words => {
+            let Value::TsQuery(query) = with else {
+                return None;
+            };
+            if query.is_empty() {
+                // Nothing has none.
+                return Some(nothing());
+            }
+            Some(needed(place, &query.needed()?))
+        }
     }
+}
+
+/// The terms of which what has all that `needed` says has one at least of each.
+fn needed(place: u8, needed: &Needed<'_>) -> Terms {
+    match needed {
+        Needed::Term(word) => vec![[word_term(place, word)].into()],
+        Needed::All(all) => all
+            .iter()
+            .flat_map(|one| self::needed(place, one))
+            .collect(),
+        Needed::Any(any) => {
+            // Of what is needed for each, the one that the fewest terms tell of.
+            let each = any.iter().filter_map(|one| {
+                let sets = self::needed(place, one).into_iter();
+                sets.min_by_key(BTreeSet::len)
+            });
+            vec![each.flatten().collect()]
+        }
+    }
+}
+
+fn word_term(place: u8, word: &Word) -> Term {
+    Term::of_word(place, word.word(), word.reach())
 }
 
 /// `value`, where a document is wanted.
@@ -411,6 +464,56 @@ mod tests {
     }
 
     #[test]
+    fn the_fewest_words_that_tell_are_wanted() {
+        let long = "x".repeat(LONGEST);
+        let text = format!("'cat':1 'car':2 '{long}yz':3");
+        let has = terms(2, &Value::TsVector(text.parse().unwrap()), Contents::Keyed).unwrap();
+        assert_eq!(has.len(), 3);
+        // How many of the terms wanted for each are in the text, or begin one that is.
+        let met = |query: &str| {
+            let query = Value::TsQuery(query.parse().unwrap());
+            let wanted = wanted(2, Test::Words, &query)?;
+            let is_met = |term: &Term| has.iter().any(|one| one.bytes().starts_with(term.bytes()));
+            let met = wanted.iter().map(|terms| {
+                let met = terms.iter().filter(|term| is_met(term)).count();
+                (terms.len(), met)
+            });
+            Some(met.collect::<Vec<_>>())
+        };
+        for (query, expected) in [
+            ("cat", Some(vec![(1, 1)])),
+            ("ca", Some(vec![(1, 0)])),
+            ("ca:*", Some(vec![(1, 1)])),
+            ("cat & dog", Some(vec![(1, 1), (1, 0)])),
+            ("cat <-> !dog", Some(vec![(1, 1)])),
+            // One word for each that will do.
+            ("cat | dog", Some(vec![(2, 1)])),
+            ("((cat | car) & dog) | ca:*", Some(vec![(2, 1)])),
+            // Anything may be without a word.
+            ("!cat", None),
+            ("cat | !dog", None),
+            ("", Some(vec![(0, 0)])),
+        ] {
+            assert_eq!(met(query), expected, "{query}");
+        }
+        // Words that begin alike so far are not told apart.
+        for query in [
+            format!("{long}yy"),
+            format!("{long}y:*"),
+            format!("{long}:*"),
+        ] {
+            assert_eq!(met(&query), Some(vec![(1, 1)]), "{query}");
+        }
+        assert_eq!(met(&long), Some(vec![(1, 1)]));
+        assert_eq!(wanted(2, Test::Words, &Value::Int64(1)), None);
+        let there = wanted(1, Test::Words, &Value::TsQuery("cat".parse().unwrap())).unwrap();
+        assert!(
+            there.iter().all(|terms| terms.is_disjoint(&has)),
+            "at another place"
+        );
+    }
+
+    #[test]
     fn a_test_says_what_it_is() {
         for (test, says, is_told) in [
             (Test::Document, "(d @> $1)", true),
@@ -420,6 +523,7 @@ mod tests {
             (Test::Each, "(d @> $1)", true),
             (Test::Some, "(d && $1)", true),
             (Test::Entry, "($1 = ANY (d))", true),
+            (Test::Words, "(d @@ $1)", true),
         ] {
             assert_eq!(test.says("d", "$1"), says);
             assert_eq!(test.is_told_by(Contents::Valued), is_told, "{says}");

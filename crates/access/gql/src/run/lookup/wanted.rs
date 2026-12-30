@@ -62,7 +62,7 @@ impl Wanted {
         let each = self.holding.iter();
         let each = each.filter_map(|(part, test, with)| wanted(*part, *test, with));
         let each = each.flatten().map(|terms| {
-            let stretches = terms.into_iter().map(|term| all.of_term(term));
+            let stretches = terms.iter().map(|term| all.of_term(term));
             Some(Stretch::apart(stretches.collect::<Option<_>>()?))
         });
         let mut every = each.collect::<Option<Every>>()?;

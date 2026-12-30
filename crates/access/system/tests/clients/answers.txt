@@ -250,9 +250,72 @@ pg_global | ann |
 -- psql, 75
 -- psql, 76
 -- psql, 77
+pg_catalog | arabic | -
+pg_catalog | armenian | -
+pg_catalog | basque | -
+pg_catalog | catalan | -
+pg_catalog | danish | -
+pg_catalog | dutch | -
+pg_catalog | english | -
+pg_catalog | estonian | -
+pg_catalog | finnish | -
+pg_catalog | french | -
+pg_catalog | german | -
+pg_catalog | greek | -
+pg_catalog | hindi | -
+pg_catalog | hungarian | -
+pg_catalog | indonesian | -
+pg_catalog | irish | -
+pg_catalog | italian | -
+pg_catalog | lithuanian | -
+pg_catalog | nepali | -
+pg_catalog | norwegian | -
+pg_catalog | portuguese | -
+pg_catalog | romanian | -
+pg_catalog | russian | -
+pg_catalog | serbian | -
+pg_catalog | simple | -
+pg_catalog | spanish | -
+pg_catalog | swedish | -
+pg_catalog | tamil | -
+pg_catalog | turkish | -
+pg_catalog | yiddish | -
 -- psql, 78
+pg_catalog | arabic_stem | -
+pg_catalog | armenian_stem | -
+pg_catalog | basque_stem | -
+pg_catalog | catalan_stem | -
+pg_catalog | danish_stem | -
+pg_catalog | dutch_stem | -
+pg_catalog | english_stem | -
+pg_catalog | estonian_stem | -
+pg_catalog | finnish_stem | -
+pg_catalog | french_stem | -
+pg_catalog | german_stem | -
+pg_catalog | greek_stem | -
+pg_catalog | hindi_stem | -
+pg_catalog | hungarian_stem | -
+pg_catalog | indonesian_stem | -
+pg_catalog | irish_stem | -
+pg_catalog | italian_stem | -
+pg_catalog | lithuanian_stem | -
+pg_catalog | nepali_stem | -
+pg_catalog | norwegian_stem | -
+pg_catalog | portuguese_stem | -
+pg_catalog | romanian_stem | -
+pg_catalog | russian_stem | -
+pg_catalog | serbian_stem | -
+pg_catalog | simple | -
+pg_catalog | spanish_stem | -
+pg_catalog | swedish_stem | -
+pg_catalog | tamil_stem | -
+pg_catalog | turkish_stem | -
+pg_catalog | yiddish_stem | -
 -- psql, 79
+pg_catalog | default | -
 -- psql, 80
+pg_catalog | simple | -
+pg_catalog | snowball | -
 -- psql, 81
 -- psql, 82
 -- typeorm, 83
@@ -322,6 +385,10 @@ regtype | b | 2206 | 2211 | - | - | -
 _regtype | b | 2211 | 0 | - | - | -
 uuid | b | 2950 | 2951 | - | - | -
 _uuid | b | 2951 | 0 | - | - | -
+tsvector | b | 3614 | 3643 | - | - | -
+_tsvector | b | 3643 | 0 | - | - | -
+tsquery | b | 3615 | 3645 | - | - | -
+_tsquery | b | 3645 | 0 | - | - | -
 jsonb | b | 3802 | 3807 | - | - | -
 _jsonb | b | 3807 | 0 | - | - | -
 regnamespace | b | 4089 | 4090 | - | - | -
@@ -520,6 +587,10 @@ id | false | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
 2211 | _regtype | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 2206 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 2950 | uuid | 11 | 10 | 16 | false | b | U | false | true | , | 0 | - | 0 | 2951 | uuid_in | - | - | - | - | - | - | c | p | false | 0 | -1 | 0 | 0 | - | - | -
 2951 | _uuid | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 2950 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+3614 | tsvector | 11 | 10 | -1 | false | b | U | false | true | , | 0 | - | 0 | 3643 | tsvectorin | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+3615 | tsquery | 11 | 10 | -1 | false | b | U | false | true | , | 0 | - | 0 | 3645 | tsqueryin | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
+3643 | _tsvector | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 3614 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+3645 | _tsquery | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 3615 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 3802 | jsonb | 11 | 10 | -1 | false | b | U | false | true | , | 0 | - | 0 | 3807 | jsonb_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 3807 | _jsonb | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 3802 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 4089 | regnamespace | 11 | 10 | 4 | true | b | N | false | true | , | 0 | - | 0 | 4090 | regnamespacein | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
@@ -551,6 +622,8 @@ id | false | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
 10041 | 403 | timetz_ops | 11 | 10 | 2000 | 1266 | true | 0
 10064 | 2742 | array_ops | 11 | 10 | 2745 | 2277 | true | 2283
 10065 | 403 | uuid_ops | 11 | 10 | 2968 | 2950 | true | 0
+10071 | 403 | tsvector_ops | 11 | 10 | 3626 | 3614 | true | 0
+10073 | 2742 | tsvector_ops | 11 | 10 | 3659 | 3614 | true | 25
 10088 | 403 | jsonb_ops | 11 | 10 | 4033 | 3802 | true | 0
 10090 | 2742 | jsonb_ops | 11 | 10 | 4036 | 3802 | true | 25
 10091 | 2742 | jsonb_path_ops | 11 | 10 | 4037 | 3802 | false | 23
@@ -603,6 +676,8 @@ default_table_access_method | heap | - | - | - | - | user | string | default | -
 2597 | domain_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | domain_in | - | - | - | -
 2952 | uuid_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | uuid_in | - | - | - | -
 3504 | enum_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | enum_in | - | - | - | -
+3610 | tsvectorin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | tsvectorin | - | - | - | -
+3612 | tsqueryin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | tsqueryin | - | - | - | -
 3806 | jsonb_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | jsonb_in | - | - | - | -
 4084 | regnamespacein | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | regnamespacein | - | - | - | -
 -- whole, 143
@@ -875,6 +950,10 @@ ann
 1247 | 2211 | _regtype | 11 | - | {=U/ann,ann=U/ann} | 10 | 2206 | 0 |   | b | true | true
 1247 | 2950 | uuid | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
 1247 | 2951 | _uuid | 11 | - | {=U/ann,ann=U/ann} | 10 | 2950 | 0 |   | b | true | true
+1247 | 3614 | tsvector | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 3643 | _tsvector | 11 | - | {=U/ann,ann=U/ann} | 10 | 3614 | 0 |   | b | true | true
+1247 | 3615 | tsquery | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 3645 | _tsquery | 11 | - | {=U/ann,ann=U/ann} | 10 | 3615 | 0 |   | b | true | true
 1247 | 3802 | jsonb | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
 1247 | 3807 | _jsonb | 11 | - | {=U/ann,ann=U/ann} | 10 | 3802 | 0 |   | b | true | true
 1247 | 4089 | regnamespace | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
@@ -914,14 +993,79 @@ ann
 2616 | 10000 | 403 | array_ops | 11 | 10
 2616 | 3126 | 403 | text_ops | 11 | 10
 2616 | 10088 | 403 | jsonb_ops | 11 | 10
+2616 | 10071 | 403 | tsvector_ops | 11 | 10
 2616 | 10064 | 2742 | array_ops | 11 | 10
 2616 | 10090 | 2742 | jsonb_ops | 11 | 10
 2616 | 10091 | 2742 | jsonb_path_ops | 11 | 10
+2616 | 10073 | 2742 | tsvector_ops | 11 | 10
 -- pg_dump, 177
 -- pg_dump, 178
+3601 | 3722 | default | 11 | - | - | - | - | -
 -- pg_dump, 179
+3764 | 3727 | simple | 11 | - | -
+3764 | 13085 | snowball | 11 | - | -
 -- pg_dump, 180
+3600 | 13086 | arabic_stem | 11 | 10 | 13085 | language = 'arabic'
+3600 | 13088 | armenian_stem | 11 | 10 | 13085 | language = 'armenian'
+3600 | 13090 | basque_stem | 11 | 10 | 13085 | language = 'basque'
+3600 | 13092 | catalan_stem | 11 | 10 | 13085 | language = 'catalan'
+3600 | 13094 | danish_stem | 11 | 10 | 13085 | language = 'danish', stopwords = 'danish'
+3600 | 13096 | dutch_stem | 11 | 10 | 13085 | language = 'dutch', stopwords = 'dutch'
+3600 | 13098 | english_stem | 11 | 10 | 13085 | language = 'english', stopwords = 'english'
+3600 | 13100 | estonian_stem | 11 | 10 | 13085 | language = 'estonian'
+3600 | 13102 | finnish_stem | 11 | 10 | 13085 | language = 'finnish', stopwords = 'finnish'
+3600 | 13104 | french_stem | 11 | 10 | 13085 | language = 'french', stopwords = 'french'
+3600 | 13106 | german_stem | 11 | 10 | 13085 | language = 'german', stopwords = 'german'
+3600 | 13108 | greek_stem | 11 | 10 | 13085 | language = 'greek'
+3600 | 13110 | hindi_stem | 11 | 10 | 13085 | language = 'hindi'
+3600 | 13112 | hungarian_stem | 11 | 10 | 13085 | language = 'hungarian', stopwords = 'hungarian'
+3600 | 13114 | indonesian_stem | 11 | 10 | 13085 | language = 'indonesian'
+3600 | 13116 | irish_stem | 11 | 10 | 13085 | language = 'irish'
+3600 | 13118 | italian_stem | 11 | 10 | 13085 | language = 'italian', stopwords = 'italian'
+3600 | 13120 | lithuanian_stem | 11 | 10 | 13085 | language = 'lithuanian'
+3600 | 13122 | nepali_stem | 11 | 10 | 13085 | language = 'nepali', stopwords = 'nepali'
+3600 | 13124 | norwegian_stem | 11 | 10 | 13085 | language = 'norwegian', stopwords = 'norwegian'
+3600 | 13126 | portuguese_stem | 11 | 10 | 13085 | language = 'portuguese', stopwords = 'portuguese'
+3600 | 13128 | romanian_stem | 11 | 10 | 13085 | language = 'romanian'
+3600 | 13130 | russian_stem | 11 | 10 | 13085 | language = 'russian', stopwords = 'russian'
+3600 | 13132 | serbian_stem | 11 | 10 | 13085 | language = 'serbian'
+3600 | 3765 | simple | 11 | 10 | 3727 | -
+3600 | 13134 | spanish_stem | 11 | 10 | 13085 | language = 'spanish', stopwords = 'spanish'
+3600 | 13136 | swedish_stem | 11 | 10 | 13085 | language = 'swedish', stopwords = 'swedish'
+3600 | 13138 | tamil_stem | 11 | 10 | 13085 | language = 'tamil'
+3600 | 13140 | turkish_stem | 11 | 10 | 13085 | language = 'turkish', stopwords = 'turkish'
+3600 | 13142 | yiddish_stem | 11 | 10 | 13085 | language = 'yiddish'
 -- pg_dump, 181
+3602 | 13087 | arabic | 11 | 10 | 3722
+3602 | 13089 | armenian | 11 | 10 | 3722
+3602 | 13091 | basque | 11 | 10 | 3722
+3602 | 13093 | catalan | 11 | 10 | 3722
+3602 | 13095 | danish | 11 | 10 | 3722
+3602 | 13097 | dutch | 11 | 10 | 3722
+3602 | 13099 | english | 11 | 10 | 3722
+3602 | 13101 | estonian | 11 | 10 | 3722
+3602 | 13103 | finnish | 11 | 10 | 3722
+3602 | 13105 | french | 11 | 10 | 3722
+3602 | 13107 | german | 11 | 10 | 3722
+3602 | 13109 | greek | 11 | 10 | 3722
+3602 | 13111 | hindi | 11 | 10 | 3722
+3602 | 13113 | hungarian | 11 | 10 | 3722
+3602 | 13115 | indonesian | 11 | 10 | 3722
+3602 | 13117 | irish | 11 | 10 | 3722
+3602 | 13119 | italian | 11 | 10 | 3722
+3602 | 13121 | lithuanian | 11 | 10 | 3722
+3602 | 13123 | nepali | 11 | 10 | 3722
+3602 | 13125 | norwegian | 11 | 10 | 3722
+3602 | 13127 | portuguese | 11 | 10 | 3722
+3602 | 13129 | romanian | 11 | 10 | 3722
+3602 | 13131 | russian | 11 | 10 | 3722
+3602 | 13133 | serbian | 11 | 10 | 3722
+3602 | 3748 | simple | 11 | 10 | 3722
+3602 | 13135 | spanish | 11 | 10 | 3722
+3602 | 13137 | swedish | 11 | 10 | 3722
+3602 | 13139 | tamil | 11 | 10 | 3722
+3602 | 13141 | turkish | 11 | 10 | 3722
+3602 | 13143 | yiddish | 11 | 10 | 3722
 -- pg_dump, 182
 -- pg_dump, 183
 -- pg_dump, 184

@@ -316,6 +316,47 @@ fn an_index_of_contents_is_told_with_its_classes() {
     }
 }
 
+#[test]
+fn an_index_of_words_and_the_languages_are_told() {
+    let (declared, post) = unindexed(&Catalog::default(), "CREATE TABLE post (says tsvector)");
+    let by: By = By::from(declared.table(post).unwrap().columns()[0].property());
+    for (finds, class) in [
+        (Finds::Contents(Contents::Keyed), "tsvector_ops | 25"),
+        (Sharing::Many.into(), "tsvector_ops | 0"),
+    ] {
+        let called = Name::new("found").unwrap();
+        let index = declared.index(&called, (post.carriers(), by.clone()), finds);
+        let client = Client::of(index.unwrap().0);
+        let text = "SELECT o.opcname, o.opckeytype::text FROM pg_index i \
+                    JOIN pg_opclass o ON o.oid = i.indclass[0]";
+        assert_eq!(rows(&client, text), [class]);
+    }
+    let client = Client::of(declared);
+    // As psql lists them.
+    let configurations = "SELECT n.nspname, c.cfgname, p.prsname, pg_ts_config_is_visible(c.oid) \
+                          FROM pg_ts_config c JOIN pg_namespace n ON n.oid = c.cfgnamespace \
+                          JOIN pg_ts_parser p ON p.oid = c.cfgparser ORDER BY 1, 2";
+    let told = rows(&client, configurations);
+    assert_eq!(told.len(), 30);
+    assert_eq!(told[0], "pg_catalog | arabic | default | true");
+    // Which of them read a word of Latin letters, and one of any.
+    let words = "SELECT c.oid, c.cfgname, string_agg(d.dictname, ',' ORDER BY m.maptokentype), \
+                 min(d.dictinitoption) \
+                 FROM pg_ts_config c JOIN pg_ts_config_map m ON m.mapcfg = c.oid \
+                 JOIN pg_ts_dict d ON d.oid = m.mapdict JOIN pg_ts_template t ON t.oid = d.dicttemplate \
+                 WHERE c.cfgname IN ('simple', 'russian', 'yiddish') AND m.maptokentype IN (1, 2, 3) \
+                 GROUP BY 1, 2 ORDER BY 1";
+    assert_eq!(
+        rows(&client, words),
+        [
+            "3748 | simple | simple,simple,simple | -",
+            "13131 | russian | english_stem,russian_stem,simple | \
+             language = 'english', stopwords = 'english'",
+            "13143 | yiddish | yiddish_stem,yiddish_stem,simple | language = 'yiddish'",
+        ]
+    );
+}
+
 /// The rows that answer `text`, the cells of each apart by bars.
 fn rows(client: &Client, text: &str) -> Vec<String> {
     let rows = client.ask(text);
