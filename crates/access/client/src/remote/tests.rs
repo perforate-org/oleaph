@@ -1312,7 +1312,7 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
     let handler = with_app(Fake::whole(Route::Here), b"handler");
     let met = Faced::new(Face::Handler, Bodies::DEFAULT);
     let digest = oleaph_storage::Digest::component(b"handler");
-    assert_eq!(faced(&handler), Reply::Face(digest, met));
+    assert_eq!(faced(&handler), Reply::Face(digest, met.clone()));
     let _chosen = handler.apply(Command::Install(Install::Reads {
         app: crate::fixture::shop(),
         reads: Reads::OneNode,

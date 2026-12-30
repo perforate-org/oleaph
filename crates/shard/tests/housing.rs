@@ -5,7 +5,7 @@
 use oleaph_codec::DecodeError;
 use oleaph_graph::{Change, Vgp};
 use oleaph_shard::FieldedShard;
-use oleaph_storage::{Command, Fielded, Housing as _, Stock, Version, WriteBatch};
+use oleaph_storage::{Command, Fielded, Gathers as _, Housing as _, Stock, Version, WriteBatch};
 use {lara_graph as _, proptest as _, thiserror as _};
 
 /// A shard of a hundred keys and a graph of one vertex.
@@ -69,4 +69,16 @@ fn a_shard_is_put_together_from_its_files_its_head_and_its_pages() {
     assert_eq!(of(&garbage), Err(DecodeError::Invalid));
     let headless = FieldedShard::over(keys(), &[], []);
     assert!(headless.is_err(), "no head");
+}
+
+#[test]
+fn the_keys_of_a_shard_wait_until_they_are_gathered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = shard();
+    assert!(state.gathering().is_none(), "in memory alone");
+    state.house(dir.path()).unwrap();
+    assert_eq!(state.waiting(), 100);
+    let gathered = state.gathering().unwrap().write().unwrap();
+    state.install(&gathered).unwrap();
+    assert_eq!(state.waiting(), 0);
 }

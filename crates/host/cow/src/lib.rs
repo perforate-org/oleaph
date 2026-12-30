@@ -50,7 +50,8 @@ const _: () = assert!(
 /// each branch keeps the sum of what its keys weigh, so the weight of the
 /// keys before any key is summed down one path.
 pub trait Weigh {
-    /// Its weight under `key`.
+    /// Its weight under `key`: one key, or as many as it stands for, and
+    /// then [`CowMap::len`] is only right until the map is split.
     fn weight(&self, key: &[u8]) -> Weight;
 }
 
@@ -298,6 +299,24 @@ impl<V: Pack> CowMap<V> {
         if split.is_some() {
             let left = mem::replace(&mut self.root, empty());
             self.root = Node::over(left, split);
+        }
+    }
+
+    /// The value of `key`, if it holds it apart, to change to one that is
+    /// kept apart too and weighs the same.
+    pub(crate) fn apart_mut(&mut self, key: &[u8]) -> Option<&mut V> {
+        let mut node = Arc::make_mut(&mut self.root);
+        loop {
+            match node {
+                Node::Leaf(leaf) => {
+                    let at = leaf.find(key).ok()?;
+                    return leaf.values.apart_mut(at);
+                }
+                Node::Branch(branch) => {
+                    let at = branch.child_for(key);
+                    node = Arc::make_mut(branch.children.get_mut(at)?);
+                }
+            }
         }
     }
 

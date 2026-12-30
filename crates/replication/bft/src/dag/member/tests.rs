@@ -4,6 +4,7 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use oleaph_allowance::Allowance;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardState;
 use oleaph_storage::{Command as Write, Span, WriteBatch};
@@ -895,6 +896,49 @@ fn members_that_keep_their_keys_in_files_go_on_as_the_others() {
         assert_eq!(read(&table, seat, "12"), Some(vec![12; 100]));
     }
     assert!(in_files(&table, 3));
+}
+
+/// As [`keeping`], on a node that allows its keys `limit` bytes of memory.
+fn within(limit: u64) -> Ledger {
+    keeping().within(Allowance::new(limit).share())
+}
+
+//= docs/bft.md#memory
+//# where a node keeps its keys changes no hash and no proof.
+#[test]
+fn members_whose_nodes_allow_them_less_memory_go_on_as_the_others() {
+    let mut table = Table::of(keeping);
+    let in_files = |all: &Table, seat: usize| {
+        let ledger = all.members[seat].holding().ledger();
+        ledger.kv().fields().is_some()
+    };
+    let write = |all: &mut Table, nonces: std::ops::RangeInclusive<u8>| {
+        for nonce in nonces {
+            all.submit(0, put(nonce, &(nonce % 8).to_string(), &[nonce; 100]));
+            all.carry();
+            for member in &mut all.members {
+                member.holding.runner().depot().wait();
+            }
+        }
+    };
+    table.restart(0, |_| within(0));
+    table.restart(1, |_| within(1_000));
+    table.carry();
+    write(&mut table, 1..=3);
+    let filed = |all: &Table| [0, 1, 2, 3].map(|seat| in_files(all, seat));
+    assert_eq!(filed(&table), [true, false, false, false]);
+    write(&mut table, 4..=20);
+    assert_eq!(filed(&table), [true, true, false, false]);
+    table.restart(0, |_| keeping());
+    table.restart(2, |_| within(1));
+    table.carry();
+    write(&mut table, 21..=30);
+    assert_eq!(filed(&table), [true, true, true, false]);
+    for seat in 0..4 {
+        assert_eq!(table.ledger(seat), table.ledger(3), "seat {seat}");
+        assert_eq!(read(&table, seat, "7"), Some(vec![23; 100]), "seat {seat}");
+        assert_eq!(read(&table, seat, "6"), Some(vec![30; 100]), "seat {seat}");
+    }
 }
 
 #[test]

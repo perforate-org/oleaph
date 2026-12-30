@@ -6,7 +6,7 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Deadline, Interpreted, Outcome, Reads, Stamp, Version};
 
 use super::super::Direct;
-use super::{Scripted, shard};
+use super::{Scripted, misrouted, shard};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
 
@@ -138,4 +138,33 @@ fn an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone() {
     let aborted = Some(Reply::Applied(Outcome::Aborted(Abort::Uninstalled)));
     let refused = Err(Error::Refused(Abort::Uninstalled));
     assert_eq!(asked(one, aborted), (refused, 0), "its word");
+}
+
+#[test]
+fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
+    use oleaph_storage::Face;
+    let app = crate::fixture::shop();
+    // The space moved to another shard since.
+    let faced = |reply: Reply| {
+        let shards = Scripted::new([misrouted(), reply]);
+        let face = Direct::new(&shards)
+            .face(SpaceId::DEFAULT, &app.clone().into())
+            .now_or_never()
+            .expect("ready");
+        assert_eq!(
+            *shards.calls.lock(),
+            vec![Call::Face(app.clone().into()); 2]
+        );
+        face
+    };
+    let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);
+    let digest = oleaph_storage::Digest::component(b"handler");
+    assert_eq!(
+        faced(Reply::Face(digest, handler.clone())),
+        Ok((digest, handler))
+    );
+    assert_eq!(
+        faced(Reply::Refused(Abort::Uninstalled)),
+        Err(Error::Refused(Abort::Uninstalled))
+    );
 }

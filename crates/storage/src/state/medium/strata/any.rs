@@ -9,7 +9,7 @@ use oleaph_cow::Packed;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
-use super::{Layering, Restrata, Strata, StrataRange, Stratified};
+use super::{Adopted, Layering, Refresh, Refreshed, Restrata, Strata, StrataRange, Stratified};
 use crate::state::medium::{
     Checkpoints, Depth, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record, Sure as _, Swept,
 };
@@ -51,13 +51,23 @@ impl From<Paged> for AnyMedium {
 }
 
 impl AnyMedium {
-    /// A copy that shares its keys, for what keeps them in memory alone:
-    /// it costs a reference count, and each copies only what the other
-    /// changes after. `None` for keys in pages.
+    /// A copy that shares its keys: it costs the same however many there
+    /// are, and each copies only what the other changes after. A copy of
+    /// keys in pages goes on in memory alone, and takes no checkpoint.
     #[must_use]
-    pub fn share(&self) -> Option<Self> {
+    pub fn share(&self) -> Self {
         match self {
-            Self::Memory(memory) => Some(Self::Memory(memory.clone())),
+            Self::Memory(memory) => Self::Memory(memory.clone()),
+            Self::Strata(strata) => Self::Strata(Box::new(strata.share())),
+        }
+    }
+
+    /// The same, for keys in memory alone; `None` for keys in pages, whose
+    /// snapshot is a checkpoint of those.
+    #[must_use]
+    pub fn share_in_memory(&self) -> Option<Self> {
+        match self {
+            Self::Memory(_) => Some(self.share()),
             Self::Strata(_) => None,
         }
     }
@@ -263,10 +273,24 @@ impl Medium for AnyMedium {
         }
     }
 
-    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
         match self {
-            Self::Memory(memory) => Ok(memory.checkpoints().sure()),
+            Self::Memory(memory) => memory.checkpoints(),
             Self::Strata(paged) => paged.checkpoints(),
+        }
+    }
+
+    fn refresh(&mut self) -> Option<Refresh> {
+        match self {
+            Self::Memory(memory) => memory.refresh(),
+            Self::Strata(strata) => strata.refresh(),
+        }
+    }
+
+    fn adopt(&mut self, refreshed: Refreshed) -> Result<Adopted, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.adopt(refreshed).sure()),
+            Self::Strata(strata) => strata.adopt(refreshed),
         }
     }
 
@@ -293,28 +317,33 @@ impl Medium for AnyMedium {
 }
 
 impl Stratified for AnyMedium {
-    /// In memory, nothing moves until some keys go into pages; then the
-    /// keys move over the pages `layering` was given, all of them at
-    /// first, or nothing does when it was given none:
-    /// [`Restrata::Unpaged`].
+    /// In memory, nothing moves until the keys are to have pages: until
+    /// some go there, or they are too many for their room or to be
+    /// written whole with each snapshot. Then they lie over the pages
+    /// `layering` was given, all of them in memory at first, or stay as
+    /// they are when it was given none: [`Restrata::Unpaged`].
     fn restrata(
         &mut self,
-        mut layering: Layering<'_>,
+        layering: Layering<'_>,
         newest: Version,
     ) -> Result<Restrata, PagedError> {
         match self {
             Self::Strata(strata) => strata.restrata(layering, newest),
-            Self::Memory(memory) => {
-                if layering.paged().is_empty() {
-                    return Ok(Restrata::Settled);
+            Self::Memory(memory) => match layering.pages_for(memory.bytes()) {
+                Ok(pages) => {
+                    let strata = Strata::over(pages, std::mem::take(memory));
+                    *self = Self::Strata(Box::new(strata));
+                    Ok(Restrata::Going)
                 }
-                let Some(pages) = layering.take_pages() else {
-                    return Ok(Restrata::Unpaged);
-                };
-                let memory = std::mem::take(memory);
-                *self = Self::Strata(Box::new(Strata::over(pages, memory)));
-                Ok(Restrata::Going)
-            }
+                Err(stays) => Ok(stays),
+            },
+        }
+    }
+
+    fn in_memory(&self) -> u64 {
+        match self {
+            Self::Memory(memory) => memory.bytes(),
+            Self::Strata(strata) => strata.in_memory(),
         }
     }
 }

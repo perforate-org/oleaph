@@ -25,6 +25,7 @@ oleaph-gql.workspace = true
 oleaph-grants.workspace = true
 oleaph-graph.workspace = true
 oleaph-objects.workspace = true
+oleaph-rates.workspace = true
 oleaph-storage.workspace = true
 rand.workspace = true
 rayon.workspace = true

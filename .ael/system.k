@@ -56,9 +56,19 @@ ael.Component("hands") {
     statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long."
 }
 
+ael.Component("rates") {
+    title = "How often each may ask an app"
+    statement = "What the author of an app says of how often each address or caller may ask it for something, and whether a request is for that."
+}
+
 ael.Component("shares") {
     title = "Shares of what is held"
     statement = "How much a process holds of what those it serves send, of which whoever holds much leaves as much again to others."
+}
+
+ael.Component("allowance") {
+    title = "Memory that shards share"
+    statement = "How much of a node's memory the keys of all its shards take together, and which shard lets some go to disk first."
 }
 
 ael.Component("cow") {
@@ -480,7 +490,9 @@ impl.Bind(ref.component("acme")) { owns = [impl.glob("crates/host/acme/**")] }
 impl.Bind(ref.component("tls")) { owns = [impl.glob("crates/host/tls/**")] }
 impl.Bind(ref.component("edge")) { owns = [impl.glob("crates/host/edge/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
+impl.Bind(ref.component("rates")) { owns = [impl.glob("crates/procedures/rates/**")] }
 impl.Bind(ref.component("shares")) { owns = [impl.glob("crates/host/shares/**")] }
+impl.Bind(ref.component("allowance")) { owns = [impl.glob("crates/host/allowance/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("aside")) { owns = [impl.glob("crates/host/aside/**")] }
 impl.Bind(ref.component("coding")) { owns = [impl.glob("crates/host/coding/**")] }
