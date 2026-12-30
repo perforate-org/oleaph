@@ -69,11 +69,7 @@ impl Answering {
         // Dropped when no one waits for the answer any more.
         let waits = Arc::new(());
         let waiting = Arc::downgrade(&waits);
-        let goes_on = move || match waiting.strong_count() {
-            0 => Err(io::Error::from(ErrorKind::Interrupted)),
-            _ => Ok(()),
-        };
-        let finding = move || find(&logs, (place, of), &query, goes_on);
+        let finding = move || find(&logs, (place, of), &query, || awaited(&waiting));
         let found = tokio::task::spawn_blocking(finding).await;
         drop(waits);
         match found {
@@ -170,6 +166,12 @@ impl Answering {
     }
 }
 
+/// Fails once no one is `waiting` any more.
+fn awaited(waiting: &Weak<()>) -> io::Result<()> {
+    let _waits = waiting.upgrade().ok_or(ErrorKind::Interrupted)?;
+    Ok(())
+}
+
 /// What `logs` has of what `query` asks for of the logs `of` apps of `place`.
 /// It goes on for as long as `asked` does not fail.
 fn find(
@@ -239,5 +241,23 @@ impl Logging for Answering {
                 .encode()
                 .unwrap_or_default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind;
+    use std::sync::Arc;
+
+    use super::awaited;
+
+    #[test]
+    fn a_search_ends_when_no_one_waits_for_it() {
+        let waits = Arc::new(());
+        let waiting = Arc::downgrade(&waits);
+        assert!(awaited(&waiting).is_ok());
+        drop(waits);
+        let ended = awaited(&waiting).unwrap_err();
+        assert_eq!(ended.kind(), ErrorKind::Interrupted);
     }
 }

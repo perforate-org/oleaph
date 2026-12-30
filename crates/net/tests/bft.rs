@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::num::NonZeroU32;
+use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -25,8 +26,8 @@ use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_net::{
-    BftReplica, Birth, Endpoint, Quic, Replicas, Server, Steer, Steered, Store, Taken, Tidings,
-    Wall, Wiring,
+    Asker, BftReplica, Birth, Endpoint, Logging, Quic, Replicas, Server, Steer, Steered, Store,
+    Taken, Tidings, Wall, Wiring,
 };
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::{
@@ -534,6 +535,60 @@ async fn hosted() {
     let long = Request::Shard(SHARD, Call::Submit(vec![0; 9 << 20]));
     let cut_off = ann.reach(NodeId::new(2), &peer, &long).await;
     assert!(cut_off.is_err(), "{cut_off:?}");
+}
+
+/// Tells back whom who asks speaks for, and what they asked.
+#[derive(Debug)]
+struct Echo;
+
+impl Logging for Echo {
+    fn answer(
+        self: Arc<Self>,
+        asker: Asker,
+        question: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
+        let who = match asker {
+            Asker::Client(_, chain) => chain.map(|chain| chain.sender().to_string()),
+            Asker::Node | _ => None,
+        };
+        let who = who.unwrap_or_else(|| "no one".to_owned());
+        Box::pin(std::future::ready([who.as_bytes(), &question].concat()))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_asks_for_logs_as_whom_it_speaks_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let nodes = committee(&dir);
+    let (id, node) = (NodeId::new(2), &nodes[&2]);
+    let peer = node.replica.members().peer(id).cloned().unwrap();
+    let guest = Endpoint::bind(
+        LOOPBACK.parse().unwrap(),
+        &secret(CLIENT + 1),
+        BTreeMap::new(),
+    );
+    let nobody = guest.unwrap().transport();
+    let key = secret(CLIENT + 1).signing_key(KeyPurpose::Caller);
+    let ann = nobody.clone().introduced(&Signer::key(key.clone()));
+    let unheard = ann.logs(id, &peer, b" asks").await;
+    assert_eq!(unheard.unwrap(), b"", "it keeps none");
+
+    node.server.log_with(Arc::new(Echo));
+    let sender = Principal::of(&key.verifying_key()).to_string();
+    let told = |answer: Vec<u8>| String::from_utf8(answer).unwrap();
+    let hers = ann.logs(id, &peer, b" asks").await.unwrap();
+    assert_eq!(told(hers), format!("{sender} asks"));
+    let anyone = nobody.logs(id, &peer, b" asks").await.unwrap();
+    assert_eq!(told(anyone), "no one asks");
+    // Four bytes tell how long the word on whom it speaks for is: nothing.
+    let most = nobody.logs(id, &peer, &vec![b'a'; (64 << 10) - 4]).await;
+    assert_eq!(most.unwrap().len(), (64 << 10) + 2);
+    let more = nobody.logs(id, &peer, &vec![b'a'; (64 << 10) - 3]).await;
+    assert_eq!(more.unwrap(), b"", "too long to be answered");
+
+    let itself = secret(CLIENT + 1).public_key(KeyPurpose::Transport);
+    assert!(ann.holds(&itself));
+    assert!(!ann.holds(&secret(1).public_key(KeyPurpose::Transport)));
 }
 
 /// A client inside a node asks it to run an app beside whatever else the

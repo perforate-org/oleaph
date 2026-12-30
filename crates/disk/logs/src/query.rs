@@ -375,7 +375,7 @@ impl Finding<'_> {
     /// which there is no room.
     fn add(&mut self, place: Place, entry: Entry) {
         // What came before one that had no room has none either.
-        if self.over.is_some_and(|over| place < over) {
+        if self.over.cmp(&Some(place)).is_gt() {
             return;
         }
         self.size = self.size.saturating_add(entry.size());
@@ -431,7 +431,6 @@ pub(crate) fn find(
             file => BufReader::new(file?),
         };
         for block in blocks(&mut file)?.into_iter().rev() {
-            asked()?;
             let summary = block.summary();
             if finding.is_done(|oldest| oldest > summary.last()) {
                 continue;
@@ -440,6 +439,7 @@ pub(crate) fn find(
                 finding.dropped = finding.dropped.saturating_add(summary.dropped());
             }
             if query.may_be_in(summary) {
+                asked()?;
                 finding.take(name, &block, &mut file)?;
             }
         }
@@ -655,7 +655,15 @@ mod tests {
             let _found = find(dir.path(), &owner(), query, asked).unwrap();
             read.get()
         };
+        let one = said(1, &[]).size();
         assert_eq!(read(&Query::last(3)), 3);
+        assert_eq!(read(&Query::last(1)), 1);
+        assert_eq!(
+            read(&Query::last(3).within(one)),
+            2,
+            "the first tells of it"
+        );
+        assert_eq!(read(&Query::last(3).within(2 * one)), 3);
         let gone = || Err(ErrorKind::Interrupted.into());
         let ended = find(dir.path(), &owner(), &Query::last(3), gone);
         assert_eq!(ended.unwrap_err().kind(), ErrorKind::Interrupted);
