@@ -26,13 +26,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use oleaph_storage::{Command, FieldedState, Install, Noted, Notes, WriteBatch};
+use oleaph_storage::{Command, FieldedState, Install, Noted, Notes, Timer, WriteBatch};
 
 use super::strain::Tally;
 use super::tenant::{SPARE_USED, Tenant};
 use super::usage::{Growth, Usage};
-use super::{Account, Disallowed, Prices, Residence, Tenancy};
-use crate::rejection::{Faulty as _, Undone};
+use super::{Account, Disallowed, Prices, Residence, Tenancy, timetable};
+use crate::rejection::{Fault, Faulty as _, Undone};
 
 /// The bytes of a command that count as one more unit.
 const UNIT_BYTES: usize = 1024;
@@ -114,7 +114,11 @@ impl Quota {
 
 /// By how much what each space holds grew in a height.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Grown(BTreeMap<Tenant, Written>);
+pub(crate) struct Grown {
+    each: BTreeMap<Tenant, Written>,
+    /// Those whose timers or record the height wrote.
+    stirred: BTreeSet<Tenant>,
+}
 
 /// What a height wrote of a space: by how much what it holds grew, and
 /// the keys, as often as it wrote them.
@@ -126,7 +130,7 @@ struct Written {
 
 impl Grown {
     fn add(&mut self, tenant: Tenant, more: Growth, keys: impl IntoIterator<Item = Vec<u8>>) {
-        let written = self.0.entry(tenant).or_default();
+        let written = self.each.entry(tenant).or_default();
         written.growth = written.growth.and(more);
         written.keys.extend(keys);
     }
@@ -136,14 +140,30 @@ impl Grown {
         self.add(tenant, growth, []);
     }
 
+    /// `batch`, which also has the shard whose state is `kv`, as the height
+    /// left it, go by the timers those have now whose timers or record it wrote.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read.
+    pub(crate) fn listing(
+        &self,
+        kv: &FieldedState,
+        batch: WriteBatch,
+    ) -> Result<WriteBatch, Fault> {
+        timetable::list(kv, &self.stirred, batch)
+    }
+
     /// By how much what all of them hold did.
     fn total(&self) -> Growth {
         let none = Growth::default();
-        self.0.values().fold(none, |all, one| all.and(one.growth))
+        self.each
+            .values()
+            .fold(none, |all, one| all.and(one.growth))
     }
 
     fn of(&self, tenant: Tenant) -> Growth {
-        self.0
+        self.each
             .get(&tenant)
             .map(|written| written.growth)
             .unwrap_or_default()
@@ -151,7 +171,7 @@ impl Grown {
 
     /// The keys of `tenant` it wrote, each once.
     fn keys(&self, tenant: Tenant) -> BTreeSet<Vec<u8>> {
-        let written = self.0.get(&tenant);
+        let written = self.each.get(&tenant);
         written
             .map(|written| written.keys.iter().cloned().collect())
             .unwrap_or_default()
@@ -178,17 +198,22 @@ impl Remade {
 
 impl Notes for Grown {
     fn note(&mut self, noted: Noted<'_>) {
-        if let Noted::Took(key, gone, put) = noted
-            && let Some((tenant, _own)) = Tenant::split(key)
-        {
+        let Noted::Took(key, gone, put) = noted else {
+            return;
+        };
+        if let Some((tenant, own)) = Tenant::split(key) {
             self.add(tenant, Growth::new(put, gone), [key.to_vec()]);
+            self.stirred.extend(Timer::is_under(own).then_some(tenant));
+        } else {
+            self.stirred.extend(Tenant::recorded(key));
         }
     }
 
     fn join(&mut self, later: Self) {
-        for (tenant, Written { growth, keys }) in later.0 {
+        for (tenant, Written { growth, keys }) in later.each {
             self.add(tenant, growth, keys);
         }
+        self.stirred.extend(later.stirred);
     }
 }
 
