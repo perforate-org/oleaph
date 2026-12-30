@@ -11,6 +11,8 @@ import { after, before, test } from "node:test";
 import { type Browser, chromium } from "playwright-core";
 
 const OLEAPH = join(import.meta.dirname, "../../../../../target/debug/oleaph");
+/** Two apps that the node's own tests run, which are as good as two versions of one. */
+const WASM = join(import.meta.dirname, "../../../../procedures/wasm/tests");
 const CONSOLE = "the console at ";
 
 let dir: string;
@@ -121,6 +123,38 @@ test("an operator sees what puts an app, and is told why a repository was not li
   await page.getByRole("button", { name: "Link", exact: true }).click();
   await shown("Not linked");
   await page.getByText("not https://<host>", { exact: false }).waitFor();
+});
+
+test("an operator moves a version on its way to everybody, and stops it", async () => {
+  const page = await browser.newPage();
+  const shown = (text: string) => page.getByText(text, { exact: true }).first().waitFor();
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const [link = ""] = execFileSync(OLEAPH, ["console", join(dir, "n1")], { encoding: "utf8" }).split("\n");
+  node.stdin?.write(`install default site ${join(WASM, "web-guest.wasm")}\n`);
+  await page.goto(link);
+  await page.getByRole("link", { name: "Apps" }).click();
+  await page.getByRole("link", { name: "site" }).click();
+  // No version is tried of an app that is not set up yet.
+  const candidate = page.getByText("Candidate", { exact: true }).first();
+  for (let left = 30; left > 0 && !(await candidate.isVisible()); left -= 1) {
+    node.stdin?.write(`try default site ${join(WASM, "guest.wasm")}\n`);
+    await candidate.waitFor({ timeout: 1_000 }).catch(() => undefined);
+  }
+  await shown("Candidate");
+  const versions = await page.getByText(/^[0-9a-f]{12}$/).allTextContents();
+  const tried = versions.find((version) => version !== versions[0]);
+  node.stdin?.write(`rollout default site begin ${tried} 5% 1h, 50% 2h\n`);
+  await shown("Rolling out");
+  await press("Go to 50%");
+  await shown("Rolled out to 50%");
+  await press("Hold");
+  await shown("Held");
+  await press("Resume");
+  await page.getByRole("button", { name: "Go to Everyone", exact: true }).waitFor();
+  await press("Abort");
+  await page.getByRole("button", { name: /^Abort [0-9a-f]+$/ }).click();
+  await shown("Stopped");
+  await page.getByText("Rollout", { exact: true }).waitFor({ state: "detached" });
 });
 
 test("an operator makes a GitHub App, and is told why the node did not take it", async () => {
