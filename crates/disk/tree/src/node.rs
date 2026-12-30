@@ -9,15 +9,11 @@
 //! cell's key and at or above the key before it; its last child holds the
 //! keys at or above its last key. Keys and values are [`Payload`]s.
 
-use std::borrow::Cow;
-use std::cmp::Ordering;
-use std::ops::Bound;
-
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_pages::{PAGE, PageId};
 
 use crate::TreeError;
-use crate::payload::{Chain, Cut, Held, MOST_ENTRY, Payload, next_overflow};
+use crate::payload::{Cut, MOST_ENTRY, Payload, next_overflow};
 use crate::space::{Bytes, Kind, Source, Space};
 use crate::tally::{Count, Life, Tally};
 
@@ -117,6 +113,11 @@ impl Child {
     pub(crate) const fn tally(self) -> Tally {
         self.tally
     }
+
+    /// Reads one as a branch's cell starts with it.
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self::new(child(reader.read()?)?, Tally::read(reader)?))
+    }
 }
 
 /// A branch: its cells and its last child.
@@ -141,31 +142,6 @@ impl Branch {
             .iter()
             .map(|cell| cell.tally)
             .fold(self.last.tally, Tally::plus)
-    }
-
-    /// The first child at which the entries up to it and below it weigh
-    /// at least `target`, `before` being the weight of those before the
-    /// branch, as `weight` weighs a tally; with the weight of those before
-    /// the child.
-    fn reaching(
-        &self,
-        mut before: u64,
-        weight: impl Fn(Tally) -> u64,
-        target: u64,
-    ) -> Option<(PageId, u64)> {
-        let children = self
-            .cells
-            .iter()
-            .map(|cell| Child::new(cell.child, cell.tally))
-            .chain([self.last]);
-        for child in children {
-            let after = before.saturating_add(weight(child.tally));
-            if after >= target {
-                return Some((child.id, before));
-            }
-            before = after;
-        }
-        None
     }
 
     /// Counts `change` below the child at `index`, and hands back where
@@ -206,23 +182,12 @@ impl Branch {
         })
     }
 
-    /// How many children it has: one for each cell, and the last.
-    pub(crate) const fn children(&self) -> usize {
-        self.cells.len().saturating_add(1)
-    }
-
     /// The child at `index`: a cell's, or the last one past them.
     pub(crate) fn child(&self, index: usize) -> Option<Child> {
         self.cells.get(index).map_or_else(
             || (index == self.cells.len()).then_some(self.last),
             |cell| Some(Child::new(cell.child, cell.tally)),
         )
-    }
-
-    /// The tally of the children before the one at `index`.
-    fn before(&self, index: usize) -> Tally {
-        let before = self.cells.iter().take(index);
-        before.map(|cell| cell.tally).fold(Tally::ZERO, Tally::plus)
     }
 
     /// Splits the child at `index` into `left`, which keeps its page,
@@ -463,9 +428,7 @@ impl Node {
     /// Reads a node back from its page.
     pub(crate) fn decode(page: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(page);
-        let kind = Kind::read(&mut reader)?;
-        let count: u16 = reader.read()?;
-        let link: u64 = reader.read()?;
+        let (kind, count, link) = header(&mut reader)?;
         let node = match kind {
             Kind::Leaf => {
                 if link != 0 {
@@ -487,13 +450,9 @@ impl Node {
                 };
                 let mut cells = Vec::new();
                 for _ in 0..count {
-                    let child = child(reader.read()?)?;
-                    let tally = Tally::read(&mut reader)?;
-                    cells.push(Cell::new(
-                        child,
-                        tally,
-                        Payload::decode(&mut reader, Cut::Key)?,
-                    ));
+                    let Child { id, tally } = Child::read(&mut reader)?;
+                    let key = Payload::decode(&mut reader, Cut::Key)?;
+                    cells.push(Cell::new(id, tally, key));
                 }
                 Self::Branch(Branch { cells, last })
             }
@@ -543,201 +502,10 @@ pub(crate) fn load_branch(space: &(impl Source + ?Sized), id: PageId) -> Result<
     }
 }
 
-/// The leaf where `key` belongs and its entries, with the branches on
-/// the way down to it, the root first.
-pub(crate) fn descend(
-    space: &(impl Source + ?Sized),
-    key: &[u8],
-    path: &mut Vec<Step>,
-) -> Result<(PageId, Vec<Entry>), TreeError> {
-    let leaf = down(space, space.top(), key, |step| path.push(step))?;
-    match Node::load(space, leaf)? {
-        Node::Leaf(entries) => Ok((leaf, entries)),
-        Node::Branch(_) => Err(TreeError::damaged(leaf)(DecodeError::Invalid)),
-    }
-}
-
-/// The key of the first entry at which the entries up to it, itself
-/// included, weigh at least `target`, as `weight` weighs a tally; `None`
-/// when all of them together weigh less. `weight` must weigh two tallies
-/// together as their sum: it goes down one way, by the tallies of the
-/// branches.
-pub(crate) fn reaching(
-    space: &(impl Source + ?Sized),
-    weight: impl Fn(Tally) -> u64,
-    target: u64,
-) -> Result<Option<Vec<u8>>, TreeError> {
-    let mut id = space.top();
-    let mut before = 0_u64;
-    for _ in 0..=DEPTH {
-        let entries = match Node::load(space, id)? {
-            Node::Branch(branch) => {
-                let Some((child, weighed)) = branch.reaching(before, &weight, target) else {
-                    return Ok(None);
-                };
-                (id, before) = (child, weighed);
-                continue;
-            }
-            Node::Leaf(entries) => entries,
-        };
-        let found = entries.iter().find(|entry| {
-            before = before.saturating_add(weight(entry.tally()));
-            before >= target
-        });
-        return found
-            .map(|entry| entry.key.load(space).map(Cow::into_owned))
-            .transpose();
-    }
-    Err(TreeError::damaged(id)(DecodeError::Invalid))
-}
-
-/// The tally of the entries between `from` and `to`, `whole` being that of
-/// all: nothing's when they are reversed. It goes down two ways at most, by the tallies of the
-/// branches.
-pub(crate) fn tally_between(
-    space: &(impl Source + ?Sized),
-    whole: Tally,
-    (from, to): (Bound<&[u8]>, Bound<&[u8]>),
-) -> Result<Tally, TreeError> {
-    // Those before an end leave the key it excludes out; those before a
-    // start leave the key it includes out.
-    let upto = match to {
-        Bound::Unbounded => whole,
-        Bound::Included(key) => tally_before(space, key, Tie::Counted)?,
-        Bound::Excluded(key) => tally_before(space, key, Tie::Left)?,
-    };
-    let before = match from {
-        Bound::Unbounded => Tally::ZERO,
-        Bound::Included(key) => tally_before(space, key, Tie::Left)?,
-        Bound::Excluded(key) => tally_before(space, key, Tie::Counted)?,
-    };
-    Ok(upto.minus(before))
-}
-
-/// Whether the entry of a key itself is counted with those before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tie {
-    Counted,
-    Left,
-}
-
-/// The tally of the entries before `key`, and with [`Tie::Counted`] its
-/// own.
-fn tally_before(space: &(impl Source + ?Sized), key: &[u8], tie: Tie) -> Result<Tally, TreeError> {
-    let mut id = space.top();
-    let mut before = Tally::ZERO;
-    for _ in 0..=DEPTH {
-        match Node::load(space, id)? {
-            Node::Branch(branch) => {
-                let slot = branch.slot(space, key)?;
-                before = before.plus(branch.before(slot));
-                id = branch
-                    .child(slot)
-                    .map(Child::id)
-                    .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
-            }
-            Node::Leaf(entries) => {
-                let upto = match (find(space, &entries, key)?, tie) {
-                    (Ok(index), Tie::Counted) => index.saturating_add(1),
-                    (Ok(index), Tie::Left) | (Err(index), _) => index,
-                };
-                let counted = entries.iter().take(upto).map(Entry::tally);
-                return Ok(counted.fold(before, Tally::plus));
-            }
-        }
-    }
-    Err(TreeError::damaged(id)(DecodeError::Invalid))
-}
-
-/// The value of `key`, read in place: no node on the way is copied.
-pub(crate) fn lookup(
-    space: &(impl Source + ?Sized),
-    key: &[u8],
-) -> Result<Option<Chain>, TreeError> {
-    lookup_at(space, space.top(), key)
-}
-
-/// The value of `key` below the node on page `start`, read in place.
-pub(crate) fn lookup_at(
-    space: &(impl Source + ?Sized),
-    start: PageId,
-    key: &[u8],
-) -> Result<Option<Chain>, TreeError> {
-    let leaf = down(space, start, key, |_| {})?;
-    let page = space.page(leaf)?;
-    let (_, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(leaf))?;
-    for _ in 0..count {
-        let _life = Life::read(&mut reader).map_err(TreeError::damaged(leaf))?;
-        let held = Held::decode(&mut reader, Cut::Key).map_err(TreeError::damaged(leaf))?;
-        let value = Held::decode(&mut reader, Cut::Value).map_err(TreeError::damaged(leaf))?;
-        match held.cmp(space, key)? {
-            Ordering::Less => {}
-            Ordering::Equal => return Ok(Some(value.open())),
-            Ordering::Greater => return Ok(None),
-        }
-    }
-    Ok(None)
-}
-
-/// The leaf where `key` belongs below the node on page `start`, reading
-/// each branch on the way in place and telling `took` which child it
-/// took.
-fn down(
-    space: &(impl Source + ?Sized),
-    start: PageId,
-    key: &[u8],
-    mut took: impl FnMut(Step),
-) -> Result<PageId, TreeError> {
-    let mut id = start;
-    for _ in 0..=DEPTH {
-        let page = space.page(id)?;
-        let (kind, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(id))?;
-        if kind == Kind::Leaf {
-            return Ok(id);
-        }
-        let _last = Tally::read(&mut reader).map_err(TreeError::damaged(id))?;
-        let mut next = None;
-        for slot in 0..usize::from(count) {
-            let at: u64 = reader.read().map_err(TreeError::damaged(id))?;
-            let _tally = Tally::read(&mut reader).map_err(TreeError::damaged(id))?;
-            let held = Held::decode(&mut reader, Cut::Key).map_err(TreeError::damaged(id))?;
-            if held.cmp(space, key)?.is_gt() {
-                next = Some((slot, at));
-                break;
-            }
-        }
-        let (slot, at) = match next {
-            Some(found) => found,
-            None => (
-                usize::from(count),
-                link(&page[..]).map_err(TreeError::damaged(id))?,
-            ),
-        };
-        took((id, slot));
-        id = child(at).map_err(TreeError::damaged(id))?;
-    }
-    Err(TreeError::damaged(id)(DecodeError::Invalid))
-}
-
-/// A node page's kind and cell count, and a reader at its first cell.
-fn header(page: &[u8]) -> Result<(Kind, u16, Reader<'_>), DecodeError> {
-    let mut reader = Reader::new(page);
-    let kind = Kind::read(&mut reader)?;
-    match kind {
-        Kind::Leaf | Kind::Branch => {}
-        Kind::Overflow | Kind::Free | Kind::Dropped => return Err(DecodeError::Tag(kind.tag())),
-    }
-    let count: u16 = reader.read()?;
-    let _link: u64 = reader.read()?;
-    Ok((kind, count, reader))
-}
-
-/// A node page's link: a branch's last child.
-fn link(page: &[u8]) -> Result<u64, DecodeError> {
-    let mut reader = Reader::new(page);
-    let _kind: u8 = reader.read()?;
-    let _count: u16 = reader.read()?;
-    reader.read()
+/// A node page's kind, how many cells it has and its link, read off its
+/// start.
+pub(crate) fn header(reader: &mut Reader<'_>) -> Result<(Kind, u16, u64), DecodeError> {
+    Ok((Kind::read(reader)?, reader.read()?, reader.read()?))
 }
 
 /// How deep the tree may go: far deeper than any tree of 2^64 pages, so
@@ -775,23 +543,24 @@ pub(crate) fn find(
 
 /// The first index in `0..len` at which `past` holds, or `len`; `past`
 /// holds from some index on.
-fn first(
+pub(crate) fn first(
     len: usize,
     mut past: impl FnMut(usize) -> Result<bool, TreeError>,
 ) -> Result<usize, TreeError> {
-    let indices: Vec<usize> = (0..len).collect();
-    let mut failed = None;
-    let index = indices.partition_point(|&index| match past(index) {
-        Ok(past) => !past,
-        Err(error) => {
-            // The first failure is the one to tell.
-            if failed.is_none() {
-                failed = Some(error);
-            }
-            false
+    let (mut low, mut high) = (0, len);
+    // Each look halves what is left between the two.
+    for _ in 0..=len.checked_ilog2().unwrap_or(0) {
+        if low >= high {
+            break;
         }
-    });
-    failed.map_or(Ok(index), Err)
+        let middle = low.midpoint(high);
+        if past(middle)? {
+            high = middle;
+        } else {
+            low = middle.saturating_add(1);
+        }
+    }
+    Ok(low)
 }
 
 /// The tally of a leaf's entries.
@@ -844,7 +613,7 @@ fn count(len: usize) -> u16 {
 }
 
 /// A child's page number: never the head's, page 0.
-const fn child(number: u64) -> Result<PageId, DecodeError> {
+pub(crate) const fn child(number: u64) -> Result<PageId, DecodeError> {
     if number == 0 {
         Err(DecodeError::Invalid)
     } else {
