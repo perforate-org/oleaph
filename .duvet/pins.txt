@@ -353,7 +353,8 @@ f767ec0c651e7488 crates/node/src/client/installing/following.rs only_those_liste
 e80d8f5f0a1cc88c crates/node/src/client/installing/radicle.rs a_patch_has_a_number_of_its_own
 23add74b9543b04d crates/node/src/client/keeping.rs a_round_tells_of_a_place_that_is_not_paid_for
 be316a181fc05ebe crates/node/src/client/keeping.rs an_operator_is_told_in_time_to_pay
-53317c2de6c45555 crates/node/src/client/watch/said.rs a_call_that_ran_on_several_nodes_is_shown_once
+51fef9eb5fa12be7 crates/node/src/client/watch/paged.rs the_last_call_comes_first_with_all_that_is_known_of_it
+d61ccc0840e9a4db crates/node/src/client/watch/said.rs a_call_that_ran_on_several_nodes_is_shown_once
 406a77be7e5fdbc1 crates/node/src/client/watch/said.rs what_comes_later_is_shown_once
 c31062542de4418f crates/node/src/console/senders.rs those_who_do_too_much_are_listed
 ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forgotten
@@ -378,6 +379,7 @@ c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shar
 2d10d463a3d03864 crates/node/tests/console/archive.rs every_member_of_a_committee_goes_back_to_the_same_state
 ed188e5718a21c83 crates/node/tests/console/browser.rs a_console_opens_while_no_shard_has_a_leader
 22d8b819719c27a8 crates/node/tests/console/browser.rs an_operator_links_a_repository_and_sees_what_it_deploys
+0cc94ef7a662784a crates/node/tests/console/browser.rs an_operator_s_browser_reads_what_apps_logged
 c749f29e49ce6fc9 crates/node/tests/console/doors/edge.rs a_node_has_certificates_made_for_the_names_it_serves
 83530f90fca5b592 crates/node/tests/console/doors/edge.rs nodes_that_a_name_leads_to_share_its_certificate
 be65104ff643ad7c crates/node/tests/console/doors/edge.rs what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts
