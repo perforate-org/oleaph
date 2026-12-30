@@ -42,7 +42,9 @@ it, so there is no password. Signing out has the browser forget the key.
   in this epoch. How many of them may fail stands above.
 - **Apps**: for a CFT space, its apps. Each has the version that is live, those kept to try or to go
   back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history: what was
-  published, when, by whom, and from which commit.
+  published, when, by whom, and from which commit. While
+  [some people get a new version first](apps.md#give-a-new-version-to-some-people-first), its page
+  shows how far that is and whom it failed.
 - **Nodes**: every node, the shards it holds and leads, how many entries it lacks, and how full its
   disk is.
 - **Shards**: which keys each shard holds, on which nodes, who leads it, and how busy and large it is.
@@ -80,6 +82,13 @@ account in place of your own.
 - **Disconnect** removes the app from the node. It still exists at GitHub until you delete it there.
   Repositories that are linked already stay linked.
 
+## Steer a rollout
+
+While some people get a new version of an app first, the app's page has the commands of
+[`oleaph apps rollout`](apps.md#give-a-new-version-to-some-people-first): **Go to 25%** takes the next
+step now, **Hold** and **Resume** stop and start the clock, and **Abort** gives everybody the version
+from before.
+
 ## What it shows of the past
 
 The charts go back a day. They show what the node you opened served as a leader: requests a second
@@ -95,6 +104,7 @@ directory, and removes it after a day. A minute in which the node did not run st
 - An operator reads the state of the whole cluster and the logs of its apps, but no data that it
   keeps, except the keys at which shards divide and what an app prints.
 - An operator can link a repository to any app, and so decides whose code runs as that app.
+- An operator can move a new version of an app on to more people, or take it back.
 
 Each node has its own operators and asks nobody else about them. The page therefore opens on any
 node that runs, even when the others are gone. It shows when it last heard from each of them.
