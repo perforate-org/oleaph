@@ -97,7 +97,9 @@ fn a_replica_brought_back_untold_starts_anew() {
         loop {
             let _again = cluster.commit(b"again");
             let leader = cluster.handle(cluster.leader()).unwrap();
-            let change = leader.change(voters.clone(), BTreeSet::new());
+            // The learner never starts, so the others let go of none of the
+            // log from here on, and send it rather than an image.
+            let change = leader.change(voters.clone(), BTreeSet::from([node(4)]));
             if let Some(Outcome::Committed(_)) = change.settle() {
                 break;
             }

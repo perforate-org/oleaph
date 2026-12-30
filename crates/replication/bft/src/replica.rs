@@ -20,6 +20,7 @@ pub(crate) use self::ledger::{Rehearsed, Rehearsing};
 pub use self::listing::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub(crate) use self::pieces::{FAN, Helping, Larder};
 pub(crate) use self::rules::apps::{Carried, Unbrought};
+pub use self::rules::apps::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
 pub use self::rules::apps::{Due, Finding, Handler, Letter, Posted, Report, Turn};
 pub(crate) use self::rules::apps::{Sitting, given, statement};
 #[cfg(test)]

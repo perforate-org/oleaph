@@ -1563,6 +1563,28 @@ fn a_shared_state_keeps_what_it_held_while_the_other_changes() {
     assert!(on_pages.share().is_none(), "pages are not shared");
 }
 
+#[test]
+fn a_shared_state_forgets_as_the_other_does() {
+    let put = |state: &mut KvStateOn<AnyMedium>, version, key: &str| {
+        let batch = WriteBatch::new().put(key, "1");
+        let _put = state.apply(Version::new(version), Command::Kv(batch));
+    };
+    let mut state: KvStateOn<AnyMedium> = KvState::new(retention(2)).into_medium();
+    for (version, key) in (1..).zip(["a", "b", "a", "b"]) {
+        put(&mut state, version, key);
+    }
+    let mut shared = state.share().unwrap();
+    assert!(
+        matches!(shared.due, super::medium::Due::Known(_)),
+        "which are due is known"
+    );
+    for version in 5..12 {
+        put(&mut state, version, "c");
+        put(&mut shared, version, "c");
+        assert_eq!(everything(&shared), everything(&state), "at {version}");
+    }
+}
+
 /// Checkpoints the pages of `state` with its head as meta.
 fn checkpoint<M: Medium>(state: &mut KvStateOn<M>)
 where

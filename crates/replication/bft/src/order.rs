@@ -103,6 +103,14 @@ pub enum Order {
     /// came to there, which anyone may bring. The ledger takes it once it
     /// checks against that shard's committee.
     Carry(Vec<u8>),
+    /// A [`Sighting`](crate::Sighting) as it encodes: a key that one member of
+    /// the committee saw on the list of a CI service, which the member
+    /// signed. A key that a quorum saw checks the tokens of that service.
+    Seen(Vec<u8>, Endorsement),
+    /// A [`Delivery`](crate::Delivery) as it encodes: a step in putting a
+    /// version of an app of the shard, by the token of a job that may, which
+    /// anyone may bring.
+    Deliver(Vec<u8>),
     /// Nothing but a height, whose time the committee then signs: so that a
     /// record of a shard nobody writes to shows that nothing is missing. A
     /// member asks for it; it changes nothing, and nobody need sign it.
@@ -129,7 +137,9 @@ const CARRY: u8 = 12;
 // 14 is an abridged order's (`callers`).
 const TICK: u8 = 13;
 const SUCCEED: u8 = 15;
-const REPORT: u8 = 16;
+const SEEN: u8 = 16;
+const DELIVER: u8 = 17;
+const REPORT: u8 = 18;
 
 impl Order {
     /// Whether `bytes`, a command as a block holds it, may be a change of
@@ -152,6 +162,8 @@ impl Order {
             | Self::Endorse(..)
             | Self::Reshape(..)
             | Self::Answer(..)
+            | Self::Seen(..)
+            | Self::Deliver(_)
             | Self::Report(..)
             | Self::Carry(_)
             | Self::Next(_)
@@ -240,20 +252,10 @@ impl Order {
                 batch.encode(&mut out);
                 out
             }
-            Self::Report(report, by) => {
-                let mut out = vec![REPORT];
-                // Writing to a vector does not fail.
-                let _by = by.encode(&mut out);
-                out.extend_from_slice(report);
-                out
-            }
-            Self::Answer(answer, by) => {
-                let mut out = vec![ANSWER];
-                // Writing to a vector does not fail.
-                let _by = by.encode(&mut out);
-                out.extend_from_slice(answer);
-                out
-            }
+            Self::Answer(answer, by) => endorsed(ANSWER, answer, by),
+            Self::Seen(sighting, by) => endorsed(SEEN, sighting, by),
+            Self::Deliver(delivery) => [&[DELIVER], delivery.as_slice()].concat(),
+            Self::Report(report, by) => endorsed(REPORT, report, by),
         }
     }
 
@@ -308,6 +310,11 @@ impl Order {
                 let by = Endorsement::decode(&mut reader)?;
                 Ok(Self::Answer(reader.rest().to_vec(), by))
             }
+            SEEN => {
+                let by = Endorsement::decode(&mut reader)?;
+                Ok(Self::Seen(reader.rest().to_vec(), by))
+            }
+            DELIVER => Ok(Self::Deliver(bytes.get(1..).unwrap_or_default().to_vec())),
             REPORT => {
                 let by = Endorsement::decode(&mut reader)?;
                 Ok(Self::Report(reader.rest().to_vec(), by))
@@ -320,6 +327,15 @@ impl Order {
             other => Err(DecodeError::Tag(other)),
         }
     }
+}
+
+/// The bytes of the order of `tag` that a member signed `bytes` for.
+fn endorsed(tag: u8, bytes: &[u8], by: &Endorsement) -> Vec<u8> {
+    let mut out = vec![tag];
+    // Writing to a vector does not fail.
+    let _by = by.encode(&mut out);
+    out.extend_from_slice(bytes);
+    out
 }
 
 /// What of an order one caller signed: an ingress alone, or several.
@@ -1188,8 +1204,8 @@ mod orders {
             );
         }
         assert_eq!(
-            Order::decode(&[17, 1]),
-            Err(DecodeError::Tag(17)),
+            Order::decode(&[19, 1]),
+            Err(DecodeError::Tag(19)),
             "unknown"
         );
         assert_eq!(
@@ -1200,6 +1216,8 @@ mod orders {
         assert!(Order::decode(&[13, 0]).is_err(), "a tick is no longer");
         let carry = Order::Carry(b"proof".to_vec());
         assert_eq!(Order::decode(&carry.encode()), Ok(carry), "carry");
+        let deliver = Order::Deliver(b"token".to_vec());
+        assert_eq!(Order::decode(&deliver.encode()), Ok(deliver), "deliver");
         let succeed = Order::Succeed(b"succession".to_vec());
         assert_eq!(Order::decode(&succeed.encode()), Ok(succeed), "succeed");
         assert!(Order::decode(&[]).is_err(), "empty");
@@ -1251,7 +1269,11 @@ mod orders {
         fn answers_and_reports_round_trip(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
             let certificate = change_to(1, &[1, 2, 3]);
             let by = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());
-            for order in [Order::Answer(bytes.clone(), by.clone()), Order::Report(bytes, by)] {
+            for order in [
+                Order::Seen(bytes.clone(), by.clone()),
+                Order::Answer(bytes.clone(), by.clone()),
+                Order::Report(bytes, by),
+            ] {
                 prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
             }
         }

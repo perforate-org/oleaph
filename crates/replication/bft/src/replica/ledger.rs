@@ -41,8 +41,7 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    self, Apps, Brought, Handler, Incoming, Letter, Posted, Report, Rollouts, Shown, Sitting, Turn,
-    Unbrought,
+    Apps, Brought, Handler, Incoming, Letter, Posted, Rollouts, Shown, Sitting, Turn, Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -52,13 +51,14 @@ use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, 
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Taking, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone, Succession};
-use crate::committee::{Committee, Endorsement, Vouchers};
+use crate::committee::{Committee, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
+mod brought;
 mod course;
 mod group;
 mod parting;
@@ -993,12 +993,6 @@ impl Ledger {
         (self.height, self.state, self.apps)
     }
 
-    /// What it keeps for its apps.
-    #[cfg(test)]
-    pub(super) const fn apps(&self) -> &Apps {
-        &self.apps
-    }
-
     /// The state it holds, its keys and its graph.
     pub(crate) const fn state(&self) -> &FieldedShard {
         &self.state
@@ -1305,15 +1299,24 @@ impl Ledger {
             Order::Endorse(..) | Order::Reshape(..) | Order::Next(_) => Settled::Endorsed,
             Order::Answer(answer, by) => {
                 self.write_gathered()?;
-                self.answered(answer, by, vouchers)
+                let on = (self.state.kv(), vouchers, self.receipts.now());
+                brought::answered(&mut self.apps, (answer, by), on)
             }
             Order::Report(report, by) => {
                 self.write_gathered()?;
-                self.reported(report, by, vouchers)
+                brought::reported(&mut self.apps, (report, by), vouchers)
             }
             Order::Carry(carried) => {
                 self.write_gathered()?;
                 self.carry(carried)?
+            }
+            Order::Seen(sighting, by) => {
+                let on = (vouchers, self.receipts.now());
+                brought::saw(&mut self.apps, (sighting, by), on)
+            }
+            Order::Deliver(delivery) => {
+                self.write_gathered()?;
+                self.place(delivery, vouchers)?
             }
             Order::Tick => Settled::Ticked,
             Order::Amend(bytes) => {
@@ -1566,10 +1569,11 @@ impl Ledger {
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
-        let whole = match self
-            .apps
-            .read(self.state.kv(), command, self.receipts.now())
-        {
+        let whole = match self.apps.read(
+            self.state.kv(),
+            command,
+            (self.trust.callers(), self.receipts.now()),
+        ) {
             Ok(command) => command,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
@@ -1597,31 +1601,16 @@ impl Ledger {
         Ok(Settled::Applied(applied))
     }
 
-    /// What becomes of `answer`, which a member of the committee of
-    /// `vouchers` gives to a request of an app, if `by` signs it.
-    fn answered(&mut self, answer: &[u8], by: &Endorsement, vouchers: &Vouchers) -> Settled {
-        let statement = apps::statement(answer, vouchers.domain());
-        let member = by.signer();
-        let signed = vouchers.committee();
-        if let Err(rejection) = signed.check(member, &statement, by.signature()) {
-            return Settled::Refused(rejection);
-        }
-        let on = (self.state.kv(), moment(self.receipts.now()));
-        self.apps
-            .answered(on, member, answer)
-            .map_or_else(Settled::Disallowed, |()| Settled::Answered)
-    }
-
-    /// What becomes of `report`, which a member of the committee of `vouchers`
-    /// makes of a new version of an app, if `by` signs it.
-    fn reported(&mut self, report: &[u8], by: &Endorsement, vouchers: &Vouchers) -> Settled {
-        match Report::made_by(report, by, vouchers) {
-            Err(rejection) => Settled::Refused(rejection),
-            Ok(member) => {
-                let heard = self.apps.reported(member, report);
-                heard.map_or_else(Settled::Disallowed, |()| Settled::Reported)
-            }
-        }
+    /// What becomes of `delivery`, a step in putting a version of an app.
+    fn place(&mut self, delivery: &[u8], vouchers: &Vouchers) -> Result<Settled, Fault> {
+        let on = (vouchers, self.receipts.now());
+        let version = match brought::version(&mut self.apps, delivery, on) {
+            Ok(version) => version,
+            Err(settled) => return Ok(settled),
+        };
+        let applied = self.write(version)?;
+        self.apps.installed(self.state.kv());
+        Ok(applied.map_or(Settled::Exhausted, Settled::Applied))
     }
 
     /// What becomes of `carried`, a proof from another shard: messages for
@@ -1952,6 +1941,11 @@ impl Ledger {
             .transpose()
             .map_err(Disallowed::new)?;
         self.commands.shows(self.kv(), guest, spans)
+    }
+
+    /// What it keeps for its apps.
+    pub(crate) const fn apps(&self) -> &Apps {
+        &self.apps
     }
 
     /// Which of `parts`, those of the next version of `app` in their order,

@@ -61,7 +61,7 @@ A shard of a `bft` space takes no word of a meta shard. A controller signs the p
 each shard, and from then on each shard's ledger decides for itself when the next step comes and
 whether to stop. [`ledgers.qnt`](ledgers.qnt) asks whether the shards still all come to the same,
 though some members lie. In the code, the ledger's part is
-[`rollouts.rs`](../../crates/replication/bft/src/replica/rules/apps/rollouts.rs).
+[`rollouts.rs`](../../crates/replication/bft/src/replica/rules/apps/versions/rollouts.rs).
 
 | Invariant | Meaning |
 | --- | --- |

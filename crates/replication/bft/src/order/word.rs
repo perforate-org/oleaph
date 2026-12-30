@@ -33,6 +33,8 @@ impl<'a> Word<'a> {
             | Order::Answer(..)
             | Order::Report(..)
             | Order::Carry(_)
+            | Order::Seen(..)
+            | Order::Deliver(_)
             | Order::Tick => None,
         }
     }
