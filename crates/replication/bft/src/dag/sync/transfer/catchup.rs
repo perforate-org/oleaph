@@ -971,8 +971,8 @@ mod tests {
         assert_eq!(fresh.finish(&none).unwrap().1.keys(), haul.keys());
     }
 
-    /// A replica's own keys, which it looks at one by one.
-    struct Close(Own, StateLeaves);
+    /// A replica's own keys, which it looks at one by one, and its height.
+    struct Close(Own, StateLeaves, Cell<Height>);
 
     impl Owns for Close {
         fn holds(&self, twig: &Twig) -> bool {
@@ -993,7 +993,7 @@ mod tests {
         }
 
         fn at(&self) -> Option<Height> {
-            Some(HEIGHT)
+            Some(self.2.get())
         }
     }
 
@@ -1007,14 +1007,46 @@ mod tests {
             keys[changed].1 = 2;
         }
         let (next, leaves) = larder(two.path(), &keys);
-        let own = Close(Own::of(&before), before);
-        let mut catchup = taking(&leaves, Spare::default());
-        assert!(take(&mut catchup, &next, &own) < 32, "not all of them");
-        let (_, loads) = catchup.keys.loads();
+        let own = Close(Own::of(&before), before, Cell::new(HEIGHT));
         let is_sure = |(between, _): &&Placed| *between == Between::Nothing;
+        let took = || {
+            let mut catchup = taking(&leaves, Spare::default());
+            assert!(take(&mut catchup, &next, &own) < 32, "not all of them");
+            catchup.keys
+        };
+        let (_, loads) = took().loads();
         let sure: Vec<_> = loads.iter().filter(is_sure).collect();
         assert!(sure.iter().any(|(_, load)| matches!(load, Load::Own(_))));
         assert!(sure.iter().any(|(_, load)| matches!(load, Load::Taken(..))));
+        // Once its ledger went on, it looks everywhere.
+        let mut held = took();
+        let later = HEIGHT.next().unwrap();
+        own.2.set(later);
+        held.settle(&own);
+        let (by, unsure) = held.loads();
+        assert_eq!(by, Some(later));
+        assert_eq!(unsure.iter().filter(is_sure).count(), 0);
+    }
+
+    #[test]
+    fn where_a_key_of_its_own_goes_it_is_to_look() {
+        let one = tempfile::tempdir().unwrap();
+        let keys: Vec<(u32, u8)> = (0..32).map(|key| (key, 1)).collect();
+        let (_, before) = larder(one.path(), &keys);
+        for gone in 0..31 {
+            let two = tempfile::tempdir().unwrap();
+            let rest = keys.iter().copied().filter(|(key, _)| *key != gone);
+            let (next, leaves) = larder(two.path(), &rest.collect::<Vec<_>>());
+            let own = Close(Own::of(&before), before.clone(), Cell::new(HEIGHT));
+            let mut catchup = taking(&leaves, Spare::default());
+            assert!(take(&mut catchup, &next, &own) < 31, "not all of them");
+            let (_, loads) = catchup.keys.loads();
+            let label = Fielded::label(&gone.to_be_bytes());
+            let part = loads.iter().find(|(_, load)| match load {
+                Load::Own(twig) | Load::Taken(twig, _) => twig.last() > label.as_slice(),
+            });
+            assert_eq!(part.unwrap().0, Between::Unsought, "{gone} goes there");
+        }
     }
 
     /// One that is `pace` heights further each time it is looked at, and
@@ -1110,6 +1142,9 @@ mod tests {
         };
         assert!(ledger.tips(&twig([0, 599])).len() > 2);
         assert_eq!(ledger.tips(&twig([7, 8])), [], "it is smaller");
+        assert!(ledger.near(&twig([7, 8])).is_some(), "it looks at each key");
+        assert_ne!(ledger.height(), Height::ZERO);
+        assert_eq!(ledger.at(), Some(ledger.height()), "it named its state");
     }
 
     /// Those writes, of keys below 600.
