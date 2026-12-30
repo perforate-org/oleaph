@@ -210,6 +210,29 @@ fn a_change_stands_on_every_entry_that_was_read_and_on_none_besides() {
 }
 
 #[test]
+fn a_change_stands_on_which_partitions_hold_something() {
+    let begin = || {
+        let halves = Halves::new();
+        for vgp in [1, 9, 9] {
+            let _node = halves.node(vgp, 0);
+        }
+        halves.pass();
+        halves
+    };
+    let mark = index().0;
+    for (vgp, is_new) in [(1, false), (9, false), (5, true), (10, true)] {
+        let halves = begin();
+        let basis = Basis::now(&halves, SpaceId::DEFAULT);
+        let read = basis.partitions().now_or_never().unwrap();
+        assert_eq!(read, Ok([1, 9].map(Vgp::new).to_vec()), "on both shards");
+        let _another = halves.node(vgp, 0);
+        let changes = Changes::marking(mark, [Vgp::new(3)]);
+        let made = basis.commit(&changes, &Tries::default()).now_or_never();
+        assert_eq!(made.unwrap().is_err(), is_new, "{vgp}");
+    }
+}
+
+#[test]
 fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
     let labels = Named::NodeLabel(Name::new("Person").unwrap());
     let catalog = Catalog::default().learn([&labels]).unwrap();

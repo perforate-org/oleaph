@@ -24,8 +24,8 @@ use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 
 use super::body::{Access, Digest, Release};
-use super::install::{Config, Edition, Editions, Shown};
-use super::outcall::caller::{Caller, DaemonName};
+use super::install::{Config, DaemonName, Edition, Editions, Shown};
+use super::outcall::caller::Caller;
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
 use super::outcall::daemon::{DaemonCall, Served};
@@ -236,10 +236,14 @@ impl Call {
     /// the shard's own.
     #[must_use]
     pub fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
+        Self::handed(outcalled, sent).brought(Cause::Answer(outcalled.id()))
+    }
+
+    /// The same, by which nothing keeps it from running twice.
+    pub(crate) fn handed(outcalled: &Outcalled, sent: Sent) -> Self {
         let person = sent.person();
         let (app, handler, prefixes, args) = outcalled.handing(sent);
         Self::app(app, handler, prefixes, args)
-            .brought(Cause::Answer(outcalled.id()))
             .by(Caller::Shard)
             .of_person(person)
     }
@@ -520,6 +524,21 @@ impl Call {
             Some(numbered) => call.brought(Cause::Daemon(numbered)),
             None => call,
         }
+    }
+
+    /// The daemon whose program makes it, if it says so all through: one that
+    /// names another in what brought it is of neither.
+    #[must_use]
+    pub fn by_daemon(&self) -> Option<&DaemonName> {
+        let Caller::Daemon(daemon) = &self.beyond.as_ref()?.caller else {
+            return None;
+        };
+        let agrees = match self.cause() {
+            None => true,
+            Some(Cause::Daemon(call)) => call.daemon() == daemon,
+            Some(Cause::Message(_) | Cause::Answer(_)) => false,
+        };
+        agrees.then_some(daemon)
     }
 
     fn brought(mut self, cause: Cause) -> Self {

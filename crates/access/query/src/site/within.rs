@@ -5,8 +5,8 @@
 //! What is there keeps to that one before the next query runs, as if somebody
 //! had changed it by hand, and the catalog changes with the rows in the end.
 //! Whoever changes something by an older one has to hear of the new one then,
-//! unless nothing that they know of is concerned: so every partition is marked,
-//! or none (`specs/tables`, `specs/indexes`).
+//! unless nothing that they know of is concerned: so every partition that has
+//! something is marked, or none (`specs/tables`, `specs/indexes`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use oleaph_gql::{
 };
 use oleaph_storage::group;
 
-use super::live::{Live, every_partition};
+use super::live::Live;
 use super::{Greatest, Pass, Site, Whole};
 use crate::catalogs::{Error, kept};
 use crate::grants::Regranted;
@@ -109,7 +109,7 @@ impl Own {
     /// Has `changes`, those of the transaction over `basis`, change it as well,
     /// with the `counts` of its new tables, and be made only if nobody else
     /// changed it.
-    fn beside<S: Shards>(
+    async fn beside<S: Shards>(
         &self,
         basis: &Basis<'_, S>,
         counts: &Counts,
@@ -125,6 +125,9 @@ impl Own {
         }
         let bytes = self.latest.encode().map_err(Error::from)?;
         changes.beside.push((group::catalog(), Some(bytes)));
+        let mark = self.latest.marked_after(&self.base);
+        let mark = mark.map(|mark| (group::newest_mark(), Some(mark.encode())));
+        changes.beside.extend(mark);
         // One that is there by itself is where it is kept.
         let new = self.latest.sequences_without(&self.base);
         let new = new.filter(|sequence| sequence.is_kept() && !counts.has(*sequence));
@@ -136,11 +139,11 @@ impl Own {
         changes.beside.extend(gone);
         changes.mark = self.latest.mark();
         if self.latest.concerns(&self.base) {
-            changes.marked.extend(every_partition());
-        } else {
-            // Queries find by the new indexes once this one is marked.
-            changes.marked.push(Mark::READ);
+            let partitions = basis.partitions().await.map_err(Broken::Unread)?;
+            changes.marked.extend(partitions);
         }
+        // Queries find by the new indexes once this one is marked.
+        changes.marked.push(Mark::READ);
         Ok(())
     }
 
@@ -216,7 +219,7 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         let concluded = Box::pin(draft.conclude()).await;
         let mut changes = concluded.map_err(|broken| own.told(broken))?;
         let counts = graph.counts();
-        own.beside(basis, &counts, &mut changes)?;
+        own.beside(basis, &counts, &mut changes).await?;
         own.grants.beside(basis, &mut changes).await?;
         // Whoever changes tables seldom asks again, and others may write to the
         // same partitions all the time.

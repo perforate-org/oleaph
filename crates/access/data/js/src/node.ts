@@ -12,16 +12,23 @@ declare const node: unique symbol;
  */
 export type NodeId = number & { readonly [node]: true };
 
-/** How many nodes a partition may number, and how many partitions there are. */
+/**
+ * How many nodes a partition may number, and how many partitions there may
+ * be: a number holds the product of the two exactly.
+ */
 const INDICES = 2 ** 32;
-const PARTITIONS = 2 ** 16;
+const PARTITIONS = 2 ** 21;
 
 const within = (value: number, end: number) =>
   Number.isInteger(value) && value >= 0 && value < end;
 
+/** Whether there may be a node `index` of partition `partition`. */
+const exists = (partition: number, index: number) =>
+  within(partition, PARTITIONS) && within(index, INDICES);
+
 /** Node `index` of partition `partition`. */
 function at(partition: number, index: number): NodeId {
-  if (!within(partition, PARTITIONS) || !within(index, INDICES)) {
+  if (!exists(partition, index)) {
     throw new RangeError(`there is no node ${partition}:${index}`);
   }
   return (partition * INDICES + index) as NodeId;
@@ -33,4 +40,4 @@ const partition = (id: NodeId): number => Math.floor(id / INDICES);
 /** The number of `id` in its partition. */
 const index = (id: NodeId): number => id % INDICES;
 
-export const NodeId = { at, partition, index } as const;
+export const NodeId = { at, exists, partition, index } as const;

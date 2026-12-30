@@ -44,7 +44,7 @@ mod value;
 
 pub use beside::{
     Beside, Worded, WordedAs, edge_index_partition, edge_index_prefix, edge_record_key,
-    index_mark_key,
+    index_mark_key, partition_beside,
 };
 pub use error::{Malformed, TooLarge};
 pub use format::{BadFormat, Format};

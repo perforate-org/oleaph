@@ -10,13 +10,13 @@ use oleaph_query::{Catalog, Catalogs, Name, Named, Value};
 use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::WriteBatch;
-use oleaph_storage::group::Slot;
+use oleaph_storage::group;
 
 pub(crate) const HERE: SpaceId = SpaceId::DEFAULT;
 /// The partitions of the nodes, one after another: two on each shard.
-const PARTITIONS: [u16; 4] = [1, 9, 2, 10];
+const PARTITIONS: [u32; 4] = [1, 9, 2, 10];
 /// The slot the second shard starts at.
-pub(crate) const MIDDLE: u16 = 8;
+pub(crate) const MIDDLE: u32 = 8;
 
 /// A node: its labels, and its properties by name.
 #[derive(Debug, Clone, Default)]
@@ -38,8 +38,8 @@ pub(crate) fn name(text: &str) -> Name {
 }
 
 /// Where a partition's keys begin.
-pub(crate) fn slot(vgp: u16) -> Vec<u8> {
-    Slot::new(vgp).unwrap().start().to_vec()
+pub(crate) fn slot(vgp: u32) -> Vec<u8> {
+    group::beside(Vgp::new(vgp)).to_vec()
 }
 
 /// The key that keeps the properties of `vertex`.
