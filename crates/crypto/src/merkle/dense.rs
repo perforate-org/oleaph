@@ -134,6 +134,37 @@ impl Dense {
         }
     }
 
+    /// The hash of each subtree of 2^`height` leaves, in order, the last
+    /// filled up with places past the end: what [`Dense::subtree`] says of
+    /// its leaves.
+    #[must_use]
+    pub fn subtrees(&self, height: usize) -> Vec<Digest> {
+        if let Some(nodes) = self.levels.get(height) {
+            return nodes.clone();
+        }
+        // The tree is lower than that: it is the one subtree, with nothing
+        // beside it.
+        let top = self.levels.last().and_then(|top| top.first()).copied();
+        let lifted = top.map(|top| {
+            let above = self.levels.len().saturating_sub(1)..height;
+            above.fold(top, |below, level| fork(below, void(level)))
+        });
+        lifted.into_iter().collect()
+    }
+
+    /// The hash of the subtree of 2^`height` leaves that begins with
+    /// `leaves` and holds no others; `None` for no leaf, or for more than it
+    /// has.
+    #[must_use]
+    pub fn subtree(height: usize, leaves: impl IntoIterator<Item = Digest>) -> Option<Digest> {
+        let leaves: Vec<_> = (0_u32..).zip(leaves).collect();
+        let mut tree = Self::default();
+        tree.update(u32::try_from(leaves.len()).ok()?, leaves);
+        <[Digest; 1]>::try_from(tree.subtrees(height))
+            .ok()
+            .map(|[only]| only)
+    }
+
     /// The hashes beside the leaves `shown` on their way to the root,
     /// which show them: see [`Branches::verify`].
     #[must_use]
@@ -324,6 +355,26 @@ mod tests {
             format!("{tree:?}"),
             format!("Dense {{ count: 3, root: {:?} }}", tree.root())
         );
+    }
+
+    #[test]
+    fn a_subtree_is_told_by_its_own_leaves() {
+        for count in 0..20 {
+            let tree = fresh(count, 1);
+            let leaves: Vec<_> = (0..count).map(|number| hash(1, number)).collect();
+            for height in 0..6 {
+                let each = leaves.chunks(1 << height);
+                let told: Vec<_> = each
+                    .map(|own| Dense::subtree(height, own.iter().copied()).unwrap())
+                    .collect();
+                assert_eq!(tree.subtrees(height), told, "{count} leaves, {height} up");
+            }
+            assert_eq!(
+                Dense::subtree(2, leaves.iter().copied()).is_some(),
+                (1..=4).contains(&count),
+                "{count} in one of four"
+            );
+        }
     }
 
     #[test]

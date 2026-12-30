@@ -2,6 +2,7 @@
 //! them writes.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
 use lara_graph::memory::{GrowFailed, Memory, PAGE_SIZE, Prefetch, prefetch_in};
@@ -47,9 +48,15 @@ impl Page {
     }
 }
 
+/// How many pages a block has.
+const EACH: usize = 1 << 8;
+
+/// Pages one after another, which copies share.
+type Block = [Page; EACH];
+
 /// A graph's memory: 4 KiB pages, each held by a count of the copies.
 ///
-/// A copy ([`Clone`]) costs a reference count a page and shares every
+/// A copy ([`Clone`]) costs a reference count for each 256 pages and shares every
 /// page; a write copies the one page it lands on first, if another copy
 /// still holds it. So a replica can set its graph aside as it is now in
 /// an instant, for a snapshot or a reader, and go on writing. Pages grown
@@ -60,14 +67,21 @@ impl Page {
 /// out in 4 KiB pages, so a change touches few of them.
 #[derive(Debug, Clone)]
 pub struct SharedMemory {
-    pages: Vec<Page>,
+    /// The pages, and pages of zeros past the last.
+    blocks: Vec<Arc<Block>>,
+    /// How many pages there are.
+    count: usize,
+    /// How many of them were written.
+    written: usize,
     zeros: Page,
 }
 
 impl Default for SharedMemory {
     fn default() -> Self {
         Self {
-            pages: Vec::new(),
+            blocks: Vec::new(),
+            count: 0,
+            written: 0,
             zeros: Page::zeros(),
         }
     }
@@ -76,12 +90,10 @@ impl Default for SharedMemory {
 /// Two memories are equal when they hold the same bytes, shared or not.
 impl PartialEq for SharedMemory {
     fn eq(&self, other: &Self) -> bool {
-        self.pages.len() == other.pages.len()
+        self.count == other.count
             && self
-                .pages
-                .iter()
-                .zip(&other.pages)
-                .all(|(a, b)| a.is(b) || a.0 == b.0)
+                .unshared(other)
+                .all(|page| self.page(page) == other.page(page))
     }
 }
 
@@ -91,26 +103,53 @@ impl SharedMemory {
     /// How many pages it holds.
     #[must_use]
     pub const fn pages(&self) -> usize {
-        self.pages.len()
+        self.count
     }
 
     /// The bytes of the pages written, which are those it takes.
     #[must_use]
     pub fn written(&self) -> u64 {
-        let written = self
-            .pages
-            .iter()
-            .filter(|page| !page.is(&self.zeros))
-            .count();
-        u64::try_from(written)
+        u64::try_from(self.written)
             .unwrap_or(u64::MAX)
             .saturating_mul(PAGE_LEN)
+    }
+
+    /// Has it hold `pages` pages: those past that many go, and new ones hold
+    /// zeros.
+    pub(crate) fn resize(&mut self, pages: usize) {
+        for gone in pages..self.count {
+            let is_written = self.at(gone).is_some_and(|page| !page.is(&self.zeros));
+            if is_written && let Some(page) = Self::at_mut(&mut self.blocks, gone) {
+                *page = self.zeros.clone();
+                self.written = self.written.saturating_sub(1);
+            }
+        }
+        let zeros = || Arc::new(std::array::from_fn(|_| self.zeros.clone()));
+        self.blocks.resize_with(pages.div_ceil(EACH), zeros);
+        self.count = pages;
+    }
+
+    /// The page numbered `page`, if it holds one.
+    #[inline]
+    fn at(&self, page: usize) -> Option<&Page> {
+        if page >= self.count {
+            return None;
+        }
+        let block = self.blocks.get(page.div_euclid(EACH))?;
+        block.get(page.rem_euclid(EACH))
+    }
+
+    /// The page numbered `page` of `blocks`, to change, in a block that no
+    /// copy shares.
+    fn at_mut(blocks: &mut [Arc<Block>], page: usize) -> Option<&mut Page> {
+        let block = blocks.get_mut(page.div_euclid(EACH))?;
+        Arc::make_mut(block).get_mut(page.rem_euclid(EACH))
     }
 
     /// The page numbered `page`, if it holds one.
     #[must_use]
     pub fn page(&self, page: usize) -> Option<&[u8; PAGE]> {
-        self.pages.get(page)?.0.as_ref().try_into().ok()
+        self.at(page)?.0.as_ref().try_into().ok()
     }
 
     /// Whether page `page` is the same page in both memories, never
@@ -118,11 +157,38 @@ impl SharedMemory {
     /// the same in both.
     #[must_use]
     pub fn shares(&self, other: &Self, page: usize) -> bool {
-        match (self.pages.get(page), other.pages.get(page)) {
+        match (self.at(page), other.at(page)) {
             (Some(a), Some(b)) => a.is(b),
             (None, None) => true,
             (Some(_), None) | (None, Some(_)) => false,
         }
+    }
+
+    /// Of `others`, no longer than this, the one that shares the most pages
+    /// with it, if any does.
+    #[cfg(feature = "replica")]
+    pub(crate) fn nearest<'m, K: Ord>(
+        &self,
+        others: impl Iterator<Item = (K, &'m Self)>,
+    ) -> Option<K> {
+        let others = others.filter(|(_, other)| other.pages() <= self.pages());
+        let apart = others.map(|(of, other)| (self.unshared(other).count(), of));
+        let apart = apart.filter(|(apart, _)| *apart < self.pages());
+        apart.min().map(|(_, of)| of)
+    }
+
+    /// Those of its pages that `other` does not [share](Self::shares),
+    /// ascending: found without a look at each of the others.
+    pub(crate) fn unshared<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = usize> + 'a {
+        let blocks = self.blocks.iter().enumerate().filter(|(at, block)| {
+            let same = other.blocks.get(*at);
+            same.is_none_or(|same| !Arc::ptr_eq(block, same)) || self.count != other.count
+        });
+        let pages = blocks.flat_map(|(at, _)| {
+            let first = at.saturating_mul(EACH);
+            first..first.saturating_add(EACH).min(self.count)
+        });
+        pages.filter(|page| !self.shares(other, *page))
     }
 
     /// The page number and the bounds within it of `offset..offset + len`,
@@ -139,11 +205,17 @@ impl SharedMemory {
     /// change nothing on the page of zeros, as when a page never written is
     /// read back from a chunk.
     fn put(&mut self, page: usize, bounds: Range<usize>, bytes: &[u8]) {
-        let Some(page) = self.pages.get_mut(page) else {
+        let Some(is_new) = self.at(page).map(|page| page.is(&self.zeros)) else {
             return;
         };
-        if page.is(&self.zeros) && bytes.iter().all(|byte| *byte == 0) {
+        if is_new && bytes.iter().all(|byte| *byte == 0) {
             return;
+        }
+        let Some(page) = Self::at_mut(&mut self.blocks, page) else {
+            return;
+        };
+        if is_new {
+            self.written = self.written.saturating_add(1);
         }
         page.put(bounds, bytes);
     }
@@ -200,7 +272,7 @@ impl vstd::prelude::View for SharedMemory {
 
 impl Memory for SharedMemory {
     fn size(&self) -> u64 {
-        u64::try_from(self.pages.len())
+        u64::try_from(self.count)
             .unwrap_or(u64::MAX)
             .checked_div(PAGES_PER_GROWTH)
             .unwrap_or(0)
@@ -209,15 +281,14 @@ impl Memory for SharedMemory {
     fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
         let previous = self.size();
         let failed = GrowFailed::new(previous, pages);
-        let added = pages
+        let grown = pages
             .checked_mul(PAGES_PER_GROWTH)
-            .and_then(|added| usize::try_from(added).ok())
+            .and_then(|added| self.count.checked_add(usize::try_from(added).ok()?))
             .ok_or(failed)?;
         // Out of memory, this ends the process, as any allocation does: a
         // replica that refused a change the others applied would hold
         // another graph than they do.
-        self.pages
-            .extend(std::iter::repeat_with(|| self.zeros.clone()).take(added));
+        self.resize(grown);
         Ok(previous)
     }
 
@@ -229,8 +300,7 @@ impl Memory for SharedMemory {
         let mut done = 0_usize;
         for (page, within, len) in Self::spans(offset, buf.len()) {
             let from = self
-                .pages
-                .get(page)
+                .at(page)
                 .and_then(|page| page.0.get(within..within.saturating_add(len)));
             let to = buf.get_mut(done..done.saturating_add(len));
             if let (Some(from), Some(to)) = (from, to) {
@@ -258,7 +328,7 @@ impl Memory for SharedMemory {
     #[inline]
     fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
         let (page, bounds) = Self::within(offset, len)?;
-        self.pages.get(page)?.0.get(bounds)
+        self.at(page)?.0.get(bounds)
     }
 
     /// Waits for no more than where the page lies, which the pages' list
@@ -268,7 +338,7 @@ impl Memory for SharedMemory {
         // Past the end there is nothing to hint, but the memory still takes
         // hints: lara-graph asks at 0, of an empty one too.
         let page = usize::try_from(offset.div_euclid(PAGE_LEN)).ok();
-        let page = page.and_then(|page| self.pages.get(page));
+        let page = page.and_then(|page| self.at(page));
         prefetch_in(&page.unwrap_or(&self.zeros).0, offset.rem_euclid(PAGE_LEN))
     }
 }
@@ -299,6 +369,31 @@ mod tests {
         assert_eq!(last, [0], "zeros are written over what was there");
         memory.write(2 * PAGE_LEN, &[1]);
         assert_eq!(memory.written(), 2 * PAGE_LEN, "and another");
+    }
+
+    #[test]
+    fn one_with_more_pages_does_not_share_those() {
+        let mut one = SharedMemory::default();
+        one.resize(1);
+        let mut more = one.clone();
+        more.resize(2);
+        assert_eq!(one.unshared(&one.clone()).count(), 0);
+        assert_eq!(more.unshared(&one).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn pages_let_go_of_come_back_with_zeros() {
+        let mut memory = SharedMemory::default();
+        memory.resize(3);
+        memory.write(PAGE_LEN, &[7]);
+        memory.write(2 * PAGE_LEN, &[7]);
+        memory.resize(2);
+        assert_eq!(memory.written(), PAGE_LEN, "the one that is left");
+        memory.resize(3);
+        let mut read = [1; 2];
+        memory.read(PAGE_LEN, &mut read[..1]);
+        memory.read(2 * PAGE_LEN, &mut read[1..]);
+        assert_eq!(read, [7, 0]);
     }
 
     proptest! {

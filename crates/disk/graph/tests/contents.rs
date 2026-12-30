@@ -7,13 +7,12 @@
 )]
 
 use lara_graph::low_level::LowLevel;
-use lara_graph::memory::{Memory as _, PAGE_SIZE};
 use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel, Value};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    AnyProperty, Applied, Change, Ends, Error, Found, GHOST, GlobalVertexId, GraphRead, Labeled,
-    Partitions, PropertyType, PropertyValue, Removed, Vgp,
+    AnyProperty, Applied, Change, Draft, EdgeIntents, Ends, Error, Found, GHOST, GlobalVertexId,
+    GraphRead, Labeled, Partitions, PropertyType, PropertyValue, Removed, Vgp,
 };
 use oleaph_pages as _;
 use proptest as _;
@@ -129,39 +128,52 @@ fn what_ghosts_have_is_refused_to_vertices() {
     assert_eq!(read, Err(Error::ReservedProperty));
 }
 
-/// An edge to another partition leaves a ghost beside the vertex: it is no
-/// vertex to change or read, and stands for the same one whatever the
-/// vertices have.
+/// An edge to a vertex of another graph leaves a ghost beside the vertex,
+/// which takes no number of its partition's: the next vertex has it.
 #[test]
-fn a_ghost_is_no_vertex_to_change() {
-    let (mut partitions, alice) = one();
-    let bob = vertex(&mut partitions, 2);
+fn a_ghost_has_no_number() {
+    let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
+    let [alice, bob] = [1, 2].map(|vgp| vertex(&mut partitions, vgp));
     let follows = EdgeLabel::new(0);
     let linked = partitions.apply(&Change::AddEdge(Ends::new(alice, follows, bob)));
     assert_eq!(linked, Ok(Applied::Linked));
-    let ghost = GlobalVertexId::new(Vgp::new(1), NodeId::new(1));
-    let vertex = ghost;
-    let label = PERSON;
-    for change in [
-        set(ghost, AGE, &1_u32),
-        remove::<u32>(ghost, AGE),
-        Change::AddNodeLabel { vertex, label },
-        Change::RemoveNodeLabel { vertex, label },
-    ] {
-        assert_eq!(partitions.apply(&change), Err(Error::Ghost(ghost)));
-    }
-    assert_eq!(partitions.property(ghost, AGE), Err(Error::Ghost(ghost)));
-    assert_eq!(partitions.node_labels(ghost), Err(Error::Ghost(ghost)));
-    let _set = partitions
-        .apply(&set(alice, AnyProperty::new(0), &9_u64))
-        .unwrap();
+    let next = GlobalVertexId::new(Vgp::new(1), NodeId::new(1));
+    let refused = partitions.apply(&set(next, AGE, &1_u32));
+    assert!(matches!(refused, Err(Error::Graph { .. })), "{refused:?}");
+    assert_eq!(vertex(&mut partitions, 1), next);
     let found = partitions.neighbors(alice, follows, Direction::Outgoing);
     assert_eq!(found, Ok(vec![bob]));
 }
 
+/// A number that a part keeps is no vertex to change or read, until the part
+/// is decided.
+#[test]
+fn a_number_kept_is_no_vertex_to_change() {
+    let (mut partitions, alice) = one();
+    let kept = GlobalVertexId::new(alice.vgp(), NodeId::new(1));
+    let mut draft = Draft::over(&partitions);
+    draft.reserve(&EdgeIntents::NONE.adding(kept)).unwrap();
+    let _none = draft.into_drafted().adopt_into(&mut partitions);
+    let (vertex, label) = (kept, PERSON);
+    for change in [
+        set(kept, AGE, &1_u32),
+        remove::<u32>(kept, AGE),
+        Change::AddNodeLabel { vertex, label },
+        Change::RemoveNodeLabel { vertex, label },
+        Change::AddEdge(Ends::new(alice, EdgeLabel::new(0), kept)),
+    ] {
+        assert_eq!(partitions.apply(&change), Err(Error::Ghost(kept)));
+    }
+    assert_eq!(partitions.property(kept, AGE), Err(Error::Ghost(kept)));
+    assert_eq!(partitions.node_labels(kept), Err(Error::Ghost(kept)));
+}
+
 #[test]
 fn a_vertex_not_there_is_neither_changed_nor_read() {
-    let (mut partitions, _alice) = one();
+    let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
+    let _alice = vertex(&mut partitions, 1);
     let before = partitions.clone();
     let elsewhere = Vgp::new(5);
     let nobody = [Vgp::new(1), elsewhere].map(|vgp| GlobalVertexId::new(vgp, NodeId::new(9)));
@@ -201,19 +213,20 @@ fn a_change_names_its_vertexs_partition() {
 }
 
 /// Every property up to the last one declared is looked at as a node goes, so
-/// those of a partition reach no further than its vertices' do: a ghost, which
-/// goes with its last edge, has the first.
+/// those of a graph reach no further than its vertices' do: which vertex each
+/// node is has the first.
 #[test]
-fn a_ghost_leaves_the_properties_as_few_as_they_were() {
-    let (mut partitions, alice) = one();
-    let bob = vertex(&mut partitions, 2);
+fn what_names_the_nodes_leaves_the_properties_as_few_as_they_were() {
+    let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
+    let [alice, bob] = [1, 2].map(|vgp| vertex(&mut partitions, vgp));
     let linked = partitions.apply(&Change::AddEdge(Ends::new(alice, EdgeLabel::new(0), bob)));
     assert_eq!(linked, Ok(Applied::Linked));
     let kept = |held: &Partitions| {
         let graph = held.graph(alice.vgp()).unwrap();
         LowLevel::new(graph).columns().collect::<Vec<_>>()
     };
-    assert_eq!(kept(&partitions), [0], "the ghost's");
+    assert_eq!(kept(&partitions), [0], "the names");
     let last = AnyProperty::new(u16::MAX - 1);
     for (property, value) in [(AGE, 30_u32), (last, 7)] {
         let set = partitions.apply(&set(alice, property, &value));
@@ -233,16 +246,27 @@ fn a_ghost_leaves_the_properties_as_few_as_they_were() {
 
 #[test]
 fn a_partition_tells_the_next_number_and_the_bytes_it_takes() {
-    let (partitions, alice) = one();
-    let pages = LowLevel::new(partitions.graph(alice.vgp()).unwrap())
-        .memory()
-        .size();
-    assert!(pages > 0, "a graph of one vertex takes some");
-    let room = Found::Room {
-        next: 1,
-        bytes: pages * PAGE_SIZE,
+    let (mut partitions, alice) = one();
+    let room = |of: &Partitions, vgp| match of.read(&GraphRead::Room(vgp)) {
+        Ok(Found::Room { next, bytes }) => (next, bytes),
+        other => panic!("{other:?}"),
     };
-    assert_eq!(partitions.read(&GraphRead::Room(alice.vgp())), Ok(room));
+    let (next, bytes) = room(&partitions, alice.vgp());
+    assert_eq!(next, 1);
+    assert!(bytes > 0, "a vertex takes some");
+    // Of a partition in the same graph.
+    let bob = vertex(&mut partitions, 2);
+    assert_eq!(room(&partitions, alice.vgp()), (1, bytes), "its own alone");
+    assert_eq!(room(&partitions, bob.vgp()), (1, bytes));
+    assert_eq!(room(&partitions, Vgp::new(3)), (0, 0), "none there");
+    let linked = partitions.apply(&Change::AddEdge(Ends::new(alice, EdgeLabel::new(0), bob)));
+    assert_eq!(linked, Ok(Applied::Linked));
+    for vertex in [alice, bob] {
+        assert!(
+            room(&partitions, vertex.vgp()).1 > bytes,
+            "an edge, at both"
+        );
+    }
 }
 
 #[test]
@@ -272,4 +296,20 @@ fn the_properties_of_many_vertices_are_what_each_has() {
     let last = last.map(|(property, value)| (property, value.unwrap()));
     assert_eq!(each[3], Ok(Found::Properties(last.to_vec())));
     assert!(each[4].is_err(), "there is no such vertex");
+}
+
+#[test]
+fn a_vertex_gone_is_told_from_one_that_never_was() {
+    let (mut partitions, alice) = one();
+    let bob = vertex(&mut partitions, 1);
+    let removal = partitions.removal_of(alice).unwrap();
+    let _removed = partitions.remove(&removal).unwrap();
+    let source = |of| match partitions.node_labels(of) {
+        Err(Error::Graph { source, .. }) => Some(source),
+        _ => None,
+    };
+    assert_eq!(source(alice), Some(lara_graph::Error::Deleted));
+    assert_eq!(source(bob), None, "it is there");
+    let never = GlobalVertexId::new(bob.vgp(), NodeId::new(2));
+    assert_eq!(source(never), Some(lara_graph::Error::UnknownNode));
 }

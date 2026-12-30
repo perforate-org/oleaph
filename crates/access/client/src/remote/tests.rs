@@ -464,10 +464,11 @@ fn a_leader_reads_a_vertexs_neighbors_as_the_graph_is_now() {
     );
     assert_eq!(
         ask(&replica, read(vertex(8, 0))),
-        Reply::Graph(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
-            8
-        )))),
-        "a partition the replica does not hold"
+        Reply::Graph(Err(oleaph_graph::Refusal::Failed {
+            vgp: oleaph_graph::Vgp::new(8),
+            failure: oleaph_graph::Failure::Missing,
+        })),
+        "a partition without vertices"
     );
     // The left half holds no slot: every slot's keys start past it.
     let half = Fake::new(Route::Here);
@@ -1465,7 +1466,7 @@ fn what_a_carrier_asks_and_hears_reads_back() {
     };
     let none = Manifest::of((&KvState::default(), &Partitions::default()), &span);
     let cuttings: Vec<_> = manifest
-        .missing(&none.sure().unwrap())
+        .missing(&none.sure().unwrap().unwrap())
         .into_iter()
         .filter_map(|missing| match missing {
             Missing::Cut(cutting) => Some(cutting),
@@ -1477,8 +1478,10 @@ fn what_a_carrier_asks_and_hears_reads_back() {
         let moved = back(Call::Moving(Moving::Piece(cutting.clone())));
         assert!(matches!(moved, Moved::Piece(Some(_))), "{moved:?}");
     }
-    let gone = Reply::Moved(Box::new(Moved::Piece(None)));
-    assert_eq!(Reply::decode(&gone.encode().unwrap()), Ok(gone));
+    for moved in [Moved::Piece(None), Moved::Unready] {
+        let reply = Reply::Moved(Box::new(moved));
+        assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
+    }
 }
 
 #[test]
