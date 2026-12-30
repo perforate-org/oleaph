@@ -8,6 +8,10 @@ use crate::graph::asked::Asked;
 /// `dst`.
 const ANSWERS: &[(&str, &str)] = &[
     (
+        "SELECT p.name, count(*) FROM person p JOIN city c ON p.city = c.name JOIN person q ON q.id = c.id / 10 JOIN city d ON d.id > q.id * 10 GROUP BY p.name ORDER BY p.name",
+        "ann | 2 ; bob | 1",
+    ),
+    (
         "SELECT p.id, c.id FROM person p RIGHT JOIN city c ON p.city = c.name ORDER BY c.id",
         "1 | 10 ; 2 | 20 ; NULL | 30",
     ),
