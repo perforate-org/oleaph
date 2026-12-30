@@ -62,9 +62,6 @@ pub(crate) fn make_room(logs: &Arc<Logs>, dir: PathBuf) -> JoinSet<()> {
         loop {
             let _now = rounds.tick().await;
             let lacking = lacks(&dir, SCARCE);
-            if lacking == 0 {
-                continue;
-            }
             let Some(logs) = logs.upgrade() else { return };
             let shed = tokio::task::spawn_blocking(move || logs.shed(lacking));
             let what = match shed.await {

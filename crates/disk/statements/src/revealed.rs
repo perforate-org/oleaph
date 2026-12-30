@@ -27,10 +27,9 @@ impl Revealed {
         lasting
     }
 
-    /// Until when those of `space` are noted, if somebody asked for them: it
-    /// may be over.
-    pub(crate) fn until(&self, space: u64) -> Option<Duration> {
-        self.0.read().get(&space).copied()
+    /// Whether those of `space` are noted `now`.
+    pub(crate) fn has(&self, space: u64, now: Duration) -> bool {
+        self.0.read().get(&space).is_some_and(|until| *until > now)
     }
 }
 
@@ -46,16 +45,21 @@ mod tests {
     fn values_are_noted_for_a_while_of_the_space_it_was_asked_for() {
         let revealed = Revealed::default();
         let (now, minute) = (Duration::from_secs(7), Duration::from_mins(1));
-        assert_eq!(revealed.until(1), None);
+        assert!(!revealed.has(1, now));
         assert_eq!(revealed.reveal(1, minute, now), minute);
         assert_eq!(revealed.reveal(2, minute * 61, now), minute * 60, "an hour");
-        assert_eq!(revealed.until(1), Some(now + minute));
-        assert_eq!(revealed.until(2), Some(now + minute * 60));
-        assert_eq!(revealed.until(3), None);
+        for (space, lasting) in [(1, minute), (2, minute * 60)] {
+            assert!(revealed.has(space, now));
+            let over = now + lasting;
+            let before = over.saturating_sub(Duration::from_nanos(1));
+            assert!(revealed.has(space, before));
+            assert!(!revealed.has(space, over), "it is over");
+        }
+        assert!(!revealed.has(3, now));
         assert_eq!(revealed.reveal(2, Duration::ZERO, now), Duration::ZERO);
-        assert_eq!(revealed.until(2), None);
-        assert_eq!(revealed.until(1), Some(now + minute));
+        assert!(!revealed.has(2, now));
+        assert!(revealed.has(1, now));
         let _long = revealed.reveal(3, minute, now + minute);
-        assert_eq!(revealed.until(1), None, "what is over is forgotten");
+        assert!(!revealed.has(1, now), "what is over is forgotten");
     }
 }
