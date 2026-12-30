@@ -1,5 +1,5 @@
-//! Copying buckets elsewhere and bringing them back, as the command line says
-//! it.
+//! Copying buckets elsewhere and bringing them back, and what a node offers to
+//! keep, as the command line says it.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -10,13 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_keeper::{Files, Place};
+use oleaph_meta::keepers::{Keeper, Room};
 use oleaph_objects::{BucketName, PlaceName};
+use oleaph_raft::NodeId;
 
 use crate::args::archival::moment::Moment;
 use crate::args::archival::{self, Opening, key};
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
-pub(super) mod offer;
 pub mod tending;
 
 /// Which places a bucket is copied to.
@@ -441,6 +442,38 @@ impl Bringing {
     #[must_use]
     pub const fn to(&self) -> &Target {
         &self.to
+    }
+}
+
+/// What a node offers to keep of large objects, `--room` and `--place`, as the
+/// arguments say it so far.
+#[derive(Debug, Default)]
+pub(super) struct Offer {
+    room: Option<Room>,
+    place: Option<oleaph_meta::Place>,
+}
+
+impl Offer {
+    /// Notes the `value` of `--room`.
+    pub(super) fn room(&mut self, value: &str) -> Result<(), UsageError> {
+        self.room = Some(read("--room", value, |text| text.parse().ok())?);
+        Ok(())
+    }
+
+    /// Notes the `value` of `--place`.
+    pub(super) fn stand(&mut self, value: &str) -> Result<(), UsageError> {
+        self.place = Some(read("--place", value, |text| text.parse().ok())?);
+        Ok(())
+    }
+
+    /// The keeper that the node `id` is, if it offers room: where it stands
+    /// means nothing otherwise.
+    pub(super) fn of(self, id: NodeId) -> Result<Option<Keeper>, UsageError> {
+        match (self.room, self.place) {
+            (Some(room), place) => Ok(Some(Keeper::new(id, room, place))),
+            (None, None) => Ok(None),
+            (None, Some(_)) => Err(UsageError::Without("--place", "--room")),
+        }
     }
 }
 

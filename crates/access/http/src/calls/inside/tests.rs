@@ -126,3 +126,19 @@ async fn whoever_signs_shows_what_it_reads() {
         assert_ne!(write.caller(), whose, "{face:?}");
     }
 }
+
+#[tokio::test]
+async fn an_answer_tells_the_number_that_the_call_has() {
+    let made = oleaph_storage::Response::new(201, Vec::new(), Vec::new());
+    let made = Vec::try_from(&made).unwrap();
+    for face in [Face::Handler, Face::Procedures] {
+        let (request, mut number) = (Request::post("/add").body(Bytes::new()), None);
+        let run = |call: Call| {
+            number = call.request();
+            std::future::ready(Ok(Interpreted::Replied(made.clone())))
+        };
+        let response = inside(face).ask(request.unwrap(), run).await;
+        let told = response.headers().get("oleaph-request").unwrap();
+        assert_eq!(told.to_str().unwrap(), number.unwrap().to_string());
+    }
+}

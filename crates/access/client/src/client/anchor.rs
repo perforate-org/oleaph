@@ -1016,11 +1016,19 @@ mod tests {
             successions: BTreeMap::from([(NodeId::new(1), vec![next])]),
             ..Members::default()
         };
-        let client = Client::new(members, Now, BTreeMap::new(), 7);
+        let told = change(9, &[7, 8]).peers().clone();
+        let client = Client::new(members, Now, told, 7);
         let client = client.anchored(&name("ledger"), (ledger, GLOBAL), charter());
         assert_eq!(client.learn_committees().now_or_never(), Some(()));
         let newer = (2..=5).map(NodeId::new).collect();
         assert_eq!(client.committees(), [(GLOBAL, (ledger, newer))].into());
+        let seated = change(1, &[2, 3, 4, 5]).peers().clone();
+        assert_eq!(
+            client.keepers(ledger),
+            seated,
+            "not whom the cluster tells of"
+        );
+        assert_eq!(client.keepers(SpaceId::new(6)), BTreeMap::new());
     }
 
     #[test]

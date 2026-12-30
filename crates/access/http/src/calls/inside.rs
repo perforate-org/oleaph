@@ -20,6 +20,7 @@ use oleaph_web::{Mounted, Unasked, asked, proven};
 use parking_lot::Mutex;
 
 use crate::answer::Answer;
+use crate::asked::numbered::numbered;
 use crate::fetched::sent;
 use crate::signed::{Signer, valued};
 use crate::socket;
@@ -116,7 +117,7 @@ impl<S: Shards + Send + Sync + 'static> Inside<S> {
     {
         let faced = match self.faced().await {
             Ok(faced) => faced,
-            Err(error) => return Answer::of(Err(error)),
+            Err(error) => return Answer::of((None, Err(error))),
         };
         let (parts, body) = request.into_parts();
         let most = faced.bodies().request();
@@ -130,7 +131,10 @@ impl<S: Shards + Send + Sync + 'static> Inside<S> {
             let asked = asked(parts.method.as_str(), &target, body.clone().into());
             let call = asked.and_then(|(_, call)| self.signed(call, (&parts, &body), faced.face()));
             return match call {
-                Ok(call) => Answer::of(run(call).await),
+                Ok(call) => {
+                    let call = numbered(call, SystemTime::now());
+                    Answer::of((call.request(), run(call).await))
+                }
                 Err(unasked) => Answer::unasked(unasked),
             };
         }
@@ -141,7 +145,10 @@ impl<S: Shards + Send + Sync + 'static> Inside<S> {
         let call = visit(&self.app, target, head, body.clone());
         let call = call.and_then(|call| self.signed(call, (&parts, &body), Face::Handler));
         let answer = match call {
-            Ok(call) => Answer::visited(run(call).await),
+            Ok(call) => {
+                let call = numbered(call, SystemTime::now());
+                Answer::visited((call.request(), run(call).await))
+            }
             Err(unasked) => return Answer::unasked(unasked),
         };
         let objects = Keys::of(&*self.shards, self.space);

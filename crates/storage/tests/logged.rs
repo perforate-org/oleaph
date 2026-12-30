@@ -162,6 +162,8 @@ fn a_call_that_prints_nothing_is_logged_only_when_it_fails() {
 }
 
 /// What is asked for after the path may be secret.
+//= docs/apps.md#read-its-logs
+//# The query of a URL is never kept
 #[test]
 fn a_request_leaves_its_path_without_its_query() {
     let shown = Shown::from(shop());

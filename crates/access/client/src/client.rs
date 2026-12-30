@@ -226,6 +226,15 @@ impl Known {
         (!self.claimed.contains(&shard)).then_some(&self.peers)
     }
 
+    /// The [keepers](Known::keepers) of every shard of `space`.
+    fn keepers_of(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
+        let shards = self.maps.get(&space).into_iter().flat_map(ShardMap::iter);
+        shards
+            .filter_map(|shard| self.keepers(shard.id()))
+            .flat_map(BTreeMap::clone)
+            .collect()
+    }
+
     /// Whether a region meta's word on `space`, named `name`, counts:
     /// not when a charter or the global meta shard named either.
     fn hears(&self, name: &SpaceName, space: SpaceId) -> bool {
@@ -559,6 +568,14 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[must_use]
     pub fn peers(&self) -> BTreeMap<NodeId, Peer> {
         self.known.lock().peers.clone()
+    }
+
+    /// The nodes that may keep shards of `space`, and where each listens: the
+    /// members of its shards' committees, as this client believes them, or
+    /// every node of the cluster if it has none.
+    #[must_use]
+    pub fn keepers(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
+        self.known.lock().keepers_of(space)
     }
 
     /// Asks one node after another where the shards are and which
