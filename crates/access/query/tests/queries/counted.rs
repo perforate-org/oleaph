@@ -15,7 +15,7 @@ use openraft_rt_sim::SimRuntime;
 use crate::graph::{HERE, cluster};
 
 /// How often each statement was asked of the space, and failed.
-fn counted(statements: &Statements) -> BTreeMap<String, (u64, u64)> {
+pub(crate) fn counted(statements: &Statements) -> BTreeMap<String, (u64, u64)> {
     let ever = UNIX_EPOCH..=UNIX_EPOCH + Duration::from_secs(u64::from(u32::MAX));
     let asked = statements.asked(HERE.get().into(), ever).unwrap();
     let counts = asked.into_iter().map(|(statement, summary)| {
