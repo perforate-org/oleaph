@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_gql::{Mark, Page, RecordOf, Stretch};
-use oleaph_graph::{Ask, Fans, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
+use oleaph_graph::{Ask, Common, Fans, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
 use oleaph_shard::{Reading, Shard, Source};
 use oleaph_storage::group::{holds_partition, holds_partitions, roster};
 use oleaph_storage::{
@@ -13,7 +13,7 @@ use oleaph_storage::{
 };
 
 use super::sweep::sweep;
-use crate::remote::Swept;
+use crate::remote::{Reached, Swept};
 
 /// Why a shard cannot tell what it held.
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +112,11 @@ impl<'s, M: Keys> Part<'s, M> {
             Err(refusal) => Ok(Err(refusal)),
         });
         found.collect()
+    }
+
+    /// The vertices that `common` finds.
+    pub(super) fn common(&self, common: &Common) -> Result<Reached, Unread<M::Error>> {
+        Ok(self.state.common_as_of(self.moment, common)?)
     }
 
     /// Where the edges under `label` lead in `direction` from each of

@@ -14,8 +14,8 @@ use blake3 as _;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec as _;
 use oleaph_graph::{
-    Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, Finding, Found,
-    GlobalVertexId, GraphRead, Neighbors, Place, Vgp,
+    Answer, Applied as GraphApplied, Change, Common, EdgeIntent, EdgeIntents, Ends, Finding, Found,
+    GlobalVertexId, GraphRead, Neighbors, Place, Step, Vgp,
 };
 use oleaph_shard::{Applied, Reading, Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::group::beside;
@@ -235,6 +235,10 @@ fn a_call_changes_the_graph_at_its_version() {
     let each = reading.graph_each_as_of(Deadline::from_millis(2), &reads);
     let both = vec![Ok(found(vec![b])), Ok(found(Vec::new()))];
     assert_eq!(each, Ok(both), "each in its place");
+    let common = Common::new([a, a], Step::new(FOLLOWS, Direction::Outgoing));
+    let shared = |moment| reading.common_as_of(Deadline::from_millis(moment), &common);
+    assert_eq!(shared(1), Ok(Ok(Vec::new())), "nothing before the call");
+    assert_eq!(shared(2), Ok(Ok(vec![b])), "all, with itself");
 }
 
 #[test]
