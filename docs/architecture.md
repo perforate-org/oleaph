@@ -141,6 +141,7 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `client`, `join`, `charter` | the Rust client and the coordinator of transactions; how a client joins and whom it believes |
 | `data`, `sdk` | how typed keys and values are stored; typed maps and the typed graph |
 | `driver`, `napi`, `python` | the clients for TypeScript and Python, and what they share |
+| `gql/paths` | shortest paths, for queries and the typed graph |
 | `gql`, `query`, `system` | GQL and SQL, their execution across shards, and `pg_catalog`; parsing and planning come from [leaph](https://github.com/perforate-org/leaph) |
 | `doors/resp`, `doors/postgres`, `http`, `objects` | the Redis, PostgreSQL, HTTP and S3 servers |
 | `doors/search` | the HTTP server of [Oleaph Search](search-engine.md), and its clients in `js` and `python` |
