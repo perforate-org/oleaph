@@ -259,6 +259,10 @@ quote = "`oleaph logs` says how many"
 
 [[spec]]
 target = "docs/apps.md#read-its-logs"
+quote = "with the values of the spans that it is in"
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
 quote = "Saying something costs a call a unit of fuel for each byte."
 
 [[spec]]
@@ -453,3 +457,15 @@ quote = "A commit that fails is tried again at longer and longer intervals, up t
 [[spec]]
 target = "docs/apps.md#follow-a-branch"
 quote = "a commit is only put in place if one of the SSH keys in the file signed it, and it comes after the last one."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "its version waits until a controller makes it live, which signs for exactly that version."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "A quantum computer could forge the signature of such a service, so `live` is for"
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "reads the service's keys from the service"

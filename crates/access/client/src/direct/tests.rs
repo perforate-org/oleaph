@@ -156,7 +156,7 @@ impl Shards for Scripted {
     }
 
     async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
-        let Request::Shard(_, call) = request else {
+        let Request::Shard(shard, call) = request else {
             return None;
         };
         if matches!(call, Call::Parting(Parting::Lacking { .. })) {
@@ -168,6 +168,11 @@ impl Shards for Scripted {
             return Some(Reply::Parted(Parted::Held(
                 self.parts.get(&digest).cloned(),
             )));
+        }
+        if matches!(call, Call::Publish(_)) {
+            self.asked.lock().push(shard);
+            self.calls.lock().push(call);
+            return self.replies.lock().pop_front();
         }
         if matches!(call, Call::Readiness(_)) {
             self.calls.lock().push(call);
