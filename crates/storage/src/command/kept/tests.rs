@@ -7,17 +7,21 @@ use proptest::prelude::*;
 
 use super::Procedures;
 use super::modules::Held;
+use super::running::leaving::Leaving;
 use super::shadow::Shadowing;
 use super::usage::Usage;
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::command::body::{Digest, Writing};
 use crate::command::call::Call;
 use crate::command::install::{
-    Allowance, AppName, Bodies, Candidate, Config, Curb, Editions, Fuel, Heap, Install, Lineup,
-    Listed, ReadFuel, Revision, Searchable, Start,
+    Allowance, Bodies, Candidate, Config, Curb, Editions, Fuel, Heap, Install, Lineup, Listed,
+    ReadFuel, Revision, Searchable, Start,
 };
+use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
+use crate::command::script::asked::Asked;
 use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
 
@@ -371,11 +375,11 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         )
         .with_prefixes(vec![prefix.to_vec()])
     };
-    procedures.send(
+    procedures.outbox.put(
         (Version::new(3), Deadline::ZERO),
         sent_by("shop", vec![asked(b"a"), asked(b"m")]),
     );
-    procedures.send(
+    procedures.outbox.put(
         (Version::new(4), Deadline::ZERO),
         sent_by(
             "cart",
@@ -422,7 +426,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         "once"
     );
     let mut one = Procedures::default();
-    one.send(
+    one.outbox.put(
         (Version::new(1), Deadline::ZERO),
         sent_by("shop", vec![asked(b"a")]),
     );
@@ -513,7 +517,7 @@ fn grants_decode_once_each_in_order_and_never_empty() {
 #[test]
 fn a_timer_stays_in_the_outbox_until_it_is_due() {
     let mut procedures = Procedures::default();
-    procedures.send(
+    procedures.outbox.put(
         (Version::new(2), Deadline::ZERO),
         sent_by(
             "shop",
@@ -694,6 +698,22 @@ fn an_app_writes_beside_the_graph_as_far_as_it_writes_the_graph() {
         let written = writes(grants, key);
         assert_eq!(written, Err(Abort::Ungranted), "{grants}");
     }
+}
+
+#[test]
+fn a_shard_takes_no_part_that_leaves_more_mails_than_there_is_room_for() {
+    let procedures = Procedures::default();
+    let asks = |bytes: usize| {
+        let request = Request::new(Method::Post, "", 1).with_body(vec![b'x'; bytes]);
+        let mail = Mail::new("bot".parse().unwrap(), request);
+        let mut asked = Asked::nothing();
+        asked.call_out(Outcall::to(Recipient::Daemon(mail), b""));
+        let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
+        Leaving::of(&call, &Interpreted::Replied(Vec::new()), asked)
+    };
+    assert_eq!(procedures.holds(&asks(1)), Ok(()));
+    let over = asks((64 << 20) + 1);
+    assert_eq!(procedures.holds(&over), Err(Abort::Overposted));
 }
 
 #[test]

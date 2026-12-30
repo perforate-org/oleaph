@@ -53,23 +53,24 @@ mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
+pub use command::app::{AppName, BadAppName, is_label};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};
 pub use command::call::{Call, Callee, Duty, Language, Target};
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    Allowance, AppName, Backed, BadAppName, BadBodies, BadBucketName, BadConfig, BadCurb,
-    BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable,
-    BadShown, BadSizes, BadWriters, Bodies, BucketName, Candidate, Config, Curb, Debut,
-    Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant, Grants, Heap, Install,
-    Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed, ReadFuel, Revision, Role,
-    Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers, is_label,
+    Allowance, Backed, BadBodies, BadBucketName, BadConfig, BadCurb, BadDestination, BadEdition,
+    BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes, BadWriters,
+    Bodies, BucketName, Candidate, Config, Curb, Debut, Destination, Destinations, Edition,
+    Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed,
+    Manifest, Measure, Packed, ReadFuel, Revision, Role, Searchable, Shown, Sizes, Start, Steer,
+    Unmade, Unpacked, Writers,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
-pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
+pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with};
 pub use command::kept::running::{
     Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
@@ -84,6 +85,9 @@ pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::journal::{Fault, Others, Page, ROUTE, Told, Toll};
 pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
+pub use command::outcall::mail::{
+    LARGEST as LARGEST_MAIL, LIFE as MAIL_LIFE, Line, Mail, MailId, Posted,
+};
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{

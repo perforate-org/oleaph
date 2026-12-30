@@ -44,6 +44,7 @@ pub use catalog::permit::condition::{
 pub use catalog::permit::criterion::Criterion;
 pub use catalog::permit::recalled::Recall;
 pub use catalog::permit::rule::Fact;
+pub use catalog::permit::sub_graph::SubGraph;
 pub use catalog::permit::writable::Act;
 pub use catalog::permit::written::{Requirement, wording};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
