@@ -3851,6 +3851,7 @@ dependencies = [
  "oleaph-seal",
  "oleaph-search",
  "oleaph-shard",
+ "oleaph-statements",
  "oleaph-storage",
  "oleaph-tls",
  "oleaph-vault",
@@ -3948,7 +3949,6 @@ dependencies = [
  "getrandom 0.4.3",
  "leaph-gql",
  "leaph-gql-eval",
- "leaph-gql-planner",
  "leaph-sql",
  "oleaph-client",
  "oleaph-codec",
@@ -4041,6 +4041,9 @@ dependencies = [
  "futures-util",
  "lara-graph",
  "leaph-gql",
+ "leaph-gql-eval",
+ "leaph-gql-planner",
+ "leaph-sql",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
@@ -4049,17 +4052,20 @@ dependencies = [
  "oleaph-grants",
  "oleaph-graph",
  "oleaph-join",
+ "oleaph-logs",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
  "oleaph-sdk",
  "oleaph-shard",
  "oleaph-sim",
+ "oleaph-statements",
  "oleaph-storage",
  "oleaph-support-pages",
  "oleaph-system",
  "oleaph-wasm",
  "openraft-rt-sim",
+ "tempfile",
  "thiserror",
  "tokio",
  "wasm-encoder 0.263.0",
@@ -4101,6 +4107,7 @@ dependencies = [
  "oleaph-doors",
  "oleaph-meta",
  "oleaph-shard",
+ "oleaph-statements",
  "oleaph-storage",
  "oleaph-support-pages",
  "parking_lot",
@@ -4236,6 +4243,18 @@ dependencies = [
  "parking_lot",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "oleaph-statements"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "oleaph-logs",
+ "parking_lot",
+ "proptest",
+ "tempfile",
+ "zstd",
 ]
 
 [[package]]

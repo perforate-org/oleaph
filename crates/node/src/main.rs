@@ -66,6 +66,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             apart(|| client::watch::logs::show(&looking)).await?;
             return Ok(None);
         }
+        Invocation::Statements(counting) => client::watch::statements::show(&counting).await?,
         Invocation::Space(lodger) => client::lodge(&lodger).await?,
         Invocation::Mcp(joining) => {
             client::mcp(&joining).await?;
