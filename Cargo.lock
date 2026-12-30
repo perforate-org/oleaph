@@ -3455,6 +3455,7 @@ dependencies = [
  "lara-graph",
  "leb128fmt",
  "oleaph-codec",
+ "oleaph-cow",
  "oleaph-crypto",
  "oleaph-pages",
  "proptest",

@@ -319,7 +319,7 @@ mod handed {
         fn manifest(&self) -> Manifest {
             let state = self.ledger.state();
             let manifest = Manifest::of((state.kv(), state.graph()), &span());
-            manifest.unwrap().unwrap()
+            manifest.unwrap().unwrap().expect("in graphs of its own")
         }
 
         /// The proof of where the handover stands here, as the shard's
@@ -398,6 +398,8 @@ mod handed {
         let added = giver.apply(&vertex);
         assert!(matches!(added, Outcome::Graphed { .. }), "{added:?}");
         let id = conveyance().id();
+        let apart = giver.apply(&Command::Hand(Hand::Apart(passage(id))));
+        assert!(matches!(apart, Outcome::Committed(_)), "{apart:?}");
         let opened = taker.apply(&Command::Hand(Hand::Open(passage(id))));
         assert!(matches!(opened, Outcome::Committed(_)), "{opened:?}");
         let held = giver.apply(&Command::Hand(Hand::Still(passage(id))));
@@ -434,7 +436,7 @@ mod handed {
         assert!(matches!(took, Outcome::Decided(_)), "{took:?}");
         assert_eq!(taker.value(&key(2, "k")).unwrap(), b"goes");
         assert_eq!(taker.value(&key(3, "k")).unwrap(), b"too");
-        assert!(taker.ledger.state().graph().held().eq([vgp]));
+        assert!(taker.ledger.state().graph().tract(vgp).is_some());
 
         // Each is what the registry will say of it.
         let after = conveyance().handover(&shard(1), &shard(2)).unwrap();
@@ -477,12 +479,14 @@ mod handed {
         let late = Deadline::from_millis(1_001);
         let narrow = Span::new(key(2, ""), End::Before(key(3, ""))).unwrap();
         let still = |passage| Command::Hand(Hand::Still(passage));
+        let apart = |passage| Command::Hand(Hand::Apart(passage));
         let open = |passage| Command::Hand(Hand::Open(passage));
         let stage = |by| Command::Hand(Hand::Stage(by, Piece::Pages(Vec::new())));
         let refused = [
             still(passage(TxnId::new(1))),
             still(Passage::new(id, primary(), late, span())),
             still(Passage::new(id, primary(), UNTIL, narrow.clone())),
+            apart(passage(TxnId::new(1))),
             open(passage(id)),
             stage(id),
             prepare(id, Way::Take, contents, UNTIL),
@@ -499,6 +503,7 @@ mod handed {
             open(passage(TxnId::new(1))),
             stage(TxnId::new(1)),
             still(passage(id)),
+            apart(passage(id)),
         ] {
             assert_eq!(taker.settle(&command, None), unrecorded(), "{command:?}");
         }
