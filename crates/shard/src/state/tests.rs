@@ -16,7 +16,8 @@ use oleaph_storage::{
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_graph::{
-    Answer, Applied as GraphApplied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors, Vgp,
+    Answer, Applied as GraphApplied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors,
+    Tract, Vgp,
 };
 
 use super::{Admission, Applied, Cursor, Mark, Reading, ShardState, ShardStateOn, Taken, Unsplit};
@@ -83,7 +84,7 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
     let mut any: ShardStateOn<AnyMedium> = ShardStateOn::new(state.shard().clone(), kv);
     let all = any.kv().footprint().unwrap().bytes();
     assert!(all > 1, "{all} bytes");
-    assert_eq!(any.in_memory(), all, "in memory alone");
+    assert_eq!(any.in_memory().total(), all, "in memory alone");
     let copy = any.share_in_memory().unwrap();
     assert_eq!(
         copy.kv().get(b"apple").unwrap(),
@@ -141,7 +142,7 @@ fn a_held_state_is_cut_with_its_graph_as_it_was_held() {
             .graph()
             .held()
             .collect::<Vec<_>>(),
-        [Vgp::new(5)]
+        [Tract::EVERY]
     );
 }
 
@@ -490,8 +491,11 @@ fn a_graph_changes_at_its_version_and_its_partitions_split_by_number() {
     let middle = oleaph_storage::group::beside(Vgp::new(8192));
     let split = Split::new(middle.to_vec(), ShardId::new(2), Epoch::ZERO);
     let (_halves, right) = state.split(&split, Memory::default()).sure().unwrap();
-    assert_eq!(state.graph().held().collect::<Vec<_>>(), [Vgp::new(1)]);
-    assert_eq!(right.graph().held().collect::<Vec<_>>(), [Vgp::new(9000)]);
+    let half = |first, last| Tract::new(Vgp::new(first), last).unwrap();
+    let left_half = half(0, Vgp::new(8191));
+    assert_eq!(state.graph().held().collect::<Vec<_>>(), [left_half]);
+    let right_half = half(8192, Vgp::LAST);
+    assert_eq!(right.graph().held().collect::<Vec<_>>(), [right_half]);
     assert_eq!(
         state
             .graph()

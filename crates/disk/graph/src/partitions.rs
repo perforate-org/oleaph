@@ -2,67 +2,68 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::ops::RangeInclusive;
 
-use lara_graph::low_level::{LowLevel, NodeState};
 use lara_graph::memory::Memory;
-use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, OpenError, Property};
+use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, Property};
 
 pub(crate) mod apart;
 pub(crate) mod chunks;
-mod contents;
 pub(crate) mod draft;
-mod edges;
 pub(crate) mod gathered;
-pub(crate) mod ghosts;
 pub(crate) mod memory;
 pub(crate) mod reads;
 pub(crate) mod removal;
-mod reserved;
 mod room;
+pub(crate) mod sheet;
 #[cfg(feature = "replica")]
 pub(crate) mod stored;
-mod table;
+pub(crate) mod tract;
+mod tracts;
 
 use crate::change::Change;
 use crate::change::intents::EdgeIntents;
 use crate::found::Fans;
 use crate::found::Finding;
-use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::id::{Ends, GlobalVertexId, Tract, Vgp};
 use crate::intent::{Act, Carried, EdgeIntent, Pick, Unfit};
 use crate::partitions::chunks::{Arriving, Assembly};
-use crate::partitions::edges::Joined;
-use crate::partitions::ghosts::{Ghosts, View};
 use crate::partitions::memory::SharedMemory;
-use crate::partitions::reads::{Ghost, Unread};
-use crate::partitions::removal::{Lost, Side, Vanished};
+use crate::partitions::removal::Vanished;
 use crate::partitions::room::Endings;
-use crate::partitions::table::Table;
+use crate::partitions::sheet::Sheet;
+use crate::partitions::tract::TractGraph;
+use crate::partitions::tract::afresh::{self, Writing};
+use crate::partitions::tract::contents::{self, Own};
+use crate::partitions::tract::edges;
+use crate::partitions::tract::names::View;
+use crate::partitions::tracts::Tracts;
 use crate::read::Roster;
 use crate::read::{Common, GraphRead, Neighbors};
 use crate::refusal::Refusal;
 use crate::removal::{MOST_EDGES, Removal};
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
-/// The label of a ghost: a node that stands in its partition for a vertex
-/// of another partition, so that an edge between the two is an edge
-/// inside each. Vertices never carry it.
+/// The label of a ghost: a node that stands in a graph for a vertex of
+/// another, so that an edge between the two is an edge inside each. Vertices
+/// never carry it.
 pub const GHOST: NodeLabel = NodeLabel::new(u16::MAX);
 
-/// What a ghost stands for: the vertex, as [`GlobalVertexId::to_bits`].
-/// Only ghosts have it: the properties of vertices are kept past it
-/// ([`contents`]). It is the first, as a graph looks at every property up to
-/// the last it has declared when a node goes, and ghosts come and go with
-/// edges.
+/// What a node is or stands for: the vertex, as [`GlobalVertexId::to_bits`].
+/// The properties of vertices are kept past it ([`contents`]). It is the
+/// first, as a graph looks at every property up to the last it has declared
+/// when a node goes, and ghosts come and go with edges.
 const STANDS_FOR: Property<u64> = Property::new(0);
 
-/// The partitions a shard holds, each its own graph on memory `M`.
+/// The partitions a shard holds, on memory `M`: those that lie together in
+/// one graph, a [`Tract`] of them.
 ///
-/// An edge between vertices of two partitions is a ghost and an edge in
-/// each: from the vertex to the ghost of the other end where it leaves,
-/// and from the ghost of the first end to the vertex where it enters.
-/// Each partition keeps, beside its graph, which node is the ghost of
-/// which vertex; it is read back from the graph when the partition is
-/// taken ([`Self::take`]), so a partition's bytes are all it is.
+/// Which node a vertex is, its graph says itself. An edge between vertices of
+/// two graphs is a ghost and an edge in each: from the vertex to the ghost of
+/// the other end where it leaves, and from the ghost of the first end to the
+/// vertex where it enters. Beside each graph is kept which node is which
+/// vertex; it is read back from the graph when that is taken
+/// ([`Self::take`]), so a graph's bytes are all it is.
 ///
 /// A change that fails takes back what it made of itself, so it leaves
 /// the partitions as they were; at most a ghost it made may stay behind,
@@ -72,18 +73,13 @@ const STANDS_FOR: Property<u64> = Property::new(0);
 /// bytes: replicas that applied the same changes in the same order.
 #[derive(Debug, Clone)]
 pub struct Partitions<M: Memory = SharedMemory> {
-    held: Table<Partition<M>>,
-    /// The partition part way in from its chunks, if any.
+    held: Tracts<M>,
+    /// The memory of a tract part way in from its chunks, if any.
     incoming: Assembly,
-    /// The partitions on their way in from another shard.
+    /// The memories in from their chunks of a tract that is not whole yet.
+    gathered: BTreeMap<Sheet, SharedMemory>,
+    /// The tracts on their way in from another shard.
     arriving: Arriving,
-}
-
-/// One partition: its graph and its ghosts.
-#[derive(Debug, Clone)]
-struct Partition<M: Memory> {
-    graph: Graph<M>,
-    ghosts: Ghosts,
 }
 
 /// What applying a change did.
@@ -194,7 +190,8 @@ pub enum Error {
     /// The property is the one ghosts have.
     #[error("the property is kept for the database")]
     ReservedProperty,
-    /// The node is a ghost, not a vertex.
+    /// The node is a ghost, not a vertex: it stands for one of a partition
+    /// kept elsewhere, or keeps a number for one that is promised.
     #[error("{0} is a ghost, not a vertex")]
     Ghost(GlobalVertexId),
     /// There is no edge for a part of a transaction to remove. A change
@@ -245,65 +242,30 @@ impl From<Error> for Refusal {
 
 impl<M: Memory + PartialEq> PartialEq for Partitions<M> {
     fn eq(&self, other: &Self) -> bool {
-        // The ghosts are read from the graph, so the bytes are all there
-        // is to compare.
-        self.arriving == other.arriving
-            && self.held.len() == other.held.len()
-            && self
-                .held
-                .iter()
-                .zip(other.held.iter())
-                .all(|((a, mine), (b, theirs))| {
-                    a == b
-                        && LowLevel::new(&mine.graph).memory()
-                            == LowLevel::new(&theirs.graph).memory()
-                })
+        self.arriving == other.arriving && self.held == other.held
     }
 }
 
 impl<M: Memory + Eq> Eq for Partitions<M> {}
 
 impl<M: Memory + Default + Clone> Partitions<M> {
-    /// Holds a copy of `vgp` as `held` does, unless it holds one already or
-    /// `held` holds none.
-    fn copy_from(&mut self, held: &Self, vgp: Vgp) {
-        if !self.held.has(vgp) {
-            self.held.copy_from(&held.held, vgp);
-        }
-    }
-
-    /// Holds each partition `changed` does as it does.
-    fn take_in(&mut self, changed: Self) {
-        self.held.take_in(changed.held);
-    }
-
-    /// Holds `vgp`, empty.
+    /// Holds the graph that `vgp` is in, or, if none is held, an empty one for
+    /// it and the partitions around it that are the shard's ([`Self::cover`])
+    /// and in no other.
     ///
     /// # Errors
     ///
-    /// [`Error::Held`] when it is already held, [`Error::Graph`] when its
-    /// memory cannot grow to hold an empty graph.
-    pub fn hold_new(&mut self, vgp: Vgp) -> Result<(), Error> {
-        if self.held.has(vgp) {
-            return Err(Error::Held(vgp));
+    /// [`Error::Graph`] when its memory cannot grow to hold an empty graph.
+    pub fn hold(&mut self, vgp: Vgp) -> Result<(), Error> {
+        if self.held.get(vgp).is_some() {
+            return Ok(());
         }
-        let graph = Graph::init(M::default()).map_err(|error| Error::Graph {
-            vgp,
-            source: match error {
-                OpenError::Format(source) => source,
-                // Empty memory is always formatted, never read.
-                OpenError::NotAGraph
-                | OpenError::Corrupt
-                | OpenError::Damaged
-                | OpenError::UnsupportedVersion(_)
-                | _ => lara_graph::Error::Corrupt,
-            },
-        })?;
-        self.take(vgp, graph)
+        let tract = self.held.around(vgp);
+        self.take(tract, afresh::empty(tract)?)
     }
 
-    /// Applies `change`, first holding, empty, each partition it names that
-    /// is not held yet: the caller decides which partitions are its own.
+    /// Applies `change`, first holding, empty, a graph for each partition it
+    /// names that is in none yet: the caller decides which partitions are its own.
     /// A change that fails leaves the partitions as they were, see
     /// [`Partitions`].
     ///
@@ -326,6 +288,7 @@ impl<M: Memory + Default + Clone> Partitions<M> {
     ///
     /// As [`Self::apply`].
     pub fn make(&mut self, change: &Change) -> Result<Effect, Error> {
+        contents::check_reserved(change.property())?;
         let applied = match change {
             Change::AddEdge(ends) => return self.carry_out(&EdgeIntent::link(*ends)),
             Change::AddEdgeWithValue { ends, value } => {
@@ -345,22 +308,14 @@ impl<M: Memory + Default + Clone> Partitions<M> {
                 vertex,
                 property,
                 value,
-            } => self.at(*vertex, |graph| {
-                contents::set_property(graph, *vertex, *property, *value)
-            }),
+            } => self.own(*vertex, Own::Set(*property, *value)),
             Change::RemoveProperty {
                 vertex,
                 property,
                 of,
-            } => self.at(*vertex, |graph| {
-                contents::remove_property(graph, *vertex, *property, *of)
-            }),
-            Change::AddNodeLabel { vertex, label } => self.at(*vertex, |graph| {
-                contents::add_node_label(graph, *vertex, *label)
-            }),
-            Change::RemoveNodeLabel { vertex, label } => self.at(*vertex, |graph| {
-                contents::remove_node_label(graph, *vertex, *label)
-            }),
+            } => self.own(*vertex, Own::Unset(*property, *of)),
+            Change::AddNodeLabel { vertex, label } => self.own(*vertex, Own::Label(*label)),
+            Change::RemoveNodeLabel { vertex, label } => self.own(*vertex, Own::Unlabel(*label)),
         };
         applied.map(Effect::from)
     }
@@ -411,18 +366,18 @@ impl<M: Memory + Default + Clone> Partitions<M> {
         self.with_added(part)?.check_beside(part, promised)
     }
 
-    /// Copies of the partitions `part` changes, with the vertices it adds.
+    /// A copy, which shares the pages it does not write, with the vertices
+    /// that `part` adds.
     fn with_added(&self, part: &EdgeIntents) -> Result<Self, Error>
     where
         M: Clone,
     {
-        let mut copies = Self::default();
-        part.vgps().for_each(|vgp| copies.copy_from(self, vgp));
-        copies.reserve(part)?;
+        let mut copy = self.clone();
+        copy.reserve(part)?;
         for vertex in part.additions() {
-            let _added = copies.fill(vertex)?;
+            let _added = copy.fill(vertex)?;
         }
-        Ok(copies)
+        Ok(copy)
     }
 
     /// Whether the vertices `part` adds would be numbered as it says, were
@@ -432,7 +387,7 @@ impl<M: Memory + Default + Clone> Partitions<M> {
         let mut next: BTreeMap<Vgp, u32> = BTreeMap::new();
         part.additions().all(|vertex| {
             let vgp = vertex.vgp();
-            let numbered = || self.graph(vgp).map_or(0, reads::numbered);
+            let numbered = || self.held.get(vgp).map_or(0, |held| held.names().next(vgp));
             let next = next.entry(vgp).or_insert_with(numbered);
             let is_next = vertex.node() == NodeId::new(*next);
             *next = next.saturating_add(1);
@@ -445,10 +400,7 @@ impl<M: Memory + Default + Clone> Partitions<M> {
     fn reserve(&mut self, part: &EdgeIntents) -> Result<(), Error> {
         part.additions().try_for_each(|vertex| {
             let vgp = vertex.vgp();
-            self.holding(core::iter::once(vgp), |held| {
-                let kept = reserved::reserve(&mut held.partition(vgp)?.graph);
-                kept.map_err(|source| Error::Graph { vgp, source })
-            })
+            self.holding([vgp], |held| held.at(vgp)?.reserve(vgp))
         })
     }
 
@@ -460,9 +412,7 @@ impl<M: Memory + Default + Clone> Partitions<M> {
     ///
     /// [`Error::Unheld`] and [`Error::Graph`] when no number is kept for it.
     pub fn fill(&mut self, vertex: GlobalVertexId) -> Result<Effect, Error> {
-        let vgp = vertex.vgp();
-        reserved::fill(&mut self.partition(vgp)?.graph, vertex.node())
-            .map_err(|source| Error::Graph { vgp, source })?;
+        self.at(vertex.vgp())?.fill(vertex)?;
         Ok(Applied::Added(vertex).into())
     }
 
@@ -472,9 +422,7 @@ impl<M: Memory + Default + Clone> Partitions<M> {
     ///
     /// As [`Self::fill`].
     pub fn give_up(&mut self, vertex: GlobalVertexId) -> Result<(), Error> {
-        let vgp = vertex.vgp();
-        reserved::give_up(&mut self.partition(vgp)?.graph, vertex.node())
-            .map_err(|source| Error::Graph { vgp, source })
+        self.at(vertex.vgp())?.give_up(vertex)
     }
 
     /// Whether what `part` does to the vertices there are can be done, as
@@ -495,23 +443,23 @@ impl<M: Memory + Default + Clone> Partitions<M> {
             let bound = last.and_then(|last| alike.get(..=last));
             self.check_alike(bound.unwrap_or_default())
         })?;
-        let endings = Endings::of(part.iter(), promised);
+        let endings = Endings::of(part.iter(), promised, |of| self.homes(of));
         self.check_ends(&endings)?;
         self.check_endings(&endings)?;
         self.check_owned(part)
     }
 
     /// Whether each change of `part` to what a vertex has of its own can be
-    /// made, one after another: tried on copies, which share the pages they
-    /// do not write.
+    /// made, one after another: tried on a copy, which shares the pages it
+    /// does not write.
     fn check_owned(&self, part: &EdgeIntents) -> Result<(), Error>
     where
         M: Clone,
     {
-        let mut copies = Self::default();
+        let mut copy = None;
         part.owned().try_for_each(|owned| {
-            owned.vgps().for_each(|vgp| copies.copy_from(self, vgp));
-            copies.apply(owned).map(drop)
+            let copy = copy.get_or_insert_with(|| self.clone());
+            copy.apply(owned).map(drop)
         })
     }
 
@@ -519,28 +467,22 @@ impl<M: Memory + Default + Clone> Partitions<M> {
     fn remove_whole(&mut self, vertex: GlobalVertexId) -> Result<Effect, Error> {
         let removal = self.removal_of(vertex)?;
         // An edge leads to a vertex, so a partition with none is elsewhere.
-        if !removal.vgps().all(|vgp| self.held.has(vgp)) {
+        if !removal.vgps().all(|vgp| self.held.get(vgp).is_some()) {
             return Err(Error::Scattered(vertex));
         }
         self.remove(&removal)
     }
 
-    /// Makes `change` in the graph of `vertex`'s partition.
-    fn at(
-        &mut self,
-        vertex: GlobalVertexId,
-        change: impl FnOnce(&mut Graph<M>) -> Result<Applied, Error>,
-    ) -> Result<Applied, Error> {
+    /// Makes `change` to what `vertex` has of its own.
+    fn own(&mut self, vertex: GlobalVertexId, change: Own) -> Result<Applied, Error> {
         let vgp = vertex.vgp();
-        self.holding(core::iter::once(vgp), |held| {
-            change(&mut held.partition(vgp)?.graph)
-        })
+        self.holding([vgp], |held| held.at(vgp)?.change(vertex, change))
     }
 
     /// Adds a vertex with `labels` to `vgp`.
     fn add(&mut self, vgp: Vgp, labels: &[NodeLabel]) -> Result<Applied, Error> {
-        self.holding(core::iter::once(vgp), |held| {
-            held.add_node(vgp, labels).map(Applied::Added)
+        self.holding([vgp], |held| {
+            held.at(vgp)?.add(vgp, labels).map(Applied::Added)
         })
     }
 
@@ -619,12 +561,12 @@ impl<M: Memory + Default + Clone> Partitions<M> {
     }
 
     /// Adds the edge of each of `links` at each of its ends held here, a
-    /// partition after another: the places in `links` of those a graph
+    /// tract after another: the places in `links` of those a graph
     /// refused, which are at neither end.
     fn link_all(&mut self, links: &[&EdgeIntent]) -> BTreeSet<usize> {
         let mut by: BTreeMap<Vgp, Vec<(usize, &EdgeIntent)>> = BTreeMap::new();
         for (place, link) in links.iter().enumerate() {
-            for vgp in link.vgps() {
+            for vgp in self.homes(link) {
                 by.entry(vgp).or_default().push((place, link));
             }
         }
@@ -632,7 +574,7 @@ impl<M: Memory + Default + Clone> Partitions<M> {
         for (vgp, mut here) in by {
             here.retain(|(place, _)| !refused.contains(place));
             let failed = match self.held.get_mut(vgp) {
-                Some(partition) => partition.link_all(vgp, &here),
+                Some(tract) => tract.link_all(&here),
                 None => here,
             };
             for (place, link) in failed {
@@ -643,97 +585,174 @@ impl<M: Memory + Default + Clone> Partitions<M> {
         refused
     }
 
-    /// Takes away the edge of `link`, which failed in the partition `vgp`,
+    /// Takes away the edge of `link`, which failed in the tract of `vgp`,
     /// where it was added before.
     fn take_back(&mut self, link: &EdgeIntent, vgp: Vgp) {
         let Act::Link(value, _) = link.act() else {
             return;
         };
-        for before in link.vgps().filter(|before| *before < vgp) {
-            if let Some(partition) = self.held.get_mut(before) {
-                let _: Removed = partition.unlink(before, link.ends(), &[value]);
+        let homes = self.homes(link).into_iter();
+        for before in homes.filter(|before| *before < vgp) {
+            if let Some(tract) = self.held.get_mut(before) {
+                let _: Removed = tract.unlink(link.ends(), &[value]);
             }
         }
     }
 
-    /// Makes `change`, first holding, empty, each of `vgps` that is not
-    /// held yet, and no longer when it fails.
+    /// Makes `change`, first holding, empty, a graph for each of `vgps` that
+    /// is in none yet, and no longer when it fails.
     fn holding<T>(
         &mut self,
-        vgps: impl Iterator<Item = Vgp>,
+        vgps: impl IntoIterator<Item = Vgp>,
         change: impl FnOnce(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let fresh: Vec<Vgp> = vgps.filter(|vgp| !self.held.has(*vgp)).collect();
-        let applied = fresh
-            .iter()
-            .try_for_each(|&vgp| self.hold_new(vgp))
-            .and_then(|()| change(self));
+        let mut fresh = Vec::new();
+        let held = vgps.into_iter().try_for_each(|vgp| {
+            if self.held.get(vgp).is_none() {
+                self.hold(vgp)?;
+                fresh.push(vgp);
+            }
+            Ok(())
+        });
+        let applied = held.and_then(|()| change(self));
         if applied.is_err() {
             for vgp in fresh {
-                drop(self.release(vgp));
+                drop(self.held.remove(vgp));
             }
         }
         applied
     }
 
+    /// The tracts held whose graphs are written afresh since they were cut,
+    /// ascending.
+    pub fn writing(&self) -> impl Iterator<Item = Tract> + '_ {
+        let writing = self.held.iter().filter(|held| held.is_writing());
+        writing.map(TractGraph::tract)
+    }
+
+    /// Whether the graph of a tract held is written afresh.
+    #[must_use]
+    pub fn is_writing(&self) -> bool {
+        self.writing().next().is_some()
+    }
+
+    /// Writes the graph that `vgp` is in afresh a little further, if it was
+    /// cut ([`Self::cut`]) and is not whole yet: about `most` nodes and edges.
+    /// Once it is, its tract goes by it alone.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unheld`] when none is held, and [`Error::Graph`] when its
+    /// graph is damaged or the fresh one has no room: neither can go on.
+    pub fn write(&mut self, vgp: Vgp, most: u32) -> Result<Writing, Error> {
+        self.at(vgp)?.write(most)
+    }
+
+    /// Has the partitions before `at` and those from there on be in different
+    /// graphs.
+    ///
+    /// Where one graph had vertices of both, both sides answer and change at
+    /// once as they will. They go by the graph of the whole until each has
+    /// written its own: see [`Self::write`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Graph`] when there is no room for an empty graph. Nothing
+    /// changes then.
+    pub fn cut(&mut self, at: Vgp) -> Result<(), Error> {
+        self.held.cut(at)
+    }
+
+    /// Has the partitions `vgps` and the others be in different graphs, as
+    /// [`Self::cut`] at both ends of them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::cut`]: they may be cut at their start alone then.
+    pub fn cut_out(&mut self, vgps: &RangeInclusive<Vgp>) -> Result<(), Error> {
+        self.cut(*vgps.start())?;
+        vgps.end().next().map_or(Ok(()), |past| self.cut(past))
+    }
+
     /// Splits off the partitions from `at` on, which the returned
     /// partitions hold; this keeps those before it.
-    #[must_use]
-    pub fn split_off(&mut self, at: Vgp) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::cut`].
+    pub fn split_off(&mut self, at: Vgp) -> Result<Self, Error> {
+        self.cut(at)?;
+        Ok(Self {
             held: self.held.split_off(at),
-            incoming: Assembly::default(),
-            arriving: Arriving::default(),
+            ..Self::default()
+        })
+    }
+
+    /// Lets go of the partitions `vgps`, those of a graph that has others too
+    /// among them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::cut`].
+    pub fn release(&mut self, vgps: &RangeInclusive<Vgp>) -> Result<(), Error> {
+        self.cut_out(vgps)?;
+        let gone: Vec<_> = self.held.among(vgps).map(TractGraph::tract).collect();
+        for tract in gone {
+            drop(self.held.remove(tract.first()));
         }
+        Ok(())
     }
 }
 
 impl<M: Memory> Default for Partitions<M> {
     fn default() -> Self {
         Self {
-            held: Table::default(),
+            held: Tracts::default(),
             incoming: Assembly::default(),
+            gathered: BTreeMap::new(),
             arriving: Arriving::default(),
         }
     }
 }
 
 impl<M: Memory + Clone> Partitions<M> {
-    /// Holds `vgp`, whose graph is `graph`.
+    /// Holds `tract`, whose graph is `graph`.
     ///
     /// # Errors
     ///
-    /// [`Error::Held`] when it is already held, [`Error::Graph`] when a
-    /// ghost's vertex cannot be read back.
-    pub fn take(&mut self, vgp: Vgp, graph: Graph<M>) -> Result<(), Error> {
-        if self.held.has(vgp) {
-            return Err(Error::Held(vgp));
-        }
-        let mut ghosts = Ghosts::default();
-        for node in graph.nodes_with_label(GHOST) {
-            if let Some(vertex) = ghosts::stands_for(&graph, vgp, node)? {
-                ghosts.insert(vertex, node);
-            }
-        }
-        self.held.insert(vgp, Partition { graph, ghosts });
-        Ok(())
+    /// [`Error::Held`] when one of its partitions is held already,
+    /// [`Error::Graph`] when a node does not say which vertex it is.
+    pub fn take(&mut self, tract: Tract, graph: Graph<M>) -> Result<(), Error> {
+        self.held.insert(TractGraph::new(tract, graph)?)
     }
 
-    /// Lets go of `vgp`, handing back its graph; `None` when it is not
-    /// held.
-    pub fn release(&mut self, vgp: Vgp) -> Option<Graph<M>> {
-        self.held.remove(vgp).map(|partition| partition.graph)
+    /// Goes on as `left`, a copy of it that was changed since.
+    fn go_on_as(&mut self, left: Self) {
+        self.held = left.held;
     }
 
-    /// The partitions held, ascending.
-    pub fn held(&self) -> impl Iterator<Item = Vgp> + '_ {
-        self.held.iter().map(|(vgp, _)| vgp)
+    /// Has `cover` be the partitions that are the shard's, held yet or not:
+    /// a change to one in no graph makes one for it and those around it. They
+    /// are all there may be until told.
+    pub fn cover(&mut self, cover: Vec<Tract>) {
+        self.held.cover(cover);
     }
 
-    /// `vgp`'s graph, to read; `None` when it is not held.
+    /// The tracts held, ascending.
+    pub fn held(&self) -> impl Iterator<Item = Tract> + '_ {
+        self.held.iter().map(TractGraph::tract)
+    }
+
+    /// The tract held that `vgp` is in.
+    #[must_use]
+    pub fn tract(&self, vgp: Vgp) -> Option<Tract> {
+        self.held.get(vgp).map(TractGraph::tract)
+    }
+
+    /// The graph that `vgp` is in, to read; `None` when it is not held.
     #[must_use]
     pub fn graph(&self, vgp: Vgp) -> Option<&Graph<M>> {
-        self.held.get(vgp).map(|partition| &partition.graph)
+        self.held.get(vgp).map(TractGraph::graph)
     }
 
     /// The vertices at the other end of `vertex`'s edges of `label` in
@@ -764,7 +783,9 @@ impl<M: Memory + Clone> Partitions<M> {
         vertex: GlobalVertexId,
         property: AnyProperty,
     ) -> Result<Option<PropertyValue>, Error> {
-        contents::property_of(self.graph_of(vertex)?, vertex, property)
+        contents::check_reserved(Some(property))?;
+        let view = self.view_of(vertex)?;
+        contents::property_of(view.graph(), view.here(vertex)?, property)
     }
 
     /// `vertex`'s labels, ascending.
@@ -773,7 +794,8 @@ impl<M: Memory + Clone> Partitions<M> {
     ///
     /// As [`Self::neighbors`].
     pub fn node_labels(&self, vertex: GlobalVertexId) -> Result<Vec<NodeLabel>, Error> {
-        contents::node_labels(self.graph_of(vertex)?, vertex)
+        let view = self.view_of(vertex)?;
+        contents::node_labels(view.graph(), view.here(vertex)?)
     }
 
     /// What each edge `ends` carries, the least first; none when there is no
@@ -784,10 +806,10 @@ impl<M: Memory + Clone> Partitions<M> {
     /// As [`Self::neighbors`], of the vertex the edges leave.
     pub fn edges_between(&self, ends: Ends) -> Result<Vec<Option<EdgeValue>>, Error> {
         let from = ends.from();
-        let vgp = from.vgp();
-        let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
-        partition.vertex(from)?;
-        Ok(partition.values(vgp, ends))
+        let held = self.held.get(from.vgp());
+        let held = held.ok_or_else(|| Error::Unheld(from.vgp()))?;
+        let _here = held.view().here(from)?;
+        Ok(held.values(ends))
     }
 
     /// The vertices [`Self::neighbors`] reads, each with what its edge
@@ -818,7 +840,7 @@ impl<M: Memory + Clone> Partitions<M> {
         direction: Direction,
     ) -> Result<u32, Error> {
         let edges = Neighbors::new(vertex, label, direction);
-        reads::degree_in(self.graph_of(vertex)?, &edges)
+        reads::degree_in(self.view_of(vertex)?, &edges)
     }
 
     /// Runs `read`.
@@ -830,45 +852,38 @@ impl<M: Memory + Clone> Partitions<M> {
     /// [`Self::degree`], [`Self::edges_between`], [`Self::property`] and
     /// [`Self::node_labels`].
     pub fn read(&self, read: &GraphRead) -> Finding {
-        let found = self
-            .held
-            .get(read.vgp())
-            .ok_or_else(|| Error::Unheld(read.vgp()).into())
-            .and_then(|partition| reads::read_in(partition.view(), read, self.ghost(read)));
-        found.map_err(|unread| match unread {
-            Unread::Refused(error) => error.into(),
-            // This names its own ghosts, so it never says so of one.
-            Unread::NotGhost(_) => Refusal::Absent,
-        })
+        reads::read_in(self.view(read.vgp())?, read).map_err(Refusal::from)
     }
 
     /// Runs each of `reads`: what [`Self::read`] finds of each, in their
     /// order.
     ///
-    /// Neighbors of many vertices of one partition along one step, or their
+    /// Neighbors of many vertices of one tract along one step, or their
     /// edges with what each carries, one after another in `reads`, are read
     /// together: the waits for memory of some overlap, where reads one by one
-    /// wait in turn. So are the properties of many vertices of one partition,
-    /// as the partition is asked but once which there are.
+    /// wait in turn. So are the properties of many vertices of one tract,
+    /// as its graph is asked but once which there are.
     #[must_use]
     pub fn read_each(&self, reads: &[GraphRead]) -> Vec<Finding> {
         let mut found = Vec::with_capacity(reads.len());
-        for run in reads.chunk_by(GraphRead::goes_with) {
+        let mut held = None;
+        let together = |one: &GraphRead, next: &GraphRead| {
+            one.goes_with(next) && self.is_same(&mut held, one.vgp(), next.vgp())
+        };
+        for run in reads.chunk_by(together) {
             match run {
                 [GraphRead::Neighbors(first), _, ..]
-                    if let Some(partition) = self.held.get(first.vertex().vgp()) =>
+                    if let Ok(view) = self.view(first.vertex().vgp()) =>
                 {
-                    reads::neighbors_each(partition.view(), *first, run, &mut found);
+                    reads::neighbors_each(view, *first, run, &mut found);
                 }
                 [GraphRead::Edges(first), _, ..]
-                    if let Some(partition) = self.held.get(first.vertex().vgp()) =>
+                    if let Ok(view) = self.view(first.vertex().vgp()) =>
                 {
-                    reads::edges_each(partition.view(), *first, run, &mut found);
+                    reads::edges_each(view, *first, run, &mut found);
                 }
-                [GraphRead::Properties(first), _, ..]
-                    if let Some(partition) = self.held.get(first.vgp()) =>
-                {
-                    reads::properties_each(&partition.graph, run, &mut found);
+                [GraphRead::Properties(first), _, ..] if let Ok(view) = self.view(first.vgp()) => {
+                    reads::properties_each(view, run, &mut found);
                 }
                 _ => found.extend(run.iter().map(|read| self.read(read))),
             }
@@ -882,16 +897,12 @@ impl<M: Memory + Clone> Partitions<M> {
     ///
     /// As [`Self::neighbors`], of either vertex.
     pub fn common(&self, common: &Common) -> Result<Vec<GlobalVertexId>, Error> {
-        let of = |vertex: GlobalVertexId| {
-            let vgp = vertex.vgp();
-            self.held.get(vgp).ok_or(Error::Unheld(vgp))
-        };
-        let [one, other] = common.of().map(of);
+        let [one, other] = common.of().map(|vertex| self.view_of(vertex));
         reads::shared([one?, other?], common)
     }
 
     /// Where the edges of `label` lead in `direction` from each of `vertices`:
-    /// what [`Neighbors`] finds of each, in one list. Those of one partition
+    /// what [`Neighbors`] finds of each, in one list. Those of one tract
     /// one after another are read together, as [`Self::read_each`] says.
     ///
     /// # Errors
@@ -904,12 +915,8 @@ impl<M: Memory + Clone> Partitions<M> {
         direction: Direction,
     ) -> Result<Fans, Refusal> {
         let mut fans = Fans::of(vertices.len());
-        for run in vertices.chunk_by(|one, other| one.vgp() == other.vgp()) {
-            let Some(vgp) = run.first().map(|vertex| vertex.vgp()) else {
-                continue;
-            };
-            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
-            reads::fans_in(partition.view(), run, (label, direction), &mut fans)?;
+        for (view, run) in self.runs(vertices) {
+            reads::fans_in(view?, run, (label, direction), &mut fans)?;
         }
         Ok(fans)
     }
@@ -927,14 +934,11 @@ impl<M: Memory + Clone> Partitions<M> {
         direction: Direction,
     ) -> Result<Vec<u32>, Refusal> {
         let mut degrees = Vec::with_capacity(vertices.len());
-        for run in vertices.chunk_by(|one, other| one.vgp() == other.vgp()) {
-            let Some(vgp) = run.first().map(|vertex| vertex.vgp()) else {
-                continue;
-            };
-            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
+        for (view, run) in self.runs(vertices) {
+            let view = view?;
             for vertex in run {
-                is_vertex(&partition.graph, *vertex)?;
-                degrees.push(partition.graph.degree(vertex.node(), label, direction));
+                let edges = Neighbors::new(*vertex, label, direction);
+                degrees.push(reads::degree_in(view, &edges)?);
             }
         }
         Ok(degrees)
@@ -946,21 +950,15 @@ impl<M: Memory + Clone> Partitions<M> {
         roster: &Roster,
         keeps: impl Fn(GlobalVertexId) -> bool,
     ) -> Vec<GlobalVertexId> {
-        let mut listed = Vec::new();
-        for (vgp, partition) in self.held.range(&roster.partitions()) {
-            if listed.len() >= roster.most() {
-                break;
-            }
-            reads::list_in(&partition.graph, vgp, roster, &keeps, &mut listed);
-        }
-        listed
+        let views = self.held.among(&roster.partitions()).map(TractGraph::view);
+        reads::list_in(views, roster, keeps)
     }
 
-    /// How many vertices `roster` asks for, however many it wants at most, in
-    /// all of its partitions.
+    /// How many vertices `roster` asks for, however many it wants at most, live
+    /// in its partitions.
     pub(crate) fn count(&self, roster: &Roster) -> u64 {
-        let held = self.held.range(&roster.partitions());
-        let counts = held.map(|(_, partition)| reads::count_in(&partition.graph, roster.label()));
+        let held = self.held.among(&roster.partitions());
+        let counts = held.map(|held| reads::count_in(held.view(), roster));
         counts.fold(0, u64::saturating_add)
     }
 
@@ -971,46 +969,53 @@ impl<M: Memory + Clone> Partitions<M> {
             .is_ok_and(|labels| label.is_none_or(|label| labels.contains(&label)))
     }
 
-    /// The ghost of the vertex `read` names in another partition than the one
-    /// it reads.
-    pub(crate) fn ghost(&self, read: &GraphRead) -> Ghost {
-        let GraphRead::Between(ends) = read else {
-            return Ghost::Absent;
+    /// The partition that names the tract `vgp` is in, its first: `vgp` itself
+    /// when it is in none.
+    fn home(&self, vgp: Vgp) -> Vgp {
+        self.tract(vgp).map_or(vgp, Tract::first)
+    }
+
+    /// The tracts that the ends of `intent` held here live in, each once,
+    /// ascending, by name ([`Self::home`]).
+    fn homes(&self, intent: &EdgeIntent) -> BTreeSet<Vgp> {
+        intent.vgps().map(|vgp| self.home(vgp)).collect()
+    }
+
+    /// Whether `one` and `other` are in one tract, where `last` is one of
+    /// those looked at last.
+    fn is_same(&self, last: &mut Option<Tract>, one: Vgp, other: Vgp) -> bool {
+        if one == other {
+            return true;
+        }
+        if last.is_none_or(|last| !last.contains(one)) {
+            *last = self.tract(one);
+        }
+        last.is_some_and(|last| last.contains(other))
+    }
+
+    /// `vertices` in runs of those of one tract, each with its graph: a look for
+    /// the tract of each vertex takes longer than some reads of it.
+    fn runs<'run>(
+        &self,
+        vertices: &'run [GlobalVertexId],
+    ) -> impl Iterator<Item = (Result<View<'_, M>, Error>, &'run [GlobalVertexId])> {
+        let mut held = None;
+        let together = move |one: &GlobalVertexId, next: &GlobalVertexId| {
+            self.is_same(&mut held, one.vgp(), next.vgp())
         };
-        self.held
-            .get(read.vgp())
-            .and_then(|partition| partition.ghosts.node(ends.to()))
-            .map_or(Ghost::Absent, Ghost::Node)
+        let runs = vertices.chunk_by(together);
+        runs.filter_map(|run| Some((self.view_of(*run.first()?), run)))
     }
 
-    /// The graph of `vertex`'s partition.
-    fn graph_of(&self, vertex: GlobalVertexId) -> Result<&Graph<M>, Error> {
-        let vgp = vertex.vgp();
-        self.graph(vgp).ok_or(Error::Unheld(vgp))
+    /// The graph that `vgp` is in, with its names.
+    pub(crate) fn view(&self, vgp: Vgp) -> Result<View<'_, M>, Error> {
+        let held = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
+        Ok(held.view())
     }
 
-    /// The graph of `vertex`'s partition, and its ghosts.
+    /// As [`Self::view`], of the partition of `vertex`.
     fn view_of(&self, vertex: GlobalVertexId) -> Result<View<'_, M>, Error> {
-        let vgp = vertex.vgp();
-        let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
-        Ok(partition.view())
-    }
-
-    fn add_node(&mut self, vgp: Vgp, labels: &[NodeLabel]) -> Result<GlobalVertexId, Error> {
-        if labels.contains(&GHOST) {
-            return Err(Error::ReservedLabel);
-        }
-        let partition = self.partition(vgp)?;
-        let graph = |source| Error::Graph { vgp, source };
-        let node = partition.graph.add_node().map_err(graph)?;
-        for &label in labels {
-            if let Err(source) = partition.graph.add_node_label(node, label) {
-                // A node with no edges is taken away at once.
-                partition.graph.remove_node(node).unwrap_or_default();
-                return Err(graph(source));
-            }
-        }
-        Ok(GlobalVertexId::new(vgp, node))
+        self.view(vertex.vgp())
     }
 
     /// Whether `intent` can be carried out: its vertices are there, and
@@ -1032,11 +1037,11 @@ impl<M: Memory + Clone> Partitions<M> {
         for vertex in intent.vertices() {
             let vgp = vertex.vgp();
             // A partition not held yet is one with no vertex.
-            let partition = self.held.get(vgp).ok_or(Error::Graph {
+            let held = self.held.get(vgp).ok_or(Error::Graph {
                 vgp,
                 source: lara_graph::Error::UnknownNode,
             })?;
-            partition.takes(vgp, vertex, intent)?;
+            held.takes(vertex, intent)?;
         }
         Ok(())
     }
@@ -1050,10 +1055,10 @@ impl<M: Memory + Clone> Partitions<M> {
         let bound = alike.iter().find(|intent| intent.goes_by_edges());
         for (intent, vgp) in bound
             .into_iter()
-            .flat_map(|of| of.vgps().map(move |vgp| (of, vgp)))
+            .flat_map(|of| self.homes(of).into_iter().map(move |vgp| (of, vgp)))
         {
-            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
-            let carried = Carried::from_iter(partition.values(vgp, intent.ends()));
+            let held = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
+            let carried = Carried::from_iter(held.values(intent.ends()));
             let undergone = carried.undergo(alike.iter().map(EdgeIntent::act));
             undergone.map_err(|unfit| match unfit {
                 Unfit::Absent => Error::Absent,
@@ -1070,13 +1075,13 @@ impl<M: Memory + Clone> Partitions<M> {
     }
 
     /// Checks that the edge `intent` adds has room at both its ends, in
-    /// each partition of it held here, beside every edge that `others` add
+    /// each tract of it held here, beside every edge that `others` add
     /// before it or after, whatever is removed in between, and that those
     /// of its label among them there carry values of its type, or none if
     /// it does not either. One that removes an edge needs none.
     ///
     /// Only its ends are looked at: a node runs out of room for labels and
-    /// for edges of one label, while a partition's node ids and pages are
+    /// for edges of one label, while a graph's node ids and pages are
     /// as many as a `u32` counts, more than its memory holds.
     ///
     /// # Errors
@@ -1093,75 +1098,90 @@ impl<M: Memory + Clone> Partitions<M> {
                 || near.contains(&ends.to())
         };
         let near = others.iter().filter(is_near).copied();
-        self.check_endings(&Endings::of([intent], near))
+        self.check_endings(&Endings::of([intent], near, |of| self.homes(of)))
     }
 
     /// Checks that the vertices of `endings` are there, and that their edges
     /// may carry what they do, as [`Self::check`] does of one.
     fn check_ends(&self, endings: &Endings) -> Result<(), Error> {
-        for at in endings.by_vertex().filter(|at| at.is_owned()) {
+        let endings = endings.by_vertex();
+        for at in endings.filter(|at| self.home(at.vertex().vgp()) == at.vgp()) {
             let vgp = at.vgp();
             // A partition not held yet is one with no vertex.
-            let partition = self.held.get(vgp).ok_or(Error::Graph {
+            let held = self.held.get(vgp).ok_or(Error::Graph {
                 vgp,
                 source: lara_graph::Error::UnknownNode,
             })?;
-            partition.vertex(at.vertex())?;
+            let _here = held.view().here(at.vertex())?;
         }
         Ok(())
     }
 
     /// Checks that `endings` have room, as [`Self::check_room`] does.
     fn check_endings(&self, endings: &Endings) -> Result<(), Error> {
-        for carried in endings.carried() {
-            let graph = |vgp| move |source| Error::Graph { vgp, source };
-            let (vgp, label, of) =
-                carried.map_err(|vgp| graph(vgp)(lara_graph::Error::WrongKind))?;
-            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
-            edges::check_type(&partition.graph, label, of).map_err(graph(vgp))?;
+        for (home, label, of) in endings.carried() {
+            let held = self.held.get(home).ok_or(Error::Unheld(home))?;
+            let of = of.ok_or(lara_graph::Error::WrongKind);
+            of.and_then(|of| edges::check_type(held.graph(), label, of))
+                .map_err(|source| {
+                    let mut at = endings.asked(home, label);
+                    let vgp = at.find_map(|vertex| self.at_home(vertex, home));
+                    let vgp = vgp.unwrap_or(home);
+                    Error::Graph { vgp, source }
+                })?;
         }
         for at in endings.by_vertex() {
-            let vgp = at.vgp();
-            let partition = self.held.get(vgp).ok_or(Error::Unheld(vgp))?;
-            at.check(&partition.graph, partition.node(vgp, at.vertex()))
-                .map_err(|source| Error::Graph { vgp, source })?;
+            let home = at.vgp();
+            let held = self.held.get(home).ok_or(Error::Unheld(home))?;
+            at.check(held.graph(), held.names().node(at.vertex()))
+                .map_err(|source| {
+                    let vgp = self.at_home(at.vertex(), home).unwrap_or(home);
+                    Error::Graph { vgp, source }
+                })?;
         }
         Ok(())
     }
 
+    /// The partition of `vertex`, if it lives in `home` and has no more than
+    /// a ghost elsewhere.
+    fn at_home(&self, vertex: GlobalVertexId, home: Vgp) -> Option<Vgp> {
+        let vgp = vertex.vgp();
+        (self.home(vgp) == home).then_some(vgp)
+    }
+
     /// Adds the edge of `intent`, which carries `value`, at each of its ends
-    /// held here: once, where both are in one partition.
+    /// held here: once, where both are in one tract.
     fn link(&mut self, intent: &EdgeIntent, value: Option<&EdgeValue>) -> Result<Effect, Error> {
         let mut linked = Vec::new();
         let ends = intent.ends();
-        let failed = intent.vgps().try_for_each(|vgp| {
-            self.partition(vgp)?.link(vgp, ends, value)?;
+        let failed = self.homes(intent).into_iter().try_for_each(|vgp| {
+            self.at(vgp)?.link(ends, value)?;
             linked.push(vgp);
             Ok(())
         });
         if failed.is_err() {
             // An end that fails takes back the one before it.
             for vgp in linked {
-                let _: Removed = self.partition(vgp)?.unlink(vgp, ends, &[value.copied()]);
+                let _: Removed = self.at(vgp)?.unlink(ends, &[value.copied()]);
             }
         }
         failed.map(|()| Effect::from(Applied::Linked))
     }
 
     /// Removes an edge like that of `intent` for each of `picks`, the one it
-    /// says of those the picks before it leave, in each partition of its ends
+    /// says of those the picks before it leave, in each tract of its ends
     /// held here: what each did. Both ends have the same edges, as one change
     /// makes one at each and one takes it away, so that both take the same.
     fn unlink(&mut self, intent: &EdgeIntent, picks: &[Pick]) -> Result<Vec<Effect>, Error> {
         let ends = intent.ends();
         let mut effects = vec![Effect::absent(); picks.len()];
-        for vgp in intent.vgps() {
-            let partition = self.partition(vgp)?;
+        for vgp in self.homes(intent) {
+            let tract = self.at(vgp)?;
             // What they carry is read once for all of them.
-            let mut carried = Carried::from_iter(partition.values(vgp, ends));
+            let mut carried = Carried::from_iter(tract.values(ends));
             let taken: Vec<_> = picks.iter().map(|pick| carried.take(*pick).ok()).collect();
             let gone: Vec<_> = taken.iter().copied().flatten().collect();
-            let removed = partition.unlink(vgp, ends, &gone);
+            let removed = tract.unlink(ends, &gone);
             let found = effects.iter_mut().zip(taken);
             for (effect, took) in found.filter_map(|(effect, took)| Some((effect, took?))) {
                 *effect = Effect {
@@ -1182,19 +1202,18 @@ impl<M: Memory + Clone> Partitions<M> {
     /// otherwise as [`Self::neighbors`].
     pub fn removal_of(&self, vertex: GlobalVertexId) -> Result<Removal, Error> {
         let view = self.view_of(vertex)?;
-        let graph = view.graph();
-        is_vertex(graph, vertex)?;
-        let kinds = edges::kinds(graph, vertex.node());
+        let (graph, here) = (view.graph(), view.here(vertex)?);
+        let kinds = edges::kinds(graph, here.node());
         let edges = kinds.iter().fold(0_u32, |edges, (label, direction)| {
-            edges.saturating_add(graph.degree(vertex.node(), *label, *direction))
+            edges.saturating_add(graph.degree(here.node(), *label, *direction))
         });
         if edges > MOST_EDGES {
             return Err(Error::Crowded(vertex));
         }
         let mut reach = BTreeSet::new();
         for (label, direction) in kinds {
-            for node in &graph.neighbors_directed(vertex.node(), label, direction) {
-                let _new: bool = reach.insert(view.vertex(vertex.vgp(), node)?.vgp());
+            for node in &graph.neighbors_directed(here.node(), label, direction) {
+                let _new: bool = reach.insert(view.vertex(node)?.vgp());
             }
         }
         Ok(Removal::new(vertex, reach))
@@ -1210,13 +1229,14 @@ impl<M: Memory + Clone> Partitions<M> {
     /// as [`Self::removal_of`].
     pub fn check_removal(&self, removal: &Removal) -> Result<(), Error> {
         let vertex = removal.vertex();
-        if !removal.vgps().any(|vgp| vgp == vertex.vgp()) {
+        let home = vertex.vgp();
+        if !removal.vgps().any(|vgp| vgp == home) {
             return Ok(());
         }
         // A partition not held yet is one with no vertex.
-        if !self.held.has(vertex.vgp()) {
+        if self.held.get(home).is_none() {
             return Err(Error::Graph {
-                vgp: vertex.vgp(),
+                vgp: home,
                 source: lara_graph::Error::UnknownNode,
             });
         }
@@ -1241,12 +1261,13 @@ impl<M: Memory + Clone> Partitions<M> {
         self.check_removal(removal)?;
         let vertex = removal.vertex();
         let mut gone = Vanished::default();
-        for vgp in removal.vgps() {
+        let homes: BTreeSet<Vgp> = removal.vgps().map(|vgp| self.home(vgp)).collect();
+        for home in homes {
             // One not held yet has no ghost.
-            if let Some(partition) = self.held.get_mut(vgp)
-                && let Some(node) = partition.node(vgp, vertex)
+            if let Some(tract) = self.held.get_mut(home)
+                && let Some(lost) = tract.remove(vertex)?
             {
-                gone.add(vgp, partition.remove(vgp, vertex, node)?);
+                gone.add(tract.tract().contains(vertex.vgp()).then_some(vertex), lost);
             }
         }
         Ok(Effect {
@@ -1256,19 +1277,22 @@ impl<M: Memory + Clone> Partitions<M> {
         })
     }
 
-    /// The bytes `vgp`'s memory grew to, none when it is not held: the same
-    /// on every replica, whichever of its pages it keeps.
+    /// The bytes that the vertices of `vgp` and their edges take, about: the
+    /// same on every replica, however its graph lies in memory.
     fn grown(&self, vgp: Vgp) -> u64 {
-        self.graph(vgp).map_or(0, reads::grown)
+        self.held
+            .get(vgp)
+            .map_or(0, |held| held.names().weight(vgp))
     }
 
-    fn partition(&mut self, vgp: Vgp) -> Result<&mut Partition<M>, Error> {
+    /// The tract that `vgp` is in, to change.
+    fn at(&mut self, vgp: Vgp) -> Result<&mut TractGraph<M>, Error> {
         self.held.get_mut(vgp).ok_or(Error::Unheld(vgp))
     }
 }
 
 /// The vertices at the other end of `vertex`'s edges of `label` in
-/// `direction`, in `view`, its partition's: what
+/// `direction`, in `view`, its tract's: what
 /// [`Partitions::neighbors`] reads.
 fn neighbors_in<M: Memory>(
     view: View<'_, M>,
@@ -1276,274 +1300,68 @@ fn neighbors_in<M: Memory>(
     label: EdgeLabel,
     direction: Direction,
 ) -> Result<Vec<GlobalVertexId>, Error> {
-    is_vertex(view.graph(), vertex)?;
-    let nodes = view
-        .graph()
-        .neighbors_directed(vertex.node(), label, direction);
-    view.vertices(vertex.vgp(), nodes.len(), nodes.iter())
+    let node = view.here(vertex)?.node();
+    let nodes = view.graph().neighbors_directed(node, label, direction);
+    view.vertices(nodes.len(), nodes.iter())
 }
 
-/// Checks that `vertex` is a vertex of `graph`, its partition's: not a
-/// ghost, nor one removed.
-fn is_vertex<M: Memory>(graph: &Graph<M>, vertex: GlobalVertexId) -> Result<(), Error> {
-    let of = |source| Error::Graph {
-        vgp: vertex.vgp(),
-        source,
-    };
-    match LowLevel::new(graph).node_state(vertex.node()).map_err(of)? {
-        NodeState::Live => {}
-        NodeState::Deleting => return Err(of(lara_graph::Error::Deleting)),
-        NodeState::Deleted => return Err(of(lara_graph::Error::Deleted)),
-    }
-    if graph.has_node_label(vertex.node(), GHOST).map_err(of)? {
-        Err(Error::Ghost(vertex))
-    } else {
-        Ok(())
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::tract::TractGraph;
+    use super::{Applied, Change, Ends, Partitions, Vgp};
+    use lara_graph::EdgeLabel;
 
-impl<M: Memory> Partition<M> {
-    /// Its graph, to read, with its ghosts.
-    const fn view(&self) -> View<'_, M> {
-        View::kept(&self.graph, &self.ghosts)
-    }
-
-    /// Checks that `vertex` is a vertex of this partition, not a ghost.
-    fn vertex(&self, vertex: GlobalVertexId) -> Result<(), Error> {
-        is_vertex(&self.graph, vertex)
-    }
-
-    /// Checks that `vertex` is a vertex of this partition, `vgp`, and that an
-    /// edge may carry what `intent` adds one with.
-    fn takes(&self, vgp: Vgp, vertex: GlobalVertexId, intent: &EdgeIntent) -> Result<(), Error> {
-        self.vertex(vertex)?;
-        let Act::Link(value, _) = intent.act() else {
-            return Ok(());
-        };
-        edges::check_value(&self.graph, intent.ends().label(), value.as_ref())
-            .map_err(|source| Error::Graph { vgp, source })
-    }
-
-    /// The ghost of `vertex` in this partition, `vgp`, made if it has none.
-    fn ghost(&mut self, vgp: Vgp, vertex: GlobalVertexId) -> Result<NodeId, Error> {
-        if let Some(node) = self.ghosts.node(vertex) {
-            return Ok(node);
-        }
-        let graph = |source| Error::Graph { vgp, source };
-        let node = self.graph.add_node().map_err(graph)?;
-        let _: bool = self.graph.add_node_label(node, GHOST).map_err(graph)?;
-        self.graph
-            .set_property(node, STANDS_FOR, vertex.to_bits())
-            .map_err(graph)?;
-        self.ghosts.insert(vertex, node);
-        Ok(node)
-    }
-
-    /// The node that is or stands for `vertex` in this partition, `vgp`,
-    /// if one does.
-    fn node(&self, vgp: Vgp, vertex: GlobalVertexId) -> Option<NodeId> {
-        if vertex.vgp() == vgp {
-            Some(vertex.node())
-        } else {
-            self.ghosts.node(vertex)
-        }
-    }
-
-    /// The nodes of this partition, `vgp`, that an edge `ends` joins, if it
-    /// has both.
-    fn joined(&self, vgp: Vgp, ends: Ends) -> Option<Joined> {
-        let from = self.node(vgp, ends.from())?;
-        let to = self.node(vgp, ends.to())?;
-        Some(Joined::new(from, ends.label(), to))
-    }
-
-    /// What each edge `ends` of this partition, `vgp`, carries, the least
-    /// first.
-    fn values(&self, vgp: Vgp, ends: Ends) -> Vec<Option<EdgeValue>> {
-        self.joined(vgp, ends)
-            .map(|joined| edges::values(&self.graph, joined))
-            .unwrap_or_default()
-    }
-
-    /// The end of `ends` that is a vertex of another partition than this
-    /// one, `vgp`, if one is.
-    fn far(vgp: Vgp, ends: Ends) -> Option<GlobalVertexId> {
-        [ends.from(), ends.to()]
-            .into_iter()
-            .find(|vertex| vertex.vgp() != vgp)
-    }
-
-    /// Adds an edge `ends` that carries `value` in this partition, `vgp`,
-    /// with the ghost of an end in another; when it fails, a ghost it made
-    /// is taken back.
-    fn link(&mut self, vgp: Vgp, ends: Ends, value: Option<&EdgeValue>) -> Result<(), Error> {
-        let far = Self::far(vgp, ends)
-            .map(|vertex| Ok((vertex, self.ghost(vgp, vertex)?)))
-            .transpose()?;
-        let node = |vertex: GlobalVertexId| match far {
-            Some((other, ghost)) if other == vertex => ghost,
-            _ => vertex.node(),
-        };
-        let joined = Joined::new(node(ends.from()), ends.label(), node(ends.to()));
-        let linked = edges::add(&mut self.graph, joined, value)
-            .map_err(|source| Error::Graph { vgp, source });
-        if let (Err(_), Some((vertex, ghost))) = (&linked, far) {
-            self.forget_quietly(vgp, vertex, ghost);
-        }
-        linked
-    }
-
-    /// Adds the edge of each of `links`, with their places, in this partition,
-    /// `vgp`, as [`Self::link`] does one: those that failed.
-    fn link_all<'a>(
-        &mut self,
-        vgp: Vgp,
-        links: &[(usize, &'a EdgeIntent)],
-    ) -> Vec<(usize, &'a EdgeIntent)> {
-        let mut failed = Vec::new();
-        let (mut kept, mut edges) = (Vec::new(), Vec::with_capacity(links.len()));
-        // Those that leave one vertex of another partition come one after
-        // another.
-        let mut last = None;
-        for &(place, link) in links {
-            if let Some((joined, value)) = self.joining(vgp, link, &mut last) {
-                kept.push((place, link));
-                edges.push((joined, value));
-            } else {
-                failed.push((place, link));
+    #[test]
+    fn vertices_of_one_tract_are_looked_for_once() {
+        let mut held = Partitions::default();
+        let vertices = [0, 1, 3, 7].map(|vgp| {
+            let (vgp, labels) = (Vgp::new(vgp), Vec::new());
+            match held.apply(&Change::AddNode { vgp, labels }) {
+                Ok(Applied::Added(vertex)) => vertex,
+                other => panic!("{other:?}"),
             }
-        }
-        let refused = edges::add_all(&mut self.graph, &edges);
-        failed.extend(refused.into_iter().filter_map(|at| kept.get(at)));
-        let far = failed
-            .iter()
-            .filter_map(|(_, link)| Self::far(vgp, link.ends()));
-        for vertex in far {
-            if let Some(ghost) = self.node(vgp, vertex) {
-                self.forget_quietly(vgp, vertex, ghost);
-            }
-        }
-        failed
-    }
-
-    /// The nodes that the edge of `link` is to join in this partition, `vgp`,
-    /// and what it carries, unless there is no room for a ghost of its end in
-    /// another. `last` is the last such end, with its ghost.
-    fn joining(
-        &mut self,
-        vgp: Vgp,
-        link: &EdgeIntent,
-        last: &mut Option<(GlobalVertexId, NodeId)>,
-    ) -> Option<(Joined, Option<EdgeValue>)> {
-        let Act::Link(value, _) = link.act() else {
-            return None;
+        });
+        let runs = |of: &Partitions| {
+            let runs = of.runs(&vertices).map(|(_, run)| run.len());
+            runs.collect::<Vec<_>>()
         };
-        let ends = link.ends();
-        let far = Self::far(vgp, ends);
-        if last.map(|(vertex, _)| vertex) != far {
-            *last = far.and_then(|vertex| Some((vertex, self.ghost(vgp, vertex).ok()?)));
-        }
-        let node = |vertex: GlobalVertexId| {
-            let ghost = last.filter(|(other, _)| *other == vertex);
-            let own = (vertex.vgp() == vgp).then(|| vertex.node());
-            ghost.map(|(_, ghost)| ghost).or(own)
+        assert_eq!(runs(&held), [4]);
+        held.cut(Vgp::new(3)).unwrap();
+        assert_eq!(runs(&held), [2, 2]);
+        held.cut(Vgp::new(7)).unwrap();
+        assert_eq!(runs(&held), [2, 1, 1]);
+    }
+
+    #[test]
+    fn what_partitions_weigh_is_read_back_from_their_graph() {
+        let mut held = Partitions::default();
+        let [a, b, c] = [0, 1, 3].map(|vgp| {
+            let (vgp, labels) = (Vgp::new(vgp), Vec::new());
+            match held.apply(&Change::AddNode { vgp, labels }) {
+                Ok(Applied::Added(vertex)) => vertex,
+                other => panic!("{other:?}"),
+            }
+        });
+        let weights = |of: &Partitions| {
+            let tract = of.held.get(Vgp::new(0)).unwrap();
+            tract.names().weights().collect::<Vec<_>>()
         };
-        let joined = Joined::new(node(ends.from())?, ends.label(), node(ends.to())?);
-        Some((joined, value))
-    }
-
-    /// Removes one edge `ends` for each of `values`, that carries it, in this
-    /// partition, `vgp`, and the ghost of an end in another with its last
-    /// edge: whether each was there.
-    fn unlink(&mut self, vgp: Vgp, ends: Ends, values: &[Option<EdgeValue>]) -> Removed {
-        let gone = self
-            .joined(vgp, ends)
-            .is_some_and(|joined| edges::remove(&mut self.graph, joined, values));
-        if !gone {
-            return Removed::Absent;
+        let read_back = |of: &Partitions| {
+            let tract = of.held.get(Vgp::new(0)).unwrap();
+            let again = TractGraph::new(tract.tract(), tract.graph().clone()).unwrap();
+            again.names().weights().collect::<Vec<_>>()
+        };
+        let alone = weights(&held);
+        let ends = |from, to| Ends::new(from, EdgeLabel::new(1), to);
+        for (from, to) in [(a, b), (a, b), (a, b), (b, c), (b, a), (c, c)] {
+            let _linked = held.apply(&Change::AddEdge(ends(from, to))).unwrap();
         }
-        if let Some(vertex) = Self::far(vgp, ends)
-            && let Some(ghost) = self.node(vgp, vertex)
-        {
-            // The edge is gone whether or not its ghost goes too.
-            self.forget_quietly(vgp, vertex, ghost);
-        }
-        Removed::Gone
-    }
-
-    /// Takes away `ghost`, which stands for `vertex`, if a change left it
-    /// with no edges; if that fails, it stays, bare, for the next edge to
-    /// `vertex`.
-    fn forget_quietly(&mut self, vgp: Vgp, vertex: GlobalVertexId, ghost: NodeId) {
-        self.forget_if_bare(vgp, vertex, ghost).unwrap_or_default();
-    }
-
-    /// Takes away `ghost`, which stands for `vertex`, once it has no edges.
-    fn forget_if_bare(
-        &mut self,
-        vgp: Vgp,
-        vertex: GlobalVertexId,
-        ghost: NodeId,
-    ) -> Result<(), Error> {
-        let bare = [Direction::Outgoing, Direction::Incoming]
-            .into_iter()
-            .all(|direction| self.graph.edge_labels(ghost, direction).is_empty());
-        if bare {
-            self.graph
-                .remove_node(ghost)
-                .map_err(|source| Error::Graph { vgp, source })?;
-            self.ghosts.remove(vertex);
-        }
-        Ok(())
-    }
-
-    /// Removes `node`, which is or stands for `vertex` in this partition,
-    /// `vgp`, with every edge at it, and the ghosts that leaves with none:
-    /// what the vertices here lost.
-    fn remove(
-        &mut self,
-        vgp: Vgp,
-        vertex: GlobalVertexId,
-        node: NodeId,
-    ) -> Result<Vec<(GlobalVertexId, Lost)>, Error> {
-        let sides = self.sides(vgp, node)?;
-        let mut lost = Vec::new();
-        for side in &sides {
-            let (other, mirrored) = side.mirrored(vertex);
-            // A loop is at its one vertex twice as it is.
-            if other.vgp() == vgp && other != vertex {
-                lost.push((other, Lost::Edge(mirrored)));
-            }
-        }
-        if vertex.vgp() == vgp {
-            lost.extend(sides.iter().map(|side| (vertex, Lost::Edge(*side))));
-            let own = contents::all(&self.graph, vertex)?.into_iter();
-            lost.extend(own.map(|its| (vertex, its)));
-        }
-        self.graph
-            .remove_node(node)
-            .map_err(|source| Error::Graph { vgp, source })?;
-        self.ghosts.remove(vertex);
-        for other in sides.iter().map(Side::other) {
-            if other.vgp() != vgp
-                && let Some(ghost) = self.node(vgp, other)
-            {
-                self.forget_quietly(vgp, other, ghost);
-            }
-        }
-        Ok(lost)
-    }
-
-    /// Every edge at `node` of this partition, `vgp`, as the node sees it.
-    fn sides(&self, vgp: Vgp, node: NodeId) -> Result<Vec<Side>, Error> {
-        let mut sides = Vec::new();
-        for (label, direction) in edges::kinds(&self.graph, node) {
-            let side = |other, value| {
-                let other = self.view().vertex(vgp, other)?;
-                Ok(Side::new(label, direction, other).carrying(value))
-            };
-            sides.extend(edges::directed(&self.graph, node, label, direction, side)?);
-        }
-        Ok(sides)
+        assert_eq!(weights(&held), read_back(&held), "with edges");
+        let _unlinked = held.apply(&Change::RemoveEdge(ends(a, b))).unwrap();
+        assert_eq!(weights(&held), read_back(&held), "one gone");
+        let removal = held.removal_of(b).unwrap();
+        let _removed = held.remove(&removal).unwrap();
+        assert_eq!(weights(&held), read_back(&held), "a vertex gone");
+        assert_ne!(weights(&held), alone);
     }
 }

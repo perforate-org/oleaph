@@ -35,6 +35,7 @@ use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
 pub use self::holding::{Notes, Trials, Tried};
 use self::locks::Locks;
+pub use self::medium::InMemory;
 pub use self::medium::{
     Adopted, AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange,
     Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping,

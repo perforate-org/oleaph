@@ -45,6 +45,7 @@ mod space;
 mod tally;
 mod tree;
 mod value;
+mod view;
 
 pub use error::TreeError;
 pub use range::{Range, Values};

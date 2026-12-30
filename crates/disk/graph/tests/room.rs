@@ -2,6 +2,7 @@
 //! is, or is refused before it is promised.
 #![expect(
     clippy::panic,
+    clippy::unwrap_used,
     reason = "test code: a failure should panic with context"
 )]
 
@@ -9,7 +10,7 @@ use lara_graph::EdgeLabel;
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    Applied, Change, EdgeIntent, Effect, Ends, Error, GlobalVertexId, Partitions, Vgp,
+    Applied, Change, EdgeIntent, Effect, Ends, Error, GlobalVertexId, Partitions, Vgp, Writing,
 };
 use oleaph_pages as _;
 use proptest as _;
@@ -45,11 +46,18 @@ fn promise(
 }
 
 /// A vertex filled until it takes only a few labels more is promised no
-/// more than those, and takes them all.
+/// more than those, and takes them all: also where the first partition of
+/// its graph is another.
 #[test]
 fn a_vertex_takes_every_edge_promised_to_it() {
-    let mut partitions = Partitions::default();
-    let [from, near] = [0, 0].map(|vgp| add(&mut partitions, vgp));
+    takes_every_edge_promised(Partitions::default());
+    let mut apart = Partitions::default();
+    apart.cover(Vec::new());
+    takes_every_edge_promised(apart);
+}
+
+fn takes_every_edge_promised(mut partitions: Partitions) {
+    let [from, near] = [3, 0].map(|vgp| add(&mut partitions, vgp));
     let far = add(&mut partitions, 9);
     let left = |held: &Partitions| {
         let graph = held.graph(from.vgp());
@@ -63,7 +71,8 @@ fn a_vertex_takes_every_edge_promised_to_it() {
         for ends in [Ends::new(from, label, near), Ends::new(near, label, from)] {
             assert_eq!(
                 partitions.apply(&Change::AddEdge(ends)),
-                Ok(Applied::Linked)
+                Ok(Applied::Linked),
+                "{ends:?}"
             );
         }
     }
@@ -72,18 +81,49 @@ fn a_vertex_takes_every_edge_promised_to_it() {
         vgp: from.vgp(),
         source: lara_graph::Error::TooManyKeys,
     };
-    assert_eq!((promised.len(), refused), (3, Some(full)));
+    assert_eq!((promised.len(), refused), (3, Some(full)), "as many as fit");
     for intent in &promised {
         let carried_out = partitions.carry_out(intent);
         let carried_out = carried_out.as_ref().map(Effect::applied);
-        assert_eq!(carried_out, Ok(Applied::Linked));
+        assert_eq!(carried_out, Ok(Applied::Linked), "{intent:?}");
     }
+}
+
+/// An edge that has no room at one of its ends is at neither, also where
+/// the graph of the other took it.
+#[test]
+fn an_edge_refused_in_one_graph_leaves_the_other() {
+    let mut partitions = Partitions::default();
+    let near = add(&mut partitions, 0);
+    let [full, beside] = [9, 9].map(|vgp| add(&mut partitions, vgp));
+    partitions.cut(full.vgp()).unwrap();
+    for vgp in [near.vgp(), full.vgp()] {
+        while partitions.write(vgp, u32::MAX).unwrap() == Writing::On {}
+    }
+    let mut labels = (0..=u16::MAX).rev().map(EdgeLabel::new);
+    let mut add_next = |held: &mut Partitions| {
+        let label = labels.next().unwrap();
+        held.apply(&Change::AddEdge(Ends::new(full, label, beside)))
+    };
+    while add_next(&mut partitions).is_ok() {}
+    let before = partitions.clone();
+    let link = EdgeIntent::link(Ends::new(near, EdgeLabel::new(0), full));
+    let mut done = Vec::new();
+    partitions.carry_out_edges(&link.into(), |intent, _| done.push(*intent));
+    assert_eq!(done, [], "it is at neither");
+    let leaving = |held: &Partitions| {
+        let graph = held.graph(near.vgp()).unwrap();
+        graph.neighbors(near.node(), EdgeLabel::<()>::new(0)).len()
+    };
+    let left = [&partitions, &before].map(leaving);
+    assert_eq!(left, [0, 0], "nor half of it");
 }
 
 /// Only edges of new labels at the vertex, in its partition, count.
 #[test]
 fn edges_elsewhere_or_alike_take_no_room() {
     let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
     let [from, near] = [0, 0].map(|vgp| add(&mut partitions, vgp));
     let far = add(&mut partitions, 9);
     let (promised, refused) = promise(&partitions, (from, far), 0..600);

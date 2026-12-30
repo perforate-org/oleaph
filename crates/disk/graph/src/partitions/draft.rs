@@ -17,8 +17,8 @@ use crate::read::{GraphRead, Roster};
 /// those a shard holds, which stay as they are until they take it in
 /// ([`Drafted::adopt_into`]).
 ///
-/// It copies a partition the first time it changes it, and a copy shares
-/// the pages it does not write, so what a run costs is told by what it
+/// It copies them the first time it changes one, and a copy shares the pages
+/// it does not write, so what a run costs is told by what it
 /// changes. A change adds its vertices under the numbers they will have, and
 /// the reads after a change see it.
 #[derive(Debug)]
@@ -31,8 +31,10 @@ pub struct Draft<'held> {
 /// over.
 #[derive(Debug, Default)]
 pub struct Drafted {
-    /// Those it changed, whole.
-    changed: Partitions,
+    /// All of them as it left them, once it changed one.
+    left: Option<Partitions>,
+    /// Those it changed, or was to.
+    changed: BTreeSet<Vgp>,
     made: Vec<(Change, Effect)>,
 }
 
@@ -54,40 +56,23 @@ impl<'held> Draft<'held> {
     /// As [`Partitions::read`].
     pub fn read(&self, read: &GraphRead, touched: &mut Touched) -> Finding {
         touched.note_read(read);
-        self.holding(read.vgp()).read(read)
+        self.now().read(read)
     }
 
     /// Runs each of `reads` as [`Partitions::read_each`] does, after the
     /// changes made, and notes in `touched` what they read.
     pub fn read_each(&self, reads: &[GraphRead], touched: &mut Touched) -> Vec<Finding> {
-        let mut found = Vec::with_capacity(reads.len());
-        for run in reads.chunk_by(|one, other| one.vgp() == other.vgp()) {
-            let Some(first) = run.first() else { continue };
-            for read in run {
-                touched.note_read(read);
-            }
-            found.extend(self.holding(first.vgp()).read_each(run));
+        for read in reads {
+            touched.note_read(read);
         }
-        found
+        self.now().read_each(reads)
     }
 
     /// What `roster` finds after the changes made, which it notes in
     /// `touched`.
     pub fn list(&self, roster: &Roster, touched: &mut Touched) -> Vec<GlobalVertexId> {
         touched.note_roster(*roster);
-        let mut listed = Vec::new();
-        let of = roster.partitions();
-        let vgps: BTreeSet<Vgp> = self.held.held().chain(self.drafted.vgps()).collect();
-        for vgp in vgps.range(of) {
-            if let Some(page) = roster.within(&(*vgp..=*vgp)) {
-                listed.extend(self.holding(*vgp).list(&page, |_| true));
-            }
-            if listed.len() >= roster.most() {
-                listed.truncate(roster.most());
-                break;
-            }
-        }
-        listed
+        self.now().list(roster, |_| true)
     }
 
     /// Makes `change` as [`Partitions::make_beside`] does, after those made,
@@ -103,12 +88,10 @@ impl<'held> Draft<'held> {
         touched: &mut Touched,
     ) -> Result<Applied, Error> {
         let change = self.placed(change);
-        let vgps = self.vgps_of(&change);
-        for vgp in vgps {
-            self.drafted.changed.copy_from(self.held, vgp);
-        }
-        touched.note(&change, &self.drafted.changed);
-        let effect = self.drafted.changed.make_beside(&change, promised)?;
+        self.drafted.changed.extend(self.vgps_of(&change));
+        let left = self.changing();
+        touched.note(&change, left);
+        let effect = left.make_beside(&change, promised)?;
         let applied = effect.applied();
         self.drafted.made.push((change, effect));
         Ok(applied)
@@ -121,10 +104,9 @@ impl<'held> Draft<'held> {
     ///
     /// [`Error::Graph`] when a partition's graph has no room.
     pub fn reserve(&mut self, part: &EdgeIntents) -> Result<(), Error> {
-        for vertex in part.additions() {
-            self.drafted.changed.copy_from(self.held, vertex.vgp());
-        }
-        self.drafted.changed.reserve(part)
+        let added = part.additions().map(GlobalVertexId::vgp);
+        self.drafted.changed.extend(added);
+        self.changing().reserve(part)
     }
 
     /// The partitions `change` would change, those the edges of a vertex it
@@ -133,7 +115,7 @@ impl<'held> Draft<'held> {
     pub fn vgps_of(&self, change: &Change) -> BTreeSet<Vgp> {
         let mut vgps: BTreeSet<Vgp> = change.vgps().collect();
         if let Change::RemoveNode(vertex) = change
-            && let Ok(removal) = self.holding(vertex.vgp()).removal_of(*vertex)
+            && let Ok(removal) = self.now().removal_of(*vertex)
         {
             vgps.extend(removal.vgps());
         }
@@ -150,7 +132,7 @@ impl<'held> Draft<'held> {
     /// partitions.
     fn placed(&self, change: Change) -> Change {
         if let Change::PlaceNode { place, labels } = change {
-            let grown = |vgp| Ok::<_, Infallible>(self.holding(vgp).grown(vgp));
+            let grown = |vgp| Ok::<_, Infallible>(self.now().grown(vgp));
             let Ok(vgp) = place.choose(grown);
             Change::AddNode { vgp, labels }
         } else {
@@ -158,13 +140,14 @@ impl<'held> Draft<'held> {
         }
     }
 
-    /// The partitions that hold `vgp` as the changes made left it.
-    fn holding(&self, vgp: Vgp) -> &Partitions {
-        if self.drafted.changed.graph(vgp).is_some() {
-            &self.drafted.changed
-        } else {
-            self.held
-        }
+    /// The partitions as the changes made left them.
+    fn now(&self) -> &Partitions {
+        self.drafted.left.as_ref().unwrap_or(self.held)
+    }
+
+    /// As [`Self::now`], to change.
+    fn changing(&mut self) -> &mut Partitions {
+        self.drafted.left.get_or_insert_with(|| self.held.clone())
     }
 }
 
@@ -175,15 +158,17 @@ impl Drafted {
         self.made.is_empty()
     }
 
-    /// The partitions it copied, and may have changed.
+    /// The partitions it changed, or was to.
     pub fn vgps(&self) -> impl Iterator<Item = Vgp> + '_ {
-        self.changed.held()
+        self.changed.iter().copied()
     }
 
     /// Has `held`, those it was drafted over as they were left, take it in:
     /// the changes made, each with its effect, in order.
     pub fn adopt_into(self, held: &mut Partitions) -> Vec<(Change, Effect)> {
-        held.take_in(self.changed);
+        if let Some(left) = self.left {
+            held.go_on_as(left);
+        }
         self.made
     }
 }
@@ -345,7 +330,7 @@ mod tests {
         let value = PropertyValue::of(&7_u32).unwrap();
         let changes = [
             node(1),
-            Change::AddEdge(edge(vertex(1, 3), a)),
+            Change::AddEdge(edge(vertex(1, 2), a)),
             Change::SetProperty {
                 vertex: b,
                 property,
@@ -362,14 +347,14 @@ mod tests {
         for change in &changes {
             let made = draft.make(change.clone(), &[], &mut touched);
             assert_eq!(made, direct.apply(change), "{change:?}");
-            for read in [neighbors(a), neighbors(vertex(1, 3)), neighbors(c)] {
+            for read in [neighbors(a), neighbors(vertex(1, 2)), neighbors(c)] {
                 assert_eq!(
                     draft.read(&read, &mut touched),
                     direct.read(&read),
                     "after {change:?}"
                 );
             }
-            let reads = [a, b, vertex(1, 3), c, vertex(3, 0)].map(neighbors);
+            let reads = [a, b, vertex(1, 2), c, vertex(3, 0)].map(neighbors);
             let mut noted = Touched::NONE;
             assert_eq!(
                 draft.read_each(&reads, &mut noted),
@@ -436,8 +421,8 @@ mod tests {
         };
         assert_eq!(
             draft.make(placed, &[], &mut touched),
-            Ok(Applied::Added(vertex(2, 2))),
-            "past the ghost there"
+            Ok(Applied::Added(vertex(2, 1))),
+            "the next there"
         );
         let made = draft.into_drafted().adopt_into(&mut held);
         assert!(matches!(

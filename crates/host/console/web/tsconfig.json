@@ -1,7 +1,7 @@
 {
   "extends": "./.nsh/tsconfig.json",
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["host", "tests/*.browser.ts", "node_modules", "dist"],
+  "exclude": ["host", "tests/*.browser.ts", "tests/running.ts", "node_modules", "dist"],
   "compilerOptions": {
     "paths": {
       "nsh": ["./.nsh/types/nsh/index.d.ts"],

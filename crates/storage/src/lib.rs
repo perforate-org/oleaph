@@ -127,6 +127,7 @@ pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use oleaph_cow::Packed as KeyRow;
 pub use span::{End, Limit, Prefix, Reach, SpaceId, Span, Spans, Window};
+pub use state::InMemory;
 pub use state::{
     Adopted, AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Depth,
     Earlier, Entry, Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint,

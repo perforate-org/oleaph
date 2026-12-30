@@ -7,13 +7,14 @@ use oleaph_pages::{PageId, Pages, PagesError};
 
 use crate::node::{
     Added, Branch, Child, DEPTH, Entry, Fit, Keep, Kept, Node, Step, find, leads, leaf_tally,
-    load_branch, lookup, lookup_at, reaching, split_entries, tally_between,
+    load_branch, split_entries,
 };
 use crate::nodes::Nodes;
-use crate::payload::{Chain, Cut, Payload};
+use crate::payload::{Cut, Payload};
 use crate::space::{Checkpoints, Held, Space};
 use crate::tally::{Count, Tally};
 use crate::value::{Change, Value};
+use crate::view::{lookup, reaching, tally_between};
 use crate::{Range, TreeError};
 
 /// What [`Tree::insert`] did.
@@ -123,8 +124,8 @@ impl Checkpointed {
 /// nodes are not merged when they run low: a tree that shrank keeps some
 /// half-empty pages.
 ///
-/// The nodes it last read or wrote stay decoded, so that changing it a
-/// key at a time does not decode the same ones again for every key.
+/// The nodes it last changed stay decoded, so that changing it a key at a
+/// time does not decode the same ones again for every key.
 #[derive(Debug)]
 pub struct Tree {
     space: Space,
@@ -167,8 +168,22 @@ impl Tree {
     /// is.
     pub fn take_over(&mut self, copy: Self) -> Result<(), TreeError> {
         self.space.take_over(copy.space)?;
-        self.nodes = copy.nodes;
+        *self.nodes = Nodes::default();
         Ok(())
+    }
+
+    /// How many bytes of pages read from the store's files it keeps in
+    /// memory, to read them again: see [`Pages::cached`].
+    #[must_use]
+    pub fn cached(&self) -> u64 {
+        self.space.cached()
+    }
+
+    /// Keeps no more than `most` bytes of such pages from now on, and no
+    /// node decoded until it changes again.
+    pub fn cache_at_most(&mut self, most: u64) {
+        self.space.cache_at_most(most);
+        *self.nodes = Nodes::default();
     }
 
     /// The store the tree is kept in, its head written, to checkpoint
@@ -276,29 +291,8 @@ impl Tree {
     ///
     /// When the store fails or a page does not decode.
     pub fn value(&self, key: &[u8]) -> Result<Option<Value<'_>>, TreeError> {
-        let found = self.found(key)?;
+        let found = lookup(&self.space, key)?;
         Ok(found.map(|chain| Value::new(&self.space, chain)))
-    }
-
-    fn found(&self, key: &[u8]) -> Result<Option<Chain>, TreeError> {
-        let mut id = self.space.root();
-        for _ in 0..=DEPTH {
-            match self.nodes.get(id) {
-                None => return lookup_at(&self.space, id, key),
-                Some(Node::Branch(branch)) => {
-                    id = branch
-                        .child(branch.slot(&self.space, key)?)
-                        .map(Child::id)
-                        .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
-                }
-                Some(Node::Leaf(entries)) => {
-                    let index = find(&self.space, entries, key)?;
-                    let entry = index.ok().and_then(|index| entries.get(index));
-                    return Ok(entry.map(|entry| entry.value().open()));
-                }
-            }
-        }
-        Err(TreeError::damaged(id)(DecodeError::Invalid))
     }
 
     /// Sets `key` to `value`, a live entry.
@@ -726,7 +720,7 @@ mod tests {
             };
             let _stored = tree.update(key, dead).unwrap();
         }
-        let middle = crate::node::descend(&tree.space, &keys[200], &mut Vec::new());
+        let middle = tree.descend(&keys[200], &mut Vec::new());
         let (page, _) = middle.unwrap();
         tree.space.overwrite(page, &[0xff]).unwrap();
         for (order, ends) in [

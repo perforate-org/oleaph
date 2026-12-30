@@ -10,7 +10,7 @@
 use blake3 as _;
 use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_codec as _;
-use oleaph_graph::{Change, Ends, GlobalVertexId, Vgp};
+use oleaph_graph::{Change, Ends, GlobalVertexId, Partitions, Vgp};
 use oleaph_shard::{
     Applied, Manifest, Missing, Shard, ShardId, ShardState, SpaceId, Split, Unjoined, settle,
 };
@@ -137,12 +137,12 @@ fn all(state: &ShardState) -> (Vec<Entry>, Vec<usize>) {
     (entries.collect(), linked.collect())
 }
 
-/// What else `state` keeps than `other`, whether a read finds it or not,
-/// besides decisions: a shard keeps those that joined it.
+/// What else `state` keeps of keys than `other`, whether a read finds it or
+/// not, besides decisions: a shard keeps those that joined it.
 fn beyond(state: &ShardState, other: &ShardState) -> Vec<Missing> {
     let [own, others] = [state, other].map(|state| {
-        let manifest = Manifest::of((state.kv(), state.graph()), &Span::FULL);
-        manifest.sure().unwrap()
+        let manifest = Manifest::of((state.kv(), &Partitions::default()), &Span::FULL);
+        manifest.sure().unwrap().unwrap()
     });
     let mut missing = own.missing(&others);
     missing.retain(|one| !matches!(one, Missing::Whole(Piece::Decisions(_))));

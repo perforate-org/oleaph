@@ -49,7 +49,7 @@ impl Near {
     fn new(tells: Tells) -> Self {
         let mut partitions = Partitions::default();
         for vgp in [HERE, THERE] {
-            partitions.hold_new(vgp).unwrap();
+            partitions.hold(vgp).unwrap();
         }
         let asked = Mutex::default();
         Self {
