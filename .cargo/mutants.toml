@@ -7,6 +7,10 @@ exclude_re = [
     # A slot of a sharing map is never packed, so none is unpacked, and an
     # empty one is the default.
     "replace <impl Pack for Slot<V>>::unpack -> Self with Default::default\\(\\)",
+    # Nor is the tally of a stretch of keys.
+    "replace <impl Pack for Tally>::unpack -> Self with Default::default\\(\\)",
+    # Nor is a packed one ever weighed; no weight is what the default is too.
+    "replace <impl Pack for Tally>::weight_of -> Weight with Default::default\\(\\)",
     # A client that does not say how a space is searchable is asked
     # only whether it is declared judged: not knowing and knowing it is
     # not searchable both mean a search not judged.
@@ -47,6 +51,11 @@ exclude_re = [
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
     "node/src/client/daemon.rs",
+    # Built where there is no Linux alone: how much memory such a machine has.
+    "node/src/charter/memory/elsewhere.rs",
+    # Where a simulated member keeps its keys, by the number of its node, is
+    # nothing a run may tell: that none does is what the runs are for.
+    "checks/sim/src/committee.rs.*(replace % with . |delete match arm . )in start$",
     # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/kept/objects.rs.*Bucket::",
     # So too for the search of a map: the web guest's `/find` runs it.
@@ -237,7 +246,7 @@ exclude_re = [
     # A round of placing that stops after a replica's first step leaves the
     # rest to the next round, a few seconds later: the console's spans hold
     # fewer keys than one step moves, so either round ends where it goes.
-    "replace != with == in place",
+    "replace != with == in Place::round",
     # A replica that syncs each append before it answers, so a
     # crash loses nothing a clean stop keeps: no test can tell them apart.
     "replace == with != in Replica<C>::shutdown",
@@ -392,18 +401,27 @@ exclude_re = [
     # timeout, not a failure.
     "replace Chain::step -> Result<\\(\\), TreeError> with Ok",
     "replace >= with < in Payload::splice",
+    # The tallies find the first key whether or not the one that the pages have
+    # first changed: only slower.
+    "replace match guard changed with true in <impl Keys for Strata>::first_holding",
+    # A search by halves that goes on where there is nothing left between never
+    # ends: a timeout, not a failure.
+    "strata/tally.rs.*replace < with <= in Layers<'a>::reaching",
     # A node whose other edges are not for whoever asks to remove is thinned of
     # none of them forever: a timeout, not a failure.
     "replace match guard thinned.is_none\\(\\) with false in Queries",
-    # Whoever wants a change done as a whole has a transaction for it, so a
-    # site outside of one is never asked for that: it is there to refuse.
-    "replace <impl Site for Live<.*>>::whole",
     # The bits that say how a text is kept are each of their own: `^` sets
     # them as `|` does.
     "gql/src/parsed/text(/typed)?\\.rs.*replace \\| with \\^ in",
     # What was entered and is done takes room until the block ends, and
     # nothing else: no savepoint of a client is called as that is.
     "replace Block<.*>::leave with \\(\\)",
+    # Whoever wants a change done as a whole has a transaction for it, so a
+    # site outside of one is never asked for that: it is there to refuse.
+    "replace <impl Site for Live<.*>>::whole",
+    # A cut that is told each time that it must begin again never ends: a
+    # timeout, not a failure.
+    "replace ShardStateOn<M>::chunks -> .* with Ok\\(None\\)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

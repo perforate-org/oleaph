@@ -6,15 +6,16 @@ use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::{DecodeError, Order, Reader};
+use oleaph_cow::Weight;
 use oleaph_field::FieldError;
 use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
-use oleaph_tree::{
-    Change, Checkpointed, Life, Removed, Stored as Kept, Tally, Tree, TreeError, Value, Values,
-};
+use oleaph_tree::{Change, Checkpointed, Life, Tally, Tree, TreeError, Value, Values};
 
 use super::sweeping::sweep_in_batches;
-use super::{Checkpoints, Depth, History, Keeping, Keys, Laid, Medium, Record, Swept, split};
+use super::{
+    Checkpoints, Depth, History, Keeping, Keys, Laid, Measure, Medium, Record, Swept, split,
+};
 use crate::command::txn::is_ordered;
 use crate::state::medium::versions::{Front, Stored};
 use crate::state::{Footprint, Version, Versions};
@@ -30,7 +31,8 @@ use crate::state::{Footprint, Version, Versions};
 #[derive(Debug)]
 pub struct Paged {
     tree: Tree,
-    graph: StoredGraph,
+    /// `None` in a copy, which takes no checkpoint.
+    graph: Option<StoredGraph>,
 }
 
 /// The directory, in that of the keys' pages, of the graph's.
@@ -51,7 +53,27 @@ impl Paged {
             Some(meta) => split(meta).ok_or(PagedError::Unpaired)?.1,
         };
         let graph = StoredGraph::open_at(&dir.join(GRAPH), seq)?;
-        Ok(Self { tree, graph })
+        Ok(Self {
+            tree,
+            graph: Some(graph),
+        })
+    }
+
+    /// A copy that shares its keys and goes on apart from it in memory
+    /// alone, at a cost that does not grow with them: it takes no
+    /// checkpoint and has no graph beside it.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self {
+            tree: self.tree.share(),
+            graph: None,
+        }
+    }
+
+    /// Holds the keys of `copy`, a [copy](Self::share) of it taken since it
+    /// last changed or was checkpointed, as `copy` went on; its graph stays.
+    pub(super) fn take_over(&mut self, copy: Self) -> Result<(), PagedError> {
+        Ok(self.tree.take_over(copy.tree)?)
     }
 
     /// Keeps `versions` as the versions of `key`.
@@ -60,35 +82,40 @@ impl Paged {
         Ok(())
     }
 
+    /// What its keys between two bounds weigh, by the tallies of its tree.
+    pub(super) fn weigh(
+        &self,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> Result<Weight, PagedError> {
+        Ok(weight(self.tree.tally_between(start, end)?))
+    }
+
+    /// The first key with which its keys up to it measure `target`, by the
+    /// same tallies.
+    pub(super) fn reaching_by(
+        &self,
+        measure: Measure,
+        target: u64,
+    ) -> Result<Option<Vec<u8>>, PagedError> {
+        let measured = |tally| measure.of(weight(tally));
+        Ok(self.tree.reaching(measured, target)?)
+    }
+
     /// Keeps `versions` as the versions of `key`, or with `None` keeps
-    /// none: says whether the key came or went.
+    /// none.
     pub(in crate::state) fn set(
         &mut self,
         key: &[u8],
         versions: Option<&Versions>,
-    ) -> Result<Shift, PagedError> {
-        Ok(match versions {
-            Some(versions) => match self.tree.update(key, |_| whole(versions))? {
-                Kept::Added => Shift::Came,
-                Kept::Replaced | _ => Shift::Stayed,
-            },
-            None => match self.tree.remove(key)? {
-                Removed::Removed => Shift::Went,
-                Removed::Absent | _ => Shift::Stayed,
-            },
-        })
+    ) -> Result<(), PagedError> {
+        match versions {
+            Some(versions) => self.put(key, versions)?,
+            None => {
+                let _removed = self.tree.remove(key)?;
+            }
+        }
+        Ok(())
     }
-}
-
-/// What [`Paged::set`] did to a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::state) enum Shift {
-    /// It was not kept, and is now.
-    Came,
-    /// It was kept, and is not now.
-    Went,
-    /// It is kept as it was, or not kept as it was not.
-    Stayed,
 }
 
 /// Why keys kept in pages could not be read or kept.
@@ -351,8 +378,7 @@ impl Medium for Paged {
         mut sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), PagedError> {
         sweep_in_batches(self, newest, &mut sweep, |pages, key, versions| {
-            let _shift = pages.set(key, versions.as_ref())?;
-            Ok(())
+            pages.set(key, versions.as_ref())
         })
     }
 
@@ -392,11 +418,9 @@ impl Medium for Paged {
         })
     }
 
-    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {
-        Ok(Some(Checkpoints::new(
-            self.tree.checkpoints(),
-            &mut self.graph,
-        )))
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+        let graph = self.graph.as_mut()?;
+        Some(Checkpoints::new(self.tree.checkpoints(), graph))
     }
 
     fn checkpointed(&self) -> Option<&[u8]> {
@@ -404,12 +428,17 @@ impl Medium for Paged {
     }
 
     fn read_graph(&mut self) -> Result<Option<Partitions>, PagedError> {
-        Ok(Some(self.graph.read()?))
+        Ok(self.graph.as_mut().map(StoredGraph::read).transpose()?)
     }
 
     fn checkpointed_keys(&self) -> Result<Option<Checkpointed>, TreeError> {
         self.tree.checkpointed_tree()
     }
+}
+
+/// What the entries of `tally` weigh, as keys in memory do.
+fn weight(tally: Tally) -> Weight {
+    Weight::from([tally.count(), tally.live(), weigh(tally)])
 }
 
 /// Weighs a tally of a tree's entries as their [`Footprint`].
