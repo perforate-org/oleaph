@@ -387,7 +387,7 @@ be316a181fc05ebe crates/node/src/client/keeping.rs an_operator_is_told_in_time_t
 18539cbd4f172631 crates/node/src/client/watch/paged.rs the_last_call_comes_first_with_all_that_is_known_of_it
 d61ccc0840e9a4db crates/node/src/client/watch/said.rs a_call_that_ran_on_several_nodes_is_shown_once
 406a77be7e5fdbc1 crates/node/src/client/watch/said.rs what_comes_later_is_shown_once
-de048827c37fe046 crates/node/src/client/watch/statements.rs what_all_nodes_counted_is_one_line_for_each_statement
+981e698ebf1993f1 crates/node/src/client/watch/statements.rs what_all_nodes_counted_is_one_line_for_each_statement
 c31062542de4418f crates/node/src/console/senders.rs those_who_do_too_much_are_listed
 ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forgotten
 70e9652d61ba346f crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent

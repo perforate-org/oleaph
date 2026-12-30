@@ -212,7 +212,7 @@ mod tests {
         let (one, none) = (Ended::Answered(1), Ended::Failed("57014".into()));
         let here = counted(&[
             ("SELECT 1", one.clone()),
-            ("SELECT a", none),
+            ("DELETE a", none),
             ("SELECT 2", one.clone()),
         ]);
         summed.add(here);
@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(lines[1][..3], ["3", "0", "3"]);
         assert_eq!(lines[1][7..], ["sql", "SELECT", "?"]);
         assert_eq!(lines[2][..3], ["1", "1", "0"]);
-        assert_eq!(lines[2][7..], ["sql", "SELECT", "a"]);
+        assert_eq!(lines[2][7..], ["sql", "DELETE", "a"]);
         let ends = |line: &str| line.find("ql").or_else(|| line.find("IN "));
         assert_eq!(
             ends(table.lines().nth(1).unwrap()),
@@ -239,7 +239,7 @@ mod tests {
         );
         let failed = summed.table(shown("--by failed"));
         assert_eq!(failed.lines().count(), 2, "{failed}");
-        assert!(failed.ends_with("SELECT a"), "{failed}");
+        assert!(failed.ends_with("DELETE a"), "{failed}");
         let empty = Summed::default().table(shown(""));
         assert_eq!(empty, "ok: the space was asked nothing like that");
     }
