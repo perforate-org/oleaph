@@ -1,11 +1,15 @@
 //! A call of a procedure, and what it may do with the maps.
 
+pub(crate) mod caller;
+mod logger;
+
 use std::marker::PhantomData;
 use std::ops::{Deref, RangeBounds};
 use std::time::Duration;
 
 use oleaph_data::{Counter, Key, Map, Value};
 
+use self::caller::Caller;
 #[cfg(not(any(test, feature = "testing")))]
 use crate::__bindings::oleaph::db::clock;
 use crate::__bindings::oleaph::db::{channels, outcalls};
@@ -13,7 +17,6 @@ use crate::__bindings::oleaph::db::{channels, outcalls};
 use crate::area::memory::clock;
 use crate::area::place::{Answered, Placed};
 use crate::area::search::{Hit, find};
-use crate::caller::Caller;
 use crate::error::{Error, Failed, Refusal};
 #[cfg(feature = "gql")]
 use crate::gql;
@@ -40,7 +43,8 @@ pub struct Call {
 impl Call {
     #[doc(hidden)]
     #[must_use]
-    pub const fn __new(name: String, prefixes: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
+    pub fn __new(name: String, prefixes: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
+        logger::install();
         Self {
             name,
             prefixes,
@@ -119,7 +123,8 @@ impl Call {
 /// moment the request runs. A `GET` or `HEAD` may only read, and is
 /// refused each write ([`Refusal::ReadOnly`]).
 #[must_use]
-pub const fn handling() -> Update<'static> {
+pub fn handling() -> Update<'static> {
+    logger::install();
     Update {
         query: Query { _call: PhantomData },
     }
