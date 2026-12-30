@@ -711,7 +711,11 @@ proptest! {
         for part in parts {
             mending.take(part).unwrap();
             told.extend(mending.written());
-            while let Some(gathering) = mending.gathering() {
+            // Each takes one key at least.
+            for _ in 0..=u8::MAX {
+                let Some(gathering) = mending.gathering() else {
+                    break;
+                };
                 mending.install(&gathering.write().unwrap()).unwrap();
             }
             let left = mending.changed().bytes();
@@ -790,11 +794,12 @@ fn few_keys_wait_in_memory_while_a_state_is_mended() {
     let mut mending = mending.of_at_most(0);
     assert!(mending.fields().is_none(), "no file yet");
     let mut tree = tree_over(&pair.memory);
-    while let Some(gathering) = mending.gathering() {
-        let gathered = gathering.write().unwrap();
+    for left in (0..9).rev() {
+        let gathered = mending.gathering().unwrap().write().unwrap();
         mending.install(&gathered).unwrap();
         let (fields, since) = mending.since(&gathered).unwrap();
         replant(&mut tree, gathered.merged(), (fields, &since[..]), HANDS).unwrap();
+        assert_eq!(mending.waiting(), left, "one key at a time");
     }
     assert_eq!(tree.root(), tree_over(&pair.memory).root(), "the root");
     assert!(mending.fields().is_some());
