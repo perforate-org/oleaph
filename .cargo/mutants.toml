@@ -30,6 +30,9 @@ exclude_re = [
     "procedures/guest/src/call.rs.*(Query|Update|ForCaller)<'_>::",
     # So too for its reads and changes of the graph.
     "procedures/guest/src/graph.rs.*Graph(Mut)?<'_>::",
+    # What a part of a graph lets through asks the graph first, and queries of
+    # one or in a caller's name run the engine that an app carries.
+    "procedures/guest/src/graph/(sub_graph|gql)\\.rs",
     # And for its queries, and the engine that an app carries: the tests of
     # oleaph-query that ask both (`gql-guest`) run what is built ahead too.
     "procedures/guest/src/gql.rs",
@@ -241,7 +244,7 @@ exclude_re = [
     # A round of placing that stops after a replica's first step leaves the
     # rest to the next round, a few seconds later: the console's spans hold
     # fewer keys than one step moves, so either round ends where it goes.
-    "replace != with == in place",
+    "replace != with == in Place::round",
     # A replica that syncs each append before it answers, so a
     # crash loses nothing a clean stop keeps: no test can tell them apart.
     "replace == with != in Replica<C>::shutdown",
@@ -402,6 +405,9 @@ exclude_re = [
     # A search by halves that goes on where there is nothing left between never
     # ends: a timeout, not a failure.
     "strata/tally.rs.*replace < with <= in Layers<'a>::reaching",
+    # A node whose other edges are not for whoever asks to remove is thinned of
+    # none of them forever: a timeout, not a failure.
+    "replace match guard thinned.is_none\\(\\) with false in Queries",
     # Whoever wants a change done as a whole has a transaction for it, so a
     # site outside of one is never asked for that: it is there to refuse.
     "replace <impl Site for Live<.*>>::whole",

@@ -21,8 +21,9 @@ use parking_lot::Mutex;
 use self::others::{Answered, Lately};
 use super::{Header, Response};
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::command::body::Digest;
-use crate::command::install::{AppName, Candidate, Edition};
+use crate::command::install::{Candidate, Edition};
 
 mod others;
 

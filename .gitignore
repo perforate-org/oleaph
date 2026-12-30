@@ -1,3 +1,6 @@
 /target
 mutants.out*/
 _apalache-out/
+
+# What duvet takes from the pages by itself, written anew by each run.
+/.duvet/requirements/docs/
