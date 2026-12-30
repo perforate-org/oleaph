@@ -363,10 +363,12 @@ use oleaph_storage::{
 pub use oleaph_web::MOUNTED;
 
 use crate::answer::Answer;
+use crate::asked::rates::Rates;
 use crate::asked::{Asked, Domains, Visit, earlier};
 use crate::fetched::Fetch;
 pub use crate::pages::Keeping;
 use crate::pages::{Address, Pages};
+
 use crate::signed::{Claim, Signing};
 use crate::socket::Opening;
 
@@ -614,6 +616,7 @@ pub async fn serve_with<A: Apps>(
         channels,
         pages: Arc::new(Pages::new(keeping)),
         domains: Arc::default(),
+        rates: Arc::default(),
     };
     let answered = move |request: Request<Arriving>| {
         let taking = Taking::of(request.headers());
@@ -629,6 +632,7 @@ struct Kept {
     channels: Arc<Channels>,
     pages: Arc<Pages>,
     domains: Arc<Domains>,
+    rates: Arc<Rates>,
 }
 
 /// The response to `request`.
@@ -686,9 +690,18 @@ async fn answered<A: Apps>(
         Some(visit) => visit.met(apps).await,
         None => None,
     };
-    let bodies = met.map_or(Bodies::DEFAULT, |(_, faced)| faced.bodies());
-    if let (Some(visit), None) = (&visit, met) {
+    let bodies = met
+        .as_ref()
+        .map_or(Bodies::DEFAULT, |(_, faced)| faced.bodies());
+    if let (Some(visit), None) = (&visit, &met) {
         return Ok(Answer::unnamed(visit.space()).into_response());
+    }
+    let from = Asker::of(&parts.extensions).network();
+    if let (Some(visit), Some((space, faced))) = (&visit, &met) {
+        let come = visit.wish(*space, &parts.method, from);
+        if let Err(refusal) = kept.rates.come(come, faced.limits()) {
+            return Ok(refusal.into_response());
+        }
     }
     let read = read(apps, &parts, (arriving, bodies)).await;
     let (body, signing, _load) = match read {
@@ -709,7 +722,13 @@ async fn answered<A: Apps>(
     let (visit, met, greeting) = match (visit, met) {
         (Some(visit), Some((space, faced))) => {
             let by = (&parts.headers, signer);
+            let before = faced.limits().clone();
             let (visit, faced, greeting) = visit.come(apps, (space, faced), by).await;
+            let known = visit.wish(space, &parts.method, from);
+            let limits = (&before, faced.limits());
+            if let Err(refusal) = kept.rates.known(known, limits, signer) {
+                return Ok(refusal.into_response());
+            }
             (Some(visit), Some((space, faced)), greeting)
         }
         (visit, met) => (visit, met, None),

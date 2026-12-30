@@ -192,7 +192,8 @@ mod tests {
 
     fn rollout() -> Rollout {
         let underway = Underway::new("5% 1m".parse().unwrap(), NOW).unwrap();
-        Rollout::new(3, Digest::component(b"new"), underway)
+        let versions = (Digest::component(b"new"), Digest::component(b"old"));
+        Rollout::new(3, versions, underway)
     }
 
     fn through() -> Rollout {

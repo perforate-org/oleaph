@@ -1,6 +1,9 @@
 //! What a component says of its procedures, so that a question asked in
 //! words can be answered by calling one: the database picks a procedure
-//! by its [`Card`] and fills its arguments from the question.
+//! by its [`Card`] and fills its arguments from the question. And how often
+//! each may ask it for something.
+
+use std::time::Duration;
 
 use oleaph_data::{Key, Map, Value};
 
@@ -89,6 +92,80 @@ impl Card {
     }
 }
 
+/// The card that says the [`RequestLimit`]s: `oleaph-rates` says how.
+const LIMITS: &str = "oleaph:limits";
+
+/// How often each may ask the app for something over HTTP. Whoever asks more
+/// often is answered `429`, and the app does not run for it.
+///
+/// Each node counts by itself, in memory, what comes to it. So this keeps those
+/// who hammer an app from costing it much. For what must hold to the last
+/// count, there is [`Limit`](crate::Limit).
+///
+/// What is asked for is a path of the app, after a method if only that counts:
+/// `POST /login`. A part that begins with `:` is any (`/posts/:id`), and a last
+/// one of `*` is all that follow (`/api/*`).
+///
+/// ```no_run
+/// use std::time::Duration;
+///
+/// use oleaph_procedure::{Call, Failed, Procedures, RequestLimit};
+///
+/// struct Shop;
+///
+/// impl Procedures for Shop {
+///     fn limits() -> Vec<RequestLimit> {
+///         let minute = Duration::from_secs(60);
+///         vec![
+///             RequestLimit::per_address("/*", 600, minute),
+///             RequestLimit::per_caller("POST /buy", 5, minute),
+///         ]
+///     }
+///
+///     fn call(_call: Call) -> Result<Vec<u8>, Failed> {
+///         Err(Failed::with("no such procedure"))
+///     }
+/// }
+///
+/// oleaph_procedure::procedures!(Shop);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestLimit(String);
+
+impl RequestLimit {
+    /// Each address, or IPv6 network (`/64`), may ask for `what` `times` at
+    /// once, and as many in each `per` after that. An app with a limit that
+    /// makes no sense, or that is for more than a day, is not installed.
+    #[must_use]
+    pub fn per_address(what: &str, times: u32, per: Duration) -> Self {
+        Self::new("address", what, (times, per))
+    }
+
+    /// Each caller, who signed the request, may, as
+    /// [`per_address`](Self::per_address) says. Where nobody signed it, its
+    /// address counts. Whoever wants to can make a new key for each request, so
+    /// set a limit for addresses too.
+    #[must_use]
+    pub fn per_caller(what: &str, times: u32, per: Duration) -> Self {
+        Self::new("caller", what, (times, per))
+    }
+
+    fn new(each: &str, what: &str, (times, per): (u32, Duration)) -> Self {
+        Self(format!("{times} {} {each} {what}", per.as_millis()))
+    }
+
+    /// `cards`, and the one that says `limits`, if there are any.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __cards(limits: &[Self], mut cards: Vec<Card>) -> Vec<Card> {
+        if !limits.is_empty() {
+            let limits: Vec<_> = limits.iter().map(|Self(limit)| limit.as_str()).collect();
+            cards.push(Card::update(LIMITS, &limits.join("\n")));
+        }
+        cards
+    }
+}
+
 /// Whether a call must give an argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Given {
@@ -100,7 +177,31 @@ enum Given {
 mod tests {
     use oleaph_data::Map;
 
-    use super::{Card, Kind, cards};
+    use super::{Card, Kind, RequestLimit, cards};
+
+    #[test]
+    fn an_app_says_its_limits_on_one_card() {
+        let minute = std::time::Duration::from_secs(60);
+        let limits = [
+            RequestLimit::per_address("/*", 5, minute),
+            RequestLimit::per_caller("POST /buy", 5, minute),
+        ];
+        let said = |says: &[RequestLimit]| {
+            let cards = RequestLimit::__cards(says, vec![Card::query("stock", "")]);
+            let said = cards.into_iter().map(|card| {
+                let card = card.__into_inner();
+                (card.name, card.description)
+            });
+            said.collect::<Vec<_>>()
+        };
+        let stock = ("stock".to_owned(), String::new());
+        assert_eq!(said(&[]), std::slice::from_ref(&stock));
+        let limits_said = "5 60000 address /*\n5 60000 caller POST /buy".to_owned();
+        assert_eq!(
+            said(&limits),
+            [stock, ("oleaph:limits".to_owned(), limits_said)]
+        );
+    }
 
     #[test]
     fn a_card_says_what_its_builder_was_told() {
