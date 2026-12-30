@@ -289,6 +289,21 @@ fn an_app_installed_while_its_space_moves_goes_along() {
 }
 
 #[test]
+fn an_owner_goes_back_to_a_version_of_an_app_of_a_space() {
+    let town = Town::new();
+    let ann = guest(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    for body in [b"counts".as_slice(), b"recounts"] {
+        installs(&ann, shop, body).unwrap();
+    }
+    let digest = Digest::component(b"counts");
+    let controller = Controller::new(&ann);
+    assert_eq!(ready(controller.approve(shop, counter(), digest)), Ok(()));
+    let kept = ready(controller.versions(shop, &counter())).unwrap();
+    assert_eq!(kept.live(), digest);
+}
+
+#[test]
 fn an_owner_is_told_which_shard_has_an_app_of_a_space() {
     let town = Town::new();
     shares(&town, WEST);

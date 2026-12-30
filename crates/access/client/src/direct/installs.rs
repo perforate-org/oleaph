@@ -269,6 +269,13 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     ///
     /// Those of [`Controller::install`].
     pub async fn approve(&self, space: SpaceId, app: AppName, digest: Digest) -> Result<(), Error> {
+        // Nobody but a controller changes the live version where a space
+        // shares a shard, which counts no changes for an approval to go by.
+        let shards = self.shards_of(space).await?;
+        let mut shards = shards.iter().map(Shard::id);
+        if shards.any(|shard| self.shards.known_as(shard) != shard) {
+            return self.install(space, &Install::Switch { app, digest }).await;
+        }
         let ended = self.approved(space, &app, digest).await;
         if matches!(ended, Err(Error::Refused(Abort::Outdated(_)))) {
             self.written_for(space, (&app, digest)).await?;
