@@ -9,10 +9,10 @@ use oleaph_codec::{Reader, put_bytes, put_count};
 use leaph_sql::schema::Steps;
 
 use super::alteration::renaming::renamed;
+use super::column::enumeration::Enumerations;
+use super::column::kind::Kind;
+use super::column::preset::{Filling, Occasion};
 use super::comment::Subject;
-use super::enumeration::Enumerations;
-use super::kind::Kind;
-use super::preset::{Filling, Occasion};
 use super::sequence::{Sequence, Sequences};
 use super::view::{Instead, Virtual, Virtuals};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};

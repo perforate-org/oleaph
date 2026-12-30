@@ -7,12 +7,10 @@
 //! looked through before the table is settled.
 
 pub(crate) mod alteration;
+pub(crate) mod column;
 pub(crate) mod comment;
 pub(crate) mod condition;
-pub(crate) mod enumeration;
 pub(crate) mod key;
-pub(crate) mod kind;
-pub(crate) mod preset;
 pub(crate) mod reference;
 pub(crate) mod rows;
 pub(crate) mod rules;
@@ -22,9 +20,6 @@ pub(crate) mod view;
 use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use leaph_gql::Value;
-use leaph_gql::ast::{Expr, ValueType};
-use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
@@ -32,11 +27,12 @@ use self::alteration::Alteration;
 pub use self::alteration::step::More;
 pub(super) use self::alteration::step::Step;
 pub use self::alteration::undeclared::Undeclared;
+use self::column::enumeration::{Enumerated, Enumerations};
+use self::column::kind::Kind;
+use self::column::preset::{Filling, Mint, Occasion};
+pub use self::column::{Column, Need, Storage};
 use self::condition::Condition;
-use self::enumeration::{Enumerated, Enumerations};
 use self::key::{Key, Rank};
-use self::kind::Kind;
-use self::preset::{Filling, Giving, Mint, Occasion, Preset};
 use self::reference::Reference;
 use self::rows::Owner;
 pub use self::rows::Rows;
@@ -51,27 +47,6 @@ use super::name::Name;
 use super::permit::visible::Visible;
 use super::permit::writable::Writable;
 use crate::catalog::source::Clause;
-
-/// Whether there has to be a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::exhaustive_enums, reason = "there is no third")]
-pub enum Need {
-    /// There may be none.
-    Optional,
-    /// There is one in each row.
-    Required,
-}
-
-/// Where a graph keeps the values of a column.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::exhaustive_enums, reason = "there is no third")]
-pub enum Storage {
-    /// In the record of the row, with its other properties.
-    Record,
-    /// With the vertex itself, or with the edge itself, where all that it has
-    /// fits in there.
-    Inline,
-}
 
 /// What becomes of an edge when one of its ends leaves the table it is to
 /// be in.
@@ -102,285 +77,6 @@ enum Telling {
     /// It may not: the graph is of a moment before the table held, or whoever
     /// it is for does not see all labels at the ends of its edges.
     Some,
-}
-
-/// What each row of a table keeps under a property.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Column {
-    property: PropertyId,
-    /// The type of the values, whatever they are written as.
-    kind: Kind,
-    need: Need,
-    storage: Storage,
-    /// What a row has that says nothing of it.
-    preset: Option<Preset>,
-}
-
-impl Column {
-    /// The column for `property`, optional and without more to it.
-    pub(crate) const fn new(property: PropertyId, kind: Kind) -> Self {
-        Self {
-            property,
-            kind,
-            need: Need::Optional,
-            storage: Storage::Record,
-            preset: None,
-        }
-    }
-
-    /// It, where a row needs a value as `need` says.
-    pub(crate) fn needed(self, need: Need) -> Self {
-        Self { need, ..self }
-    }
-
-    /// The same, where each row has something.
-    #[must_use]
-    pub fn required(&self) -> Self {
-        self.clone().needed(Need::Required)
-    }
-
-    /// It, whose values are of `kind`.
-    pub(crate) fn of_kind(self, kind: Kind) -> Self {
-        Self { kind, ..self }
-    }
-
-    /// It, where rows that have the first of `labels` are to have the second
-    /// instead, by the enumerated type that they are of.
-    pub(crate) fn reworded(self, labels: [String; 2]) -> Self {
-        let kind = self.kind.clone().reworded(labels);
-        self.of_kind(kind)
-    }
-
-    /// It, whose values are kept as `storage` says.
-    pub(crate) fn stored_in(self, storage: Storage) -> Self {
-        Self { storage, ..self }
-    }
-
-    /// Where its values are kept.
-    pub(crate) const fn storage(&self) -> Storage {
-        self.storage
-    }
-
-    /// It, where a row has `preset` that says nothing of it.
-    pub(crate) fn preset_to(self, preset: Option<Preset>) -> Self {
-        Self { preset, ..self }
-    }
-
-    /// It, where what a row has that says nothing of it is what `change` makes of
-    /// that.
-    pub(crate) fn represet<E>(
-        self,
-        change: impl FnOnce(Preset) -> Result<Preset, E>,
-    ) -> Result<Self, E> {
-        let preset = self.preset.map(change).transpose()?;
-        Ok(Self { preset, ..self })
-    }
-
-    /// What the values are kept under.
-    #[must_use]
-    pub const fn property(&self) -> PropertyId {
-        self.property
-    }
-
-    /// The type of the values.
-    #[must_use]
-    pub fn kind(&self) -> &ValueType {
-        self.kind.says()
-    }
-
-    /// What the enumerated type is called that its values are of, if they are
-    /// labels or lists of labels.
-    #[must_use]
-    pub const fn enumerated(&self) -> Option<&Name> {
-        self.kind.enumerated()
-    }
-
-    /// Whether each row has a value.
-    #[must_use]
-    pub const fn need(&self) -> Need {
-        self.need
-    }
-
-    /// It, one of `rows`, to whoever sees what is `visible`; `None` where they
-    /// never read it. Where a value is hidden there is none.
-    fn seen(&self, rows: Rows, visible: &Visible) -> Option<Self> {
-        // Whoever does not see all that it is computed of cannot tell what it is.
-        let is_told = self.computed().is_none_or(|clause| {
-            let mut reads = clause.properties();
-            reads.all(|property| rows.are_shown(visible, property))
-        });
-        if !is_told {
-            let is_shown = rows.may_be_shown(visible, self.property);
-            return is_shown.then(|| self.unseen());
-        }
-        let need = if rows.are_shown(visible, self.property) {
-            self.need
-        } else {
-            Need::Optional
-        };
-        let seen = || Self {
-            need,
-            ..self.clone()
-        };
-        rows.may_be_shown(visible, self.property).then(seen)
-    }
-
-    /// It to whoever writes to it and never reads it: nothing tells them what a
-    /// row has that says nothing of it, or that it is to say something.
-    fn unseen(&self) -> Self {
-        Self {
-            need: Need::Optional,
-            ..self.clone().preset_to(None)
-        }
-    }
-
-    /// What a row has that says nothing of it.
-    #[must_use]
-    pub fn filling(&self) -> Option<Filling<'_>> {
-        self.preset.as_ref().map(Preset::filling)
-    }
-
-    /// How its values would lie with what they are of; `None` for those that take more
-    /// bytes or fewer by what they are.
-    pub(crate) fn lies(&self) -> Option<(PropertyId, Fixed)> {
-        Some((self.property, self.kind.fixed()?))
-    }
-
-    /// What it keeps where `value` is written.
-    pub(crate) fn stored(&self, value: Value) -> Result<Value, NotStored> {
-        self.kind.stored(value)
-    }
-
-    /// What it keeps of `value`, which was written when it was of another type.
-    fn converted(&self, value: Value) -> Result<Value, NotStored> {
-        self.kind.converted(value)
-    }
-
-    /// What a row that says nothing of it computes for it, unless that is
-    /// [made](Self::mint) for the row.
-    pub(crate) fn preset(&self) -> Option<&Expr> {
-        if let Some(Preset::Source(preset, _)) = &self.preset {
-            Some(preset)
-        } else {
-            None
-        }
-    }
-
-    /// What it has in each row, computed from what else that has, if it is.
-    #[must_use]
-    pub const fn computed(&self) -> Option<&Clause> {
-        if let Some(Preset::Computed(clause)) = &self.preset {
-            Some(clause)
-        } else {
-            None
-        }
-    }
-
-    /// What is made for a row of the table of `rows` that says nothing of it.
-    pub(crate) fn mint(&self, rows: Rows) -> Option<Mint> {
-        match self.preset {
-            Some(Preset::Uuid(uuids)) => Some(Mint::Uuid(uuids)),
-            Some(Preset::Next(sequence)) => Some(Mint::Number(sequence)),
-            Some(Preset::Number { .. }) => self.sequence(rows).map(Mint::Number),
-            Some(Preset::Source(..) | Preset::Computed(_)) | None => None,
-        }
-    }
-
-    /// What numbers the rows of the table of `rows`, if this does by itself.
-    #[must_use]
-    pub const fn sequence(&self, rows: Rows) -> Option<Sequence> {
-        if let Some(Preset::Number { steps, since, .. }) = self.preset {
-            Some(Sequence::new((rows, self.property), steps, since))
-        } else {
-            None
-        }
-    }
-
-    /// What that is called.
-    pub(crate) const fn sequence_name(&self) -> Option<&Name> {
-        if let Some(Preset::Number { called, .. }) = &self.preset {
-            Some(called)
-        } else {
-            None
-        }
-    }
-
-    /// Whether its rows get the numbers of `sequence`, which is not its own.
-    fn counts_by(&self, sequence: Sequence) -> bool {
-        matches!(self.preset, Some(Preset::Next(of)) if of == sequence)
-    }
-
-    /// The whole number that it keeps where `value` is, if that is one.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "no other value is a whole number of a type that columns have"
-    )]
-    pub(crate) fn number(&self, value: &[u8]) -> Option<i64> {
-        match self.stored(Value::from_binary_bytes(value).ok()?).ok()? {
-            Value::Int16(number) => Some(number.into()),
-            Value::Int32(number) => Some(number.into()),
-            Value::Int64(number) => Some(number),
-            _ => None,
-        }
-    }
-
-    /// Whether a row may say what is to be in it.
-    pub(crate) const fn giving(&self) -> Giving {
-        if let Some(Preset::Number { giving, .. }) = self.preset {
-            giving
-        } else {
-            Giving::Free
-        }
-    }
-
-    /// It, for `property` from the catalog of `mark` on. What numbers it by itself
-    /// goes by that as well.
-    fn moved(&self, property: PropertyId, mark: Mark) -> Self {
-        let preset = self.preset.clone().map(Preset::ended);
-        let moved = Self {
-            property,
-            preset,
-            ..self.clone()
-        };
-        moved.begun(mark)
-    }
-
-    /// It, as it comes with the catalog of `mark`.
-    fn begun(self, mark: Mark) -> Self {
-        let preset = self.preset.map(|preset| preset.begun(mark));
-        Self { preset, ..self }
-    }
-
-    fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        out.extend_from_slice(&self.property.get().to_le_bytes());
-        self.kind.encode(out)?;
-        out.push(match self.need {
-            Need::Optional => 0,
-            Need::Required => 1,
-        });
-        out.push(match self.storage {
-            Storage::Record => 0,
-            Storage::Inline => 1,
-        });
-        out.push(u8::from(self.preset.is_some()));
-        self.preset.iter().try_for_each(|preset| preset.encode(out))
-    }
-
-    /// Takes what [`Self::encode`] appended off the front of `reader`, where
-    /// `types` are the enumerated ones that there are.
-    fn decode(reader: &mut Reader<'_>, types: &Enumerations) -> Result<Self, DecodeError> {
-        Ok(Self {
-            property: PropertyId::new(reader.read()?),
-            kind: Kind::decode(reader, types)?,
-            need: choice(reader, [Need::Optional, Need::Required])?,
-            storage: choice(reader, [Storage::Record, Storage::Inline])?,
-            preset: if choice(reader, [false, true])? {
-                Some(Preset::decode(reader)?)
-            } else {
-                None
-            },
-        })
-    }
 }
 
 /// How far a table has come.
@@ -442,10 +138,8 @@ impl Table {
             *condition = condition.saying(restate(condition.says()).ok_or_else(lost)?);
         }
         for column in &mut self.columns {
-            if let Some(Preset::Computed(clause)) = &mut column.preset {
-                let lost = || Teller::Column(column.property);
-                *clause = restate(clause).ok_or_else(lost)?;
-            }
+            let lost = Teller::Column(column.property());
+            column.restate(&restate).ok_or(lost)?;
         }
         Ok(())
     }
@@ -489,7 +183,7 @@ impl Table {
         let columns = self.columns.iter();
         seen.columns = columns
             .filter_map(|column| {
-                let is_written = |to| rows.may_be_written(to, column.property);
+                let is_written = |to| rows.may_be_written(to, column.property());
                 let written = writable.is_some_and(is_written);
                 let unseen = || written.then(|| column.unseen());
                 column.seen(rows, visible).or_else(unseen)
@@ -519,7 +213,7 @@ impl Table {
     /// It, but for what no query that only reads goes by.
     fn for_reading(&self) -> Self {
         let columns = self.columns.iter();
-        let needed = columns.filter(|column| column.need == Need::Required);
+        let needed = columns.filter(|column| column.need() == Need::Required);
         let bare = |column: &Column| column.clone().preset_to(None);
         Self {
             columns: needed.map(bare).collect(),
@@ -564,7 +258,7 @@ impl Table {
     /// there; `None` when none is.
     pub(crate) fn layout(&self) -> Result<Option<Layout>, Unlaid> {
         let columns = self.columns.iter();
-        let columns = columns.filter(|column| column.storage == Storage::Inline);
+        let columns = columns.filter(|column| column.storage() == Storage::Inline);
         Layout::of(columns.map(Column::lies))
     }
 
@@ -590,7 +284,7 @@ impl Table {
     pub(crate) fn needs(&self, by: &By) -> bool {
         by.properties().all(|property| {
             let column = self.column(property);
-            column.is_some_and(|column| column.need == Need::Required)
+            column.is_some_and(|column| column.need() == Need::Required)
         })
     }
 
@@ -620,7 +314,7 @@ impl Table {
     pub fn column(&self, property: PropertyId) -> Option<&Column> {
         self.columns
             .iter()
-            .find(|column| column.property == property)
+            .find(|column| column.property() == property)
     }
 
     /// Whether it was declared and never held of each row.
@@ -691,7 +385,7 @@ impl Table {
     /// were declared.
     pub(crate) fn new_columns(&self) -> impl Iterator<Item = &Column> {
         let columns = self.columns.iter();
-        columns.filter(|column| self.is_new(column.property))
+        columns.filter(|column| self.is_new(column.property()))
     }
 
     /// The column whose values may be of the type that it had before.
@@ -709,7 +403,7 @@ impl Table {
         let columns = self.columns.iter();
         let is_primary = key.rank() == Rank::Primary;
         columns.filter(move |column| {
-            is_primary && column.need == Need::Optional && key.by().has(column.property)
+            is_primary && column.need() == Need::Optional && key.by().has(column.property())
         })
     }
 
@@ -937,7 +631,7 @@ impl Tables {
         let (rows, table, at) = own.ok_or_else(|| Undeclared::NoSequence(name.clone()))?;
         let mut table = table.clone();
         if let Some(column) = table.columns.get_mut(at) {
-            column.preset = column.preset.take().map(|preset| preset.recalled(now));
+            column.recall(now);
         }
         Ok(self.having(rows, table))
     }
@@ -988,7 +682,7 @@ impl Tables {
         };
         let numbered = self.iter().flat_map(|(rows, table)| {
             let columns = table.columns.iter();
-            let columns = columns.filter(move |column| is_open((rows, column.property)));
+            let columns = columns.filter(move |column| is_open((rows, column.property())));
             columns.filter_map(move |column| match column.mint(rows) {
                 Some(Mint::Number(sequence)) => Some(sequence),
                 Some(Mint::Uuid(_)) | None => None,
@@ -1074,7 +768,7 @@ impl Tables {
     fn recount(&mut self, sequence: Sequence, now: Option<Sequence>) {
         let columns = self.held.values_mut().flat_map(|table| &mut table.columns);
         for column in columns.filter(|column| column.counts_by(sequence)) {
-            column.preset = now.map(Preset::Next);
+            column.count_by(now);
         }
     }
 
@@ -1111,7 +805,7 @@ impl Tables {
     fn is_counted_by(&self, sequence: Sequence, counts: impl Fn(Rows, PropertyId) -> bool) -> bool {
         self.iter().any(|(rows, table)| {
             let mut columns = table.columns.iter();
-            columns.any(|column| column.counts_by(sequence) && counts(rows, column.property))
+            columns.any(|column| column.counts_by(sequence) && counts(rows, column.property()))
         })
     }
 
@@ -1124,7 +818,7 @@ impl Tables {
         let going = self.sequences.going_with(rows, property);
         let going = going.map(|(name, one)| (name, one.sequence()));
         let columns = self.get(rows).into_iter().flat_map(|table| &table.columns);
-        let columns = columns.filter(|column| property.is_none_or(|one| one == column.property));
+        let columns = columns.filter(|column| property.is_none_or(|one| one == column.property()));
         let own = columns.filter_map(|column| column.sequence_name().zip(column.sequence(rows)));
         let mut going = going.chain(own);
         let needed = going.find(|(_, one)| self.is_counted_by(*one, stays));
@@ -1139,7 +833,7 @@ impl Tables {
     ) -> Result<(), Undeclared> {
         let mut columns = columns.into_iter();
         let is_there = |column: &Column| {
-            let Some(Preset::Next(sequence)) = column.preset else {
+            let Some(Filling::Next(sequence)) = column.filling() else {
                 return true;
             };
             if let Some((rows, property)) = sequence.column() {
@@ -1160,7 +854,7 @@ impl Tables {
         let tables = self.iter();
         let tables = tables.filter(|(rows, _)| matches!(rows, Rows::Nodes(_)));
         let columns = tables.flat_map(|(_, table)| &table.columns);
-        let inline = columns.filter(|column| column.storage == Storage::Inline);
+        let inline = columns.filter(|column| column.storage() == Storage::Inline);
         inline.filter_map(Column::lies)
     }
 
@@ -1265,7 +959,7 @@ impl Tables {
     ) -> Result<Self, Undeclared> {
         let held = self.held.get(&rows);
         let held = held.ok_or_else(|| Undeclared::Missing(table.clone()))?;
-        let property = column.property;
+        let property = column.property();
         let there = held.column(property);
         let column = self.typed(column)?;
         let begun = |by| column.clone().begun(by);
@@ -1326,7 +1020,7 @@ impl Tables {
         let mut narrower = held.clone();
         narrower
             .columns
-            .retain(|column| column.property != property);
+            .retain(|column| column.property() != property);
         narrower.keys.retain(|key| !key.by().has(property));
         let stays = |reference: &Reference| !reference.by().has(property);
         narrower.references.retain(stays);
@@ -1368,7 +1062,7 @@ impl Tables {
         let held = held.ok_or_else(|| Undeclared::Missing(table.clone()))?;
         let before = &self.typed(alteration.before())?;
         let after = &self.typed(alteration.after())?;
-        let property = after.property;
+        let property = after.property();
         let there = held.column(property);
         let there = there.ok_or_else(|| Undeclared::NoColumn(name.clone()))?;
         let is_begun = held.stage == Stage::Altered(property);
@@ -1380,26 +1074,26 @@ impl Tables {
             return Err(Undeclared::Busy(table.clone()));
         }
         let is_keyed = held.primary().is_some_and(|key| key.by().has(property));
-        if after.need == Need::Optional && is_keyed {
+        if after.need() == Need::Optional && is_keyed {
             return Err(Undeclared::Nullable(table.clone()));
         }
-        let is_retyped = after.kind != there.kind;
+        let is_retyped = !after.is_of_kind_of(there);
         if is_retyped {
             self.is_unnamed(rows, property)?;
         }
-        let is_with_edge = there.storage == Storage::Inline && matches!(rows, Rows::Edges(_));
-        if is_with_edge && (is_retyped || after.need != there.need) {
+        let is_with_edge = there.storage() == Storage::Inline && matches!(rows, Rows::Edges(_));
+        if is_with_edge && (is_retyped || after.need() != there.need()) {
             return Err(Undeclared::Laid(table.clone()));
         }
-        let is_sure = !is_begun && there.need == Need::Required;
+        let is_sure = !is_begun && there.need() == Need::Required;
         let mut altered = held.clone();
-        altered.stage = if is_retyped || (after.need == Need::Required && !is_sure) {
+        altered.stage = if is_retyped || (after.need() == Need::Required && !is_sure) {
             Stage::Altered(property)
         } else {
             Stage::Settled
         };
         let mut columns = altered.columns.iter_mut();
-        if let Some(column) = columns.find(|column| column.property == property) {
+        if let Some(column) = columns.find(|column| column.property() == property) {
             *column = after.clone().begun(since);
         }
         for condition in &mut altered.conditions {
@@ -1635,7 +1329,7 @@ impl Tables {
         });
         let user = columns.find(|(_, column)| column.enumerated() == Some(name));
         if let Some((rows, column)) = user {
-            let owner = (rows, column.property);
+            let owner = (rows, column.property());
             return Err(Undeclared::Typed(called(rows), owner, name.clone()));
         }
         Ok(Self {
@@ -1653,7 +1347,7 @@ impl Tables {
         let mut next = self.clone();
         let mut columns = next.held.values_mut().flat_map(|table| &mut table.columns);
         columns.try_for_each(|column| {
-            column.kind = kind(&column.kind, &types)?;
+            column.rekind(|before| kind(before, &types))?;
             Ok::<_, Undeclared>(())
         })?;
         Ok(Self { types, ..next })
@@ -1678,8 +1372,9 @@ impl Tables {
 
     /// `column`, of the enumerated type that there is by the name of its own.
     fn typed(&self, column: &Column) -> Result<Column, Undeclared> {
-        let kind = column.kind.by(&self.types)?;
-        Ok(column.clone().of_kind(kind))
+        let mut typed = column.clone();
+        typed.rekind(|kind| kind.by(&self.types))?;
+        Ok(typed)
     }
 
     /// The enumerated types that values of columns are of.
@@ -1779,7 +1474,7 @@ impl Tables {
                 .chain(references.clone().map(Reference::to))
                 .collect(),
             columns
-                .map(|column| column.property)
+                .map(Column::property)
                 .chain(references.flat_map(|reference| reference.key().properties()))
                 .collect(),
         )

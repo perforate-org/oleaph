@@ -492,7 +492,7 @@ mod tests {
     use crate::catalog::index::Sharing;
     use crate::catalog::numbers::Named;
     use crate::catalog::permit::{Extent, Permit, Right};
-    use crate::catalog::table::preset::Filling;
+    use crate::catalog::table::column::preset::Filling;
     use crate::catalog::table::tests::{KNOWS, PERSON, begun, counting, done};
 
     fn name(text: &str) -> Name {

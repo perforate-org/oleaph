@@ -1,10 +1,10 @@
 //! What the values of a column are.
 
 use super::enumeration::{Enumerations, label};
-use super::{Undeclared, choice};
 use crate::catalog::columns::Fixed;
 use crate::catalog::name::Name;
 use crate::catalog::source::Source;
+use crate::catalog::table::{Undeclared, choice};
 use leaph_gql::Value;
 use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 use leaph_gql_eval::cast::eval_cast_expr;
@@ -116,7 +116,7 @@ impl Kind {
     }
 
     /// The same, as `types` has it now.
-    pub(super) fn by(&self, types: &Enumerations) -> Result<Self, Undeclared> {
+    pub(in crate::catalog::table) fn by(&self, types: &Enumerations) -> Result<Self, Undeclared> {
         match self {
             Self::Spoken(_) => Ok(self.clone()),
             Self::Enumerated(old) => {
@@ -130,13 +130,16 @@ impl Kind {
     }
 
     /// As [`Self::by`], where no row has anything else any more.
-    pub(super) fn settled(&self, types: &Enumerations) -> Result<Self, Undeclared> {
+    pub(in crate::catalog::table) fn settled(
+        &self,
+        types: &Enumerations,
+    ) -> Result<Self, Undeclared> {
         self.renamed_of(|name| name, types)
     }
 
     /// The same, where the type called `name` is called `now` and is as `types`
     /// has it.
-    pub(super) fn renamed(
+    pub(in crate::catalog::table) fn renamed(
         &self,
         (name, now): (&Name, &Name),
         types: &Enumerations,
@@ -158,13 +161,13 @@ impl Kind {
     }
 
     /// What is kept of `value` where this is the type.
-    pub(super) fn stored(&self, value: Value) -> Result<Value, NotStored> {
+    pub(in crate::catalog::table) fn stored(&self, value: Value) -> Result<Value, NotStored> {
         store(value, self.says())
     }
 
     /// What is kept of `value` once this is the type, which it was not when that
     /// was written: as `CAST` has it where it could not be written so.
-    pub(super) fn converted(&self, value: Value) -> Result<Value, NotStored> {
+    pub(in crate::catalog::table) fn converted(&self, value: Value) -> Result<Value, NotStored> {
         if let Self::Enumerated(Labelled {
             rewording: Some(labels),
             ..
@@ -179,13 +182,13 @@ impl Kind {
     }
 
     /// How many bytes its values take, if it is as many for each.
-    pub(super) fn fixed(&self) -> Option<Fixed> {
+    pub(in crate::catalog::table) fn fixed(&self) -> Option<Fixed> {
         Fixed::of(self.says())
     }
 
     /// Appends `0 | text`, or how many labels a value is, the name of the type,
     /// and `is_reworded u8 (label | label)?`.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    pub(in crate::catalog::table) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         match self {
             Self::Spoken(source) => {
                 out.push(SPOKEN);
@@ -206,7 +209,7 @@ impl Kind {
 
     /// Takes what [`Self::encode`] appended off the front of `reader`, where
     /// `types` are the enumerated ones that there are.
-    pub(super) fn decode(
+    pub(in crate::catalog::table) fn decode(
         reader: &mut Reader<'_>,
         types: &Enumerations,
     ) -> Result<Self, DecodeError> {

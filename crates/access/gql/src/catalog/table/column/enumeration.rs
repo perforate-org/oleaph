@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use leaph_gql::ast::Enumeration;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
-use super::Undeclared;
 use crate::catalog::name::Name;
+use crate::catalog::table::Undeclared;
 
 /// The labels of a type, each once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,13 +48,16 @@ impl Enumerations {
     }
 
     /// As [`Self::get`], where there has to be one.
-    pub(super) fn found(&self, name: &Name) -> Result<(&Name, &Enumerated), Undeclared> {
+    pub(in crate::catalog::table) fn found(
+        &self,
+        name: &Name,
+    ) -> Result<(&Name, &Enumerated), Undeclared> {
         self.get(name)
             .ok_or_else(|| Undeclared::NoType(name.clone()))
     }
 
     /// These and one of `labels`, called `name`, of the catalog of `version`.
-    pub(super) fn with(
+    pub(in crate::catalog::table) fn with(
         &self,
         name: &Name,
         labels: Vec<String>,
@@ -67,13 +70,21 @@ impl Enumerations {
     }
 
     /// These, where the one called `name` has `labels`.
-    pub(super) fn labelled(&self, name: &Name, labels: Vec<String>) -> Result<Self, Undeclared> {
+    pub(in crate::catalog::table) fn labelled(
+        &self,
+        name: &Name,
+        labels: Vec<String>,
+    ) -> Result<Self, Undeclared> {
         let (name, there) = self.found(name)?;
         Ok(self.having(name, labels, there.since))
     }
 
     /// These, where the one called `name` is called `now`.
-    pub(super) fn renamed(&self, name: &Name, now: &Name) -> Result<Self, Undeclared> {
+    pub(in crate::catalog::table) fn renamed(
+        &self,
+        name: &Name,
+        now: &Name,
+    ) -> Result<Self, Undeclared> {
         let (name, there) = self.found(name)?;
         let others = self.without(name);
         if let Some((taken, _)) = others.get(now) {
@@ -83,14 +94,14 @@ impl Enumerations {
     }
 
     /// These without the one called just `name`.
-    pub(super) fn without(&self, name: &Name) -> Self {
+    pub(in crate::catalog::table) fn without(&self, name: &Name) -> Self {
         let mut fewer = self.clone();
         let _gone = fewer.0.remove(name);
         fewer
     }
 
     /// Those of `names`.
-    pub(super) fn only(&self, names: &BTreeSet<&Name>) -> Self {
+    pub(in crate::catalog::table) fn only(&self, names: &BTreeSet<&Name>) -> Self {
         let all = names.iter().filter_map(|name| self.get(name));
         Self(all.map(|(name, of)| (name.clone(), of.clone())).collect())
     }
@@ -104,7 +115,7 @@ impl Enumerations {
 
     /// Appends `count u32 | (name | since u64 | count u32 | label*)*`, the names
     /// ascending.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    pub(in crate::catalog::table) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_count(out, self.0.len())?;
         for (name, of) in &self.0 {
             name.encode(out)?;
@@ -118,7 +129,7 @@ impl Enumerations {
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::catalog::table) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut types = Self::default();
         for _ in 0..reader.read::<u32>()? {
             let name = Name::decode(reader)?;
@@ -136,7 +147,7 @@ impl Enumerations {
 }
 
 /// The label at the front of `reader`.
-pub(super) fn label(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
+pub(in crate::catalog::table) fn label(reader: &mut Reader<'_>) -> Result<String, DecodeError> {
     let label = std::str::from_utf8(reader.bytes()?);
     label.map(str::to_owned).map_err(|_| DecodeError::Invalid)
 }

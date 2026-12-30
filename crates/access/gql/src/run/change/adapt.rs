@@ -11,7 +11,7 @@ use super::meet::meet;
 use super::refer::hold;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
-use crate::catalog::table::preset::Mint;
+use crate::catalog::table::column::preset::Mint;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Rows, Table};
 use crate::plan::given::told;
