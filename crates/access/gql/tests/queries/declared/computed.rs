@@ -37,6 +37,42 @@ fn a_computed_column_follows_what_it_is_computed_of() {
 }
 
 #[test]
+fn a_computed_column_follows_what_nodes_that_are_merged_come_to_have() {
+    let mut asked = asked(&[
+        ITEM,
+        "CREATE UNIQUE INDEX once ON item (lower(name))",
+        "CREATE EDGE TABLE near (FROM item TO item, far INTEGER, \
+         farther INTEGER GENERATED ALWAYS AS (far + 1) STORED)",
+    ]);
+    asked.changes("INSERT INTO item (no, price, name) VALUES (1, 5, NULL), (2, 6, 'Bob')");
+    asked.writes(
+        "MATCH (a:item {no: 1}), (b:item {no: 2}) \
+         INSERT (a)-[:near {far: 1}]->(b), (b)-[:near {far: 2}]->(b)",
+    );
+    let merged = "MATCH (a:item {no: 1}), (b:item {no: 2}) CALL merge_nodes(a, b)";
+    let all = "SELECT no, price, twice, name, small FROM item ORDER BY no";
+    let edges = "SELECT far, farther FROM near";
+    let after = [(all, "1 | 5 | 10 | Bob | bob"), (edges, "2 | 3")];
+    asked.writes(merged);
+    asked.agrees(&after);
+    asked.change_fails(
+        "INSERT INTO item (no, name) VALUES (3, 'BOB')",
+        "only one may",
+    );
+    // One that is in no table, either way.
+    asked.writes("INSERT (:item {no: 4}), (:thing {price: 7, twice: 1, small: 'x'})");
+    asked.writes("MATCH (a:item {no: 4}), (b:thing) CALL merge_nodes(a, b)");
+    asked.writes(
+        "INSERT (:thing {at: 1, price: 8, twice: 1}), (:item {no: 5, price: 9, name: 'C'})",
+    );
+    asked.writes("MATCH (a:thing {at: 1}), (b:item {no: 5}) CALL merge_nodes(a, b)");
+    asked.agrees(&[(
+        all,
+        "1 | 5 | 10 | Bob | bob ; 4 | 7 | 14 | NULL | NULL ; 5 | 8 | 16 | C | c",
+    )]);
+}
+
+#[test]
 fn nothing_else_says_what_a_computed_column_has() {
     let mut asked = asked(&[ITEM]);
     asked.change_fails("INSERT INTO item (no, twice) VALUES (1, 2)", "twice");

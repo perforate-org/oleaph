@@ -103,6 +103,13 @@ pub enum Error {
     /// does not have.
     #[error("out of the bounds of the volume")]
     OutOfBounds,
+    /// An edge that is to close no cycle would close one.
+    #[error("the edge would close a cycle")]
+    Cycle,
+    /// A change that would leave something outside of the
+    /// [part of the graph](crate::GraphMut::sub_graph) that was to be changed.
+    #[error("it would be outside of the part of the graph")]
+    Outside,
     /// More is taken at once than the [`Limit`](crate::Limit) ever lets
     /// through.
     #[error("more than the limit ever lets through")]

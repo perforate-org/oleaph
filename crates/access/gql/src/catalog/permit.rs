@@ -5,6 +5,7 @@ pub(crate) mod condition;
 pub(crate) mod criterion;
 pub(crate) mod recalled;
 pub(crate) mod rule;
+pub(crate) mod sub_graph;
 pub(crate) mod visible;
 pub(crate) mod writable;
 pub(crate) mod written;
@@ -15,7 +16,7 @@ use std::collections::BTreeSet;
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
 
-use self::condition::{Kept, Proviso, Unconditional};
+use self::condition::{Kept, Proviso, Test, Unconditional};
 use self::recalled::Recall;
 use super::Named;
 use super::name::Name;
@@ -209,6 +210,42 @@ impl Permit {
         self.when.as_ref()
     }
 
+    /// It of no more than `of`, some of what it is of, and only where each of
+    /// `tests` is true of that.
+    fn narrowed(&self, of: &Selected, tests: &[Test]) -> Vec<Self> {
+        let with = |right: &Right| Self {
+            of: of.clone(),
+            right: right.clone(),
+            when: self.when.clone(),
+        };
+        if tests.is_empty() {
+            return vec![with(&self.right)];
+        }
+        let when = self.when.clone().map_or_else(
+            || Proviso::new(tests.to_vec(), None).ok(),
+            |when| Some(when.and(tests)),
+        );
+        let tested = |right: &Right| {
+            let when = when.clone()?;
+            Self::new(of.clone(), right.clone()).when(when).ok()
+        };
+        // What is read of an edge has no condition of its own: whether the edge
+        // is seen has.
+        match &self.right {
+            Right::Read(_) if matches!(of, Selected::Edges(_)) => vec![with(&self.right)],
+            Right::Select(extent @ Extent::Property(_)) if matches!(of, Selected::Edges(_)) => {
+                let read = with(&Right::Read(extent.clone()));
+                tested(&Right::See).into_iter().chain([read]).collect()
+            }
+            right @ (Right::See
+            | Right::Read(_)
+            | Right::Create(_)
+            | Right::Update(_)
+            | Right::Delete
+            | Right::Select(_)) => tested(right).into_iter().collect(),
+        }
+    }
+
     /// Whether `other` is of the same, some of its right, and on its condition,
     /// if that has one.
     fn covers(&self, other: &Self) -> bool {
@@ -240,6 +277,29 @@ impl Permit {
                 Selected::AllNodes | Selected::Nodes(_) => false,
             },
         }
+    }
+
+    /// Each name in it.
+    fn named(&self) -> impl Iterator<Item = Named> {
+        let label = match &self.of {
+            Selected::AllNodes | Selected::AllEdges => None,
+            Selected::Nodes(label) => Some(Named::NodeLabel(label.clone())),
+            Selected::Edges(label) => Some(Named::EdgeLabel(label.clone())),
+        };
+        let property = match &self.right {
+            Right::Read(Extent::Property(property))
+            | Right::Create(Extent::Property(property))
+            | Right::Update(Extent::Property(property))
+            | Right::Select(Extent::Property(property)) => Some(Named::Property(property.clone())),
+            Right::Read(Extent::All)
+            | Right::Create(Extent::All)
+            | Right::Update(Extent::All)
+            | Right::Select(Extent::All)
+            | Right::See
+            | Right::Delete => None,
+        };
+        let when = self.when.iter().flat_map(Proviso::named);
+        label.into_iter().chain(property).chain(when)
     }
 
     /// It for the one who goes by `names`.
@@ -321,6 +381,12 @@ impl Allowed {
     #[must_use]
     pub fn names(&self, named: &Named) -> bool {
         self.iter().any(|permit| permit.names(named))
+    }
+
+    /// Each name in it, as often as there is one: where a catalog has nothing
+    /// by it, one that is newer may let see more.
+    pub(super) fn named(&self) -> impl Iterator<Item = Named> {
+        self.iter().flat_map(Permit::named)
     }
 
     /// What it is where the one who asks may be called by any of `names`. What
@@ -419,8 +485,27 @@ mod tests {
     use super::condition::tests::conditions;
     use super::condition::{Proviso, Test};
     use super::{Allowed, Extent, Permit, Right, Selected, Value};
-    use crate::catalog::Named;
     use crate::catalog::name::Name;
+    use crate::catalog::{Catalog, Named};
+
+    #[test]
+    fn a_catalog_knows_what_has_each_of_its_names() {
+        let name = |text| Name::new(text).unwrap();
+        let to = |of, right| std::iter::once(Permit::new(of, right)).collect::<Allowed>();
+        let node = || Selected::Nodes(name("N"));
+        let edge = || Selected::Edges(name("N"));
+        let age = Right::Read(Extent::Property(name("age")));
+        let new = Catalog::default();
+        assert!(new.knows(&Allowed::to_read()), "names nothing");
+        assert!(!new.knows(&to(node(), Right::See)));
+        assert!(!new.knows(&to(edge(), Right::See)));
+        let labeled = new.learn([&Named::NodeLabel(name("N"))]).unwrap();
+        assert!(labeled.knows(&to(node(), Right::See)));
+        assert!(!labeled.knows(&to(edge(), Right::See)));
+        assert!(!labeled.knows(&to(node(), age.clone())));
+        let all = labeled.learn([&Named::Property(name("age"))]).unwrap();
+        assert!(all.knows(&to(node(), age)));
+    }
 
     fn names() -> impl Strategy<Value = Name> {
         "[ab]{1,2}".prop_map(|text| Name::new(&text).unwrap())
