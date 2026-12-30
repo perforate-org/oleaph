@@ -198,8 +198,11 @@ impl Kind {
         match ty {
             Type::NonNull(inner) => Self::of_type(inner),
             Type::Scalar(scalar) => Some(Self::One(Scalar::of_type(scalar))),
+            // An array of any number of dimensions is of one type.
             Type::TypedList(entry) => match Self::of_type(entry) {
-                Some(Self::One(entry)) if entry != Scalar::Json => Some(Self::Many(entry)),
+                Some(Self::One(entry) | Self::Many(entry)) if entry != Scalar::Json => {
+                    Some(Self::Many(entry))
+                }
                 _ => Some(Self::One(Scalar::Json)),
             },
             Type::Record(_) | Type::Path(_) | Type::Node(_) | Type::Edge(_) => {

@@ -1,7 +1,15 @@
-//! What a column of a table becomes.
+//! What a column of a table becomes, and what of tables is called otherwise.
 
-use super::Column;
+use oleaph_data::{PropertyId, Record};
+
 use super::condition::Condition;
+use super::rows::Owner;
+use super::sequence::Sequence;
+use super::{Column, Rows, Tables, Undeclared};
+use crate::catalog::Catalog;
+use crate::catalog::by::By;
+use crate::catalog::mark::Mark;
+use crate::catalog::name::Name;
 
 /// A column as it is and as it is to be, with the conditions that say
 /// something else once it is.
@@ -67,4 +75,146 @@ impl Alteration {
     pub(super) fn conditions(&self) -> &[Condition] {
         &self.after.conditions
     }
+}
+
+/// A column of a table that is called otherwise. What rows have in it lies under
+/// a property that goes by its name, so that it is to lie under another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moving {
+    rows: Rows,
+    from: PropertyId,
+    to: PropertyId,
+}
+
+impl Moving {
+    /// That of the column `of` some rows to the property `to`.
+    pub(crate) const fn new((rows, from): Owner, to: PropertyId) -> Self {
+        Self { rows, from, to }
+    }
+
+    /// The rows of the table.
+    #[must_use]
+    pub const fn rows(self) -> Rows {
+        self.rows
+    }
+
+    /// The property of the column before, and the one now.
+    pub(crate) const fn properties(self) -> [PropertyId; 2] {
+        [self.from, self.to]
+    }
+
+    /// The sequence of the column's own in the first of two catalogs, and in the
+    /// second, where it is so.
+    #[must_use]
+    pub fn sequences(self, [held, now]: [&Catalog; 2]) -> Option<[Sequence; 2]> {
+        let own = |catalog: &Catalog, property| {
+            let column = catalog.table(self.rows)?.column(property)?;
+            column.sequence(self.rows)
+        };
+        Some([own(held, self.from)?, own(now, self.to)?])
+    }
+
+    /// What goes `by` some properties of the rows, now.
+    pub(crate) fn by(self, by: &By) -> By {
+        By::over(by, |property| self.under(*property))
+    }
+
+    /// What is under `property` of a row, now.
+    pub(crate) fn under(self, property: PropertyId) -> PropertyId {
+        if property == self.from {
+            self.to
+        } else {
+            property
+        }
+    }
+
+    /// The same of any rows, which may be others.
+    fn by_of(self, (rows, by): (Rows, &By)) -> By {
+        if rows == self.rows {
+            self.by(by)
+        } else {
+            by.clone()
+        }
+    }
+
+    /// What a row keeps now that kept `record`; `None` when that is the same.
+    pub(crate) fn record(self, record: &Record) -> Option<Record> {
+        let value = record.get(self.from)?;
+        // It takes no more than before.
+        record.without(self.from).with(self.to, value).ok()
+    }
+}
+
+/// `tables`, where the key, the reference or the condition with the first of
+/// `names` in the table of `rows`, called `table`, has the second.
+///
+/// # Errors
+///
+/// [`Undeclared::Missing`], [`Undeclared::Busy`], [`Undeclared::NoKey`] and
+/// [`Undeclared::KeyExists`].
+pub(in crate::catalog) fn recalled(
+    tables: &Tables,
+    (rows, table): (Rows, &Name),
+    [name, now]: [&Name; 2],
+) -> Result<Tables, Undeclared> {
+    let mut next = tables.settled_one(rows, table)?.clone();
+    if next.has(now) {
+        return Err(Undeclared::KeyExists(now.clone()));
+    }
+    if !next.has(name) {
+        return Err(Undeclared::NoKey(name.clone()));
+    }
+    for key in &mut next.keys {
+        if key.name() == name {
+            *key = key.called(now.clone());
+        }
+    }
+    for reference in &mut next.references {
+        if reference.name() == name {
+            *reference = reference.called(now.clone());
+        }
+    }
+    for condition in &mut next.conditions {
+        if condition.name() == name {
+            *condition = condition.called(now.clone());
+        }
+    }
+    Ok(tables.having(rows, next))
+}
+
+/// `tables` from the catalog of `since` on, where a column of one, called `table`,
+/// is as `moving` says: also in the keys, the references of all tables, and the
+/// sequences that belong to it. The conditions stay as they are.
+///
+/// # Errors
+///
+/// [`Undeclared::Missing`] and [`Undeclared::Busy`].
+pub(in crate::catalog) fn moved(
+    tables: &Tables,
+    (moving, table): (Moving, &Name),
+    since: Mark,
+) -> Result<Tables, Undeclared> {
+    let mut own = tables.settled_one(moving.rows(), table)?.clone();
+    let [from, to] = moving.properties();
+    for column in &mut own.columns {
+        if column.property() == from {
+            *column = column.moved(to, since);
+        }
+    }
+    for key in &mut own.keys {
+        *key = key.over(moving.by(key.by()));
+    }
+    own.since = since;
+    let mut next = tables.having(moving.rows(), own);
+    for (rows, other) in &mut next.held {
+        for reference in &mut other.references {
+            let named = Rows::Nodes(reference.to());
+            let [by, key] = [(*rows, reference.by()), (named, reference.key())];
+            *reference = reference.over(moving.by_of(by), moving.by_of(key));
+        }
+    }
+    next.sequences = next
+        .sequences
+        .handed([from, to].map(|property| (moving.rows(), property)));
+    Ok(next)
 }

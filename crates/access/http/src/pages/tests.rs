@@ -198,7 +198,7 @@ impl Apps for Shop {
         Some(GAMES)
     }
 
-    fn candidate(&self, _space: SpaceId, _app: &AppName) -> Option<Candidate> {
+    async fn candidate(&self, _space: SpaceId, _app: &AppName) -> Option<Candidate> {
         self.state.lock().candidate
     }
 

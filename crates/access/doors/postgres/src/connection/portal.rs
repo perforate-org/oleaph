@@ -102,9 +102,15 @@ impl Outcome {
     /// The setting `name`, which is `value`.
     pub(super) fn setting(name: &str, value: &str) -> Self {
         let row = vec![Value::Text(value.to_owned())];
+        let answer = Answer::new(vec![ResultColumn::new(name.to_owned())], vec![row]);
+        Self::told("SHOW", answer)
+    }
+
+    /// That of one which tells `answer` of something else, as `said`.
+    pub(super) fn told(said: &'static str, answer: Answer) -> Self {
         Self {
-            answer: Answer::new(vec![ResultColumn::new(name.to_owned())], vec![row]),
-            ..Self::said("SHOW")
+            answer,
+            ..Self::said(said)
         }
     }
 

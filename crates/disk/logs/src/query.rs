@@ -278,6 +278,16 @@ pub struct Found {
     dropped: u64,
 }
 
+/// Those of the entries given, none of which was lost.
+impl From<Vec<Entry>> for Found {
+    fn from(entries: Vec<Entry>) -> Self {
+        Self {
+            entries,
+            dropped: 0,
+        }
+    }
+}
+
 impl Found {
     /// The entries, the call that began first first, each with only the lines
     /// that were asked for.

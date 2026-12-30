@@ -50,7 +50,7 @@ pub(super) fn scored(held: &Held, scorings: &[Scoring]) -> Vec<Scored> {
         }
         let index = held.catalog.indexes().get(scoring.index).unwrap();
         assert_eq!(index.finds(), Finds::Words, "one of values has no words");
-        let property = index.by().sorted()[0].property;
+        let property = index.plain().unwrap().alone().unwrap();
         let Carriers::Nodes(label) = index.carriers() else {
             panic!("only texts of nodes have scores");
         };

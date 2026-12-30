@@ -12,7 +12,8 @@ many of them at once as three quarters of the files it may have open (`ulimit -n
   those connections: 32 at least and 1,024 at most. One more is closed at once. Change it with
   `--connections-each <n>`.
 - **A proxy on the same machine has no such limit,** nor has any other connection from there. For a
-  proxy or a NAT on another machine, raise it: all who come through count as one address.
+  proxy on another machine, [say where it is](#behind-a-proxy). For a NAT, raise the limit: all who
+  come through count as one address.
 - **Every port keeps some connections for its own clients**, 64 at most, so a crowd at the HTTPS port
   leaves room at the console's.
 - **Clients that stand still are let go.** A client has 60 seconds to send the head of a request over
@@ -75,11 +76,35 @@ A node counts what those from each address or network do, and remembers who does
 `oleaph_sender_acts_beyond_pace_total` how much of that was too much.
 
 - **It stops nobody.** It shows whom to look into, and to block in front of the node.
-- **All who come through one proxy count as one.** Those from the same machine as the node, as behind
-  a proxy there, are in the metrics alone.
+- **All who come through a proxy count as one,** unless the node [knows it](#behind-a-proxy). Those
+  from the same machine as the node, as behind a proxy there, are in the metrics alone.
 - **What it remembers is bounded.** The node counts for 16,384 senders at once, and remembers the
   last 256 who did too much, until it stops.
 - Redis commands and PostgreSQL statements are not counted.
+
+## Behind a proxy
+
+With a proxy in front, every request comes from the proxy's address. Tell the node which addresses
+are proxies of yours, and it takes whom a request is from out of what they say:
+
+```sh
+oleaph run … --http 127.0.0.1:8080 --proxies 127.0.0.1,10.0.0.0/8
+```
+
+- **The proxy has to add the address it sees to `X-Forwarded-For`.** Caddy, Cloudflare and most
+  others do so by themselves; nginx needs
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+- **What a client writes there itself is not believed.** It goes back from the last address in
+  `X-Forwarded-For`, past those of proxies on the list, and takes the first that is not on it.
+- **What this page says of one address then holds for that one:** its share of the memory for
+  requests, and how often it asks. An app then sees that one address in `x-forwarded-for`. Without
+  `--proxies`, a server at `--http` leaves the header as it came.
+- The number of connections from one address is not limited for a proxy on the list. Let the proxy
+  limit how many its own clients open.
+- List every proxy on the way, and only proxies: whoever is on the list can say to be anyone. For
+  Cloudflare, these are [its published ranges](https://www.cloudflare.com/ips/).
+
+This is for HTTP, HTTPS, S3, search and the console.
 
 ## Around the node
 

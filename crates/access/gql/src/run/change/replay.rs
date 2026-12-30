@@ -12,12 +12,14 @@ use leaph_gql::Value;
 use oleaph_data::{PropertyId, Record};
 
 use super::{Assigned, Doomed, Rewriting, kept, minted, recorded};
+use crate::catalog::index::entry::Seen;
 use crate::catalog::permit::writable::Act;
 use crate::catalog::table::Rows;
 use crate::catalog::table::preset::{Giving, Mint};
 use crate::plan::lower::Filler;
 use crate::row::element::Owner;
 use crate::run::Broken;
+use crate::run::change::reckon::Reckoner;
 use crate::run::eval::constant;
 use crate::run::eval::known::Known;
 use crate::run::facts::deeds::{Asked, Deed};
@@ -36,6 +38,7 @@ pub(crate) async fn replay<G: Graph>(
 ) -> Result<(), Broken<G::Error>> {
     let mut stock = Stock::of(known, deeds, unseen).await?;
     for deed in deeds {
+        let reckoner = Reckoner::default;
         match deed {
             Deed::Node {
                 vertex,
@@ -48,6 +51,9 @@ pub(crate) async fn replay<G: Graph>(
                 let said =
                     |property| record.get(property).is_some() && !presets.contains(&property);
                 let record = with(record, stock.fill(tables, said)?)?;
+                let seen = Seen::Node(labels, &record);
+                let computed = known.facts().computed(seen, &reckoner())?;
+                let record = computed.unwrap_or(record);
                 let near = near.iter().copied();
                 let added = known.facts_mut().add_vertex(labels.clone(), record, near);
                 if added != Some(*vertex) {
@@ -63,6 +69,9 @@ pub(crate) async fn replay<G: Graph>(
                     |property| record.get(property).is_some() && !presets.contains(&property);
                 let tables = std::iter::once(Rows::Edges(edge.label()));
                 let record = with(record, stock.fill(tables, said)?)?;
+                let seen = Seen::Edge(edge.label(), &record);
+                let computed = known.facts().computed(seen, &reckoner())?;
+                let record = computed.unwrap_or(record);
                 if known.facts_mut().add_edge(edge.ends(), record) != *edge {
                     return Err(Broken::Lost);
                 }
@@ -101,6 +110,7 @@ async fn rewrite<G: Graph>(
         fills.push(fill);
     }
     let outcomes = known.settle(|sight| {
+        let reckoner = Reckoner::default();
         let outcomes = all.iter().zip(&fills).map(|((owner, asked), fill)| {
             let rewriting = Rewriting {
                 properties: asked.properties.clone(),
@@ -109,7 +119,7 @@ async fn rewrite<G: Graph>(
                 fill: fill.clone(),
                 ..Rewriting::default()
             };
-            rewriting.outcome(sight, *owner)
+            rewriting.outcome((sight, &reckoner), *owner)
         });
         outcomes.collect::<Result<Vec<_>, _>>()
     });
@@ -160,7 +170,8 @@ impl<'u> Stock<'u> {
         let mut fill = Assigned::new();
         for (property, filler) in tables.filter_map(|rows| self.unseen.get(&rows)).flatten() {
             let is_said = said(*property);
-            if is_said && matches!(filler, Filler::Mint(_, Giving::Refused)) {
+            let is_given = matches!(filler, Filler::Mint(_, Giving::Refused) | Filler::Computed);
+            if is_said && is_given {
                 return Err(Fault::Forbidden(Act::Create));
             }
             if is_said {
@@ -168,6 +179,8 @@ impl<'u> Stock<'u> {
             }
             let value = match filler {
                 Filler::Value(value) => constant(value)?,
+                // It is made of what the rest is.
+                Filler::Computed => continue,
                 Filler::Mint(mint, _) => {
                     let made = self.made.get_mut(mint).and_then(Iterator::next);
                     made.ok_or(Fault::NotKept)?

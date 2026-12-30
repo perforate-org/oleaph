@@ -30,6 +30,7 @@ impl From<&Unanswered> for State {
             // Whoever it names is nobody, or was not given that.
             Unanswered::Ungranted(Ungranted::Mistaken(_)) => Self::NoSetting,
             Unanswered::Breach { why, .. } => Self::from(*why),
+            Unanswered::Taken(_) => Self::Unique,
             Unanswered::Undone => Self::Failed,
             Unanswered::Unheard => Self::Unknown,
             _ => Self::Internal,
@@ -125,7 +126,10 @@ impl From<&SqlError> for State {
             SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
                 Self::BadPosition
             }
-            SqlError::Type { .. } | SqlError::NoType(_) | SqlError::NoWindow(_) => Self::NoSetting,
+            SqlError::Type { .. }
+            | SqlError::NoType(_)
+            | SqlError::NoWindow(_)
+            | SqlError::NoConstraint { .. } => Self::NoSetting,
             SqlError::LabelTwice(_) => Self::Unique,
             SqlError::Copy(_) | SqlError::Sequence(_) => Self::BadSetting,
             SqlError::Plan(why) => Self::from(why),
@@ -141,9 +145,10 @@ impl From<&SqlError> for State {
 impl From<&Undeclared> for State {
     fn from(why: &Undeclared) -> Self {
         match why {
-            Undeclared::Exists(_) | Undeclared::SequenceExists(_) | Undeclared::ViewExists(_) => {
-                Self::DuplicateTable
-            }
+            Undeclared::Exists(_)
+            | Undeclared::SequenceExists(_)
+            | Undeclared::IndexExists(_)
+            | Undeclared::ViewExists(_) => Self::DuplicateTable,
             Undeclared::Missing(_)
             | Undeclared::NoSequence(_)
             | Undeclared::NoIndex(_)
@@ -155,6 +160,7 @@ impl From<&Undeclared> for State {
             | Undeclared::Needed(_)
             | Undeclared::Occupied(_)
             | Undeclared::Referred(..)
+            | Undeclared::Computing(_)
             | Undeclared::Numbering(_)
             | Undeclared::Typed(..)
             | Undeclared::Viewed(_) => Self::Depended,
@@ -210,7 +216,8 @@ impl From<&Fault> for State {
             Fault::Spent(_) => Self::Spent,
             Fault::NotACount | Fault::Untellable(_) => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
-            Fault::Taken => Self::Unique,
+            Fault::Taken(_) => Self::Unique,
+            Fault::Shared => Self::Depended,
             Fault::Forbidden(_) | Fault::Unwitting => Self::Forbidden,
             Fault::Unfitting => Self::Unfitting,
             Fault::Clash => Self::DuplicateColumn,
@@ -436,6 +443,7 @@ mod tests {
             (Undeclared::Kept(name()), State::Depended),
             (Undeclared::Needed(name()), State::Depended),
             (Undeclared::Occupied(name()), State::Depended),
+            (Undeclared::Computing(name()), State::Depended),
             (Undeclared::Busy(name()), State::Busy),
             (Undeclared::KeyExists(name()), State::DuplicateObject),
             (Undeclared::TypeExists(name()), State::DuplicateObject),
@@ -448,6 +456,7 @@ mod tests {
             (Undeclared::Laid(name()), State::Unsupported),
             (Undeclared::Foreign(1), State::WrongObject),
             (Undeclared::ViewExists(name()), State::DuplicateTable),
+            (Undeclared::IndexExists(name()), State::DuplicateTable),
             (Undeclared::NoView(name()), State::UndefinedTable),
             (Undeclared::Viewed(name()), State::Depended),
             (Undeclared::Reshaped(name()), State::InvalidTable),
@@ -497,7 +506,8 @@ mod tests {
             (Fault::HasEdges, State::ForeignKey),
             (Fault::NoEnd, State::ForeignKey),
             (Fault::NoRow, State::ForeignKey),
-            (Fault::Taken, State::Unique),
+            (Fault::Taken(None), State::Unique),
+            (Fault::Shared, State::Depended),
             (Fault::Unwitting, State::Forbidden),
             (Fault::Unfitting, State::Unfitting),
             (Fault::Clash, State::DuplicateColumn),

@@ -19,8 +19,6 @@ use crate::command::body::Digest;
 use crate::error::{Error, Result};
 use crate::span::{End, Span, Spans};
 
-mod allowance;
-mod bodies;
 mod bucket;
 mod config;
 mod daemons;
@@ -30,9 +28,8 @@ mod limits;
 mod lineup;
 mod parts;
 mod settings;
+mod steer;
 
-pub use allowance::{Allowance, BadHeap, Heap};
-pub use bodies::{BadBodies, Bodies};
 pub use bucket::{BadBucketName, BucketName};
 pub use config::{BadConfig, Config};
 pub use daemons::{BadDaemonName, BadDaemons, DaemonName, Daemons};
@@ -44,7 +41,11 @@ pub use parts::{
     Backed, BadPart, BadSizes, Exceeds, Lacked, Manifest, Measure, Packed, Sizes, Unmade, Unpacked,
 };
 pub(crate) use settings::Settings;
-pub use settings::{BadDestination, BadSearchable, Destination, Destinations, Searchable};
+pub use settings::{
+    Allowance, BadBodies, BadDestination, BadHeap, BadSearchable, Bodies, Destination,
+    Destinations, Heap, Searchable,
+};
+pub use steer::Steer;
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
@@ -515,7 +516,9 @@ pub enum Install {
     /// key. It is for the shards that take [`Install::Versions`], which run no
     /// setup, and like it carries no body. A shard at a later [`Revision`]
     /// refuses it, as the body may be gone, and one at an earlier revision
-    /// stays there, as it may run other versions that were replaced since.
+    /// stays there, as it may run other versions that were replaced since. A
+    /// Byzantine fault tolerant shard, which keeps the bodies, takes it from
+    /// its own rules alone, for a version on its way to everybody.
     Setup {
         /// The revision of the records that say so.
         revision: Revision,
@@ -555,6 +558,15 @@ pub enum Install {
         app: AppName,
         /// The digest of a version: the one that runs, or one to go back to.
         with: Digest,
+    },
+    /// What becomes of a version of the app that some people get before
+    /// everybody does, in a Byzantine fault tolerant shard. Any other goes by
+    /// the meta shard's record, and takes no notice.
+    Steer {
+        /// Its name.
+        app: AppName,
+        /// What becomes of the version.
+        steer: Steer,
     },
 }
 
@@ -612,10 +624,12 @@ const ENROLMENT: u8 = 24;
 const DISMISSAL: u8 = 25;
 /// The tag of [`Install::Approval`].
 const APPROVAL: u8 = 26;
+/// The tag of [`Install::Steer`].
+const STEER: u8 = 27;
 /// The tag of [`Install::Daemons`].
-const DAEMONS: u8 = 27;
+const DAEMONS: u8 = 28;
 
-/// Appends `tag | name` for what is done to `app`.
+/// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
     out.push(tag);
     app.encode(out)
@@ -664,6 +678,14 @@ fn put_approval(out: &mut Vec<u8>, version: (&AppName, &Digest), turn: u64) -> R
     Ok(())
 }
 
+/// Appends `tag | name | steer` for what becomes of the version of `app` on
+/// its way.
+fn put_steer(out: &mut Vec<u8>, app: &AppName, steer: &Steer) -> Result<()> {
+    put_app(out, STEER, app)?;
+    steer.encode(out);
+    Ok(())
+}
+
 /// Reads a length-prefixed text off the front of `reader`.
 fn text<'r>(reader: &mut Reader<'r>) -> Result<&'r str, DecodeError> {
     std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)
@@ -691,8 +713,9 @@ impl Install {
     /// now, `23 | name | digest` for one that writes what that version
     /// knows, `24 | name | number | line` for a publisher, `25 | number` for
     /// one that is none any more, `26 | name | digest | turn u64` for a
-    /// version to switch to after so many changes, or `27 | daemons` for
-    /// which daemons may call apps, the name, the body, the config and the
+    /// version to switch to after so many changes, `27 | name | steer` for
+    /// one on its way to everybody, or `28 | daemons` for which daemons may
+    /// call apps, the name, the body, the config and the
     /// line length prefixed.
     ///
     /// # Errors
@@ -775,10 +798,8 @@ impl Install {
                 bucket,
                 line,
             } => put_enrolment(out, (app, publisher), bucket.as_ref(), line)?,
-            Self::Dismissal(publisher) => {
-                out.push(DISMISSAL);
-                out.extend_from_slice(publisher);
-            }
+            Self::Dismissal(publisher) => out.extend([&[DISMISSAL], &publisher[..]].concat()),
+            Self::Steer { app, steer } => put_steer(out, app, steer)?,
             Self::Rewriting(app) => put_app(out, REWRITING, app)?,
             Self::Format { app, with } => put_version(out, FORMAT, (app, with))?,
             Self::Approval { app, digest, turn } => put_approval(out, (app, digest), *turn)?,
@@ -844,6 +865,10 @@ impl Install {
             SWITCH => Ok(Self::Switch {
                 app: AppName::decode(reader)?,
                 digest: Digest::decode(reader)?,
+            }),
+            STEER => Ok(Self::Steer {
+                app: AppName::decode(reader)?,
+                steer: Steer::decode(reader)?,
             }),
             REWRITING => Ok(Self::Rewriting(AppName::decode(reader)?)),
             FORMAT => Ok(Self::Format {

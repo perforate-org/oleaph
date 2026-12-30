@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 base64.workspace = true
+form_urlencoded.workspace = true
 getrandom.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

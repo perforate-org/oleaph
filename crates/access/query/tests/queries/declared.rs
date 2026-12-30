@@ -3,14 +3,15 @@
 
 mod altered;
 mod comments;
+mod computed;
 mod conditions;
-mod earlier;
 mod enums;
 mod inline;
 mod keys;
-mod notices;
+mod names;
 mod presets;
 mod references;
+mod renames;
 mod sequences;
 mod together;
 mod views;
@@ -81,6 +82,16 @@ impl Asked<'_> {
 
 fn text(text: &str) -> Value {
     Value::Text(text.to_owned())
+}
+
+/// The texts that `question` comes to, one for each row.
+async fn told(asked: &Asked<'_>, question: &str) -> Vec<String> {
+    let rows = asked.sql(question).await;
+    let texts = rows.iter().map(|row| match &**row {
+        [Value::Text(text)] => text.clone(),
+        other => panic!("{question}: {other:?}"),
+    });
+    texts.collect()
 }
 
 /// Runs `test` over a graph that has nothing.

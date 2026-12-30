@@ -30,6 +30,9 @@ pub enum Undeclared {
     /// what is to go.
     #[error("the constraint {1} needs that")]
     Referred(Rows, Name),
+    /// Another column of the table is computed of that one.
+    #[error("the column {0} is computed of that")]
+    Computing(Name),
     /// What rows are to name others by has no key of theirs to be held against.
     #[error("the constraint {0} is not to a key of a table that there is")]
     Unreferred(Name),
@@ -70,6 +73,9 @@ pub enum Undeclared {
     /// A column has the next number of the sequence as its default.
     #[error("the default of a column needs the sequence {0}")]
     Numbering(Name),
+    /// There is an index of that name.
+    #[error("there is an index called {0}")]
+    IndexExists(Name),
     /// There is no index of that name.
     #[error("there is no index called {0}")]
     NoIndex(Name),
