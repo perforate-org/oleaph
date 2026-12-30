@@ -26,7 +26,7 @@ use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::output_schema::derive_output_schema;
 use leaph_gql_planner::plan::{
     AggregateSpec, EdgeLabelRef, FixpointRows, GroupingSet, InlineProcedureScope, MergeBy, PlanOp,
-    ProjectColumn, VarLenSpec, WcojEdge,
+    ProjectColumn, ShortestMode, ShortestPathCost, VarLenSpec, WcojEdge,
 };
 
 use self::closing::closing;
@@ -42,16 +42,17 @@ use crate::catalog::name::Name;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
 use crate::catalog::{Catalog, Named};
+use crate::plan::access::Reads;
+use crate::plan::access::seek::seek;
+use crate::plan::access::toward::toward;
 use crate::plan::beside::beside;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::ranked::ranked;
-use crate::plan::seek::seek;
-use crate::plan::seek::toward::toward;
 use crate::plan::told::Told;
 use crate::plan::{
-    Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
-    Taken, Unmatched, Unnested, Walks,
+    Along, Aside, Branch, Chosen, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot,
+    Step, Taken, Unmatched, Unnested, Walks,
 };
 
 /// Why a query is not one this crate answers.
@@ -130,7 +131,7 @@ impl Lowered {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
     /// What it finds. A plan that changes anything is refused.
-    Read,
+    Read(Ending),
     /// What it changes, and what it finds after that.
     Change(Ending),
 }
@@ -146,6 +147,16 @@ pub(crate) enum Ending {
     Counted,
 }
 
+/// What a cast to a list has of lists that are within a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Nested {
+    /// They are no entries of the type that it says, as in GQL.
+    Refused,
+    /// They are its other dimensions, as in SQL, where the type of an array
+    /// does not say how many there are.
+    Kept,
+}
+
 /// The steps of `plan`, for `purpose`, its names read in `catalog` and its parameters in
 /// `parameters`.
 ///
@@ -154,33 +165,40 @@ pub(crate) enum Ending {
 /// [`Refused`].
 pub(crate) fn lower(
     plan: &PhysicalPlan,
-    purpose: Purpose,
+    (purpose, nested): (Purpose, Nested),
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Refused> {
     let mut lower = Lower {
-        terms: Terms::new(catalog, parameters)?.heard(match purpose {
-            Purpose::Read => Hearing::Later,
-            Purpose::Change(_) => Hearing::Now,
-        }),
+        terms: Terms::new(catalog, parameters)?
+            .nesting(nested)
+            .heard(match purpose {
+                Purpose::Read(_) => Hearing::Later,
+                Purpose::Change(_) => Hearing::Now,
+            }),
         purpose,
         sequences: BTreeSet::new(),
     };
     let mut scope = Scope::default();
-    let mut steps = beside(seek(lower.steps(plan.ops(), &mut scope)?, catalog));
-    steps = toward(steps, catalog, scope.free());
+    let indexes: (_, Reads) = (catalog, |of| clause(of).ok());
+    let mut steps = lower.steps(plan.ops(), &mut scope)?;
+    lower.terms.settle_conditions(&mut steps);
+    steps = beside(seek(steps, indexes));
+    steps = toward(steps, indexes, scope.free());
     lower.terms.learned()?;
     if steps.iter_mut().any(nests_change) {
         return Err(Refused::unsupported("a change within a query"));
     }
     let columns = match purpose {
-        Purpose::Change(Ending::Silent | Ending::Counted) => Vec::new(),
-        Purpose::Read | Purpose::Change(Ending::Result) => scope.visible(),
+        Purpose::Read(ending) | Purpose::Change(ending) => match ending {
+            Ending::Silent | Ending::Counted => Vec::new(),
+            Ending::Result => scope.visible(),
+        },
     };
     let sequences = std::mem::take(&mut lower.sequences);
     let (known, unknown, settled) = lower.terms.into_parts();
     let Declared { steps, told } = match purpose {
-        Purpose::Read => {
+        Purpose::Read(_) => {
             let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
             let Declared { steps, told } = declared(steps, catalog);
             Declared {
@@ -202,8 +220,7 @@ pub(crate) fn lower(
             steps,
             columns,
             ending: match purpose {
-                Purpose::Read => Ending::Result,
-                Purpose::Change(ending) => ending,
+                Purpose::Read(ending) | Purpose::Change(ending) => ending,
             },
         },
         layouts: catalog.layouts(),
@@ -227,6 +244,11 @@ fn nests_change(step: &mut Step) -> bool {
         return aside.steps.iter_mut().any(changes_within);
     }
     changes_within(step)
+}
+
+/// Whether `op`, which the planner takes for one that reads, changes the graph.
+pub(crate) fn changes(op: &PlanOp) -> bool {
+    change::is_call(op)
 }
 
 /// Whether a list of steps within `step` changes anything.
@@ -340,7 +362,7 @@ impl<'q> Lower<'q> {
                 let label = label.as_ref().map(AsRef::as_ref);
                 steps.push(self.scan(scope, variable, label));
             }
-            PlanOp::Expand { .. } | PlanOp::ExpandFilter { .. } => {
+            PlanOp::Expand { .. } | PlanOp::ExpandFilter { .. } | PlanOp::ShortestPath { .. } => {
                 self.expand(op, rest, scope, steps)?;
             }
             PlanOp::WorstCaseOptimalJoin { edges, .. } => self.sides(edges, rest, scope, steps)?,
@@ -354,7 +376,7 @@ impl<'q> Lower<'q> {
                     steps.push(Step::Let(scope.bind(&binding.variable), value));
                 }
             }
-            PlanOp::CallProcedure { .. } => steps.extend(self.draws().steps(op, scope)?),
+            PlanOp::CallProcedure { .. } => self.call(op, scope, steps)?,
             PlanOp::For { .. } => steps.push(self.unnest(op, scope)?),
             PlanOp::DistinctEdges { edges } => {
                 let slots = edges.iter().filter_map(|name| scope.slot(name));
@@ -422,16 +444,31 @@ impl<'q> Lower<'q> {
                 matcher,
                 on_match,
                 on_create,
-            } if self.purpose != Purpose::Read => {
+            } if !matches!(self.purpose, Purpose::Read(_)) => {
                 scope.close(steps);
                 steps.push(self.merge((by, matcher), [on_match, on_create], scope)?);
             }
-            other if other.is_dml() && self.purpose != Purpose::Read => {
+            other if other.is_dml() && !matches!(self.purpose, Purpose::Read(_)) => {
                 scope.close(steps);
                 change::change(&mut self.terms, other, scope, steps)?;
             }
             other => return Err(refused(other)),
         }
+        Ok(())
+    }
+
+    /// Calls the procedure that `op` names.
+    fn call(
+        &mut self,
+        op: &PlanOp,
+        scope: &mut Scope,
+        steps: &mut Vec<Step>,
+    ) -> Result<(), Refused> {
+        if change::is_call(op) && matches!(self.purpose, Purpose::Change(_)) {
+            scope.close(steps);
+            return change::call(&mut self.terms, op, scope, steps);
+        }
+        steps.extend(self.draws().steps(op, scope)?);
         Ok(())
     }
 
@@ -565,7 +602,7 @@ impl<'q> Lower<'q> {
     /// Adds the steps of `op`, a hop, and of what it filters.
     #[expect(
         clippy::wildcard_enum_match_arm,
-        reason = "only the two operators for a hop come here"
+        reason = "only the operators for a hop come here"
     )]
     fn expand(
         &mut self,
@@ -574,6 +611,10 @@ impl<'q> Lower<'q> {
         scope: &mut Scope,
         steps: &mut Vec<Step>,
     ) -> Result<(), Refused> {
+        if matches!(op, PlanOp::ShortestPath { .. }) {
+            steps.push(self.shortest(op, scope)?);
+            return Ok(());
+        }
         let (PlanOp::Expand {
             src,
             edge,
@@ -653,17 +694,67 @@ impl<'q> Lower<'q> {
         }
     }
 
-    /// The hop `expansion`, which the operators `rest` follow.
-    fn hop(
-        &mut self,
-        expansion: &Expansion<'_>,
-        rest: &[PlanOp],
-        scope: &mut Scope,
-    ) -> Result<Hop, Refused> {
-        let from = scope
-            .slot(expansion.src)
-            .ok_or_else(|| Refused::Unbound(expansion.src.to_owned()))?;
-        let taken = match (expansion.label, expansion.label_expr) {
+    /// The step of `op`, a search for shortest paths between two vertices that
+    /// are found already.
+    fn shortest(&mut self, op: &PlanOp, scope: &mut Scope) -> Result<Step, Refused> {
+        let PlanOp::ShortestPath {
+            src,
+            dst,
+            edge,
+            path_var,
+            emit_edge_binding,
+            emit_path_binding,
+            mode,
+            direction,
+            label,
+            label_expr,
+            var_len,
+            cost,
+        } = op
+        else {
+            return Err(refused(op));
+        };
+        if *cost != ShortestPathCost::HopCount {
+            return Err(Refused::unsupported("a path of the least cost"));
+        }
+        let Some(length) = var_len else {
+            return Err(Refused::unsupported("a shortest path of one edge"));
+        };
+        let bound = |name: &str| {
+            let slot = scope.slot(name);
+            slot.ok_or_else(|| Refused::Unbound(name.to_owned()))
+        };
+        let (from, to) = (bound(src)?, Landing::Meet(bound(dst)?));
+        let walked = Walked {
+            length,
+            near: None,
+            far: None,
+            path: path_var.as_deref().filter(|_| *emit_path_binding),
+        };
+        let walks = walks(&walked, Repeats::Dropped, scope)?;
+        let chosen = chosen(*mode)?;
+        // Those that are not simply the shortest are found among all.
+        let is_listed = walks.least > 1 || matches!(chosen, Chosen::First(_) | Chosen::Lengths(_));
+        if is_listed && walks.most.is_none() {
+            return Err(Refused::unsupported(
+                "several shortest paths, or ones of at least two edges, without a most",
+            ));
+        }
+        Ok(Step::Hop(Hop {
+            from,
+            to,
+            edge: emit_edge_binding.then(|| scope.land(edge)),
+            along: along(*direction),
+            taken: self.taken(label.as_ref(), label_expr.as_ref()),
+            toward: None,
+            reach: Reach::Shortest(walks, chosen),
+            closing: Vec::new(),
+        }))
+    }
+
+    /// The edges that a hop takes that names `label`, or wants `labels`.
+    fn taken(&mut self, label: Option<&EdgeLabelRef>, labels: Option<&LabelExpr>) -> Taken {
+        match (label, labels) {
             (Some(label), _) => match self.terms.label(label) {
                 Labels::Is(_, Some(label)) => Taken::Of(label),
                 // A name comes to nothing but `Is`.
@@ -675,7 +766,20 @@ impl<'q> Lower<'q> {
             },
             (None, Some(labels)) => Taken::Fitting(self.terms.labels(labels)),
             (None, None) => Taken::Fitting(Labels::Any),
-        };
+        }
+    }
+
+    /// The hop `expansion`, which the operators `rest` follow.
+    fn hop(
+        &mut self,
+        expansion: &Expansion<'_>,
+        rest: &[PlanOp],
+        scope: &mut Scope,
+    ) -> Result<Hop, Refused> {
+        let from = scope
+            .slot(expansion.src)
+            .ok_or_else(|| Refused::Unbound(expansion.src.to_owned()))?;
+        let taken = self.taken(expansion.label, expansion.label_expr);
         // The hop's own names are bound only after the one it sets out from
         // is read, and the edge first: `(a)-[a]->(b)` is refused before.
         let edge = expansion.edge.map(|name| scope.land(name));
@@ -989,6 +1093,18 @@ fn repeats(edge: Option<&str>, walked: &Walked<'_>, rest: &[PlanOp]) -> Result<R
     }
 }
 
+/// Which walks `mode` keeps.
+fn chosen(mode: ShortestMode) -> Result<Chosen, Refused> {
+    let count =
+        |count: u64| usize::try_from(count).map_err(|_| Refused::unsupported("so many paths"));
+    Ok(match mode {
+        ShortestMode::AnyShortest | ShortestMode::ShortestK(1) => Chosen::One,
+        ShortestMode::AllShortest | ShortestMode::ShortestKGroup(1) => Chosen::All,
+        ShortestMode::ShortestK(most) => Chosen::First(count(most)?),
+        ShortestMode::ShortestKGroup(most) => Chosen::Lengths(count(most)?),
+    })
+}
+
 /// The way a hop of `direction` takes edges, all of which are directed.
 const fn along(direction: EdgeDirection) -> Along {
     match direction {
@@ -1006,7 +1122,6 @@ const fn along(direction: EdgeDirection) -> Along {
 )]
 fn refused(op: &PlanOp) -> Refused {
     Refused::unsupported(match op {
-        PlanOp::ShortestPath { .. } => "a shortest path",
         PlanOp::Search { .. } | PlanOp::TextScan { .. } => "SEARCH",
         PlanOp::CallProcedure { .. } => "a call of a procedure",
         PlanOp::UseGraph { .. } => "USE",
@@ -1031,7 +1146,7 @@ mod tests {
     use leaph_gql::type_check::NoSchema;
     use leaph_gql_planner::build_block_plan;
 
-    use super::{Purpose, each_step, lower};
+    use super::{Ending, Nested, Purpose, each_step, lower};
     use crate::catalog::{Catalog, Named};
     use crate::plan::ranked::sliced;
     use crate::plan::{Slot, Step, Unnested};
@@ -1041,7 +1156,13 @@ mod tests {
         let program = parser::parse(query).unwrap();
         let block = program.transaction_activity.unwrap().body.unwrap();
         let plan = build_block_plan(&block, None).unwrap();
-        let lowered = lower(&plan, Purpose::Read, &Catalog::default(), &BTreeMap::new()).unwrap();
+        let lowered = lower(
+            &plan,
+            (Purpose::Read(Ending::Result), Nested::Kept),
+            &Catalog::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         let columns = lowered.plan.columns.into_iter();
         columns.map(|(_, slot)| slot).collect()
     }
@@ -1063,7 +1184,13 @@ mod tests {
         let program = parser::parse("MATCH (a:Person)-[:KNOWS]->(b:Ghost) RETURN b").unwrap();
         let block = program.transaction_activity.unwrap().body.unwrap();
         let plan = build_block_plan(&block, None).unwrap();
-        let lowered = lower(&plan, Purpose::Read, &catalog, &BTreeMap::new()).unwrap();
+        let lowered = lower(
+            &plan,
+            (Purpose::Read(Ending::Result), Nested::Kept),
+            &catalog,
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(lowered.unknown, ["Ghost"]);
     }
 
@@ -1072,8 +1199,13 @@ mod tests {
         let query = "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 5) \
                      SELECT n FROM t";
         let plan = leaph_sql::plan(query, &NoSchema, None).unwrap();
-        let mut lowered =
-            lower(&plan, Purpose::Read, &Catalog::default(), &BTreeMap::new()).unwrap();
+        let mut lowered = lower(
+            &plan,
+            (Purpose::Read(Ending::Result), Nested::Kept),
+            &Catalog::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         let (mut newest, mut left) = (Vec::new(), Vec::new());
         each_step(&mut lowered.plan.steps, &mut |step| {
             if let Step::Fixpoint(fixpoint) = step {
@@ -1093,7 +1225,13 @@ mod tests {
         let plan = leaph_sql::plan(query, &NoSchema, None).unwrap();
         let numbers = [-1, 4].map(|most| {
             let given = BTreeMap::from([("1".to_owned(), Value::Int64(most))]);
-            let mut lowered = lower(&plan, Purpose::Read, &Catalog::default(), &given).unwrap();
+            let mut lowered = lower(
+                &plan,
+                (Purpose::Read(Ending::Result), Nested::Kept),
+                &Catalog::default(),
+                &given,
+            )
+            .unwrap();
             let mut numbers = Vec::new();
             each_step(&mut lowered.plan.steps, &mut |step| {
                 numbers.extend(sliced(step));

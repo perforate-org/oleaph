@@ -24,7 +24,7 @@ pub enum Cause {
     Missing,
     /// What the graph keeps there, or is to by a table, is of another type.
     Mistyped,
-    /// It does not keep to what is declared.
+    /// It does not keep to what is declared, or asked of what is to be added.
     Undeclared,
     /// The graph, or a part of it, holds no more.
     Full,
@@ -128,8 +128,9 @@ impl<E> Broken<E> {
         match self {
             Self::Unread(error) => unread(error),
             Self::Graph(refusal) => refusal.into(),
-            Self::Fault(Fault::Taken) => Cause::Taken,
+            Self::Fault(Fault::Taken(_)) => Cause::Taken,
             Self::Fault(Fault::Breach(breach)) => Cause::from(&breach.why()),
+            Self::Fault(Fault::Cycle | Fault::Outside(_)) => Cause::Undeclared,
             Self::Fault(_) | Self::TooMany | Self::Certain | Self::TooMuch | Self::Unheard => {
                 Cause::Failed
             }
@@ -174,7 +175,7 @@ mod tests {
     fn what_a_query_comes_to_has_a_cause() {
         for (broken, cause) in [
             (Broken::Unread(()), Cause::Full),
-            (Fault::Taken.into(), Cause::Taken),
+            (Fault::Taken(None).into(), Cause::Taken),
             (Fault::NotAList.into(), Cause::Failed),
             (Broken::TooMany, Cause::Failed),
             (Broken::Certain, Cause::Failed),

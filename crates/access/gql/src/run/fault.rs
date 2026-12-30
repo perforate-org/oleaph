@@ -6,7 +6,8 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::sort_order::Incomparable;
 use leaph_gql_eval::window::WindowError;
 
-use crate::catalog::index::entry::Unordered;
+use crate::catalog::index::entry::Doubled;
+use crate::catalog::index::part::Unordered;
 use crate::catalog::permit::writable::Act;
 use crate::catalog::system::Untold;
 use crate::catalog::table::rules::Breach;
@@ -72,6 +73,10 @@ pub enum Fault {
     /// Two values for one property.
     #[error("a property is set to two values at once")]
     Clash,
+    /// A property that is to go by another name, of something that has it for more
+    /// than the table alone.
+    #[error("a row has this for another table or index as well, or has something else by the name")]
+    Shared,
     /// Two rows for one vertex that is there, or would be.
     #[error("ON CONFLICT DO UPDATE comes to one node twice")]
     Twice,
@@ -94,6 +99,18 @@ pub enum Fault {
     /// What is neither a vertex nor an edge.
     #[error("only a node or an edge can be deleted")]
     NotDeleted,
+    /// What is no vertex, to be made one with another, or no edge of theirs.
+    #[error("merge_nodes wants two nodes")]
+    NotJoined,
+    /// Several vertices to be made one, two of which are to be kept.
+    #[error("merge_nodes keeps two nodes of a group that become one")]
+    ManyKept,
+    /// Several vertices to be made one, none of which is to be kept.
+    #[error("merge_nodes keeps no node of a group that become one")]
+    NoneKept,
+    /// An edge that is to close no cycle, and would.
+    #[error("the edge would close a cycle")]
+    Cycle,
     /// A property that is a part of the graph, or too large.
     #[error("a property cannot keep this value")]
     NotKept,
@@ -101,8 +118,9 @@ pub enum Fault {
     #[error("the property has an index, which cannot order this value")]
     Unordered,
     /// A value that another vertex or edge has, where only one may.
+    /// What that is, is not known to whom an App tells of it.
     #[error("another has this value, and only one may")]
-    Taken,
+    Taken(Option<Doubled>),
     /// An edge that carries its properties in a way that is newer than the
     /// catalog the query goes by.
     #[error("an edge has its properties with it in a way that the catalog does not say")]
@@ -133,6 +151,10 @@ pub enum Fault {
     /// Something that whoever asks for it has no permit to do.
     #[error("no permit to {0} this")]
     Forbidden(Act),
+    /// Something that whoever asks for it has left out of the graph, or would
+    /// leave there.
+    #[error("cannot {0} this: it is, or would be, outside of the part of the graph")]
+    Outside(Act),
     /// Something that would tell whoever asks for it of what they do not see:
     /// whether it can be done depends on that.
     #[error("whether this can be done depends on what you have no permit to see")]

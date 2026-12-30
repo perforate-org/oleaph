@@ -11,9 +11,12 @@ use std::sync::Arc;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
 use oleaph_hands::Patience;
+use oleaph_jobs::{Issuer, ServiceKey};
+use oleaph_rollout::Rollout;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
 use oleaph_storage::{
-    AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Request, Span,
+    AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Prefix,
+    Request, Span,
 };
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
@@ -27,8 +30,8 @@ use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
 use crate::rejection::{Fault, Undone};
 use crate::replica::{
-    Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting, Terms,
-    Turn, Unbrought, Unlisted, moment,
+    Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Report,
+    Sitting, Terms, Turn, Unbrought, Unlisted, moment,
 };
 use crate::view::Time;
 
@@ -292,6 +295,28 @@ impl Holding {
         self.at_seat(silent, Ledger::requests)
     }
 
+    /// The last version of each app that some people got before everybody
+    /// did.
+    pub(super) fn rollouts(&self) -> Vec<(AppName, Rollout)> {
+        self.ledger()
+            .rollouts()
+            .iter()
+            .map(|(app, rollout)| (app.clone(), rollout.clone()))
+            .collect()
+    }
+
+    /// The last such version of `app`.
+    pub(super) fn rollout(&self, app: &AppName) -> Option<Rollout> {
+        self.ledger().rollouts().of(app).cloned()
+    }
+
+    /// Whether this member made `report`.
+    pub(super) fn reported(&self, report: &Report) -> bool {
+        let runner = self.applied();
+        let rollouts = runner.ledger().rollouts();
+        rollouts.knows(runner.config().node(), report)
+    }
+
     /// Which of the messages `ids`, sent to apps of the shard, came to
     /// something here.
     pub(super) fn took(&self, ids: &BTreeSet<MessageId>) -> BTreeSet<MessageId> {
@@ -304,6 +329,28 @@ impl Holding {
         self.ledger().takes(carried)
     }
 
+    /// Whether the shard would take `delivery` in a block made at `now`.
+    pub(super) fn awaits(&self, delivery: &Delivery, now: Time) -> Result<(), Disallowed> {
+        let runner = self.applied();
+        let vouchers = runner.config().vouchers();
+        runner
+            .ledger()
+            .apps()
+            .awaits(delivery, (vouchers.committee(), now))
+    }
+
+    /// When the member last said that it saw `key` of `issuer`, if that still
+    /// counts.
+    pub(super) fn last_saw(&self, issuer: &Issuer, key: &ServiceKey) -> Option<Time> {
+        let runner = self.applied();
+        let node = runner.config().node();
+        runner
+            .ledger()
+            .apps()
+            .publishing()
+            .last_seen(node, issuer, key)
+    }
+
     /// Checks at `now` that whoever `call` names as its caller signed the
     /// request it carries.
     pub(super) fn vouches(&self, call: &Call, now: Time) -> Result<(), Disallowed> {
@@ -314,8 +361,12 @@ impl Holding {
     }
 
     /// As [`Ledger::lacked`], by the state after the last height it applied.
-    pub(super) fn lacked(&self, app: &AppName, parts: &[Digest]) -> Vec<Lacked> {
-        self.ledger().lacked(app, parts)
+    pub(super) fn lacked(
+        &self,
+        next: Option<(Option<&Prefix>, &AppName)>,
+        parts: &[Digest],
+    ) -> Vec<Lacked> {
+        self.ledger().lacked(next, parts)
     }
 
     /// As [`Ledger::part`].

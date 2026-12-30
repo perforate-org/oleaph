@@ -4,6 +4,7 @@
 //! So a program's graph and a query's are one, whichever changes it: what a
 //! label is, what a property keeps, which entries an index has.
 
+pub(crate) mod explained;
 mod frame;
 
 use std::collections::BTreeMap;
@@ -15,6 +16,7 @@ use oleaph_graph::GlobalVertexId;
 
 pub use self::frame::Misread;
 use crate::catalog::name::Name;
+use crate::catalog::permit::sub_graph::SubGraph;
 use crate::parsed::text::Text;
 use crate::query::answer::Answer;
 
@@ -28,8 +30,10 @@ pub struct Statement {
     text: Text,
     parameters: BTreeMap<String, Value>,
     none: Nothing,
-    /// The node it removes, which may have too many edges to go at once.
-    removes: Option<GlobalVertexId>,
+    /// The node that goes, which may have too many edges for that at once.
+    goes: Option<Going>,
+    /// The part of the graph that is all there is for it.
+    within: Option<SubGraph>,
 }
 
 /// A node to change is not there, so nothing was changed.
@@ -178,6 +182,15 @@ const fn id(vertex: GlobalVertexId) -> Value {
     Value::Uint64(vertex.to_bits())
 }
 
+/// Where a node goes whose edges may have to go before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Going {
+    /// Nowhere.
+    Away(GlobalVertexId),
+    /// The second of these into the first.
+    Into([GlobalVertexId; 2]),
+}
+
 impl Statement {
     /// The query `text`, whose parameters `$name` are the values of
     /// `parameters`.
@@ -187,11 +200,27 @@ impl Statement {
             text,
             parameters,
             none: Nothing::Told,
-            removes: None,
+            goes: None,
+            within: None,
         }
     }
 
-    /// What `ask` answers to its text and its parameters.
+    /// The same, asked of the part of the graph that is in `sub_graph`, and
+    /// in whichever this was asked of before.
+    #[must_use]
+    pub fn within(self, sub_graph: SubGraph) -> Self {
+        let both = match &self.within {
+            None => sub_graph,
+            Some(within) => within.among(&sub_graph),
+        };
+        Self {
+            within: Some(both),
+            ..self
+        }
+    }
+
+    /// What `ask` answers to its text and its parameters, in the part of the
+    /// graph that it is asked of; `None` for all of it.
     ///
     /// # Errors
     ///
@@ -199,15 +228,15 @@ impl Statement {
     /// not there: the one to change, or either end of the edge to add.
     pub async fn answered<'s, F, E>(
         &'s self,
-        ask: impl FnOnce(Text, &'s BTreeMap<String, Value>) -> F + Send,
+        ask: impl FnOnce(Option<&'s SubGraph>, Text, &'s BTreeMap<String, Value>) -> F + Send,
     ) -> Result<Answer, E>
     where
         F: Future<Output = Result<Answer, E>> + Send,
         E: From<Missing>,
     {
-        let answer = ask(self.text.clone(), &self.parameters).await?;
-        let is_none = matches!(answer.rows(), [row] if *row == [Value::Int64(0)]);
-        if self.none == Nothing::Gone && is_none {
+        let answer = ask(self.within.as_ref(), self.text.clone(), &self.parameters);
+        let answer = answer.await?;
+        if self.none == Nothing::Gone && answer.is_none() {
             Err(Missing.into())
         } else {
             Ok(answer)
@@ -223,7 +252,8 @@ impl Statement {
         frame::decode(frame)
     }
 
-    /// Its text and its parameters, as one query of a transaction of several.
+    /// Its text and its parameters, as one query of a transaction of several,
+    /// which is asked of all of the graph.
     #[must_use]
     pub fn query(&self) -> (Text, &BTreeMap<String, Value>) {
         (self.text.clone(), &self.parameters)
@@ -258,20 +288,26 @@ impl Statement {
         let text = "MATCH (n) WHERE ELEMENT_ID(n) = $n \
                     DETACH DELETE n RETURN COUNT(*) AS removed";
         Self {
-            removes: Some(node),
+            goes: Some(Going::Away(node)),
             ..Parameters::default().with("n", node).of(text.to_owned())
         }
     }
 
     /// What to ask before this one again, when it was refused as a node that
-    /// it removes has too many edges to go with it, and as often as it is:
-    /// it removes some of them, as many as fit a transaction, or all that
-    /// there are: `removed`, how many that was. `None` for a statement that
-    /// removes no node, or is a query of the program's own, whose changes are
-    /// made all at once or not at all.
+    /// it removes, or makes one with another, has too many edges, and as often
+    /// as it is: it removes or moves some of them, as many as fit a
+    /// transaction, or all that there are: `removed`, how many that was.
+    /// `None` for a statement that does neither, or is a query of the
+    /// program's own, whose changes are made all at once or not at all.
+    ///
+    /// It is asked of all of the graph: a node that goes takes along edges that
+    /// are not in the part that this is asked of.
     #[must_use]
     pub fn thinning(&self) -> Option<Self> {
-        self.removes.map(Self::thin)
+        self.goes.map(|going| match going {
+            Going::Away(node) => Self::thin(node),
+            Going::Into(nodes) => Self::carry(nodes),
+        })
     }
 
     fn thin(node: GlobalVertexId) -> Self {
@@ -279,6 +315,30 @@ impl Statement {
                     RETURN DISTINCT e LIMIT 8192 NEXT \
                     DELETE e RETURN COUNT(*) AS removed";
         Parameters::default().with("n", node).of(text.to_owned())
+    }
+
+    /// Makes one node of two: `keep` has the edges and the labels of `other`
+    /// from then on too, and those of its properties that it lacks, and
+    /// `other` is gone. An edge between the two goes with it: `merged`, 1 if
+    /// both were there. One that has too many edges is refused, and goes after
+    /// [`Self::thinning`].
+    #[must_use]
+    pub fn merge_nodes([keep, other]: [GlobalVertexId; 2]) -> Self {
+        let text = "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+                    CALL merge_nodes(a, b) RETURN COUNT(*) AS merged";
+        let parameters = Parameters::default().with("a", keep).with("b", other);
+        Self {
+            goes: Some(Going::Into([keep, other])),
+            ..parameters.of(text.to_owned())
+        }
+    }
+
+    fn carry([keep, other]: [GlobalVertexId; 2]) -> Self {
+        let text = "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b)-[e]-() WHERE ELEMENT_ID(b) = $b \
+                    RETURN DISTINCT a, b, e LIMIT 8192 NEXT \
+                    CALL merge_nodes(a, b, e) RETURN COUNT(*) AS removed";
+        let parameters = Parameters::default().with("a", keep).with("b", other);
+        parameters.of(text.to_owned())
     }
 
     /// Adds an edge of `label` with `properties`, also where there is one
@@ -295,6 +355,26 @@ impl Statement {
         let label = Quoted(label);
         parameters.needing_nodes(format!(
             "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+             INSERT (a)-[:{label}{properties}]->(b) RETURN COUNT(*) AS added"
+        ))
+    }
+
+    /// Adds an edge as [`Self::add_edge`] does, unless that closes a cycle of
+    /// edges of `label`: then it fails, as [`Cause::Undeclared`].
+    ///
+    /// [`Cause::Undeclared`]: crate::Cause::Undeclared
+    #[must_use]
+    pub fn add_edge_acyclic(
+        [from, to]: [GlobalVertexId; 2],
+        label: &Name,
+        properties: &BTreeMap<Name, Value>,
+    ) -> Self {
+        let mut parameters = Parameters::default().with("a", from).with("b", to);
+        let properties = parameters.pattern(properties);
+        let label = Quoted(label);
+        parameters.needing_nodes(format!(
+            "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+             OPTIONAL MATCH p = ANY SHORTEST (b)-[:{label}]->*(a) CALL refuse_cycle(p) \
              INSERT (a)-[:{label}{properties}]->(b) RETURN COUNT(*) AS added"
         ))
     }
@@ -411,6 +491,18 @@ impl Statement {
         ))
     }
 
+    /// One of the shortest ways from the first node to the second by edges that
+    /// `hop` takes: one row, the `path`, if there is a way.
+    #[must_use]
+    pub fn shortest([from, to]: [GlobalVertexId; 2], hop: &Hop) -> Self {
+        let parameters = Parameters::default().with("a", from).with("b", to);
+        let taken = hop.taking("");
+        parameters.of(format!(
+            "MATCH (a) WHERE ELEMENT_ID(a) = $a MATCH (b) WHERE ELEMENT_ID(b) = $b \
+             MATCH p = ANY SHORTEST (a){taken}*(b) RETURN p AS `path`"
+        ))
+    }
+
     /// Where `hops` lead from `nodes`, one after another: the id of each node
     /// `reached`, once.
     #[must_use]
@@ -455,12 +547,21 @@ mod tests {
             (Statement::add_labels(vertex, from_ref(&person)), true),
             (Statement::remove_labels(vertex, from_ref(&person)), true),
             (Statement::add_edge([vertex, vertex], &person, &none), true),
+            (
+                Statement::add_edge_acyclic([vertex, vertex], &person, &none),
+                true,
+            ),
             (Statement::remove_edges([vertex, vertex], &person), false),
             (Statement::remove_node(vertex), false),
             (Statement::remove_node(vertex).thinning().unwrap(), false),
+            (Statement::merge_nodes([vertex, vertex]), false),
+            (
+                Statement::merge_nodes([vertex, vertex]).thinning().unwrap(),
+                false,
+            ),
         ] {
             let answered = |given: Answer| {
-                let answered = statement.answered(async |_, _| Ok::<_, Missing>(given));
+                let answered = statement.answered(async |_, _, _| Ok::<_, Missing>(given));
                 answered.now_or_never().unwrap()
             };
             let missed = if misses { Err(Missing) } else { Ok(answer(0)) };

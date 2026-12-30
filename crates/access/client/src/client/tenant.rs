@@ -11,8 +11,9 @@
 //! signs are the shared shard's.
 //!
 //! Such a space holds keys, which writes and scripts change on their
-//! own. Its shard takes no part in a transaction across shards, runs no app
-//! and keeps no graph: a call for one is refused here.
+//! own, and apps, which whoever may not read its keys calls too. Its shard
+//! takes no part in a transaction across shards and keeps no graph: a call for
+//! one is refused here.
 //!
 //! The directory also tells where each shard stands, so its charter is all a
 //! client needs: it believes the committee of a shard it knows none of by the
@@ -30,6 +31,8 @@
 //! short as may be. A member of the directory does the same for the moves that
 //! others ask for ([`Lodging::convey`]), and the nodes run any errand left.
 
+mod furnishing;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
@@ -43,7 +46,8 @@ use oleaph_meta::tenants::{Ask, Listed, Naming, Phase, Sought, Tenants, standing
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
 
-use crate::remote::{Call, Reply};
+use self::furnishing::furnish;
+use crate::remote::{Call, Parting, Reply};
 use crate::shards::Shards;
 use crate::shards::pauses::{Pauses, pauses};
 
@@ -87,13 +91,40 @@ impl Told {
 /// Where each space that shares a shard is, by the shard this client
 /// routes it by, which no one else knows.
 #[derive(Debug, Default)]
-pub(super) struct Homes(BTreeMap<ShardId, Home>);
+pub(super) struct Homes {
+    held: BTreeMap<ShardId, Home>,
+    /// Those kept from this client, which calls their apps alone.
+    kept: BTreeSet<ShardId>,
+}
+
+/// Whether a space lets a client read where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sight {
+    /// It does, or the client has not asked.
+    Open,
+    /// It does not: it is another's.
+    Kept,
+}
 
 impl Homes {
     /// Where the space is that this client routes by `own`; `None` when
     /// `own` is no shard of only this client's.
     pub(super) fn of(&self, own: ShardId) -> Option<Home> {
-        self.0.get(&own).copied()
+        self.held.get(&own).copied()
+    }
+
+    /// Whether the space lets this client read it that it routes by `own`.
+    pub(super) fn sight(&self, own: ShardId) -> Sight {
+        if self.kept.contains(&own) {
+            Sight::Kept
+        } else {
+            Sight::Open
+        }
+    }
+
+    /// Notes that the space this client routes by `own` is kept from it.
+    pub(super) fn keep_from(&mut self, own: ShardId) {
+        let _new = self.kept.insert(own);
     }
 
     /// The map this client routes the space that `home` holds by, next
@@ -112,7 +143,7 @@ impl Homes {
         let last = last.and_then(|map| Some((map, self.of(map.iter().next()?.id())?)));
         // The registries count up from zero, so the ids they give are far
         // from these.
-        let housed = u32::try_from(self.0.len()).ok()?;
+        let housed = u32::try_from(self.held.len()).ok()?;
         let id = match last {
             Some((map, held)) if held == home => return Some(map.clone()),
             Some((map, held)) if held.holds_the_same_as(home) => map.space(),
@@ -123,14 +154,14 @@ impl Homes {
         };
         let own = ShardId::new(u64::MAX.checked_sub(housed.into())?);
         let map = ShardMap::from_shards(id, [Shard::whole(id, own)])?;
-        let _new = self.0.insert(own, home);
+        let _new = self.held.insert(own, home);
         Some(map)
     }
 }
 
 /// What a client is told of a call that such a space does not take.
-const KEYS_ALONE: &str = "a space that shares a shard holds keys alone: it takes no part in \
-                          a transaction across shards, runs no app and keeps no graph";
+const KEYS_AND_APPS: &str = "a space that shares a shard holds keys and apps alone: it takes no \
+                             part in a transaction across shards and keeps no graph";
 
 /// What a client is told of a space whose shard was gone, and started again as
 /// it was before the space came there.
@@ -158,12 +189,12 @@ impl Home {
 
     /// `call`, as the shard that holds the space takes it; `None` when a
     /// space that shares a shard takes no such call.
-    fn ask(self, call: Call) -> Option<Call> {
+    pub(super) fn ask(self, call: Call) -> Option<Call> {
         placed(&self.tenant.prefix(), call)
     }
 
     /// `reply`, which that shard gave, as the space's own shard would.
-    fn tell(self, reply: Reply) -> Reply {
+    pub(super) fn tell(self, reply: Reply) -> Reply {
         let prefix = self.tenant.prefix();
         told(&prefix, reply).unwrap_or_else(|| {
             Reply::Failed("the shard answered about keys not the space's".to_owned())
@@ -174,15 +205,22 @@ impl Home {
     /// space, when `ask` asks the shard that is said to hold it.
     ///
     /// A read at a version needs no word of where the space is: whoever
-    /// asks for one was told the version by a call that did.
+    /// asks for one was told the version by a call that did. Nor does the
+    /// version to call an app at, for one who may not read where the space is:
+    /// the shard refuses the call when the space is not there.
     async fn call<F: Future<Output = Option<Reply>>>(
         self,
-        own: Shard,
+        (own, sight): (Shard, Sight),
         call: Call,
         ask: impl Fn(Call) -> F,
     ) -> Option<Told> {
         if let Call::Scan { at, window } = call {
             return self.scan((at, window), ask).await.map(Told::Sure);
+        }
+        if call == Call::Begin && sight == Sight::Kept {
+            return ask(call)
+                .await
+                .map(|reply| Told::Sure(begun_on(own, reply)));
         }
         if call == Call::Begin {
             let begun = |at, _none| Reply::Begun { shard: own, at };
@@ -192,11 +230,13 @@ impl Home {
             return self.newest(&keys, ask, Reply::Values).await;
         }
         let Some(asked) = self.ask(call) else {
-            return Some(Told::Sure(Reply::Failed(KEYS_ALONE.to_owned())));
+            return Some(Told::Sure(Reply::Failed(KEYS_AND_APPS.to_owned())));
         };
         let reply = self.tell(ask(asked).await?);
-        let is_barred =
-            matches!(&reply, Reply::Applied(Outcome::Aborted(why)) if *why == UNALLOWED);
+        let is_barred = matches!(
+            &reply,
+            Reply::Applied(Outcome::Aborted(why)) | Reply::Refused(why) if *why == UNALLOWED
+        );
         Some(if is_barred {
             Told::Astray(reply)
         } else {
@@ -269,8 +309,17 @@ impl Home {
     }
 }
 
-/// `call`, with `prefix` on the keys it names, or `None` when it is of more
-/// than keys.
+/// `reply` to [`Call::Begin`], as of the shard `own`.
+fn begun_on(own: Shard, reply: Reply) -> Reply {
+    if let Reply::Begun { at, .. } = reply {
+        Reply::Begun { shard: own, at }
+    } else {
+        reply
+    }
+}
+
+/// `call`, with `prefix` on the keys it names and of the apps of the space
+/// there, or `None` when it is of more than those.
 fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
     Some(match call {
         Call::Get { at, key } => Call::Get {
@@ -287,7 +336,13 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
                 .map(|span| prefix.span(span))
                 .collect::<Option<_>>()?,
         ),
-        Call::Propose(command) => Call::Propose(prefix.command(command)?),
+        Call::Propose(command) => Call::Propose(command.under(prefix)?),
+        Call::Query(query) => Call::Query(Box::new(query.within(prefix)?)),
+        Call::Face(_) | Call::Editions(_) | Call::Parting(Parting::Lacking { .. }) => {
+            Call::Within(prefix.clone(), Box::new(call))
+        }
+        // Of a body, whoever's it is.
+        Call::Parting(Parting::Held(_)) | Call::Readiness(_) => call,
         // The first reads the newest of a crash fault tolerant shard, and
         // `Home::call` places the others.
         Call::LatestRange(_)
@@ -316,11 +371,8 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Words(_)
         | Call::Route(_)
         | Call::Procedures
-        | Call::Query(_)
-        | Call::Face(_)
-        | Call::Editions(_)
-        | Call::Readiness(_)
-        | Call::Parting(_)
+        | Call::Within(..)
+        | Call::Rollout(_)
         | Call::Rehearse(_)
         | Call::Share(_)
         | Call::Digests(_)
@@ -342,9 +394,9 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
             let on = |(key, lock): (Vec<u8>, _)| Some((prefix.strip(&key)?.to_vec(), lock));
             Reply::Locked(locks.into_iter().map(on).collect::<Option<_>>()?)
         }
-        Reply::Parcel(Some(parcel)) => Reply::Parcel(Some(prefix.parcel(parcel)?)),
-        Reply::Applied(outcome) => Reply::Applied(prefix.outcome(outcome)?),
-        Reply::Refused(abort) => Reply::Refused(prefix.abort(abort)?),
+        Reply::Parcel(Some(parcel)) => Reply::Parcel(Some(parcel.known_in(prefix)?)),
+        Reply::Applied(outcome) => Reply::Applied(outcome.known_in(prefix)?),
+        Reply::Refused(abort) => Reply::Refused(abort.known_in(prefix)?),
         same @ (Reply::Parcel(None)
         | Reply::Value(_)
         | Reply::NotLeader(_)
@@ -352,6 +404,10 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::NoReplica
         | Reply::TooLarge
         | Reply::Failed(_)
+        | Reply::Parted(_)
+        | Reply::Face(..)
+        | Reply::Editions(..)
+        | Reply::Readiness(_)
         | Reply::Status(_)) => same,
         Reply::Begun { .. }
         | Reply::Values(..)
@@ -370,12 +426,9 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Found(..)
         | Reply::Worded(_)
         | Reply::Judged(_)
-        | Reply::Parted(_)
         | Reply::Routed(_)
         | Reply::Procedures(_)
-        | Reply::Face(..)
-        | Reply::Editions(..)
-        | Reply::Readiness(_)
+        | Reply::Rollout(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Shares(_)
@@ -549,6 +602,10 @@ pub trait Lodges: Shards {
     ///
     /// When it believes no committee of the shard there.
     fn house(&self, name: &SpaceName, home: Home) -> Result<SpaceId, Unresolved>;
+
+    /// Notes that the space is another's, and kept from this client, that it
+    /// routes by `own`.
+    fn keep_from(&self, own: ShardId);
 }
 
 /// A client that finds, opens and erases spaces that share shards, in the
@@ -657,11 +714,12 @@ impl<'client, C: Lodges> Lodging<'client, C> {
     /// is there. Until then, none does.
     pub(super) async fn call<F: Future<Output = Option<Reply>>>(
         &self,
-        (own, home): (Shard, Home),
+        (own, home, sight): (Shard, Home, Sight),
         call: Call,
-        ask: impl Fn(Call) -> F,
+        ask: impl Fn(Call) -> F + Clone,
     ) -> Option<Reply> {
-        let told = home.call(own.clone(), call, ask).await;
+        let begins = (call == Call::Begin).then_some(Call::Begin);
+        let told = home.call((own.clone(), sight), call, ask.clone()).await;
         if let Some(Told::Sure(reply)) = told {
             return Some(reply);
         }
@@ -691,7 +749,12 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             (Told::Astray(barred @ Reply::Refused(_)), Phase::Open)
                 if self.client.writer() != Some(listed.owner()) =>
             {
-                barred
+                let Some(begin) = begins else {
+                    return Some(barred);
+                };
+                // It may call the apps still.
+                self.client.keep_from(own.id());
+                begun_on(own, ask(begin).await?)
             }
             _ => Reply::Misrouted(own),
         })
@@ -1103,13 +1166,13 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let mut at = None;
         let mut gave = false;
         for _ in 0..MOST_STEPS {
+            let before = at;
             at = match self.resides(taker, tenant, at).await {
                 Ok(Some(Residence::Here { .. })) => return Ok(()),
                 Ok(Some(Residence::Awaited(awaited))) => {
                     gave = gave || self.let_go(tenant, [giver, taker], &awaited).await?;
-                    let chunk = awaited.chunk(tenant).ok_or(Unopened::Refused)?;
-                    let held = self.proof(giver, chunk).await;
-                    self.show(taker, tenant.landing(), held).await
+                    self.next_chunk(tenant, [giver, taker], (&awaited, before))
+                        .await?
                 }
                 // Kept from its owner too, a guest, until some of it came.
                 Err(why) if why != Unopened::Taken => return Err(why),
@@ -1120,6 +1183,23 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             }
         }
         Err(Unopened::Pending)
+    }
+
+    /// Brings `taker` the next chunk of `tenant` that it awaits, and the parts
+    /// of the space's apps first where the one before did not land.
+    async fn next_chunk(
+        &self,
+        tenant: Tenant,
+        [giver, taker]: [ShardId; 2],
+        (awaited, before): (&Awaited, Option<Version>),
+    ) -> Result<Option<Version>, Unopened> {
+        if before.is_none() {
+            // Its owner may install another app while it moves.
+            furnish(self.client, tenant, [giver, taker]).await;
+        }
+        let chunk = awaited.chunk(tenant).ok_or(Unopened::Refused)?;
+        let held = self.proof(giver, chunk).await;
+        Ok(self.show(taker, tenant.landing(), held).await)
     }
 
     /// Has `giver` let `tenant` go, if `taker` has nearly all of it, as

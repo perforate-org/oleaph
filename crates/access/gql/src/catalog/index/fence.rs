@@ -118,10 +118,11 @@ impl Way {
                 return None;
             }
         }
-        let (first, rest) = index.parted(wanted.len())?;
+        let plain = index.plain()?;
+        let (first, rest) = plain.sorted().split_at_checked(wanted.len())?;
         let mut fences = vec![index.shelf(None)];
         for by in first {
-            let any: &[Kept] = wanted.get(&by.property)?;
+            let any: &[Kept] = wanted.get(&by.part)?;
             let count = fences.len().checked_mul(any.len())?;
             if count > MOST {
                 return None;
@@ -141,8 +142,8 @@ impl Way {
 
     /// Whether it goes by `by` first.
     fn begins(&self, by: &[Sorted]) -> bool {
-        let first = self.rest.iter().map(|sorted| sorted.property);
-        let by = by.iter().map(|sorted| sorted.property);
+        let first = self.rest.iter().map(|sorted| sorted.part);
+        let by = by.iter().map(|sorted| sorted.part);
         self.rest.len() >= by.len() && first.zip(by).all(|(one, other)| one == other)
     }
 }
@@ -167,7 +168,7 @@ pub(super) fn made(
     let mut made: Vec<(Index, Vec<Fence>)> = Vec::new();
     for way in first {
         let shown = way.rest.iter();
-        let shown = shown.take_while(|by| visible.nodes_show(label, by.property));
+        let shown = shown.take_while(|by| visible.nodes_show(label, by.part));
         let shown = shown.count();
         // By as many as there is a way for each of the rules by.
         let longest = (1..=shown).rev().find_map(|count| {
@@ -178,7 +179,10 @@ pub(super) fn made(
             Some((By::new(by.iter().copied()).ok()?, like))
         });
         let Some((by, like)) = longest else { continue };
-        if made.iter().any(|(index, _)| index.by().is_as(&by)) {
+        if made
+            .iter()
+            .any(|(index, _)| index.by().is_as(&by.clone().into()))
+        {
             continue;
         }
         let all = || std::iter::once(way).chain(like.iter().copied());
@@ -227,7 +231,7 @@ mod tests {
         let note = catalog.node_label(&name("note")).unwrap();
         indexes.iter().fold(catalog, |catalog, (by, sharing)| {
             let property = |called: &&str| catalog.property(&name(called)).unwrap();
-            let by = By::new(by.iter().map(property).map(Sorted::from)).unwrap();
+            let by: By = By::new(by.iter().map(property).map(Sorted::from)).unwrap();
             let called = name(&format!("i{}", catalog.indexes().iter().count()));
             let (building, id) = catalog.index(&called, (note, by), *sharing).unwrap();
             building.advance(id, Phase::Ready).unwrap()
@@ -262,9 +266,9 @@ mod tests {
     fn told(catalog: &Catalog, allowed: &Allowed) -> Vec<(Vec<String>, usize)> {
         let (seen, fences) = seen(catalog, allowed);
         let told = fences.iter().map(|(id, of)| {
-            let by = seen.indexes().get(*id).unwrap().by().sorted();
-            let called = by.iter().map(|sorted| {
-                let named = catalog.property_name(sorted.property);
+            let by = seen.indexes().get(*id).unwrap().plain().unwrap();
+            let called = by.sorted().iter().map(|sorted| {
+                let named = catalog.property_name(sorted.part);
                 named.unwrap().to_string()
             });
             (called.collect(), of.len())

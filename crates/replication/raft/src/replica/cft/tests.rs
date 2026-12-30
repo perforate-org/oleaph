@@ -30,7 +30,7 @@ use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
 use super::{Directory, Planted, Reach, Replica, founded};
-use crate::config::Settings;
+use crate::config::{Drive, Settings};
 use crate::error::Error;
 use crate::keys::empty;
 use crate::layout::Layout;
@@ -167,7 +167,7 @@ impl Cluster {
             Replica::open(
                 &member(node),
                 shard,
-                &Ground::new(home, Nursery::default(), Heralds::default()),
+                &Ground::new(home, Nursery::driven(Drive::Runtime), Heralds::default()),
                 &self.settings,
                 reach,
             )
@@ -1049,7 +1049,7 @@ fn opened_on_a_seed(records: &[Record<'_>]) -> (Recovered, Planted) {
     let _planted = layout.plant_snapshot(SHARD).unwrap();
     let home = layout.home(SHARD);
     let log = home.log();
-    let ground = Ground::new(home, Nursery::default(), Heralds::default());
+    let ground = Ground::new(home, Nursery::driven(Drive::Runtime), Heralds::default());
     let machine = ShardMachine::open(ground, SHARD).unwrap();
     let open = || Journal::open(log.clone(), oleaph_wal::Options::default());
     let (mut journal, _) = open().unwrap();

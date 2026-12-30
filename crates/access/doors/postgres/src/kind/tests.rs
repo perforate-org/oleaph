@@ -102,7 +102,7 @@ fn lists_of_one_type_are_arrays() {
     assert_eq!(list(record), Some(Kind::One(Scalar::Json)));
     assert_eq!(
         list(Type::TypedList(Box::new(int()))),
-        Some(Kind::One(Scalar::Json))
+        Some(Kind::Many(Scalar::Int8))
     );
     assert_eq!(Kind::of_type(&Type::Unknown), None);
 }

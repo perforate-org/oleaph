@@ -12,11 +12,10 @@
 //! once for the process among its [`modules`]. Both halves of a split
 //! keep every app.
 
-pub(crate) mod bucket;
-pub(crate) mod charge;
-mod heard;
-pub(crate) mod leaving;
+pub(crate) mod area;
 pub(crate) mod modules;
+mod outbox;
+pub(crate) mod receipts;
 mod received;
 pub(crate) mod rewriting;
 pub(crate) mod running;
@@ -32,28 +31,31 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Share;
-use oleaph_cow::Sharing;
 use oleaph_data::Format;
 use oleaph_graph::{EdgeIntents, Touched};
 
-use self::charge::Charge;
-use self::heard::Heard;
-use self::leaving::Leaving;
 use self::modules::{Held, Library, Modules};
+use self::outbox::Outbox;
+use self::receipts::Receipts;
 use self::received::Received;
 use self::rewriting::{Rewriting, Rewritings, Stopped};
+use self::running::leaving::Leaving;
 use self::running::{Body, Kept, formats};
 use self::setups::{Begun, Setups};
 use self::shadow::{Shadowing, Shadows, Trying};
+use self::usage::charge::Charge;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
-    Allowance, AppName, Candidate, Config, Curb, Debut, Destinations, Editions, Grants, Install,
-    Revision, Searchable, Settings, Start, Writers,
+    Allowance, Candidate, Config, Curb, Debut, Destinations, Editions, Grants, Install, Revision,
+    Searchable, Settings, Start, Writers,
 };
+use crate::command::outcall::caller::DaemonName;
 use crate::command::outcall::cause::{Cause, Once};
+use crate::command::outcall::heard::Heard;
 use crate::command::outcall::journal::{Journal, Told};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Sent};
@@ -61,7 +63,7 @@ use crate::command::script::asked::{Asked, Published};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::group;
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Span, Spans};
+use crate::span::{End, Prefix, Span, Spans};
 use crate::version::Version;
 
 /// The context of [`Procedures::fingerprint`].
@@ -74,6 +76,9 @@ const FINGERPRINT: &str = "oleaph 2026-12 apps of a shard";
 /// within the default fuel.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Procedures {
+    /// The area of the shard whose apps these are, if they are not the
+    /// shard's own: it is no part of what [`Procedures::encode`] writes.
+    area: Option<Prefix>,
     bodies: BTreeMap<Digest, Arc<[u8]>>,
     apps: BTreeMap<AppName, Editions>,
     /// The bodies of their versions, for the calls of them.
@@ -82,8 +87,8 @@ pub(crate) struct Procedures {
     /// before this. The default on a Byzantine fault tolerant shard.
     revision: Revision,
     settings: Settings,
-    /// The outcalls that await answers: a copy of the shard shares them.
-    outbox: Sharing<OutcallId, Sent>,
+    /// The outcalls that await answers.
+    outbox: Outbox,
     /// What each app may reach outside its area, for the apps granted
     /// any.
     grants: BTreeMap<AppName, Grants>,
@@ -135,6 +140,14 @@ impl Procedures {
     /// app's area that the app is not granted, and [`Abort::Exhausted`]
     /// when the app burned the fuel its space gives it for the period.
     pub(crate) fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
+        if !self.are_where(call) {
+            return Err(Abort::Uninstalled);
+        }
+        // An area keeps of what calls ran before the messages they took alone.
+        let brought = call.cause();
+        if self.area.is_some() && brought.is_some_and(|by| !matches!(by, Cause::Message(_))) {
+            return Err(Abort::Unanswerable);
+        }
         let release = call.installed(|app| self.apps.get(app))?;
         let digest = release.digest();
         let Some(app) = call.app_name() else {
@@ -231,10 +244,8 @@ impl Procedures {
     /// another shard stay out of reach, as the shared keys of any call
     /// that does not fit one shard do.
     pub(crate) fn opening<'call>(&self, call: &'call Call, held: &Spans) -> Cow<'call, Call> {
-        let Some(app) = call
-            .app_name()
-            .filter(|_| call.is_web() || call.duty().is_some())
-        else {
+        let asks = (call.is_web() || call.duty().is_some()) && self.are_where(call);
+        let Some(app) = call.app_name().filter(|_| asks) else {
             return Cow::Borrowed(call);
         };
         let prefixes: Vec<Vec<u8>> = self
@@ -261,9 +272,10 @@ impl Procedures {
     /// its area that no grant lets it write, [`Abort::Full`] when it
     /// writes, or changes the graph, while its area stores more than its
     /// space lets it,
-    /// [`Abort::Guarded`] when another call writes an app's area, and
-    /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
-    /// publishes. Nothing changes then.
+    /// [`Abort::Guarded`] when another call writes an app's area,
+    /// [`Abort::Unanswerable`] when a call of no app, or of one of an
+    /// area, asks for outcalls or publishes, and [`Abort::Overposted`] when it
+    /// asks more of daemons than there is room for. Nothing changes then.
     pub(crate) fn ran(
         &mut self,
         (at, now): (Version, Deadline),
@@ -288,9 +300,10 @@ impl Procedures {
         if by_app.is_none() && self.guards(writes) {
             return Err(Abort::Guarded);
         }
-        if by_app.is_none() && !asked.is_empty() {
+        if (by_app.is_none() || self.area.is_some()) && !asked.is_empty() {
             return Err(Abort::Unanswerable);
         }
+        self.outbox.admits(asked.outcalls())?;
         let (outcalls, published) = asked.into_parts();
         if let Some(app) = by_app {
             let home = call.home();
@@ -299,15 +312,22 @@ impl Procedures {
                 let by_call = Sent::new(app.clone(), outcall).of_person(call.person());
                 (home.clone(), by_call)
             });
-            self.send((at, now), sent);
+            self.outbox.put((at, now), sent);
         }
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
         }
-        if let Some(ran) = call.once(reply) {
+        // Of an area, a key says so.
+        if let Some(ran) = call.once(reply).filter(|_| self.area.is_none()) {
             self.note(ran, (at, now));
         }
         Ok(published)
+    }
+
+    /// Which messages calls of the apps took, if they are an area's: its keys
+    /// say so.
+    pub(crate) fn receipts(&self) -> Option<Receipts<'_>> {
+        self.area.as_ref().map(Receipts::of)
     }
 
     /// Whether a call of an app writes, in `writes`, a key outside the
@@ -321,7 +341,7 @@ impl Procedures {
     /// grants do not open, by the key or as one beside the graph, or a value
     /// that charges another app.
     fn steps_out(&self, app: &AppName, writes: &WriteBatch) -> bool {
-        let (area, grants) = (app.area(), self.granted(app));
+        let (area, grants) = (self.place(app.area()), self.granted(app));
         writes.ops().iter().any(|op| {
             let key = op.key();
             let of_graph = grants.graph() == Some(Access::Write) && group::is_beside_graph(key);
@@ -375,6 +395,15 @@ impl Procedures {
             }
             Some(_) => self.admits(app, writes),
         }
+    }
+
+    /// Whether there is room for what `left` leaves here.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Overposted`] when it asks more of daemons than there is.
+    pub(crate) fn holds(&self, left: &Leaving) -> Result<(), Abort> {
+        self.outbox.admits(left.outcalls())
     }
 
     /// Whether `app`, as it stands, may write `writes`.
@@ -431,10 +460,7 @@ impl Procedures {
         let mut keys = writes.ops().iter().map(KvOp::key);
         match self.writers() {
             Writers::Apps => keys.next().is_some(),
-            Writers::Anyone => keys.any(|key| {
-                group::is_set_up(key)
-                    || AppName::owning(key).is_some_and(|app| self.apps.contains_key(app))
-            }),
+            Writers::Anyone => keys.any(|key| self.keeps(key)),
         }
     }
 
@@ -467,6 +493,10 @@ impl Procedures {
         let rewriting = self.rewritings.of(&app).cloned();
         self.install(install);
         let setup = self.setups.call(&app);
+        let setup = match &self.area {
+            Some(area) => setup.within(area.clone()),
+            None => setup,
+        };
         (Begun::new(app, before, rewriting), setup)
     }
 
@@ -499,7 +529,7 @@ impl Procedures {
                 kept.take(digest, debut);
                 kept
             }
-            (None, Debut::Live) => {
+            (None, Debut::Live | Debut::Leaving(_)) => {
                 let body = Body::new(digest, &body, self.allowance());
                 Editions::new(digest).writes(begun(body))
             }
@@ -538,6 +568,12 @@ impl Procedures {
     pub(crate) fn running(&self, app: &AppName) -> Option<Release> {
         let editions = self.apps.get(app)?;
         Some(editions.releasing(editions.live()))
+    }
+
+    /// The version that some people of `app` get before the others, if any.
+    pub(crate) fn candidate(&self, app: &AppName) -> Option<Digest> {
+        let candidate = self.apps.get(app)?.candidate()?;
+        Some(candidate.digest())
     }
 
     /// The values that `app` has here in a format of before, as far as is
@@ -619,6 +655,7 @@ impl Procedures {
                 editions,
             } => self.revision <= *revision && editions.are_news(self.apps.get(app)),
             Install::App { .. }
+            | Install::Leaving { .. }
             | Install::Removal(_)
             | Install::Erasure(_)
             | Install::Writers(_)
@@ -636,7 +673,13 @@ impl Procedures {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
+            | Install::Steer { .. }
+            | Install::Enrolment { .. }
+            | Install::Dismissal(_)
+            | Install::Approval { .. }
             | Install::Versions(_) => true,
+            // Of other apps than these.
+            Install::Within { .. } => false,
         }
     }
 
@@ -646,6 +689,9 @@ impl Procedures {
         match install {
             Install::App { app, body } => self.takes(app, body, Debut::Live),
             Install::Trial { app, body } => self.takes(app, body, Debut::Trial),
+            Install::Leaving { app, body, format } => {
+                self.takes(app, body, Debut::Leaving(format));
+            }
             Install::Switch { app, digest } => {
                 let kept = self.apps.get(&app).cloned();
                 if let Some(mut editions) = kept
@@ -696,15 +742,20 @@ impl Procedures {
             // The shard's state does it, with the app's calls. And the meta
             // shard judges by an app's limits, and admits its
             // versions by the space's sizes; the ledger of a Byzantine
-            // fault tolerant shard puts a body together: a shard takes no
-            // notice.
+            // fault tolerant shard puts a body together and keeps the
+            // publishers: a shard takes no notice.
             Install::Limits { .. }
             | Install::Sizes(_)
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
             | Install::Rewriting(_)
-            | Install::Format { .. } => {}
+            | Install::Format { .. }
+            | Install::Enrolment { .. }
+            | Install::Dismissal(_)
+            | Install::Approval { .. }
+            | Install::Steer { .. }
+            | Install::Within { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::ReadFuel(_)
@@ -712,21 +763,6 @@ impl Procedures {
             | Install::Bodies(_)
             | Install::Destinations(_)
             | Install::Searchable(_)) => self.settings.set(setting),
-        }
-    }
-
-    /// Keeps what was `sent`, the outcalls that a call applied at `at` on
-    /// the shard's clock `now` asked for, until they are answered, each
-    /// message stamped for its delivery with the key beside it: one the
-    /// shard holds.
-    fn send(
-        &mut self,
-        (at, now): (Version, Deadline),
-        sent: impl IntoIterator<Item = (Vec<u8>, Sent)>,
-    ) {
-        for (index, (home, outcall)) in (0_u32..).zip(sent) {
-            let stamped = outcall.stamped(&home, (at, index), now);
-            let _new = self.outbox.insert(&OutcallId::new(at, index), stamped);
         }
     }
 
@@ -742,7 +778,7 @@ impl Procedures {
 
     /// Awaits no answer to the outcall `id` any more.
     pub(crate) fn forget(&mut self, id: OutcallId) {
-        let _awaited = self.outbox.remove(&id);
+        self.outbox.forget(id);
     }
 
     /// The outcall `id`, which awaits an answer that may come at `now`.
@@ -753,7 +789,7 @@ impl Procedures {
     /// [`Abort::Early`] when it is a timer not due by `now`, which the
     /// outbox keeps.
     pub(crate) fn awaiting(&self, id: OutcallId, now: Deadline) -> Result<&Sent, Abort> {
-        let sent = self.outbox.get(&id).ok_or(Abort::Unawaited)?;
+        let sent = self.outbox.get(id).ok_or(Abort::Unawaited)?;
         if sent.outcall().due().is_some_and(|due| now < due) {
             return Err(Abort::Early);
         }
@@ -765,9 +801,14 @@ impl Procedures {
         self.outbox.iter()
     }
 
+    /// The daemons whose mailboxes may hold something of the shard's apps.
+    pub(crate) fn daemons(&self) -> impl Iterator<Item = &DaemonName> {
+        self.outbox.daemons()
+    }
+
     /// The outcall `id`, if it awaits an answer.
     pub(crate) fn awaited(&self, id: OutcallId) -> Option<&Sent> {
-        self.outbox.get(&id)
+        self.outbox.get(id)
     }
 
     /// What the half of a split from `at` on keeps: every body and app, all
@@ -776,10 +817,8 @@ impl Procedures {
     /// then no longer awaits, and the bytes `held` its keys hold, which
     /// this half then no longer counts.
     pub(crate) fn split_off(&mut self, at: &[u8], held: Usage) -> Self {
-        let leaves = |_, sent: &Sent| Call::handling(sent).home().as_slice() >= at;
-        let moved = self.outbox.take(leaves);
         Self {
-            outbox: moved.into_iter().collect(),
+            outbox: self.outbox.split_off(at),
             received: self.received.split_off(at),
             usage: self.usage.split_off(held),
             rewritings: self.rewritings.split_off(at),
@@ -796,10 +835,7 @@ impl Procedures {
     /// The apps installed, and what they may do, stay as they are here.
     pub(crate) fn join(&mut self, other: Self, at: Version) {
         self.bodies.extend(other.bodies);
-        // No call ran at `at`, so no outcall here has one of these ids.
-        let sent = (0_u32..).zip(other.outbox.iter());
-        self.outbox
-            .extend(sent.map(|(index, (_, sent))| (OutcallId::new(at, index), sent.clone())));
+        self.outbox.join(&other.outbox, at);
         self.received.join(&other.received);
         self.heard.join(&other.heard);
         self.usage.join(&other.usage);
@@ -809,10 +845,7 @@ impl Procedures {
     /// took, by a handler whose first key is in `span`, or a daemon called an
     /// app that has keys there: nothing carries any of that to another shard.
     pub(crate) fn is_at_work_in(&self, span: &Span, now: Deadline) -> bool {
-        let mut awaited = self.outbox.iter();
-        awaited.any(|(_, sent)| span.contains(Call::handling(sent).home().as_slice()))
-            || self.received.is_from(span, now)
-            || self.heard.is_of(span)
+        self.outbox.is_from(span) || self.received.is_from(span, now) || self.heard.is_of(span)
     }
 
     /// The digest of the apps installed, the settings they run by and what
@@ -907,7 +940,7 @@ impl Procedures {
         if let Some(ran) = ran {
             self.note(ran, (at, now));
         }
-        self.send((at, now), sent);
+        self.outbox.put((at, now), sent);
         published
     }
 
@@ -927,9 +960,10 @@ impl Procedures {
 
     /// Writes `count u32 | (digest | body)*`, in digest order, each
     /// body length prefixed, then `count u32 | (app | versions)*` in
-    /// name order, then their revision u64 and the settings, as [`Settings`] encodes them,
-    /// `count u32 | (id | sent)*` in id order, `count u32 | grants*` in app
-    /// name order, each as the [`Install::Grants`] that made it, then the
+    /// name order, then their revision u64 and the settings, as
+    /// [`Settings`] encodes them, the outcalls, as [`Outbox`] does,
+    /// `count u32 | grants*` in app name
+    /// order, each as the [`Install::Grants`] that made it, then the
     /// messages taken, the daemons heard of and what each app spent, as
     /// [`Received`], [`Heard`] and [`Usage`] encode them, `count u32 | curb*` in
     /// app name order, each as the [`Install::Curb`] that made it, and what
@@ -956,12 +990,7 @@ impl Procedures {
         self.settings
             .encode(&mut buffer)
             .map_err(io::Error::other)?;
-        let outbox = u32::try_from(self.outbox.len()).map_err(io::Error::other)?;
-        buffer.extend_from_slice(&outbox.to_le_bytes());
-        for (id, sent) in self.outbox.iter() {
-            id.encode(&mut buffer);
-            sent.encode(&mut buffer).map_err(io::Error::other)?;
-        }
+        self.outbox.encode(&mut buffer)?;
         let granted = u32::try_from(self.grants.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&granted.to_le_bytes());
         for (app, grants) in &self.grants {
@@ -1024,15 +1053,7 @@ impl Procedures {
         modules::expect(apps.values().flat_map(Editions::running));
         let revision = Revision::new(reader.read()?);
         let settings = Settings::decode(reader)?;
-        let mut outbox = Sharing::default();
-        let mut newest: Option<OutcallId> = None;
-        for _ in 0..reader.read::<u32>()? {
-            let id = OutcallId::decode(reader)?;
-            if newest.replace(id).is_some_and(|before| before >= id) {
-                return Err(DecodeError::Invalid);
-            }
-            let _new = outbox.insert(&id, Sent::decode(reader)?);
-        }
+        let outbox = Outbox::decode(reader)?;
         let mut grants: BTreeMap<AppName, Grants> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let Install::Grants {
@@ -1069,6 +1090,7 @@ impl Procedures {
         let setups = Setups::decode(reader)?;
         let rewritings = Rewritings::decode(reader)?;
         Ok(Self {
+            area: None,
             bodies,
             apps,
             held,
@@ -1086,6 +1108,48 @@ impl Procedures {
             shadows: Shadows::default(),
             library: Library::default(),
         })
+    }
+
+    /// Whether these are the apps that `call` calls one of, if it calls one.
+    pub(super) fn are_where(&self, call: &Call) -> bool {
+        call.app_name().is_none() || call.place() == self.area.as_ref()
+    }
+
+    /// Whether they are those of an area, not the shard's own.
+    pub(crate) const fn are_of_area(&self) -> bool {
+        self.area.is_some()
+    }
+
+    /// The key the shard holds `key` under, one these apps know.
+    pub(crate) fn place(&self, key: Vec<u8>) -> Vec<u8> {
+        match &self.area {
+            Some(area) => area.key(&key),
+            None => key,
+        }
+    }
+
+    /// Whether only the app that `key` is of writes it, or the shard: it lies
+    /// in the area of one installed, or says what is, or that one is set up.
+    pub(super) fn keeps(&self, key: &[u8]) -> bool {
+        let known = self.area.as_ref().map_or(Some(key), |area| area.strip(key));
+        known.is_some_and(|own| {
+            let is_shards = self.area.is_some() && group::is_of_all_apps(own);
+            let owner = || AppName::owning(own);
+            is_shards
+                || group::is_set_up(own)
+                || owner().is_some_and(|app| self.apps.contains_key(app))
+        })
+    }
+
+    /// The record of them, for the key [`Installed::key`] names.
+    ///
+    /// # Errors
+    ///
+    /// When there is too much to count.
+    pub(crate) fn record(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.encode(&mut out)?;
+        Ok(out)
     }
 }
 

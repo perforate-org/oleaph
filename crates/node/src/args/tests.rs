@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::args::Joining;
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::{Inquiry, Installation};
-use crate::args::platform::Platform;
+use crate::args::platform::{Platform, Work};
 use crate::args::project::deploying::{Deploying, Going, Way};
 use crate::args::project::job::{Doing, Job};
 use crate::args::project::keyed::Keyed;
@@ -13,9 +13,11 @@ use crate::args::project::linking::Linking;
 use crate::args::seating::Seating;
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_data::Format;
 use oleaph_jobs::{PublisherId, Right};
 use oleaph_link::{Publishing, Repository, Wish};
 use oleaph_meta::SpaceName;
+use oleaph_publish::{Spread, Wanted};
 use oleaph_raft::{NodeId, Waiting};
 use oleaph_rollout::Plan;
 
@@ -364,13 +366,15 @@ fn a_run_says_how_much_memory_bft_shards_may_take() {
 
 #[test]
 fn a_run_line_says_how_much_clients_may_take() {
-    let line =
-        "run --id 1 --dir n1 --listen 127.0.0.1:7001 --connections-each 5000 --unanswered 64";
+    let line = "run --id 1 --dir n1 --listen 127.0.0.1:7001 --connections-each 5000 --unanswered 64 --proxies ::1,10.0.0.0/8";
     let Ok(Invocation::Run(settings)) = parse(args(line)) else {
         panic!("parses");
     };
     let bounds = [settings.connections_each(), settings.unanswered()];
     assert_eq!(bounds, [5000, 64 << 20].map(NonZeroUsize::new));
+    assert_eq!(settings.proxies(), &"::1,10.0.0.0/8".parse().unwrap());
+    let unread = parse(args("run --id 1 --dir n1 --listen [::1]:1 --proxies caddy"));
+    assert!(unread.is_err(), "no address");
 }
 
 #[test]
@@ -456,6 +460,7 @@ fn a_run_line_parses() {
     assert_eq!(waiting.guests(), None, "nor guests");
     let unbounded = (waiting.connections_each(), waiting.unanswered());
     assert_eq!(unbounded, (None, None), "nor how much others may take");
+    assert!(waiting.proxies().is_empty(), "nor who speaks for them");
     assert!(waiting.charters().is_empty(), "no BFT shards");
     assert_eq!(
         waiting.ceilings(),
@@ -762,10 +767,13 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
         panic!("it joins the cluster");
     };
     assert_eq!(joining.space().as_str(), "ledger", "space");
-    assert_eq!(*going, Going::AtOnce, "it is to run");
+    assert_eq!(*going, Going::Live(Spread::AtOnce), "it is to run");
     let slow = read(&format!("{common} --gradual"));
-    let by_default = Going::Gradually(Plan::default());
+    let by_default = Going::Live(Spread::Gradually(Plan::default()));
     assert!(matches!(slow.way(), Way::Joining(_, slowly) if *slowly == by_default));
+    let last = read(&format!("{common} --leaving 3"));
+    let leaving = Going::Live(Spread::Leaving(Format::new(3)));
+    assert!(matches!(last.way(), Way::Joining(_, lastly) if *lastly == leaving));
     assert_eq!(built.folder(), Path::new("dist/oleaph"), "a build's own");
     let tried = read(&format!("{common} --preview --from out"));
     let beside = matches!(tried.way(), Way::Joining(_, Going::Tried));
@@ -790,6 +798,11 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
             "deploy site --now --pr 1",
             UsageError::Both("--now", "--pr"),
         ),
+        (
+            "deploy site --leaving 1 --preview",
+            UsageError::Both("--leaving", "--preview"),
+        ),
+        ("deploy site --leaving", UsageError::Missing("--leaving")),
     ] {
         assert_eq!(parse(args(bad)), Err(error), "{bad}");
     }
@@ -946,14 +959,15 @@ fn the_settings_say_by_which_steps_a_version_goes_live() {
             let began = job.began(version, &"shop".parse().unwrap());
             began.map(|said| said.split(" by ").last().unwrap().to_owned())
         }
-        Way::Joining(_, Going::Gradually(plan)) => Some(plan.to_string()),
-        Way::Joining(_, Going::AtOnce | Going::Tried) => None,
+        Way::Joining(_, Going::Live(Spread::Gradually(plan))) => Some(plan.to_string()),
+        Way::Joining(_, Going::Live(_) | Going::Tried) => None,
     };
     let joins = "--dir c --charter r";
     for (line, plan) in [
         ("shop", Some("5% 1h")),
         ("shop --gradual", Some("5% 1h")),
         ("shop --now", None),
+        ("shop --leaving 1", None),
         ("shop --preview", None),
         (&format!("own {joins}"), Some("9% 1h")),
         (&format!("own {joins} --now"), None),
@@ -961,6 +975,22 @@ fn the_settings_say_by_which_steps_a_version_goes_live() {
         (&format!("other {joins}"), None),
     ] {
         assert_eq!(planned(line).as_deref(), plan, "{line}");
+    }
+    let gradually = Spread::Gradually("5% 1h".parse().unwrap());
+    for (line, wanted) in [
+        ("shop", Wanted::live(gradually)),
+        ("shop --now", Right::Live.into()),
+        (
+            "shop --leaving 1",
+            Wanted::live(Spread::Leaving(Format::new(1))),
+        ),
+        ("shop --preview", Right::Candidate.into()),
+    ] {
+        let way = way(line);
+        assert!(
+            matches!(&way, Way::Job(job) if job.wanted() == wanted),
+            "{line}: {way:?}"
+        );
     }
     let nowhere = deploying("deploy own").settle(&file).unwrap_err();
     assert!(nowhere.to_string().contains("[deploy.own]"), "{nowhere}");
@@ -981,7 +1011,7 @@ fn a_daemon_line_parses() {
     assert_eq!(resident.redis(), redis, "redis");
     let apps: Vec<_> = resident.apps().map(ToString::to_string).collect();
     assert_eq!(apps, ["cart", "shop"], "each once");
-    let Platform::Discord(discord) = resident.platform() else {
+    let Work::Events(Platform::Discord(discord)) = resident.work() else {
         panic!("a Discord bot");
     };
     assert_eq!(discord.token(), Path::new("t"), "token");
@@ -992,7 +1022,7 @@ fn a_daemon_line_parses() {
         panic!("parses");
     };
     assert!(
-        matches!(plain.platform(), Platform::Discord(bot) if bot.at().is_none()),
+        matches!(plain.work(), Work::Events(Platform::Discord(bot)) if bot.at().is_none()),
         "the real Discord"
     );
     assert_eq!(plain.redis(), None, "none");
@@ -1014,7 +1044,7 @@ fn a_daemon_line_parses() {
         (
             "daemon bot --dir c --charter r -- node".to_owned(),
             UsageError::Missing(
-                "--discord-token, --slack-tokens, --telegram-token or --twitch-credentials",
+                "--discord-token, --slack-tokens, --telegram-token, --twitch-credentials or --serve",
             ),
         ),
         (
@@ -1037,6 +1067,23 @@ fn a_daemon_line_parses() {
 }
 
 #[test]
+fn a_daemon_serves_the_apps_of_its_space_beside_a_chat_or_alone() {
+    let line = "daemon mailer --dir c --charter r";
+    let work = |more: &str| {
+        let parsed = parse(args(&format!("{line} {more} -- node")));
+        let Ok(Invocation::Daemon(resident)) = parsed else {
+            panic!("parses: {parsed:?}");
+        };
+        resident.work().clone()
+    };
+    assert_eq!(work("--serve"), Work::Requests, "alone");
+    let Work::Events(chat) = work("--slack-tokens t") else {
+        panic!("only a chat");
+    };
+    assert_eq!(work("--slack-tokens t --serve"), Work::Both(chat), "both");
+}
+
+#[test]
 fn a_daemon_line_for_slack_parses() {
     let line = "daemon bot --dir c --charter r --slack-tokens t";
     for (more, at) in [("", None), ("--slack http://s", Some("http://s"))] {
@@ -1044,7 +1091,7 @@ fn a_daemon_line_for_slack_parses() {
         else {
             panic!("parses");
         };
-        let Platform::Slack(slack) = resident.platform() else {
+        let Work::Events(Platform::Slack(slack)) = resident.work() else {
             panic!("a Slack app");
         };
         assert_eq!(slack.tokens(), Path::new("t"), "tokens");
@@ -1079,7 +1126,7 @@ fn a_daemon_line_for_telegram_parses() {
         else {
             panic!("parses");
         };
-        let Platform::Telegram(telegram) = resident.platform() else {
+        let Work::Events(Platform::Telegram(telegram)) = resident.work() else {
             panic!("a bot on Telegram");
         };
         assert_eq!(telegram.token(), Path::new("t"), "token");
@@ -1101,7 +1148,7 @@ fn a_daemon_line_for_twitch_parses() {
         else {
             panic!("parses");
         };
-        let Platform::Twitch(twitch) = resident.platform() else {
+        let Work::Events(Platform::Twitch(twitch)) = resident.work() else {
             panic!("a bot on Twitch");
         };
         assert_eq!(twitch.credentials(), Path::new("t"), "credentials");

@@ -11,16 +11,15 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, Fields};
 use oleaph_graph::{Change, EdgeIntents};
-use oleaph_logs::Entry as LogEntry;
 use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
 use crate::command::Command;
-use crate::command::install::{AppName, Install};
+use crate::command::app::AppName;
+use crate::command::install::Install;
 use crate::command::kept::Procedures;
 use crate::command::kept::usage::Usage;
 use crate::command::script::Graphing;
-use crate::command::script::asked::Published;
 use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Scout, holds_just};
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
@@ -28,7 +27,7 @@ use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::group;
 use crate::lifetime::{Lifetime, Stored};
 use crate::outcome::{Abort, Outcome, Stale};
-use crate::span::{Span, Spans};
+use crate::span::Spans;
 use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version};
 
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
@@ -46,6 +45,7 @@ pub use self::medium::{
     Written,
 };
 use self::medium::{Due, Forgetting};
+pub use self::noted::Noted;
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
@@ -58,6 +58,7 @@ mod holding;
 mod lanes;
 mod locks;
 mod medium;
+mod noted;
 mod parcel;
 mod standing;
 mod transit;
@@ -65,56 +66,6 @@ mod view;
 
 /// The most keys that one command erases of an app.
 const MOST_ERASED: usize = 1024;
-
-/// How many bytes `key` and its newest `value` take: none with no value.
-fn taken(key: &[u8], value: Option<&[u8]>) -> u64 {
-    value.map_or(0, |value| {
-        u64::try_from(key.len().saturating_add(value.len())).unwrap_or(u64::MAX)
-    })
-}
-
-/// What applying a command changed, as
-/// [`KvState::apply_noting`] tells it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Noted<'key> {
-    /// The versions of this key, with those it holds now: none when it
-    /// went.
-    Key(&'key [u8], Option<&'key Versions>),
-    /// The versions of this key, where they are not at hand: a medium that
-    /// keeps them on disk put one [over](Medium::overlay) the others.
-    Wrote(&'key [u8]),
-    /// A version of this key, with the value it wrote or none for a removal,
-    /// that the state is about to forget: told before the key itself.
-    Forgot(&'key [u8], Version, Option<&'key [u8]>),
-    /// This key was written: it and its newest value took the first of these
-    /// many bytes before, and take the second now, none when it holds no
-    /// value. Its older versions, which a read may still see, are not
-    /// counted.
-    Took(&'key [u8], u64, u64),
-    /// Every key of this span: the shard gave it to another, or took it
-    /// from one. Their versions stay as they are.
-    Handed(&'key Span),
-    /// Where this transaction across shards stands.
-    Txn(TxnId),
-    /// The moment this version was made at, which the state marks or
-    /// forgets: see [`KvState::moment_of`].
-    Moment(Version),
-    /// A partition of the graph a [`Command::Graph`] changed. The keys
-    /// do not hold the graph: the shard's state, which holds both, tells
-    /// it.
-    Partition(oleaph_graph::Vgp),
-    /// A message a call of this app publishes: it changed nothing, and
-    /// the state does not keep it. A replica that applies the call again,
-    /// as from its log, tells it again.
-    Published(&'key AppName, &'key Published),
-    /// The fuel a call burned as it ran, whatever came of it.
-    Burned(u64),
-    /// What a call of this app leaves to be logged, once it came to something:
-    /// it changed nothing. A replica that applies the call again tells it
-    /// again.
-    Logged(&'key AppName, &'key LogEntry),
-}
 
 /// The key-value state, versioned: each key keeps the values it had at
 /// every version its [`Retention`] still reads.
@@ -606,16 +557,6 @@ impl<M: Keys> KvStateOn<M> {
             Command::Script(script) => return self.run(version, &script, noted),
             Command::Call(call) => return self.call(version, (&call, tried), graph, noted),
             Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
-            Command::Install(Install::Erasure(app)) => {
-                let batch = self.erased(&app)?;
-                if let Some(abort) = self.blocks(&batch) {
-                    return Ok(Outcome::Aborted(abort));
-                }
-                if batch.ops().len() <= MOST_ERASED {
-                    self.procedures.install(Install::Erasure(app));
-                }
-                batch
-            }
             Command::Install(install) => {
                 return self.change_apps(version, install, graph, noted);
             }
@@ -634,11 +575,33 @@ impl<M: Keys> KvStateOn<M> {
         self.write(version, writes, noted)
     }
 
+    /// Removes, at `version`, the first of the keys that `app` keeps its own,
+    /// and with the last of them the app.
+    fn erase(
+        &mut self,
+        version: Version,
+        app: AppName,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        let batch = self.erased(&app)?;
+        if let Some(abort) = self.blocks(&batch) {
+            return Ok(Outcome::Aborted(abort));
+        }
+        if batch.ops().len() <= MOST_ERASED {
+            self.procedures.install(Install::Erasure(app));
+        }
+        self.write(version, batch, noted)
+    }
+
     /// What removes the first of the keys that `app` keeps its own, and that it
     /// was set up: it will be again, over whatever is left.
     fn erased(&self, app: &AppName) -> Result<WriteBatch, M::Error> {
-        let area = app.area();
-        let batch = WriteBatch::new().delete(group::setup_of(app.as_str()));
+        let area = self.procedures.place(app.area());
+        let mark = self.procedures.place(group::setup_of(app.as_str()));
+        let batch = WriteBatch::new().delete(mark);
         self.range(Bound::Included(&area), Bound::Unbounded)
             .take_while(|entry| !matches!(entry, Ok((key, _)) if !key.starts_with(&area)))
             .take(MOST_ERASED)
@@ -780,6 +743,10 @@ impl<M: Keys> KvStateOn<M> {
         {
             return Ok(Err(abort));
         }
+        let left = prepare.part().leaves();
+        if let Err(abort) = left.map_or(Ok(()), |left| self.procedures.holds(left)) {
+            return Ok(Err(abort));
+        }
         // An edge is missing, or a read another, only once no part on its
         // way is of it.
         let taken = self.locks.holds_edges(drawn).map_or(Ok(()), Err);
@@ -907,8 +874,7 @@ impl<M: Keys> KvStateOn<M> {
                 let over = held.map_or(0, <[u8]>::len);
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, wrote);
-                let took = taken(&key, held);
-                tell(Noted::Took(&key, took, taken(&key, wrote)));
+                tell(Noted::took(&key, held, wrote));
             };
             let row @ (_, wrote) = (version, value.as_deref());
             if let Laid::Over(at) = self

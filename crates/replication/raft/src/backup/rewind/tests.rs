@@ -21,6 +21,7 @@ use proptest::prelude::*;
 
 use super::{Played, Rewind, Unplayable};
 use crate::backup::Backup;
+use crate::config::Drive;
 use crate::layout::Layout;
 use crate::proposal::Proposal;
 use crate::replica::cft::machine::herald::testing::{chat, install, say};
@@ -63,7 +64,7 @@ impl Cluster {
         let mut cluster = Self {
             layout: Layout::open(root.path()).unwrap(),
             _root: root,
-            nursery: Nursery::default(),
+            nursery: Nursery::driven(Drive::Runtime),
             shards: BTreeMap::new(),
         };
         cluster.open(FIRST, 1);

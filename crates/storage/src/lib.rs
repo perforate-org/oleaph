@@ -53,24 +53,24 @@ mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
+pub use command::app::{AppName, BadAppName, is_label};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};
 pub use command::call::{Call, Callee, Duty, Language, Target};
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    Allowance, AppName, Backed, BadAppName, BadBodies, BadConfig, BadCurb, BadDestination,
-    BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes,
-    BadWriters, Bodies, Candidate, Config, Curb, Debut, Destination, Destinations, Edition,
+    Allowance, Backed, BadBodies, BadBucketName, BadConfig, BadCurb, BadDestination, BadEdition,
+    BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes, BadWriters,
+    Bodies, BucketName, Candidate, Config, Curb, Debut, Destination, Destinations, Edition,
     Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed,
-    Manifest, Measure, Packed, ReadFuel, Revision, Role, Searchable, Shown, Sizes, Start, Unmade,
-    Unpacked, Writers, is_label,
+    Manifest, Measure, Packed, ReadFuel, Revision, Role, Searchable, Shown, Sizes, Start, Steer,
+    Unmade, Unpacked, Writers,
 };
-pub use command::kept::bucket::{BadBucketName, BucketName};
-pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
-pub use command::kept::leaving::Leaving;
+pub use command::kept::area::Installed;
 pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
+pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with};
 pub use command::kept::running::{
     Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
@@ -78,6 +78,7 @@ pub use command::kept::running::{
 };
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;
+pub use command::kept::usage::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::outcall::caller::{BadDaemonName, Caller, DaemonName};
 pub use command::outcall::cause::Cause;
 pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
@@ -85,6 +86,9 @@ pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::journal::{Fault, Others, Page, ROUTE, Told, Toll};
 pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
+pub use command::outcall::mail::{
+    LARGEST as LARGEST_MAIL, LIFE as MAIL_LIFE, Line, Mail, MailId, Posted,
+};
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{
@@ -93,7 +97,6 @@ pub use command::outcall::{
 };
 pub use command::script::asked::{Asked, Published, Said};
 pub use command::script::library::{Library, Registered, Writes};
-pub use command::script::prefix::Prefix;
 pub use command::script::scout::{Missing, Scout, Settling};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Graphing, Holding, Lives, MOST_LISTED, Mark, Member,
@@ -121,7 +124,7 @@ pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use oleaph_cow::Packed as KeyRow;
-pub use span::{End, Limit, Reach, SpaceId, Span, Spans, Window};
+pub use span::{End, Limit, Prefix, Reach, SpaceId, Span, Spans, Window};
 pub use state::{
     AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Depth, Earlier,
     Entry, Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Footprint, Forgotten,

@@ -7,6 +7,7 @@ use super::{TableChange, Unmade, column, dependents, existing, missing, name, re
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::alteration::Alteration;
+use crate::catalog::table::renaming;
 use crate::catalog::table::{Column, Rows, Undeclared};
 use crate::parsed::indexing::Otherwise;
 use crate::parsed::views::quotes;
@@ -64,7 +65,7 @@ impl Relabelling {
                 self.is_unsaid(held, before)?;
                 self.with(held, now, &Place::After(before.clone()))
             }
-            Change::Rename(now) => held.retitle(&self.name, now),
+            Change::Rename(now) => renaming::retitled(held, &self.name, now),
         }
     }
 
@@ -93,7 +94,7 @@ impl Relabelling {
         };
         let mut labels = self.labels(held)?;
         labels.retain(|label| label != before);
-        held.relabel(&self.name, labels, again)
+        renaming::relabelled(held, (&self.name, labels), again)
     }
 
     /// The labels that it has in `held`.
@@ -119,16 +120,16 @@ impl Relabelling {
             Place::After(other) => found(other)?.saturating_add(1),
         };
         labels.insert(place, label.to_owned());
-        held.relabel(&self.name, labels, again)
+        renaming::relabelled(held, (&self.name, labels), again)
     }
 
-    /// Nothing, unless a condition of `held` that goes by the type, or a view that
+    /// Nothing, unless a clause of `held` that goes by the type, or a view that
     /// does, says `label`.
     fn is_unsaid(&self, held: &Catalog, label: &str) -> Result<(), Undeclared> {
-        let mut conditions = held.told_by(&self.name);
-        let meets = conditions.find(|(_, one)| quotes(one.says().written(), label));
-        if let Some((rows, condition)) = meets {
-            return Err(Undeclared::Referred(rows, condition.name().clone()));
+        let mut clauses = renaming::told_by(held, &self.name);
+        let says = clauses.find(|(.., one)| quotes(one.written(), label));
+        if let Some((rows, name, _)) = says {
+            return Err(Undeclared::Referred(rows, name));
         }
         let is_of = |table: &Name, column: &Name| {
             let owner = held.column_called(table, column);

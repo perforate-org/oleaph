@@ -19,8 +19,8 @@
 //! # }
 //! ```
 //!
-//! It holds keys and values, so maps, sets, cells, journals, queues, volumes
-//! and what is made of them work. The graph, search, files and what an app sends are not there.
+//! It holds keys and values, so maps, sets, cells, journals, queues, limits,
+//! volumes and what is made of them work. The graph, search, files and what an app sends are not there.
 
 use std::time::Duration;
 
@@ -30,7 +30,7 @@ use crate::call::{Query, Update, handling};
 
 /// The database of a test, with a clock that stands until
 /// [`Self::advance`].
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TestDb {
     held: Held,
 }

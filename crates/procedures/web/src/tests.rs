@@ -4,10 +4,10 @@
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
 use oleaph_storage::{
     Access, AppName, Call, Caller, Clock, Command, Deadline, Delivery, Digest, Edition, Encoded,
-    Face, Forged, Incoming, RequestHead, Shown, SignedRequest,
+    Face, Forged, Incoming, Person, Prefix, RequestHead, Shown, SignedRequest,
 };
 
-use super::{Unasked, Unproven, asks, cookies, proven, stands, unescaped, vouched};
+use super::{PERSON, Unasked, Unproven, asks, cookies, proven, stands, unescaped, vouched};
 
 /// The moment the tests' requests are taken in.
 const NOW: Deadline = Deadline::from_millis(1_800_000_000_000);
@@ -120,6 +120,20 @@ fn what_a_request_asks_is_the_same_whenever_and_whether_it_stands_is_not() {
     let nobody = Err(Unproven::Unsigned);
     assert_eq!(stands(&other, NOW, &TRUST), nobody, "no one's");
     assert_eq!(asks(&other, "games", Face::Procedures), nobody);
+}
+
+#[test]
+fn a_request_to_an_app_of_a_space_on_a_shared_shard_need_not_say_where_that_lies() {
+    let area = || Prefix::new(b"\x07");
+    let call = buying().within(area());
+    assert_eq!(call.place(), Some(&area()));
+    assert_eq!(told(&call, Face::Procedures), Ok(()));
+    let elsewhere = vouched(&call, ("ledger", Face::Procedures), (NOW, &TRUST));
+    assert_eq!(elsewhere, Err(Unproven::Another), "the space is told");
+    let changed = call.with_shared(vec![b"another".to_vec()]);
+    assert_eq!(told(&changed, Face::Procedures), Err(Unproven::Another));
+    let visit = posting("node", "/games/site/new").unwrap().within(area());
+    assert_eq!(told(&visit, Face::Handler), Ok(()), "a handler's");
 }
 
 #[test]
@@ -273,6 +287,30 @@ fn a_handler_is_told_of_what_the_signature_covers() {
             .proven(call.proof().unwrap().clone());
         assert_eq!(told(&changed, Face::Handler), Err(Unproven::Another));
     }
+}
+
+//= docs/apps.md#who-gets-it
+//# In a `bft` space it goes by what the signature covers: the header, which
+//# `@oleaph/signer` sets from the page's cookie, or else who signed it.
+#[test]
+fn a_call_is_of_whom_the_covered_header_names() {
+    let of = |headers: &[(&str, &[u8])]| {
+        let headers = headers
+            .iter()
+            .map(|(name, value)| ((*name).into(), value.to_vec()))
+            .collect();
+        let head = RequestHead::new(("GET", "node", "/games/site/notes"), headers, SOON);
+        visit(signed_by(1, head, b""), b"", "site")
+            .unwrap()
+            .person()
+    };
+    let language: (&str, &[u8]) = ("accept-language", b"ann");
+    let caller = Person::named(signer().as_bytes());
+    let ann = Person::named(b"ann");
+    assert_eq!(of(&[language]), caller, "another header names nobody");
+    assert_eq!(of(&[language, (PERSON, b"ann")]), ann);
+    assert_eq!(of(&[(PERSON, b"ann"), ("x-last", b"bob")]), ann);
+    assert_eq!(of(&[(PERSON, b"")]), caller, "nobody is named");
 }
 
 #[test]

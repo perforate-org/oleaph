@@ -6,20 +6,24 @@ use oleaph_graph::EdgeIntents;
 use proptest::prelude::*;
 
 use super::Procedures;
-use super::bucket::BucketName;
 use super::modules::Held;
+use super::running::leaving::Leaving;
 use super::shadow::Shadowing;
 use super::usage::Usage;
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::command::body::{Digest, Writing};
 use crate::command::call::Call;
 use crate::command::install::{
-    Allowance, AppName, Bodies, Candidate, Config, Curb, Editions, Fuel, Heap, Install, Lineup,
-    Listed, ReadFuel, Revision, Searchable, Start,
+    Allowance, Bodies, Candidate, Config, Curb, Editions, Fuel, Heap, Install, Lineup, Listed,
+    ReadFuel, Revision, Searchable, Start,
 };
+use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
+use crate::command::script::asked::Asked;
 use crate::outcome::{Abort, Interpreted};
+use crate::span::Prefix;
 use crate::version::Version;
 
 /// `outcalls`, asked for by a call of `app` whose first key is the first of
@@ -372,11 +376,11 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         )
         .with_prefixes(vec![prefix.to_vec()])
     };
-    procedures.send(
+    procedures.outbox.put(
         (Version::new(3), Deadline::ZERO),
         sent_by("shop", vec![asked(b"a"), asked(b"m")]),
     );
-    procedures.send(
+    procedures.outbox.put(
         (Version::new(4), Deadline::ZERO),
         sent_by(
             "cart",
@@ -423,7 +427,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         "once"
     );
     let mut one = Procedures::default();
-    one.send(
+    one.outbox.put(
         (Version::new(1), Deadline::ZERO),
         sent_by("shop", vec![asked(b"a")]),
     );
@@ -514,7 +518,7 @@ fn grants_decode_once_each_in_order_and_never_empty() {
 #[test]
 fn a_timer_stays_in_the_outbox_until_it_is_due() {
     let mut procedures = Procedures::default();
-    procedures.send(
+    procedures.outbox.put(
         (Version::new(2), Deadline::ZERO),
         sent_by(
             "shop",
@@ -605,7 +609,7 @@ fn curbs_decode_once_each_in_order_and_never_free() {
 
 #[test]
 fn an_app_writes_no_entry_that_charges_another() {
-    use crate::command::kept::charge::Charge;
+    use crate::command::kept::usage::charge::Charge;
     use crate::command::txn::WriteBatch;
     let shop: AppName = "shop".parse().unwrap();
     let body = b"an app that writes objects".to_vec();
@@ -698,26 +702,19 @@ fn an_app_writes_beside_the_graph_as_far_as_it_writes_the_graph() {
 }
 
 #[test]
-fn a_bucket_is_named_as_s3_names_one() {
-    for good in ["abc", "my-notes.2026", "a1b", &"a".repeat(63)] {
-        assert_eq!(
-            good.parse::<BucketName>().map(|name| name.to_string()),
-            Ok(good.to_owned())
-        );
-    }
-    for bad in [
-        "ab",
-        &"a".repeat(64),
-        "Notes",
-        "my_notes",
-        "-notes",
-        "notes.",
-        "my..notes",
-        "192.168.1.1",
-        "a/b",
-    ] {
-        assert!(bad.parse::<BucketName>().is_err(), "{bad}");
-    }
+fn a_shard_takes_no_part_that_leaves_more_mails_than_there_is_room_for() {
+    let procedures = Procedures::default();
+    let asks = |bytes: usize| {
+        let request = Request::new(Method::Post, "", 1).with_body(vec![b'x'; bytes]);
+        let mail = Mail::new("bot".parse().unwrap(), request);
+        let mut asked = Asked::nothing();
+        asked.call_out(Outcall::to(Recipient::Daemon(mail), b""));
+        let call = Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new());
+        Leaving::of(&call, &Interpreted::Replied(Vec::new()), asked)
+    };
+    assert_eq!(procedures.holds(&asks(1)), Ok(()));
+    let over = asks((64 << 20) + 1);
+    assert_eq!(procedures.holds(&over), Err(Abort::Overposted));
 }
 
 #[test]
@@ -758,4 +755,18 @@ fn configs_decode_once_each_in_order_and_never_empty() {
         let entries = entries.map(Vec::as_slice);
         assert_eq!(read(&entries), Err(DecodeError::Invalid), "{what}");
     }
+}
+
+#[test]
+fn the_apps_of_a_shard_and_of_an_area_answer_their_own_calls_alone() {
+    let app = || "shop".parse::<AppName>().unwrap();
+    let mut procedures = Procedures::default();
+    procedures.install(Install::App {
+        app: app(),
+        body: b"a".to_vec(),
+    });
+    let call = Call::app(app(), Vec::new(), Vec::new(), Vec::new());
+    let within = call.clone().within(Prefix::new("a/"));
+    assert!(procedures.resolve(&call).is_ok());
+    assert_eq!(procedures.resolve(&within).err(), Some(Abort::Uninstalled));
 }

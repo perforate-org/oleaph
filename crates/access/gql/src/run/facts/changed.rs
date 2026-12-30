@@ -7,10 +7,11 @@ use oleaph_data::Record;
 use oleaph_graph::{EdgeValue, Ends, GlobalVertexId, Vgp};
 
 use super::held::Properties;
-use crate::catalog::bond::{Bond, Numbered};
-use crate::catalog::columns::Laying;
-use crate::catalog::index::entry::{Place, Seen, Unordered, Upkeep};
+use crate::catalog::columns::{Cell, Laying};
+use crate::catalog::index::entry::{Place, Seen, Upkeep};
+use crate::catalog::index::part::Reckons;
 use crate::catalog::index::{IndexId, Indexes, Sharing};
+use crate::catalog::layout::{Bond, Numbered};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::{Form, as_named};
 use crate::row::element::{Edge, Owner};
@@ -214,6 +215,8 @@ pub struct Linked {
     pub record: Record,
     /// What it carries where that is to say what they are.
     pub packed: Option<EdgeValue>,
+    /// What it carries for the program that numbered its label.
+    pub valued: Option<EdgeValue>,
     /// Where indexes are to have an entry of it.
     pub gained: Vec<Place>,
 }
@@ -235,6 +238,13 @@ impl Linked {
         let label = Form::Numbered.label(self.ends.label())?;
         let ends = Ends::new(from, label, to);
         (!self.record.is_empty()).then_some(Bond::Numbered(Numbered { ends, number }))
+    }
+
+    /// It between those, where it has no properties.
+    pub(crate) fn alone(&self, [from, to]: [GlobalVertexId; 2]) -> Bond {
+        let ends = Ends::new(from, self.ends.label(), to);
+        self.valued
+            .map_or(Bond::Bare(ends), |value| Bond::Valued(ends, value))
     }
 }
 
@@ -297,10 +307,17 @@ pub(super) struct Changed {
     /// What the properties of a vertex or an edge were, if they were
     /// written.
     records: BTreeMap<Owner, Record>,
+    /// The same, as it is said by what columns are called now, where one was
+    /// called otherwise: also of what is gone.
+    terms: BTreeMap<Owner, Record>,
     /// The vertices that are gone.
     gone: BTreeSet<GlobalVertexId>,
     /// The new edges that are there, under both of their ends.
     linked: BTreeMap<GlobalVertexId, BTreeSet<Edge>>,
+    /// What new edges carry for the program that numbered their label.
+    valued: BTreeMap<Edge, EdgeValue>,
+    /// What vertices get of properties that a program numbered.
+    cells: BTreeMap<GlobalVertexId, Vec<Cell>>,
     /// The edges that are gone, new ones included.
     unlinked: BTreeSet<Edge>,
     /// What tells the next new edge from any other.
@@ -311,12 +328,14 @@ pub(super) struct Changed {
 }
 
 /// What changes are to keep.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(super) struct Keeping<'f> {
     indexes: &'f Indexes,
     /// Those that had no entry of anything before.
     fresh: &'f BTreeSet<IndexId>,
     properties: &'f Properties,
+    /// What indexes have of something that is computed.
+    reckons: &'f dyn Reckons<Error = Fault>,
 }
 
 impl<'f> Keeping<'f> {
@@ -325,11 +344,13 @@ impl<'f> Keeping<'f> {
     pub(super) const fn of(
         (indexes, fresh): (&'f Indexes, &'f BTreeSet<IndexId>),
         properties: &'f Properties,
+        reckons: &'f dyn Reckons<Error = Fault>,
     ) -> Self {
         Self {
             indexes,
             fresh,
             properties,
+            reckons,
         }
     }
 
@@ -364,12 +385,9 @@ impl<'f> Keeping<'f> {
     }
 
     /// How the entries of something change that was `before` and is `after`.
-    fn upkeep(
-        self,
-        before: Option<Seen<'_>>,
-        after: Option<Seen<'_>>,
-    ) -> Result<Upkeep, Unordered> {
-        self.indexes.upkeep_but(self.fresh, before, after)
+    fn upkeep(self, before: Option<Seen<'_>>, after: Option<Seen<'_>>) -> Result<Upkeep, Fault> {
+        let indexes = self.indexes;
+        indexes.upkeep_but(self.fresh, [before, after], self.reckons)
     }
 }
 
@@ -395,14 +413,39 @@ impl Changed {
         Some(vertex)
     }
 
-    /// Another edge `ends`.
-    pub(super) fn add_edge(&mut self, ends: Ends) -> Edge {
+    /// Another edge `ends`, which carries `value` for the program that
+    /// numbered its label, if one did.
+    pub(super) fn add_edge(&mut self, ends: Ends, value: Option<EdgeValue>) -> Edge {
         let edge = Edge::new(ends, self.next.0);
         self.next.0 = self.next.0.saturating_sub(1);
         for end in [edge.from(), edge.to()] {
             let _new = self.linked.entry(end).or_default().insert(edge);
         }
+        self.valued.extend(value.map(|value| (edge, value)));
         edge
+    }
+
+    /// What the new `edge` carries for the program that numbered its label, if
+    /// anything.
+    pub(super) fn valued(&self, edge: Edge) -> Option<EdgeValue> {
+        self.valued.get(&edge).copied()
+    }
+
+    /// `vertex` gets `cells`, of properties that a program numbered.
+    pub(super) fn give(&mut self, vertex: GlobalVertexId, cells: Vec<Cell>) {
+        self.cells.entry(vertex).or_default().extend(cells);
+    }
+
+    /// What `vertex` got so.
+    pub(super) fn given(&self, vertex: GlobalVertexId) -> &[Cell] {
+        self.cells.get(&vertex).map_or(&[], Vec::as_slice)
+    }
+
+    /// How many of the edges `ends` that the graph has are gone.
+    pub(super) fn count_unlinked(&self, ends: Ends) -> usize {
+        let gone = self.unlinked.iter();
+        gone.filter(|edge| edge.ends() == ends && self.is_old(**edge))
+            .count()
     }
 
     /// It, where only what `is_seen` is there, and what was in a record is what
@@ -413,21 +456,27 @@ impl Changed {
         shown: impl Fn(Owner, &Record) -> Record,
     ) -> Self {
         let hidden = |vertex: &GlobalVertexId| !is_seen(&Owner::Node(*vertex));
-        let records = self.records.iter().filter(|(owner, _)| is_seen(owner));
+        let seen = |records: &BTreeMap<Owner, Record>| {
+            let records = records.iter().filter(|(owner, _)| is_seen(owner));
+            records
+                .map(|(owner, record)| (*owner, shown(*owner, record)))
+                .collect()
+        };
         let linked = self.linked.iter().map(|(vertex, edges)| {
             let edges = edges.iter().copied();
-            let seen = edges.filter(|edge| is_seen(&Owner::Edge(*edge)));
-            (*vertex, seen.collect())
+            let edges = edges.filter(|edge| is_seen(&Owner::Edge(*edge)));
+            (*vertex, edges.collect())
         });
         Self {
             added: self.added,
             near: BTreeMap::new(),
             labels: self.labels.clone(),
-            records: records
-                .map(|(owner, record)| (*owner, shown(*owner, record)))
-                .collect(),
+            records: seen(&self.records),
+            terms: seen(&self.terms),
             gone: self.met().into_iter().filter(hidden).collect(),
             linked: linked.collect(),
+            valued: self.valued.clone(),
+            cells: BTreeMap::new(),
             unlinked: self.unlinked.clone(),
             next: self.next.clone(),
             filled: BTreeSet::new(),
@@ -472,10 +521,26 @@ impl Changed {
         self.records.get(&owner)
     }
 
+    /// Has `before` be what `owner` had, by what columns are called now.
+    pub(super) fn restate(&mut self, owner: Owner, before: Record) {
+        let _older = self.terms.insert(owner, before);
+    }
+
+    /// What `owner` had before it was written, by what columns are called now.
+    fn told(&self, owner: Owner) -> Option<&Record> {
+        self.terms.get(&owner).or_else(|| self.had(owner))
+    }
+
+    /// The edges that the graph has and that are gone.
+    pub(super) fn gone_edges(&self) -> impl Iterator<Item = Edge> {
+        let gone = self.unlinked.iter().copied();
+        gone.filter(|edge| self.is_old(*edge))
+    }
+
     /// What `owner`, which is `now`, was before any of it was written; `None`
     /// for one that is new.
     pub(super) fn before<'s>(&'s self, owner: Owner, now: Seen<'s>) -> Option<Seen<'s>> {
-        let held = self.records.get(&owner);
+        let held = self.told(owner);
         match (owner, now) {
             (Owner::Node(vertex), Seen::Node(carries, holds)) if !is_new(vertex) => {
                 let labels = self.labels.get(&vertex).map(Vec::as_slice);
@@ -489,7 +554,7 @@ impl Changed {
     }
 
     /// Whether the graph has `edge`.
-    fn is_old(&self, edge: Edge) -> bool {
+    pub(super) fn is_old(&self, edge: Edge) -> bool {
         // One that carries its properties may have any number, and a new one
         // carries nothing yet.
         edge.packed().is_some() || edge.nth() <= self.next.0
@@ -549,8 +614,10 @@ impl Changed {
     /// The vertices of the graph some of which was written, those that are
     /// gone since among them.
     fn written_vertices(&self) -> BTreeSet<GlobalVertexId> {
-        let relabeled = self.labels.keys().copied();
-        relabeled.chain(self.rewritten_vertices()).collect()
+        let relabeled = self.labels.keys();
+        let given = self.cells.keys().filter(|vertex| !is_new(**vertex));
+        let written = relabeled.chain(given).copied();
+        written.chain(self.rewritten_vertices()).collect()
     }
 
     /// The vertices that are new or some of which was written, and those that
@@ -583,7 +650,7 @@ impl Changed {
             Some(Added {
                 vertex,
                 labels: labels(vertex)?.to_vec(),
-                laying: keeping.laying(record),
+                laying: keeping.laying(record).beside(self.given(vertex)),
                 record: record.clone(),
                 near: self.near.get(&vertex).cloned().unwrap_or_default(),
             })
@@ -603,7 +670,8 @@ impl Changed {
                 laying: shift
                     .as_ref()
                     .map(|shift| keeping.relaying(vertex, shift))
-                    .unwrap_or_default(),
+                    .unwrap_or_default()
+                    .beside(self.given(vertex)),
                 record: shift,
             }
         });
@@ -616,12 +684,15 @@ impl Changed {
         });
         for (edge, kept) in new {
             let all = linked(keeping, edge, kept)?;
-            linking.linked.extend(all);
+            let valued = self.valued(edge);
+            linking
+                .linked
+                .extend(all.map(|linked| Linked { valued, ..linked }));
         }
-        for edge in self.unlinked.iter().filter(|edge| self.is_old(**edge)) {
-            let owner = Owner::Edge(*edge);
-            let before = self.records.get(&owner).or_else(|| record(owner));
-            let unlinked = unlinked(keeping, *edge, before)?;
+        for edge in self.gone_edges() {
+            let owner = Owner::Edge(edge);
+            let before = self.told(owner).or_else(|| record(owner));
+            let unlinked = unlinked(keeping, edge, before)?;
             linking.unlinked.push(unlinked);
         }
         linking.tell_apart();
@@ -634,7 +705,10 @@ impl Changed {
         Ok(Changes {
             added: added.collect(),
             rewritten: rewritten
-                .filter(|vertex| vertex.labels.is_some() || vertex.record.is_some())
+                .filter(|vertex| {
+                    let is_same = vertex.labels.is_none() && vertex.record.is_none();
+                    !(is_same && vertex.laying.is_empty())
+                })
                 .collect(),
             removed: removed.collect(),
             moved: self.moved(keeping, &labels, &record)?,
@@ -657,6 +731,7 @@ impl Changed {
             let Some(kept) = record(*owner).filter(|_| self.stays(edge)) else {
                 continue;
             };
+            // Where it is written, whatever that is by, it has its entry with that.
             let is_as_it_was = self.records.get(owner).is_none_or(|was| was == kept);
             let Some(told) = edge.told().filter(|_| is_as_it_was) else {
                 continue;
@@ -717,6 +792,7 @@ impl Changed {
             let now = record(*owner).filter(|_| !self.is_unlinked(edge));
             let shift = now.and_then(|now| Shift::between(before.clone(), now.clone()));
             let Some(shift) = shift else { continue };
+            let before = self.told(*owner).unwrap_or(before);
             if let Some(number) = edge.number() {
                 let seen = |kept| Some(Seen::Edge(edge.label(), kept));
                 changes.revised.push(Revised {
@@ -724,13 +800,13 @@ impl Changed {
                         ends: edge.ends(),
                         number,
                     },
-                    upkeep: keeping.upkeep(seen(&shift.from), seen(&shift.to))?,
+                    upkeep: keeping.upkeep(seen(before), seen(&shift.to))?,
                     record: shift,
                 });
             } else {
                 changes
                     .unlinked
-                    .push(unlinked(keeping, edge, Some(&shift.from))?);
+                    .push(unlinked(keeping, edge, Some(before))?);
                 changes.linked.extend(linked(keeping, edge, &shift.to)?);
             }
         }
@@ -741,13 +817,13 @@ impl Changed {
 /// Nothing, unless a place that only one may have is twice among `gained`.
 fn one_each<'p>(mut gained: impl Iterator<Item = &'p Place>) -> Result<(), Fault> {
     let mut taken = BTreeSet::new();
-    let are_free = gained.all(|place| place.sharing() == Sharing::Many || taken.insert(place));
-    are_free.then_some(()).ok_or(Fault::Taken)
+    let twice = gained.find(|place| place.sharing() == Sharing::One && !taken.insert(*place));
+    twice.map_or(Ok(()), |place| Err(Fault::Taken(Some(place.doubled()))))
 }
 
 /// `edge` added with the properties of `record`; `None` where edges of its label
 /// cannot have them.
-fn linked(keeping: Keeping<'_>, edge: Edge, record: &Record) -> Result<Option<Linked>, Unordered> {
+fn linked(keeping: Keeping<'_>, edge: Edge, record: &Record) -> Result<Option<Linked>, Fault> {
     let label = edge.label();
     if !record.is_empty() && Form::of(label).is_none() {
         return Ok(None);
@@ -757,6 +833,7 @@ fn linked(keeping: Keeping<'_>, edge: Edge, record: &Record) -> Result<Option<Li
     Ok(Some(Linked {
         ends: Ends::new(edge.from(), label, edge.to()),
         packed: keeping.packed(label, record),
+        valued: None,
         gained: keeping.upkeep(None, seen)?.gained,
         record: record.clone(),
     }))
@@ -794,6 +871,7 @@ mod tests {
     };
     use crate::catalog::columns::Laying;
     use crate::catalog::index::{Indexes, Purpose, Sharing};
+    use crate::run::change::reckon::Reckoner;
     use crate::run::facts::held::Properties;
     use crate::run::fault::Fault;
 
@@ -820,6 +898,7 @@ mod tests {
             ends,
             record: Record::default(),
             packed: None,
+            valued: None,
             gained: Vec::new(),
         };
         let revised = Revised {
@@ -871,8 +950,8 @@ mod tests {
         let alone = changed.add_vertex(Vec::new()).unwrap();
         let record = Record::default();
         let (indexes, properties) = (Indexes::default(), Properties::default());
-        let none = BTreeSet::new();
-        let keeping = Keeping::of((&indexes, &none), &properties);
+        let (none, reckoner) = (BTreeSet::new(), Reckoner::default());
+        let keeping = Keeping::of((&indexes, &none), &properties, &reckoner);
         let written = changed.all(keeping, |_| Some(&[]), |_| Some(&record));
         let added = written.unwrap().added;
         let near = added.into_iter().map(|added| (added.vertex, added.near));
@@ -905,7 +984,7 @@ mod tests {
             let record = Record::of([(property, value)]).unwrap();
             let building = indexes.building(id).unwrap().unwrap();
             building
-                .place(Seen::Node(&[label], &record))
+                .place(Seen::Node(&[label], &record), &Reckoner::default())
                 .unwrap()
                 .unwrap()
         };
@@ -917,6 +996,6 @@ mod tests {
         assert_eq!(filling.mark, indexes.mark());
         assert_eq!(filling.marked, partitions);
         let twice = Changes::filling(indexes.mark(), [(one, place(1)), (other, place(1))]);
-        assert_eq!(twice, Err(Fault::Taken));
+        assert!(matches!(twice, Err(Fault::Taken(Some(_)))), "{twice:?}");
     }
 }

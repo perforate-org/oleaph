@@ -26,8 +26,7 @@ use leaph_gql::value::{ExtensionBinaryDecode, ExtensionValue, ValueBinaryError};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Ends, GlobalVertexId};
 
-use crate::catalog::bond::{Bond, Numbered};
-use crate::catalog::layout::Layouts;
+use crate::catalog::layout::{Bond, Layouts, Numbered};
 use crate::catalog::numbers::{Form, as_named};
 
 /// An edge: its ends, its label, and which of the edges alike it is. One
@@ -136,6 +135,20 @@ impl Walk {
         Self {
             start,
             hops: Vec::new(),
+        }
+    }
+
+    /// The walk from `start` along `edges`, each of which goes on from where
+    /// the one before led.
+    pub(crate) fn through(start: GlobalVertexId, edges: Vec<Edge>) -> Self {
+        let mut end = start;
+        let hops = edges.into_iter().map(|edge| {
+            end = edge.across(end);
+            (edge, end)
+        });
+        Self {
+            start,
+            hops: hops.collect(),
         }
     }
 

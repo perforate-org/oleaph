@@ -23,6 +23,9 @@
 //! GET  /api/history/<space>
 //!                       signed by an operator: what the node served of it, each
 //!                       minute of the last day, in JSON
+//! GET  /api/logs/<space>?<option>=<value>…
+//!                       signed by an operator: what the apps of it logged last on
+//!                       the nodes that answer, in JSON
 //! GET  /api/apps/<space>
 //!                       signed by an operator: the apps of it, with what puts
 //!                       their versions and what became of them, in JSON
@@ -35,6 +38,7 @@
 //!
 //! | Status | Why |
 //! |--------|-----|
+//! | 400 | logs are asked for with an option there is not |
 //! | 401 | the request is not signed, or its signature does not check out |
 //! | 403 | whoever signed it is no operator, or the invitation is not good |
 //! | 404 | there is no such page |
@@ -118,6 +122,15 @@ pub trait Watched: Send + Sync + 'static {
     /// Has the jobs of the repository that `link` names put versions of its
     /// app, or says why not.
     fn link(&self, link: Self::Link) -> impl Future<Output = Result<Self::Linked, String>>;
+
+    /// The shape of what it tells the web app of logs.
+    type Logs: Serialize;
+
+    /// What the apps of the space with the id `space` logged last, as
+    /// `options` narrow it down, each a name and its value: `None` when they
+    /// do not. It is called on a thread that may wait, as it does for other
+    /// nodes, though for none for long.
+    fn logs(&self, space: u64, options: Vec<(String, String)>) -> Option<Self::Logs>;
 
     /// The shape of what an operator has it do with its GitHub App.
     type Errand: DeserializeOwned;

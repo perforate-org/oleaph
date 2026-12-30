@@ -157,6 +157,18 @@ impl Writable {
         }
     }
 
+    /// Whether `act` is permitted of a vertex for any of `labels`, where the
+    /// rules `held` hold of it.
+    pub(crate) fn permits_any(
+        &self,
+        act: Act,
+        labels: &[NodeLabel],
+        held: &BTreeSet<RuleId>,
+    ) -> bool {
+        let nodes = &self.open(act).nodes;
+        nodes.has_all() || labels.iter().any(|label| nodes.sees(*label, held))
+    }
+
     /// Whether it is for `property` of what carries one of these.
     pub(crate) fn permits_for(
         &self,

@@ -2,7 +2,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::Format;
 
 use super::{FIRST, MOST, Rewriting, Rewritings, Snag, Stopped};
-use crate::command::install::AppName;
+use crate::command::app::AppName;
 use crate::span::{End, Span, Spans};
 
 fn app(name: &str) -> AppName {

@@ -45,6 +45,28 @@ test("an operator sees the nodes, the shards and the committee", async () => {
   await app.waitFor("text:Holds 2 of 2 shards");
 });
 
+test("an operator reads the logs of a space, and narrows them down", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("text:ledger");
+  await app.press("label:Open the menu");
+  await app.press("label:Logs");
+  await app.waitFor("text:card declined: insufficient funds");
+  expect(app.texts()).toContain("n4 did not answer: timed out");
+  expect(app.texts()).toContain("no supplier for item 77");
+  await app.press("text:/pay");
+  await app.waitFor("text:6 lines not kept");
+  expect(app.texts()).toContain("019414f2-9d40-7c3a-9f1e-5b7c2d8e4a10");
+  await app.press("text:Warnings");
+  await app.waitUntil(() => !app.texts().includes("sent 1 receipt"));
+  await app.press("text:All");
+  await app.waitFor("text:sent 1 receipt");
+  await app.press("label:App: all");
+  await app.press("text:mail >> nth=1");
+  await app.waitUntil(() => !app.texts().includes("/pay"));
+  await app.type("label:Search the logs", "refund");
+  await app.waitFor("text:No matches");
+});
+
 test("an operator sees the apps of a space, and one of them", async () => {
   const app = await open("./App.tsx");
   await app.waitFor("text:ledger");

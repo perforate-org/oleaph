@@ -11,12 +11,12 @@ use super::contents::Columns;
 use super::edges::Joined;
 use super::ghosts::View;
 use super::removal::Side;
-use super::{Error, GHOST, contents, edges, is_vertex, neighbors_in};
+use super::{Error, GHOST, Partition, contents, edges, is_vertex, neighbors_in};
 use crate::found::Fans;
 use crate::found::{Finding, Found};
 use crate::id::{Ends, GlobalVertexId, Vgp, number};
 use crate::read::Roster;
-use crate::read::{GraphRead, Neighbors};
+use crate::read::{Common, GraphRead, Neighbors};
 use crate::refusal::Refusal;
 use crate::value::EdgeValue;
 
@@ -338,4 +338,139 @@ fn between<M: Memory>(
     };
     let joined = Joined::new(from.node(), ends.label(), node);
     Ok(edges::values(graph, joined))
+}
+
+/// How many times as many edges one of two vertices of different partitions
+/// has to have for those of the other to be looked up among them.
+///
+/// On a node, whose graph the processor's caches hold little of, to look one
+/// up costs about as much as to list and sort eight. In `benches/common`,
+/// where they hold all that is read, it is about four.
+const LOOKUP_RATIO: u32 = 16;
+
+/// How to tell what two vertices of different partitions share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// List the edges of both.
+    List,
+    /// Look the edges of the first up among those of the second.
+    LookUp,
+    /// Look the edges of the second up among those of the first.
+    LookUpBack,
+}
+
+impl Way {
+    /// The one that costs the least for vertices with `one` edge and
+    /// `other`.
+    const fn of(one: u32, other: u32) -> Self {
+        if one.saturating_mul(LOOKUP_RATIO) <= other {
+            Self::LookUp
+        } else if other.saturating_mul(LOOKUP_RATIO) <= one {
+            Self::LookUpBack
+        } else {
+            Self::List
+        }
+    }
+}
+
+/// What `common` finds, each vertex once, ascending: `held` are the
+/// partitions of its two vertices, in their order.
+///
+/// Two vertices of one partition are nodes of one graph, which intersects
+/// their edges itself: a vertex of another partition has one ghost there, so
+/// the nodes shared are the vertices shared. Those of two partitions have no
+/// node in common, and are told by the vertices behind the nodes.
+pub(super) fn shared<M: Memory>(
+    held: [&Partition<M>; 2],
+    common: &Common,
+) -> Result<Vec<GlobalVertexId>, Error> {
+    let [one, other] = common.of();
+    let [near, far] = held;
+    if one.vgp() == other.vgp() {
+        return shared_within(near, common);
+    }
+    let [first, second] = common.reads();
+    let few = degree_in(&near.graph, &first)?;
+    let many = degree_in(&far.graph, &second)?;
+    match Way::of(few, many) {
+        Way::List => Ok(Common::among(listed(near, &first)?, listed(far, &second)?)),
+        Way::LookUp => Ok(looked_up(listed(near, &first)?, far, &second)),
+        Way::LookUpBack => Ok(looked_up(listed(far, &second)?, near, &first)),
+    }
+}
+
+/// What `common` finds, both of whose vertices are of `partition`.
+fn shared_within<M: Memory>(
+    partition: &Partition<M>,
+    common: &Common,
+) -> Result<Vec<GlobalVertexId>, Error> {
+    let ([one, other], step) = (common.of(), common.step());
+    partition.vertex(one)?;
+    partition.vertex(other)?;
+    let mut nodes = Vec::new();
+    LowLevel::new(&partition.graph).common_neighbors_into(
+        one.node(),
+        other.node(),
+        step.label(),
+        step.direction(),
+        &mut nodes,
+    );
+    let view = partition.view();
+    let mut shared = view.vertices(one.vgp(), nodes.len(), nodes.into_iter())?;
+    shared.sort_unstable();
+    Ok(shared)
+}
+
+/// Those of `few` that `many`, of `partition`, finds too: each once,
+/// ascending.
+fn looked_up<M: Memory>(
+    mut few: Vec<GlobalVertexId>,
+    partition: &Partition<M>,
+    many: &Neighbors,
+) -> Vec<GlobalVertexId> {
+    let graph = LowLevel::new(&partition.graph);
+    let (from, label, direction) = (many.vertex(), many.label(), many.direction());
+    few.sort_unstable();
+    few.dedup();
+    let mut values = Vec::new();
+    few.retain(|vertex| {
+        values.clear();
+        let node = partition.node(from.vgp(), *vertex);
+        node.is_some_and(|node| {
+            graph.edges_between(from.node(), node, label, direction, &mut values) > 0
+        })
+    });
+    few
+}
+
+/// The vertices that `read` finds in `partition`.
+fn listed<M: Memory>(
+    partition: &Partition<M>,
+    read: &Neighbors,
+) -> Result<Vec<GlobalVertexId>, Error> {
+    neighbors_in(
+        partition.view(),
+        read.vertex(),
+        read.label(),
+        read.direction(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Way;
+
+    #[test]
+    fn the_edges_of_a_vertex_with_far_fewer_are_looked_up() {
+        for (one, other, way) in [
+            (5, 79, Way::List),
+            (5, 80, Way::LookUp),
+            (79, 5, Way::List),
+            (80, 5, Way::LookUpBack),
+            (0, 0, Way::LookUp),
+            (u32::MAX, u32::MAX, Way::LookUp),
+        ] {
+            assert_eq!(Way::of(one, other), way, "{one} and {other}");
+        }
+    }
 }

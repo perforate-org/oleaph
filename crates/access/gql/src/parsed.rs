@@ -44,7 +44,7 @@ use crate::catalog::system::names;
 use crate::plan::SystemQuery;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::{Given, NOW, time};
-use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused};
+use crate::plan::lower::{self, Ending, Lowered, Nested, Purpose, Refused};
 
 /// Why a text cannot be asked. Nothing was read for it.
 #[derive(Debug, thiserror::Error)]
@@ -316,7 +316,7 @@ impl Parsed {
         if let Some(prepared) = self.0.prepared.find(catalog, fits) {
             return Ok(prepared);
         }
-        let answered = self.answered(Purpose::Read, catalog, parameters)?;
+        let answered = self.answered(Purpose::Read(self.ending()), catalog, parameters)?;
         // What a statement in SQL means is for the tables to say too.
         let Lowered {
             known, sequences, ..
@@ -344,14 +344,15 @@ impl Parsed {
     ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
         Ok(match &self.0.body {
             Body::Planned(gql) => {
-                let lowered = lower::lower(&gql.plan, purpose, catalog, parameters)?;
+                let lowered =
+                    lower::lower(&gql.plan, (purpose, Nested::Refused), catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
             }
             Body::Keyed(gql) => {
                 let plan = gql.planned(catalog)?;
-                let lowered = lower::lower(&plan, purpose, catalog, parameters)?;
+                let lowered = lower::lower(&plan, (purpose, Nested::Refused), catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
@@ -483,7 +484,7 @@ impl Body {
     /// Whether it changes the graph.
     fn is_edit(&self) -> bool {
         match self {
-            Self::Planned(gql) => gql.plan.has_dml(),
+            Self::Planned(gql) => gql.plan.has_dml() || gql.plan.ops().iter().any(lower::changes),
             Self::Keyed(..) => true,
             Self::Sql(sql) => sql.parsed.effect() == Effect::Writes,
         }
@@ -547,9 +548,9 @@ fn listed(
 ) -> Result<Lowered, Unfit> {
     let (purpose, catalog) = match sql.source {
         Source::Own => (purpose, catalog),
-        Source::System => (Purpose::Read, names()),
+        Source::System => (Purpose::Read(Ending::Result), names()),
     };
-    let mut lowered = lower::lower(&sql.plan, purpose, catalog, parameters)?;
+    let mut lowered = lower::lower(&sql.plan, (purpose, Nested::Kept), catalog, parameters)?;
     lowered.plan = lowered.plan.enlisting();
     match sql.source {
         Source::Own => Ok(lowered),

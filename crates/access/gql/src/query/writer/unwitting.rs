@@ -16,6 +16,7 @@ use super::{is_seen, shows};
 use crate::catalog::Catalog;
 use crate::catalog::by::By;
 use crate::catalog::permit::visible::Visible;
+use crate::catalog::source::Clause;
 use crate::catalog::table::reference::{Action, Reference};
 use crate::catalog::table::{Orphan, Rows, Table};
 use crate::row::element::Owner;
@@ -53,8 +54,7 @@ struct Secrets<'s> {
 impl Secrets<'_> {
     /// Whether they see all that is in the table of `rows`, and what it has
     /// under each of `by`.
-    fn are_none(&self, rows: Rows, by: &By) -> bool {
-        let mut by = by.properties();
+    fn are_none(&self, rows: Rows, mut by: impl Iterator<Item = PropertyId>) -> bool {
         is_seen(self.visible, self.catalog, rows)
             && by.all(|property| shows(self.visible, rows, property))
     }
@@ -67,21 +67,29 @@ impl Secrets<'_> {
         let comes = is_old && matches!(rows, Rows::Nodes(label) if touched.given.contains(&label));
         let says = |property: PropertyId| touched.said.contains(&property);
         let is_met = |by: &By| comes || by.properties().any(says);
+        // What a clause comes to may be refused for what they said themselves,
+        // and it reads what it was not shown to them.
+        let is_said = |clause: &Clause| {
+            let of: BTreeSet<_> = clause.properties().collect();
+            let is_asked = comes || of.iter().copied().any(says);
+            is_asked && !of.into_iter().all(&shown)
+        };
 
         let table = self.catalog.table(rows);
         let mut unique = self.catalog.unique_by_any(rows);
+        let mut indexes = self.catalog.indexes_of(rows);
         let mut references = table.into_iter().flat_map(Table::references);
         let mut conditions = table.into_iter().flat_map(Table::conditions);
-        unique.any(|by| is_met(by) && !self.are_none(rows, by))
+        unique.any(|index| {
+            let by = index.properties();
+            (comes || by.iter().copied().any(says)) && !self.are_none(rows, by.into_iter())
+        })
+            || is_old && indexes.any(|index| index.clauses().any(is_said))
             || references.any(|reference| {
-                is_met(reference.by()) && !self.are_none(Rows::Nodes(reference.to()), reference.key())
+                is_met(reference.by()) && !self.are_none(Rows::Nodes(reference.to()), reference.key().properties())
             })
             // What it is made with is what they say, or the same each time.
-            || is_old && conditions.any(|condition| {
-                let of: BTreeSet<_> = condition.says().properties().collect();
-                let is_asked = comes || of.iter().copied().any(says);
-                is_asked && !of.into_iter().all(&shown)
-            })
+            || is_old && conditions.any(|condition| is_said(condition.says()))
     }
 
     /// Whether what was `touched` of a vertex that `had` those labels may be
@@ -104,7 +112,8 @@ impl Secrets<'_> {
         let mut tables = self.catalog.each_table();
         tables.any(|(rows, table)| {
             let named = table.references().iter().any(|reference| {
-                action(reference).is_some_and(may_refuse) && !self.are_none(rows, reference.by())
+                action(reference).is_some_and(may_refuse)
+                    && !self.are_none(rows, reference.by().properties())
             });
             let holds = table.orphan() == Orphan::Holds
                 && table
