@@ -1300,7 +1300,7 @@ fn a_query_asks_for_nothing_and_strays_nowhere() {
 #[test]
 fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
     use crate::Faced;
-    use oleaph_storage::{Bodies, Face};
+    use oleaph_storage::{Bodies, Face, Install, Reads};
     // The process knows how to run the app from here on.
     let _known = crate::fixture::call("get", &[]);
     let faced = |replica: &Fake| ask(replica, Call::Face(crate::fixture::shop().into()));
@@ -1314,12 +1314,19 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
         )
     );
     let handler = with_app(Fake::whole(Route::Here), b"handler");
+    let met = Faced::new(Face::Handler, Bodies::DEFAULT);
+    let digest = oleaph_storage::Digest::component(b"handler");
+    assert_eq!(faced(&handler), Reply::Face(digest, met.clone()));
+    let _chosen = handler.apply(Command::Install(Install::Reads {
+        app: crate::fixture::shop(),
+        reads: Reads::OneNode,
+    }));
+    let met = met.read_by(Reads::OneNode);
+    assert_eq!(met.reads(), Reads::OneNode);
     assert_eq!(
         faced(&handler),
-        Reply::Face(
-            oleaph_storage::Digest::component(b"handler"),
-            Faced::new(Face::Handler, Bodies::DEFAULT)
-        )
+        Reply::Face(digest, met),
+        "and how many nodes answer its reads"
     );
 }
 

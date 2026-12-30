@@ -902,7 +902,7 @@ connection closed is not signed: treat it as a hint.
 
 - A call that may write goes through consensus, and every member runs it at the same height. One
   that only reads does not: it is answered once `f + 1` members give the same answer at the same
-  version.
+  version, or by [one node](#let-one-node-answer-reads) if the app lets it.
 - An app is changed by a controller's client alone, so `oleaph apps` has to run until it says `ok`:
   it tells each shard to run the version, and then to write the
   [new format](#change-the-data-an-app-keeps). Run the same command again if it was interrupted.
@@ -915,6 +915,32 @@ connection closed is not signed: treat it as a hint.
   receiving shard runs it once.
 
 The apps of a space that shares its shard with others [can do less](shared-shards.md#run-apps).
+
+### Let one node answer reads
+
+By default two of four members run each call that only reads, and their answers have to be alike. An
+app that is read a lot can do with one:
+
+```sh
+oleaph apps … reads shop one-node
+oleaph apps … reads shop agreed      # the default
+```
+
+With `one-node`, the node that is asked runs the call alone and passes on what it replied. That takes
+about half the CPU time.
+
+| | `agreed` | `one-node` |
+| --- | --- | --- |
+| Members that run the call | `f + 1` | the one that is asked |
+| A fault of that one, such as damaged data | is noticed: the answers differ | may give a wrong answer |
+| Calls that write | consensus | the same |
+
+- Either way, what a node tells of is at most 20 seconds behind what the committee vouches for.
+- Either way, whoever calls over HTTP trusts the node that they ask to pass the answer on. `agreed`
+  protects from its faults, not from its lies.
+- When the node cannot answer alone, the members agree after all. So they do for a node that keeps no
+  replica of the shard, and for a client that asks the committee itself.
+- A `cft` space has no such choice: the leader of a shard answers its reads alone.
 
 ## Call out over HTTP
 
