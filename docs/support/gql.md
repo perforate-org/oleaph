@@ -37,7 +37,8 @@ MATCH (p:Person), (t:Team) WHERE p.age > 30 INSERT (p)-[:IN]->(t);
 | Path variables, of other patterns | no | `MATCH p = (a:Person)-[:KNOWS]->(b) RETURN p` |
 | `WALK` and `TRAIL` | yes | `MATCH WALK (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH TRAIL (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
 | `SIMPLE` and `ACYCLIC` | no | `MATCH SIMPLE (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH ACYCLIC (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
-| Shortest paths | no | `MATCH ANY SHORTEST (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH ALL SHORTEST (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH SHORTEST 2 (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
+| [Shortest paths](../queries.md#shortest-paths) | yes | `MATCH ANY SHORTEST (a)-[:KNOWS]->*(b) RETURN b.name` `MATCH ALL SHORTEST (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH SHORTEST 2 (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH SHORTEST 2 GROUP (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
+| Several shortest paths without an upper bound | no | `MATCH SHORTEST 2 (a)-[:KNOWS]->*(b) RETURN b.name` |
 | `ANY` and `ALL` paths | no | `MATCH ANY (a)-[:KNOWS]->(b) RETURN b.name` `MATCH ALL PATHS (a)-[:KNOWS]->(b) RETURN b.name` |
 | `DIFFERENT EDGES` and `REPEATABLE ELEMENTS` | yes | `MATCH DIFFERENT EDGES (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN c.name` `MATCH REPEATABLE ELEMENTS (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN c.name` |
 | `KEEP` | yes | `MATCH (a)-[:KNOWS]->(b) KEEP WALK RETURN a.name` |
@@ -139,6 +140,8 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `DELETE` of edges, and of nodes with `DETACH` | yes | `MATCH (a)-[k:KNOWS]->(b) DELETE k` `MATCH (n:Person {name: 'Cy'}) DETACH DELETE n` |
 | `ON CONFLICT` | yes | `INSERT (n:Person {name: 'Ada'}) ON CONFLICT DO NOTHING` |
 | `MERGE` | yes | `MERGE (n:Person {name: 'Ada'}) RETURN n.name` |
+| [Making two nodes one](../queries.md#making-two-nodes-one) with `merge_nodes` | yes | `MATCH (a {name: 'Ada'}), (b {name: 'Bo'}) CALL merge_nodes(a, b)` |
+| [Edges that close no cycle](../queries.md#edges-that-close-no-cycle) | yes | `MATCH (a {name: 'Cy'}), (b {name: 'Di'}) OPTIONAL MATCH back = ANY SHORTEST (b)-[:KNOWS]->*(a) CALL refuse_cycle(back) INSERT (a)-[:KNOWS]->(b)` |
 | `CREATE`, as in Cypher | no | `CREATE (n:Person {name: 'Di'})` |
 
 ## Definitions and sessions

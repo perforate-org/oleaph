@@ -18,6 +18,8 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
+use oleaph_jobs::{Issuer, PublisherId, ServiceKey};
+use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fielded, Finished, KeyValue,
@@ -33,6 +35,7 @@ use self::foresight::Foresight;
 use self::intake::{Charge, Handed, Intake, Listener, Waiter};
 use self::listeners::Listeners;
 pub use self::listeners::Parting;
+use self::moves::Moves;
 use self::room::Room;
 use self::usher::Usher;
 use super::super::sync::Arrivals;
@@ -49,9 +52,10 @@ use crate::order::{SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
-    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Settled, Terms, Turn,
-    Unbrought, Unlisted, given, moment as clocked, statement,
+    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Report, Settled, Terms,
+    Turn, Unbrought, Unlisted, given, moment as clocked, statement,
 };
+use crate::replica::{Delivered, Delivery, Enrolled, Pass, Sighting};
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
 
@@ -152,6 +156,16 @@ fn untaken(settled: &Settled) -> Error {
     Error::Failed(why.into())
 }
 
+/// The failure of an order that `settled` as nothing it asked for.
+fn failed(settled: &Settled) -> Error {
+    let why = if let Settled::Disallowed(why) = settled {
+        why.to_string()
+    } else {
+        format!("the order settled as {settled:?}")
+    };
+    Error::Failed(why.into())
+}
+
 /// Whether a replica still runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Health {
@@ -175,7 +189,7 @@ struct Inner {
     timed: Option<Wait>,
     health: Health,
     /// Who waits for the ledger to move from where they saw it.
-    moving: Vec<(Seen, oneshot::Sender<()>)>,
+    moving: Moves<Seen>,
     /// The last moment that someone waits for the shard's clock to pass.
     awaited: Option<Deadline>,
 }
@@ -234,16 +248,9 @@ impl Inner {
     /// Tells whoever waits for the ledger to move, once it moved from
     /// where they saw it.
     fn tell_moves(&mut self) {
-        if self.moving.is_empty() {
-            return;
-        }
-        let now = self.seen();
-        let (moved, waiting) = std::mem::take(&mut self.moving)
-            .into_iter()
-            .partition(|(seen, _)| *seen != now);
-        self.moving = waiting;
-        for (_, waiter) in moved {
-            let _gone = waiter.send(());
+        if self.moving.waits() {
+            let now = self.seen();
+            self.moving.tell(&now);
         }
     }
 }
@@ -296,7 +303,7 @@ impl<H: Host> Replica<H> {
             attested: Words::default(),
             timed: None,
             health: Health::Running,
-            moving: Vec::new(),
+            moving: Moves::new(),
             awaited: None,
         };
         let replica = Self {
@@ -522,17 +529,16 @@ impl<H: Host> Replica<H> {
     ///
     /// [`Error::Failed`] once it stopped.
     pub fn moves(&self) -> impl Future<Output = Result<()>> + Send + 'static {
-        let (tell, told) = oneshot::channel();
-        {
-            let mut inner = self.inner.lock();
-            if inner.health == Health::Running {
-                let seen = inner.seen();
-                inner.moving.push((seen, tell));
-            }
-        }
+        let mut inner = self.inner.lock();
+        let seen = inner.seen();
+        let moved = (inner.health == Health::Running).then(|| inner.moving.next(seen));
+        drop(inner);
         async move {
-            told.await
-                .map_err(|_| Error::Failed("the replica stopped".into()))
+            let told = match moved {
+                Some(moved) => moved.await.ok(),
+                None => None,
+            };
+            told.ok_or_else(|| Error::Failed("the replica stopped".into()))
         }
     }
 
@@ -792,6 +798,44 @@ impl<H: Host> Replica<H> {
         }
         Err(Error::Failed(
             format!("the answer settled as {settled:?}").into(),
+        ))
+    }
+
+    /// The last version of each app that some people got before everybody
+    /// did, and how far it is.
+    #[must_use]
+    pub fn rollouts(&self) -> Vec<(AppName, Rollout)> {
+        self.holding.rollouts()
+    }
+
+    /// The last such version of `app`, if it had one.
+    #[must_use]
+    pub fn rollout(&self, app: &AppName) -> Option<Rollout> {
+        self.holding.rollout(app)
+    }
+
+    /// Reports what this member found of a new version of an app, and waits
+    /// until a height holds it, unless one did. Once one member more than may
+    /// be faulty reported the same, the shard acts on it.
+    ///
+    /// # Errors
+    ///
+    /// When this node sits in no committee, the version is past what the
+    /// report says of it, or as [`Replica::offer`].
+    pub async fn report(&self, report: &Report) -> Result<()> {
+        if self.holding.reported(report) {
+            return Ok(());
+        }
+        let report = report.encode();
+        let signed = self.countersign(|domain| Report::statement(&report, domain));
+        let (node, signature) = signed.map_err(refused)?;
+        let by = Endorsement::new(node, signature);
+        let settled = self.submit(&Order::Report(report, by)).await?;
+        if settled == Settled::Reported {
+            return Ok(());
+        }
+        Err(Error::Failed(
+            format!("the report settled as {settled:?}").into(),
         ))
     }
 
@@ -1217,6 +1261,92 @@ impl<H: Host> Replica<H> {
         self.holding.vouches(call, self.host.now())
     }
 
+    /// The CI services whose jobs may put versions of the shard's apps. Each
+    /// member is to look at the keys that these list, and
+    /// [tell](Self::saw) of them.
+    #[must_use]
+    pub fn issuers(&self) -> Vec<Issuer> {
+        self.holding.ledger().apps().publishing().issuers()
+    }
+
+    /// How long ago this member said that it saw `key` of `issuer`, by the
+    /// state after the last height it applied: `None` if it did not, or if its
+    /// word counts no more.
+    #[must_use]
+    pub fn since_saw(&self, issuer: &Issuer, key: &ServiceKey) -> Option<Duration> {
+        let last = self.holding.last_saw(issuer, key)?.get();
+        let since = self.host.now().get().saturating_sub(last);
+        Some(Duration::from_nanos(since))
+    }
+
+    /// Tells the shard that this member saw `key` on the list of `issuer` just
+    /// now, and waits until a height holds it.
+    ///
+    /// # Errors
+    ///
+    /// When this node sits in no committee, the shard has no use for the key,
+    /// or as [`Replica::offer`].
+    pub async fn saw(&self, issuer: Issuer, key: ServiceKey) -> Result<()> {
+        let sighting = Sighting::new(issuer, key, self.host.now()).encode();
+        let signed = self.countersign(|domain| Sighting::statement(&sighting, domain));
+        let (node, signature) = signed.map_err(refused)?;
+        let by = Endorsement::new(node, signature);
+        let settled = self.submit(&Order::Seen(sighting, by)).await?;
+        if settled == Settled::Seen {
+            return Ok(());
+        }
+        Err(failed(&settled))
+    }
+
+    /// Gives the shard `delivery`, which a job brought, and waits until a
+    /// height holds it, unless the shard would not take it as it stands.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::offer`].
+    pub async fn deliver(&self, delivery: &Delivery) -> Result<Delivered> {
+        // Anyone may bring one: what the shard has no use for goes in no
+        // block.
+        if let Err(why) = self.holding.awaits(delivery, self.host.now()) {
+            return Ok(Delivered::Refused(why));
+        }
+        let delivery = delivery.encode().map_err(unwritten)?;
+        match self.submit(&Order::Deliver(delivery)).await? {
+            Settled::Delivered => Ok(Delivered::Taken),
+            Settled::Applied(applied) => Ok(Delivered::Applied(applied)),
+            Settled::Disallowed(why) => Ok(Delivered::Refused(why)),
+            settled @ (Settled::Garbled | _) => Err(failed(&settled)),
+        }
+    }
+
+    /// Which parts of the version of `pass` its bringer is to send, each with
+    /// one that the shard holds to pack it over, by the state after the last
+    /// height this member applied: `None` if there is no such pass.
+    #[must_use]
+    pub fn lacked_for(&self, pass: Pass) -> Option<Vec<Lacked>> {
+        self.holding.ledger().apps().lacked_for(pass)
+    }
+
+    /// Who may put versions of the shard's apps without a controller's key,
+    /// by that state.
+    #[must_use]
+    pub fn publishers(&self) -> BTreeMap<PublisherId, Enrolled> {
+        self.holding
+            .ledger()
+            .apps()
+            .publishing()
+            .publishers()
+            .clone()
+    }
+
+    /// How often the live version of `app` has changed, by that state: what a
+    /// job says, and a controller who approves a version, so that neither
+    /// undoes a change they did not know of.
+    #[must_use]
+    pub fn turn(&self, app: &AppName) -> u64 {
+        self.holding.ledger().apps().publishing().turn(app)
+    }
+
     /// Which of `parts`, those of the next version of `app` in their order,
     /// the shard does not hold, each with one it holds to pack it over, by
     /// the state after the last height this member applied.
@@ -1442,7 +1572,7 @@ impl<H: Host> Replica<H> {
     /// Stops, as its journal failed with `error`: whoever waits learns of it.
     fn halt(&self, inner: &mut Inner, error: &oleaph_wal::Error) {
         inner.health = Health::Stopped(error.to_string().into());
-        inner.moving.clear();
+        inner.moving.end();
         self.listeners.close();
     }
 
@@ -1673,6 +1803,7 @@ mod foreseen;
 mod foresight;
 mod intake;
 mod listeners;
+mod moves;
 mod room;
 #[cfg(test)]
 mod tests;

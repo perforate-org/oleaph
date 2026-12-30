@@ -26,6 +26,16 @@ use crate::version::{Retention, Unreadable, Version};
 use oleaph_codec::{DecodeError, Order, Reader};
 
 #[test]
+fn a_script_reads_the_newest_keys_of_a_state() {
+    use crate::command::script::Holding;
+    let state = state();
+    let all = Holding::keys_between(&mut &state, Unbounded, Unbounded).sure();
+    assert_eq!(all, [b"a", b"c"]);
+    let from = Holding::keys_between(&mut &state, Included(b"b"), Unbounded).sure();
+    assert_eq!(from, [b"c"]);
+}
+
+#[test]
 fn a_script_reads_a_view_as_the_keys_of_its_version() {
     use crate::command::script::Holding as _;
     let state = state();
@@ -558,10 +568,10 @@ fn malformed_states_are_rejected() {
         // Requests hold 2 MiB, responses 4.
         out.extend_from_slice(&[2, 0, 4, 0]);
         // No destinations an app may call, not searchable, no outcalls
-        // awaited, no grants, no messages taken, no daemon heard of,
-        // nothing spent, no app curbed, none configured, and none whose
+        // awaited, no daemon asked, no grants, no messages taken, no daemon heard
+        // of, nothing spent, no app curbed, none configured, and none whose
         // values are to be rewritten.
-        out.extend_from_slice(&[0; 37]);
+        out.extend_from_slice(&[0; 41]);
         // No span on its way in, nothing left of one, and none that came.
         out.extend_from_slice(&[0; 13]);
         KvState::decode(&mut Reader::new(&out))
@@ -1561,6 +1571,28 @@ fn a_shared_state_keeps_what_it_held_while_the_other_changes() {
     let dir = tempfile::tempdir().unwrap();
     let on_pages: KvStateOn<AnyMedium> = paged(dir.path(), 2).into_medium();
     assert!(on_pages.share().is_none(), "pages are not shared");
+}
+
+#[test]
+fn a_shared_state_forgets_as_the_other_does() {
+    let put = |state: &mut KvStateOn<AnyMedium>, version, key: &str| {
+        let batch = WriteBatch::new().put(key, "1");
+        let _put = state.apply(Version::new(version), Command::Kv(batch));
+    };
+    let mut state: KvStateOn<AnyMedium> = KvState::new(retention(2)).into_medium();
+    for (version, key) in (1..).zip(["a", "b", "a", "b"]) {
+        put(&mut state, version, key);
+    }
+    let mut shared = state.share().unwrap();
+    assert!(
+        matches!(shared.due, super::medium::Due::Known(_)),
+        "which are due is known"
+    );
+    for version in 5..12 {
+        put(&mut state, version, "c");
+        put(&mut shared, version, "c");
+        assert_eq!(everything(&shared), everything(&state), "at {version}");
+    }
 }
 
 /// Checkpoints the pages of `state` with its head as meta.

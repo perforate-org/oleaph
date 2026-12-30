@@ -37,6 +37,7 @@ use tokio::time::Instant;
 
 use super::{Hosting, Visit};
 use crate::answer::Answer;
+use crate::asked::numbered::called;
 use crate::{Apps, Face, Untold};
 
 /// The path at which an app's handler lists the domains it is served at,
@@ -322,7 +323,7 @@ async fn listed(apps: &impl Apps, (space, app): (&str, &AppName)) -> Result<Stri
         .clone()
         .call(&Method::GET, &headers, Vec::new())
         .map_err(|_| Untold)?;
-    let answer = Answer::visited(apps.call(id, call).await);
+    let answer = Answer::visited(called(apps, id, call).await);
     let head = (&Method::GET, &headers);
     let (status, body) = visit.sent(apps, id, head, answer).await.into_text();
     if status.is_server_error() {

@@ -145,6 +145,19 @@ impl Entry {
         anchors.follow(&client).await?;
         Ok((endpoint, client))
     }
+
+    /// What asks nodes through `endpoint`, which this client
+    /// [joined](Self::join) with, and shows them its caller key: a Byzantine
+    /// fault tolerant space knows it by that one.
+    ///
+    /// # Errors
+    ///
+    /// When the secret cannot be read.
+    pub fn introduced(&self, endpoint: &Endpoint) -> Result<Quic, Error> {
+        let (secret, _) = SecretFile::of_node(&self.dir).load_or_create()?;
+        let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
+        Ok(endpoint.transport().introduced(&caller))
+    }
 }
 
 /// The space named `name`, as [`Client::resolve`] finds it.

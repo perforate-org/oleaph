@@ -43,14 +43,14 @@
 //! Build it for `wasm32-unknown-unknown` as a `cdylib`, and make the
 //! module a component with `wasm-tools component new`.
 //!
-//! # Sets, cells, journals, queues, volumes and types of an app's own
+//! # Sets, cells, journals, queues, limits, volumes and types of an app's own
 //!
 //! A [`Set`] is whether something is there and a [`Cell`] is one value. A
 //! [`Journal`] is records that are only ever added, a [`Queue`] is values in
-//! line, and a [`Volume`] is bytes that an app lays out itself. `of` gives one
-//! of each for every key: `likes.of(&post)`. An app makes types of its own of
-//! these with [`Structure`]. The feature `testing` has a database in memory for
-//! its tests.
+//! line, a [`Limit`] is how often something may be done, and a [`Volume`] is
+//! bytes that an app lays out itself. `of` gives one of each for every key:
+//! `likes.of(&post)`. An app makes types of its own of these with
+//! [`Structure`]. The feature `testing` has a database in memory for its tests.
 //!
 //! # The graph
 //!
@@ -75,6 +75,23 @@
 //!     graph.add_edge(by, player, FRIEND)?;
 //!     update.put(&Map::named("name"), &player, name)?;
 //!     Ok(player)
+//! }
+//! ```
+//!
+//! [`Graph::sub_graph`] and [`GraphMut::sub_graph`] give a part of it, which is
+//! a graph too, in which nothing else is there:
+//!
+//! ```no_run
+//! use oleaph_procedure::{EdgeLabel, Graph, NodeLabel, Property, SubGraph};
+//!
+//! const PLAYER: NodeLabel = NodeLabel::new(0);
+//! const FRIEND: EdgeLabel = EdgeLabel::new(0);
+//! const LEVEL: Property<u32> = Property::new(0);
+//!
+//! /// The players of level 10 or more, and who are friends of these.
+//! fn veterans<'call>(graph: &Graph<'call>) -> Graph<'call> {
+//!     let players = SubGraph::default().nodes_where(PLAYER, LEVEL, |level| level >= 10);
+//!     graph.sub_graph(players.edges(FRIEND))
 //! }
 //! ```
 //!
@@ -174,8 +191,6 @@ mod call;
 mod caller;
 mod card;
 mod error;
-#[cfg(feature = "gql")]
-pub mod gql;
 mod graph;
 mod kept;
 mod outcall;
@@ -210,9 +225,12 @@ pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
-pub use graph::{Graph, GraphMut};
+#[cfg(feature = "gql")]
+pub use graph::gql;
+pub use graph::{Graph, GraphMut, SubGraph};
 pub use kept::cell::Cell;
 pub use kept::every::{Due, Every};
+pub use kept::limit::{Limit, Taken};
 pub use kept::migrations::{Migrations, Visited};
 pub use kept::objects::{Bucket, Fault, Object, Upload, Voucher, When};
 pub use kept::records::journal::Journal;

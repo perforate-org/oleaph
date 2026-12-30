@@ -12,6 +12,7 @@ export type Refusal =
   | "not-an-integer"
   | "overflow"
   | "misnamed"
+  | "too-large"
   | Fault
   | Unsearched;
 

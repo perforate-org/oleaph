@@ -23,8 +23,8 @@ use crate::plan::expr::{Expr, Fold};
 use crate::plan::lower::Purpose;
 use crate::plan::window::Window;
 use crate::plan::{
-    Along, Around, Aside, Beside, Branch, Fixpoint, Hop, Landing, Leading, Listed, Lookup, Plan,
-    Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks, Worded,
+    Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Lookup,
+    Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks, Worded,
 };
 
 /// What stands for the rows that a change beside a query came to.
@@ -593,14 +593,23 @@ impl Telltale<'_> {
             }
             Landing::Meet(slot) => scan.tell("Joined To", self.0.slot(slot)),
         };
-        match &hop.reach {
-            Reach::One => scan,
-            Reach::Many(walks) => {
-                let Walks { least, most, .. } = walks;
-                let most = most.map(|most| most.to_string()).unwrap_or_default();
-                scan.tell("Edges", format!("{least}..{most}"))
-            }
+        let Some(walks) = hop.reach.walks() else {
+            return scan;
+        };
+        if let Some(slot) = walks.walk {
+            self.0.hold(slot, format!("{row}.path"));
         }
+        let Walks { least, most, .. } = walks;
+        let most = most.map(|most| most.to_string()).unwrap_or_default();
+        let scan = scan.tell("Edges", format!("{least}..{most}"));
+        let shortest = match hop.reach {
+            Reach::One | Reach::Many(_) => return scan,
+            Reach::Shortest(_, Chosen::One) => "one".to_owned(),
+            Reach::Shortest(_, Chosen::All) => "all".to_owned(),
+            Reach::Shortest(_, Chosen::First(paths)) => format!("{paths} paths"),
+            Reach::Shortest(_, Chosen::Lengths(lengths)) => format!("{lengths} lengths"),
+        };
+        scan.tell("Shortest", shortest)
     }
 
     /// The first few rows of what comes of `from`, as `leading` has it.
@@ -737,6 +746,13 @@ impl Telltale<'_> {
                 let slots = all.iter().map(|(slot, _)| *slot);
                 ("Delete", self.written(slots))
             }
+            Change::Join(nodes, _) => ("Merge Nodes", self.written(nodes.iter().copied())),
+            Change::Close(path) => {
+                let check = Explained::over("Result", from);
+                return Some(
+                    check.tell("Refused If", format!("{} IS NOT NULL", self.0.slot(*path))),
+                );
+            }
         };
         // Something is taken off what goes, or is written in parts.
         let is_part = |before: &Explained| before.kind == "Update";
@@ -770,7 +786,11 @@ impl Telltale<'_> {
                     name.map(|name| self.0.own(name)).into_iter().collect(),
                 )
             }
-            Change::Mint(_) | Change::Rewrite(_) | Change::Delete(_) => return String::new(),
+            Change::Mint(_)
+            | Change::Rewrite(_)
+            | Change::Delete(_)
+            | Change::Join(..)
+            | Change::Close(_) => return String::new(),
         };
         let name = if names.is_empty() {
             "vertices".to_owned()

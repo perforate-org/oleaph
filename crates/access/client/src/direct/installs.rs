@@ -17,6 +17,7 @@ use crate::shards::{Error, Shards};
 
 mod readying;
 mod shipment;
+mod steering;
 
 use self::shipment::Shipment;
 
@@ -72,7 +73,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             ));
         }
         match install {
-            Install::App { app, body } => {
+            Install::App { app, body } | Install::Leaving { app, body, .. } => {
                 let kept = self.kept(space, app).await?;
                 if kept.iter().any(|(_, _, left)| *left != Left::Nothing) {
                     // One shard may have done with a format of before that
@@ -128,43 +129,34 @@ impl<'shards, S: Shards> Controller<'shards, S> {
 
     /// Has every shard of `space` install `install`.
     async fn on_each(&self, space: SpaceId, install: &Install) -> Result<(), Error> {
-        let mut shipment = match install {
-            Install::App { app, body } => Some(((app, Debut::Live), Shipment::of(body))),
-            Install::Trial { app, body } => Some(((app, Debut::Trial), Shipment::of(body))),
-            Install::Removal(_) | _ => None,
-        };
+        let version = install.version();
+        let mut shipment = version.map(|(app, body, debut)| ((app, debut), Shipment::of(body)));
         // An app is set up as it is installed on the shard of its first key.
-        let area = match install {
-            Install::App { app, .. } => Some(app.area()),
-            Install::Removal(_) | _ => None,
-        };
+        let begun = version.filter(|(_, _, debut)| debut.is_live());
+        let area = begun.map(|(app, _, _)| app.area());
         let mut told = BTreeSet::new();
         let mut set_up = None;
         // A shard that split meanwhile may have done so before it was told:
         // the shards are learned until none is new.
         loop {
-            let shards = self.listed(space).await;
+            let shards = self.shards_of(space).await?;
             let holder = area
                 .as_deref()
                 .and_then(|area| self.shards.locate(space, area));
             // The others let the app take calls at once, so that shard goes
             // first; and last, where the key went to another meanwhile.
             let first = holder.filter(|_| holder != set_up);
-            let mut untold = shards.into_iter().filter(|shard| !told.contains(shard));
-            let Some(shard) = first.or_else(|| untold.next()) else {
+            let Some(shard) = first.or_else(|| untold(&shards, &told)) else {
                 break;
             };
             match &mut shipment {
-                Some((version, shipment)) => self.ship(shard, *version, shipment).await?,
+                Some((named, shipment)) => self.ship(shard, *named, shipment).await?,
                 None => self.tell(shard, install).await?,
             }
             let _first = told.insert(shard);
             if first.is_some() {
                 set_up = first;
             }
-        }
-        if told.is_empty() {
-            return Err(Error::Unmapped(space));
         }
         Ok(())
     }
@@ -188,6 +180,12 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         }
     }
 
+    /// Every shard of `space`, as learned afresh.
+    async fn shards_of(&self, space: SpaceId) -> Result<Vec<Shard>, Error> {
+        let shards = self.shards.refresh_of(space).await;
+        shards.ok_or(Error::Unmapped(space))
+    }
+
     /// The versions of `app` that each shard of `space` keeps which has it, and
     /// what that has left of the app's data in a format of before, as they tell.
     ///
@@ -201,21 +199,16 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     ) -> Result<Vec<(ShardId, Editions, Left)>, Error> {
         let direct = Direct::new(self.shards);
         let mut kept = Vec::new();
-        for shard in self.listed(space).await {
-            let reply = direct.call(shard, Call::Editions(app.clone())).await?;
+        for shard in self.shards_of(space).await? {
+            let call = Call::Editions(app.clone());
+            let reply = direct.call(shard.id(), call).await?;
             if let Reply::Editions(editions, left) = reply {
-                kept.push((shard, *editions, left));
+                kept.push((shard.id(), *editions, left));
             } else if !matches!(reply, Reply::Refused(Abort::Uninstalled)) {
                 return Err(Error::of(reply));
             }
         }
         Ok(kept)
-    }
-
-    /// The shards of `space`, as learned afresh.
-    async fn listed(&self, space: SpaceId) -> Vec<ShardId> {
-        let shards = self.shards.refresh_of(space).await;
-        shards.iter().map(Shard::id).collect()
     }
 
     /// Has `shard` apply `install`, again when the client did not learn
@@ -329,4 +322,10 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             Some(other) => Err(Error::of(other)),
         }
     }
+}
+
+/// The first of `shards` that is not among those `told`.
+fn untold(shards: &[Shard], told: &BTreeSet<ShardId>) -> Option<ShardId> {
+    let mut shards = shards.iter().map(Shard::id);
+    shards.find(|shard| !told.contains(shard))
 }

@@ -30,6 +30,9 @@
 //! install <name> <app> <file>
 //!                          install in a cft space the app <app> as the Wasm component <file> holds, or its new version;
 //!                          each shard switches at one place in its log
+//! install <name> <app> <file> leaving <n>
+//!                          the same for a version that cannot write the format <n> its data is in, which is refused
+//!                          otherwise: no version before can come back
 //! try <name> <app> <file>  keep the Wasm component <file> holds beside the version the app runs, to be tried: a node
 //!                          that serves apps at origins of their own shows it at `0<version>-<app>.<name>.<base>`,
 //!                          where it reads the app's keys and writes none. The last three are kept
@@ -106,6 +109,9 @@
 //!                          what its replicas index, and its apps with the digests of their versions, those they ran `before` and those `tried`, their grants,
 //!                          the fuel they burned and the bytes their areas store, as the shards' leaders last reported,
 //!                          their limits and what curbs them: `full` or `exhausted`
+//! logs <name> <app> [<option>…]
+//!                          what the last calls of the app printed and came to, on every node, with the options of
+//!                          `oleaph logs` but `--follow`
 //! errors <name> <app>      the requests that the app failed to answer on this node's replicas since the node started, by
 //!                          kind, the last first: how often, when, for which path, and what the app printed. Whoever
 //!                          asked for the page is told no such thing. Another node tells of what it ran itself
@@ -424,7 +430,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | protection <name> checksummed|signed|signed-ed25519 \
                     | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | versions <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | migrations <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
-                    | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | errors <name> <app> | pages <name> <app> \
+                    | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | apps | logs <name> <app> [<option>…] | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | senders | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -464,11 +470,9 @@ impl Command {
                 Self::Protection(name.parse().ok()?, protection.parse().ok()?)
             }
             ["apps"] => Self::Apps,
-            ["errors", name, app] => {
-                Self::Watch(Watch::Errors, name.parse().ok()?, app.parse().ok()?)
-            }
-            ["pages", name, app] => {
-                Self::Watch(Watch::Pages, name.parse().ok()?, app.parse().ok()?)
+            [word @ ("logs" | "errors" | "pages"), name, app, rest @ ..] => {
+                let watch = Watch::parse(word, rest)?;
+                Self::Watch(watch, name.parse().ok()?, app.parse().ok()?)
             }
             ["search", name, query @ ..] if !query.is_empty() => {
                 Self::Search(name.parse().ok()?, query.join(" "))
