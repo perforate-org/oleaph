@@ -120,6 +120,11 @@ impl Asked {
         self.outcalls.is_empty() && self.published.is_empty()
     }
 
+    /// Whether it asks for nothing but timers, if for anything.
+    pub(crate) fn is_for_timers(&self) -> bool {
+        self.published.is_empty() && self.outcalls.iter().all(|asked| asked.due().is_some())
+    }
+
     /// The outcalls it asks for.
     pub(crate) fn outcalls(&self) -> &[Outcall] {
         &self.outcalls

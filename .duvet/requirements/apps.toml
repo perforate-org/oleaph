@@ -259,6 +259,10 @@ quote = "`oleaph logs` says how many"
 
 [[spec]]
 target = "docs/apps.md#read-its-logs"
+quote = "with the values of the spans that it is in"
+
+[[spec]]
+target = "docs/apps.md#read-its-logs"
 quote = "Saying something costs a call a unit of fuel for each byte."
 
 [[spec]]

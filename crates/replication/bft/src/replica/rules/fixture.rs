@@ -30,7 +30,8 @@ use crate::view::Time;
 /// sets a timer for the moment its argument says, whose handler may touch
 /// the keys under the prefixes it names after that, `tell` sends a message
 /// to the procedure `hear` of the app its argument names, for the keys
-/// under the prefixes it names after what `hear` is to burn, `fetch` a
+/// under the prefixes it names after what `hear` is to burn, `tire` sets a
+/// timer for the first second that has `hear` burn its argument, `fetch` a
 /// request to the web, and each has `note` take the answer, which writes
 /// its last argument. `hear` burns its first argument and replies `heard`,
 /// and `post` publishes as many messages as its argument says, each its
@@ -188,6 +189,12 @@ impl Interpret for Shop {
                 let far = Outcall::to(Recipient::Later(Deadline::ZERO), b"note");
                 session.call_out(far.with_prefixes(vec![b"said".to_vec()]));
                 return Interpreted::Replied(b"heard far".to_vec());
+            }
+            Some(b"tire") => {
+                let due = Recipient::Later(Deadline::from_millis(1000));
+                let hear = Outcall::to(due, b"hear").with_context(text.into_bytes());
+                session.call_out(hear.with_prefixes(prefixes));
+                return Interpreted::Replied(Vec::new());
             }
             Some(b"hear") => {
                 session.ran(text.parse().unwrap_or(0), Lines::NONE);
