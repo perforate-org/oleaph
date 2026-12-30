@@ -173,6 +173,7 @@ impl From<&Undeclared> for State {
             | Undeclared::Computing(_)
             | Undeclared::Numbering(_)
             | Undeclared::Typed(..)
+            | Undeclared::Confined(_)
             | Undeclared::Housing(..)
             | Undeclared::Viewed(_) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
@@ -236,7 +237,8 @@ impl From<&Fault> for State {
             Fault::Unfitting => Self::Unfitting,
             Fault::Clash => Self::DuplicateColumn,
             Fault::Twice => Self::Twice,
-            Fault::NoMatch => Self::NullValue,
+            Fault::NoMatch | Fault::Domain(_, None) => Self::NullValue,
+            Fault::Domain(_, Some(_)) => Self::Check,
             Fault::NoId | Fault::EdgeLabels | Fault::EdgeProperties => Self::Unsupported,
             Fault::Malformed(_) => Self::Internal,
             Fault::Untold(why) => Self::from(why),
@@ -302,6 +304,8 @@ impl From<ExprEvaluationError> for State {
             ExprEvaluationError::NumericOverflow
             | ExprEvaluationError::NumericPrecisionOverflow
             | ExprEvaluationError::NonFiniteNumeric => Self::OutOfRange,
+            ExprEvaluationError::OutsideDomain => Self::Check,
+            ExprEvaluationError::NullInDomain => Self::NullValue,
             ExprEvaluationError::UnknownTimeZone => Self::BadSetting,
             ExprEvaluationError::Misspelt => Self::Unreadable,
             ExprEvaluationError::MisspeltTime => Self::UnreadableTime,
@@ -541,6 +545,11 @@ mod tests {
             (Fault::Clash, State::DuplicateColumn),
             (Fault::Twice, State::Twice),
             (Fault::NoMatch, State::NullValue),
+            (Fault::Domain("d".to_owned(), None), State::NullValue),
+            (
+                Fault::Domain("d".to_owned(), Some(String::new())),
+                State::Check,
+            ),
             (Fault::NoId, State::Unsupported),
             (Fault::EdgeLabels, State::Unsupported),
             (Fault::EdgeProperties, State::Unsupported),

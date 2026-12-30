@@ -220,7 +220,8 @@ unknown one is refused with `0A000`.
 | `CREATE TYPE … AS ENUM` | yes | `CREATE TYPE mood AS ENUM ('ok', 'bad'); CREATE TABLE day (at DATE PRIMARY KEY, how mood)` `CREATE TYPE mood AS ENUM ('ok'); ALTER TYPE mood ADD VALUE 'bad'` |
 | `CREATE CAST … WITH INOUT` between a type of `CREATE TYPE` and text, which change into each other without it | yes | `CREATE TYPE mood AS ENUM ('ok'); CREATE CAST (varchar AS mood) WITH INOUT AS IMPLICIT` |
 | `CREATE CAST` by a function | no | `CREATE CAST (int AS text) WITH FUNCTION f(int)` |
-| `CREATE DOMAIN` | no | `CREATE DOMAIN age AS INT CHECK (VALUE > 0)` |
+| [`CREATE DOMAIN`](../tables.md#domains), `ALTER DOMAIN` and `DROP DOMAIN` | yes | `CREATE DOMAIN years AS INT CHECK (VALUE > 0); CREATE TABLE pet (id INT PRIMARY KEY, age years); INSERT INTO pet VALUES (1, 3)` `CREATE DOMAIN years AS INT; ALTER DOMAIN years ADD CONSTRAINT grown CHECK (VALUE > 0); ALTER DOMAIN years SET NOT NULL` `CREATE DOMAIN years AS INT; SELECT 3::years; DROP DOMAIN years` |
+| `ALTER DOMAIN … ADD CONSTRAINT … NOT VALID` and arrays of domains | no | `CREATE DOMAIN years AS INT; ALTER DOMAIN years ADD CONSTRAINT grown CHECK (VALUE > 0) NOT VALID` `CREATE DOMAIN years AS INT; CREATE TABLE pet (id INT PRIMARY KEY, ages years[])` |
 | `CREATE SCHEMA`, `ALTER SCHEMA … RENAME TO` and `DROP SCHEMA` | yes | `CREATE SCHEMA shop; CREATE TABLE shop.item (id INT PRIMARY KEY); SELECT id FROM shop.item` `CREATE SCHEMA IF NOT EXISTS shop; ALTER SCHEMA shop RENAME TO store` `CREATE SCHEMA shop; CREATE TABLE shop.item (id INT PRIMARY KEY); DROP SCHEMA shop CASCADE` |
 | `SET SCHEMA`, of a table, a sequence, a view or a type | yes | `CREATE SCHEMA hr; ALTER TABLE person SET SCHEMA hr; SELECT name FROM hr.person` |
 | `CREATE SCHEMA` with an owner or with what is to be in it | no | `CREATE SCHEMA shop AUTHORIZATION me` `CREATE SCHEMA shop CREATE TABLE item (id INT)` |

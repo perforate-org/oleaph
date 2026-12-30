@@ -132,6 +132,14 @@ impl<L: Site> Tabling<L> {
                     Box::pin(self.one(&gone, &[])).await?;
                 }
                 (
+                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Confined(name)))),
+                    Dependents::Go,
+                ) => {
+                    let (goes, holds) = (Dependents::Go, Otherwise::Holds);
+                    let gone = TableChange::Unenumerate(name, goes, holds);
+                    Box::pin(self.one(&gone, &[])).await?;
+                }
+                (
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Typed(_, of, _)))),
                     Dependents::Go,
                 ) => self.lose(of).await?,
@@ -239,6 +247,10 @@ impl<L: Site> Tabling<L> {
             }
             TableChange::Enumerate(name, labels) => {
                 let _latest = self.with(|held| held.enumerate(name, labels)).await?;
+                Ok(())
+            }
+            TableChange::Confine(name, domain) => {
+                let _latest = self.with(|held| held.confine(name, domain)).await?;
                 Ok(())
             }
             TableChange::Relabel(change) => {

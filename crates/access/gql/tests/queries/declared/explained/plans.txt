@@ -103,6 +103,34 @@ Recursive Union
   ->  WorkTable Scan on newest
         Filter: (newest.?column? < 9)
 
+WITH RECURSIVE b(id) AS (SELECT 1 UNION ALL SELECT p.city FROM person p JOIN b ON b.id = p.id) SELECT id FROM b
+Recursive Union
+  ->  Result
+  ->  Nested Loop
+        Filter: (newest.?column? = person.id)
+        ->  WorkTable Scan on newest
+        ->  Index Scan using person_pkey on person
+              Index Cond: (id = newest.?column?)
+
+WITH RECURSIVE b(id) AS (SELECT 1 UNION ALL SELECT t.up FROM (SELECT id, max(city) AS up FROM person GROUP BY id) AS t JOIN b ON b.id = t.id) SELECT id FROM b
+Recursive Union
+  ->  Result
+  ->  Hash Join
+        Hash Cond: (newest.?column? = person.id)
+        ->  WorkTable Scan on newest
+        ->  HashAggregate
+              Group Key: person.id
+              ->  Seq Scan on person
+
+WITH RECURSIVE b(id) AS (SELECT 1 UNION ALL SELECT t.up FROM (VALUES (1, 2)) AS t(id, up) JOIN b ON b.id = t.id) SELECT id FROM b
+Recursive Union
+  ->  Result
+  ->  Hash Join
+        Hash Cond: (newest.?column? = unnest.column1)
+        ->  WorkTable Scan on newest
+        ->  Function Scan on unnest
+              Function Call: unnest(ARRAY[ROW(1, 2)])
+
 WITH d AS (DELETE FROM city RETURNING id) SELECT count(*) FROM d
 Aggregate
   ->  Nested Loop

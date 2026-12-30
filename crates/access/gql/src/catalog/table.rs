@@ -10,11 +10,14 @@ pub(crate) mod alteration;
 pub(crate) mod column;
 pub(crate) mod comment;
 pub(crate) mod condition;
-pub(crate) mod key;
+pub(crate) mod domain;
+pub(crate) mod kind;
+pub(crate) mod preset;
 pub(crate) mod reference;
 pub(crate) mod rows;
 pub(crate) mod rules;
 pub(crate) mod sequence;
+pub(crate) mod undeclared;
 pub(crate) mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,18 +29,18 @@ use oleaph_data::PropertyId;
 use self::alteration::Alteration;
 pub use self::alteration::step::More;
 pub(super) use self::alteration::step::Step;
-pub use self::alteration::undeclared::Undeclared;
-use self::column::enumeration::{Enumerated, Enumerations};
-use self::column::kind::Kind;
-use self::column::preset::{Filling, Mint, Occasion};
 pub use self::column::{Column, Need, Storage};
 use self::condition::Condition;
-use self::key::{Key, Rank};
+use self::domain::{Domain, Domains};
+use self::kind::{Enumerated, Enumerations, Kind};
+use self::preset::{Filling, Mint, Occasion};
 use self::reference::Reference;
+use self::reference::key::{Key, Rank};
 use self::rows::Owner;
 pub use self::rows::Rows;
 pub use self::rules::Openness;
 use self::sequence::{Separate, Sequence, Sequences};
+pub use self::undeclared::Undeclared;
 use super::by::By;
 use super::columns::Fixed;
 use super::index::End;
@@ -214,7 +217,7 @@ impl Table {
     fn for_reading(&self) -> Self {
         let columns = self.columns.iter();
         let needed = columns.filter(|column| column.need() == Need::Required);
-        let bare = |column: &Column| column.clone().preset_to(None);
+        let bare = |column: &Column| column.clone().preset_to(None).confined(None);
         Self {
             columns: needed.map(bare).collect(),
             keys: self.primary().into_iter().cloned().collect(),
@@ -550,6 +553,16 @@ impl Table {
         self.conditions.iter().enumerate().filter(is_so)
     }
 
+    /// The rules of domains that values which were there before may not keep to.
+    pub(crate) fn unruled(&self) -> impl Iterator<Item = &Clause> {
+        let columns = self.columns.iter().filter(|column| match self.stage {
+            Stage::Declared => true,
+            Stage::Widened(property, _) | Stage::Altered(property) => property == column.property(),
+            Stage::Requiring | Stage::Settled | Stage::Leaving | Stage::Referring => false,
+        });
+        columns.filter_map(Column::rules)
+    }
+
     /// Those that rows which were there before are still to be held against, each
     /// with its place among all.
     pub(crate) fn unproven(&self) -> impl Iterator<Item = (usize, &Reference)> {
@@ -597,6 +610,7 @@ pub struct Tables {
     held: BTreeMap<Rows, Table>,
     sequences: Sequences,
     types: Enumerations,
+    domains: Domains,
 }
 
 impl Tables {
@@ -942,6 +956,10 @@ impl Tables {
             Some(held) if held.stage == Stage::Declared => Err(Undeclared::Busy(name.clone())),
             Some(_) => Err(Undeclared::Exists(name.clone())),
             None => {
+                table
+                    .columns
+                    .iter()
+                    .try_for_each(|column| self.is_confined(column))?;
                 self.has_keys(rows, table, &table.references)?;
                 self.has_sequences(&table.columns)?;
                 Ok(self.having(rows, begun(since)))
@@ -992,6 +1010,7 @@ impl Tables {
         }
         let mut wider = held.clone();
         self.has_sequences([&column])?;
+        self.is_confined(&column)?;
         wider.keys.extend_from_slice(keys);
         self.has_keys(rows, &wider, references)?;
         wider.references.extend_from_slice(references);
@@ -1070,6 +1089,7 @@ impl Tables {
             return Ok(self.clone());
         }
         self.has_sequences([after])?;
+        self.is_confined(after)?;
         if there != before || !(held.is_settled() || is_begun) {
             return Err(Undeclared::Busy(table.clone()));
         }
@@ -1087,7 +1107,9 @@ impl Tables {
         }
         let is_sure = !is_begun && there.need() == Need::Required;
         let mut altered = held.clone();
-        altered.stage = if is_retyped || (after.need() == Need::Required && !is_sure) {
+        let is_ruled = after.rules().is_some() && after.rules() != there.rules();
+        let is_needed = after.need() == Need::Required && !is_sure;
+        altered.stage = if is_retyped || is_needed || is_ruled {
             Stage::Altered(property)
         } else {
             Stage::Settled
@@ -1261,6 +1283,7 @@ impl Tables {
             held,
             sequences: self.sequences.clone(),
             types: self.types.clone(),
+            domains: self.domains.clone(),
         }
     }
 
@@ -1287,10 +1310,77 @@ impl Tables {
         labels: &[String],
         version: u64,
     ) -> Result<Self, Undeclared> {
+        if let Some((there, _)) = self.domains.get(name) {
+            return Err(Undeclared::TypeExists(there.clone()));
+        }
         Ok(Self {
             types: self.types.with(name, labels.to_vec(), version)?,
             ..self.clone()
         })
+    }
+
+    /// The domains.
+    pub(super) const fn domains(&self) -> &Domains {
+        &self.domains
+    }
+
+    /// These and `domain`, called `name`, of the catalog of `version`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::TypeExists`], and [`Undeclared::NoType`] when that is not there which
+    /// it is one of.
+    pub(super) fn confining(
+        &self,
+        name: &Name,
+        domain: &Domain,
+        version: u64,
+    ) -> Result<Self, Undeclared> {
+        if let Some((there, _)) = self.types.get(name) {
+            return Err(Undeclared::TypeExists(there.clone()));
+        }
+        if let Some(over) = domain.over() {
+            let _there = self.domains.found(over)?;
+        }
+        let domain = domain.of_kind_in(&self.types)?;
+        Ok(Self {
+            domains: self.domains.with(name, domain, version)?,
+            ..self.clone()
+        })
+    }
+
+    /// These, where the domain called `name` is `domain` from the catalog of `version` on.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoType`].
+    pub(super) fn turned(
+        &self,
+        name: &Name,
+        domain: &Domain,
+        version: u64,
+    ) -> Result<Self, Undeclared> {
+        let domain = domain.of_kind_in(&self.types)?;
+        Ok(Self {
+            domains: self.domains.turned(name, domain, version)?,
+            ..self.clone()
+        })
+    }
+
+    /// These, where each column goes by its domain as `confine` says.
+    ///
+    /// # Errors
+    ///
+    /// Those of `confine`.
+    pub(super) fn reconfined(
+        &self,
+        confine: impl Fn(&Column) -> Result<Column, Undeclared>,
+    ) -> Result<Self, Undeclared> {
+        let mut next = self.clone();
+        for column in next.held.values_mut().flat_map(|table| &mut table.columns) {
+            *column = confine(column)?;
+        }
+        Ok(next)
     }
 
     /// These, where the enumerated type called `name` has `labels`.
@@ -1303,21 +1393,34 @@ impl Tables {
         self.of_types(types, Kind::settled)
     }
 
-    /// These, where the enumerated type called `name` is called `now`.
+    /// These, where the enumerated type or the domain called just `name` is called `now`.
     ///
     /// # Errors
     ///
     /// [`Undeclared::NoType`] and [`Undeclared::TypeExists`].
     pub(super) fn retitled(&self, name: &Name, now: &Name) -> Result<Self, Undeclared> {
+        let taken = self.types.get(now).map(|(there, _)| there);
+        let taken = taken.or_else(|| Some(self.domains.get(now)?.0));
+        if let Some(there) = taken.filter(|there| *there != name) {
+            return Err(Undeclared::TypeExists(there.clone()));
+        }
+        if self.domains.get(name).is_some() {
+            let domains = self.domains.renamed(name, now)?;
+            return Ok(Self {
+                domains,
+                ..self.clone()
+            });
+        }
         let types = self.types.renamed(name, now)?;
         self.of_types(types, |kind, types| kind.renamed((name, now), types))
     }
 
-    /// These without the enumerated type called `name`.
+    /// These without the enumerated type or the domain called just `name`.
     ///
     /// # Errors
     ///
-    /// [`Undeclared::Typed`] when a column has values of it.
+    /// [`Undeclared::Typed`] when a column has values of it, and [`Undeclared::Confined`]
+    /// when a domain goes by it.
     pub(super) fn unenumerating(
         &self,
         name: &Name,
@@ -1327,18 +1430,24 @@ impl Tables {
             let columns = table.columns.iter();
             columns.map(move |column| (rows, column))
         });
-        let user = columns.find(|(_, column)| column.enumerated() == Some(name));
+        let user = columns
+            .find(|(_, column)| [column.enumerated(), column.domain()].contains(&Some(name)));
         if let Some((rows, column)) = user {
             let owner = (rows, column.property());
             return Err(Undeclared::Typed(called(rows), owner, name.clone()));
         }
+        if let Some(by) = self.domains.by(name) {
+            return Err(Undeclared::Confined(by.clone()));
+        }
         Ok(Self {
             types: self.types.without(name),
+            domains: self.domains.without(name),
             ..self.clone()
         })
     }
 
-    /// These of `types`, where each column has what `kind` makes of its type.
+    /// These of `types`, where each column and each domain has what `kind` makes of its
+    /// type.
     fn of_types(
         &self,
         types: Enumerations,
@@ -1350,6 +1459,7 @@ impl Tables {
             column.rekind(|before| kind(before, &types))?;
             Ok::<_, Undeclared>(())
         })?;
+        next.domains.rekind(|before| kind(before, &types))?;
         Ok(Self { types, ..next })
     }
 
@@ -1377,22 +1487,38 @@ impl Tables {
         Ok(typed)
     }
 
-    /// The enumerated types that values of columns are of.
-    fn used(&self) -> BTreeSet<&Name> {
-        let columns = self.held.values().flat_map(|table| &table.columns);
-        columns.filter_map(Column::enumerated).collect()
+    /// Nothing, unless `column` goes by a domain otherwise than that says now.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::Busy`].
+    fn is_confined(&self, column: &Column) -> Result<(), Undeclared> {
+        let astray = column.astray(|name| self.domains.said(name));
+        astray.map_or(Ok(()), |name| Err(Undeclared::Busy(name.clone())))
     }
 
-    /// These, with those of the enumerated types of `other` as well that are called
-    /// one of `names`.
+    /// The enumerated types and the domains that values of columns are of.
+    fn used(&self) -> BTreeSet<&Name> {
+        let columns = self.held.values().flat_map(|table| &table.columns);
+        let names = columns.flat_map(|column| [column.enumerated(), column.domain()]);
+        names.flatten().collect()
+    }
+
+    /// These, with those of the enumerated types and the domains of `other` as well that
+    /// are called one of `names`, and those that they go by.
     pub(super) fn naming<'n>(self, names: impl Iterator<Item = &'n Name>, other: &Self) -> Self {
         let mut used: BTreeSet<_> = names.collect();
         used.extend(self.used());
-        let types = other.types.only(&used);
-        Self { types, ..self }
+        let domains = other.domains.only(&used);
+        used.extend(domains.types());
+        Self {
+            types: other.types.only(&used),
+            domains,
+            ..self
+        }
     }
 
-    /// Those of `rows` alone, with the enumerated types that they have, and no
+    /// Those of `rows` alone, with the types that they have, and no
     /// sequence that is there by itself.
     pub(crate) fn only(&self, rows: impl Fn(Rows) -> bool) -> Self {
         let held = self.iter().filter(|(of, _)| rows(*of));
@@ -1456,11 +1582,12 @@ impl Tables {
                 .map(|(rows, table)| (rows, table.seen(rows, visible, writable)))
                 .collect(),
             sequences: self.sequences.seen(visible),
-            types: Enumerations::default(),
+            ..Self::default()
         };
         // What only hidden columns have is hidden with them.
         let used = self.used();
-        let free = self.types.iter().map(|(name, _)| name);
+        let domains = self.domains.iter().map(|(name, _)| name);
+        let free = self.types.iter().map(|(name, _)| name).chain(domains);
         seen.naming(free.filter(|name| !used.contains(name)), self)
     }
 
@@ -1480,13 +1607,14 @@ impl Tables {
         )
     }
 
-    /// Appends `types | count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
+    /// Appends `types | domains | count u32 | (rows u8 | label u16 | stage u8 (property u16)? |
     /// since u64 | sure u64 | openness u8 | orphan u8 | telling u8 | keys u32 (name | rank u8 | by)* |
     /// references u32 (reference)* | conditions u32 (condition)* |
     /// ends u32 (from u16 | to u16)* | columns u32 (property u16 | type | need u8 |
     /// storage u8 | has_preset u8 (preset)?)*)* | sequences`, the rows ascending.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.types.encode(out)?;
+        self.domains.encode(out)?;
         put_count(out, self.held.len())?;
         for (rows, table) in self.iter() {
             out.push(rows.tag());
@@ -1498,8 +1626,10 @@ impl Tables {
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let types = Enumerations::decode(reader)?;
         let mut tables = Self {
-            types: Enumerations::decode(reader)?,
+            domains: Domains::decode(reader, &types)?,
+            types,
             ..Self::default()
         };
         for _ in 0..reader.read::<u32>()? {
@@ -1687,6 +1817,3 @@ fn choice<const N: usize, T: Copy>(reader: &mut Reader<'_>, all: [T; N]) -> Resu
     let at = usize::from(reader.read::<u8>()?);
     all.get(at).copied().ok_or(DecodeError::Invalid)
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

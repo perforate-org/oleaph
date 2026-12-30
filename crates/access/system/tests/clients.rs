@@ -728,6 +728,146 @@ fn a_table_that_a_query_fills_is_told_of_as_a_materialized_view() {
     assert!(told.to_lowercase().contains(asked), "{told}");
 }
 
+/// `catalog` once what `text` defines is in it, which is about no rows.
+fn defined(catalog: &Catalog, text: &str) -> Catalog {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(text)) else {
+        panic!("{text} defines nothing");
+    };
+    let definition = Definition::of(&defining, catalog).unwrap();
+    let change = definition.pieces().next().unwrap().change(catalog);
+    let change = change.unwrap();
+    if let TableChange::Confine(name, domain) = &change {
+        catalog.confine(name, domain).unwrap()
+    } else if let TableChange::Enumerate(name, labels) = &change {
+        catalog.enumerate(name, labels).unwrap()
+    } else {
+        panic!("{change:?}")
+    }
+}
+
+/// What is asked of domains, and what is told.
+const DOMAINS: &[(&str, &[&str])] = &[
+    (
+        "SELECT typname, typlen, typcategory, typtype, typnotnull, format_type(typbasetype, typtypmod), \
+         typdefault, typinput::regproc, typcollation, typarray FROM pg_type WHERE typtype = 'd' ORDER BY 1",
+        &[
+            "email | -1 | S | d | true | text | 'x@y'::text | domain_in | 100 | 0",
+            "fine | 4 | E | d | false | mood | 'ok'::mood | domain_in | 0 | 0",
+            "key | 16 | U | d | false | uuid | gen_random_uuid() | domain_in | 0 | 0",
+            "money2 | -1 | N | d | false | numeric(6,2) | - | domain_in | 0 | 0",
+            "positive | 4 | N | d | false | integer | - | domain_in | 0 | 0",
+            "small | 4 | N | d | false | positive | 3 | domain_in | 0 | 0",
+        ],
+    ),
+    (
+        "SELECT attname, format_type(atttypid, atttypmod), attlen, atttypmod, attnotnull, \
+         pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute LEFT JOIN pg_attrdef d \
+         ON d.adrelid = attrelid AND d.adnum = attnum WHERE attrelid = 't'::regclass ORDER BY attnum",
+        &[
+            "id | positive | 4 | -1 | true | -",
+            "m | email | -1 | -1 | false | -",
+            "s | small | 4 | -1 | false | 4",
+            "f | fine | 4 | -1 | false | -",
+            "n | money2 | -1 | -1 | true | -",
+        ],
+    ),
+    (
+        "SELECT conname, contype, conrelid, contypid::regtype, conkey, connoinherit, \
+         pg_get_constraintdef(oid) FROM pg_constraint WHERE contypid <> 0 ORDER BY 1",
+        &[
+            "has_at | c | 0 | email | - | false | CHECK ((VALUE LIKE '%@%'))",
+            "positive_check | c | 0 | positive | - | false | CHECK ((VALUE > 0))",
+            "small_check | c | 0 | small | - | false | CHECK ((VALUE < 10))",
+        ],
+    ),
+    (
+        "SELECT domain_schema, domain_name, data_type, character_octet_length, numeric_precision, \
+         numeric_scale, domain_default, udt_schema, udt_name FROM information_schema.domains ORDER BY 2",
+        &[
+            "public | email | text | 1073741824 | - | - | 'x@y'::text | pg_catalog | text",
+            "public | fine | USER-DEFINED | - | - | - | 'ok'::mood | public | mood",
+            "public | key | uuid | - | - | - | gen_random_uuid() | pg_catalog | uuid",
+            "public | money2 | numeric | - | 6 | 2 | - | pg_catalog | numeric",
+            "public | positive | integer | - | 32 | 0 | - | pg_catalog | int4",
+            "public | small | USER-DEFINED | - | - | - | 3 | public | positive",
+        ],
+    ),
+    (
+        "SELECT column_name, data_type, udt_name, domain_name, domain_schema, column_default, \
+         is_nullable, numeric_precision FROM information_schema.columns WHERE table_name = 't' \
+         ORDER BY ordinal_position",
+        &[
+            "id | integer | int4 | positive | public | - | NO | 32",
+            "m | text | text | email | public | - | NO | -",
+            "s | USER-DEFINED | positive | small | public | 4 | YES | -",
+            "f | USER-DEFINED | mood | fine | public | - | YES | -",
+            "n | numeric | numeric | money2 | public | - | NO | 6",
+        ],
+    ),
+    (
+        "SELECT constraint_name, check_clause FROM information_schema.check_constraints \
+         WHERE constraint_name NOT LIKE '%_not_null' ORDER BY 1",
+        &[
+            "has_at | ((VALUE LIKE '%@%'))",
+            "positive_check | ((VALUE > 0))",
+            "small_check | ((VALUE < 10))",
+        ],
+    ),
+    (
+        "SELECT constraint_name FROM information_schema.table_constraints \
+         WHERE constraint_name NOT LIKE '%_not_null'",
+        &["t_pkey"],
+    ),
+    (
+        "SELECT constraint_name FROM information_schema.constraint_table_usage",
+        &["t_pkey"],
+    ),
+    (
+        "SELECT column_name FROM information_schema.constraint_column_usage",
+        &["id"],
+    ),
+    ("SELECT relchecks FROM pg_class WHERE relname = 't'", &["0"]),
+    (
+        "SELECT objid::regtype, refobjid::regtype, deptype FROM pg_depend \
+         WHERE classid = 'pg_type'::regclass ORDER BY 1",
+        &["fine | mood | n", "small | positive | n"],
+    ),
+    (
+        "SELECT 'small'::regtype, 'public.small'::regtype, to_regtype('small[]'), to_regtype('_small'), \
+         to_regtype('mood[]'), pg_type_is_visible('small'::regtype)",
+        &["small | small | - | - | mood[] | true"],
+    ),
+    (
+        "SELECT enumlabel FROM pg_enum WHERE enumtypid = 'fine'::regtype",
+        &[],
+    ),
+];
+
+#[test]
+fn a_domain_is_told_of_with_its_rules() {
+    let mut catalog = Catalog::default();
+    for text in [
+        "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+        "CREATE DOMAIN positive AS integer CHECK (VALUE > 0)",
+        "CREATE DOMAIN email AS text DEFAULT 'x@y' NOT NULL CONSTRAINT has_at CHECK (VALUE LIKE '%@%')",
+        "CREATE DOMAIN small AS positive DEFAULT 3 CHECK (VALUE < 10)",
+        "CREATE DOMAIN fine AS mood DEFAULT 'ok'",
+        "CREATE DOMAIN money2 AS numeric(6,2)",
+        "CREATE DOMAIN key AS uuid DEFAULT gen_random_uuid()",
+    ] {
+        catalog = defined(&catalog, text);
+    }
+    catalog = declared(
+        &catalog,
+        "CREATE TABLE t (id positive PRIMARY KEY, m email, s small DEFAULT 4, f fine, \
+         n money2 NOT NULL)",
+    );
+    let client = Client::of(catalog);
+    for (text, wanted) in DOMAINS {
+        assert_eq!(rows(&client, text), *wanted, "{text}");
+    }
+}
+
 #[test]
 fn only_a_table_that_refers_or_is_referred_to_has_triggers() {
     let client = Client::of(town());

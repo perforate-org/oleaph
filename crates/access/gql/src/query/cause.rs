@@ -131,6 +131,7 @@ impl<E> Broken<E> {
             Self::Graph(refusal) => refusal.into(),
             Self::Fault(Fault::Taken(_)) => Cause::Taken,
             Self::Fault(Fault::Breach(breach)) => Cause::from(&breach.why()),
+            Self::Fault(Fault::Domain(..)) => Cause::Undeclared,
             Self::Fault(_) | Self::TooMany | Self::Certain | Self::TooMuch | Self::Unheard => {
                 Cause::Failed
             }
@@ -177,6 +178,7 @@ mod tests {
             (Broken::Unread(()), Cause::Full),
             (Fault::Taken(None).into(), Cause::Taken),
             (Fault::NotAList.into(), Cause::Failed),
+            (Fault::Domain("d".into(), None).into(), Cause::Undeclared),
             (Broken::TooMany, Cause::Failed),
             (Broken::Certain, Cause::Failed),
             (Broken::Unheard, Cause::Failed),

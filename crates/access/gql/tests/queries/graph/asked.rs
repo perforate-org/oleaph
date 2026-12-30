@@ -94,6 +94,14 @@ impl Asked {
         one.rows().to_vec()
     }
 
+    /// The query `text` in SQL comes to nothing, as `why` says.
+    pub(crate) fn query_fails(&self, text: &str, why: &str) {
+        let error = self.0.sql(text, &BTreeMap::new());
+        let error = error.err().unwrap_or_else(|| panic!("{text} is answered"));
+        let told = error.to_string();
+        assert!(told.contains(why), "{text}: {told}");
+    }
+
     /// Each query in SQL of `answers` comes to the rows beside it, written as
     /// `PostgreSQL` writes them.
     pub(crate) fn agrees(&self, answers: &[(&str, &str)]) {

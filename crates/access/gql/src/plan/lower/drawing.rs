@@ -10,7 +10,7 @@ use leaph_gql_planner::plan::PlanOp;
 use super::expr::Terms;
 use super::names::Scope;
 use super::{Purpose, Refused, refused};
-use crate::catalog::table::column::preset::Uuids;
+use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::Sequence;
 use crate::plan::change::Drawing;
 use crate::plan::expr::{Expr, Function};

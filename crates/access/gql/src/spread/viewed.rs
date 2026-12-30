@@ -33,7 +33,7 @@ use crate::catalog::permit::Allowed;
 use crate::catalog::permit::rule::RuleId;
 use crate::catalog::permit::visible::{Node, Visible};
 use crate::catalog::permit::writable::{Act, Writable};
-use crate::catalog::table::column::preset::Uuids;
+use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::row::element::{Edge, Owner};
 use crate::run::Broken;

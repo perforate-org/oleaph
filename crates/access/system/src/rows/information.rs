@@ -48,9 +48,14 @@ pub(super) fn rows(
             rows.collect()
         }
         "table_constraints" => {
-            let own = constraints.map(|constraint| constraint.information(database).collect());
+            let own = constraints.filter(|one| one.is_of_table());
+            let own = own.map(|constraint| constraint.information(database).collect());
             let needs = needed(schema).map(|needed| needed.constraint(database));
             own.chain(needs).collect::<Sheet>()
+        }
+        "domains" => {
+            let domains = schema.domains().iter();
+            domains.map(|domain| domain.information(database)).collect()
         }
         "check_constraints" => {
             let needs = needed(schema).map(|needed| needed.check(database));

@@ -641,7 +641,7 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::name::Name;
     use crate::catalog::numbers::Form;
-    use crate::catalog::table::tests::done;
+    use crate::catalog::table::alteration::tests::done;
     use crate::row::element::{Edge, Owner};
     use crate::run::Broken;
     use crate::run::fault::Fault;

@@ -124,6 +124,25 @@ says. A row keeps the text of its label, which is what GQL reads.
   the labels in the order of their texts.
 - PostgreSQL's clients are told that the values are texts.
 
+## Domains
+
+```sql
+CREATE DOMAIN email AS TEXT CHECK (VALUE LIKE '%@%');
+CREATE TABLE person (id bigserial PRIMARY KEY, mail email NOT NULL);
+ALTER DOMAIN email ADD CONSTRAINT short CHECK (length(VALUE) < 255);
+DROP DOMAIN email;
+```
+
+A domain is a type with rules of its own. Every value of a column of one keeps to its rules, and so
+does what is `CAST` to it. It is kept, compared and sent to clients as the type it is made of.
+
+- `ALTER DOMAIN` adds and drops rules, and sets or drops `NOT NULL` and the default. What is there
+  already is held against it: a new rule that some row does not meet is refused.
+- A domain can be made of another, and has the rules of both.
+- A rule may not go by the time or by who asks, and neither reads a table.
+- A domain with columns of it cannot be dropped, unless the statement says `CASCADE`, which drops the
+  columns.
+
 ## Views
 
 ```sql

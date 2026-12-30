@@ -220,7 +220,9 @@ impl From<CatalogError> for Failure {
                 Undeclared::Occupied(_)
                 | Undeclared::Needed(_)
                 | Undeclared::Referred(..)
-                | Undeclared::Computing(_),
+                | Undeclared::Computing(_)
+                | Undeclared::Typed(..)
+                | Undeclared::Confined(_),
             ) => Code::ConstraintViolation,
             CatalogError::Unindexed(_) | CatalogError::Undeclared(_) => Code::InvalidArgument,
             CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Internal,

@@ -27,7 +27,7 @@ use super::told::{Call, SAID};
 use super::{Refused, Speech, each_step};
 use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
-use crate::catalog::table::column::preset::{Giving, Mint};
+use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Openness, Rows, Table};
 use crate::catalog::{Catalog, Named};

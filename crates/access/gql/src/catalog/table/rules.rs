@@ -9,7 +9,7 @@ use leaph_gql::Value;
 use leaph_gql_eval::store::NotStored;
 use oleaph_data::{PropertyId, Record};
 
-use super::column::preset::Giving;
+use super::preset::Giving;
 use super::reference::Reference;
 use super::{Column, Need, Rows, Stage, Table, Tables};
 use crate::catalog::Catalog;
@@ -423,12 +423,21 @@ pub(crate) fn check(
     Ok(())
 }
 
-/// What a condition of a table says, which is what the first are, by its place there, and
-/// what a row of it keeps.
-pub(crate) type Doubt<'s> = ((Rows, usize), &'s Clause, &'s Record);
+/// What says something of a row.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Rule {
+    /// The condition of the table of these rows that is in this place.
+    Condition(Rows, usize),
+    /// The domain of a column, which fails by itself.
+    Domain,
+}
 
-/// Each condition that `after`, which was `before`, may not meet any more as it
-/// says something of what is another now.
+/// What something says, which is what the first is, and what the row of a table keeps
+/// that it says that of.
+pub(crate) type Doubt<'s> = (Rule, &'s Clause, &'s Record);
+
+/// Each rule that `after`, which was `before`, may not meet any more as it says something
+/// of what is another now: those of the types of columns first.
 pub(crate) fn doubted<'s>(
     tables: &'s Tables,
     before: Option<Seen<'s>>,
@@ -440,7 +449,13 @@ pub(crate) fn doubted<'s>(
         let conditions = conditions.filter(move |(_, condition)| {
             was.is_none() || condition.says().properties().any(is_new)
         });
-        conditions.map(move |(place, condition)| ((rows, place), condition.says(), now))
+        let conditions = conditions
+            .map(move |(place, condition)| (Rule::Condition(rows, place), condition.says(), now));
+        let columns = table.columns().iter();
+        let changed = columns.filter(move |column| was.is_none() || is_new(column.property()));
+        let domains = changed.filter_map(Column::rules);
+        let domains = domains.map(move |rules| (Rule::Domain, rules, now));
+        domains.chain(conditions)
     })
 }
 
@@ -769,7 +784,7 @@ mod tests {
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::catalog::source::Spoken as _;
-    use crate::catalog::table::column::kind::Kind;
+    use crate::catalog::table::kind::Kind;
     use crate::catalog::table::{Column, Need, Openness, Rows, Table, Tables};
 
     const PERSON: NodeLabel = NodeLabel::new(1);

@@ -163,6 +163,14 @@ pub(super) enum Heard {
 }
 
 impl Settings {
+    /// Those by which all names are told of with their schemas, whatever a client set.
+    pub(super) fn plain() -> Self {
+        Self {
+            set: BTreeMap::from([(SEARCHED.0.to_owned(), String::new())]),
+            zone: None,
+        }
+    }
+
     /// Those that a client is told as it connects.
     pub(super) fn told(&self) -> impl Iterator<Item = (&'static str, &str)> {
         let told = TOLD.into_iter().chain([(APPLICATION, "")]);

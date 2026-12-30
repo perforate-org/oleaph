@@ -1,19 +1,14 @@
 //! What the rows of a table keep under a property.
 
-pub(crate) mod enumeration;
-pub(crate) mod kind;
-pub(crate) mod preset;
-
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql_eval::store::NotStored;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
-use self::enumeration::Enumerations;
-use self::kind::Kind;
-use self::preset::{Filling, Giving, Mint, Preset};
 use super::choice;
+use super::kind::{Enumerations, Kind};
+use super::preset::{Filling, Giving, Mint, Preset};
 use super::rows::Rows;
 use super::sequence::Sequence;
 use crate::catalog::columns::Fixed;
@@ -43,6 +38,76 @@ pub enum Storage {
     Inline,
 }
 
+/// What a column goes by that is of a domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Under {
+    name: Name,
+    /// The version of the catalog in which the domain came to say so.
+    said: u64,
+    /// What fails for a value that does not keep to the rules, if there are any.
+    rules: Option<Clause>,
+    preset: Option<Preset>,
+}
+
+impl Under {
+    /// That of the domain called `name`, whose `rules` say so of the column since the
+    /// catalog of the version `said`. A column of it that says no other has `preset`.
+    pub(crate) fn new(
+        (name, said): (Name, u64),
+        rules: Option<Clause>,
+        preset: Option<Preset>,
+    ) -> Self {
+        Self {
+            name,
+            said,
+            rules,
+            preset,
+        }
+    }
+
+    /// It, to whoever never reads the column.
+    fn unseen(self) -> Self {
+        Self {
+            preset: None,
+            ..self
+        }
+    }
+
+    /// It, of the column for `property`.
+    fn moved(&self, property: PropertyId) -> Self {
+        Self {
+            rules: self.rules.as_ref().map(|rules| rules.moved(property)),
+            ..self.clone()
+        }
+    }
+
+    /// Appends `name | said u64 | has_rules u8 clause? | has_preset u8 preset?`.
+    fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        self.name.encode(out)?;
+        out.extend_from_slice(&self.said.to_le_bytes());
+        out.push(u8::from(self.rules.is_some()));
+        self.rules.iter().try_for_each(|rules| rules.encode(out))?;
+        out.push(u8::from(self.preset.is_some()));
+        self.preset.iter().try_for_each(|preset| preset.encode(out))
+    }
+
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let name = Name::decode(reader)?;
+        let said = reader.read()?;
+        let is_ruled = choice(reader, [false, true])?;
+        let rules = is_ruled.then(|| Clause::decode(reader)).transpose()?;
+        let is_preset = choice(reader, [false, true])?;
+        let preset = is_preset.then(|| Preset::decode(reader)).transpose()?;
+        Ok(Self {
+            name,
+            said,
+            rules,
+            preset,
+        })
+    }
+}
+
 /// What each row of a table keeps under a property.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column {
@@ -51,8 +116,10 @@ pub struct Column {
     kind: Kind,
     need: Need,
     storage: Storage,
-    /// What a row has that says nothing of it.
+    /// What a row has that says nothing of it, if it says that itself.
     preset: Option<Preset>,
+    /// What it goes by as one of a domain, if it is.
+    domain: Option<Under>,
 }
 
 impl Column {
@@ -64,6 +131,7 @@ impl Column {
             need: Need::Optional,
             storage: Storage::Record,
             preset: None,
+            domain: None,
         }
     }
 
@@ -76,6 +144,31 @@ impl Column {
     #[must_use]
     pub fn required(&self) -> Self {
         self.clone().needed(Need::Required)
+    }
+
+    /// It, whose values are of a domain that it goes by as `domain` says, or of none.
+    pub(crate) fn confined(self, domain: Option<Under>) -> Self {
+        Self { domain, ..self }
+    }
+
+    /// What the domain is called that it goes by otherwise than that says now, if it does:
+    /// `said` has the version of the catalog in which one came to say what it does.
+    pub(super) fn astray(&self, said: impl Fn(&Name) -> Option<u64>) -> Option<&Name> {
+        let under = self.domain.as_ref()?;
+        (said(&under.name) != Some(under.said)).then_some(&under.name)
+    }
+
+    /// What the domain is called that it is declared of, if it is of one: [`Self::kind`]
+    /// is the type below that.
+    #[must_use]
+    pub fn domain(&self) -> Option<&Name> {
+        self.domain.as_ref().map(|under| &under.name)
+    }
+
+    /// What fails for a value that does not keep to the rules of its domain, if there
+    /// are any.
+    pub(crate) fn rules(&self) -> Option<&Clause> {
+        self.domain.as_ref()?.rules.as_ref()
     }
 
     /// It, whose values are of `kind`.
@@ -169,14 +262,27 @@ impl Column {
     pub(super) fn unseen(&self) -> Self {
         Self {
             need: Need::Optional,
+            domain: self.domain.clone().map(Under::unseen),
             ..self.clone().preset_to(None)
         }
     }
 
-    /// What a row has that says nothing of it.
+    /// What a row has that says nothing of it: its domain says so where it does not.
     #[must_use]
     pub fn filling(&self) -> Option<Filling<'_>> {
+        self.fills().map(Preset::filling)
+    }
+
+    /// The same, if it says so itself.
+    #[must_use]
+    pub fn own_filling(&self) -> Option<Filling<'_>> {
         self.preset.as_ref().map(Preset::filling)
+    }
+
+    /// What says what a row has that says nothing of it.
+    fn fills(&self) -> Option<&Preset> {
+        let own = self.preset.as_ref();
+        own.or_else(|| self.domain.as_ref()?.preset.as_ref())
     }
 
     /// How its values would lie with what they are of; `None` for those that take more
@@ -198,7 +304,7 @@ impl Column {
     /// What a row that says nothing of it computes for it, unless that is
     /// [made](Self::mint) for the row.
     pub(crate) fn preset(&self) -> Option<&Expr> {
-        if let Some(Preset::Source(preset, _)) = &self.preset {
+        if let Some(Preset::Source(preset, _)) = self.fills() {
             Some(preset)
         } else {
             None
@@ -217,9 +323,9 @@ impl Column {
 
     /// What is made for a row of the table of `rows` that says nothing of it.
     pub(crate) fn mint(&self, rows: Rows) -> Option<Mint> {
-        match self.preset {
-            Some(Preset::Uuid(uuids)) => Some(Mint::Uuid(uuids)),
-            Some(Preset::Next(sequence)) => Some(Mint::Number(sequence)),
+        match self.fills() {
+            Some(Preset::Uuid(uuids)) => Some(Mint::Uuid(*uuids)),
+            Some(Preset::Next(sequence)) => Some(Mint::Number(*sequence)),
             Some(Preset::Number { .. }) => self.sequence(rows).map(Mint::Number),
             Some(Preset::Source(..) | Preset::Computed(_)) | None => None,
         }
@@ -276,9 +382,11 @@ impl Column {
     /// goes by that as well.
     pub(super) fn moved(&self, property: PropertyId, mark: Mark) -> Self {
         let preset = self.preset.clone().map(Preset::ended);
+        let domain = self.domain.as_ref().map(|under| under.moved(property));
         let moved = Self {
             property,
             preset,
+            domain,
             ..self.clone()
         };
         moved.begun(mark)
@@ -325,7 +433,7 @@ impl Column {
     }
 
     /// Appends `property u16 | kind | is_required u8 | is_inline u8 | is_preset u8
-    /// preset?`.
+    /// preset? | is_confined u8 domain?`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         out.extend_from_slice(&self.property.get().to_le_bytes());
         self.kind.encode(out)?;
@@ -338,7 +446,11 @@ impl Column {
             Storage::Inline => 1,
         });
         out.push(u8::from(self.preset.is_some()));
-        self.preset.iter().try_for_each(|preset| preset.encode(out))
+        self.preset
+            .iter()
+            .try_for_each(|preset| preset.encode(out))?;
+        out.push(u8::from(self.domain.is_some()));
+        self.domain.iter().try_for_each(|domain| domain.encode(out))
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`, where
@@ -354,6 +466,11 @@ impl Column {
             storage: choice(reader, [Storage::Record, Storage::Inline])?,
             preset: if choice(reader, [false, true])? {
                 Some(Preset::decode(reader)?)
+            } else {
+                None
+            },
+            domain: if choice(reader, [false, true])? {
+                Some(Under::decode(reader)?)
             } else {
                 None
             },

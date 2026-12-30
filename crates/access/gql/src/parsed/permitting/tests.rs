@@ -7,7 +7,7 @@ use crate::catalog::name::Name;
 use crate::catalog::permit::condition::Comparison::{AtLeast, AtMost, Equal, Less, More, Unequal};
 use crate::catalog::permit::condition::{Proviso, Test};
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
-use crate::catalog::table::tests::done;
+use crate::catalog::table::alteration::tests::done;
 use crate::parsed::{Parsed, Unfit};
 
 fn name(text: &str) -> Name {

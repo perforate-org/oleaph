@@ -24,7 +24,7 @@ use crate::catalog::index::part::Part;
 use crate::catalog::name::Name;
 use crate::catalog::source::Clause;
 use crate::catalog::source::Source as Spelled;
-use crate::catalog::table::column::preset::{Filling, Uuids};
+use crate::catalog::table::preset::{Filling, Uuids};
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Rows, Table};
 use crate::plan::access::implied::is_implied;
@@ -384,7 +384,7 @@ mod tests {
 
     use super::{Named, PropertySchema};
     use crate::catalog::Catalog;
-    use crate::catalog::table::tests::done;
+    use crate::catalog::table::alteration::tests::done;
     use crate::parsed::Parsed;
     use crate::{Text, Verb};
 

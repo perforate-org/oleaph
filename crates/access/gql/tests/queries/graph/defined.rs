@@ -99,6 +99,10 @@ fn one(held: &mut Held, change: &TableChange, together: &[TableChange]) -> Resul
                 let gone = TableChange::Unshow(name, Dependents::Go, Otherwise::Holds);
                 one(held, &gone, &[])?;
             }
+            (Err(Failed::Undeclared(Undeclared::Confined(name))), Dependents::Go) => {
+                let gone = TableChange::Unenumerate(name, Dependents::Go, Otherwise::Holds);
+                one(held, &gone, &[])?;
+            }
             (Err(Failed::Undeclared(Undeclared::Typed(_, of, _))), Dependents::Go) => {
                 let column = held
                     .catalog
@@ -184,6 +188,10 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         }
         TableChange::Enumerate(name, labels) => {
             let next = turn(held, |catalog| catalog.enumerate(name, labels));
+            (next, Otherwise::Fails)
+        }
+        TableChange::Confine(name, domain) => {
+            let next = turn(held, |catalog| catalog.confine(name, domain));
             (next, Otherwise::Fails)
         }
         TableChange::Relabel(change) => (relabel(held, change), change.otherwise()),

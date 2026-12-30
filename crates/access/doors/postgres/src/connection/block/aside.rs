@@ -12,7 +12,7 @@ use oleaph_storage::Deadline;
 use super::{Begun, Block, Company, Open};
 use crate::cancel::Entry;
 use crate::connection::settings::Settings;
-use crate::connection::temporary::{Looked, Named, Shown, Side, Temporary};
+use crate::connection::temporary::{Domain, Looked, Named, Shown, Side, Temporary};
 use crate::refusal::{Refusal, State};
 
 /// The values of parameters, by their names.
@@ -310,6 +310,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         let tables = self.block.tables(path);
         if let Some(types) = tables.types(looked).await? {
             self.learn(&types).await?;
+            self.confine(looked).await?;
         }
         self.own(Temporary::before(text), parameters).await
     }
@@ -407,6 +408,29 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
             _ => None,
         });
         Ok(rows.collect())
+    }
+
+    /// Has the temporary tables know of the domains that a statement names, of which this
+    /// was `looked` up.
+    async fn confine(&mut self, looked: &Looked) -> Result<(), Refusal> {
+        let none = Parameters::new();
+        for named in looked.types() {
+            let text = Text::sql(Domain::found(named)).within(self.settings.path());
+            let asked = (Verb::Select, &text, Asks::Session);
+            let found = self.shared(asked, &none).await?;
+            let Some(domain) = found.rows().first().and_then(|row| Domain::of(row)) else {
+                continue;
+            };
+            let telling = domain.told();
+            let with = (self.company, self.entry);
+            let plain = Settings::plain();
+            let telling = (Verb::Select, &telling, Asks::Session);
+            let told = self.block.asked(telling, &none, with, &plain);
+            let told = Box::pin(told).await?;
+            let plain = plain.placed(Cow::Borrowed(&none));
+            self.block.temporary.confine(&told, &plain).await?;
+        }
+        Ok(())
     }
 
     /// Has the temporary tables know of the enumerated types of what is `shown`.

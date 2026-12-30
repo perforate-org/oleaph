@@ -1,8 +1,9 @@
-//! Enumerated types as statements declare them, change them and drop them.
+//! Enumerated types as statements declare them, change them and drop them, and what
+//! becomes of the columns of a type that is another.
 
 use leaph_sql::schema::{AlterType, CreateType, Dropped, LabelPlace, TypeChange};
 
-use super::conditions::again;
+use super::conditions::{again, confined};
 use super::renames::moved;
 use super::{TableChange, Unmade, beside, column, dependents, existing, missing, name, refused};
 use crate::catalog::Catalog;
@@ -10,14 +11,17 @@ use crate::catalog::name::Name;
 use crate::catalog::table::alteration::Alteration;
 use crate::catalog::table::alteration::renaming;
 use crate::catalog::table::comment::Subject;
+use crate::catalog::table::domain::{Check, Domain};
+use crate::catalog::table::preset::Filling;
 use crate::catalog::table::{Column, Rows, Undeclared};
 use crate::parsed::indexing::Otherwise;
 use crate::parsed::views::quotes;
 
-/// What an enumerated type is to become.
+/// What an enumerated type is to become, or a domain.
 ///
 /// Rows keep the text of a label. So one that is to be another is there beside
-/// that until no row has it.
+/// that until no row has it. What a domain holds back it holds back from the beginning,
+/// and then each column in turn goes by it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relabelling {
     name: Name,
@@ -36,6 +40,8 @@ enum Change {
     /// It is as it was: its labels are texts already where one is asked for, and
     /// read from them.
     Cast,
+    /// It is a domain, and is this.
+    Confine(Box<Domain>),
 }
 
 /// Where a label is among the others.
@@ -47,12 +53,20 @@ enum Place {
 }
 
 impl Relabelling {
+    /// That of the domain called `name`, which is to be `domain`.
+    pub(super) fn confine(name: Name, domain: Domain) -> Self {
+        let change = Change::Confine(Box::new(domain));
+        Self { name, change }
+    }
+
     /// What to do when it has the label that it is to have as well.
     #[must_use]
     pub const fn otherwise(&self) -> Otherwise {
         match self.change {
             Change::Add(_, _, otherwise) => otherwise,
-            Change::Reword(_) | Change::Rename(_) | Change::Cast => Otherwise::Fails,
+            Change::Reword(_) | Change::Rename(_) | Change::Cast | Change::Confine(_) => {
+                Otherwise::Fails
+            }
         }
     }
 
@@ -70,8 +84,9 @@ impl Relabelling {
                 self.is_unsaid(held, before)?;
                 self.with(held, now, &Place::After(before.clone()))
             }
-            Change::Rename(now) => renaming::retitled(held, &self.name, now),
+            Change::Rename(now) => renaming::retitled(held, &self.name, now, confined),
             Change::Cast => self.labels(held).map(|_| held.clone()),
+            Change::Confine(domain) => self.confining(held, domain),
         }
     }
 
@@ -79,8 +94,10 @@ impl Relabelling {
     /// their rows to have what they are to have, each with the rows of its table.
     #[must_use]
     pub fn columns(&self, held: &Catalog) -> Vec<(Rows, Alteration)> {
-        let Change::Reword(labels) = &self.change else {
-            return Vec::new();
+        let labels = match &self.change {
+            Change::Reword(labels) => labels,
+            Change::Confine(_) => return self.confined(held),
+            Change::Add(..) | Change::Rename(_) | Change::Cast => return Vec::new(),
         };
         let reworded = held.enumerating(&self.name).map(|(rows, column)| {
             let after = column::reworded(column, labels);
@@ -100,7 +117,41 @@ impl Relabelling {
         };
         let mut labels = self.labels(held)?;
         labels.retain(|label| label != before);
-        renaming::relabelled(held, (&self.name, labels), again)
+        renaming::relabelled(held, (&self.name, labels), again, confined)
+    }
+
+    /// The catalog after `held`, in which it is `domain`: its columns go by that at once
+    /// only where there is no value that it holds back.
+    fn confining(&self, held: &Catalog, domain: &Domain) -> Result<Catalog, Undeclared> {
+        let there = held.domains().get(&self.name);
+        let (name, before) = there.ok_or_else(|| Undeclared::NoType(self.name.clone()))?;
+        let next = renaming::turned(held, (name, domain), again)?;
+        // That it can be is known now, whenever they go by it.
+        let after = renaming::reconfined(&next, [name, name], confined)?;
+        Ok(if domain.is_as_wide_as(before) {
+            after
+        } else {
+            next
+        })
+    }
+
+    /// What is to become of the columns in `held` that do not go yet by what it is.
+    fn confined(&self, held: &Catalog) -> Vec<(Rows, Alteration)> {
+        let columns = held.each_table().flat_map(|(rows, table)| {
+            let columns = table.columns().iter();
+            columns.map(move |column| (rows, column))
+        });
+        let confined = columns.filter_map(|(rows, column)| {
+            let of = column.domain()?;
+            if !held.domains().goes_by(of, &self.name) {
+                return None;
+            }
+            let under = confined(held, of, column.property())?;
+            let after = column.clone().confined(Some(under));
+            let is_another = after != *column;
+            is_another.then(|| (rows, Alteration::new([column.clone(), after])))
+        });
+        confined.collect()
     }
 
     /// The labels that it has in `held`.
@@ -126,7 +177,7 @@ impl Relabelling {
             Place::After(other) => found(other)?.saturating_add(1),
         };
         labels.insert(place, label.to_owned());
-        renaming::relabelled(held, (&self.name, labels), again)
+        renaming::relabelled(held, (&self.name, labels), again, confined)
     }
 
     /// Nothing, unless a clause of `held` that goes by the type, or a view that
@@ -136,6 +187,21 @@ impl Relabelling {
         let says = clauses.find(|(.., one)| quotes(one.written(), label));
         if let Some((rows, name, _)) = says {
             return Err(Undeclared::Referred(rows, name));
+        }
+        let mut domains = held.confined();
+        let said = domains.find(|(domain, of)| {
+            let preset = of.filling().and_then(|own| match own {
+                Filling::Written(_, written) => Some(written),
+                Filling::Number(_) | Filling::Next(_) | Filling::Uuid(_) | Filling::Computed(_) => {
+                    None
+                }
+            });
+            let mut written = of.checks().iter().map(Check::written).chain(preset);
+            held.domains().goes_by(domain, &self.name)
+                && written.any(|written| quotes(written, label))
+        });
+        if let Some((domain, _)) = said {
+            return Err(Undeclared::Confined(domain.clone()));
         }
         let is_of = |table: &Name, column: &Name| {
             let owner = held.column_called(table, column);
