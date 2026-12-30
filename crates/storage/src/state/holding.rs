@@ -30,7 +30,9 @@ use crate::command::app::AppName;
 use crate::command::body::{Digest, Release};
 use crate::command::call::{Call, Duty};
 use crate::command::install::{Allowance, Config, Grants, Writers};
-use crate::command::install::{Curb, Destinations, Editions, Install, Revision, Searchable};
+use crate::command::install::{
+    Curb, DaemonName, Daemons, Destinations, Editions, Install, Revision, Searchable,
+};
 use crate::command::kept::area::receipts::Receipts;
 use crate::command::kept::area::timers::{Timer, Timers};
 use crate::command::kept::area::{Installed, guarded};
@@ -41,7 +43,6 @@ use crate::command::kept::running::{Kept, Ran};
 use crate::command::kept::shadow::{Shadowing, Trying};
 use crate::command::kept::usage::charge::OBJECTS;
 use crate::command::kept::usage::{Spent, Usage};
-use crate::command::outcall::caller::DaemonName;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
 use crate::command::outcall::message::Delivery;
@@ -397,6 +398,12 @@ impl<M> KvStateOn<M> {
     #[must_use]
     pub const fn destinations(&self) -> &Destinations {
         self.procedures.destinations()
+    }
+
+    /// The daemons of other spaces that may call the shard's apps.
+    #[must_use]
+    pub const fn outsiders(&self) -> &Daemons {
+        self.procedures.outsiders()
     }
 
     /// Whether a call that `cause` brought may run now: `None` when it may,

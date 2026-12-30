@@ -23,7 +23,7 @@ const EACH: i64 = 10;
 /// What they have between them, always.
 const TOTAL: i64 = 4 * EACH;
 /// The partitions that go to the other shard, one after another.
-const MOVES: [u16; 4] = [1, 9, 1, 10];
+const MOVES: [u32; 4] = [1, 9, 1, 10];
 /// How many units go from one node to another.
 const UNITS: usize = 40;
 /// Queries and what each comes to at any moment.
@@ -39,8 +39,13 @@ const ALWAYS: [(&str, [i64; 2]); 2] = [
 ];
 
 /// Hands partition `vgp` from the shard that holds it to the other.
-pub(crate) async fn hand_over(cluster: &Cluster, vgp: u16) {
-    let span = Span::new(slot(vgp), End::Before(slot(vgp + 1))).unwrap();
+pub(crate) async fn hand_over(cluster: &Cluster, vgp: u32) {
+    hand_over_span(cluster, slot(vgp)..slot(vgp + 1)).await;
+}
+
+/// Hands the keys of `span` from the shard that holds them to the other.
+pub(crate) async fn hand_over_span(cluster: &Cluster, span: std::ops::Range<Vec<u8>>) {
+    let span = Span::new(span.start, End::Before(span.end)).unwrap();
     let shards = cluster.refresh().await;
     let mut others = shards
         .iter()

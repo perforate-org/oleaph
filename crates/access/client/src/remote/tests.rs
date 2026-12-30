@@ -418,7 +418,7 @@ fn a_leader_reads_a_list_as_it_is_now() {
 }
 
 /// Vertex `node` of partition `vgp`.
-fn vertex(vgp: u16, node: u32) -> oleaph_graph::GlobalVertexId {
+fn vertex(vgp: u32, node: u32) -> oleaph_graph::GlobalVertexId {
     oleaph_graph::GlobalVertexId::new(oleaph_graph::Vgp::new(vgp), lara_graph::NodeId::new(node))
 }
 
@@ -489,7 +489,7 @@ const fn neighbors_of(
 }
 
 /// The neighbors of vertex 0 of `vgp` as of `millis`.
-fn as_of(millis: u64, vgp: u16) -> Call {
+fn as_of(millis: u64, vgp: u32) -> Call {
     let read = neighbors_of(
         vertex(vgp, 0),
         lara_graph::EdgeLabel::new(2),

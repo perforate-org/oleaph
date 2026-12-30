@@ -38,7 +38,7 @@ use crate::shards::{Ended, Error, Shards, Witnesses};
 /// One shard of the default space, whose leader answers each call
 /// with the next reply of a script, and nothing once it runs out.
 #[derive(Default)]
-struct Scripted {
+pub(in crate::direct) struct Scripted {
     assurance: Option<Assurance>,
     /// Where a second shard starts, if there is one.
     second: Option<&'static [u8]>,
@@ -103,7 +103,22 @@ impl Shards for Scripted {
     }
 
     fn located(&self, _space: SpaceId, key: &[u8]) -> Option<Shard> {
-        self.map.as_ref().map(|map| map.locate(key).clone())
+        if let Some(map) = &self.map {
+            return Some(map.locate(key).clone());
+        }
+        let second = self.second?;
+        let (id, span) = if key >= second {
+            (
+                ShardId::new(2),
+                oleaph_storage::Span::new(second, oleaph_storage::End::Unbounded),
+            )
+        } else {
+            (
+                ShardId::FIRST,
+                oleaph_storage::Span::new("", oleaph_storage::End::Before(second.into())),
+            )
+        };
+        Some(Shard::new(SpaceId::DEFAULT, id, span?, Epoch::ZERO))
     }
 
     fn assurance(&self, _space: SpaceId) -> Option<Assurance> {

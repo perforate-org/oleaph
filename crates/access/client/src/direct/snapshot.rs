@@ -27,9 +27,9 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group;
-use oleaph_storage::{Deadline, KeyValue, Span, Unsettled, Version};
+use oleaph_storage::{Deadline, End, KeyValue, Span, Unsettled, Version};
 
-use super::swept::{Entries, Sweeping};
+use super::swept::{Entries, Piece, Sweeping};
 use super::{Direct, answer_to, misrouted};
 use crate::across::partition_start;
 use crate::remote::{AsOf, Call, Look, MOST_LATEST, Reached, Reply, Sight, Walk, Wording};
@@ -68,6 +68,33 @@ struct Round<K> {
     unread: Vec<K>,
     /// Why some is unread.
     waits: Option<Error>,
+}
+
+/// The partitions beside which there is something.
+#[derive(Debug, Default)]
+pub(super) struct Peopled {
+    pub partitions: Vec<Vgp>,
+    /// Where nothing is but beside those, each on one shard.
+    pub bare: Vec<Span>,
+}
+
+impl Peopled {
+    /// Notes `pieces`, the last of which may have found something: what
+    /// partition that lies beside.
+    fn note(&mut self, pieces: Vec<Piece>) -> Option<Vgp> {
+        let mut found = None;
+        for (span, held) in pieces {
+            let first = held.first().map(|(key, _)| key.as_slice());
+            let bare = first.map_or_else(
+                || Some(span.clone()),
+                |first| Span::new(span.start(), End::Before(first.to_vec())),
+            );
+            self.bare.extend(bare);
+            found = found.or_else(|| first.and_then(group::partition));
+        }
+        self.partitions.extend(found);
+        found
+    }
 }
 
 /// The most rows of a query that one call carries: [`MOST_LATEST`].
@@ -661,6 +688,43 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     pub async fn entries(&self, span: Span, most: u32) -> Result<Vec<KeyValue>, Error> {
         let swept = self.sweep(BTreeSet::new(), Sweeping::first(span, most));
         Ok(swept.await?.into_entries())
+    }
+
+    /// The partitions of the graph beside which the space keeps something,
+    /// ascending: every one that a query changed is among them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn partitions(&self) -> Result<Vec<Vgp>, Error> {
+        Ok(self.peopled().await?.partitions)
+    }
+
+    /// As [`Snapshot::partitions`], with what tells that there are no others.
+    pub(super) async fn peopled(&self) -> Result<Peopled, Error> {
+        let area = |first: Vgp| {
+            let end = End::Before(group::beside(Vgp::PAST).to_vec());
+            Span::new(group::beside(first), end)
+        };
+        let all = area(Vgp::FIRST).into_iter();
+        let parts = all.flat_map(|all| self.direct.shards.parts(self.space, &all));
+        let mut rest: Vec<_> = parts.map(|(part, _)| part).collect();
+        if rest.is_empty() {
+            return Err(Error::Unmapped(self.space));
+        }
+        let mut peopled = Peopled::default();
+        while !rest.is_empty() {
+            let swept = self.sweep(BTreeSet::new(), Sweeping::first_of_each(&rest));
+            let swept = swept.await?.into_stretches();
+            let more = rest.iter().zip(swept).filter_map(|(span, pieces)| {
+                let after = peopled.note(pieces)?;
+                let (_, more) = span.split_at(&group::past(&group::beside(after)))?;
+                Some(more)
+            });
+            rest = more.collect();
+        }
+        peopled.partitions.sort_unstable();
+        Ok(peopled)
     }
 
     /// What `sweeping` comes to, and what each of `marks` held.

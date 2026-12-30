@@ -19,7 +19,7 @@ use oleaph_graph::{
     Removal, Vgp,
 };
 use oleaph_shard::{Applied, Reading, Shard, ShardId, ShardState, SpaceId, Split};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, AppName, Collect, Command, Deadline, Decide, Decided, Decision, Digest, Draft, Install,
     KvState, Memory, Noted, Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId, Version,
@@ -122,7 +122,7 @@ impl Two {
             };
             vertex
         });
-        let at = Slot::new(8192).unwrap().start().to_vec();
+        let at = beside(Vgp::new(8192)).to_vec();
         let split = Split::new(at, ShardId::new(2), state.shard().epoch());
         let (_halves, right) = state.split(&split, Memory::default()).sure().unwrap();
         let side = |held| Side {
@@ -249,7 +249,7 @@ impl Txn {
         let key = if self.sides()[0] == 0 {
             Vec::new()
         } else {
-            Slot::new(9000).unwrap().start().to_vec()
+            beside(Vgp::new(9000)).to_vec()
         };
         Primary::new(SPACE, key)
     }

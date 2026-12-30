@@ -78,6 +78,7 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   does. One that comes due while the space has no units left, holds as much as it may, or has not been
   paid for waits until it may run.
 - Messages to other apps, calling out over HTTP and publishing do not work yet.
+- [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet.
 - The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`
   spaces, and nobody else does but the operator of a node, at its console. A node keeps up to 64 MiB
   for all the apps of such a space together, and at most 64 KiB a second. After the space moved, the

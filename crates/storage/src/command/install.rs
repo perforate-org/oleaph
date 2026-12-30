@@ -22,7 +22,7 @@ use crate::span::Prefix;
 
 mod bucket;
 mod config;
-mod curb;
+mod daemons;
 mod editions;
 mod grants;
 mod limits;
@@ -33,10 +33,10 @@ mod steer;
 
 pub use bucket::{BadBucketName, BucketName};
 pub use config::{BadConfig, Config};
-pub use curb::{BadCurb, Curb};
+pub use daemons::{BadDaemonName, BadDaemons, DaemonName, Daemons};
 pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
-pub use limits::{BadLimits, Limits};
+pub use limits::{BadCurb, BadLimits, Curb, Limits};
 pub use lineup::{Lineup, Listed, Revision};
 pub use parts::{
     Backed, BadPart, BadSizes, Exceeds, Lacked, Manifest, Measure, Packed, Sizes, Unmade, Unpacked,
@@ -291,6 +291,8 @@ pub enum Install {
     Bodies(Bodies),
     /// Where the shard's apps may call out to from now on.
     Destinations(Destinations),
+    /// The daemons of other spaces that may call the shard's apps from now on.
+    Daemons(Daemons),
     /// Whether the shard's replicas index its values for search from now
     /// on.
     Searchable(Searchable),
@@ -530,6 +532,8 @@ const STEER: u8 = 27;
 const LEAVING: u8 = 28;
 /// The tag of [`Install::Within`].
 const WITHIN: u8 = 29;
+/// The tag of [`Install::Daemons`].
+const DAEMONS: u8 = 30;
 
 /// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
@@ -578,6 +582,12 @@ fn put_enrolment(
     let mut texts = [bucket, line.as_bytes()].into_iter();
     let put = texts.try_for_each(|text| put_bytes(out, text));
     put.map_err(Error::too_large)
+}
+
+/// Appends `tag | setting` for what holds for every app of the space.
+fn put_setting(out: &mut Vec<u8>, tag: u8, setting: impl FnOnce(&mut Vec<u8>)) {
+    out.push(tag);
+    setting(out);
 }
 
 /// Appends `tag | name | digest` for what one version is to `app`.
@@ -642,6 +652,7 @@ impl Install {
             | Self::Bodies(_)
             | Self::Destinations(_)
             | Self::Searchable(_)
+            | Self::Daemons(_)
             | Self::Grants { .. }
             | Self::Config { .. }
             | Self::Curb { .. }
@@ -686,9 +697,9 @@ impl Install {
     /// one that is none any more, `26 | name | digest | turn u64` for a
     /// version to switch to after so many changes, `27 | name | steer` for one
     /// on its way to everybody, `28 | name | body | format u32` for a version
-    /// that leaves that format for good, or `29 | prefix | change` for a change
-    /// in an area, the name, the body, the config, the line and the prefix
-    /// length prefixed.
+    /// that leaves that format for good, `29 | prefix | change` for a change in
+    /// an area, or `30 | daemons` for which daemons may call apps, the name,
+    /// the body, the config, the line and the prefix length prefixed.
     ///
     /// # Errors
     ///
@@ -698,33 +709,21 @@ impl Install {
             Self::App { app, body } => put_body(out, APP, (app, body))?,
             Self::Removal(app) => put_app(out, REMOVAL, app)?,
             Self::Erasure(app) => put_app(out, ERASURE, app)?,
-            Self::Writers(writers) => {
-                out.push(WRITERS);
-                writers.encode(out);
-            }
-            Self::Fuel(fuel) => {
-                out.push(FUEL);
-                fuel.encode(out);
-            }
-            Self::ReadFuel(fuel) => {
-                out.push(READ_FUEL);
-                fuel.encode(out);
-            }
-            Self::Heap(heap) => {
-                out.push(HEAP);
-                heap.encode(out);
-            }
-            Self::Bodies(bodies) => {
-                out.push(BODIES);
-                bodies.encode(out);
-            }
+            Self::Writers(writers) => put_setting(out, WRITERS, |out| writers.encode(out)),
+            Self::Fuel(fuel) => put_setting(out, FUEL, |out| fuel.encode(out)),
+            Self::ReadFuel(fuel) => put_setting(out, READ_FUEL, |out| fuel.encode(out)),
+            Self::Heap(heap) => put_setting(out, HEAP, |out| heap.encode(out)),
+            Self::Bodies(bodies) => put_setting(out, BODIES, |out| bodies.encode(out)),
             Self::Destinations(destinations) => {
                 out.push(DESTINATIONS);
                 destinations.encode(out)?;
             }
+            Self::Daemons(daemons) => {
+                out.push(DAEMONS);
+                daemons.encode(out)?;
+            }
             Self::Searchable(searchable) => {
-                out.push(SEARCHABLE);
-                searchable.encode(out);
+                put_setting(out, SEARCHABLE, |out| searchable.encode(out));
             }
             Self::Grants { app, grants } => {
                 put_app(out, GRANTS, app)?;
@@ -742,10 +741,7 @@ impl Install {
                 put_app(out, LIMITS, app)?;
                 limits.encode(out);
             }
-            Self::Sizes(sizes) => {
-                out.push(SIZES);
-                sizes.encode(out);
-            }
+            Self::Sizes(sizes) => put_setting(out, SIZES, |out| sizes.encode(out)),
             Self::Part(part) => {
                 out.push(PART);
                 put_bytes(out, part.bytes()).map_err(Error::too_large)?;
@@ -822,6 +818,7 @@ impl Install {
             HEAP => Ok(Self::Heap(Heap::decode(reader)?)),
             BODIES => Ok(Self::Bodies(Bodies::decode(reader)?)),
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
+            DAEMONS => Ok(Self::Daemons(Daemons::decode(reader)?)),
             SEARCHABLE => Ok(Self::Searchable(Searchable::decode(reader)?)),
             GRANTS => Ok(Self::Grants {
                 app: AppName::decode(reader)?,
