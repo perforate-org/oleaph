@@ -21,7 +21,7 @@ impl Revealed {
         let lasting = lasting.min(Self::MOST);
         let mut spaces = self.0.write();
         spaces.retain(|other, until| *other != space && *until > now);
-        if let Some(until) = now.checked_add(lasting).filter(|until| *until > now) {
+        if let Some(until) = now.checked_add(lasting) {
             let _none = spaces.insert(space, until);
         }
         lasting
