@@ -7,7 +7,7 @@ use oleaph_pages::{PageId, Pages, PagesError};
 
 use crate::node::{
     Added, Branch, Child, DEPTH, Entry, Fit, Keep, Kept, Node, Step, find, leads, leaf_tally,
-    load_branch, lookup, lookup_at, reaching, split_entries,
+    load_branch, lookup, lookup_at, reaching, split_entries, tally_between,
 };
 use crate::nodes::Nodes;
 use crate::payload::{Chain, Cut, Payload};
@@ -223,6 +223,20 @@ impl Tree {
         target: u64,
     ) -> Result<Option<Vec<u8>>, TreeError> {
         reaching(&self.space, weight, target)
+    }
+
+    /// The tally of the entries from `from` up to `to`: nothing's when
+    /// there is none between them. It reads two ways down at most.
+    ///
+    /// # Errors
+    ///
+    /// When a page cannot be read or does not decode.
+    pub fn tally_between(
+        &self,
+        from: Bound<&[u8]>,
+        to: Bound<&[u8]>,
+    ) -> Result<Tally, TreeError> {
+        tally_between(&self.space, self.tally(), (from, to))
     }
 
     /// The value of `key`.

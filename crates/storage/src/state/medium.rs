@@ -22,10 +22,10 @@ pub use self::fielded::{
 };
 pub use self::history::History;
 pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
-pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
+use self::strata::Measure;
 pub use self::strata::{
-    AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
+    AnyMedium, AnyRange, Budget, Layering, Restrata, Room, Strata, StrataRange, Stratified,
 };
 pub use self::versions::{Footprint, Versions};
 use super::Version;
@@ -565,6 +565,17 @@ pub trait Medium: Keys {
         Ok(())
     }
 
+    /// Has the store it keeps its keys in, if it keeps them in one, hold
+    /// at most `most` more of those that changed as they are now: what
+    /// [`Medium::checkpoints`] does with all that are left at once.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot keep a key in the store.
+    fn settle(&mut self, _most: Budget) -> Result<Settled, Self::Error> {
+        Ok(Settled::All)
+    }
+
     /// The checkpoints of the store it keeps its keys in, if it keeps them
     /// in one: what a checkpoint holds survives a restart. In memory,
     /// `None`. The store holds every key as it is now first, so that a
@@ -637,6 +648,16 @@ pub enum Laid {
     /// It put the version over the others. The key has versions to forget
     /// at another horizon than before, if this is one.
     Over(Option<Version>),
+}
+
+/// How far [`Medium::settle`] came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Settled {
+    /// The store holds every key as it is.
+    All,
+    /// About so many keys changed that it does not hold as they are.
+    Left(usize),
 }
 
 /// What sweeping did to a key.
@@ -732,14 +753,12 @@ impl Keys for Memory {
     /// The tally of its tree: what it holds of a key is no newer than
     /// `newest`.
     fn footprint(&self, _: Version) -> Result<Footprint, Infallible> {
-        Ok(Footprint::new(self.0.bytes()))
+        Ok(Footprint::new(self.bytes()))
     }
 
     /// Found down one path of its tree.
     fn reaching(&self, bytes: u64, _: Version) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
-        // The tree finds the key that takes the keys up to it past a count.
-        let reached = self.0.reaching(bytes.saturating_sub(1));
-        Ok(reached.map(Cow::Borrowed))
+        Ok(self.reaching_by(Measure::Bytes, bytes).map(Cow::Borrowed))
     }
 }
 
@@ -747,6 +766,43 @@ impl Memory {
     /// Takes `key` and its versions out, if it keeps them.
     pub(super) fn take(&mut self, key: &[u8]) -> Option<Versions> {
         self.0.remove(key)
+    }
+
+    /// The bytes its keys take.
+    pub(super) fn bytes(&self) -> u64 {
+        self.0.bytes()
+    }
+
+    /// How many keys it keeps.
+    pub(super) const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// What its keys between two bounds weigh.
+    fn weigh(&self, (start, end): (Bound<&[u8]>, Bound<&[u8]>)) -> Weight {
+        self.0.weigh(start, end)
+    }
+
+    /// Its first `most` keys between two bounds.
+    fn first(&self, (start, end): (Bound<&[u8]>, Bound<&[u8]>), most: usize) -> Vec<Vec<u8>> {
+        let keys = self.0.range(start, end).take(most);
+        keys.map(|(key, _)| key.to_vec()).collect()
+    }
+
+    /// The first key with which its keys up to it measure `target`, one at
+    /// least.
+    fn reaching_by(&self, measure: Measure, target: u64) -> Option<&[u8]> {
+        // The tree finds the key that takes the keys up to it past a count.
+        let past = target.saturating_sub(1);
+        match measure {
+            Measure::Bytes => self.0.reaching(past),
+            Measure::Values => self.0.nth(Bound::Unbounded, past),
+        }
+    }
+
+    /// Its keys at or after `at`, taken out.
+    fn part_off(&mut self, at: &[u8]) -> Self {
+        Self(self.0.split_off(at))
     }
 
     /// Keeps `versions` as the versions of `key`.
@@ -798,7 +854,7 @@ impl Medium for Memory {
     }
 
     fn split_off(&mut self, at: &[u8], _: Self, _: Version) -> Result<Self, Infallible> {
-        Ok(Self(self.0.split_off(at)))
+        Ok(self.part_off(at))
     }
 
     fn refill(&mut self, keys: Self, _: Version) -> Result<(), Infallible> {
