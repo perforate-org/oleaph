@@ -39,10 +39,6 @@ quote = "Once there is such a line, only the principals these lines name may wri
 
 [[spec]]
 target = "docs/bft.md#memory"
-quote = "Past the limit, the shard that takes the most writes keys into files under `<dir>`"
-
-[[spec]]
-target = "docs/bft.md#memory"
 quote = "where a node keeps its keys changes no hash and no proof."
 
 [[spec]]

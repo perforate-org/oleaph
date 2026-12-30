@@ -13,8 +13,9 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 
+use oleaph_allowance::Allowance;
 use oleaph_bft::dag::{Cadence, Config, Member, Voter};
-use oleaph_bft::{Allowance, Epoch, KeysIn, Ledger, Pace, Parted, Vouchers, Writers};
+use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Parted, Vouchers, Writers};
 use oleaph_charter::{Charter, CharterError, Keeps, Problem};
 use oleaph_crypto::{Signature, Trust};
 use oleaph_meta::SpaceName;

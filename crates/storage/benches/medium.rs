@@ -58,7 +58,7 @@ fn checkpoint(state: &mut KvStateOn<Paged>) -> Duration {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
     let start = Instant::now();
-    let mut checkpoints = state.checkpoints().unwrap().unwrap();
+    let mut checkpoints = state.checkpoints().unwrap();
     let written = checkpoints
         .freeze(head, &oleaph_graph::Partitions::default())
         .unwrap()

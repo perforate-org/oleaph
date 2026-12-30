@@ -16,10 +16,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use oleaph_allowance::Allowance;
 use oleaph_bft::dag::{Applying, Config, Host, Keyring, Member, Message, Parting, Round, Voter};
 use oleaph_bft::{
-    Allowance, Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn,
-    LIFETIME, Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
+    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn, LIFETIME,
+    Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
 };
 use oleaph_client::{
     Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft,
