@@ -22,7 +22,7 @@ use oleaph_storage::{AppName, Config, Digest, Editions, Start};
 
 use crate::apps::beginning;
 
-use super::{self as data, Unreadable};
+use super::{self as data, Misfit};
 use crate::Result;
 use crate::apps::{editions, keep, named_key, spelled};
 
@@ -167,7 +167,7 @@ pub(in crate::apps) fn begin(
     txn: &mut impl Transaction,
     (space, app): (SpaceId, &AppName),
     (kept, live): (Option<&Editions>, Digest),
-) -> Result<std::result::Result<Editions, Unreadable>> {
+) -> Result<std::result::Result<Editions, Misfit>> {
     let key = [STARTS, &space.get().to_be_bytes()].concat();
     let count = match txn.get(&key)? {
         None => 0,

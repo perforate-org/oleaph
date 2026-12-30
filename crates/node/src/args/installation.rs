@@ -4,6 +4,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use oleaph_data::Format;
 use oleaph_jobs::PublisherId;
 use oleaph_meta::{Enrolling, Enrolment};
 use oleaph_rollout::{Pace, Plan};
@@ -60,6 +61,9 @@ pub enum Untold {
 pub enum Installation {
     /// The app of this name, as the Wasm component this file holds.
     App(AppName, PathBuf),
+    /// The same, also when that cannot write this format, which the app wrote
+    /// until now: none of before could run again.
+    Leaving(AppName, PathBuf, Format),
     /// The Wasm component this file holds, kept beside the version the app
     /// of this name runs, to be tried.
     Trial(AppName, PathBuf),
@@ -105,6 +109,10 @@ impl Installation {
     pub fn parse(verb: &str, words: &[&str]) -> Option<Self> {
         Some(match (verb, words) {
             ("install", [app, file]) => Self::App(app.parse().ok()?, PathBuf::from(file)),
+            ("install", [app, file, "leaving", format]) => {
+                let format = format.parse().ok()?;
+                Self::Leaving(app.parse().ok()?, PathBuf::from(file), format)
+            }
             ("try", [app, file]) => Self::Trial(app.parse().ok()?, PathBuf::from(file)),
             ("config", [app, "none"]) => Self::Config(app.parse().ok()?, None),
             ("config", [app, file]) => Self::Config(app.parse().ok()?, Some(PathBuf::from(file))),
@@ -150,6 +158,11 @@ impl Installation {
             Self::App(app, file) => Install::App {
                 app,
                 body: body_in(file)?,
+            },
+            Self::Leaving(app, file, format) => Install::Leaving {
+                app,
+                body: body_in(file)?,
+                format,
             },
             Self::Trial(app, file) => Install::Trial {
                 app,
@@ -345,6 +358,7 @@ impl Publishing {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_data::Format;
     use oleaph_meta::Enrolling;
     use oleaph_storage::{Config, Debut, Digest, Edition, Editions, Install};
 
@@ -428,6 +442,10 @@ mod tests {
         );
         let tries = Inquiry::Change(Installation::Trial(shop(), "a.wasm".into()));
         assert_eq!(asked("try shop a.wasm"), Some(tries));
+        let leaving = Installation::Leaving(shop(), "a.wasm".into(), Format::new(2));
+        let leaving = Some(Inquiry::Change(leaving));
+        assert_eq!(asked("install shop a.wasm leaving 2"), leaving);
+        assert_eq!(asked("install shop a.wasm leaving 0"), None);
         assert_eq!(asked("switch shop abc"), None, "no version");
         let line = format!("switch shop {}", edition(b"c"));
         assert_eq!(turning(&line).read(Some(&kept())).unwrap(), switch(b"c"));

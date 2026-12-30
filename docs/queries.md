@@ -40,6 +40,124 @@ A [signed](apps.md) request may also [change what its signer was granted](#chang
 a `cft` space. Such a request takes effect once, however often it arrives. What nobody granted
 answers `403`.
 
+## Shortest paths
+
+`ANY SHORTEST` finds one shortest path between two nodes, and `ALL SHORTEST` every path of that
+length. How are Alice and Bob connected, and through whom?
+
+```text
+MATCH p = ANY SHORTEST (a:Person {name: 'Alice'})-[:KNOWS]-*(b:Person {name: 'Bob'})
+RETURN p, path_length(p)
+```
+
+- `-*` takes any number of edges, `-+` at least one, and `-{1,6}` one to six. With an arrow, as in
+  `->*`, a path follows the direction of the edges.
+- No path is no row. A node is zero edges away from itself with `*`.
+- `SHORTEST 3` finds the three shortest paths to each node, and `SHORTEST 2 GROUP` all paths of
+  the two shortest lengths. They try every path up to the length you allow, so they need an upper
+  bound such as `{1,6}`, and a small one: people who know 100 others each have a million paths of
+  three edges.
+- Edges count alike. There are no weights yet, and a condition on the edges of the path, as
+  `[e:KNOWS WHERE e.since > 2020]`, is not supported.
+- Name both ends where you can. Oleaph then searches from both, and reads far fewer nodes.
+
+## Making two nodes one
+
+`merge_nodes(keep, other)` makes one node of two. Say Alice signed up twice, and the second time
+as Al:
+
+```text
+MATCH (a:Person {name: 'Alice'}), (b:Person {name: 'Al'})
+CALL merge_nodes(a, b)
+```
+
+- Everyone who knew Al knows Alice now. She has the labels of both nodes, and the properties of Al
+  that she lacked: where both have one, hers stays. Al is deleted.
+- An edge between the two is deleted too, since it would lead from Alice to herself. Two edges to
+  the same friend both stay.
+- Several rows may name the same node. If Alice has three accounts, match her with each of the other
+  two. If those two differ in a property that she lacks, she gets one of the two values: to choose,
+  set it in the same statement. A group in which no node, or more than one, is to be kept is an
+  error, and nothing changes.
+- A [computed column](tables.md#computed-columns) follows the values that Alice has in the end.
+- A statement moves up to 16,384 edges. `mergeNodes` of the clients (`merge_nodes` in Python and
+  Rust) moves those of a larger node too, some at a time.
+- Someone with [permissions](#permissions) moves what they can see. As with `DETACH DELETE`, the
+  edges and properties hidden from them are deleted with the other node.
+
+## Edges that close no cycle
+
+A folder lies in no folder of its own, and no task waits for itself. `addEdge` of the clients and
+apps can see to that: it fails, and adds nothing, when the edge would close a cycle of edges of its
+label.
+
+```js
+await graph.addEdge(folder, inner, "CONTAINS", {}, { acyclic: true });
+```
+
+- In Python it is `add_edge(folder, inner, "CONTAINS", acyclic=True)`, and in an app in Rust
+  `add_edge_acyclic`.
+- It holds when two people add edges at once: if both together would close a cycle, one of them
+  fails.
+- It says something of the edge that you add. Cycles that were there stay, and an edge that you add
+  without `acyclic` may close one.
+- It searches for a way back, from both ends. A new node has no edges yet, so to add an edge to
+  one costs next to nothing.
+
+In GQL you look for the way back yourself, before the change. This adds nothing where there is one:
+
+```text
+MATCH (f:Folder {name: 'Photos'}), (g:Folder {name: 'Trips'})
+OPTIONAL MATCH back = ANY SHORTEST (g)-[:CONTAINS]->*(f)
+FILTER back IS NULL
+INSERT (f)-[:CONTAINS]->(g)
+```
+
+With `CALL refuse_cycle(back)` in the place of `FILTER`, the query fails instead.
+
+## Part of a graph
+
+A site shows only what is public, and a team works only on its own tasks. `subGraph` gives a part of
+the graph, chosen by label and by properties. It has every method that a graph has.
+
+```js
+const open = graph.subGraph({
+  nodes: { Person: { public: true }, Post: { score: { gte: 10 } } },
+  edges: ["FOLLOWS", "WROTE"],
+});
+
+await open.neighbors(alice, { label: "FOLLOWS" }); // those who are public
+await open.shortestPath(alice, bob); // through those who are public
+await open.gql("MATCH (p:Person) RETURN count(*) AS people"); // how many are public
+```
+
+- `nodes` and `edges` each name labels, or labels with conditions. All conditions of a label must
+  hold: a property equals a value, or compares with one by `eq`, `ne`, `lt`, `lte`, `gt` or `gte`.
+  What you leave out is not limited.
+- An edge is in the part only if both of its nodes are. Counts, paths and queries see nothing else.
+- It copies nothing. A person who becomes public is in it from then on.
+- `subGraph` of a part gives what both of them choose.
+- In Python it is `graph.sub_graph(nodes=…, edges=…)`, with `le` and `ge` for `lte` and `gte`.
+- In an app in Rust it is `graph.sub_graph(SubGraph::default().nodes(PERSON).edges(FOLLOWS))`. A part
+  is itself a `Graph`, so a function that takes a graph takes a part too.
+
+You can change it like the whole graph:
+
+- A node outside of the part is not found, as if it did not exist.
+- A change fails if it would leave what it writes outside of the part: a new person who is not
+  public, or `public` set to false.
+- To remove a node, or to make it one with another, also removes or moves the edges it has outside
+  of the part.
+- `acyclic` looks for cycles within the part only.
+
+A part of a graph is for your own code. It does not stop a client from asking for the whole graph:
+use [permissions](#permissions) for that. Someone with permissions finds in a part only what they
+may see.
+
+Conditions are checked on each node that a query comes to. Within a part that has conditions on
+nodes, a search for one value is fast with a uniqueness constraint, but goes through the whole label
+with a plain index.
+
 ## Tables and labels
 
 In SQL the columns of a node label are its properties. An edge label also has `id`, `src` and

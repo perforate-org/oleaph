@@ -53,16 +53,17 @@ mod version;
 
 pub use across::{Deadline, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
+pub use command::app::{AppName, BadAppName, is_label};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};
 pub use command::call::{Call, Callee, Duty, Language, Target};
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    Allowance, AppName, Backed, BadAppName, BadBodies, BadBucketName, BadConfig, BadCurb,
-    BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadReads,
-    BadSearchable, BadShown, BadSizes, BadWriters, Bodies, BucketName, Candidate, Config, Curb,
-    Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant, Grants, Heap,
-    Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed, ReadFuel, Reads, Revision,
-    Role, Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers, is_label,
+    Allowance, Backed, BadBodies, BadBucketName, BadConfig, BadCurb, BadDestination, BadEdition,
+    BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadReads, BadSearchable, BadShown, BadSizes,
+    BadWriters, Bodies, BucketName, Candidate, Config, Curb, Debut, Destination, Destinations,
+    Edition, Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed,
+    Manifest, Measure, Packed, ReadFuel, Reads, Revision, Role, Searchable, Shown, Sizes, Start,
+    Steer, Unmade, Unpacked, Writers,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::modules::{

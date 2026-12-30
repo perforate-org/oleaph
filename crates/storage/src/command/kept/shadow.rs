@@ -7,8 +7,9 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::command::call::Call;
-use crate::command::install::{AppName, Candidate};
+use crate::command::install::Candidate;
 
 /// One in how many requests is taken, where they come often.
 const ONE_IN: u64 = 20;

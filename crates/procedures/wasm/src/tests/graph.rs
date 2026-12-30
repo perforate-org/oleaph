@@ -183,6 +183,57 @@ fn many_nodes_are_read_at_once() {
     assert_eq!(each(12, &[]), "[]");
 }
 
+#[test]
+fn a_procedure_makes_one_node_of_two() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    let mut merge = |version| text(&apply(&mut state, version, call("merge", &[], &[&a, &b])));
+    // The edge of one with itself is there still, and none that was between
+    // the two is.
+    assert_eq!(merge(2), "(true, true, Some(1), true)");
+    assert_eq!(merge(3), "refused: missing", "it is gone");
+}
+
+#[test]
+fn a_procedure_finds_and_changes_a_part_of_the_graph_alone() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    assert_eq!(
+        text(&apply(&mut state, 2, call("grown", &[], &[&a, &b]))),
+        "(true, true, 1, false, 0, Some(Refused(Missing)), Some(2), true, \
+         Some(Refused(Missing)))\n\
+         [Some(Outside), Some(Outside), Some(Outside), Some(Outside), Some(Outside), \
+         Some(Refused(Missing)), Some(Refused(Missing)), Some(Refused(Missing))]\n\
+         Some(Refused(Missing)) (false, false, Some(Outside), false, 0, 2, Some(6))"
+    );
+}
+
+#[test]
+fn a_procedure_closes_no_cycle() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    let (c, ..) = befriend(&mut state, 6);
+    let mut lead = |version, [from, to]: [&str; 2]| {
+        text(&apply(&mut state, version, call("lead", &[], &[from, to])))
+    };
+    assert_eq!(lead(7, [&b, &c]), "led");
+    assert_eq!(lead(8, [&c, &a]), "refused: a cycle", "a, b, c and a");
+    assert_eq!(lead(9, [&c, &c]), "refused: a cycle", "by itself");
+    assert_eq!(lead(10, [&a, &c]), "led", "two ways there are no cycle");
+}
+
+/// The shortest path is found along the edges only.
+#[test]
+fn a_procedure_finds_how_far_nodes_are_apart() {
+    let mut state = ShardState::default();
+    let (a, b, _) = befriend(&mut state, 1);
+    let mut apart =
+        |version, players: &[&str]| text(&apply(&mut state, version, call("apart", &[], players)));
+    assert_eq!(apart(2, &[&a, &b]), "Some(2)");
+    assert_eq!(apart(3, &[&b, &a]), "None");
+    assert_eq!(apart(4, &[&a, &a]), "Some(1)");
+}
+
 /// A call that reaches for a node another shard holds comes to nothing.
 #[test]
 fn a_procedure_that_reaches_past_its_shard_stops() {

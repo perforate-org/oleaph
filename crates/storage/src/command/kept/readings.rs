@@ -5,7 +5,8 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::command::install::{AppName, Install, Reads};
+use crate::command::app::AppName;
+use crate::command::install::{Install, Reads};
 
 /// How many nodes answer the calls of each app that only read, for the apps
 /// that chose another than [`Reads::Agreed`].
@@ -69,7 +70,8 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
     use super::Readings;
-    use crate::command::install::{AppName, Install, Reads};
+    use crate::command::app::AppName;
+    use crate::command::install::{Install, Reads};
 
     fn named(name: &str) -> AppName {
         name.parse().unwrap()
