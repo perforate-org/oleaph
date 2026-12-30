@@ -13,7 +13,7 @@ use lenticel_runner::{
 use oleaph_client::Shards as _;
 use oleaph_join::resolve;
 use oleaph_lenticel::{Fetcher, OleaphBoard, OleaphLease, OleaphMailbox, OleaphPlot, Secret};
-use oleaph_meta::Assurance;
+use oleaph_meta::{Assurance, SpaceName};
 use tokio::runtime::Handle;
 use tokio::signal::ctrl_c;
 use tokio::signal::unix::{SignalKind, signal};
@@ -86,17 +86,19 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     // post a message twice, which is better than a program that no longer
     // answers.
     .on_ambiguity(AmbiguousPolicy::RetrySend);
-    let worker = resident.apps().fold(worker, |worker, callee| {
+    let reached = |other: &SpaceName| {
+        let missing = || oleaph_join::Error::NoSpace(other.clone());
+        elsewhere.as_ref().ok_or_else(missing)
+    };
+    let worker = resident.apps().try_fold(worker, |worker, callee| {
         let app = callee.app().clone();
-        let called = match callee
-            .space()
-            .and_then(|other| elsewhere.as_ref()?.called(other))
-        {
-            Some(other) => plot.app_abroad(&other, app),
+        let called = match callee.space() {
+            Some(other) => plot.app_abroad(&reached(other)?.called(other)?, app),
             None => plot.app(app),
         };
-        worker.with_service(&callee.host(), Destination::here(Arc::new(called)))
-    });
+        let called = Destination::here(Arc::new(called));
+        Ok::<_, NodeError>(worker.with_service(&callee.host(), called))
+    })?;
     // They end with this.
     let mut fetching = JoinSet::new();
     for other in resident
@@ -105,9 +107,7 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
         .into_iter()
         .flat_map(Askers::others)
     {
-        let Some(asking) = elsewhere.as_ref().and_then(|all| all.asking(other, name)) else {
-            continue;
-        };
+        let asking = reached(other)?.asking(other, name)?;
         let mailbox = OleaphMailbox::new(Arc::clone(&shards), space, name);
         let fetcher = Fetcher::new(mailbox, other.as_str(), asking);
         let _task = fetching.spawn(fetcher.run(plot.running()));

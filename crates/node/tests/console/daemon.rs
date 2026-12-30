@@ -140,6 +140,10 @@ fn a_daemon_answers_apps_with_what_one_of_a_bft_space_says() {
     let installing = format!("install default shop {GUEST}");
     drop(ask_for(&mut console, &installing, 1, "ok"));
 
+    // The app of the same name in its own space counts otherwise.
+    let own = (&*addr, "POST", "/default/shop/add?key=n&arg=100");
+    let _counted = http_until(&mut console, own, "HTTP/1.1 200 ");
+
     let joining = ["--peer", &peer, "--charter", &charter];
     let (_clerk, principal) = Clerk::start(ours, &joining, &["--serve-space", "ledger"]);
     assert!(ledger(&["daemons", &format!("clerk={principal}")]), "in");

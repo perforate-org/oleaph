@@ -28,15 +28,15 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
     Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Reads, Script, Shown, Span,
-    Stamp, Version, Window, WriteBatch,
+    Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::{Finishing, Sent};
 pub use self::held::{Audited, Seats, Stake};
-pub use self::moment::Moment;
+use self::outcome::{called, committed, graphed, ran};
 use self::removing::{Heard, Removing};
-pub use self::snapshot::Snapshot;
+pub use self::snapshot::{Moment, Snapshot};
 pub use self::watched::Watched;
 use crate::across::glance::glance;
 use crate::across::resolve::clear;
@@ -1851,41 +1851,6 @@ async fn stage<S: Shards>(
     Ok(())
 }
 
-/// The version a write batch or transaction applied at.
-fn committed(outcome: Outcome) -> Result<Version, Outcome> {
-    match outcome {
-        Outcome::Committed(version) => Ok(version),
-        other @ (Outcome::Prepared(_) | Outcome::Aborted(_) | Outcome::Ran { .. } | _) => {
-            Err(other)
-        }
-    }
-}
-
-/// What a call came to, and when.
-fn called(outcome: Outcome) -> Result<(Metered, Stamp), Outcome> {
-    match outcome {
-        Outcome::Called { at, reply, burned } => Ok((Metered::new(reply, burned), at)),
-        other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
-    }
-}
-
-/// What the graph answered a change.
-fn graphed(outcome: Outcome) -> Result<GraphAnswer, Outcome> {
-    match outcome {
-        Outcome::Graphed { answer, .. } => Ok(answer),
-        other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
-    }
-}
-
-fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
-    match outcome {
-        Outcome::Ran { answers, .. } => Ok(answers),
-        other @ (Outcome::Committed(_) | Outcome::Prepared(_) | Outcome::Aborted(_) | _) => {
-            Err(other)
-        }
-    }
-}
-
 /// Where a key was read, at which version, and the value it held.
 type Read = ((ShardId, Version), Option<Vec<u8>>);
 
@@ -1995,10 +1960,9 @@ mod basis;
 mod fast;
 mod held;
 pub(crate) mod installs;
-mod moment;
+mod outcome;
 mod removing;
 mod snapshot;
-mod swept;
 #[cfg(test)]
 mod tests;
 mod watched;

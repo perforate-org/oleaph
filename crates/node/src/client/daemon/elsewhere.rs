@@ -71,19 +71,36 @@ impl Elsewhere {
     }
 
     /// The space `name`, whose apps the daemon calls.
-    pub(super) fn called(&self, name: &SpaceName) -> Option<Abroad<Joined>> {
-        let space = (*self.spaces.get(name)?, name.as_str());
+    ///
+    /// # Errors
+    ///
+    /// When it is none of those.
+    pub(super) fn called(&self, name: &SpaceName) -> Result<Abroad<Joined>, NodeError> {
+        let space = (self.space(name)?, name.as_str());
         let (client, key) = (Arc::clone(&self.client), self.key.clone());
-        Some(Abroad::new(client, space, key, Handle::current()))
+        Ok(Abroad::new(client, space, key, Handle::current()))
     }
 
     /// The space `name`, whose apps ask something of `daemon`.
-    pub(super) fn asking(&self, name: &SpaceName, daemon: &DaemonName) -> Option<Asking> {
-        Some(Asking {
+    ///
+    /// # Errors
+    ///
+    /// When it is none of those.
+    pub(super) fn asking(
+        &self,
+        name: &SpaceName,
+        daemon: &DaemonName,
+    ) -> Result<Asking, NodeError> {
+        Ok(Asking {
             client: Arc::clone(&self.client),
-            space: *self.spaces.get(name)?,
+            space: self.space(name)?,
             daemon: daemon.clone(),
         })
+    }
+
+    fn space(&self, name: &SpaceName) -> Result<SpaceId, NodeError> {
+        let space = self.spaces.get(name).copied();
+        space.ok_or_else(|| oleaph_join::Error::NoSpace(name.clone()).into())
     }
 
     /// The client that reaches them.

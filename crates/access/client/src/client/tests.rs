@@ -32,6 +32,8 @@ use crate::shards::{Ended, Shards as _, Witnesses};
 /// Of the writes a client signs and hands to a committee.
 mod kept;
 #[cfg(feature = "bft")]
+mod mails;
+#[cfg(feature = "bft")]
 mod signed;
 
 pub(super) fn peer(id: u8) -> Peer {
@@ -1626,52 +1628,6 @@ fn no_proof_is_asked_of_a_member_that_went_away() {
     client.time.move_on(Duration::from_secs(3));
     assert_eq!(agreed(&client, get_a()), three, "with all of them away");
     assert_eq!(client.reach.calls(), [2, 4, 4], "as if none were");
-}
-
-/// What one member keeps to itself, another tells: the client asks as many
-/// at once as hold one that is honest.
-//= docs/daemons.md#requests-from-a-bft-space
-//# No single node of the `bft`
-//# space is believed: a request counts only with its committee's proof.
-#[cfg(feature = "bft")]
-#[test]
-fn mails_are_shown_by_one_member_whatever_another_says() {
-    use crate::proved::fixture::{ATTESTED, certified, encoded, ledger_after};
-    use oleaph_storage::{DaemonName, Install, OutcallId};
-    let sent = [
-        Command::Install(Install::App {
-            app: crate::fixture::shop(),
-            body: b"procedures".to_vec(),
-        }),
-        Command::Call(crate::fixture::call("mail", &["bot"])),
-    ];
-    let bot: DaemonName = "bot".parse().unwrap();
-    let claim = oleaph_bft::Claim::Mails(bot.clone(), None);
-    let shows = |kept| Node::Proves(encoded(&certified(&kept, &claim, ATTESTED)));
-    let (none, one) = (ledger_after(ledger(), None), ledger_after(ledger(), sent));
-    let client = committee(&[
-        (1, shows(none)),
-        (2, shows(one.clone())),
-        (3, shows(one)),
-        (4, Node::says(Reply::Uncertified)),
-    ]);
-    let mails = |after| {
-        let shard = ledger().id();
-        let mails = client.mails(shard, &bot, after).now_or_never().unwrap();
-        let ids: Vec<OutcallId> = mails.into_iter().map(|(id, _)| id).collect();
-        (ids, client.reach.calls())
-    };
-    let id = OutcallId::new(Version::new(5), 0);
-    assert_eq!(
-        mails(None),
-        (vec![id], vec![1, 2]),
-        "whatever the first says"
-    );
-    assert_eq!(mails(None), (vec![id], vec![1, 2, 2]), "others in turn");
-    let (past, _) = mails(Some(id));
-    assert_eq!(past, [], "a proof of other mails");
-    client.reach.behaviour.lock().clear();
-    assert_eq!(mails(None).0, []);
 }
 
 /// The reply a client passes on is the proof itself, once it shows the
