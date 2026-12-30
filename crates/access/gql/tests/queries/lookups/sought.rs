@@ -127,68 +127,69 @@ fn a_node_whose_id_is_told_is_found_without_a_look_at_all() {
 
 /// Queries of edges, their rows, and how often edges are looked at for them
 /// whatever they lead to: once for each way, and for those with properties
-/// apart.
-const EDGES: &[(&str, &str, usize)] = &[
+/// apart. On two shards, those of Bob are looked at again, for the shard that
+/// has whom he knows.
+const EDGES: &[(&str, &str, [usize; 2])] = &[
     (
         "MATCH (a)-[:LIVES]->(b) WHERE ELEMENT_ID(a) = $bob AND ELEMENT_ID(b) = $rome \
          RETURN a.name, b.name",
         "Bob, Rome",
-        0,
+        [0; 2],
     ),
     (
         "MATCH (b)<-[:LIVES]-(a) WHERE ELEMENT_ID(a) = $bob AND ELEMENT_ID(b) = $rome \
          RETURN a.name, b.name",
         "Bob, Rome",
-        0,
+        [0; 2],
     ),
     (
         "MATCH (a)-[:LIVES]->(b) WHERE ELEMENT_ID(a) = $rome AND ELEMENT_ID(b) = $bob \
          RETURN a.name",
         "",
-        0,
+        [0; 2],
     ),
     (
         "MATCH (a)-[:LIVES]->(b) WHERE ELEMENT_ID(a) = $bob AND ELEMENT_ID(b) = NULL \
          RETURN a.name",
         "",
-        0,
+        [0; 2],
     ),
     (
         "MATCH (b)<-[:LIVES]-(a) WHERE ELEMENT_ID(b) = $rome AND ELEMENT_ID(a) = $bob + 1000 \
          RETURN b.name",
         "",
-        0,
+        [0; 2],
     ),
     (
         "MATCH (a) WHERE ELEMENT_ID(a) = $bob MATCH (b) WHERE ELEMENT_ID(b) = $rome \
          OPTIONAL MATCH (a)-[e:KNOWS]->(b) RETURN CASE WHEN e IS NULL THEN 'no' END AS known",
         "no",
-        0,
+        [0; 2],
     ),
     // Edges that may go either way, or by any name, and those of a triangle.
     (
         "MATCH (a)-[:KNOWS]-(b) WHERE ELEMENT_ID(a) = $bob AND b.name = 'Ada' RETURN b.name",
         "Ada",
-        6,
+        [6; 2],
     ),
     (
         "MATCH (a)-[]->(b) WHERE ELEMENT_ID(a) = $bob AND ELEMENT_ID(b) = $rome RETURN b.name",
         "Rome",
-        1,
+        [1; 2],
     ),
     (
         "MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c), (a)-[:KNOWS]->(c) \
          WHERE ELEMENT_ID(a) = $bob - $bob + $bob RETURN c.name",
         "",
-        6,
+        [6, 12],
     ),
 ];
 
 #[test]
 fn an_edge_between_two_nodes_is_found_without_a_look_at_the_others() {
     let asks: [Ask; 2] = [Held::gql, Held::spread];
-    for (text, wanted, sides) in EDGES {
-        for ask in asks {
+    for (text, wanted, looks) in EDGES {
+        for (ask, sides) in asks.into_iter().zip(looks) {
             let (held, id) = known();
             let parameters = [("bob", "Bob"), ("rome", "Rome")];
             let parameters =
