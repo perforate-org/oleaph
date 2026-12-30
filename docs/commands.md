@@ -203,6 +203,8 @@ keep a range on disk alone, or move a range to another space:
 | `outcalls <name> <place>…` | where the apps may [call out to](apps.md#call-out-over-http) |
 | `writers <name> apps` | lets only apps write the space, or `anyone` |
 | `fuel`, `read-fuel`, `memory`, `http`, `sizes`, `limit` | set [limits](apps.md#limits) |
+| `pause <name> <app> [<METHOD>] [<path>] for <time>` | [lets nobody ask an app](apps.md#pause-an-app) for this for a while |
+| `unpause <name> <app>`, `pauses <name> <app>` | let it be asked again, and list what is paused |
 
 ### Committees
 

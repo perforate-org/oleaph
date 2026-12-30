@@ -703,7 +703,8 @@ impl oleaph_http::Apps for Apps {
         let Some(digest) = editions.shown(shown.edition()) else {
             return unknown;
         };
-        self.read_face(digest, allowance).await
+        let faced = self.read_face(digest, allowance).await;
+        faced.paused(self.client.paused(space, shown.app()))
     }
 
     async fn candidate(&self, space: SpaceId, app: &AppName) -> Option<Candidate> {

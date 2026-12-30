@@ -43,7 +43,7 @@ impl Passing {
                 return Err(UsageError::Option(option));
             }
             let told = args.next().ok_or(UsageError::Missing(LENGTH))?;
-            passing.length = read(LENGTH, &told, length)?;
+            passing.length = read(LENGTH, &told, |text| length(text, MOST_AHEAD))?;
         }
         Ok(passing)
     }
@@ -62,9 +62,8 @@ impl Passing {
     }
 }
 
-/// A time such as `15m`, `12h` or `7d`, no longer than a pass may be good
-/// for.
-fn length(text: &str) -> Option<Duration> {
+/// A time such as `15m`, `12h` or `7d`, no longer than `most`.
+pub(crate) fn length(text: &str, most: Duration) -> Option<Duration> {
     let (count, unit) = text.split_at_checked(text.len().checked_sub(1)?)?;
     let unit = match unit {
         "m" => 60,
@@ -74,14 +73,14 @@ fn length(text: &str) -> Option<Duration> {
     };
     let seconds = count.parse::<u64>().ok()?.checked_mul(unit)?;
     let length = Duration::from_secs(seconds);
-    (!length.is_zero() && length <= MOST_AHEAD).then_some(length)
+    (!length.is_zero() && length <= most).then_some(length)
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use super::{Passing, UsageError, length};
+    use super::{MOST_AHEAD, Passing, UsageError, length};
 
     fn parse(line: &str) -> Result<Passing, UsageError> {
         Passing::parse(line.split_whitespace().map(str::to_owned))
@@ -108,7 +107,7 @@ mod tests {
             ("1\u{6642}", None),
             ("18446744073709551615d", None),
         ] {
-            assert_eq!(length(told), long, "{told}");
+            assert_eq!(length(told, MOST_AHEAD), long, "{told}");
         }
     }
 

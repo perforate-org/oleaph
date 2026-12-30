@@ -118,7 +118,7 @@ impl<'ledger> Credence<'ledger> {
             .place()
             .map_or_else(|| self.name.map(Cow::Borrowed), of_area);
         let name = name.ok_or_else(|| Disallowed::new("the space has no name to sign for"))?;
-        let (to, when) = ((&*name, met(kv, call)), (now, self.trust));
+        let (to, when) = ((&*name, met(kv, call, now)), (now, self.trust));
         let by_user = match call.by_daemon() {
             Some(daemon) => {
                 let principal = let_in(kv, call, daemon);
@@ -151,9 +151,9 @@ fn let_in(kv: &FieldedState, call: &Call, daemon: &DaemonName) -> Option<Princip
     }
 }
 
-/// How the app `call` runs in `kv` meets the web.
-fn met(kv: &FieldedState, call: &Call) -> Face {
-    let kept = kv.resolve(call).ok().and_then(Result::ok);
+/// How the app `call` runs in `kv` at `now` meets the web.
+fn met(kv: &FieldedState, call: &Call, now: Deadline) -> Face {
+    let kept = kv.resolve(call, now).ok().and_then(Result::ok);
     match kept.as_ref().and_then(Kept::running) {
         Some(body) => face(Language::Wasm, body),
         // A call that cannot run is taken for what it says it is: it comes

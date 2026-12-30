@@ -3,15 +3,22 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use oleaph_data::Format;
 use oleaph_jobs::PublisherId;
 use oleaph_meta::{Enrolling, Enrolment};
 use oleaph_rollout::{Pace, Plan};
 use oleaph_storage::{
-    AppName, BadConfig, Bodies, Config, Daemons, Destinations, Edition, Editions, Fuel, Grants,
-    Heap, Install, Limits, ReadFuel, Reads, Role, Searchable, Sizes, Writers,
+    AppName, BadConfig, Bodies, Config, Daemons, Deadline, Destinations, Edition, Editions, Fuel,
+    Grants, Heap, Install, Limits, Pause, Pauses, Pausing, ReadFuel, Reads, Requests, Role,
+    Searchable, Sizes, Writers,
 };
+
+use super::doors::passing::length;
+
+/// The longest that something is paused for, unless it is said again.
+const LONGEST: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// What to install could not be told from what an installation says.
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +104,10 @@ pub enum Installation {
     Grants(AppName, Grants),
     /// What the app of this name may spend.
     Limits(AppName, Limits),
+    /// That nobody may ask the app of this name for this, for so long.
+    Pause(AppName, Requests, Duration),
+    /// That it may be asked for this again, or for everything.
+    Unpause(AppName, Option<Requests>),
     /// How many nodes answer the calls of the app of this name that only
     /// read.
     Reads(AppName, Reads),
@@ -132,6 +143,13 @@ impl Installation {
                 Self::Grants(app.parse().ok()?, granted(grants)?)
             }
             ("limit", [app, limits @ ..]) => Self::Limits(app.parse().ok()?, limited(limits)?),
+            ("pause", [app, asked @ .., "for", time]) => {
+                Self::Pause(app.parse().ok()?, paused(asked)?, length(time, LONGEST)?)
+            }
+            ("unpause", [app]) => Self::Unpause(app.parse().ok()?, None),
+            ("unpause", [app, asked @ ..]) => {
+                Self::Unpause(app.parse().ok()?, Some(paused(asked)?))
+            }
             ("reads", [app, reads]) => Self::Reads(app.parse().ok()?, reads.parse().ok()?),
             ("sizes", sizes) => Self::Sizes(sized(sizes)?),
             ("searchable", [searchable]) => Self::Searchable(searchable.parse().ok()?),
@@ -200,6 +218,15 @@ impl Installation {
             Self::Searchable(searchable) => Install::Searchable(searchable),
             Self::Grants(app, grants) => Install::Grants { app, grants },
             Self::Limits(app, limits) => Install::Limits { app, limits },
+            Self::Pause(app, asked, time) => {
+                let until = Deadline::of(SystemTime::now()).after(time);
+                let pausing = Pausing::Also(Pause::new(asked, until));
+                Install::Pause { app, pausing }
+            }
+            Self::Unpause(app, asked) => {
+                let pausing = asked.map_or(Pausing::Only(Pauses::NONE), Pausing::Lift);
+                Install::Pause { app, pausing }
+            }
             Self::Reads(app, reads) => Install::Reads { app, reads },
             Self::Sizes(sizes) => Install::Sizes(sizes),
         })
@@ -256,6 +283,8 @@ pub enum Inquiry {
     Rollout(AppName, Steer),
     /// How far an app is with the data it keeps.
     Migrations(AppName),
+    /// What nobody may ask an app for a while.
+    Pauses(AppName),
     /// Who may put versions of its apps from a CI service, or a change to
     /// that.
     Publishers(Publishing),
@@ -263,7 +292,7 @@ pub enum Inquiry {
 
 impl Inquiry {
     /// The inquiry `verb` makes of `words`: `versions`, `history`, `rollout`,
-    /// `migrations`, `publishers`, or a change that [`Installation::parse`] names.
+    /// `migrations`, `pauses`, `publishers`, or a change that [`Installation::parse`] names.
     #[must_use]
     pub fn parse(verb: &str, words: &[&str]) -> Option<Self> {
         match (verb, words) {
@@ -273,6 +302,7 @@ impl Inquiry {
                 Some(Self::Rollout(app.parse().ok()?, Steer::parse(words)?))
             }
             ("migrations", [app]) => app.parse().ok().map(Self::Migrations),
+            ("pauses", [app]) => app.parse().ok().map(Self::Pauses),
             ("publishers", words) => Publishing::parse(words).map(Self::Publishers),
             _ => Installation::parse(verb, words).map(Self::Change),
         }
@@ -298,6 +328,17 @@ fn limited(words: &[&str]) -> Option<Limits> {
         ["none"] => Some(Limits::NONE),
         _ => words.join(" ").parse().ok(),
     }
+}
+
+/// What `words` say to ask an app for: a path, after a method if only that one
+/// counts, or a method alone for all of its paths, or everything.
+fn paused(words: &[&str]) -> Option<Requests> {
+    let asked = match words {
+        [] => "/*".to_owned(),
+        [method] if !method.starts_with('/') => format!("{method} /*"),
+        words => words.join(" "),
+    };
+    asked.parse().ok()
 }
 
 /// The sizes `words` name: the default for `default`.
@@ -364,10 +405,13 @@ impl Publishing {
 mod tests {
     use oleaph_data::Format;
     use oleaph_meta::Enrolling;
-    use oleaph_storage::{Config, Debut, Digest, Edition, Editions, Install};
+    use oleaph_storage::{
+        Config, Deadline, Debut, Digest, Edition, Editions, Install, Pauses, Pausing,
+    };
 
     use oleaph_rollout::{Pace, Plan};
 
+    use super::{Duration, SystemTime};
     use super::{Inquiry, Installation, Publishing, Steer};
 
     /// What `line` asks for.
@@ -458,6 +502,57 @@ mod tests {
             switch(b"a"),
             "to the one before"
         );
+    }
+
+    #[test]
+    fn a_line_pauses_an_app_for_a_while() {
+        let told = |line: &str| match asked(line) {
+            Some(Inquiry::Change(installation)) => match installation.read(None) {
+                Ok(Install::Pause { app, pausing }) if app.as_str() == "shop" => Some(pausing),
+                _ => None,
+            },
+            _ => None,
+        };
+        let from = Deadline::of(SystemTime::now());
+        for (line, paused, seconds) in [
+            ("pause shop for 30m", "/*", 30 * 60),
+            ("pause shop /login for 2h", "/login", 2 * 60 * 60),
+            ("pause shop POST for 1m", "POST /*", 60),
+            (
+                "pause shop POST /login for 30d",
+                "POST /login",
+                30 * 24 * 60 * 60,
+            ),
+        ] {
+            let Some(Pausing::Also(pause)) = told(line) else {
+                panic!("{line} pauses something");
+            };
+            assert_eq!(pause.asked().to_string(), paused);
+            let time = pause.until().since(from);
+            let least = Duration::from_secs(seconds);
+            let most = least.saturating_add(Duration::from_secs(50));
+            assert!((least..most).contains(&time.saturating_add(Duration::from_millis(1))));
+        }
+        let lift = |asked: &str| Some(Pausing::Lift(asked.parse().unwrap()));
+        assert_eq!(told("unpause shop"), Some(Pausing::Only(Pauses::NONE)));
+        assert_eq!(told("unpause shop /login"), lift("/login"));
+        assert_eq!(told("unpause shop POST"), lift("POST /*"));
+        let pauses = Inquiry::Pauses("shop".parse().unwrap());
+        assert_eq!(asked("pauses shop"), Some(pauses));
+        for bad in [
+            "pause shop",
+            "pause shop /login",
+            "pause shop for",
+            "pause shop for 31d",
+            "pause shop for 0m",
+            "pause shop login for 1h",
+            "pause shop /login POST for 1h",
+            "unpause",
+            "unpause shop login",
+            "pauses",
+        ] {
+            assert_eq!(asked(bad), None, "{bad}");
+        }
     }
 
     #[test]

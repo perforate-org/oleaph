@@ -1,4 +1,5 @@
 use futures_util::FutureExt as _;
+use oleaph_codec::Reader;
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_storage::{Debut, Digest, Install};
@@ -142,4 +143,71 @@ fn the_newest_changes_of_an_app_stay() {
     let whens: Vec<u64> = told.iter().map(at).collect();
     let newest: Vec<u64> = (2..many).rev().collect();
     assert_eq!(whens, newest);
+}
+
+#[test]
+fn what_nobody_may_ask_an_app_is_recorded_with_who_said_so() {
+    let meta = Alone::empty();
+    let shop: AppName = "shop".parse().unwrap();
+    let id = Space::founding().id();
+    let key = NodeSecret::from_seed([1; 32]).public_key(KeyPurpose::Transport);
+    drop(control(&meta, &space(), &key.to_string().parse().unwrap()).now_or_never());
+    let client = Installer::Client(&key);
+    let pause = |change: &str, by| {
+        let install = Install::Pause {
+            app: shop.clone(),
+            pausing: change.parse().unwrap(),
+        };
+        let done = install_as(&meta, &space(), &install, by).now_or_never();
+        assert!(matches!(done, Some(Ok(Installing::Installed(_)))));
+    };
+    let registry = || {
+        let read = meta.read(|state| crate::Registry::read(state.kv()));
+        read.now_or_never().unwrap().unwrap().unwrap()
+    };
+    let pauses = || {
+        let registry = registry();
+        let mut out = Vec::new();
+        registry.encode(&mut out).unwrap();
+        let read = crate::Registry::decode(&mut Reader::new(&out));
+        assert_eq!(read, Ok(registry.clone()));
+        let pauses = registry.pauses(id);
+        let each = pauses.map(|(app, pauses)| format!("{app} {pauses}"));
+        each.collect::<Vec<_>>()
+    };
+    let told = || {
+        let told = told(&meta, "shop", Installer::Operator).unwrap();
+        let each = told.iter().map(|entry| entry.split_once(' ').unwrap().1);
+        each.map(ToOwned::to_owned).collect::<Vec<_>>()
+    };
+    pause("paused:/early@5", Installer::Operator);
+    assert_eq!(pauses(), ["shop /early@5"]);
+    assert!(told().is_empty(), "it is not installed");
+
+    puts(
+        &meta,
+        "shop",
+        (b"one", Debut::Live),
+        (Installer::Operator, NOW),
+    );
+    set_up(&meta, id);
+    pause("paused:POST+/buy@9", client);
+    pause("paused:POST+/buy@9", client);
+    pause("unpaused:/early", Installer::Operator);
+    pause("unpaused:/other", Installer::Operator);
+    assert_eq!(pauses(), ["shop POST+/buy@9"]);
+    let (one, principal) = (version(b"one"), Principal::of(&key));
+    let expected = [
+        format!("unpaused:/early {one} operator"),
+        format!("paused:POST+/buy@9 {one} controller {principal}"),
+        format!("live {one} operator"),
+    ];
+    assert_eq!(told(), expected);
+    pause("pauses:none", client);
+    assert!(pauses().is_empty());
+
+    pause("paused:/*@9", client);
+    let removal = Install::Removal(shop.clone());
+    drop(install_as(&meta, &space(), &removal, client).now_or_never());
+    assert!(pauses().is_empty(), "gone with the app");
 }

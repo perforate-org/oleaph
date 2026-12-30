@@ -529,3 +529,23 @@ quote = "When none is left, the next message closes the connection with the code
 [[spec]]
 target = "docs/apps.md#limit-how-much-fuel-each-may-burn"
 quote = "What it burns to draw one again counts for whoever asked when it was due."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "Whoever asks for it is answered `503 Service Unavailable`, with `retry-after`, and the app does not run for it."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "A pause ends by itself."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "What the app does by itself goes on:** its timers, what it called out for, and what other apps ask of it."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "With one more, the one that would end first ends."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "The [history](#see-who-published-what) of an app tells who paused it, and when."
