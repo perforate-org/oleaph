@@ -13,6 +13,7 @@ use oleaph_codec::order::{
     between, order_is_strict, order_is_total, order_is_transitive, precedes,
 };
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
+
 #[cfg(not(feature = "verify"))]
 use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
@@ -45,6 +46,94 @@ impl SpaceId {
 impl fmt::Display for SpaceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "sp{}", self.0)
+    }
+}
+
+/// The tag of no [`Prefix`].
+const NOWHERE: u8 = 0;
+/// The tag of a [`Prefix`].
+const SOMEWHERE: u8 = 1;
+
+/// What every key of a key space starts with in the shard that holds it.
+///
+/// Whoever is given such an area knows its keys without the prefix. It goes
+/// on what they ask of the shard ([`Command::under`]), and off what the shard
+/// answers ([`Outcome::known_in`]), so that the area looks like a shard of
+/// its own.
+///
+/// [`Command::under`]: crate::Command::under
+/// [`Outcome::known_in`]: crate::Outcome::known_in
+///
+/// ```
+/// use oleaph_storage::{Prefix, Span};
+///
+/// let shop = Prefix::new("shop/");
+/// assert_eq!(shop.key(b"apple"), b"shop/apple");
+/// assert_eq!(shop.strip(b"shop/apple"), Some(&b"apple"[..]));
+/// assert_eq!(shop.strip(b"game/apple"), None);
+/// let whole = shop.span(&Span::FULL).unwrap();
+/// assert!(whole.contains(b"shop/apple") && !whole.contains(b"shop0"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Prefix(Vec<u8>);
+
+impl Prefix {
+    /// The area of the keys that start with `prefix`.
+    #[must_use]
+    pub fn new(prefix: impl Into<Vec<u8>>) -> Self {
+        Self(prefix.into())
+    }
+
+    /// The key the shard holds the area's `key` under.
+    #[must_use]
+    pub fn key(&self, key: &[u8]) -> Vec<u8> {
+        [self.0.as_slice(), key].concat()
+    }
+
+    /// The area's key that the shard holds under `key`, if that is one.
+    #[must_use]
+    pub fn strip<'key>(&self, key: &'key [u8]) -> Option<&'key [u8]> {
+        key.strip_prefix(self.0.as_slice())
+    }
+
+    /// Appends `0` for no area, or `1 | prefix` for `area`, length prefixed.
+    ///
+    /// # Errors
+    ///
+    /// When the prefix is longer than a `u32` counts.
+    pub fn put(area: Option<&Self>, out: &mut Vec<u8>) -> io::Result<()> {
+        match area {
+            None => out.push(NOWHERE),
+            Some(area) => {
+                out.push(SOMEWHERE);
+                put_bytes(out, &area.0)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Prefix::put`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end too soon, or the tag is neither.
+    pub fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
+        match reader.read::<u8>()? {
+            NOWHERE => Ok(None),
+            SOMEWHERE => Ok(Some(Self::new(reader.bytes()?))),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+
+    /// The keys of the shard that hold the area's in `span`. There is
+    /// always such a span: the prefix keeps the order of the keys.
+    #[must_use]
+    pub fn span(&self, span: &Span) -> Option<Span> {
+        let end = match span.end() {
+            End::Before(end) => End::Before(self.key(end)),
+            End::Unbounded => End::past_prefix(&self.0),
+        };
+        Span::new(self.key(span.start()), end)
     }
 }
 

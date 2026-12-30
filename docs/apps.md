@@ -849,6 +849,8 @@ connection closed is not signed: treat it as a hint.
 - A message to an app on another shard carries a proof that the sending committee sent it, and the
   receiving shard runs it once.
 
+The apps of a space that shares its shard with others [can do less](shared-shards.md#run-apps).
+
 ## Call out over HTTP
 
 A procedure that writes can ask for an HTTP request to be sent. The request is stored together with

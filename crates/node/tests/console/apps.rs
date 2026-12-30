@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
+use oleaph_crypto::Principal;
 use oleaph_logs::{Limits, Logs, Owner, Query, Trigger};
 use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
@@ -1666,15 +1667,9 @@ fn an_app_on_a_bft_space_hands_messages_and_answers_on_after_a_split() {
 
 /// Who signs as the key of `seed`, its principal, and when what it signs
 /// expires: in a minute.
-pub(super) fn signer_of(
-    seed: u8,
-) -> (
-    oleaph_http::Signer,
-    oleaph_crypto::Principal,
-    oleaph_storage::Deadline,
-) {
+pub(super) fn signer_of(seed: u8) -> (oleaph_http::Signer, Principal, oleaph_storage::Deadline) {
     use oleaph_client::Time as _;
-    use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+    use oleaph_crypto::{Algorithm, Chain, SigningKey};
     let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]);
     let public = key.verifying_key();
     let now = oleaph_net::Wall::default().now();
@@ -1687,13 +1682,13 @@ pub(super) fn signer_of(
 
 /// Sends `method` to `target` at `addr`, signed by the key of `seed` for a
 /// minute: the whole response, and the principal it is signed as.
-fn http_signed(addr: &str, asked: (&str, &str), seed: u8) -> (Vec<u8>, oleaph_crypto::Principal) {
+pub(super) fn http_signed(addr: &str, asked: (&str, &str), seed: u8) -> (Vec<u8>, Principal) {
     let (request, principal) = signed_request(asked, seed);
     (respond(addr, &request), principal)
 }
 
 /// The request [`http_signed`] sends, to send as often as one likes.
-fn signed_request((method, target): (&str, &str), seed: u8) -> (Vec<u8>, oleaph_crypto::Principal) {
+fn signed_request((method, target): (&str, &str), seed: u8) -> (Vec<u8>, Principal) {
     let (signer, principal, expiry) = signer_of(seed);
     let named = method.parse().unwrap();
     let headers = signer
