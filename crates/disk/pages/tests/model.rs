@@ -47,6 +47,17 @@ enum Op {
     Fork {
         byte: u8,
     },
+    /// Copies it, writes `byte` to `page` of the copy, and has it take over
+    /// the copy.
+    TakeOver {
+        page: u64,
+        byte: u8,
+    },
+    /// Copies it, then writes `byte` to `page` of the copy.
+    Share {
+        page: u64,
+        byte: u8,
+    },
 }
 
 fn ops() -> impl Strategy<Value = Vec<Op>> {
@@ -59,6 +70,8 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         1 => Just(Op::Restart),
         1 => Just(Op::PowerLoss),
         1 => any::<u8>().prop_map(|byte| Op::Fork { byte }),
+        2 => (0..SPAN, any::<u8>()).prop_map(|(page, byte)| Op::Share { page, byte }),
+        2 => (0..SPAN, any::<u8>()).prop_map(|(page, byte)| Op::TakeOver { page, byte }),
     ];
     proptest::collection::vec(op, 1..120)
 }
@@ -77,6 +90,32 @@ struct Run<'d> {
     /// The pages as the newest checkpoint holds them, with its meta.
     durable: (Model, Vec<u8>),
     checkpoints: u64,
+    /// Copies in memory, and what each should hold.
+    copies: Vec<(Pages, Model)>,
+}
+
+/// Writes `byte` to `page` of a space and of its model.
+fn write((pages, model): (&mut Pages, &mut Model), page: u64, byte: u8) -> Result<(), PagesError> {
+    let bytes = pages.write(PageId::new(page))?;
+    let modelled = model.entry(page).or_insert_with(|| vec![0; PAGE]);
+    for at in [0, usize::from(byte) * 13 % PAGE] {
+        bytes[at] = byte;
+        modelled[at] = byte;
+    }
+    Ok(())
+}
+
+/// Whether `pages` hold what `model` says.
+fn holds(pages: &Pages, model: &Model) -> Result<(), TestCaseError> {
+    for page in 0..SPAN {
+        let read = pages.read(PageId::new(page)).unwrap();
+        let zeros = vec![0; PAGE];
+        let want = model.get(&page).unwrap_or(&zeros);
+        prop_assert_eq!(&read[..], &want[..], "page {}", page);
+    }
+    let written = model.keys().next_back().map_or(0, |page| page + 1);
+    prop_assert!(pages.end() >= written, "end covers what was written");
+    Ok(())
 }
 
 impl Run<'_> {
@@ -103,12 +142,7 @@ impl Run<'_> {
     fn apply(&mut self, op: &Op) -> Result<(), PagesError> {
         match *op {
             Op::Write { page, byte } => {
-                let bytes = self.pages.write(PageId::new(page))?;
-                bytes[0] = byte;
-                bytes[usize::from(byte) * 13 % PAGE] = byte;
-                let modelled = self.model.entry(page).or_insert_with(|| vec![0; PAGE]);
-                modelled[0] = byte;
-                modelled[usize::from(byte) * 13 % PAGE] = byte;
+                write((&mut self.pages, &mut self.model), page, byte)?;
             }
             Op::Checkpoint => {
                 if self.frozen.is_none() {
@@ -143,6 +177,19 @@ impl Run<'_> {
                 self.restart()?;
             }
             Op::Fork { byte } => self.fork(byte)?,
+            Op::TakeOver { page, byte } => {
+                let mut copy = self.pages.share();
+                write((&mut copy, &mut self.model), page, byte)?;
+                self.pages.write(PageId::new(page))?.fill(!byte);
+                self.pages.take_over(copy)?;
+            }
+            Op::Share { page, byte } => {
+                let (mut copy, mut model) = (self.pages.share(), self.model.clone());
+                write((&mut copy, &mut model), page, byte)?;
+                assert!(copy.freeze(Vec::new()).is_none(), "it takes no checkpoint");
+                assert!(copy.merging().is_none(), "nor merges any");
+                self.copies.push((copy, model));
+            }
         }
         Ok(())
     }
@@ -150,6 +197,7 @@ impl Run<'_> {
     /// Opens the space again: it holds the newest checkpoint.
     fn restart(&mut self) -> Result<(), PagesError> {
         self.frozen = None;
+        self.copies.clear();
         self.pages = Pages::open(&self.dir)?;
         self.model = self.durable.0.clone();
         assert_eq!(self.pages.checkpoint().meta(), self.durable.1, "its meta");
@@ -157,15 +205,10 @@ impl Run<'_> {
     }
 
     fn check(&self) -> Result<(), TestCaseError> {
-        for page in 0..SPAN {
-            let read = self.pages.read(PageId::new(page)).unwrap();
-            let zeros = vec![0; PAGE];
-            let want = self.model.get(&page).unwrap_or(&zeros);
-            prop_assert_eq!(&read[..], &want[..], "page {}", page);
-        }
-        let written = self.model.keys().next_back().map_or(0, |page| page + 1);
-        prop_assert!(self.pages.end() >= written, "end covers what was written");
-        Ok(())
+        holds(&self.pages, &self.model)?;
+        self.copies
+            .iter()
+            .try_for_each(|(copy, model)| holds(copy, model))
     }
 }
 
@@ -193,6 +236,7 @@ proptest! {
             frozen: None,
             durable: (Model::new(), Vec::new()),
             checkpoints: 0,
+            copies: Vec::new(),
         };
         for op in &ops {
             run.apply(op).unwrap();
@@ -287,6 +331,27 @@ fn a_damaged_page_is_told() {
         [0; PAGE],
         "absent"
     );
+}
+
+/// A copy of pages checkpointed since is not taken over.
+#[test]
+fn a_copy_older_than_a_checkpoint_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    let before = pages.share();
+    pages.write(PageId::new(1)).unwrap()[0] = 7;
+    let freezing = pages.freeze(Vec::new()).unwrap();
+    let frozen = pages.share();
+    assert!(
+        matches!(pages.take_over(before), Err(PagesError::Stale)),
+        "frozen since"
+    );
+    pages.install(freezing.write().unwrap()).unwrap();
+    assert!(
+        matches!(pages.take_over(frozen), Err(PagesError::Stale)),
+        "installed since"
+    );
+    assert_eq!(pages.read(PageId::new(1)).unwrap()[0], 7, "as it was");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! The shard state the decided blocks make.
 
+use oleaph_allowance::{Share, Standing};
 use oleaph_storage::Sure as _;
 use std::collections::BTreeSet;
 use std::io;
@@ -15,30 +16,29 @@ use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, KvState, Lacked, LogEntry,
     MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request, SpaceId,
-    Span, Tried, TxnId, Version, WriteBatch,
+    Span, Tried, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
 use oleaph_field::FieldError;
 use oleaph_storage::{
-    End, Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Window,
+    Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Window,
 };
 
 pub(crate) use self::course::Course;
-use self::group::{Becomes, Group};
-use self::parting::issued;
+use self::group::{Becomes, Group, Tries};
+pub use self::parted::Parted;
+use self::parted::issued;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::settled::Settled;
 pub use self::slack::{KeysIn, Slack};
-use self::spaces::Spaces;
-use self::tries::Tries;
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
-use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
-use super::pieces::GRAIN;
+use super::listing::{self, Directing, Directory, Listed, Unlisted};
+use super::pieces::Grain;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
@@ -49,6 +49,7 @@ use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::shared::timetable;
 use super::rules::shared::{Grown, Quota, Tenant};
+use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
@@ -64,15 +65,19 @@ use crate::view::Time;
 mod brought;
 mod course;
 mod group;
-mod parting;
+mod parted;
+mod proofs;
 mod rehearsal;
 mod reunion;
 mod runs;
 mod settled;
 mod slack;
-mod spaces;
 mod timers;
-mod tries;
+
+/// About how many bytes a key in memory takes beside what
+/// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
+/// part of the branches above that, and what is left free around both.
+const BESIDE_KEY: u64 = 128;
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order.
@@ -115,6 +120,8 @@ pub struct Ledger {
     /// Its space's name, if its charter gives it one.
     name: Option<Arc<str>>,
     keeping_in: KeysIn,
+    /// What its keys take of the memory its node allows.
+    share: Share,
     terms: Terms,
     commands: Commands,
     directing: Directing,
@@ -186,6 +193,7 @@ impl Ledger {
             trust: Trust::keys_only(),
             name: None,
             keeping_in: KeysIn::Memory,
+            share: Share::default(),
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
@@ -213,7 +221,7 @@ impl Ledger {
     pub fn born(parted: Parted) -> Result<Self, Fault> {
         let (state, apps, terms) = parted.into_parts();
         let nothing = (&Receipts::new(), &Imports::default());
-        let tree = StateTree::of(&state, nothing, apps.all_came_to())?;
+        let tree = StateTree::planted(&state, nothing, apps.all_came_to())?;
         Ok(Self {
             course: Course::PARTED,
             apps,
@@ -255,6 +263,14 @@ impl Ledger {
     #[must_use]
     pub fn keeping_in(self, keeping_in: KeysIn) -> Self {
         Self { keeping_in, ..self }
+    }
+
+    /// The same ledger, whose keys take `share` of its node's memory: while
+    /// the node's ledgers take more than it allows, the one that takes the
+    /// most writes keys into files, wherever it keeps the rest.
+    #[must_use]
+    pub fn within(self, share: Share) -> Self {
+        Self { share, ..self }
     }
 
     /// The same ledger, which applies a height in up to `hands` threads from
@@ -757,18 +773,23 @@ impl Ledger {
             pieces.push(Piece::fresh(chunk?));
         }
         self.grow()?;
-        let snapshot = Snapshot::of(self.height, pieces, self.keeps())?;
+        let snapshot = Snapshot::of(self.height, pieces, self.keeps()?)?;
         self.keeping = Some(snapshot.milestone());
         Ok(snapshot)
     }
 
     /// Its keys as they are now, to be kept.
-    fn keeps(&mut self) -> Keeps {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    fn keeps(&mut self) -> Result<Keeps, Fault> {
         let state = &self.state;
+        let grain = Grain::of(state.kv().footprint()?.bytes());
         let twigs = self
             .tree
-            .keys(|first, last| !(0..=GRAIN).contains(&state.extent(first, last)));
-        Keeps::new(twigs, self.state.shelving())
+            .keys(|first, last| grain.is_less_than(state.extent(first, last)));
+        Ok(Keeps::new(twigs, self.state.shelving()))
     }
 
     /// Learns that the keys of a state it kept were written, as `shelved`
@@ -778,19 +799,35 @@ impl Ledger {
         self.state.shelved(shelved);
     }
 
-    /// The keys to write into files next, if it keeps them there and enough
-    /// changed since they last were.
+    /// The keys to write into files next, if it is due: it keeps them there
+    /// and enough changed since they last were, or it is to let some go from
+    /// its node's memory ([`Ledger::within`]).
     ///
     /// # Errors
     ///
     /// When a key cannot be read.
     pub(crate) fn gathering(&self) -> Result<Option<Gathering>, Fault> {
+        let is_due =
+            matches!(self.share.note(self.in_memory()), Standing::Owes(_)) || self.is_slack()?;
+        Ok(is_due.then(|| self.state.gathering()).flatten())
+    }
+
+    /// Whether more changed than may wait for the files it keeps keys in.
+    fn is_slack(&self) -> Result<bool, Fault> {
         let KeysIn::Files(slack) = self.keeping_in else {
-            return Ok(None);
+            return Ok(false);
         };
         let held = self.state.kv().footprint()?;
-        let is_due = self.state.changed().bytes() > slack.of(held.bytes());
-        Ok(is_due.then(|| self.state.gathering()).flatten())
+        Ok(self.state.changed().bytes() > slack.of(held.bytes()))
+    }
+
+    /// About how many bytes the keys in memory take there, with what the
+    /// tree has of each. The rest of what it holds, which writing keys into
+    /// files makes no less, does not count.
+    fn in_memory(&self) -> u64 {
+        let keys = u64::try_from(self.state.waiting()).unwrap_or(u64::MAX);
+        let beside = keys.saturating_mul(BESIDE_KEY);
+        self.state.changed().bytes().saturating_add(beside)
     }
 
     /// Goes by the files `gathered` for the keys they took, unless the shard
@@ -889,7 +926,7 @@ impl Ledger {
         self.course = self.course.taken();
         let chunks = Framed::read(haul.framed()).map_err(undecodable)?.chunks();
         let pieces: Vec<_> = chunks.map(|chunk| Piece::fresh(chunk.to_vec())).collect();
-        Snapshot::of(height, pieces, self.keeps())
+        Snapshot::of(height, pieces, self.keeps()?)
     }
 
     /// The root of the tree over the keys that `parts` are, with its own
@@ -1060,29 +1097,6 @@ impl Ledger {
         Ok(self.tree.prove_keys(self.summary(), kv, window, at)?)
     }
 
-    /// A proof of what became of ingress `id`, which expires at
-    /// `expiry`, against [`Ledger::attested`].
-    ///
-    /// # Errors
-    ///
-    /// When a key beside it cannot be read.
-    pub fn prove_receipt(&self, id: IngressId, expiry: Time) -> Result<Proof, Fault> {
-        let held = (self.state.kv(), &self.receipts);
-        let proof = self.tree.prove_receipt(self.summary(), held, (id, expiry));
-        Ok(proof?)
-    }
-
-    /// A proof of where the transaction across shards `id` stands,
-    /// against [`Ledger::attested`].
-    ///
-    /// # Errors
-    ///
-    /// When a key beside it cannot be read.
-    pub fn prove_txn(&self, id: TxnId) -> Result<Proof, Fault> {
-        let proof = self.tree.prove_txn(self.summary(), self.state.kv(), id);
-        Ok(proof?)
-    }
-
     /// A proof of `claim`, against [`Ledger::attested`]. The shard and
     /// its version come with any proof: one of the shard's first key is
     /// as small as any.
@@ -1091,26 +1105,7 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub fn prove(&self, claim: &Claim) -> Result<Proof, Fault> {
-        Ok(match claim {
-            Claim::Keys(window) => self.prove_keys_at(window, self.state.kv().version())?,
-            Claim::KeysAt(window, at) => self.prove_keys_at(window, *at)?,
-            Claim::Newest(keys) => {
-                let kv = self.state.kv();
-                self.tree.prove_newest(self.summary(), kv, keys)?
-            }
-            Claim::Receipt(id, expiry) => self.prove_receipt(*id, *expiry)?,
-            Claim::Txn(id) => self.prove_txn(*id)?,
-            Claim::Sent(ids) => self.tree.prove_sent(self.summary(), self.state.kv(), ids)?,
-            Claim::Taken(ids) => {
-                let came = self.came_to(ids);
-                self.tree
-                    .prove_taken(self.summary(), self.state.kv(), came)?
-            }
-            Claim::Graph(read) => self
-                .tree
-                .prove_graph(self.summary(), self.state.graph(), read),
-            Claim::State => self.prove_keys(&self.first_key())?,
-        })
+        proofs::newest(self, claim)
     }
 
     /// What each of the messages `ids` came to, of those it was brought and
@@ -1123,12 +1118,6 @@ impl Ledger {
         came.filter_map(|id| Some((*id, self.apps.came_to(*id)?)))
     }
 
-    /// The first key its shard holds, alone.
-    fn first_key(&self) -> Span {
-        let start = self.shard().start();
-        Span::new(start, End::Before([start, &[0]].concat())).unwrap_or(Span::FULL)
-    }
-
     /// [`Ledger::prove`] against the state it reached at `height`, one
     /// of the last few it applied: unless `claim` is of a receipt or the
     /// graph, the ledger no longer keeps that state, or the transaction
@@ -1138,28 +1127,7 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub fn prove_back(&self, height: Height, claim: &Claim) -> Result<Option<Proof>, Fault> {
-        if height == self.height {
-            return self.prove(claim).map(Some);
-        }
-        let kv = self.state.kv();
-        Ok(match claim {
-            Claim::Keys(window) => self.tree.prove_keys_back(height, kv, window, None)?,
-            Claim::KeysAt(window, at) => {
-                self.tree.prove_keys_back(height, kv, window, Some(*at))?
-            }
-            Claim::Newest(keys) => self.tree.prove_newest_back(height, kv, keys)?,
-            Claim::State => {
-                let first = self.first_key().into();
-                self.tree.prove_keys_back(height, kv, &first, None)?
-            }
-            Claim::Txn(id) => self.tree.prove_txn_back(height, kv, *id)?,
-            Claim::Sent(ids) => self.tree.prove_sent_back(height, kv, ids)?,
-            Claim::Taken(ids) => {
-                let came = self.came_to(ids);
-                self.tree.prove_taken_back(height, came)?
-            }
-            Claim::Receipt(..) | Claim::Graph(_) => None,
-        })
+        proofs::back(self, height, claim)
     }
 
     /// How many blocks it applied.

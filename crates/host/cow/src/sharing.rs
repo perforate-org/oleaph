@@ -5,6 +5,8 @@ use std::marker::PhantomData;
 use std::ops::Bound::{Included, Unbounded};
 use std::ops::RangeInclusive;
 
+use oleaph_codec::Order;
+
 use super::{CowMap, Lent, Mark, Pack, Parts, Weigh, Weight};
 
 /// What names a value of a [`Sharing`], written so that ids are in the
@@ -91,6 +93,18 @@ impl<I: Id, V: Clone> Sharing<I, V> {
     #[must_use]
     pub fn get(&self, id: &I) -> Option<&V> {
         lent(self.values.get(id.key().as_ref())?)
+    }
+
+    /// The value of `id`, if it holds it, to change.
+    pub fn get_mut(&mut self, id: &I) -> Option<&mut V> {
+        self.values.apart_mut(id.key().as_ref())?.0.as_mut()
+    }
+
+    /// The last of its ids.
+    #[must_use]
+    pub fn last(&self) -> Option<I> {
+        let mut values = self.values.walk(Order::Descending, Unbounded, Unbounded);
+        I::of(values.next()?.0)
     }
 
     /// Its values, in the order of their ids.
@@ -200,6 +214,7 @@ mod tests {
         Insert(u16, u8),
         Update(u16, u8),
         Remove(u16),
+        Change(u16, u8),
         Take(u16, u8),
     }
 
@@ -209,6 +224,7 @@ mod tests {
             4 => one().prop_map(|(id, value)| Op::Insert(id, value)),
             4 => one().prop_map(|(id, value)| Op::Update(id, value)),
             2 => one().prop_map(|(id, _)| Op::Remove(id)),
+            2 => one().prop_map(|(id, value)| Op::Change(id, value)),
             1 => one().prop_map(|(id, value)| Op::Take(id, value)),
         ]
     }
@@ -243,6 +259,11 @@ mod tests {
                         prop_assert_eq!(sharing.remove(&id), model.remove(&id));
                         prop_assert_eq!(sharing.get(&id), None);
                     }
+                    Op::Change(id, value) => {
+                        let put = |held: &mut u8| *held = value;
+                        let changed = model.get_mut(&id).map(put);
+                        prop_assert_eq!(sharing.get_mut(&id).map(put), changed);
+                    }
                     Op::Take(from, least) => {
                         let taken = sharing.take(|id, value| id >= from && *value >= least);
                         let gone = model.extract_if(from.., |_, value| *value >= least);
@@ -250,6 +271,7 @@ mod tests {
                     }
                 }
                 prop_assert_eq!(all(&sharing), model.clone());
+                prop_assert_eq!(sharing.last(), model.last_key_value().map(|(id, _)| *id));
                 let among = sharing.range(&(40..=200)).map(|(id, value)| (id, *value));
                 let some = model.range(40..=200).map(|(id, value)| (*id, *value));
                 prop_assert_eq!(among.collect::<Model>(), some.collect::<Model>());
