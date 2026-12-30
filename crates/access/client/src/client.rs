@@ -1837,8 +1837,10 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.known.lock().everyone().into_keys().collect()
     }
 
-    fn host(&self) -> Option<NodeId> {
-        self.beside
+    async fn alone(&self, shard: ShardId, query: &Call) -> Option<Reply> {
+        let query = Request::Shard(shard, query.clone());
+        let reply = self.ask_one(self.beside?, query).await;
+        reply.filter(|reply| matches!(reply, Reply::Applied(_)))
     }
 
     fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {

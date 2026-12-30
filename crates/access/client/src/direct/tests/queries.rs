@@ -1,7 +1,6 @@
 //! Calls that only read.
 
 use futures_util::FutureExt as _;
-use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Deadline, Interpreted, Outcome, Reads, Stamp, Version};
@@ -118,31 +117,25 @@ fn an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone() {
             reply: Interpreted::Replied(reply.to_vec()),
         })
     };
-    let node = NodeId::new(2);
-    let asked = |reads, host: Option<NodeId>, alone: Option<Reply>| {
+    let asked = |reads, alone: Option<Reply>| {
         let shards = Scripted {
             assurance: Some(Assurance::Bft),
             applied: Some((shard(), Version::new(9))),
-            host,
-            witnesses: Some(alone.map(|reply| (node, reply)).into_iter().collect()),
+            alone,
             ..Scripted::new([called(b"agreed")])
         };
-        let direct = Direct::new(&shards).read_by(reads);
-        let ran = direct.run_call(SpaceId::DEFAULT, &call);
+        let ran = Direct::new(&shards).run_read_by(SpaceId::DEFAULT, &call, reads);
         let ran = ran.now_or_never().expect("ready");
         (ran, shards.calls.lock().len())
     };
     let one = Reads::OneNode;
     let replied = |reply: &[u8]| Ok(Interpreted::Replied(reply.to_vec()));
     let alone = || Some(called(b"alone"));
-    assert_eq!(asked(one, Some(node), alone()), (replied(b"alone"), 0));
+    assert_eq!(asked(one, alone()), (replied(b"alone"), 0));
     let agreed = (replied(b"agreed"), 1);
-    assert_eq!(asked(Reads::Agreed, Some(node), alone()), agreed);
-    assert_eq!(asked(one, None, alone()), agreed, "in no node");
-    assert_eq!(asked(one, Some(node), None), agreed, "it did not answer");
-    let behind = Some(Reply::Failed("behind".to_owned()));
-    assert_eq!(asked(one, Some(node), behind), agreed, "it could not");
+    assert_eq!(asked(Reads::Agreed, alone()), agreed, "the default");
+    assert_eq!(asked(one, None), agreed, "it has no reply");
     let aborted = Some(Reply::Applied(Outcome::Aborted(Abort::Uninstalled)));
     let refused = Err(Error::Refused(Abort::Uninstalled));
-    assert_eq!(asked(one, Some(node), aborted), (refused, 0), "its word");
+    assert_eq!(asked(one, aborted), (refused, 0), "its word");
 }

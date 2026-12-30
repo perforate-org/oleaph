@@ -766,8 +766,9 @@ impl oleaph_http::Apps for Apps {
         // others' leaders answer alone.
         let told = |shown| self.told.get(&(space, shown), Wall::default().now());
         let reads = call.shown().and_then(told).map(Faced::reads);
-        let direct = Direct::new(&self.client).read_by(reads.unwrap_or_default());
-        direct.run_call(space, &call).await
+        Direct::new(&self.client)
+            .run_read_by(space, &call, reads.unwrap_or_default())
+            .await
     }
 
     async fn search(
