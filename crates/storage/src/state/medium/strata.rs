@@ -40,11 +40,11 @@ mod touches;
 ///
 /// - every key of its resident spans, all of them at first: a read there
 ///   never looks at the pages;
-/// - the keys that changed since the pages took them ([`Changed`]). A
+/// - the keys that changed since the pages took them (`Changed`). A
 ///   write changes memory alone. The pages take what changed before each
 ///   of their checkpoints, on a copy, while the keys go on changing
 ///   ([`Medium::refresh`]);
-/// - outside its resident spans, copies of keys read of late ([`Cache`]).
+/// - outside its resident spans, copies of keys read of late (`Cache`).
 ///
 /// When memory is to hold less, [`Stratified::restrata`] sweeps over the
 /// keys in key order, a few at a time, and drops those that did not change
