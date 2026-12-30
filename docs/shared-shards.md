@@ -72,9 +72,13 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   that only reads counts for nothing. An app of some MiB takes more units than a space has in a second,
   so installing it can take a little longer.
 - What the apps are made of counts as stored by the space.
-- When a space moves to another shard, its apps move with it. They answer as before.
-- Timers, messages to other apps, calling out over HTTP and publishing do not work yet. What an app
-  prints is kept in no log yet.
+- When a space moves to another shard, its apps move with it, and so do their timers. They answer as
+  before.
+- An app may set timers. A timer counts as stored until it fires, and firing it costs what a call
+  does. One that comes due while the space has no units left, holds as much as it may, or has not been
+  paid for waits until it may run.
+- Messages to other apps, calling out over HTTP and publishing do not work yet. What an app prints is
+  kept in no log yet.
 - [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet.
 - [Migrations](apps.md#change-the-data-an-app-keeps) do not run yet. An app goes on writing the format
   that its data has, and a version that cannot write it is refused.
