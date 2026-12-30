@@ -787,7 +787,7 @@ answered `503 Service Unavailable`, with `retry-after`, and the app does not run
   ask of it. To stop what comes by way of another app, pause that one.
 
 There may be 64 pauses of one app. With one more, the one that would end first ends. The
-[history](#see-who-published-what) of an app tells who paused it, and when.
+app's history tells who paused it, and when: see [who published what](#see-who-published-what).
 
 ## Call an app over HTTP
 

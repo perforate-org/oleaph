@@ -61,7 +61,7 @@ fn each_change_is_told_with_who_made_it() {
 }
 
 //= docs/apps.md#pause-an-app
-//# The [history](#see-who-published-what) of an app tells who paused it, and when.
+//# The app's history tells who paused it, and when
 #[test]
 fn a_pause_is_told_with_who_asked_for_it() {
     let mut desk = Desk::new();
