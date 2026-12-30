@@ -765,6 +765,8 @@ fn the_keys_of_a_state_are_mended_in_order() {
     backwards.swap(1, 2);
     assert!(mending().take(Mend::Are(backwards.clone())).is_err());
     assert!(mending().take(Mend::Hold(backwards)).is_err());
+    let twice = vec![all[0].clone(), all[0].clone()];
+    assert!(mending().take(Mend::Are(twice)).is_err(), "twice in one");
     let hold = |at: usize| Mend::Hold(vec![all[at].clone()]);
     assert!(after(hold(0), hold(1)) && !after(hold(1), hold(1)));
     assert!(mending().take(stay(2, 1)).is_err(), "ends before it starts");
