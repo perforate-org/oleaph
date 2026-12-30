@@ -260,6 +260,8 @@ rustls = { version = "0.23.46", default-features = false, features = [
 # build. Pinned to the release `verus/version` names.
 verus_builtin_macros = "=0.0.0-2026-10-18-0147"
 vstd = { version = "=0.0.0-2026-10-18-0147", default-features = false, features = ["alloc", "nonzero_internals"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-core = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 tokio = { version = "1.54", features = ["rt", "net", "time", "sync", "macros"] }
 tokio-tungstenite = { version = "0.30", default-features = false }

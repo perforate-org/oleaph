@@ -157,6 +157,18 @@
 //! warn!(user = 5, left = 0; "sold out");
 //! ```
 //!
+//! With the feature `tracing`, so is what it says through the crate `tracing`,
+//! with the values of the spans that it is in. The line below tells of the
+//! `user` too, and of the spans as `buy:pay`:
+//!
+//! ```no_run
+//! # #[cfg(feature = "tracing")] {
+//! let _buy = tracing::info_span!("buy", user = 5).entered();
+//! let _pay = tracing::info_span!("pay", order = 71).entered();
+//! tracing::warn!(left = 0, "sold out");
+//! # }
+//! ```
+//!
 //! An app says it from the moment that it has its [`Call`], or first asks for
 //! [`handling`]. What it says at `trace` is not kept.
 //!
