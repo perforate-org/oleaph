@@ -14,8 +14,11 @@
 //!   that nothing speaks against the next.
 //! - It stops the version once enough members say that it fails, or that
 //!   another shard stopped it. The latter counts also after everybody got it
-//!   here, and the shard then goes back to the version of before. So all come
-//!   to the same, though each decides alone.
+//!   here, and the shard then goes back to the version that the rollout set out
+//!   from. So all come to the same, though each decides alone.
+//! - A controller may put the next version on its way before this one is over,
+//!   and names the version that it sets out from. A shard that went on with this
+//!   one meanwhile takes everybody back to that first, or on to it.
 //! - The app writes its data in the format of before all that while, which both
 //!   versions read. It goes on to the newest that the version knows once enough
 //!   members say that every other shard gave the version to everybody: no shard
@@ -33,7 +36,8 @@ use oleaph_cohort::{Cohort, Share};
 use oleaph_consensus::NodeId;
 use oleaph_rollout::{Next, Pace, Phase, Rollout, Underway};
 use oleaph_storage::{
-    Abort, AppName, Candidate, Deadline, Digest, Editions, FieldedState, Install, Revision, Steer,
+    Abort, AppName, Candidate, Deadline, Digest, Edition, Editions, FieldedState, Install,
+    Revision, Steer,
 };
 
 use super::super::super::Disallowed;
@@ -306,8 +310,8 @@ impl Tracked {
     }
 
     /// Stops it: the versions of the app, which were `editions`, from then on.
-    /// One that everybody has makes room for the version of before, unless
-    /// another was chosen since.
+    /// One that everybody has makes room for the version that it set out from,
+    /// unless another was chosen since.
     fn stop(&mut self, mut editions: Editions) -> Editions {
         self.said = Said::default();
         match self.rollout.stop() {
@@ -315,13 +319,25 @@ impl Tracked {
                 let _stopped = editions.stop();
             }
             Phase::Through if editions.live() == self.rollout.version() => {
-                if let Some(before) = editions.before().first().copied() {
-                    let _back = editions.switch(before);
-                }
+                let _back = editions.switch(self.rollout.base());
             }
             Phase::Through | Phase::Stopped => {}
         }
         editions
+    }
+
+    /// Whether a shard that gives everybody the version `live` may give them
+    /// `base` instead, for the next one to set out from: this one is not over in
+    /// every shard, and `base` is where it ends, or began. Not where a controller
+    /// chose `live` since.
+    fn turns_to(&self, live: Digest, base: Digest) -> bool {
+        match (self.rollout.phase(), self.outlook) {
+            (Phase::Underway(_), _) => base == self.rollout.version(),
+            (Phase::Through, Outlook::Open) => {
+                (live, base) == (self.rollout.version(), self.rollout.base())
+            }
+            (Phase::Through, Outlook::Settled) | (Phase::Stopped, _) => false,
+        }
     }
 
     /// What the members of `committee` have the ledger do with it at `now`,
@@ -469,7 +485,12 @@ impl Rollouts {
             .cloned()
             .ok_or_else(|| Disallowed::new(format_args!("no app {app} is installed")))?;
         let editions = match steer {
-            Steer::Begin { turn, digest, plan } => {
+            Steer::Begin {
+                turn,
+                digest,
+                base,
+                plan,
+            } => {
                 if self.of(&app).is_some_and(|last| last.turn() >= turn) {
                     return Err(Disallowed::new(
                         "the app had a version of that turn, or later",
@@ -478,6 +499,7 @@ impl Rollouts {
                 if !editions.roles().any(|(_, kept)| kept == digest) {
                     return Err(Disallowed::new("the app keeps no such version"));
                 }
+                self.sets_out_from(kv, (&app, base), &mut editions)?;
                 let underway =
                     Underway::new(plan, now).ok_or_else(|| Disallowed::new("a plan has steps"))?;
                 let cohort = Cohort::new(turn, underway.step().share());
@@ -485,7 +507,7 @@ impl Rollouts {
                 if !editions.begin(Candidate::new(digest, cohort)) {
                     return Err(Disallowed::new("everybody has that version already"));
                 }
-                let rollout = Rollout::new(turn, digest, underway);
+                let rollout = Rollout::new(turn, (digest, base), underway);
                 let _last = self.0.insert(app.clone(), Tracked::new(rollout));
                 editions
             }
@@ -506,6 +528,40 @@ impl Rollouts {
             }
         };
         Ok(has(app, editions))
+    }
+
+    /// Has everybody get the version `base` of `app` on `kv`, whose versions were
+    /// `editions`, for the next one to set out from: this shard went on with the
+    /// one before, and the others did not, or the other way round.
+    ///
+    /// # Errors
+    ///
+    /// When everybody has another version for another reason, or `base` does not
+    /// read what the app keeps.
+    fn sets_out_from(
+        &self,
+        kv: &FieldedState,
+        (app, base): (&AppName, Digest),
+        editions: &mut Editions,
+    ) -> Result<(), Disallowed> {
+        let live = editions.live();
+        if live == base {
+            return Ok(());
+        }
+        let last = self.0.get(app).filter(|last| last.turns_to(live, base));
+        if last.is_none() {
+            return Err(Disallowed::new(format_args!(
+                "everybody has version {} here, and not {}: choose one for everybody first",
+                Edition::of(live),
+                Edition::of(base)
+            )));
+        }
+        kv.fits_beside(app, base).map_err(Disallowed::new)?;
+        if editions.switch(base) {
+            Ok(())
+        } else {
+            Err(Disallowed::new("the app keeps no such version"))
+        }
     }
 
     /// The one of `app`, if its turn is `turn`.
