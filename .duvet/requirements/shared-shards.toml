@@ -58,6 +58,22 @@ target = "docs/shared-shards.md#use-a-space"
 quote = "It counts as stored until the members delete it, and that deletion is free."
 
 [[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "Anyone may call the apps of a space over HTTP, at a node that has the directory's charter, and need not sign."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "An app reads and writes the keys of its own space only."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A signed call that may write runs once, however often the request is sent."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "When a space moves to another shard, its apps move with it."
+
+[[spec]]
 target = "docs/shared-shards.md#tag-the-names"
 quote = "Everybody can open a `shop`, and each gets a different tag."
 

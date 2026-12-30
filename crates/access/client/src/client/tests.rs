@@ -11,7 +11,7 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::{Assurance, Gateway, Mix, Placement, Registry, Space, SpaceName};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 #[cfg(feature = "bft")]
-use oleaph_storage::{Abort, Draft, Outcome, Prepare, Primary, Unreadable};
+use oleaph_storage::{Abort, Barred, Draft, Outcome, Prepare, Primary, Unreadable};
 use oleaph_storage::{
     Access, Allowance, AppName, Bodies, Command, Deadline, Digest, Editions, End, Fuel, Heap,
     ReadFuel, Span, TxnId, Version, WriteBatch,
@@ -1362,6 +1362,9 @@ fn a_client_in_a_node_has_that_node_alone_answer_a_query() {
     assert_eq!(alone(&nodes(done.clone())), (None, vec![]), "in no node");
     let elsewhere = nodes(done.clone()).beside(NodeId::new(5));
     assert_eq!(alone(&elsewhere), (None, vec![]), "it keeps no replica");
+    let barred = Outcome::Aborted(Abort::Barred(Barred::Unallowed));
+    let left = nodes(Reply::Applied(barred)).beside(NodeId::new(2));
+    assert_eq!(alone(&left), (None, vec![2]), "the space may have moved");
     let unable = nodes(Reply::NoReplica).beside(NodeId::new(2));
     assert_eq!(alone(&unable), (None, vec![2]), "it cannot say");
 }

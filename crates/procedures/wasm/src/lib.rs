@@ -46,7 +46,6 @@ use oleaph_storage::{
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::{Components, Procedural};
-use crate::host::printed::Printed;
 use crate::host::{Host, ProceduresPre};
 use crate::mailbox::{Errand, Mailbox};
 use crate::slots::Slots;
@@ -123,7 +122,7 @@ impl Wasm {
                 metered(self.store(host), fuel, |store| say(store, procedures))
             }
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, &[], &Printed::default());
+                let visitor = Visitor::new(host, &[]);
                 metered(self.store_visited(visitor), fuel, |store| {
                     say(store, procedures)
                 })
@@ -144,14 +143,14 @@ impl Wasm {
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let fuel = body.fuel().get();
-        let printed = Printed::default();
+        let printed = host.printed().clone();
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
             Procedural::Plain(procedures) => metered(self.store(host), fuel, |store| {
                 drive(store, (procedures, name, call), errands, fuel)
             }),
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, call.args(), &printed);
+                let visitor = Visitor::new(host, call.args());
                 metered(self.store_visited(visitor), fuel, |store| {
                     drive(store, (procedures, name, call), errands, fuel)
                 })
@@ -189,8 +188,8 @@ impl Wasm {
         let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
-        let printed = Printed::default();
-        let visitor = Visitor::new(host, call.args(), &printed);
+        let printed = host.printed().clone();
+        let visitor = Visitor::new(host, call.args());
         let errands = (&mailbox, call, &mut *session);
         let fuel = body.fuel().get();
         let (served, burned) = metered(self.store_visited(visitor), fuel, |store| {

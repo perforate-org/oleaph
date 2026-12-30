@@ -100,6 +100,8 @@ pub(crate) struct Held {
     entries: BTreeMap<Vec<u8>, Vec<u8>>,
     /// How many fragments were sent to a shard.
     trips: AtomicUsize,
+    /// How many rows were in them.
+    sent: AtomicUsize,
     /// How often a shard goes on with a fragment.
     turns: usize,
     /// How many vertices and records were read from outside of their shard.
@@ -146,6 +148,7 @@ impl Held {
             catalog: Catalog::default().learn(names).unwrap(),
             entries: BTreeMap::new(),
             trips: AtomicUsize::new(0),
+            sent: AtomicUsize::new(0),
             turns: TURNS,
             fetched: AtomicUsize::new(0),
             mark: Mark::default(),
@@ -244,6 +247,11 @@ impl Held {
     /// How many fragments were sent to a shard.
     pub(crate) fn trips(&self) -> usize {
         self.trips.load(Ordering::Relaxed)
+    }
+
+    /// How many rows were in them, all together.
+    pub(crate) fn sent(&self) -> usize {
+        self.sent.load(Ordering::Relaxed)
     }
 
     /// How many vertices and records were read from outside of their shard.
@@ -713,6 +721,7 @@ impl Held {
     fn uncounted<T>(&self, work: impl FnOnce() -> T) -> T {
         let counts = [
             &self.trips,
+            &self.sent,
             &self.fetched,
             &self.looks,
             &self.found,
@@ -858,6 +867,8 @@ impl Parted for Held {
         for (shard, part) in parts {
             let wanted: BTreeSet<_> = part.partitions().map(self::shard).collect();
             assert_eq!(wanted, BTreeSet::from([shard]), "only what it has");
+            let rows = part.partitions().count();
+            let _before = self.sent.fetch_add(rows, Ordering::Relaxed);
             let sent = part.encode().unwrap();
             let trips = self.trips.fetch_add(1, Ordering::Relaxed);
             assert!(trips < MOST_TRIPS, "rows are sent for good");

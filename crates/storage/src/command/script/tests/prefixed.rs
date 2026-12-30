@@ -8,7 +8,6 @@ use proptest::prelude::*;
 
 use super::{Living, living, op, run_at, until};
 use crate::command::Command;
-use crate::command::script::prefix::Prefix;
 use crate::command::script::{
     Act, Beat, Bounds, Edit, Ends, Mark, Members, Op, Renew, Score, Scores, Script, Side, Watch,
     When,
@@ -17,7 +16,7 @@ use crate::command::two_phase::{Part, Whole};
 use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
 use crate::lifetime::Parcel;
 use crate::outcome::{Abort, Failure, Outcome, Stale};
-use crate::span::{End, SpaceId, Span, Spans};
+use crate::span::{End, Prefix, SpaceId, Span, Spans};
 use crate::version::Version;
 use crate::{Deadline, Digest, Primary, TxnId};
 
@@ -37,7 +36,7 @@ fn among(held: &Living) -> Living {
 }
 
 fn placed(script: Script) -> Script {
-    match area().command(Command::Script(script)) {
+    match Command::Script(script).under(&area()) {
         Some(Command::Script(placed)) => placed,
         other => panic!("{other:?}"),
     }
@@ -51,11 +50,11 @@ fn alike(script: &Script, held: &Living) {
     match (alone, there) {
         (Ok((batch, answers)), Ok((written, told))) => {
             assert_eq!(told, answers);
-            let batch = area().command(Command::Kv(batch));
+            let batch = Command::Kv(batch).under(&area());
             assert_eq!(batch, Some(Command::Kv(written)));
         }
         (Err(alone), Err(there)) => {
-            let there = area().abort(Abort::Failed(there));
+            let there = Abort::Failed(there).known_in(&area());
             assert_eq!(there, Some(Abort::Failed(alone)));
         }
         other => panic!("{other:?}"),
@@ -197,7 +196,7 @@ fn a_watch_and_reads_move_into_the_area() {
     ];
     let writes = WriteBatch::new().put("a", "1");
     let transaction = Transaction::new(Version::new(7), reads(&[b"k"], ranges), writes);
-    let Some(Command::Txn(moved)) = area().command(Command::Txn(transaction)) else {
+    let Some(Command::Txn(moved)) = Command::Txn(transaction).under(&area()) else {
         panic!("a transaction moves");
     };
     assert_eq!(moved.read_at(), Version::new(7));
@@ -228,11 +227,11 @@ fn a_transaction_decided_in_one_command_moves_as_one_the_shard_keeps_no_decision
         let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), piece);
         Command::Whole(whole.unwrap().unwrap())
     };
-    let moved = area().command(whole(part.clone()));
+    let moved = whole(part.clone()).under(&area());
     assert!(moved.is_some(), "it is of keys alone");
-    assert_eq!(moved, area().command(Command::Txn(transaction)));
+    assert_eq!(moved, Command::Txn(transaction).under(&area()));
     let app = part.by("app".parse().unwrap(), Digest::of(b"app"));
-    assert_eq!(area().command(whole(app)), None, "an app's is not");
+    assert_eq!(whole(app).under(&area()), None, "an app's is not");
 }
 
 #[test]
@@ -257,7 +256,7 @@ fn a_transaction_is_told_by_the_first_key_it_touches() {
 
 #[test]
 fn only_reads_and_writes_of_keys_move_into_an_area() {
-    assert_eq!(area().command(Command::Tick), None);
+    assert_eq!(Command::Tick.under(&area()), None);
 }
 
 #[test]
@@ -278,20 +277,20 @@ fn what_a_shard_answers_names_the_keys_of_the_area() {
     for abort in aborts {
         let there = Outcome::Aborted(abort(area().key(b"a")));
         let alone = Outcome::Aborted(abort(b"a".to_vec()));
-        assert_eq!(area().outcome(there), Some(alone));
+        assert_eq!(there.known_in(&area()), Some(alone));
         let other = Outcome::Aborted(abort(b"ua".to_vec()));
-        assert_eq!(area().outcome(other), None, "another's key");
+        assert_eq!(other.known_in(&area()), None, "another's key");
     }
     let watched = Abort::Watched(stale(area().key(b"a")));
     assert_eq!(
-        area().abort(watched),
+        watched.known_in(&area()),
         Some(Abort::Watched(stale(b"a".to_vec())))
     );
     for outcome in [
         Outcome::Committed(version),
         Outcome::Aborted(Abort::Crowded),
     ] {
-        assert_eq!(area().outcome(outcome.clone()), Some(outcome), "no key");
+        assert_eq!(outcome.clone().known_in(&area()), Some(outcome), "no key");
     }
 }
 
@@ -299,9 +298,9 @@ fn what_a_shard_answers_names_the_keys_of_the_area() {
 fn a_parcel_leaves_the_area() {
     let stored = crate::lifetime::Stored::new(b"1", until(9)).encode();
     let parcel = |key: Vec<u8>| Parcel::of(vec![(key, stored.clone())]).unwrap();
-    let moved = area().parcel(parcel(area().key(b"a")));
+    let moved = parcel(area().key(b"a")).known_in(&area());
     assert_eq!(moved, Some(parcel(b"a".to_vec())));
-    assert_eq!(area().parcel(parcel(b"ua".to_vec())), None, "another's");
+    assert_eq!(parcel(b"ua".to_vec()).known_in(&area()), None, "another's");
 }
 
 #[test]
