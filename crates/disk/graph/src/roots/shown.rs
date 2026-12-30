@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(back, [7; 4], "a write to a page shown reads back");
     }
 
-    fn add(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
+    fn add(partitions: &mut Partitions, vgp: u32) -> GlobalVertexId {
         let added = partitions.apply(&Change::AddNode {
             vgp: Vgp::new(vgp),
             labels: Vec::new(),

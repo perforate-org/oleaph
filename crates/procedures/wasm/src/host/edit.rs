@@ -11,9 +11,9 @@ use std::sync::{Mutex, PoisonError};
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    BadName, Broken, Carrying, Catalog, Changes, Distance, Fault, Graph, Listing, Mark, Name,
-    Named, Newcomers, Numbers, Outline, Page, Paged, RecordOf, Resume, Sequence, Settled, Stretch,
-    Unkept,
+    BadName, Broken, Carrying, Catalog, Changes, Distance, Fault, Graph, Indexed, Listing, Mark,
+    Name, Named, Newcomers, Numbers, Outline, Page, Paged, RecordOf, Resume, Sequence, Settled,
+    Stretch, Unkept,
 };
 use oleaph_graph::{Answer, Applied, Ask, Change, Found, GlobalVertexId, GraphRead, Incident};
 use oleaph_storage::{Abort, Access, Call, Calling, Unread, group, integer};
@@ -146,8 +146,8 @@ pub(super) fn change(
         let seed = seed(session, call, (&changes, carrying, draws))?;
         // What is of another value now is so still when the nodes are there.
         let foreseen = Settled::new(&changes, (&unplaced, carrying), &seed).indexed();
-        let held = held(session, foreseen.doubted())?;
-        match foreseen.writes(&held) {
+        let (held, newest) = held(session, &foreseen)?;
+        match foreseen.writes(&held, newest) {
             Ok(_entries) => {}
             Err(Unkept::Taken(_)) => return Err(Refusal::Taken.into()),
             Err(_outdated) => return Err(session.stop(Abort::Redrawn).into()),
@@ -187,10 +187,25 @@ fn catalog(session: &mut Calling<'_, '_>) -> Result<Catalog, Unserved> {
     Ok(catalog.unwrap_or_default())
 }
 
-/// What `keys` hold.
-fn held(session: &mut Calling<'_, '_>, keys: Vec<Vec<u8>>) -> Result<oleaph_gql::Held, Unserved> {
+/// What the keys that `indexed` has in doubt hold, and the mark of the newest
+/// catalog where that matters.
+fn held(
+    session: &mut Calling<'_, '_>,
+    indexed: &Indexed,
+) -> Result<(oleaph_gql::Held, Option<Mark>), Unserved> {
+    let keys = indexed.doubted();
     let held = session.read_beside(&keys)?;
-    Ok(keys.into_iter().zip(held).collect())
+    let held = keys.into_iter().zip(held).collect();
+    let newest = if indexed.opens(&held) {
+        let mark = session
+            .read_beside(&[group::newest_mark()])?
+            .pop()
+            .flatten();
+        Some(Mark::decode(mark.as_deref()).map_err(|_malformed| Refusal::Declined)?)
+    } else {
+        None
+    };
+    Ok((held, newest))
 }
 
 /// What `outline` comes to where the graph is as it is now.
@@ -301,8 +316,8 @@ fn settle(session: &mut Calling<'_, '_>, settled: &Settled<'_>) -> Result<(), Un
         let _applied = make(session, change)?;
     }
     let indexed = settled.indexed();
-    let held = held(session, indexed.doubted())?;
-    let Ok(entries) = indexed.writes(&held) else {
+    let (held, newest) = held(session, &indexed)?;
+    let Ok(entries) = indexed.writes(&held, newest) else {
         return Err(session.stop(Abort::Redrawn).into());
     };
     let records = settled.records().into_iter();

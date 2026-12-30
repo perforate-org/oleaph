@@ -39,18 +39,18 @@ fn look() -> impl Strategy<Value = Look> {
         lara_graph::Direction::Outgoing,
     );
     let step = oleaph_graph::Step::new(label, direction);
-    let roster = |carried: Option<u16>, one: u16, other: u16, most: u32| {
+    let roster = |carried: Option<u16>, one: u32, other: u32, most: u32| {
         let [first, last] = [one.min(other), one.max(other)].map(oleaph_graph::Vgp::new);
         let labeled = carried.map(lara_graph::NodeLabel::new);
         oleaph_graph::Roster::new(labeled, first..=last, most)
     };
     let rosters = (
-        any::<(Option<u16>, u16, u16)>(),
+        (any::<Option<u16>>(), partition(), partition()),
         1..=oleaph_graph::Roster::MOST,
     )
         .prop_map(move |((carried, one, other), most)| roster(carried, one, other, most));
     prop_oneof![
-        any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Vertex(neighbors_of(
+        (partition(), any::<u32>()).prop_map(move |(vgp, node)| Look::Vertex(neighbors_of(
             vertex(vgp, node),
             label,
             direction
@@ -60,11 +60,11 @@ fn look() -> impl Strategy<Value = Look> {
         bytes().prop_map(Look::Value),
         bytes().prop_map(Look::Start),
         bytes().prop_map(Look::Query),
-        any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
+        (partition(), any::<u32>()).prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
             vec![vertex(vgp, node)],
             vec![step]
         ))),
-        any::<(u16, u32)>().prop_map(move |(vgp, node)| Look::Common(crate::Common::new(
+        (partition(), any::<u32>()).prop_map(move |(vgp, node)| Look::Common(crate::Common::new(
             [vertex(vgp, node), vertex(vgp, 0)],
             step
         ))),
@@ -83,12 +83,17 @@ fn look() -> impl Strategy<Value = Look> {
     ]
 }
 
+/// The number of a partition: the widest an id has room for.
+fn partition() -> impl Strategy<Value = u32> + Clone {
+    0..1_u32 << 21
+}
+
 fn sight() -> impl Strategy<Value = Sight> {
     prop_oneof![
-        any::<(u16, u32)>().prop_map(|(vgp, node)| Sight::Vertex(Ok(
+        (partition(), any::<u32>()).prop_map(|(vgp, node)| Sight::Vertex(Ok(
             oleaph_graph::Found::Neighbors(vec![vertex(vgp, node)])
         ))),
-        proptest::collection::vec(any::<(u16, u32)>(), 0..4).prop_map(|page| {
+        proptest::collection::vec((partition(), any::<u32>()), 0..4).prop_map(|page| {
             Sight::Vertices(
                 page.into_iter()
                     .map(|(vgp, node)| vertex(vgp, node))
@@ -106,10 +111,9 @@ fn sight() -> impl Strategy<Value = Sight> {
             ),
             at: Version::new(at),
         }),
-        any::<(u32, u16, u32)>().prop_map(|(taken, vgp, node)| Sight::Walked(crate::Walked::new(
-            taken,
-            Ok(vec![vertex(vgp, node)])
-        ))),
+        (any::<u32>(), partition(), any::<u32>()).prop_map(|(taken, vgp, node)| Sight::Walked(
+            crate::Walked::new(taken, Ok(vec![vertex(vgp, node)]))
+        )),
         (
             proptest::collection::vec((bytes(), bytes()), 0..3),
             proptest::option::of(bytes())
@@ -316,7 +320,7 @@ fn call() -> impl Strategy<Value = Call> {
             Place::Behind(at)
         ))),
         slices(),
-        (any::<u16>(), any::<u32>(), any::<u16>()).prop_map(|(vgp, node, label)| {
+        (partition(), any::<u32>(), any::<u16>()).prop_map(|(vgp, node, label)| {
             Call::LatestGraph(neighbors_of(
                 vertex(vgp, node),
                 lara_graph::EdgeLabel::new(label),
@@ -468,14 +472,14 @@ fn reply() -> impl Strategy<Value = Reply> {
         any::<u64>().prop_map(|count| Reply::Ranked(Ranked::Count(count))),
         (any::<u64>(), proptest::collection::vec(bytes(), 0..3))
             .prop_map(|(length, values)| Reply::Indexed(Indexed::Window { length, values })),
-        proptest::collection::vec((any::<u16>(), any::<u32>()), 0..3).prop_map(|ends| {
+        proptest::collection::vec((partition(), any::<u32>()), 0..3).prop_map(|ends| {
             Reply::Graph(Ok(oleaph_graph::Found::Neighbors(
                 ends.into_iter()
                     .map(|(partition, number)| vertex(partition, number))
                     .collect(),
             )))
         }),
-        any::<u16>().prop_map(|vgp| Reply::Graph(Err(oleaph_graph::Refusal::Unheld(
+        partition().prop_map(|vgp| Reply::Graph(Err(oleaph_graph::Refusal::Unheld(
             oleaph_graph::Vgp::new(vgp)
         )))),
         proptest::collection::vec(sight(), 0..4).prop_map(Reply::AsOf),

@@ -17,7 +17,7 @@ use proptest::prelude::*;
 use tempfile as _;
 use thiserror as _;
 
-fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+fn vertex(vgp: u32, node: u32) -> GlobalVertexId {
     GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
 }
 
@@ -35,7 +35,7 @@ fn having_listed(graph: &Partitions, roster: Roster) -> EdgeIntents {
 /// A graph of vertices in partitions 0 to 2, each with one of two labels or
 /// none.
 fn graphs() -> impl Strategy<Value = Partitions> {
-    let vertices = proptest::collection::vec((0..3_u16, labels()), 0..8);
+    let vertices = proptest::collection::vec((0..3_u32, labels()), 0..8);
     vertices.prop_map(|vertices| {
         let mut graph = Partitions::default();
         for (vgp, labels) in vertices {
@@ -52,7 +52,7 @@ fn labels() -> impl Strategy<Value = Vec<NodeLabel>> {
 
 fn rosters() -> impl Strategy<Value = Roster> {
     let label = proptest::option::of(0..2_u16);
-    (label, 0..3_u16, 0..3_u16, 1..5_u32).prop_map(|(label, one, other, most)| {
+    (label, 0..3_u32, 0..3_u32, 1..5_u32).prop_map(|(label, one, other, most)| {
         let partitions = Vgp::new(one.min(other))..=Vgp::new(one.max(other));
         Roster::new(label.map(NodeLabel::new), partitions, most)
     })
@@ -60,14 +60,14 @@ fn rosters() -> impl Strategy<Value = Roster> {
 
 /// A change to what vertices there are, or to which labels they have.
 fn changes() -> impl Strategy<Value = Change> {
-    let some = || (0..3_u16, 0..4_u32).prop_map(|(vgp, node)| vertex(vgp, node));
+    let some = || (0..3_u32, 0..4_u32).prop_map(|(vgp, node)| vertex(vgp, node));
     let label = || (0..2_u16).prop_map(NodeLabel::new);
     prop_oneof![
-        (0..3_u16, labels()).prop_map(|(vgp, labels)| Change::AddNode {
+        (0..3_u32, labels()).prop_map(|(vgp, labels)| Change::AddNode {
             vgp: Vgp::new(vgp),
             labels,
         }),
-        (0..3_u16, labels()).prop_map(|(vgp, labels)| Change::PlaceNode {
+        (0..3_u32, labels()).prop_map(|(vgp, labels)| Change::PlaceNode {
             place: Place::near([], Vgp::new(vgp)),
             labels,
         }),
@@ -132,7 +132,7 @@ fn a_list_waits_for_nothing_beyond_it() {
     let (person, city) = (NodeLabel::new(0), NodeLabel::new(1));
     let people = Roster::new(Some(person), Vgp::new(1)..=Vgp::new(2), 9);
     let part = having_listed(&Partitions::default(), people);
-    let adds = |vgp: u16, label: NodeLabel| Change::AddNode {
+    let adds = |vgp: u32, label: NodeLabel| Change::AddNode {
         vgp: Vgp::new(vgp),
         labels: vec![label],
     };
