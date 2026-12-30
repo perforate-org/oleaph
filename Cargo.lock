@@ -3389,6 +3389,7 @@ dependencies = [
  "crc32c",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-hands",
  "oleaph-wal",
  "proptest",
  "tempfile",

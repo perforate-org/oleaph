@@ -9,7 +9,7 @@ use oleaph_field::{FieldError, Fields, Written};
 use super::label::{key_of, label};
 use super::{Fielded, Gathered, Gathering, StateLeaves, digest};
 use crate::state::medium::paged::decode;
-use crate::state::medium::{Gathers as _, Keys as _, Medium as _, PagedError, Swept};
+use crate::state::medium::{Gathers as _, Keys as _, Lanes as _, Medium as _, PagedError, Swept};
 use crate::state::{Depth, Footprint, Version, Versions};
 
 /// What some keys of a state are to become: see [`Mending`].
@@ -126,6 +126,53 @@ impl Mending {
         Ok(())
     }
 
+    /// Goes on through some stretches of keys side by side, each as `take`
+    /// does with a part of these keys that is its own: `first`, and those in
+    /// `rest` in order, each with the last label before it.
+    ///
+    /// # Errors
+    ///
+    /// As `take`, or when a key cannot be read: the keys are then of no use.
+    pub fn split<T: Send, E: From<PagedError> + Send>(
+        &mut self,
+        first: T,
+        rest: Vec<(Vec<u8>, T)>,
+        take: impl Fn(&mut Self, T) -> Result<(), E> + Sync,
+    ) -> Result<(), E> {
+        if rest.is_empty() {
+            return take(self, first);
+        }
+        let mut stretches = vec![first];
+        let mut before = vec![self.after.take()];
+        for (last, stretch) in rest {
+            before.push(Some(key(&last)?.to_vec()));
+            stretches.push(stretch);
+        }
+        // What lies between two stretches is of the later one.
+        let next = |last: &Vec<u8>| [last.as_slice(), &[0]].concat();
+        let cuts: Vec<_> = before.iter().skip(1).flatten().map(next).collect();
+        let lanes = self.keys.part_apart(&cuts)?.into_iter().zip(before);
+        let lanes = lanes.map(|(keys, after)| Self {
+            keys,
+            after,
+            written: Vec::new(),
+            ..*self
+        });
+        let tasks = lanes.zip(stretches).collect();
+        let done = oleaph_hands::split(tasks, oleaph_hands::most(), |(mut lane, stretch)| {
+            take(&mut lane, stretch)?;
+            Ok::<_, E>(lane)
+        })?;
+        let mut keys = Vec::with_capacity(done.len());
+        for lane in done {
+            keys.push(lane.keys);
+            self.after = lane.after;
+            self.written.extend(lane.written);
+        }
+        self.keys.unite(keys)?;
+        Ok(())
+    }
+
     /// The keys that `leaves` are, with what they hold: those after the ones
     /// so far, in order.
     fn read(&self, leaves: &StateLeaves) -> Result<Vec<(Vec<u8>, Versions)>, PagedError> {
@@ -214,6 +261,13 @@ impl Mending {
         is_much
             .then(|| self.keys.gathering_of(self.bulk.max(1)))
             .flatten()
+    }
+
+    /// Whether more changes wait in memory than may once those of one
+    /// [gathering](Self::gathering) left it.
+    #[must_use]
+    pub fn is_behind(&self) -> bool {
+        self.keys.changed().bytes() > self.most.saturating_add(self.bulk)
     }
 
     /// Goes by the files `gathered` for the keys they took, which leave

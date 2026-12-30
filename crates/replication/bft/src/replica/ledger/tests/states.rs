@@ -13,7 +13,7 @@ mod taken {
     use crate::fixture::{ingress, order, vouchers};
     use crate::replica::states::{decode, start};
     use crate::replica::{Allowance, KeysIn, Ledger, Outline, Slack};
-    use crate::replica::{Haul, Load, Owns as _, Spooled};
+    use crate::replica::{Haul, Load, Owns as _, Spool};
 
     /// The command that writes `key`, as a block orders it.
     fn write(key: &str) -> Vec<u8> {
@@ -98,7 +98,7 @@ mod taken {
                 .filter(|(key, _)| (&first..=&last).contains(&key));
             let within: Vec<_> = within.cloned().collect();
             taken = taken.saturating_add(within.len());
-            Load::Taken(Spooled::Here(within))
+            Load::taken(within, &mut Spool::default()).unwrap()
         });
         let parts = parts.collect();
         (Haul::new(all.framed().to_vec(), all.keys(), parts), taken)

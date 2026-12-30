@@ -28,8 +28,10 @@ use oleaph_storage::{Fielded, StateLeaves};
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part, Tips};
 use crate::replica::{Between, Haul, Load, Near, Owns, Placed, Portion, Spool, Spooled};
 
-/// How many parts it asks for at once.
-const WINDOW: usize = 8;
+/// How many parts it asks for at once: enough that a member far away need not
+/// wait for the next ones to be asked for, and few enough that they are not
+/// more bytes than one takes in at once.
+const WINDOW: usize = 24;
 
 /// How many leaves it takes, checks and finds again together at most: few, so
 /// that it need not ask for much that it has when a state changed a little.
@@ -252,7 +254,7 @@ impl Keys {
     fn loads(self) -> (Option<Height>, Vec<Placed>) {
         let loads = self.found.into_values().map(|found| match found {
             Found::Own(twig, between) => (between, Load::Own(twig)),
-            Found::Taken(_, leaves, between) => (between, Load::Taken(leaves)),
+            Found::Taken(twig, leaves, between) => (between, Load::Taken(twig, leaves)),
         });
         (self.by, loads.collect())
     }
@@ -560,9 +562,9 @@ mod tests {
         Manifest::over(chunks.iter().map(Vec::as_slice), Twig::root(&[]).unwrap())
     }
 
-    /// A state of thirteen chunks, and the committee's word for it.
+    /// A state of thirty chunks, and the committee's word for it.
     fn state() -> (Vec<Vec<u8>>, (&'static str, Milestone)) {
-        let bytes: Vec<Vec<u8>> = (0_u8..13).map(|chunk| vec![chunk; 100]).collect();
+        let bytes: Vec<Vec<u8>> = (0_u8..30).map(|chunk| vec![chunk; 100]).collect();
         let root = manifest(&bytes).root();
         (bytes, ("certified", Milestone::new(Height::new(9), root)))
     }
@@ -652,7 +654,7 @@ mod tests {
         assert!(catchup.chunk(Height::new(9), 1, chunks[1].clone()));
         catchup.again();
         let next = wanted(&catchup.asks(&[NodeId::new(1)], &none));
-        assert_eq!(next, [Part::Chunk(8)], "the others may be on their way");
+        assert_eq!(next, [Part::Chunk(24)], "the others may be on their way");
         catchup.again();
         let lost = wanted(&catchup.asks(&[NodeId::new(1)], &none));
         assert_eq!(lost.len(), WINDOW, "none came");

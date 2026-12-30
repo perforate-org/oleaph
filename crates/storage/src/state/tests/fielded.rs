@@ -647,6 +647,7 @@ proptest! {
         cuts in proptest::collection::btree_set(any::<u8>(), 0..6),
         home in prop_oneof![Just(Home::Memory), Just(Home::Fields)],
         bulk in prop_oneof![Just(0), Just(200), Just(u64::MAX)],
+        lanes in 1..5_usize,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let mut pair = Pair::new((home == Home::Fields).then_some(dir.path()), 3);
@@ -691,7 +692,7 @@ proptest! {
                 let between = leaves_of(&old_memory, (&before, ends.0));
                 between.iter().all(|(label, _)| *label == before || label == ends.0)
             });
-            parts.push(if leaves_of(&old_memory, ends) == now {
+            parts.push((ends.1.to_vec(), if leaves_of(&old_memory, ends) == now {
                 if adjoins {
                     Mend::Further(ends.1.to_vec())
                 } else {
@@ -704,14 +705,20 @@ proptest! {
                 Mend::Hold(now)
             } else {
                 Mend::Are(now)
-            });
+            }));
         }
         let newest = pair.memory.version();
         let mut mending = Mending::new(old.keys, newest).of_at_most(bulk);
         let mut told = Vec::new();
-        for part in parts {
-            mending.take(part).unwrap();
+        // So many at a time side by side, each after the last label before.
+        let mut parts = parts.into_iter();
+        while let Some((mut before, first)) = parts.next() {
+            let rest = parts.by_ref().take(lanes.saturating_sub(1));
+            let rest = rest.map(|(last, part)| (std::mem::replace(&mut before, last), part));
+            mending.split(first, rest.collect(), Mending::take).unwrap();
             told.extend(mending.written());
+            let twice = bulk.saturating_mul(2);
+            prop_assert_eq!(mending.is_behind(), mending.changed().bytes() > twice);
             while let Some(gathering) = mending.gathering() {
                 mending.install(&gathering.write().unwrap()).unwrap();
             }
